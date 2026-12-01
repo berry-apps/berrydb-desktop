@@ -98,4 +98,109 @@ struct SQLCLIImporterTests {
             #expect(FileManager.default.isExecutableFile(atPath: url.path))
         }
     }
+
+    @Test("Finds pg_restore in a keg-only Homebrew libpq when nothing is linked")
+    func testFindsKegOnlyLibpq() {
+        let url = SQLCLIImporter.findExecutable(
+            .pg_restore,
+            environmentPATH: "/usr/bin:/bin",
+            listDirectory: { _ in [] },
+            isExecutable: { $0 == "/opt/homebrew/opt/libpq/bin/pg_restore" }
+        )
+        #expect(url?.path == "/opt/homebrew/opt/libpq/bin/pg_restore")
+    }
+
+    @Test("Finds pg_restore in Postgres.app")
+    func testFindsPostgresApp() {
+        let path = "/Applications/Postgres.app/Contents/Versions/latest/bin/pg_restore"
+        let url = SQLCLIImporter.findExecutable(
+            .pg_restore,
+            environmentPATH: nil,
+            listDirectory: { _ in [] },
+            isExecutable: { $0 == path }
+        )
+        #expect(url?.path == path)
+    }
+
+    @Test("Prefers the highest versioned postgresql keg, compared numerically")
+    func testVersionedKegsSortNumerically() {
+        let dirs = SQLCLIImporter.searchDirectories(
+            for: .pg_restore,
+            environmentPATH: nil,
+            listDirectory: { dir in
+                switch dir {
+                case "/opt/homebrew/opt": ["postgresql@9.6", "postgresql@17", "postgresql@16", "libpq", "openssl@3"]
+                case "/opt/local/lib": ["postgresql13", "postgresql9", "mysql8"]
+                default: []
+                }
+            }
+        )
+        let kegs = dirs.filter { $0.hasPrefix("/opt/homebrew/opt/postgresql@") }
+        #expect(kegs == [
+            "/opt/homebrew/opt/postgresql@17/bin",
+            "/opt/homebrew/opt/postgresql@16/bin",
+            "/opt/homebrew/opt/postgresql@9.6/bin",
+        ])
+        let ports = dirs.filter { $0.hasPrefix("/opt/local/lib/") }
+        #expect(ports == ["/opt/local/lib/postgresql13/bin", "/opt/local/lib/postgresql9/bin"])
+        #expect(!dirs.contains("/opt/homebrew/opt/openssl@3/bin"))
+    }
+
+    @Test("Linked locations are searched before kegs and app bundles")
+    func testLinkedDirectoriesComeFirst() {
+        let dirs = SQLCLIImporter.searchDirectories(
+            for: .pg_restore,
+            environmentPATH: nil,
+            listDirectory: { _ in [] }
+        )
+        #expect(Array(dirs.prefix(4)) == ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])
+        let libpq = dirs.firstIndex(of: "/opt/homebrew/opt/libpq/bin")
+        let app = dirs.firstIndex(of: "/Applications/Postgres.app/Contents/Versions/latest/bin")
+        #expect(libpq != nil && app != nil)
+    }
+
+    @Test("Falls back to the process PATH, without duplicates")
+    func testFallsBackToProcessPATH() {
+        let dirs = SQLCLIImporter.searchDirectories(
+            for: .pg_restore,
+            environmentPATH: "/custom/pg/bin:/usr/bin::/custom/pg/bin",
+            listDirectory: { _ in [] }
+        )
+        #expect(dirs.last == "/custom/pg/bin")
+        #expect(dirs.filter { $0 == "/usr/bin" }.count == 1)
+        #expect(dirs.filter { $0 == "/custom/pg/bin" }.count == 1)
+        #expect(!dirs.contains(""))
+    }
+
+    @Test("Finds mysql in a keg-only Homebrew mysql-client")
+    func testFindsKegOnlyMySQLClient() {
+        let url = SQLCLIImporter.findExecutable(
+            .mysql,
+            environmentPATH: nil,
+            listDirectory: { _ in [] },
+            isExecutable: { $0 == "/opt/homebrew/opt/mysql-client/bin/mysql" }
+        )
+        #expect(url?.path == "/opt/homebrew/opt/mysql-client/bin/mysql")
+    }
+
+    @Test("PostgreSQL locations are not searched for sqlite3")
+    func testSqliteSearchStaysNarrow() {
+        let dirs = SQLCLIImporter.searchDirectories(
+            for: .sqlite3,
+            environmentPATH: nil,
+            listDirectory: { _ in ["postgresql@17"] }
+        )
+        #expect(!dirs.contains { $0.contains("postgres") || $0.contains("libpq") })
+    }
+
+    @Test("Relative PATH entries are ignored")
+    func testRelativePATHEntriesIgnored() {
+        let dirs = SQLCLIImporter.searchDirectories(
+            for: .pg_restore,
+            environmentPATH: ".:bin:./tools:/abs/bin",
+            listDirectory: { _ in [] }
+        )
+        #expect(dirs.allSatisfy { $0.hasPrefix("/") })
+        #expect(dirs.last == "/abs/bin")
+    }
 }
