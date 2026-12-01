@@ -68,6 +68,7 @@ public struct ConnectionSheet: View {
     @State private var sshPassphrase: String
     @State private var testState: TestState = .idle
     @State private var step: SheetStep
+    @State private var configTab: ConfigTab = .general
  /// Mongo-only "paste a URI" convenience (task 3, ``)
     /// — unidirectional: parsing fills Host/Port/Username/Password/Database/TLS
     /// once, it doesn't keep syncing with them afterwards.
@@ -130,6 +131,53 @@ public struct ConnectionSheet: View {
     }
 
     private var isFileBased: Bool { driverID == .sqlite }
+
+    private enum ConfigTab: Hashable, CaseIterable {
+        case general, advanced, tls, sshTunnel
+
+        var title: String {
+            switch self {
+            case .general: L("General")
+            case .advanced: L("Advanced")
+            case .tls: L("TLS")
+            case .sshTunnel: L("SSH Tunnel")
+            }
+        }
+    }
+
+    /// File-based drivers have no network hop to encrypt or tunnel, and
+    /// libSQL takes TLS from its URL scheme, so neither shows TLS or SSH.
+    private var availableConfigTabs: [ConfigTab] {
+        if isFileBased || driverID == .libsql { return [.general, .advanced] }
+        return ConfigTab.allCases
+    }
+
+    /// The driver is picked on the previous step, so a selection the new
+    /// driver does not offer (TLS after switching to SQLite) is read as
+    /// General rather than reset by an observer that is not on screen.
+    private var visibleConfigTab: ConfigTab {
+        availableConfigTabs.contains(configTab) ? configTab : .general
+    }
+
+    /// A segmented picker instead of `TabView`: on macOS 27 a `TabView`
+    /// inside a sheet draws its tabs as a compact capsule that cuts longer
+    /// labels to one letter ("G… A… TLS S…"), reproduced on 27.2.1 with a
+    /// plain 540pt sheet. A segmented control sizes each segment to its
+    /// label.
+    private var configTabPicker: some View {
+        Picker(L("Section"), selection: Binding(
+            get: { visibleConfigTab },
+            set: { configTab = $0 }
+        )) {
+            ForEach(availableConfigTabs, id: \.self) { tab in
+                Text(tab.title).tag(tab)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .padding(.vertical, 8)
+    }
 
     private var defaultPort: Int {
         switch driverID {
@@ -246,192 +294,193 @@ public struct ConnectionSheet: View {
         VStack(spacing: 0) {
             typeHeader
             Divider()
-            TabView {
-                Form {
-                    Section {
-                        TextField(L("Connection name"), text: $name, prompt: Text(placeholderName))
-                        TextField(L("Group (optional)"), text: $groupName, prompt: Text(L("e.g. Production, Staging")))
-                    }
-
-                if isFileBased {
-                    Section(L("File")) {
-                        HStack {
-                            TextField(L("File path"), text: $filePath)
-                                .truncationMode(.middle)
-                            Button(L("Choose…")) { pickFile(into: $filePath, updateName: true) }
+            configTabPicker
+            Group {
+                switch visibleConfigTab {
+                case .general:
+                    Form {
+                        Section {
+                            TextField(L("Connection name"), text: $name, prompt: Text(placeholderName))
+                            TextField(L("Group (optional)"), text: $groupName, prompt: Text(L("e.g. Production, Staging")))
                         }
-                    }
-                } else {
-                    Section(L("Server")) {
-                        if driverID == .libsql {
-                            TextField(
-                                L("Database URL or Host"),
-                                text: $host,
-                                prompt: Text(verbatim: "libsql://your-db.turso.io")
-                            )
-                            .onChange(of: host) { _, newValue in
-                                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                                let lower = trimmed.lowercased()
-                                if lower.hasPrefix("http://") {
-                                    tlsMode = .disable
-                                } else if lower.hasPrefix("libsql://") || lower.hasPrefix("https://") {
-                                    if tlsMode == .disable {
-                                        tlsMode = .require
-                                    }
-                                }
-                                if let parsed = ConnectionConfig.parseLibSQLEndpoint(host: trimmed, tlsMode: tlsMode),
-                                   let tokenFromURL = parsed.authToken, !tokenFromURL.isEmpty {
-                                    password = tokenFromURL
-                                    host = parsed.sanitizedHost
-                                }
-                            }
-                            TextField(L("Port"), text: $port, prompt: Text(verbatim: "\(defaultPort)"))
-                            SecureField(
-                                L("Auth Token"),
-                                text: $password,
-                                prompt: existing == nil
-                                    ? Text(L("Optional for local sqld"))
-                                    : Text(L("(keep saved token)"))
-                            )
-                        } else {
-                            // Paste a mongodb:// URI to fill the fields below in
-                            // one shot — unidirectional, not a live sync.
-                            if driverID == .mongodb {
+
+                        if isFileBased {
+                            Section(L("File")) {
                                 HStack {
+                                    TextField(L("File path"), text: $filePath)
+                                        .truncationMode(.middle)
+                                    Button(L("Choose…")) { pickFile(into: $filePath, updateName: true) }
+                                }
+                            }
+                        } else {
+                            Section(L("Server")) {
+                                if driverID == .libsql {
                                     TextField(
-                                        L("Connection URI"), text: $mongoURIInput,
-                                        prompt: Text(verbatim: "mongodb://user:pass@host:port/database")
+                                        L("Database URL or Host"),
+                                        text: $host,
+                                        prompt: Text(verbatim: "libsql://your-db.turso.io")
                                     )
-                                    Button(L("Parse")) { parseMongoURI() }
-                                        .disabled(mongoURIInput.trimmingCharacters(in: .whitespaces).isEmpty)
-                                }
-                                if let mongoURIError {
-                                    Label(mongoURIError, systemImage: "exclamationmark.triangle")
+                                    .onChange(of: host) { _, newValue in
+                                        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        let lower = trimmed.lowercased()
+                                        if lower.hasPrefix("http://") {
+                                            tlsMode = .disable
+                                        } else if lower.hasPrefix("libsql://") || lower.hasPrefix("https://") {
+                                            if tlsMode == .disable {
+                                                tlsMode = .require
+                                            }
+                                        }
+                                        if let parsed = ConnectionConfig.parseLibSQLEndpoint(host: trimmed, tlsMode: tlsMode),
+                                           let tokenFromURL = parsed.authToken, !tokenFromURL.isEmpty {
+                                            password = tokenFromURL
+                                            host = parsed.sanitizedHost
+                                        }
+                                    }
+                                    TextField(L("Port"), text: $port, prompt: Text(verbatim: "\(defaultPort)"))
+                                    SecureField(
+                                        L("Auth Token"),
+                                        text: $password,
+                                        prompt: existing == nil
+                                            ? Text(L("Optional for local sqld"))
+                                            : Text(L("(keep saved token)"))
+                                    )
+                                } else {
+                                    // Paste a mongodb:// URI to fill the fields below in
+                                    // one shot — unidirectional, not a live sync.
+                                    if driverID == .mongodb {
+                                        HStack {
+                                            TextField(
+                                                L("Connection URI"), text: $mongoURIInput,
+                                                prompt: Text(verbatim: "mongodb://user:pass@host:port/database")
+                                            )
+                                            Button(L("Parse")) { parseMongoURI() }
+                                                .disabled(mongoURIInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                                        }
+                                        if let mongoURIError {
+                                            Label(mongoURIError, systemImage: "exclamationmark.triangle")
+                                                .font(.caption)
+                                                .foregroundStyle(.red)
+                                        }
+                                    }
+                                    TextField(L("Host"), text: $host)
+                                    TextField(L("Port"), text: $port, prompt: Text(verbatim: "\(defaultPort)"))
+                                    // Elasticsearch genuinely needs a mode switch, not a
+                                    // password-reuse hack: self-hosted defaults to Basic,
+                                    // Elastic Cloud/Serverless pushes/requires API keys
+                                    if driverID == .elasticsearch {
+                                        Picker(L("Authentication"), selection: $elasticsearchAuthMode) {
+                                            Text(L("Username & Password")).tag(ElasticsearchAuthMode.basic)
+                                            Text(L("API Key")).tag(ElasticsearchAuthMode.apiKey)
+                                        }
+                                        .pickerStyle(.segmented)
+                                    }
+                                    if driverID == .elasticsearch && elasticsearchAuthMode == .apiKey {
+                                        SecureField(
+                                            L("API Key"), text: $elasticsearchAPIKey,
+                                            prompt: existing == nil ? nil : Text(L("(keep saved API key)"))
+                                        )
+                                        Label(
+                                            L("An already-encoded key, e.g. the \"encoded\" field from Elastic's Create API key response — sent as \"Authorization: ApiKey <value>\"."),
+                                            systemImage: "info.circle"
+                                        )
                                         .font(.caption)
-                                        .foregroundStyle(.red)
-                                }
-                            }
-                            TextField(L("Host"), text: $host)
-                            TextField(L("Port"), text: $port, prompt: Text(verbatim: "\(defaultPort)"))
-                            // Elasticsearch genuinely needs a mode switch, not a
-                            // password-reuse hack: self-hosted defaults to Basic,
-                            // Elastic Cloud/Serverless pushes/requires API keys
-                            if driverID == .elasticsearch {
-                                Picker(L("Authentication"), selection: $elasticsearchAuthMode) {
-                                    Text(L("Username & Password")).tag(ElasticsearchAuthMode.basic)
-                                    Text(L("API Key")).tag(ElasticsearchAuthMode.apiKey)
-                                }
-                                .pickerStyle(.segmented)
-                            }
-                            if driverID == .elasticsearch && elasticsearchAuthMode == .apiKey {
-                                SecureField(
-                                    L("API Key"), text: $elasticsearchAPIKey,
-                                    prompt: existing == nil ? nil : Text(L("(keep saved API key)"))
-                                )
-                                Label(
-                                    L("An already-encoded key, e.g. the \"encoded\" field from Elastic's Create API key response — sent as \"Authorization: ApiKey <value>\"."),
-                                    systemImage: "info.circle"
-                                )
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            } else {
-                                // DynamoDB has no username/password/database — reuses these
-                                // same three fields (relabeled) for AWS SigV4 credentials
-                                // instead of adding a parallel set of Keychain/profile
-                                // columns just for one driver
-                                // ConnectionProfile.makeConfig does the field mapping).
-                                TextField(driverID == .dynamodb ? L("Access Key ID") : L("Username"), text: $username)
-                                // Qdrant auth is a single API-key header, not a
-                                // user/password pair — reuses the Password field
-                                // (relabeled) rather than adding a parallel secret
-                                // shape for one driver
-                                // `QdrantHTTPClient` reads `config.password` as the key).
-                                SecureField(
-                                    driverID == .dynamodb ? L("Secret Access Key")
-                                        : (driverID == .qdrant ? L("API Key") : L("Password")),
-                                    text: $password,
-                                    prompt: existing == nil ? nil : Text(L("(keep saved password)"))
-                                )
-                            }
-                            // Redis has no free-text database name — a numbered
-                            // index 0-15. Still just the
-                            // `database` String field underneath (`RedisConnection`
-                            // already parses it as `Int`) — only the control
-                            // differs, matching the relabel-not-duplicate pattern
-                            // this file already uses for DynamoDB/Qdrant.
-                            if driverID == .redis {
-                                Picker(L("Database"), selection: $database) {
-                                    ForEach(0..<16, id: \.self) { index in
-                                        Text(verbatim: "\(index)").tag(String(index))
+                                        .foregroundStyle(.secondary)
+                                    } else {
+                                        // DynamoDB has no username/password/database — reuses these
+                                        // same three fields (relabeled) for AWS SigV4 credentials
+                                        // instead of adding a parallel set of Keychain/profile
+                                        // columns just for one driver
+                                        // ConnectionProfile.makeConfig does the field mapping).
+                                        TextField(driverID == .dynamodb ? L("Access Key ID") : L("Username"), text: $username)
+                                        // Qdrant auth is a single API-key header, not a
+                                        // user/password pair — reuses the Password field
+                                        // (relabeled) rather than adding a parallel secret
+                                        // shape for one driver
+                                        // `QdrantHTTPClient` reads `config.password` as the key).
+                                        SecureField(
+                                            driverID == .dynamodb ? L("Secret Access Key")
+                                                : (driverID == .qdrant ? L("API Key") : L("Password")),
+                                            text: $password,
+                                            prompt: existing == nil ? nil : Text(L("(keep saved password)"))
+                                        )
+                                    }
+                                    // Redis has no free-text database name — a numbered
+                                    // index 0-15. Still just the
+                                    // `database` String field underneath (`RedisConnection`
+                                    // already parses it as `Int`) — only the control
+                                    // differs, matching the relabel-not-duplicate pattern
+                                    // this file already uses for DynamoDB/Qdrant.
+                                    if driverID == .redis {
+                                        Picker(L("Database"), selection: $database) {
+                                            ForEach(0..<16, id: \.self) { index in
+                                                Text(verbatim: "\(index)").tag(String(index))
+                                            }
+                                        }
+                                    } else {
+                                        TextField(driverID == .dynamodb ? L("Region (optional, default us-east-1)") : L("Database"), text: $database)
                                     }
                                 }
-                            } else {
-                                TextField(driverID == .dynamodb ? L("Region (optional, default us-east-1)") : L("Database"), text: $database)
-                            }
-                        }
-                        if driverID == .dynamodb {
-                            Label(
-                                L("For dynamodb-local or a self-hosted endpoint, set Host/Port (any non-empty access key/secret works). For real AWS, leave Host empty and set Region."),
-                                systemImage: "info.circle"
-                            )
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        }
-                        if driverID == .redis {
-                            Label(
-                                L("Username/Password are optional ACL credentials (Redis 6+). Leave both empty for a server with no auth."),
-                                systemImage: "info.circle"
-                            )
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        }
- // Replica set v1: Host/Port
-                        // above stay the primary seed; these add seed members
-                        // 2+. All reads/writes still go to the primary the
-                        // driver finds at connect time — no secondary routing.
-                        if driverID == .mongodb {
-                            TextField(
-                                L("Additional hosts (comma-separated host:port, optional)"),
-                                text: $mongoAdditionalHosts,
-                                prompt: Text(verbatim: "host2:27017, host3:27017")
-                            )
-                            TextField(L("Replica Set name (optional)"), text: $mongoReplicaSetName)
-                        }
-                    }
-                    }
-
-                    Section {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 10) {
-                                Button(L("Test Connection")) {
-                                    guard testState != .testing else { return }
-                                    testState = .testing
-                                    Task { await runTest() }
+                                if driverID == .dynamodb {
+                                    Label(
+                                        L("For dynamodb-local or a self-hosted endpoint, set Host/Port (any non-empty access key/secret works). For real AWS, leave Host empty and set Region."),
+                                        systemImage: "info.circle"
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 }
-                                .disabled(testState == .testing)
-                                if testState == .testing {
-                                    ProgressView().controlSize(.small)
+                                if driverID == .redis {
+                                    Label(
+                                        L("Username/Password are optional ACL credentials (Redis 6+). Leave both empty for a server with no auth."),
+                                        systemImage: "info.circle"
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 }
-                                Spacer()
+                                // Replica set v1: Host/Port
+                                // above stay the primary seed; these add seed members
+                                // 2+. All reads/writes still go to the primary the
+                                // driver finds at connect time — no secondary routing.
+                                if driverID == .mongodb {
+                                    TextField(
+                                        L("Additional hosts (comma-separated host:port, optional)"),
+                                        text: $mongoAdditionalHosts,
+                                        prompt: Text(verbatim: "host2:27017, host3:27017")
+                                    )
+                                    TextField(L("Replica Set name (optional)"), text: $mongoReplicaSetName)
+                                }
                             }
-                            if case .done(let report) = testState {
-                                testBreakdown(report)
+                        }
+
+                        Section {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 10) {
+                                    Button(L("Test Connection")) {
+                                        guard testState != .testing else { return }
+                                        testState = .testing
+                                        Task { await runTest() }
+                                    }
+                                    .disabled(testState == .testing)
+                                    if testState == .testing {
+                                        ProgressView().controlSize(.small)
+                                    }
+                                    Spacer()
+                                }
+                                if case .done(let report) = testState {
+                                    testBreakdown(report)
+                                }
                             }
                         }
                     }
-                }
-                .formStyle(.grouped)
-                .tabItem { Text(L("General")) }
-                Form {
-                    Section(L("Behavior")) {
-                        Toggle(L("Production environment (warn on writes)"), isOn: $isProduction)
-                        Toggle(L("Log queries to history"), isOn: $historyEnabled)
+                    .formStyle(.grouped)
+                case .advanced:
+                    Form {
+                        Section(L("Behavior")) {
+                            Toggle(L("Production environment (warn on writes)"), isOn: $isProduction)
+                            Toggle(L("Log queries to history"), isOn: $historyEnabled)
+                        }
                     }
-                }
-                .formStyle(.grouped)
-                .tabItem { Text(L("Advanced")) }
-
-                if !isFileBased && driverID != .libsql {
+                    .formStyle(.grouped)
+                case .tls:
  // Split out of General (sheets never scroll) — the
                     // TLS block alone can run to 7 rows once Verify
                     // Certificate is picked (mode + warning + CA row + CA
@@ -493,8 +542,7 @@ public struct ConnectionSheet: View {
                         }
                     }
                     .formStyle(.grouped)
-                    .tabItem { Text(L("TLS")) }
-
+                case .sshTunnel:
                     Form {
                         Section(L("SSH Configuration")) {
                             Toggle(L("Connect through SSH tunnel"), isOn: $sshEnabled)
@@ -519,7 +567,6 @@ public struct ConnectionSheet: View {
                         }
                     }
                     .formStyle(.grouped)
-                    .tabItem { Text(L("SSH Tunnel")) }
                 }
             }
             .focusable(false)
