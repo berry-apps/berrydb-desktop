@@ -41,7 +41,8 @@ public enum SQLCLIImporter {
         host: String?,
         port: Int?,
         database: String?,
-        user: String?
+        user: String?,
+        clean: Bool = false
     ) -> [String] {
         var args: [String] = []
         switch executable {
@@ -55,6 +56,13 @@ public enum SQLCLIImporter {
 
         case .pg_restore:
             args.append("-w")
+            if clean {
+                // Without --if-exists, --clean issues a plain DROP for every
+                // archived object, and each one missing from the target
+                // (an empty database, a partial earlier restore) is an
+                // error. Verified with pg_restore 19.0 against PostgreSQL 16.
+                args.append(contentsOf: ["--clean", "--if-exists"])
+            }
             if let host, !host.isEmpty { args.append(contentsOf: ["-h", host]) }
             if let port, port > 0 { args.append(contentsOf: ["-p", "\(port)"]) }
             if let user, !user.isEmpty { args.append(contentsOf: ["-U", user]) }
