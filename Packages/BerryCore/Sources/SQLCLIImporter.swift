@@ -130,7 +130,8 @@ public enum SQLCLIImporter {
         port: Int?,
         database: String?,
         user: String?,
-        clean: Bool = false
+        clean: Bool = false,
+        skipOwnershipAndPrivileges: Bool = false
     ) -> [String] {
         var args: [String] = []
         switch executable {
@@ -150,6 +151,20 @@ public enum SQLCLIImporter {
                 // (an empty database, a partial earlier restore) is an
                 // error. Verified with pg_restore 19.0 against PostgreSQL 16.
                 args.append(contentsOf: ["--clean", "--if-exists"])
+            }
+            if skipOwnershipAndPrivileges {
+                // Roles belong to the server, not to the dumped database, so
+                // an archive names its owners and grantees without creating
+                // them. Every ALTER ... OWNER TO and GRANT for a role the
+                // target lacks fails. With --no-owner the connecting user
+                // owns the restored objects; --no-privileges skips the
+                // GRANT and REVOKE commands, default privileges included.
+                // Verified with pg_restore 19.0 against PostgreSQL 16: for
+                // an archive naming two missing roles, the eight ownership
+                // and grant statements that failed without these options
+                // were not sent with them, and both runs left the same rows
+                // and owners.
+                args.append(contentsOf: ["--no-owner", "--no-privileges"])
             }
             if let host, !host.isEmpty { args.append(contentsOf: ["-h", host]) }
             if let port, port > 0 { args.append(contentsOf: ["-p", "\(port)"]) }

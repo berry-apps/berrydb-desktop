@@ -8,10 +8,20 @@ import UniformTypeIdentifiers
 
 public struct RestoreDumpState: Sendable, Equatable {
     public var cleanBeforeRestore: Bool = false
+    /// On by default: a dump is most often restored into another server,
+    /// such as production into a local database, where the original roles
+    /// do not exist. Turned off, the original owners and grants are kept,
+    /// for a target server that has the same roles.
+    public var skipOwnershipAndPrivileges: Bool = true
     public var inspectionResult: DumpInspectionResult?
 
-    public init(cleanBeforeRestore: Bool = false, inspectionResult: DumpInspectionResult? = nil) {
+    public init(
+        cleanBeforeRestore: Bool = false,
+        skipOwnershipAndPrivileges: Bool = true,
+        inspectionResult: DumpInspectionResult? = nil
+    ) {
         self.cleanBeforeRestore = cleanBeforeRestore
+        self.skipOwnershipAndPrivileges = skipOwnershipAndPrivileges
         self.inspectionResult = inspectionResult
     }
 }
@@ -76,7 +86,17 @@ public struct RestoreDumpSheet: View {
 
                 Toggle(L("Drop / Clean existing objects before restore"), isOn: $state.cleanBeforeRestore)
                     .disabled(isRestoring)
-                
+
+                // Only pg_restore can leave out ownership and grants; a plain
+                // SQL script runs its statements as written.
+                if state.inspectionResult?.format == .postgresCustomDump {
+                    Toggle(isOn: $state.skipOwnershipAndPrivileges) {
+                        Text(L("Skip original owners and privileges"))
+                        Text(L("Restored objects belong to the connecting user. Turn off to keep the dump's owners and grants when this server has the same roles."))
+                    }
+                    .disabled(isRestoring)
+                }
+
                 Toggle(L("I understand this operation will overwrite existing database data"), isOn: $confirmDanger)
                     .disabled(isRestoring)
                     .foregroundStyle(.red)
@@ -170,7 +190,8 @@ public struct RestoreDumpSheet: View {
             port: session.config.port,
             database: session.config.database,
             user: session.config.username,
-            clean: state.cleanBeforeRestore
+            clean: state.cleanBeforeRestore,
+            skipOwnershipAndPrivileges: state.skipOwnershipAndPrivileges
         )
 
         var env = ProcessInfo.processInfo.environment

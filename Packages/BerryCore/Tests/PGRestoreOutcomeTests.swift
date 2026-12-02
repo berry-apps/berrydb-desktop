@@ -73,6 +73,41 @@ struct PGRestoreOutcomeTests {
         )
         #expect(!args.contains("--clean"))
         #expect(!args.contains("--if-exists"))
+        #expect(!args.contains("--no-owner"))
+        #expect(!args.contains("--no-privileges"))
+    }
+
+    @Test("Skipping ownership and privileges passes --no-owner and --no-privileges before the archive")
+    func testSkipOwnershipAndPrivileges() {
+        let args = SQLCLIImporter.buildArguments(
+            for: .pg_restore,
+            fileURL: URL(fileURLWithPath: "/tmp/dump.pgdump"),
+            host: "localhost",
+            port: 5432,
+            database: "testdb",
+            user: "pguser",
+            clean: true,
+            skipOwnershipAndPrivileges: true
+        )
+        #expect(args.contains("--no-owner"))
+        #expect(args.contains("--no-privileges"))
+        #expect(args.contains("--clean"))
+        #expect(args.last == "/tmp/dump.pgdump")
+    }
+
+    @Test("Other clients never get the pg_restore ownership flags")
+    func testSkipOwnershipIgnoredOutsidePGRestore() {
+        let args = SQLCLIImporter.buildArguments(
+            for: .psql,
+            fileURL: URL(fileURLWithPath: "/tmp/dump.sql"),
+            host: nil,
+            port: nil,
+            database: "testdb",
+            user: nil,
+            skipOwnershipAndPrivileges: true
+        )
+        #expect(!args.contains("--no-owner"))
+        #expect(!args.contains("--no-privileges"))
     }
 
     @Test("A short log is kept whole")
