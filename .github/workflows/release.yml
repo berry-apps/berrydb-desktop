@@ -55,7 +55,16 @@ jobs:
           echo "Releasing $VERSION (dry_run=$DRY_RUN)"
 
       - name: "Install FreeTDS dependency"
-        run: brew install freetds
+        # Without `brew update`, the version installed is whatever the runner
+        # image's Homebrew snapshot holds, and GitHub rotates images: on the
+        # same day, macos-15-arm64 image 20261123 installed FreeTDS 1.5.22 and
+        # image 20261130 installed 1.6. check-size.sh then passes or fails on
+        # which image the job lands on. Updating first installs Homebrew's
+        # current version, which deploy/freetds-version.txt pins.
+        run: |
+          brew update
+          brew install freetds
+          brew list --versions freetds
 
       - name: "Run the test suite"
         # Match ci.yml's runner-default toolchain. Xcode 26 is selected below

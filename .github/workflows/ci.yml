@@ -64,8 +64,12 @@ jobs:
           scripts/test-check-minos.sh
 
       - name: Install FreeTDS dependency
+        # Same FreeTDS as the release build, whatever runner image the job
+        # lands on; see the matching step in release.yml.
         run: |
+          brew update
           brew install freetds
+          brew list --versions freetds
 
       - name: Check Swift toolchain
         run: |
