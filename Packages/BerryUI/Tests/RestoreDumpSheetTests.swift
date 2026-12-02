@@ -10,6 +10,7 @@ struct RestoreDumpSheetTests {
     func testRestoreDefaults() {
         let state = RestoreDumpState()
         #expect(state.cleanBeforeRestore == false)
+        #expect(state.skipOwnershipAndPrivileges == true)
         #expect(state.inspectionResult == nil)
     }
 
