@@ -28,6 +28,13 @@ build_dylib() {
     clang -dynamiclib -mmacosx-version-min="$MINOS" -install_name "$2" -o "$1" "$TMP/dylib.c"
 }
 
+# The embedded libsybdb carrying the version string FreeTDS compiles in, which
+# is what check-size.sh reads. $1=output path $2=version, e.g. 1.6 or 1.5.20
+build_versioned_sybdb() {
+    printf '__attribute__((used)) static const char v[] = "freetds v%s";\nint sybdb_fixture(void) { return 1; }\n' "$2" > "$TMP/versioned.c"
+    clang -dynamiclib -mmacosx-version-min="$MINOS" -install_name "@rpath/libsybdb.5.dylib" -o "$1" "$TMP/versioned.c"
+}
+
 # An executable linked against the dylibs given after any linker flags.
 # $1=output path, then extra clang arguments (dylib paths, -Wl,... flags).
 build_exe() {
@@ -144,6 +151,40 @@ run_check "$ROOT"
 case "$OUT" in
     *@executable_path/../Frameworks*) pass "failure names the expected rpath" ;;
     *) fail "failure names the expected rpath" "$OUT" ;;
+esac
+
+# 7. to 9. The embedded FreeTDS must be the version deploy/freetds-version.txt
+#    pins. FreeTDS 1.6 identifies itself as "freetds v1.6", with no patch
+#    number, so two-part versions have to be read as well as three-part ones.
+# $1=pinned version $2=version compiled into the embedded libsybdb
+make_pinned_repo() {
+    root="$(make_repo)"
+    mkdir -p "$root/deploy"
+    echo "$1" > "$root/deploy/freetds-version.txt"
+    build_versioned_sybdb "$root/dist/BerryDB.app/Contents/Frameworks/libsybdb.5.dylib" "$2"
+    echo "$root"
+}
+
+ROOT="$(make_pinned_repo 1.6 1.6)"
+run_check "$ROOT"
+[ "$CODE" -eq 0 ] \
+    && pass "passes when the embedded two-part FreeTDS version matches the pin" \
+    || fail "passes when the embedded two-part FreeTDS version matches the pin" "exit=$CODE out: $OUT"
+
+ROOT="$(make_pinned_repo 1.5.20 1.5.20)"
+run_check "$ROOT"
+[ "$CODE" -eq 0 ] \
+    && pass "passes when the embedded three-part FreeTDS version matches the pin" \
+    || fail "passes when the embedded three-part FreeTDS version matches the pin" "exit=$CODE out: $OUT"
+
+ROOT="$(make_pinned_repo 1.5.20 1.6)"
+run_check "$ROOT"
+[ "$CODE" -ne 0 ] \
+    && pass "fails when the embedded FreeTDS is not the pinned version" \
+    || fail "fails when the embedded FreeTDS is not the pinned version" "exit=$CODE out: $OUT"
+case "$OUT" in
+    *"pinned=1.5.20 embedded=1.6)"*) pass "failure names both the pinned and the embedded version" ;;
+    *) fail "failure names both the pinned and the embedded version" "$OUT" ;;
 esac
 
 echo

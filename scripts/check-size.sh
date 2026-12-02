@@ -90,7 +90,7 @@ if otool -L "$BIN" | grep -q 'libsybdb'; then
     # version drifts silently every time upstream releases.
     PINNED="$(cat deploy/freetds-version.txt 2>/dev/null | tr -d '[:space:]')"
     EMBEDDED="$(strings "$APP/Contents/Frameworks/libsybdb.5.dylib" 2>/dev/null \
-        | grep -oE 'freetds v[0-9]+\.[0-9]+\.[0-9]+' | sed 's/freetds v//' | sort -u | head -1)"
+        | grep -oE 'freetds v[0-9]+\.[0-9]+(\.[0-9]+)?' | sed 's/freetds v//' | sort -u | head -1)"
     if [ -n "$PINNED" ] && [ "$PINNED" != "$EMBEDDED" ]; then
         FREETDS_MISMATCH="pinned=$PINNED embedded=${EMBEDDED:-none}"
     fi

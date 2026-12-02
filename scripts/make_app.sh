@@ -160,7 +160,7 @@ if [ "$EMBEDDED_FREETDS" = 1 ]; then
     # actually in the bundle rather than asking Homebrew, which may have since
     # moved on or have several versions installed.
     FREETDS_VERSION="$(strings "$APP/Contents/Frameworks/libsybdb.5.dylib" 2>/dev/null \
-        | grep -oE 'freetds v[0-9]+\.[0-9]+\.[0-9]+' | sed 's/freetds v//' | sort -u | head -1)"
+        | grep -oE 'freetds v[0-9]+\.[0-9]+(\.[0-9]+)?' | sed 's/freetds v//' | sort -u | head -1)"
     [ -n "$FREETDS_VERSION" ] || FREETDS_VERSION="unknown"
     {
         echo ""
