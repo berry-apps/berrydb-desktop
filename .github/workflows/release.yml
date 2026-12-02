@@ -38,7 +38,7 @@ jobs:
 
     steps:
       - name: "Checkout source"
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: "Resolve version and mode"
         id: version
@@ -163,7 +163,7 @@ jobs:
 
       - name: "Upload the dry-run artifact"
         if: steps.version.outputs.dry_run == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: berrydb-dryrun-${{ steps.version.outputs.version }}
           path: dist/BerryDB-${{ steps.version.outputs.version }}.dmg
