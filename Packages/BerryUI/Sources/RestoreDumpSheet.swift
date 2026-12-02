@@ -28,6 +28,8 @@ public struct RestoreDumpSheet: View {
     @State private var confirmDanger = false
     @State private var statusMessage: String?
     @State private var isFinished = false
+    @State private var finishedWithWarnings = false
+    @State private var restoreLog: String?
 
     public init(session: Session?, dataSourceSession: DataSourceSession?, onDismiss: @escaping () -> Void, onSuccess: (() -> Void)? = nil) {
         self.session = session
@@ -88,13 +90,24 @@ public struct RestoreDumpSheet: View {
                         if isRestoring { ProgressView().controlSize(.small) }
                         Text(statusMessage ?? (isRestoring ? L("Restoring…") : L("Restore complete")))
                             .font(.callout)
-                            .foregroundStyle(statusMessage != nil && !isRestoring && !isFinished ? .red : .primary)
+                            .foregroundStyle(statusColor)
+                    }
+                    if let restoreLog {
+                        ScrollView {
+                            Text(restoreLog)
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(6)
+                        }
+                        .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
                     }
                 }
                 .padding(12)
             }
 
-            Spacer()
+            Spacer(minLength: 0)
             Divider()
             HStack {
                 Spacer()
@@ -107,8 +120,17 @@ public struct RestoreDumpSheet: View {
             }
             .padding(12)
         }
-        .frame(width: 540, height: 380)
+        .frame(width: 540, height: restoreLog == nil ? 380 : 520)
     }
+
+    private var statusColor: Color {
+        if isRestoring || statusMessage == nil { return .primary }
+        if finishedWithWarnings { return .orange }
+        return isFinished ? .primary : .red
+    }
+
+    /// Lines of pg_restore output kept for display; see `RestoreLog.truncated`.
+    private static let maxLogLines = 400
 
     private func formatDescription(_ format: DumpFormat) -> String {
         switch format {
@@ -140,25 +162,25 @@ public struct RestoreDumpSheet: View {
         }
     }
 
-    private func runPGRestore(fileURL: URL, exeURL: URL, session: Session) async throws {
-        var args = SQLCLIImporter.buildArguments(
+    private func runPGRestore(fileURL: URL, exeURL: URL, session: Session) async throws -> (PGRestoreOutcome, String) {
+        let args = SQLCLIImporter.buildArguments(
             for: .pg_restore,
             fileURL: fileURL,
             host: session.config.host,
             port: session.config.port,
             database: session.config.database,
-            user: session.config.username
+            user: session.config.username,
+            clean: state.cleanBeforeRestore
         )
-        if state.cleanBeforeRestore {
-            args.insert("--clean", at: 0)
-        }
 
         var env = ProcessInfo.processInfo.environment
         if let password = session.config.password, !password.isEmpty {
             env["PGPASSWORD"] = password
         }
+        // PGRestoreOutcome matches pg_restore's untranslated summary line.
+        env["LC_ALL"] = "C"
 
-        try await Task.detached {
+        return try await Task.detached {
             let process = Process()
             process.executableURL = exeURL
             process.arguments = args
@@ -178,25 +200,21 @@ public struct RestoreDumpSheet: View {
             process.waitUntilExit()
 
             let errorData = await errorReadTask.value
-
-            if process.terminationStatus != 0 {
-                let errorText = String(data: errorData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                throw NSError(
-                    domain: "SQLCLIImporter",
-                    code: Int(process.terminationStatus),
-                    userInfo: [
-                        NSLocalizedDescriptionKey: (errorText?.isEmpty == false)
-                            ? errorText!
-                            : "pg_restore exited with status code \(process.terminationStatus)"
-                    ]
-                )
-            }
+            let errorText = String(decoding: errorData, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let outcome = PGRestoreOutcome(exitStatus: process.terminationStatus, stderr: errorText)
+            let log = errorText.isEmpty && outcome == .failed
+                ? "pg_restore exited with status code \(process.terminationStatus)"
+                : errorText
+            return (outcome, log)
         }.value
     }
 
     private func startRestore() {
         guard let url = fileURL else { return }
         isRestoring = true
+        finishedWithWarnings = false
+        restoreLog = nil
         statusMessage = L("Starting restore…")
 
         Task {
@@ -227,12 +245,27 @@ public struct RestoreDumpSheet: View {
                             )
                         }
                         if let exeURL = SQLCLIImporter.findExecutable(.pg_restore) {
-                            try await runPGRestore(fileURL: url, exeURL: exeURL, session: session)
+                            let (outcome, log) = try await runPGRestore(fileURL: url, exeURL: exeURL, session: session)
+                            let shownLog = log.isEmpty ? nil : RestoreLog.truncated(log, maxLines: Self.maxLogLines)
                             await MainActor.run {
-                                statusMessage = L("Restore completed successfully via pg_restore.")
+                                restoreLog = shownLog
                                 isRestoring = false
-                                isFinished = true
-                                onSuccess?()
+                                switch outcome {
+                                case .succeeded:
+                                    statusMessage = L("Restore completed successfully via pg_restore.")
+                                    isFinished = true
+                                    onSuccess?()
+                                case .completedWithIgnoredErrors(let count):
+                                    statusMessage = String(
+                                        format: L("Restore finished, but pg_restore skipped %d failed statement(s). Check the log below."),
+                                        count
+                                    )
+                                    finishedWithWarnings = true
+                                    isFinished = true
+                                    onSuccess?()
+                                case .failed:
+                                    statusMessage = L("pg_restore failed. See the log below.")
+                                }
                             }
                         } else {
                             throw NSError(
