@@ -44,7 +44,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # The comment-hygiene check diffs against the merge base with the
           # target branch, which a depth-1 checkout does not contain.
