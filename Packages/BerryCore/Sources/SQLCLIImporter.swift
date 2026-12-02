@@ -17,22 +17,110 @@ public enum CLIExecutable: Sendable {
 }
 
 public enum SQLCLIImporter {
-    private static let searchPaths = [
+    /// Locations where a package manager links client binaries. Searched
+    /// first, so a tool the user deliberately linked wins over a keg.
+    private static let linkedDirectories = [
         "/opt/homebrew/bin",
         "/usr/local/bin",
         "/usr/bin",
-        "/bin"
+        "/bin",
+        "/opt/local/bin",
     ]
 
+    /// Homebrew prefixes for Apple silicon and Intel.
+    private static let homebrewOptDirectories = ["/opt/homebrew/opt", "/usr/local/opt"]
+
     public static func findExecutable(_ executable: CLIExecutable) -> URL? {
-        let name = executable.binaryName
-        for dir in searchPaths {
-            let path = "\(dir)/\(name)"
-            if FileManager.default.isExecutableFile(atPath: path) {
+        let fileManager = FileManager.default
+        return findExecutable(
+            executable,
+            environmentPATH: ProcessInfo.processInfo.environment["PATH"],
+            listDirectory: { (try? fileManager.contentsOfDirectory(atPath: $0)) ?? [] },
+            isExecutable: { fileManager.isExecutableFile(atPath: $0) }
+        )
+    }
+
+    static func findExecutable(
+        _ executable: CLIExecutable,
+        environmentPATH: String?,
+        listDirectory: (String) -> [String],
+        isExecutable: (String) -> Bool
+    ) -> URL? {
+        let dirs = searchDirectories(for: executable, environmentPATH: environmentPATH, listDirectory: listDirectory)
+        for dir in dirs {
+            let path = "\(dir)/\(executable.binaryName)"
+            if isExecutable(path) {
                 return URL(fileURLWithPath: path)
             }
         }
         return nil
+    }
+
+    /// Every directory to probe for `executable`, in priority order.
+    ///
+    /// Homebrew's `libpq`, `postgresql@N`, `mysql-client` and `mysql@N`
+    /// formulae are keg-only (`brew info --json=v2` reports
+    /// `keg_only: true`), so their binaries are never linked into
+    /// `/opt/homebrew/bin`. An app launched from Finder also does not
+    /// inherit the PATH a shell profile sets, so the process PATH is only
+    /// a last resort. Versioned installs are probed newest first: pg_restore
+    /// cannot read an archive format newer than its own (pg_restore 16.16
+    /// rejects a pg_dump 19.0 archive with "unsupported version (1.16) in
+    /// file header").
+    static func searchDirectories(
+        for executable: CLIExecutable,
+        environmentPATH: String?,
+        listDirectory: (String) -> [String]
+    ) -> [String] {
+        var dirs = linkedDirectories
+
+        switch executable {
+        case .psql, .pg_restore:
+            for opt in homebrewOptDirectories {
+                dirs.append("\(opt)/libpq/bin")
+                dirs += versioned(listDirectory(opt), prefix: "postgresql@").map { "\(opt)/\($0)/bin" }
+            }
+            dirs.append("/Applications/Postgres.app/Contents/Versions/latest/bin")
+            dirs += versioned(listDirectory("/opt/local/lib"), prefix: "postgresql").map { "/opt/local/lib/\($0)/bin" }
+
+        case .mysql:
+            for opt in homebrewOptDirectories {
+                dirs.append("\(opt)/mysql-client/bin")
+                let entries = listDirectory(opt)
+                dirs += versioned(entries, prefix: "mysql-client@").map { "\(opt)/\($0)/bin" }
+                dirs += versioned(entries, prefix: "mysql@").map { "\(opt)/\($0)/bin" }
+            }
+            dirs.append("/usr/local/mysql/bin")
+
+        case .sqlite3:
+            break
+        }
+
+        // A relative entry would resolve against the app's working
+        // directory, and the tool found here is handed the connection
+        // password, so only absolute PATH entries are trusted.
+        for dir in (environmentPATH ?? "").split(separator: ":").map(String.init) where dir.hasPrefix("/") {
+            dirs.append(dir)
+        }
+
+        var seen = Set<String>()
+        return dirs.filter { seen.insert($0).inserted }
+    }
+
+    /// Entries named `prefix` followed by a dotted version number, highest
+    /// version first. Compared numerically so `postgresql@17` sorts above
+    /// `postgresql@9.6`.
+    private static func versioned(_ entries: [String], prefix: String) -> [String] {
+        let parsed: [(name: String, version: [Int])] = entries.compactMap { name in
+            guard name.hasPrefix(prefix) else { return nil }
+            let parts = name.dropFirst(prefix.count).split(separator: ".", omittingEmptySubsequences: false)
+            let version = parts.compactMap { Int($0) }
+            guard !parts.isEmpty, version.count == parts.count else { return nil }
+            return (name, version)
+        }
+        return parsed
+            .sorted { $1.version.lexicographicallyPrecedes($0.version) }
+            .map(\.name)
     }
 
     public static func buildArguments(
