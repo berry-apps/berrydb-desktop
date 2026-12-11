@@ -861,3 +861,10 @@
 "Auth Token" = "Auth Token";
 "Optional for local sqld" = "Optional for local sqld";
 "(keep saved token)" = "(keep saved token)";
+"OK" = "OK";
+"Running low" = "Running low";
+"Used up" = "Used up";
+"%@ of %@" = "%1$@ of %2$@";
+"Earlier usage" = "Earlier usage";
+"Expires %@" = "Expires %@";
+"%@ used, %@" = "%1$@ used, %2$@";

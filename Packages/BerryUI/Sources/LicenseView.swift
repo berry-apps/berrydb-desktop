@@ -364,12 +364,21 @@ struct LicenseView: View {
                     Text(L("Used so far: \(totalUsed.formatted(.number.notation(.compactName))) tokens"))
                         .font(.caption2).foregroundStyle(.secondary)
                 }
-                trialUsageRow(balance.tokenQuota)
-                if let totalBudgetUsedPercent = balance.totalBudgetUsedPercent {
-                    totalBudgetUsageRow(totalBudgetUsedPercent)
-                }
-                ForEach(balance.models) { model in
-                    modelUsageRow(model)
+                if balance.wallets.isEmpty {
+                    trialUsageRow(balance.tokenQuota)
+                    if let totalBudgetUsedPercent = balance.totalBudgetUsedPercent {
+                        totalBudgetUsageRow(totalBudgetUsedPercent)
+                    }
+                    ForEach(balance.models) { model in
+                        modelUsageRow(model)
+                    }
+                } else {
+                    // A server that sends wallets measures per-model usage
+                    // directly, so these bars replace the rows below, whose
+                    // per-model figures are estimated from lifetime credit.
+                    ForEach(balance.wallets) { wallet in
+                        WalletUsageBar(wallet: wallet, showsLegend: true)
+                    }
                 }
             }
         }

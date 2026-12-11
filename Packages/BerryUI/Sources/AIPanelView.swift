@@ -1280,9 +1280,20 @@ struct AIPanelView: View {
     @ViewBuilder
     private var balanceFooter: some View {
         Divider()
+        if let wallets = controller.balance?.wallets, !wallets.isEmpty {
+            VStack(spacing: 4) {
+                ForEach(wallets) { wallet in
+                    WalletUsageBar(wallet: wallet)
+                }
+            }
+            .padding(.horizontal, 10).padding(.top, 6)
+        }
         HStack {
             if let balance = controller.balance {
-                if balance.plan == "trial" {
+                if balance.plan == "trial", !balance.wallets.isEmpty {
+                    // The trial wallet bar above already shows this quota.
+                    Spacer()
+                } else if balance.plan == "trial" {
  // Trial — same flat token-count display as the pre-
                     // model. (Balance/models are always present now too, but
                     // this compact footer only has room for the one bar

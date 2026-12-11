@@ -861,3 +861,10 @@
 "Auth Token" = "Token xác thực";
 "Optional for local sqld" = "Tùy chọn cho sqld cục bộ";
 "(keep saved token)" = "(giữ token đã lưu)";
+"OK" = "Ổn";
+"Running low" = "Sắp hết";
+"Used up" = "Đã hết";
+"%@ of %@" = "%1$@ trên %2$@";
+"Earlier usage" = "Mức dùng trước đây";
+"Expires %@" = "Hết hạn %@";
+"%@ used, %@" = "Đã dùng %1$@, %2$@";

@@ -1,0 +1,138 @@
+import SwiftUI
+
+/// One wallet of `AIPanelController.Balance.wallets` as a bar split into one
+/// segment per model, then a grey segment for usage recorded before the
+/// server tracked it per model. The dot before the figures carries the
+/// server's `level`; the segments carry the models, so the two colour
+/// meanings never share a hue.
+struct WalletUsageBar: View {
+    typealias Wallet = AIPanelController.Balance.Wallet
+
+    let wallet: Wallet
+    /// Lists each model with its value under the bar. The AI panel footer
+    /// has no room for it and shows the same list as a tooltip instead.
+    var showsLegend = false
+
+    /// Segment colours by model position. Green, yellow, orange and red are
+    /// left out because they would read as a `level`.
+    nonisolated static let modelPalette: [Color] = [.blue, .purple, .teal, .pink, .indigo, .cyan, .brown]
+
+    nonisolated static func color(for level: Wallet.Level) -> Color {
+        switch level {
+        case .ok: .green
+        case .warning: .yellow
+        case .exhausted: .red
+        }
+    }
+
+    nonisolated static func segmentColor(at index: Int, of wallet: Wallet) -> Color {
+        index < wallet.models.count ? modelPalette[index % modelPalette.count] : .gray
+    }
+
+    nonisolated static func title(of wallet: Wallet) -> String {
+        switch wallet.kind {
+        case .trial: L("Free trial")
+        case .paid: L("Credit")
+        }
+    }
+
+    nonisolated static func levelDescription(_ level: Wallet.Level) -> String {
+        switch level {
+        case .ok: L("OK")
+        case .warning: L("Running low")
+        case .exhausted: L("Used up")
+        }
+    }
+
+    /// Tokens with grouping separators; micro-USD as dollars to the cent.
+    nonisolated static func formatted(_ value: Int, in unit: Wallet.Unit) -> String {
+        switch unit {
+        case .tokens: value.formatted(.number)
+        case .microUSD: "$" + String(format: "%.2f", Double(value) / 1_000_000)
+        }
+    }
+
+    nonisolated static func usageSummary(of wallet: Wallet) -> String {
+        let used = formatted(wallet.used, in: wallet.unit)
+        let limit = formatted(wallet.limit, in: wallet.unit)
+        switch wallet.unit {
+        case .tokens: return L("\(used)/\(limit) tokens")
+        case .microUSD: return L("\(used) of \(limit)")
+        }
+    }
+
+    /// Model name and value per segment, in segment order.
+    nonisolated static func legendEntries(of wallet: Wallet) -> [(label: String, value: String)] {
+        var entries = wallet.models.map { model in
+            (label: "\(model.name) (\(model.providerName))", value: formatted(wallet.value(of: model), in: wallet.unit))
+        }
+        if wallet.untracked > 0 {
+            entries.append((label: L("Earlier usage"), value: formatted(wallet.untracked, in: wallet.unit)))
+        }
+        return entries
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(Self.color(for: wallet.level))
+                    .frame(width: 6, height: 6)
+                Text(Self.title(of: wallet)).fontWeight(.medium)
+                Spacer()
+                if let expiresAt = wallet.expiresAt {
+                    Text(L("Expires \(expiresAt.formatted(date: .abbreviated, time: .omitted))"))
+                        .foregroundStyle(.secondary)
+                }
+                Text(Self.usageSummary(of: wallet))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            .font(.caption2)
+            bar
+            if showsLegend {
+                legend
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.title(of: wallet))
+        .accessibilityValue(L("\(Self.usageSummary(of: wallet)) used, \(Self.levelDescription(wallet.level))"))
+        .help(Self.legendEntries(of: wallet).map { "\($0.label): \($0.value)" }.joined(separator: "\n"))
+    }
+
+    private var bar: some View {
+        let fractions = Wallet.segmentFractions(of: wallet)
+        return GeometryReader { proxy in
+            HStack(spacing: 0) {
+                ForEach(fractions.indices, id: \.self) { index in
+                    Rectangle()
+                        .fill(Self.segmentColor(at: index, of: wallet))
+                        .frame(width: proxy.size.width * fractions[index])
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.secondary.opacity(0.2))
+            .clipShape(Capsule())
+        }
+        .frame(height: 6)
+    }
+
+    private var legend: some View {
+        let entries = Self.legendEntries(of: wallet)
+        return VStack(alignment: .leading, spacing: 1) {
+            ForEach(entries.indices, id: \.self) { index in
+                HStack(spacing: 4) {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(Self.segmentColor(at: index, of: wallet))
+                        .frame(width: 8, height: 8)
+                    Text(entries[index].label)
+                    Spacer()
+                    Text(entries[index].value).monospacedDigit()
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
