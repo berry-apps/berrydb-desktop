@@ -64,11 +64,11 @@ struct LicenseView: View {
                 }
                 .padding(16)
             }
-            // The three usage bars added real height — a fixed 560pt sheet
-            // now needs a scroll to see all of them, which reads as
- // "hidden" rather than just below the fold. Per,
-            // sheets should fit their content rather than lean on
-            // scrolling to hide overflow.
+            // The usage bars added real height. Content below the fold of a
+            // fixed-height sheet reads as hidden rather than scrollable, so
+            // the sheet's height is chosen to fit its content, scrolling
+            // stays off, and each wallet legend is capped at
+            // `Wallet.shownModelCount` models plus a row for the rest.
             .scrollDisabled(true)
             Divider()
             footer
@@ -82,8 +82,8 @@ struct LicenseView: View {
         .task {
             // Live usage while the sheet stays open, not just a one-time
             // snapshot on appear — polls the same endpoint the AI panel
-            // does, at the same cadence, so the three usage bars actually
-            // move as the user spends tokens elsewhere in the app.
+            // does, at the same cadence, so the usage bars move as tokens
+            // are spent elsewhere in the app.
             while !Task.isCancelled {
                 await refreshBalance()
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
@@ -91,7 +91,8 @@ struct LicenseView: View {
         }
     }
 
- /// Trial usage and per-model tokens-remaining — same
+    /// Usage (wallet bars, or the trial quota and per-model estimates from
+    /// a server that predates wallets) from the same
     /// `GET /v1/ai/balance` the AI panel footer polls, fetched here too so
     /// this sheet shows the up-to-date breakdown without needing the panel
     /// open, and right after a topup completes.
@@ -349,13 +350,12 @@ struct LicenseView: View {
         }
     }
 
-    /// Three usage bars together, always: trial (frozen once converted —
-    /// see the server's `BalanceResponse.token_quota` doc comment), and one
-    /// per selectable model, each used/total sourced from lifetime topup
-    /// credit (0/0 for an account that's never topped up — e.g. still on
-    /// trial). Unlike the AI panel's picker-driven footer (which only shows
-    /// whichever bar is currently relevant), this sheet has room to show
-    /// all three so a user switching between models can compare at a glance.
+    /// Every usage bar together, with room for a legend the AI panel footer
+    /// lacks. A server that sends `wallets` gets one bar per wallet, split by
+    /// model. A server that predates wallets gets the trial quota bar (frozen
+    /// once a trial converts), the total budget used, and one bar per
+    /// selectable model sized against lifetime top-up credit (0/0 for an
+    /// account that has never topped up).
     @ViewBuilder
     private var usageBreakdown: some View {
         if let balance {
@@ -364,12 +364,21 @@ struct LicenseView: View {
                     Text(L("Used so far: \(totalUsed.formatted(.number.notation(.compactName))) tokens"))
                         .font(.caption2).foregroundStyle(.secondary)
                 }
-                trialUsageRow(balance.tokenQuota)
-                if let totalBudgetUsedPercent = balance.totalBudgetUsedPercent {
-                    totalBudgetUsageRow(totalBudgetUsedPercent)
-                }
-                ForEach(balance.models) { model in
-                    modelUsageRow(model)
+                if balance.wallets.isEmpty {
+                    trialUsageRow(balance.tokenQuota)
+                    if let totalBudgetUsedPercent = balance.totalBudgetUsedPercent {
+                        totalBudgetUsageRow(totalBudgetUsedPercent)
+                    }
+                    ForEach(balance.models) { model in
+                        modelUsageRow(model)
+                    }
+                } else {
+                    // A server that sends wallets measures per-model usage
+                    // directly, so these bars replace the rows below, whose
+                    // per-model figures are estimated from lifetime credit.
+                    ForEach(balance.wallets) { wallet in
+                        WalletUsageBar(wallet: wallet, showsLegend: true)
+                    }
                 }
             }
         }

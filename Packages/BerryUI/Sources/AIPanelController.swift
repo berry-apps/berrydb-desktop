@@ -210,6 +210,152 @@ public final class AIPanelController {
         /// server's own gate condition instead of re-deriving (and
         /// diverging from) it fixes every shape, not just this one.
         public let quotaFallbackActive: Bool
+        /// The account's trial and paid wallets, each with its usage split
+        /// by model. Empty when the server predates the `wallets` field, so
+        /// the views fall back to `tokenQuota` and `models`.
+        public var wallets: [Wallet] = []
+
+        /// One `models[]` entry of a wallet. Its share of the wallet is
+        /// `tokens` in a token wallet and `sellMicros` in a dollar wallet.
+        public struct WalletModel: Equatable, Identifiable, Sendable {
+            public let id: String
+            public let name: String
+            public let providerName: String
+            public let tokens: Int
+            public let sellMicros: Int
+
+            static func parse(_ entry: [String: Any]) -> WalletModel? {
+                guard let id = entry["id"] as? String, let name = entry["name"] as? String,
+                      let tokens = entry["tokens"] as? Int, let sellMicros = entry["sell_micros"] as? Int
+                else { return nil }
+                let sentProviderName = (entry["provider_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return WalletModel(
+                    id: id, name: name,
+                    providerName: sentProviderName.isEmpty ? String(id.prefix { $0 != "/" }) : sentProviderName,
+                    tokens: tokens, sellMicros: sellMicros
+                )
+            }
+        }
+
+        /// One entry of `wallets`. `level` is the server's own verdict and is
+        /// shown as sent rather than recomputed from `used` and `limit`, so
+        /// the colour always agrees with what the server enforces. The one
+        /// exception is an expired trial: it reads `exhausted` with headroom
+        /// left, and an account that has since paid keeps receiving it, so
+        /// the views draw it as history (`isExpired`) instead of as a block.
+        public struct Wallet: Equatable, Identifiable, Sendable {
+            public enum Kind: String, Sendable { case trial, paid }
+            public enum Unit: String, Sendable {
+                case tokens
+                /// Millionths of a US dollar.
+                case microUSD = "micro_usd"
+            }
+            public enum Level: String, Sendable { case ok, warning, exhausted }
+
+            public let kind: Kind
+            public let unit: Unit
+            public let limit: Int
+            /// Can exceed `limit`.
+            public let used: Int
+            public let level: Level
+            /// `nil` for a wallet that never expires.
+            public let expiresAt: Date?
+            /// Sorted by value, largest first, by the server.
+            public let models: [WalletModel]
+            /// Usage recorded before the server tracked it per model.
+            public let untracked: Int
+
+            public var id: Kind { kind }
+
+            public func value(of model: WalletModel) -> Int {
+                unit == .tokens ? model.tokens : model.sellMicros
+            }
+
+            /// True once `expiresAt` has passed. A wallet without an expiry
+            /// never expires.
+            public func isExpired(now: Date = Date()) -> Bool {
+                Self.isExpired(expiresAt, now: now)
+            }
+
+            static func isExpired(_ expiresAt: Date?, now: Date) -> Bool {
+                expiresAt.map { $0 <= now } ?? false
+            }
+
+            /// The wallets the compact AI panel footer shows. An expired
+            /// trial no longer gates anything the account can do, and its
+            /// red bar above a healthy credit row reads as AI being blocked,
+            /// so only the License sheet keeps it.
+            public static func footerWallets(_ wallets: [Wallet], now: Date = Date()) -> [Wallet] {
+                wallets.filter { !$0.isExpired(now: now) }
+            }
+
+            /// One drawn segment of the bar and its legend row.
+            public struct Segment: Equatable, Sendable {
+                public enum Source: Equatable, Sendable {
+                    case model(WalletModel)
+                    /// Every model past the first `shownModelCount`, summed.
+                    case otherModels
+                    case untracked
+                }
+
+                public let source: Source
+                public let value: Int
+            }
+
+            /// The legend lists every model ever used on the wallet, and the
+            /// License sheet has a fixed height with scrolling off, so models
+            /// past this many share one segment.
+            public static let shownModelCount = 4
+
+            /// The largest `shownModelCount` models (the server sorts them),
+            /// one segment for the rest if any, then `untracked`, which is
+            /// always last so it keeps its own colour.
+            public var segments: [Segment] {
+                var segments = models.prefix(Self.shownModelCount).map { Segment(source: .model($0), value: value(of: $0)) }
+                let rest = models.dropFirst(Self.shownModelCount)
+                if !rest.isEmpty {
+                    segments.append(Segment(source: .otherModels, value: rest.reduce(0) { $0 + value(of: $1) }))
+                }
+                segments.append(Segment(source: .untracked, value: untracked))
+                return segments
+            }
+
+            /// Each segment's share of the bar. The bar is
+            /// `max(limit, used)` wide, so an overflowed wallet fills it
+            /// exactly instead of drawing past its end. The segments' own sum
+            /// widens it further only if it exceeds both, which keeps a
+            /// response whose parts disagree with `used` inside the bar too.
+            public static func segmentFractions(of wallet: Wallet) -> [Double] {
+                let values = wallet.segments.map(\.value)
+                let width = Double(max(wallet.limit, wallet.used, values.reduce(0) { $0 + max($1, 0) }))
+                guard width > 0 else { return values.map { _ in 0 } }
+                return values.map { Double(max($0, 0)) / width }
+            }
+
+            /// Unknown `kind`, `unit` or `level` values come from a newer
+            /// server; such a wallet is dropped rather than drawn wrongly.
+            static func parse(_ entry: [String: Any]) -> Wallet? {
+                guard let kind = (entry["kind"] as? String).flatMap(Kind.init(rawValue:)),
+                      let unit = (entry["unit"] as? String).flatMap(Unit.init(rawValue:)),
+                      let level = (entry["level"] as? String).flatMap(Level.init(rawValue:)),
+                      let limit = entry["limit"] as? Int, let used = entry["used"] as? Int
+                else { return nil }
+                return Wallet(
+                    kind: kind, unit: unit, limit: limit, used: used, level: level,
+                    expiresAt: (entry["expires_at"] as? Int).map { Date(timeIntervalSince1970: TimeInterval($0)) },
+                    models: (entry["models"] as? [[String: Any]] ?? []).compactMap(WalletModel.parse),
+                    untracked: entry["untracked"] as? Int ?? 0
+                )
+            }
+        }
+
+        /// Reads the `wallets` field; an absent or malformed field yields no
+        /// wallets, never a failed balance. A kind repeated in one response
+        /// keeps its first entry, since the views identify a wallet by kind.
+        static func parseWallets(_ field: Any?) -> [Wallet] {
+            var seen = Set<Wallet.Kind>()
+            return (field as? [[String: Any]] ?? []).compactMap(Wallet.parse).filter { seen.insert($0.kind).inserted }
+        }
 
         /// Mirrors `check_ai_allowance`'s actual gate: when a quota fallback
         /// (trial grant or admin override) is active, the account only reads
@@ -252,8 +398,15 @@ public final class AIPanelController {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             guard let (data, response) = try? await URLSession.shared.data(for: request),
                   let http = response as? HTTPURLResponse, http.statusCode == 200,
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let plan = object["plan"] as? String,
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return nil }
+            return parse(object)
+        }
+
+        /// Reads a decoded `GET /v1/ai/balance` body, or nil when a field
+        /// every server version sends is missing.
+        static func parse(_ object: [String: Any]) -> Balance? {
+            guard let plan = object["plan"] as? String,
                   let quotaObject = object["token_quota"] as? [String: Any],
                   let quotaUsed = quotaObject["used"] as? Int,
                   let quotaLimit = quotaObject["limit"] as? Int,
@@ -271,7 +424,8 @@ public final class AIPanelController {
                 // Default mirrors the old (buggy) `plan == "trial"` heuristic
                 // this replaces — only reachable talking to a backend that
                 // predates this field.
-                quotaFallbackActive: object["quota_fallback_active"] as? Bool ?? (plan == "trial")
+                quotaFallbackActive: object["quota_fallback_active"] as? Bool ?? (plan == "trial"),
+                wallets: parseWallets(object["wallets"])
             )
         }
     }
