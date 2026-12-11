@@ -871,3 +871,4 @@
 "%@ of %@ used" = "%1$@ of %2$@ used";
 "%@/%@ tokens used" = "%1$@/%2$@ tokens used";
 "Other models" = "Other models";
+"%@/%@ used" = "%1$@/%2$@ used";

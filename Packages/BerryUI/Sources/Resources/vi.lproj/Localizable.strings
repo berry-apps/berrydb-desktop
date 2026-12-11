@@ -871,3 +871,4 @@
 "%@ of %@ used" = "Đã dùng %1$@ trên %2$@";
 "%@/%@ tokens used" = "Đã dùng %1$@/%2$@ token";
 "Other models" = "Mô hình khác";
+"%@/%@ used" = "Đã dùng %1$@/%2$@";

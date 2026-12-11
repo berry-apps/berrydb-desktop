@@ -11,13 +11,16 @@ struct WalletUsageBar: View {
     typealias Wallet = AIPanelController.Balance.Wallet
 
     let wallet: Wallet
-    /// Lists each model with its value under the bar. The AI panel footer
-    /// has no room for it and shows the same list as a tooltip instead.
+    /// Lists each model with its value under the bar, the expiry and full
+    /// figures in the header. Without it, the header fits one line of the
+    /// AI panel at its 300pt minimum width: no expiry, compact token
+    /// figures, and the details in the tooltip instead.
     var showsLegend = false
 
-    /// Segment colours by model position. Green, yellow, orange and red are
-    /// left out because they would read as a `level`.
-    nonisolated static let modelPalette: [Color] = [.blue, .purple, .teal, .pink, .indigo, .cyan, .brown]
+    /// Segment colours by model position. Green, mint, yellow, orange, red
+    /// and pink are left out because they read as a `level` (pink renders
+    /// close to the exhausted red), and grey marks untracked usage.
+    nonisolated static let modelPalette: [Color] = [.blue, .purple, .teal, .indigo, .cyan, .brown]
 
     nonisolated static func color(for level: Wallet.Level) -> Color {
         switch level {
@@ -67,13 +70,28 @@ struct WalletUsageBar: View {
         }
     }
 
-    nonisolated static func usageSummary(of wallet: Wallet) -> String {
-        let used = formatted(wallet.used, in: wallet.unit)
-        let limit = formatted(wallet.limit, in: wallet.unit)
-        switch wallet.unit {
-        case .tokens: return L("\(used)/\(limit) tokens used")
-        case .microUSD: return L("\(used) of \(limit) used")
+    /// `compact` abbreviates token figures with the locale's compact
+    /// notation ("850K/1M used"); full seven-digit figures wrap the AI
+    /// panel footer onto two lines. Dollar figures are short already.
+    nonisolated static func usageSummary(of wallet: Wallet, compact: Bool = false) -> String {
+        switch (wallet.unit, compact) {
+        case (.tokens, true):
+            let used = wallet.used.formatted(.number.notation(.compactName))
+            let limit = wallet.limit.formatted(.number.notation(.compactName))
+            return L("\(used)/\(limit) used")
+        case (.tokens, false):
+            return L("\(formatted(wallet.used, in: .tokens))/\(formatted(wallet.limit, in: .tokens)) tokens used")
+        case (.microUSD, _):
+            return L("\(formatted(wallet.used, in: .microUSD)) of \(formatted(wallet.limit, in: .microUSD)) used")
         }
+    }
+
+    /// Full figures, the expiry if any, then the legend rows, so the
+    /// compact footer loses no detail.
+    nonisolated static func tooltip(of wallet: Wallet, now: Date = Date()) -> String {
+        let header = [usageSummary(of: wallet)] + (wallet.expiresAt.map { [expiryText($0, now: now)] } ?? [])
+        let rows = legendEntries(of: wallet).map { "\($0.label): \($0.value)" }
+        return ([header.joined(separator: " · ")] + rows).joined(separator: "\n")
     }
 
     /// Label and value per segment, in segment order. An empty untracked
@@ -117,7 +135,7 @@ struct WalletUsageBar: View {
                 legend
             }
         }
-        .help(Self.legendEntries(of: wallet).map { "\($0.label): \($0.value)" }.joined(separator: "\n"))
+        .help(Self.tooltip(of: wallet))
     }
 
     /// The header and bar read as one accessibility element; the legend rows
@@ -130,15 +148,16 @@ struct WalletUsageBar: View {
                     .frame(width: 6, height: 6)
                 Text(Self.title(of: wallet)).fontWeight(.medium)
                 Spacer()
-                if let expiresAt = wallet.expiresAt {
+                if showsLegend, let expiresAt = wallet.expiresAt {
                     Text(Self.expiryText(expiresAt))
                         .foregroundStyle(.secondary)
                 }
-                Text(Self.usageSummary(of: wallet))
+                Text(Self.usageSummary(of: wallet, compact: !showsLegend))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
             .font(.caption2)
+            .lineLimit(showsLegend ? nil : 1)
             bar
         }
         .accessibilityElement(children: .ignore)

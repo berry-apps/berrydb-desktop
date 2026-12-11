@@ -277,6 +277,46 @@ extension AIPanelControllerBalanceTests {
                 == L("\(500.formatted(.number))/\(1_000.formatted(.number)) tokens used"))
         }
 
+        @Test func compactTokenSummaryAbbreviatesBothFigures() {
+            let wallet = Self.wallet(used: 850_000, limit: 1_000_000, models: [], untracked: 0)
+            let used = 850_000.formatted(.number.notation(.compactName))
+            let limit = 1_000_000.formatted(.number.notation(.compactName))
+            #expect(used.contains("850"))
+            #expect(!limit.contains("000"))
+            #expect(WalletUsageBar.usageSummary(of: wallet, compact: true) == L("\(used)/\(limit) used"))
+            // The sheet keeps full figures.
+            #expect(WalletUsageBar.usageSummary(of: wallet)
+                == L("\(850_000.formatted(.number))/\(1_000_000.formatted(.number)) tokens used"))
+        }
+
+        @Test func compactTokenSummaryStaysShortWhenOverflowed() {
+            let wallet = Self.wallet(used: 1_000_200, limit: 1_000_000, models: [], untracked: 0)
+            let summary = WalletUsageBar.usageSummary(of: wallet, compact: true)
+            #expect(!summary.contains("000"))
+            #expect(summary.count < 20)
+        }
+
+        @Test func compactDollarSummaryIsUnchanged() {
+            let paid = Wallet(kind: .paid, unit: .microUSD, limit: 10_000_000, used: 2_500_000, level: .ok, expiresAt: nil, models: [], untracked: 0)
+            #expect(WalletUsageBar.usageSummary(of: paid, compact: true) == WalletUsageBar.usageSummary(of: paid))
+        }
+
+        @Test func theTooltipCarriesTheExpiryTheFooterOmits() {
+            let now = Date(timeIntervalSince1970: 1_800_000_000)
+            let expiresAt = now.addingTimeInterval(86_400 * 30)
+            let wallet = Self.expiring(expiresAt, level: .ok)
+            #expect(WalletUsageBar.tooltip(of: wallet, now: now).contains(WalletUsageBar.expiryText(expiresAt, now: now)))
+        }
+
+        @Test func modelPaletteHasNoLevelLikeColours() {
+            let palette = WalletUsageBar.modelPalette
+            #expect(palette.count >= 6)
+            #expect(Set(palette.map(\.description)).count == palette.count)
+            for levelLike: Color in [.green, .yellow, .orange, .red, .pink, .mint, .gray] {
+                #expect(!palette.contains(levelLike))
+            }
+        }
+
         @Test func decodesBalanceWithoutWallets() throws {
             let balance = try #require(Balance.parse(try Self.object(Self.legacyJSON)))
             #expect(balance.wallets.isEmpty)
