@@ -287,15 +287,27 @@ public final class LicenseManager {
         LicenseKeychain.readToken()
     }
 
-    /// Records a pending deletion reported by a call made outside this
-    /// manager, such as the AI balance poll.
-    public func notePendingDeletion(purgeAt: Date?) {
-        pendingDeletion = PendingDeletion(purgeAt: purgeAt)
+    /// Records what a bearer call made outside this manager learned about
+    /// the account: `pending` when it was answered with the pending-deletion
+    /// body, nil when it succeeded. A success clears the pending state only
+    /// for the stored token, because a deletion cancelled on another Mac or
+    /// by support restores that token without any call through this manager,
+    /// while a success for the development fallback token says nothing
+    /// about this account.
+    public func noteAccountState(
+        _ pending: PendingDeletion?, answeredFor token: String,
+        storedToken: String? = LicenseManager.storedToken()
+    ) {
+        if let pending {
+            pendingDeletion = pending
+        } else if pendingDeletion != nil, token == storedToken {
+            pendingDeletion = nil
+        }
     }
 
     func notePendingDeletion(_ error: APIError) {
         guard error.isAccountPendingDeletion else { return }
-        notePendingDeletion(purgeAt: error.purgeDate)
+        pendingDeletion = PendingDeletion(purgeAt: error.purgeDate)
     }
 
     /// After a cancelled deletion: drops the pending state and fetches a

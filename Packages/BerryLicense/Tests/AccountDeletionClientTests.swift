@@ -187,9 +187,31 @@ struct PendingDeletionLicenseManagerTests {
         #expect(manager.pendingDeletion == nil)
     }
 
-    @Test func aPurgeDateReportedFromOutsideIsRecorded() {
-        let manager = LicenseManager(client: LicenseClient(baseURL: URL(string: "https://example.invalid")!))
-        manager.notePendingDeletion(purgeAt: Date(timeIntervalSince1970: 1_800_000_000))
-        #expect(manager.pendingDeletion?.purgeAt == Date(timeIntervalSince1970: 1_800_000_000))
+    private func idleManager() -> LicenseManager {
+        LicenseManager(client: LicenseClient(baseURL: URL(string: "https://example.invalid")!))
+    }
+
+    private static let pending = PendingDeletion(purgeAt: Date(timeIntervalSince1970: 1_800_000_000))
+
+    @Test func aPendingAnswerFromOutsideIsRecorded() {
+        let manager = idleManager()
+        manager.noteAccountState(Self.pending, answeredFor: "stored-token", storedToken: "stored-token")
+        #expect(manager.pendingDeletion == Self.pending)
+    }
+
+    /// A deletion cancelled on another Mac restores this token without any
+    /// call through this manager; the next successful poll is the signal.
+    @Test func aSuccessForTheStoredTokenClearsThePendingState() {
+        let manager = idleManager()
+        manager.noteAccountState(Self.pending, answeredFor: "stored-token", storedToken: "stored-token")
+        manager.noteAccountState(nil, answeredFor: "stored-token", storedToken: "stored-token")
+        #expect(manager.pendingDeletion == nil)
+    }
+
+    @Test func aSuccessForAnotherTokenKeepsThePendingState() {
+        let manager = idleManager()
+        manager.noteAccountState(Self.pending, answeredFor: "stored-token", storedToken: "stored-token")
+        manager.noteAccountState(nil, answeredFor: "dev-token", storedToken: "stored-token")
+        #expect(manager.pendingDeletion == Self.pending)
     }
 }

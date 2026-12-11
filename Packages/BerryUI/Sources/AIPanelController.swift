@@ -395,11 +395,12 @@ public final class AIPanelController {
         /// shape rather than duplicating the parsing.
         ///
         /// This poll is often the first call to meet a 401 for an account
-        /// scheduled for deletion, so that answer's purge date goes to
-        /// `onPendingDeletion`.
+        /// scheduled for deletion, and the first to succeed again once the
+        /// deletion is cancelled elsewhere, so `onAccountState` gets the
+        /// pending answer, or nil on success.
         public static func fetch(
             token: String, backendURL: URL,
-            onPendingDeletion: (@Sendable (Date?) async -> Void)? = nil
+            onAccountState: (@Sendable (PendingDeletion?) async -> Void)? = nil
         ) async -> Balance? {
             var request = URLRequest(url: backendURL.appendingPathComponent("v1/ai/balance"))
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -409,13 +410,14 @@ public final class AIPanelController {
             guard http.statusCode == 200,
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             else {
-                if http.statusCode == 401, let onPendingDeletion,
+                if http.statusCode == 401, let onAccountState,
                    let apiError = try? JSONDecoder().decode(APIError.self, from: data),
                    apiError.isAccountPendingDeletion {
-                    await onPendingDeletion(apiError.purgeDate)
+                    await onAccountState(PendingDeletion(purgeAt: apiError.purgeDate))
                 }
                 return nil
             }
+            await onAccountState?(nil)
             return parse(object)
         }
 
@@ -784,8 +786,8 @@ public final class AIPanelController {
         self.backendURL = backendURL
         self.store = store
         self.fetchBalance = { token, backendURL in
-            await Balance.fetch(token: token, backendURL: backendURL) { purgeAt in
-                await license.notePendingDeletion(purgeAt: purgeAt)
+            await Balance.fetch(token: token, backendURL: backendURL) { pending in
+                await license.noteAccountState(pending, answeredFor: token)
             }
         }
         // Nothing else purges `ai_pending_interaction` rows past their

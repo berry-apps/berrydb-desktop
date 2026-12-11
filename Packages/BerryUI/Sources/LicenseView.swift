@@ -114,7 +114,7 @@ struct LicenseView: View {
         guard let token = LicenseManager.apiToken() else { return }
         guard let fetched = await AIPanelController.Balance.fetch(
             token: token, backendURL: LicenseManager.backendURL(),
-            onPendingDeletion: { [license] purgeAt in await license.notePendingDeletion(purgeAt: purgeAt) }
+            onAccountState: { [license] pending in await license.noteAccountState(pending, answeredFor: token) }
         ) else { return }
         balance = fetched
     }
