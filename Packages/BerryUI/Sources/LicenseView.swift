@@ -15,7 +15,6 @@ struct LicenseView: View {
     @State private var trialEmail = ""
     @State private var working: WorkingAction?
     @State private var isAddingCredit = false
-    @State private var customTopupAmount = ""
     @State private var balance: AIPanelController.Balance?
 
     /// Seeded from the AI panel's own already-cached balance (when there is
@@ -290,13 +289,12 @@ struct LicenseView: View {
         }
     }
 
-    private static let topupPresetsCents = [200, 500, 1000, 2000]
+    /// The only top-up amounts offered. The server accepts any amount from its
+    /// configured minimum, but checkout is sold as these fixed packs.
+    static let topupPresetsCents = [499, 999, 1999, 4999, 9999]
 
- /// pay-as-you-go AI credit — presets plus a free-form amount
-    /// (min $2, enforced server-side against the admin-configured minimum).
-    /// Tapping a preset opens its checkout immediately, mirroring the old
-    /// single-tap "Subscribe" button; the custom field needs its own
-    /// confirm since the amount isn't known ahead of a tap.
+    /// Pay-as-you-go AI credit as fixed packs. Tapping a pack opens its
+    /// checkout immediately, mirroring the old single-tap "Subscribe" button.
     private var addCreditSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(L("Add AI credit")).font(.subheadline).fontWeight(.semibold)
@@ -307,18 +305,11 @@ struct LicenseView: View {
 
             HStack(spacing: 6) {
                 ForEach(Self.topupPresetsCents, id: \.self) { cents in
-                    Button(formattedUSD(cents)) { startTopup(amountCents: cents) }
+                    Button(Self.formattedUSD(cents)) { startTopup(amountCents: cents) }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(isAddingCredit || license.isAwaitingTopup)
                 }
-                TextField(L("Custom amount"), text: $customTopupAmount)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 90)
-                Button(L("Add Credit")) { startTopup(amountCents: customTopupAmountCents) }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(isAddingCredit || license.isAwaitingTopup || customTopupAmountCents < 200)
             }
 
             if isAddingCredit || license.isAwaitingTopup {
@@ -430,12 +421,9 @@ struct LicenseView: View {
         }
     }
 
-    private var customTopupAmountCents: Int {
-        Int(((Double(customTopupAmount) ?? 0) * 100).rounded())
-    }
-
-    private func formattedUSD(_ cents: Int) -> String {
-        "$\(cents / 100)"
+    /// Whole cents as a dollar price with two decimals, e.g. 499 as "$4.99".
+    static func formattedUSD(_ cents: Int) -> String {
+        "$\(cents / 100).\(String(format: "%02d", cents % 100))"
     }
 
     /// Opens a Paddle checkout for `amountCents` and starts polling for the
