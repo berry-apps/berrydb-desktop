@@ -28,6 +28,16 @@ public enum LicenseStatus: Equatable, Sendable {
     }
 }
 
+/// An account the server will purge at `purgeAt` unless the deletion is
+/// cancelled first. `purgeAt` is nil when the answer carried no date.
+public struct PendingDeletion: Equatable, Sendable {
+    public let purgeAt: Date?
+
+    public init(purgeAt: Date?) {
+        self.purgeAt = purgeAt
+    }
+}
+
 /// Named paid capabilities carried in the license blob's `entitlements`
 /// Strings match what berrydb-backend signs.
 public enum LicenseFeature {
@@ -52,6 +62,10 @@ public final class LicenseManager {
     public private(set) var status: LicenseStatus = .none
     public private(set) var payload: LicensePayload?
     public private(set) var lastError: String?
+    /// Set when the server answers that this account is scheduled for
+    /// deletion. The stored token and blob are kept: a cancelled deletion
+    /// makes the same token valid again.
+    public private(set) var pendingDeletion: PendingDeletion?
 
     private let publicKey: Curve25519.Signing.PublicKey
     private let client: LicenseClient
@@ -142,6 +156,7 @@ public final class LicenseManager {
                     payload = verified
                     status = Self.status(for: verified)
                     lastError = nil
+                    pendingDeletion = nil
                     return
                 }
                 // Not credited yet — keep waiting (unless this was the last attempt).
@@ -149,6 +164,7 @@ public final class LicenseManager {
                     try? await Task.sleep(nanoseconds: pollSeconds * 1_000_000_000)
                 }
             } catch {
+                if let apiError = error as? APIError { notePendingDeletion(apiError) }
                 lastError = (error as? APIError)?.code ?? error.localizedDescription
                 return
             }
@@ -173,6 +189,7 @@ public final class LicenseManager {
             let response = try await client.topup(amountCents: amountCents, token: token)
             return URL(string: response.checkoutURL)
         } catch let error as APIError {
+            notePendingDeletion(error)
             lastError = error.code
             return nil
         } catch {
@@ -200,8 +217,10 @@ public final class LicenseManager {
             payload = verified
             status = Self.status(for: verified)
             lastError = nil
+            pendingDeletion = nil
         } catch {
             // no_subscription / transport — keep the current offline status.
+            if let apiError = error as? APIError { notePendingDeletion(apiError) }
         }
     }
 
@@ -226,8 +245,17 @@ public final class LicenseManager {
     /// `status` showing whatever it was before this call.
     public func refreshNow() async {
         guard let token = LicenseKeychain.readToken() else { return }
+        await refresh(token: token)
+    }
+
+    func refresh(token: String) async {
         await run({ try await self.client.refresh(token: token) }, clearOnDefinitiveRejection: true)
     }
+
+    /// Replaces `clear()` when a refresh is definitively rejected, so a test
+    /// can observe the rejection without deleting the Keychain token and
+    /// license file of whoever runs it.
+    var clearOnRejection: (() -> Void)?
 
     nonisolated static func shouldRefresh(exp: Int64, window: TimeInterval, now: Date = Date()) -> Bool {
         Double(exp) - now.timeIntervalSince1970 <= window
@@ -253,12 +281,42 @@ public final class LicenseManager {
         payload != nil || LicenseKeychain.readToken() != nil
     }
 
+    /// The Keychain token, without `apiToken()`'s development fallback, for
+    /// calls that act on the signed-in account itself.
+    public nonisolated static func storedToken() -> String? {
+        LicenseKeychain.readToken()
+    }
+
+    /// Records a pending deletion reported by a call made outside this
+    /// manager, such as the AI balance poll.
+    public func notePendingDeletion(purgeAt: Date?) {
+        pendingDeletion = PendingDeletion(purgeAt: purgeAt)
+    }
+
+    func notePendingDeletion(_ error: APIError) {
+        guard error.isAccountPendingDeletion else { return }
+        notePendingDeletion(purgeAt: error.purgeDate)
+    }
+
+    /// After a cancelled deletion: drops the pending state and fetches a
+    /// fresh blob. A token still stored here works again, so it refreshes;
+    /// without one, the device lookup returns the restored token.
+    public func resyncAfterRestoredAccount() async {
+        pendingDeletion = nil
+        if Self.storedToken() != nil {
+            await refreshNow()
+        } else {
+            await syncFromBackend()
+        }
+    }
+
     /// Removes the installed license (sign out / deactivate locally).
     public func clear() {
         try? FileManager.default.removeItem(at: Self.blobURL())
         LicenseKeychain.deleteToken()
         payload = nil
         status = .none
+        pendingDeletion = nil
     }
 
     private func run(
@@ -277,10 +335,14 @@ public final class LicenseManager {
             LicenseKeychain.saveToken(response.apiToken)
             payload = verified
             status = Self.status(for: verified)
+            pendingDeletion = nil
         } catch let error as APIError {
             lastError = error.code
+            // Not a definitive rejection: the account can still be restored
+            // until its purge date, and the restore reuses this token.
+            notePendingDeletion(error)
             if clearOnDefinitiveRejection, Self.isDefinitiveRejection(error) {
-                clear()
+                if let clearOnRejection { clearOnRejection() } else { clear() }
             }
         } catch let error as LicenseVerifyError {
             // A stable code, same convention as APIError.code above — the
