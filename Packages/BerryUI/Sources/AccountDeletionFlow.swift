@@ -130,6 +130,9 @@ final class AccountDeletionFlow {
         guard mode == .cancel, !isWorking else { return }
         code = ""
         errorMessage = nil
+        // The server limits live codes per email, so another address may
+        // request one at once.
+        cancelCodeSentAt = nil
         phase = .start
     }
 

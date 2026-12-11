@@ -326,6 +326,24 @@ struct AccountDeletionFlowTests {
         #expect(log.requests.count == 2)
     }
 
+    /// The server limits live cancel codes per email, so a changed address
+    /// can request one at once.
+    @Test func changingTheEmailAllowsANewCancelCodeAtOnce() async {
+        let log = RequestLog()
+        let flow = makeFlow(.cancel, email: "a@example.com", log: log) { _ in
+            (200, #"{"status":"code_sent_if_pending","message":"sent if pending"}"#)
+        }
+        let sentAt = Date(timeIntervalSince1970: 1_800_000_000)
+        await flow.requestCode(now: sentAt)
+
+        flow.changeEmail()
+        flow.email = "b@example.com"
+        await flow.requestCode(now: sentAt.addingTimeInterval(60))
+
+        #expect(log.requests.map { $0.body["email"] } == ["a@example.com", "b@example.com"])
+        #expect(flow.phase == .codeSent)
+    }
+
     @Test func aDeletionCodeCanBeResentAtOnce() async {
         let flow = makeFlow(.delete) { _ in codeSent }
         await flow.requestCode()
@@ -413,6 +431,15 @@ struct AccountDeletionStringsTests {
             #expect(vietnamese != key)
             #expect(vietnamese.contains("%@") == key.contains("%@"))
         }
+    }
+
+    /// Add Credit is hidden while a deletion is pending, so the top-up
+    /// status card stops pointing to it.
+    @MainActor
+    @Test func theTopupCardDropsTheTopUpHintWhileADeletionIsPending() {
+        #expect(LicenseView.topupStatusDetail(pendingDeletion: true) == L("Pay-as-you-go AI credit."))
+        #expect(LicenseView.topupStatusDetail(pendingDeletion: false) == L("Pay-as-you-go — top up any time below."))
+        #expect(localized("Pay-as-you-go AI credit.", in: "vi") == "Số dư AI trả theo mức dùng.")
     }
 
     @Test func thePendingCodesNeverShowRaw() {

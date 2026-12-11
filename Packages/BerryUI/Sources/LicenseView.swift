@@ -206,11 +206,19 @@ struct LicenseView: View {
         // authorizing indefinitely — "Active — 3650 days remaining" would
         // read as an obvious bug, not a feature.
         case .active(let plan, let days):
-            plan == "topup" ? L("Pay-as-you-go — top up any time below.") : L("Active — \(days) days remaining.")
+            plan == "topup"
+                ? Self.topupStatusDetail(pendingDeletion: license.pendingDeletion != nil)
+                : L("Active — \(days) days remaining.")
         case .grace(_, let over): L("Expired \(over) days ago. You're in the grace period — renew soon.")
         case .trialExpired: L("Your free trial has ended. Add AI credit below, or activate a license key, to keep using AI.")
         case .fallback(let version): L("Running local-only features of \(version). AI is off.")
         }
+    }
+
+    /// Add Credit is hidden while a deletion is pending, so the card does
+    /// not point to it then.
+    static func topupStatusDetail(pendingDeletion: Bool) -> String {
+        pendingDeletion ? L("Pay-as-you-go AI credit.") : L("Pay-as-you-go — top up any time below.")
     }
 
     private var activateSection: some View {
