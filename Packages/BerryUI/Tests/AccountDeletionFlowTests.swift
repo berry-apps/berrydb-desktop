@@ -88,7 +88,7 @@ private let pendingBody = #"{"error":"account_pending_deletion","code":"account_
 /// What the flow did through its injected closures.
 @MainActor
 private final class Effects {
-    var signOuts = 0
+    var markedPurgeDates: [Date] = []
     var resyncs = 0
 }
 
@@ -114,13 +114,15 @@ struct AccountDeletionFlowTests {
             email: email,
             client: LicenseClient(baseURL: URL(string: "https://\(host)")!, session: session),
             token: { token },
-            signOut: { effects.signOuts += 1 },
+            markPending: { effects.markedPurgeDates.append($0) },
             resync: { effects.resyncs += 1 },
             isSignedIn: { signedInAfterResync }
         )
     }
 
-    @Test func deletingSendsTheStoredTokenThenSignsOutWithThePurgeDate() async {
+    /// The token is kept for the cancel, so confirming only records the
+    /// pending state; nothing signs this Mac out.
+    @Test func deletingSendsTheStoredTokenThenMarksThePurgeDate() async {
         let log = RequestLog()
         let effects = Effects()
         let flow = makeFlow(.delete, log: log, effects: effects) { path in
@@ -129,12 +131,12 @@ struct AccountDeletionFlowTests {
 
         await flow.requestCode()
         #expect(flow.phase == .codeSent)
-        #expect(effects.signOuts == 0)
+        #expect(effects.markedPurgeDates.isEmpty)
         flow.code = "123 456"
         await flow.confirm()
 
         #expect(flow.phase == .deleted(purgeAt: Date(timeIntervalSince1970: 1_800_000_000)))
-        #expect(effects.signOuts == 1)
+        #expect(effects.markedPurgeDates == [Date(timeIntervalSince1970: 1_800_000_000)])
         #expect(flow.errorMessage == nil)
         let requests = log.requests
         #expect(requests.map(\.path) == ["/v1/account/deletion/code", "/v1/account/deletion/confirm"])
@@ -165,7 +167,7 @@ struct AccountDeletionFlowTests {
     }
 
     @Test(arguments: [
-        ("invalid_code", "The code is not correct. Check the latest email and try again."),
+        ("invalid_code", "The code is not correct. Check the latest email and try again, or send a new code."),
         ("code_expired", "The code has expired. Send a new code."),
         ("too_many_attempts", "Too many wrong codes. Try again later."),
     ])
@@ -181,7 +183,7 @@ struct AccountDeletionFlowTests {
 
         #expect(flow.errorMessage == L(String.LocalizationValue(message)))
         #expect(flow.phase == .codeSent)
-        #expect(effects.signOuts == 0)
+        #expect(effects.markedPurgeDates.isEmpty)
     }
 
     @Test(arguments: [
@@ -215,13 +217,13 @@ struct AccountDeletionFlowTests {
 
         let purgeAt = Date(timeIntervalSince1970: 1_800_000_000)
         #expect(flow.errorMessage == L("This account is already scheduled for deletion on \(accountDeletionDateText(purgeAt))."))
-        #expect(effects.signOuts == 0)
+        #expect(effects.markedPurgeDates.isEmpty)
     }
 
     @Test func cancellingSendsTheEmailWithoutATokenThenResyncs() async {
         let log = RequestLog()
         let effects = Effects()
-        let flow = makeFlow(.cancel, email: " owner@example.com ", log: log, effects: effects) { path in
+        let flow = makeFlow(.cancel, email: " owner@example.com\n", log: log, effects: effects) { path in
             path.hasSuffix("/confirm")
                 ? (200, #"{"status":"restored"}"#)
                 : (200, #"{"status":"code_sent_if_pending","message":"sent if pending"}"#)
@@ -233,7 +235,7 @@ struct AccountDeletionFlowTests {
 
         #expect(flow.phase == .restored(signedIn: true))
         #expect(effects.resyncs == 1)
-        #expect(effects.signOuts == 0)
+        #expect(effects.markedPurgeDates.isEmpty)
         let requests = log.requests
         #expect(requests.map(\.path) == ["/v1/account/deletion/cancel/code", "/v1/account/deletion/cancel/confirm"])
         #expect(requests.allSatisfy { $0.authorization == nil })
@@ -283,6 +285,53 @@ struct AccountDeletionFlowTests {
         #expect(flow.phase == .codeSent)
     }
 
+    /// The cancel lockouts can be caused by a stranger, so they name support.
+    /// `rate_limited` on the confirm counts attempts, not code requests.
+    @Test(arguments: [
+        ("too_many_attempts", true, "Too many wrong codes. Try again later, or contact support at info@berryhub.app."),
+        ("rate_limited", true, "Too many attempts. Try again later, or contact support at info@berryhub.app."),
+        ("rate_limited", false, "Too many codes were requested. Try again later, or contact support at info@berryhub.app."),
+    ])
+    func aCancelLockoutNamesSupport(code: String, onConfirm: Bool, message: String) async {
+        let flow = makeFlow(.cancel, email: "owner@example.com") { path in
+            let refused = (429, #"{"code":"\#(code)","message":"server text"}"#)
+            if path.hasSuffix("/confirm") { return refused }
+            return onConfirm ? (200, #"{"status":"code_sent_if_pending","message":"sent if pending"}"#) : refused
+        }
+        await flow.requestCode()
+        if onConfirm {
+            flow.code = "654321"
+            await flow.confirm()
+        }
+
+        #expect(flow.errorMessage == L(String.LocalizationValue(message)))
+    }
+
+    /// While a cancel code is live the server sends no new one, so Resend
+    /// waits out the code's 15 minutes.
+    @Test func resendingACancelCodeWaitsForTheCodeToExpire() async {
+        let log = RequestLog()
+        let flow = makeFlow(.cancel, email: "owner@example.com", log: log) { _ in
+            (200, #"{"status":"code_sent_if_pending","message":"sent if pending"}"#)
+        }
+        let sentAt = Date(timeIntervalSince1970: 1_800_000_000)
+
+        await flow.requestCode(now: sentAt)
+        #expect(!flow.canResend(now: sentAt.addingTimeInterval(14 * 60)))
+        await flow.requestCode(now: sentAt.addingTimeInterval(14 * 60))
+        #expect(log.requests.count == 1)
+
+        #expect(flow.canResend(now: sentAt.addingTimeInterval(15 * 60)))
+        await flow.requestCode(now: sentAt.addingTimeInterval(15 * 60))
+        #expect(log.requests.count == 2)
+    }
+
+    @Test func aDeletionCodeCanBeResentAtOnce() async {
+        let flow = makeFlow(.delete) { _ in codeSent }
+        await flow.requestCode()
+        #expect(flow.canResend())
+    }
+
     @Test func aFailedCancelNamesEveryCauseAndDoesNotResync() async {
         let effects = Effects()
         let flow = makeFlow(.cancel, email: "owner@example.com", effects: effects) { path in
@@ -321,7 +370,7 @@ struct AccountDeletionStringsTests {
     private static let keys = [
         "Delete Account…", "Cancel a Pending Deletion…", "Cancel Deletion…",
         "This account is scheduled for deletion on %@.", "This account is scheduled for deletion.",
-        "This account is not available.",
+        "This account is not available. If a deletion is pending for this account, it can be cancelled below.",
         "Delete Account", "Cancel Account Deletion", "Cancel Deletion", "Send Code", "Resend Code", "6-digit code",
         "Deleting the account:",
         "Access stops immediately on every device.",
@@ -335,10 +384,14 @@ struct AccountDeletionStringsTests {
         "Enter the code from the email.",
         "Enter the email address of the account. If a deletion is pending for it, a code is sent there.",
         "If a deletion is pending for this email, a code has been sent to it. Enter the code.",
-        "The account is scheduled for deletion. Access has stopped on every device, and this Mac is signed out.",
+        "The account is scheduled for deletion, and access has stopped on every device, this Mac included.",
+        "A new code can be sent only after this one expires, 15 minutes after it was sent.",
+        "Too many wrong codes. Try again later, or contact support at info@berryhub.app.",
+        "Too many attempts. Try again later, or contact support at info@berryhub.app.",
+        "Too many codes were requested. Try again later, or contact support at info@berryhub.app.",
         "The account data will be deleted on %@. Until then, the deletion can be cancelled from the License window with the account's email address.",
         "The deletion is cancelled and the account is kept.",
-        "The code is not correct. Check the latest email and try again.",
+        "The code is not correct. Check the latest email and try again, or send a new code.",
         "The code is not valid. It may be wrong or expired, or no deletion is pending for this email.",
         "The code has expired. Send a new code.",
         "Too many wrong codes. Try again later.",
@@ -364,6 +417,6 @@ struct AccountDeletionStringsTests {
 
     @Test func thePendingCodesNeverShowRaw() {
         #expect(licenseErrorMessage("account_pending_deletion") == L("This account is scheduled for deletion."))
-        #expect(licenseErrorMessage("account_unavailable") == L("This account is not available."))
+        #expect(licenseErrorMessage("account_unavailable") == L("This account is not available. If a deletion is pending for this account, it can be cancelled below."))
     }
 }

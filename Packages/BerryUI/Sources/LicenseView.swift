@@ -251,7 +251,7 @@ struct LicenseView: View {
                         .textFieldStyle(.roundedBorder)
                     Button {
                         beginWork(.trial)
-                        Task { await finishWork { await license.startTrial(email: trialEmail.trimmingCharacters(in: .whitespaces)) } }
+                        Task { await finishWork { await license.startTrial(email: trialEmail.trimmingCharacters(in: .whitespacesAndNewlines)) } }
                     } label: {
                         if working == .trial {
                             ProgressView().controlSize(.small)
@@ -259,7 +259,7 @@ struct LicenseView: View {
                             Label(L("Start Free Trial"), systemImage: "gift")
                         }
                     }
-                    .disabled(working != nil || !trialEmail.trimmingCharacters(in: .whitespaces).contains("@"))
+                    .disabled(working != nil || !trialEmail.trimmingCharacters(in: .whitespacesAndNewlines).contains("@"))
                 }
                 // Apple Intelligence access is additional, not a replacement
                 // for the real trial above — a Mac that has it still needs a
@@ -269,11 +269,11 @@ struct LicenseView: View {
                 if AppleFoundationProvider.isAvailable() {
                     HStack {
                         Button {
-                            AppleIntelligenceAccess.grant(email: trialEmail.trimmingCharacters(in: .whitespaces))
+                            AppleIntelligenceAccess.grant(email: trialEmail.trimmingCharacters(in: .whitespacesAndNewlines))
                         } label: {
                             Label(L("Use Free On-Device Instead"), systemImage: "apple.intelligence")
                         }
-                        .disabled(!trialEmail.trimmingCharacters(in: .whitespaces).contains("@"))
+                        .disabled(!trialEmail.trimmingCharacters(in: .whitespacesAndNewlines).contains("@"))
                         Text(L("This Mac supports Apple Intelligence — skip the trial and run AI on-device for free."))
                             .font(.caption2).foregroundStyle(.secondary)
                     }
@@ -524,7 +524,7 @@ struct LicenseView: View {
             email: license.payload?.email ?? "",
             client: LicenseClient(baseURL: LicenseManager.backendURL()),
             token: { LicenseManager.storedToken() },
-            signOut: { signOut() },
+            markPending: { [license] purgeAt in license.markPendingDeletion(purgeAt: purgeAt) },
             resync: { [license] in await license.resyncAfterRestoredAccount() },
             isSignedIn: { [license] in license.canSignOut }
         )

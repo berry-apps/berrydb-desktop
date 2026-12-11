@@ -257,6 +257,10 @@ public final class LicenseManager {
     /// license file of whoever runs it.
     var clearOnRejection: (() -> Void)?
 
+    /// Replaces writing the blob file and the Keychain token after a
+    /// successful activation or refresh, for the same reason.
+    var persistInstalled: ((_ blob: String, _ token: String) -> Void)?
+
     nonisolated static func shouldRefresh(exp: Int64, window: TimeInterval, now: Date = Date()) -> Bool {
         Double(exp) - now.timeIntervalSince1970 <= window
     }
@@ -310,13 +314,26 @@ public final class LicenseManager {
         pendingDeletion = PendingDeletion(purgeAt: error.purgeDate)
     }
 
+    /// Records a deletion this Mac confirmed. The suspended token stays in
+    /// the Keychain: a cancel restores exactly the tokens the deletion
+    /// suspended, and a top-up account has no other way back to its credit
+    /// (the device lookup only finds accounts with a license key, and a new
+    /// trial for an ended trial is issued already expired).
+    public func markPendingDeletion(purgeAt: Date) {
+        pendingDeletion = PendingDeletion(purgeAt: purgeAt)
+    }
+
     /// After a cancelled deletion: drops the pending state and fetches a
-    /// fresh blob. A token still stored here works again, so it refreshes;
-    /// without one, the device lookup returns the restored token.
+    /// fresh blob. A token still stored here works again, so it refreshes
+    /// with it; without one, only the device lookup is left.
     public func resyncAfterRestoredAccount() async {
+        await resyncAfterRestoredAccount(storedToken: Self.storedToken())
+    }
+
+    func resyncAfterRestoredAccount(storedToken: String?) async {
         pendingDeletion = nil
-        if Self.storedToken() != nil {
-            await refreshNow()
+        if let storedToken {
+            await refresh(token: storedToken)
         } else {
             await syncFromBackend()
         }
@@ -343,8 +360,12 @@ public final class LicenseManager {
                 lastError = "License is bound to a different device"
                 return
             }
-            try? Self.persist(blob: response.license)
-            LicenseKeychain.saveToken(response.apiToken)
+            if let persistInstalled {
+                persistInstalled(response.license, response.apiToken)
+            } else {
+                try? Self.persist(blob: response.license)
+                LicenseKeychain.saveToken(response.apiToken)
+            }
             payload = verified
             status = Self.status(for: verified)
             pendingDeletion = nil

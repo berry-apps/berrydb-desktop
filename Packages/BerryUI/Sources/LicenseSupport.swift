@@ -130,9 +130,10 @@ func licenseErrorMessage(_ code: String) -> String {
     case "account_pending_deletion":
         String(localized: "This account is scheduled for deletion.", bundle: berryModuleBundle)
     // Trial and device lookups answer this for an email pending deletion,
-    // and on purpose say no more than that.
+    // and on purpose say no more than that; the cancel link is in the
+    // footer while signed out.
     case "account_unavailable":
-        String(localized: "This account is not available.", bundle: berryModuleBundle)
+        String(localized: "This account is not available. If a deletion is pending for this account, it can be cancelled below.", bundle: berryModuleBundle)
     case "transport", "badResponse":
         String(localized: "Could not reach the license server", bundle: berryModuleBundle)
     case "license_verify_malformed", "license_verify_bad_base64", "license_verify_bad_payload":

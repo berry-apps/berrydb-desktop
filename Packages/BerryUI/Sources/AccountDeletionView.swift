@@ -58,7 +58,7 @@ struct AccountDeletionView: View {
                 codeEntry
             }
         case .deleted(let purgeAt):
-            Text(L("The account is scheduled for deletion. Access has stopped on every device, and this Mac is signed out."))
+            Text(L("The account is scheduled for deletion, and access has stopped on every device, this Mac included."))
                 .fixedSize(horizontal: false, vertical: true)
             Text(L("The account data will be deleted on \(accountDeletionDateText(purgeAt)). Until then, the deletion can be cancelled from the License window with the account's email address."))
                 .font(.callout).foregroundStyle(.secondary)
@@ -112,6 +112,11 @@ struct AccountDeletionView: View {
                 : L("If a deletion is pending for this email, a code has been sent to it. Enter the code."))
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
+            if flow.mode == .cancel {
+                Text(L("A new code can be sent only after this one expires, 15 minutes after it was sent."))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             TextField(L("6-digit code"), text: $flow.code)
                 .textFieldStyle(.roundedBorder)
                 .textContentType(.oneTimeCode)
@@ -144,8 +149,12 @@ struct AccountDeletionView: View {
                         .accessibilityLabel(L("Sending request"))
                 }
                 if flow.phase == .codeSent {
-                    Button(L("Resend Code")) { Task { await flow.requestCode() } }
-                        .disabled(!flow.canRequestCode)
+                    // Re-evaluated every few seconds so Resend comes back on
+                    // by itself once a cancel code has expired.
+                    TimelineView(.periodic(from: .now, by: 5)) { context in
+                        Button(L("Resend Code")) { Task { await flow.requestCode() } }
+                            .disabled(!flow.canResend(now: context.date))
+                    }
                     confirmButton
                 } else {
                     Button(L("Send Code")) { Task { await flow.requestCode() } }

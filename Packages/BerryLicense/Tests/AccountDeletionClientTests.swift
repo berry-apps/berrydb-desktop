@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 
@@ -214,4 +215,95 @@ struct PendingDeletionLicenseManagerTests {
         manager.noteAccountState(nil, answeredFor: "dev-token", storedToken: "stored-token")
         #expect(manager.pendingDeletion == Self.pending)
     }
+
+    // MARK: - The suspended token survives a deletion and works after a cancel
+
+    private static func base64url(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    /// A blob for this device signed with `key`, as the refresh route returns it.
+    private static func signedTopupBlob(_ key: Curve25519.Signing.PrivateKey) throws -> String {
+        let json = Data(#"{"plan":"topup","email":"owner@example.com","device_hash":"\#(DeviceID.deviceHash())","exp":2100000000,"issued_at":0,"fallback_ver":"1.0"}"#.utf8)
+        return base64url(json) + "." + base64url(try key.signature(for: json))
+    }
+
+    /// Confirming a deletion records the purge date without touching the
+    /// token, and after a cancel the same token refreshes the license: the
+    /// only way back for a top-up account, whose credit the device lookup
+    /// cannot find.
+    @Test func afterACancelTheKeptTokenRefreshesTheLicense() async throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let blob = try Self.signedTopupBlob(key)
+        let log = RequestLog()
+        let client = stubbedClient(log) { _ in
+            (200, #"{"license":"\#(blob)","api_token":"stored-token","plan":"topup","exp":2100000000}"#)
+        }
+        let manager = LicenseManager(client: client, publicKeyBase64: key.publicKey.rawRepresentation.base64EncodedString())
+        var persistedTokens: [String] = []
+        manager.persistInstalled = { _, token in persistedTokens.append(token) }
+        var cleared = false
+        manager.clearOnRejection = { cleared = true }
+
+        manager.markPendingDeletion(purgeAt: Date(timeIntervalSince1970: 1_800_000_000))
+        #expect(manager.pendingDeletion?.purgeAt == Date(timeIntervalSince1970: 1_800_000_000))
+        #expect(log.requests.isEmpty)
+
+        await manager.resyncAfterRestoredAccount(storedToken: "stored-token")
+
+        #expect(log.requests.map(\.path) == ["/v1/licenses/refresh"])
+        #expect(log.requests.map(\.authorization) == ["Bearer stored-token"])
+        #expect(manager.pendingDeletion == nil)
+        #expect(persistedTokens == ["stored-token"])
+        #expect(!cleared)
+        guard case .active(plan: "topup", _) = manager.status else {
+            Issue.record("expected an active top-up license, got \(manager.status)")
+            return
+        }
+    }
+
+    @Test func withoutAStoredTokenTheResyncFallsBackToTheDeviceLookup() async {
+        let log = RequestLog()
+        let manager = LicenseManager(client: stubbedClient(log) { _ in
+            (404, #"{"code":"no_subscription","message":"none"}"#)
+        })
+        manager.markPendingDeletion(purgeAt: Date(timeIntervalSince1970: 1_800_000_000))
+
+        await manager.resyncAfterRestoredAccount(storedToken: nil)
+
+        #expect(log.requests.map(\.path) == ["/v1/licenses/by-device"])
+        #expect(manager.pendingDeletion == nil)
+    }
+
+    /// The AI transport re-syncs through the device lookup on a 401, which
+    /// answers 409 `account_unavailable` while the deletion is pending.
+    @Test func theDeviceLookupDuringAPendingDeletionClearsNothing() async {
+        let manager = LicenseManager(client: stubbedClient(RequestLog()) { _ in
+            (409, #"{"error":"account_unavailable","code":"account_unavailable","message":"This account is not available."}"#)
+        })
+        var cleared = false
+        manager.clearOnRejection = { cleared = true }
+        manager.markPendingDeletion(purgeAt: Date(timeIntervalSince1970: 1_800_000_000))
+
+        await manager.syncFromBackend()
+
+        #expect(!cleared)
+        #expect(manager.pendingDeletion?.purgeAt == Date(timeIntervalSince1970: 1_800_000_000))
+    }
+
+    @Test func anActivationAnsweredPendingRecordsTheDateAndClearsNothing() async {
+        let manager = LicenseManager(client: stubbedClient(RequestLog()) { _ in (409, pendingBody) })
+        var cleared = false
+        manager.clearOnRejection = { cleared = true }
+
+        await manager.activate(key: "KEY")
+
+        #expect(manager.pendingDeletion?.purgeAt == Date(timeIntervalSince1970: 1_800_000_000))
+        #expect(manager.lastError == "account_pending_deletion")
+        #expect(!cleared)
+    }
 }
+
