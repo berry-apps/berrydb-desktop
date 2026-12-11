@@ -38,7 +38,7 @@ struct WalletUsageBar: View {
 
     nonisolated static func levelDescription(_ level: Wallet.Level) -> String {
         switch level {
-        case .ok: L("OK")
+        case .ok: L("Usage level OK")
         case .warning: L("Running low")
         case .exhausted: L("Used up")
         }
@@ -72,7 +72,26 @@ struct WalletUsageBar: View {
         return entries
     }
 
+    /// "Expired" once the date has passed: the level already reads
+    /// exhausted then, and "Expires" with a past date reads as a mistake.
+    nonisolated static func expiryText(_ date: Date, now: Date = Date()) -> String {
+        let day = date.formatted(date: .abbreviated, time: .omitted)
+        return date <= now ? L("Expired \(day)") : L("Expires \(day)")
+    }
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            summary
+            if showsLegend {
+                legend
+            }
+        }
+        .help(Self.legendEntries(of: wallet).map { "\($0.label): \($0.value)" }.joined(separator: "\n"))
+    }
+
+    /// The header and bar read as one accessibility element; the legend rows
+    /// stay separate so each model's figure is reachable.
+    private var summary: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
                 Circle()
@@ -81,7 +100,7 @@ struct WalletUsageBar: View {
                 Text(Self.title(of: wallet)).fontWeight(.medium)
                 Spacer()
                 if let expiresAt = wallet.expiresAt {
-                    Text(L("Expires \(expiresAt.formatted(date: .abbreviated, time: .omitted))"))
+                    Text(Self.expiryText(expiresAt))
                         .foregroundStyle(.secondary)
                 }
                 Text(Self.usageSummary(of: wallet))
@@ -90,14 +109,10 @@ struct WalletUsageBar: View {
             }
             .font(.caption2)
             bar
-            if showsLegend {
-                legend
-            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Self.title(of: wallet))
         .accessibilityValue(L("\(Self.usageSummary(of: wallet)) used, \(Self.levelDescription(wallet.level))"))
-        .help(Self.legendEntries(of: wallet).map { "\($0.label): \($0.value)" }.joined(separator: "\n"))
     }
 
     private var bar: some View {

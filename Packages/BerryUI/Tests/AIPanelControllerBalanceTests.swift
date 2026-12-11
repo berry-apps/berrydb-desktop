@@ -148,6 +148,26 @@ extension AIPanelControllerBalanceTests {
             #expect(wallets.map(\.kind) == [.paid])
         }
 
+        @Test func keepsTheFirstWalletOfARepeatedKind() {
+            let entries: [[String: Any]] = [
+                ["kind": "paid", "unit": "micro_usd", "limit": 10, "used": 1, "level": "ok", "models": [], "untracked": 0],
+                ["kind": "trial", "unit": "tokens", "limit": 5, "used": 0, "level": "ok", "models": [], "untracked": 0],
+                ["kind": "paid", "unit": "micro_usd", "limit": 20, "used": 2, "level": "warning", "models": [], "untracked": 0],
+            ]
+            let wallets = Balance.parseWallets(entries)
+            #expect(wallets.map(\.kind) == [.paid, .trial])
+            #expect(wallets.first?.limit == 10)
+        }
+
+        @Test func expiryReadsExpiredOncePast() {
+            let now = Date(timeIntervalSince1970: 1_800_000_000)
+            let day = Date(timeIntervalSince1970: 1_798_761_600).formatted(date: .abbreviated, time: .omitted)
+            #expect(WalletUsageBar.expiryText(Date(timeIntervalSince1970: 1_798_761_600), now: now) == L("Expired \(day)"))
+            let later = Date(timeIntervalSince1970: 1_900_000_000)
+            let laterDay = later.formatted(date: .abbreviated, time: .omitted)
+            #expect(WalletUsageBar.expiryText(later, now: now) == L("Expires \(laterDay)"))
+        }
+
         @Test func levelMapsToColor() {
             #expect(WalletUsageBar.color(for: .ok) == .green)
             #expect(WalletUsageBar.color(for: .warning) == .yellow)

@@ -1288,12 +1288,19 @@ struct AIPanelView: View {
             }
             .padding(.horizontal, 10).padding(.top, 6)
         }
+        // A trial account's row would only repeat the trial wallet bar.
+        if let balance = controller.balance, balance.plan == "trial",
+           balance.wallets.contains(where: { $0.kind == .trial }) {
+            EmptyView()
+        } else {
+            balanceRow
+        }
+    }
+
+    private var balanceRow: some View {
         HStack {
             if let balance = controller.balance {
-                if balance.plan == "trial", !balance.wallets.isEmpty {
-                    // The trial wallet bar above already shows this quota.
-                    Spacer()
-                } else if balance.plan == "trial" {
+                if balance.plan == "trial" {
  // Trial — same flat token-count display as the pre-
                     // model. (Balance/models are always present now too, but
                     // this compact footer only has room for the one bar

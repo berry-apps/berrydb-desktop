@@ -299,9 +299,11 @@ public final class AIPanelController {
         }
 
         /// Reads the `wallets` field; an absent or malformed field yields no
-        /// wallets, never a failed balance.
+        /// wallets, never a failed balance. A kind repeated in one response
+        /// keeps its first entry, since the views identify a wallet by kind.
         static func parseWallets(_ field: Any?) -> [Wallet] {
-            (field as? [[String: Any]] ?? []).compactMap(Wallet.parse)
+            var seen = Set<Wallet.Kind>()
+            return (field as? [[String: Any]] ?? []).compactMap(Wallet.parse).filter { seen.insert($0.kind).inserted }
         }
 
         /// Mirrors `check_ai_allowance`'s actual gate: when a quota fallback
