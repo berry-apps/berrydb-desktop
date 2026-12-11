@@ -865,7 +865,9 @@
 "Expired %@" = "Đã hết hạn %@";
 "Running low" = "Sắp hết";
 "Used up" = "Đã hết";
-"%@ of %@" = "%1$@ trên %2$@";
 "Earlier usage" = "Mức dùng trước đây";
 "Expires %@" = "Hết hạn %@";
-"%@ used, %@" = "Đã dùng %1$@, %2$@";
+"Credit used" = "Tiền nạp đã dùng";
+"%@ of %@ used" = "Đã dùng %1$@ trên %2$@";
+"%@/%@ tokens used" = "Đã dùng %1$@/%2$@ token";
+"Other models" = "Mô hình khác";

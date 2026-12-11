@@ -66,7 +66,9 @@ struct LicenseView: View {
             }
             // The usage bars added real height. Content below the fold of a
             // fixed-height sheet reads as hidden rather than scrollable, so
-            // the sheet is sized to fit its content and scrolling stays off.
+            // the sheet's height is chosen to fit its content, scrolling
+            // stays off, and each wallet legend is capped at
+            // `Wallet.shownModelCount` models plus a row for the rest.
             .scrollDisabled(true)
             Divider()
             footer

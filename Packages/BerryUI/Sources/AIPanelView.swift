@@ -1280,7 +1280,8 @@ struct AIPanelView: View {
     @ViewBuilder
     private var balanceFooter: some View {
         Divider()
-        if let wallets = controller.balance?.wallets, !wallets.isEmpty {
+        let wallets = AIPanelController.Balance.Wallet.footerWallets(controller.balance?.wallets ?? [])
+        if !wallets.isEmpty {
             VStack(spacing: 4) {
                 ForEach(wallets) { wallet in
                     WalletUsageBar(wallet: wallet)
@@ -1289,8 +1290,7 @@ struct AIPanelView: View {
             .padding(.horizontal, 10).padding(.top, 6)
         }
         // A trial account's row would only repeat the trial wallet bar.
-        if let balance = controller.balance, balance.plan == "trial",
-           balance.wallets.contains(where: { $0.kind == .trial }) {
+        if controller.balance?.plan == "trial", wallets.contains(where: { $0.kind == .trial }) {
             EmptyView()
         } else {
             balanceRow

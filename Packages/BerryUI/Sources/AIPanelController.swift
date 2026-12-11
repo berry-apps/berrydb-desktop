@@ -239,8 +239,10 @@ public final class AIPanelController {
 
         /// One entry of `wallets`. `level` is the server's own verdict and is
         /// shown as sent rather than recomputed from `used` and `limit`, so
-        /// the colour always agrees with what the server enforces, including
-        /// an expired trial, which reads `exhausted` with headroom left.
+        /// the colour always agrees with what the server enforces. The one
+        /// exception is an expired trial: it reads `exhausted` with headroom
+        /// left, and an account that has since paid keeps receiving it, so
+        /// the views draw it as history (`isExpired`) instead of as a block.
         public struct Wallet: Equatable, Identifiable, Sendable {
             public enum Kind: String, Sendable { case trial, paid }
             public enum Unit: String, Sendable {
@@ -269,13 +271,62 @@ public final class AIPanelController {
                 unit == .tokens ? model.tokens : model.sellMicros
             }
 
-            /// Each model's share of the bar, then `untracked`'s. The bar is
+            /// True once `expiresAt` has passed. A wallet without an expiry
+            /// never expires.
+            public func isExpired(now: Date = Date()) -> Bool {
+                Self.isExpired(expiresAt, now: now)
+            }
+
+            static func isExpired(_ expiresAt: Date?, now: Date) -> Bool {
+                expiresAt.map { $0 <= now } ?? false
+            }
+
+            /// The wallets the compact AI panel footer shows. An expired
+            /// trial no longer gates anything the account can do, and its
+            /// red bar above a healthy credit row reads as AI being blocked,
+            /// so only the License sheet keeps it.
+            public static func footerWallets(_ wallets: [Wallet], now: Date = Date()) -> [Wallet] {
+                wallets.filter { !$0.isExpired(now: now) }
+            }
+
+            /// One drawn segment of the bar and its legend row.
+            public struct Segment: Equatable, Sendable {
+                public enum Source: Equatable, Sendable {
+                    case model(WalletModel)
+                    /// Every model past the first `shownModelCount`, summed.
+                    case otherModels
+                    case untracked
+                }
+
+                public let source: Source
+                public let value: Int
+            }
+
+            /// The legend lists every model ever used on the wallet, and the
+            /// License sheet has a fixed height with scrolling off, so models
+            /// past this many share one segment.
+            public static let shownModelCount = 4
+
+            /// The largest `shownModelCount` models (the server sorts them),
+            /// one segment for the rest if any, then `untracked`, which is
+            /// always last so it keeps its own colour.
+            public var segments: [Segment] {
+                var segments = models.prefix(Self.shownModelCount).map { Segment(source: .model($0), value: value(of: $0)) }
+                let rest = models.dropFirst(Self.shownModelCount)
+                if !rest.isEmpty {
+                    segments.append(Segment(source: .otherModels, value: rest.reduce(0) { $0 + value(of: $1) }))
+                }
+                segments.append(Segment(source: .untracked, value: untracked))
+                return segments
+            }
+
+            /// Each segment's share of the bar. The bar is
             /// `max(limit, used)` wide, so an overflowed wallet fills it
             /// exactly instead of drawing past its end. The segments' own sum
             /// widens it further only if it exceeds both, which keeps a
             /// response whose parts disagree with `used` inside the bar too.
             public static func segmentFractions(of wallet: Wallet) -> [Double] {
-                let values = wallet.models.map(wallet.value(of:)) + [wallet.untracked]
+                let values = wallet.segments.map(\.value)
                 let width = Double(max(wallet.limit, wallet.used, values.reduce(0) { $0 + max($1, 0) }))
                 guard width > 0 else { return values.map { _ in 0 } }
                 return values.map { Double(max($0, 0)) / width }

@@ -1,10 +1,12 @@
 import SwiftUI
 
 /// One wallet of `AIPanelController.Balance.wallets` as a bar split into one
-/// segment per model, then a grey segment for usage recorded before the
-/// server tracked it per model. The dot before the figures carries the
-/// server's `level`; the segments carry the models, so the two colour
-/// meanings never share a hue.
+/// segment per model (the largest few, then one for the rest), then a grey
+/// segment for usage recorded before the server tracked it per model. The
+/// dot before the figures carries the server's `level`; the segments carry
+/// the models, so the two colour meanings never share a hue. An expired
+/// wallet is drawn grey and dimmed instead: its `exhausted` level describes
+/// a trial that has ended, not a limit the account is hitting.
 struct WalletUsageBar: View {
     typealias Wallet = AIPanelController.Balance.Wallet
 
@@ -25,14 +27,27 @@ struct WalletUsageBar: View {
         }
     }
 
-    nonisolated static func segmentColor(at index: Int, of wallet: Wallet) -> Color {
-        index < wallet.models.count ? modelPalette[index % modelPalette.count] : .gray
+    nonisolated static func indicatorColor(of wallet: Wallet, now: Date = Date()) -> Color {
+        wallet.isExpired(now: now) ? .gray : color(for: wallet.level)
     }
 
+    nonisolated static func isDimmed(_ wallet: Wallet, now: Date = Date()) -> Bool {
+        wallet.isExpired(now: now)
+    }
+
+    /// Colour of `wallet.segments[index]`.
+    nonisolated static func segmentColor(at index: Int, of wallet: Wallet) -> Color {
+        let segments = wallet.segments
+        guard segments.indices.contains(index), segments[index].source != .untracked else { return .gray }
+        return modelPalette[index % modelPalette.count]
+    }
+
+    /// The paid title names spending, not the balance, because the AI panel
+    /// footer shows the remaining balance as "credit" right below it.
     nonisolated static func title(of wallet: Wallet) -> String {
         switch wallet.kind {
         case .trial: L("Free trial")
-        case .paid: L("Credit")
+        case .paid: L("Credit used")
         }
     }
 
@@ -56,27 +71,43 @@ struct WalletUsageBar: View {
         let used = formatted(wallet.used, in: wallet.unit)
         let limit = formatted(wallet.limit, in: wallet.unit)
         switch wallet.unit {
-        case .tokens: return L("\(used)/\(limit) tokens")
-        case .microUSD: return L("\(used) of \(limit)")
+        case .tokens: return L("\(used)/\(limit) tokens used")
+        case .microUSD: return L("\(used) of \(limit) used")
         }
     }
 
-    /// Model name and value per segment, in segment order.
+    /// Label and value per segment, in segment order. An empty untracked
+    /// segment has no row; it is last, so the rows' indices still match
+    /// `segmentColor(at:of:)`.
     nonisolated static func legendEntries(of wallet: Wallet) -> [(label: String, value: String)] {
-        var entries = wallet.models.map { model in
-            (label: "\(model.name) (\(model.providerName))", value: formatted(wallet.value(of: model), in: wallet.unit))
+        wallet.segments.compactMap { segment in
+            let label: String
+            switch segment.source {
+            case .model(let model): label = "\(model.name) (\(model.providerName))"
+            case .otherModels: label = L("Other models")
+            case .untracked:
+                guard segment.value > 0 else { return nil }
+                label = L("Earlier usage")
+            }
+            return (label: label, value: formatted(segment.value, in: wallet.unit))
         }
-        if wallet.untracked > 0 {
-            entries.append((label: L("Earlier usage"), value: formatted(wallet.untracked, in: wallet.unit)))
-        }
-        return entries
     }
 
-    /// "Expired" once the date has passed: the level already reads
-    /// exhausted then, and "Expires" with a past date reads as a mistake.
+    /// "Expired" once the date has passed, since "Expires" with a past date
+    /// reads as a mistake.
     nonisolated static func expiryText(_ date: Date, now: Date = Date()) -> String {
         let day = date.formatted(date: .abbreviated, time: .omitted)
-        return date <= now ? L("Expired \(day)") : L("Expires \(day)")
+        return Wallet.isExpired(date, now: now) ? L("Expired \(day)") : L("Expires \(day)")
+    }
+
+    /// An expired wallet's status is its expiry, not "Used up".
+    nonisolated static func accessibilityValue(of wallet: Wallet, now: Date = Date()) -> String {
+        let status = if let expiresAt = wallet.expiresAt, wallet.isExpired(now: now) {
+            expiryText(expiresAt, now: now)
+        } else {
+            levelDescription(wallet.level)
+        }
+        return [usageSummary(of: wallet), status].joined(separator: ", ")
     }
 
     var body: some View {
@@ -95,7 +126,7 @@ struct WalletUsageBar: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
                 Circle()
-                    .fill(Self.color(for: wallet.level))
+                    .fill(Self.indicatorColor(of: wallet))
                     .frame(width: 6, height: 6)
                 Text(Self.title(of: wallet)).fontWeight(.medium)
                 Spacer()
@@ -112,7 +143,7 @@ struct WalletUsageBar: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Self.title(of: wallet))
-        .accessibilityValue(L("\(Self.usageSummary(of: wallet)) used, \(Self.levelDescription(wallet.level))"))
+        .accessibilityValue(Self.accessibilityValue(of: wallet))
     }
 
     private var bar: some View {
@@ -131,6 +162,7 @@ struct WalletUsageBar: View {
             .clipShape(Capsule())
         }
         .frame(height: 6)
+        .opacity(Self.isDimmed(wallet) ? 0.4 : 1)
     }
 
     private var legend: some View {

@@ -865,7 +865,9 @@
 "Expired %@" = "Expired %@";
 "Running low" = "Running low";
 "Used up" = "Used up";
-"%@ of %@" = "%1$@ of %2$@";
 "Earlier usage" = "Earlier usage";
 "Expires %@" = "Expires %@";
-"%@ used, %@" = "%1$@ used, %2$@";
+"Credit used" = "Credit used";
+"%@ of %@ used" = "%1$@ of %2$@ used";
+"%@/%@ tokens used" = "%1$@/%2$@ tokens used";
+"Other models" = "Other models";

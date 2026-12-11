@@ -194,6 +194,89 @@ extension AIPanelControllerBalanceTests {
             #expect(Wallet.segmentFractions(of: wallet) == [0, 0])
         }
 
+        private static func expiring(_ expiresAt: Date?, level: Wallet.Level = .exhausted) -> Wallet {
+            Wallet(kind: .trial, unit: .tokens, limit: 100, used: 10, level: level, expiresAt: expiresAt, models: [], untracked: 0)
+        }
+
+        @Test func aTrialPastItsExpiryIsExpired() {
+            let now = Date(timeIntervalSince1970: 1_800_000_000)
+            #expect(Self.expiring(now.addingTimeInterval(-60)).isExpired(now: now))
+            #expect(Self.expiring(now).isExpired(now: now))
+        }
+
+        @Test func aTrialBeforeItsExpiryIsNotExpired() {
+            let now = Date(timeIntervalSince1970: 1_800_000_000)
+            #expect(!Self.expiring(now.addingTimeInterval(60)).isExpired(now: now))
+        }
+
+        @Test func aWalletWithoutExpiryNeverExpires() {
+            #expect(!Self.expiring(nil).isExpired(now: .distantFuture))
+        }
+
+        @Test func theFooterOmitsAnExpiredTrialButKeepsTheOthers() {
+            let now = Date(timeIntervalSince1970: 1_800_000_000)
+            let expiredTrial = Self.expiring(now.addingTimeInterval(-60))
+            let paid = Wallet(kind: .paid, unit: .microUSD, limit: 10, used: 1, level: .ok, expiresAt: nil, models: [], untracked: 0)
+            #expect(Wallet.footerWallets([expiredTrial, paid], now: now) == [paid])
+            let liveTrial = Self.expiring(now.addingTimeInterval(60))
+            #expect(Wallet.footerWallets([liveTrial, paid], now: now) == [liveTrial, paid])
+        }
+
+        @Test func anExpiredWalletIsDrawnNeutralInsteadOfByLevel() {
+            let now = Date(timeIntervalSince1970: 1_800_000_000)
+            #expect(WalletUsageBar.indicatorColor(of: Self.expiring(now.addingTimeInterval(-60)), now: now) == .gray)
+            #expect(!WalletUsageBar.isDimmed(Self.expiring(nil, level: .exhausted), now: now))
+            #expect(WalletUsageBar.isDimmed(Self.expiring(now.addingTimeInterval(-60)), now: now))
+            // Spent but not expired: the server's level colour stays.
+            #expect(WalletUsageBar.indicatorColor(of: Self.expiring(now.addingTimeInterval(60)), now: now) == .red)
+            #expect(WalletUsageBar.indicatorColor(of: Self.expiring(nil, level: .warning), now: now) == .yellow)
+        }
+
+        @Test func sixModelsGroupIntoTheTopFourAndOther() {
+            let wallet = Self.wallet(used: 2_100, limit: 3_000, models: [600, 500, 400, 300, 200, 100], untracked: 0)
+            let segments = wallet.segments
+            #expect(segments.map(\.source) == [
+                .model(wallet.models[0]), .model(wallet.models[1]), .model(wallet.models[2]), .model(wallet.models[3]),
+                .otherModels, .untracked,
+            ])
+            #expect(segments.map(\.value) == [600, 500, 400, 300, 300, 0])
+            #expect(Wallet.segmentFractions(of: wallet) == [0.2, 500.0 / 3_000, 400.0 / 3_000, 0.1, 0.1, 0])
+            #expect(WalletUsageBar.legendEntries(of: wallet).map(\.label).last == L("Other models"))
+            #expect(WalletUsageBar.legendEntries(of: wallet).count == 5)
+        }
+
+        @Test func otherSumsDollarWalletsBySellMicros() {
+            let models = (0..<5).map { index in
+                Balance.WalletModel(id: "p/m\(index)", name: "M\(index)", providerName: "P", tokens: 1, sellMicros: 1_000 * (5 - index))
+            }
+            let wallet = Wallet(kind: .paid, unit: .microUSD, limit: 100_000, used: 15_000, level: .ok, expiresAt: nil, models: models, untracked: 0)
+            #expect(wallet.segments.map(\.value) == [5_000, 4_000, 3_000, 2_000, 1_000, 0])
+            #expect(wallet.segments[4].source == .otherModels)
+        }
+
+        @Test func fourOrFewerModelsAreNotGrouped() {
+            let wallet = Self.wallet(used: 1_000, limit: 1_000, models: [400, 300, 200, 50], untracked: 50)
+            #expect(wallet.segments.map(\.source) == wallet.models.map { .model($0) } + [.untracked])
+            #expect(wallet.segments.map(\.value) == [400, 300, 200, 50, 50])
+            #expect(WalletUsageBar.legendEntries(of: wallet).map(\.label).last == L("Earlier usage"))
+        }
+
+        @Test func untrackedStaysGreyAfterOther() {
+            let wallet = Self.wallet(used: 700, limit: 1_000, models: [100, 100, 100, 100, 100, 100], untracked: 100)
+            let colors = wallet.segments.indices.map { WalletUsageBar.segmentColor(at: $0, of: wallet) }
+            #expect(colors.last == .gray)
+            #expect(!colors.dropLast().contains(.gray))
+        }
+
+        @Test func summariesSayTheAmountIsUsed() {
+            let paid = Wallet(kind: .paid, unit: .microUSD, limit: 10_000_000, used: 2_500_000, level: .ok, expiresAt: nil, models: [], untracked: 0)
+            #expect(WalletUsageBar.usageSummary(of: paid) == L("\("$2.50") of \("$10.00") used"))
+            #expect(WalletUsageBar.title(of: paid) == L("Credit used"))
+            let trial = Self.wallet(used: 500, limit: 1_000, models: [], untracked: 0)
+            #expect(WalletUsageBar.usageSummary(of: trial)
+                == L("\(500.formatted(.number))/\(1_000.formatted(.number)) tokens used"))
+        }
+
         @Test func decodesBalanceWithoutWallets() throws {
             let balance = try #require(Balance.parse(try Self.object(Self.legacyJSON)))
             #expect(balance.wallets.isEmpty)
