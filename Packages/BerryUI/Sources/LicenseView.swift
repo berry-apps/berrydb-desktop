@@ -52,7 +52,10 @@ struct LicenseView: View {
                         activateSection
                     }
                     subscribedPlanBanner
-                    addCreditSection
+                    // Top-up answers 409 while the account waits to be purged.
+                    if license.pendingDeletion == nil {
+                        addCreditSection
+                    }
                     donateSection
                     // The pending-deletion banner already says this, with its date.
                     if let error = license.lastError, error != APIError.accountPendingDeletion {
@@ -71,7 +74,8 @@ struct LicenseView: View {
             // the sheet's height is chosen to fit its content, scrolling
             // stays off, and each wallet legend is capped at
             // `Wallet.shownModelCount` models plus a row for the rest.
-            .scrollDisabled(true)
+            // The pending-deletion banner is not part of that fitted height.
+            .scrollDisabled(license.pendingDeletion == nil)
             Divider()
             footer
         }
@@ -521,7 +525,8 @@ struct LicenseView: View {
             client: LicenseClient(baseURL: LicenseManager.backendURL()),
             token: { LicenseManager.storedToken() },
             signOut: { signOut() },
-            resync: { [license] in await license.resyncAfterRestoredAccount() }
+            resync: { [license] in await license.resyncAfterRestoredAccount() },
+            isSignedIn: { [license] in license.canSignOut }
         )
     }
 

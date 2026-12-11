@@ -30,6 +30,8 @@ struct AccountDeletionView: View {
         .padding(20)
         .frame(width: 440)
         .frame(minHeight: 320)
+        // Closing mid-request would hide whether the deletion went through.
+        .interactiveDismissDisabled(flow.isWorking)
     }
 
     private var title: String {
@@ -61,8 +63,10 @@ struct AccountDeletionView: View {
             Text(L("The account data will be deleted on \(accountDeletionDateText(purgeAt)). Until then, the deletion can be cancelled from the License window with the account's email address."))
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-        case .restored:
-            Text(L("The deletion is cancelled and the account is kept."))
+        case .restored(let signedIn):
+            Text(signedIn
+                ? L("The deletion is cancelled and the account is kept.")
+                : L("The deletion is cancelled. Sign in again on this Mac with the license key or the trial email."))
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -74,7 +78,7 @@ struct AccountDeletionView: View {
             bullet(L("Access stops immediately on every device."))
             bullet(L("Account data is deleted after 30 days."))
             bullet(L("Payment records are kept, without the email address."))
-            bullet(L("Any remaining AI credit is lost."))
+            bullet(L("Any remaining AI credit is lost when the account data is deleted."))
             bullet(L("Until the deletion date, the deletion can be cancelled from the License window with the account's email address."))
             Text(L("A confirmation code is sent to the account's email address."))
                 .font(.caption).foregroundStyle(.secondary)
@@ -87,9 +91,17 @@ struct AccountDeletionView: View {
             Text(L("Enter the email address of the account. If a deletion is pending for it, a code is sent there."))
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
-            TextField(L("Email"), text: $flow.email)
-                .textFieldStyle(.roundedBorder)
-                .disabled(flow.phase == .codeSent || flow.isWorking)
+            HStack {
+                TextField(L("Email"), text: $flow.email)
+                    .textFieldStyle(.roundedBorder)
+                    .textContentType(.emailAddress)
+                    .disabled(flow.phase == .codeSent || flow.isWorking)
+                if flow.phase == .codeSent {
+                    Button(L("Change Email")) { flow.changeEmail() }
+                        .controlSize(.small)
+                        .disabled(flow.isWorking)
+                }
+            }
         }
     }
 
@@ -102,6 +114,7 @@ struct AccountDeletionView: View {
                 .fixedSize(horizontal: false, vertical: true)
             TextField(L("6-digit code"), text: $flow.code)
                 .textFieldStyle(.roundedBorder)
+                .textContentType(.oneTimeCode)
                 .font(.system(.body, design: .monospaced))
                 .frame(maxWidth: 160)
         }
@@ -124,9 +137,11 @@ struct AccountDeletionView: View {
             } else {
                 Button(L("Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .disabled(flow.isWorking)
                 Spacer()
                 if flow.isWorking {
                     ProgressView().controlSize(.small)
+                        .accessibilityLabel(L("Sending request"))
                 }
                 if flow.phase == .codeSent {
                     Button(L("Resend Code")) { Task { await flow.requestCode() } }

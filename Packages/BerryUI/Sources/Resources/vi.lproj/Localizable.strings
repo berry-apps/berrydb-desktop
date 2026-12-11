@@ -894,7 +894,7 @@
 "A confirmation code is sent to the account's email address." = "Mã xác nhận sẽ được gửi tới địa chỉ email của tài khoản.";
 "Access stops immediately on every device." = "Quyền truy cập dừng ngay trên mọi thiết bị.";
 "Account data is deleted after 30 days." = "Dữ liệu tài khoản bị xoá sau 30 ngày.";
-"Any remaining AI credit is lost." = "Số dư AI còn lại sẽ bị mất.";
+"Any remaining AI credit is lost when the account data is deleted." = "Số dư AI còn lại sẽ mất khi dữ liệu tài khoản bị xoá.";
 "Cancel Account Deletion" = "Huỷ xoá tài khoản";
 "Cancel Deletion" = "Huỷ xoá";
 "Delete Account" = "Xoá tài khoản";
@@ -909,3 +909,6 @@
 "The account is scheduled for deletion. Access has stopped on every device, and this Mac is signed out." = "Tài khoản đã được lên lịch xoá. Quyền truy cập đã dừng trên mọi thiết bị và máy Mac này đã đăng xuất.";
 "The deletion is cancelled and the account is kept." = "Yêu cầu xoá đã được huỷ, tài khoản được giữ lại.";
 "Until the deletion date, the deletion can be cancelled from the License window with the account's email address." = "Trước ngày xoá, có thể huỷ yêu cầu xoá trong cửa sổ Giấy phép bằng địa chỉ email của tài khoản.";
+"The deletion is cancelled. Sign in again on this Mac with the license key or the trial email." = "Yêu cầu xoá đã được huỷ. Hãy đăng nhập lại trên máy Mac này bằng license key hoặc email dùng thử.";
+"Change Email" = "Đổi email";
+"Sending request" = "Đang gửi yêu cầu";

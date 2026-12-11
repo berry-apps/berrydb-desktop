@@ -894,7 +894,7 @@
 "A confirmation code is sent to the account's email address." = "A confirmation code is sent to the account's email address.";
 "Access stops immediately on every device." = "Access stops immediately on every device.";
 "Account data is deleted after 30 days." = "Account data is deleted after 30 days.";
-"Any remaining AI credit is lost." = "Any remaining AI credit is lost.";
+"Any remaining AI credit is lost when the account data is deleted." = "Any remaining AI credit is lost when the account data is deleted.";
 "Cancel Account Deletion" = "Cancel Account Deletion";
 "Cancel Deletion" = "Cancel Deletion";
 "Delete Account" = "Delete Account";
@@ -909,3 +909,6 @@
 "The account is scheduled for deletion. Access has stopped on every device, and this Mac is signed out." = "The account is scheduled for deletion. Access has stopped on every device, and this Mac is signed out.";
 "The deletion is cancelled and the account is kept." = "The deletion is cancelled and the account is kept.";
 "Until the deletion date, the deletion can be cancelled from the License window with the account's email address." = "Until the deletion date, the deletion can be cancelled from the License window with the account's email address.";
+"The deletion is cancelled. Sign in again on this Mac with the license key or the trial email." = "The deletion is cancelled. Sign in again on this Mac with the license key or the trial email.";
+"Change Email" = "Change Email";
+"Sending request" = "Sending request";

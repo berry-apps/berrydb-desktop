@@ -23,7 +23,10 @@ final class AccountDeletionFlow {
         case start
         case codeSent
         case deleted(purgeAt: Date)
-        case restored
+        /// `signedIn` is false when the re-sync could not put a license or
+        /// token back on this Mac: the device lookup only finds accounts
+        /// with a license key, so a trial or top-up account must sign in again.
+        case restored(signedIn: Bool)
     }
 
     /// The server mails 6-digit codes.
@@ -40,6 +43,7 @@ final class AccountDeletionFlow {
     private let token: () -> String?
     private let signOut: () -> Void
     private let resync: () async -> Void
+    private let isSignedIn: () -> Bool
 
     init(
         mode: Mode,
@@ -47,7 +51,8 @@ final class AccountDeletionFlow {
         client: LicenseClient,
         token: @escaping () -> String?,
         signOut: @escaping () -> Void,
-        resync: @escaping () async -> Void
+        resync: @escaping () async -> Void,
+        isSignedIn: @escaping () -> Bool
     ) {
         self.mode = mode
         self.email = email
@@ -55,6 +60,7 @@ final class AccountDeletionFlow {
         self.token = token
         self.signOut = signOut
         self.resync = resync
+        self.isSignedIn = isSignedIn
     }
 
     var trimmedEmail: String { email.trimmingCharacters(in: .whitespaces) }
@@ -101,10 +107,18 @@ final class AccountDeletionFlow {
                 phase = .deleted(purgeAt: response.purgeDate)
             case .cancel:
                 _ = try await client.confirmCancelDeletion(email: trimmedEmail, code: code)
-                phase = .restored
                 await resync()
+                phase = .restored(signedIn: isSignedIn())
             }
         }
+    }
+
+    /// Back to the email field, for a cancel sent to the wrong address.
+    func changeEmail() {
+        guard mode == .cancel, !isWorking else { return }
+        code = ""
+        errorMessage = nil
+        phase = .start
     }
 
     private func perform(_ body: () async throws -> Void) async {

@@ -101,6 +101,7 @@ struct AccountDeletionFlowTests {
         token: String? = "stored-token",
         log: RequestLog = RequestLog(),
         effects: Effects = Effects(),
+        signedInAfterResync: Bool = true,
         answer: @escaping @Sendable (String) -> (Int, String)
     ) -> AccountDeletionFlow {
         let host = "deletion-\(UUID().uuidString.lowercased()).invalid"
@@ -114,7 +115,8 @@ struct AccountDeletionFlowTests {
             client: LicenseClient(baseURL: URL(string: "https://\(host)")!, session: session),
             token: { token },
             signOut: { effects.signOuts += 1 },
-            resync: { effects.resyncs += 1 }
+            resync: { effects.resyncs += 1 },
+            isSignedIn: { signedInAfterResync }
         )
     }
 
@@ -229,7 +231,7 @@ struct AccountDeletionFlowTests {
         flow.code = "654321"
         await flow.confirm()
 
-        #expect(flow.phase == .restored)
+        #expect(flow.phase == .restored(signedIn: true))
         #expect(effects.resyncs == 1)
         #expect(effects.signOuts == 0)
         let requests = log.requests
@@ -237,6 +239,48 @@ struct AccountDeletionFlowTests {
         #expect(requests.allSatisfy { $0.authorization == nil })
         #expect(requests[0].body == ["email": "owner@example.com"])
         #expect(requests[1].body == ["email": "owner@example.com", "code": "654321"])
+    }
+
+    /// The device lookup only restores an account with a license key, so a
+    /// trial or top-up account can come back signed out.
+    @Test func aCancelThatLeavesThisMacSignedOutSaysToSignInAgain() async {
+        let flow = makeFlow(.cancel, email: "owner@example.com", signedInAfterResync: false) { path in
+            path.hasSuffix("/confirm")
+                ? (200, #"{"status":"restored"}"#)
+                : (200, #"{"status":"code_sent_if_pending","message":"sent if pending"}"#)
+        }
+        await flow.requestCode()
+        flow.code = "654321"
+
+        await flow.confirm()
+
+        #expect(flow.phase == .restored(signedIn: false))
+    }
+
+    @Test func changeEmailReturnsToTheEmailField() async {
+        let flow = makeFlow(.cancel, email: "wrong@example.com") { _ in
+            (200, #"{"status":"code_sent_if_pending","message":"sent if pending"}"#)
+        }
+        await flow.requestCode()
+        flow.code = "12"
+
+        flow.changeEmail()
+
+        #expect(flow.phase == .start)
+        #expect(flow.code.isEmpty)
+    }
+
+    /// A second tap while the first request is in flight sends nothing.
+    @Test func aSecondSubmissionWhileWorkingIsIgnored() async {
+        let log = RequestLog()
+        let flow = makeFlow(.delete, log: log) { _ in codeSent }
+
+        async let first: Void = flow.requestCode()
+        async let second: Void = flow.requestCode()
+        _ = await (first, second)
+
+        #expect(log.requests.count == 1)
+        #expect(flow.phase == .codeSent)
     }
 
     @Test func aFailedCancelNamesEveryCauseAndDoesNotResync() async {
@@ -283,7 +327,9 @@ struct AccountDeletionStringsTests {
         "Access stops immediately on every device.",
         "Account data is deleted after 30 days.",
         "Payment records are kept, without the email address.",
-        "Any remaining AI credit is lost.",
+        "Any remaining AI credit is lost when the account data is deleted.",
+        "The deletion is cancelled. Sign in again on this Mac with the license key or the trial email.",
+        "Change Email", "Sending request",
         "Until the deletion date, the deletion can be cancelled from the License window with the account's email address.",
         "A confirmation code is sent to the account's email address.",
         "Enter the code from the email.",
