@@ -64,6 +64,7 @@ struct DefaultStoreIsolationTests {
         Ban(pattern: #"defaultStorePath\s*\("#, reason: "is the default store's path"),
         Ban(pattern: construction(of: "MCPProjectsSettingsView"), reason: "opens the default store when it appears"),
         Ban(pattern: construction(of: "ShortcutSettingsView"), reason: "its reset action deletes the default store"),
+        Ban(pattern: #"MCPRelayLaunch\s*\.\s*start\s*\("#, reason: "serves agent sessions on the default store"),
     ] + defaultStoreBuilders
 
     /// Production files that open or locate the default store, and nothing
@@ -74,10 +75,9 @@ struct DefaultStoreIsolationTests {
         "Packages/BerryUI/Sources/AIPanelController.swift",
         "Packages/BerryUI/Sources/MCPProjectsSettingsView.swift",
         "Packages/BerryUI/Sources/ShortcutSettings.swift",
-        // The helper executable's top-level code; its tests always pass
-        // --store-path, and `defaultStorePath(` is banned in tests.
-        "MCP/Sources/main.swift",
-        "MCP/Sources/BerryDBMCPComposition.swift",
+        // The app's MCP relay opens the default store for agent sessions;
+        // its tests start MCPRelayServer on a store they create.
+        "App/Sources/MCPRelayLaunch.swift",
     ]
 
     private static let openerPattern = #"BerryStore\s*\.\s*open\s*\(|defaultStoreURL\s*\(|defaultStorePath\s*\("#
