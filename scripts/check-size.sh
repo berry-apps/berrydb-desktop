@@ -1,15 +1,16 @@
 #!/bin/sh
 # App size + runtime-dependency guard.
-# The release .app must stay under 200 MB and link ONLY system frameworks and
-# the Swift runtime — no bundled Electron/JVM/Qt or other foreign runtime
+# The release .app must stay under the size limit below and link ONLY system
+# frameworks and the Swift runtime — no bundled Electron/JVM/Qt or other foreign runtime
 # (principle: native, zero runtime deps). Fails the build otherwise.
 set -eu
 
-# 200 MB for the app itself, plus 2 MB for the PostgreSQL client tools. Measured
-# with `du -k` on the packaged bundle: psql 556 KB, pg_restore 248 KB, libpq
-# 344 KB and their licence text 4 KB, 1152 KB in all, rounded up to whole MB.
-# The OpenSSL pair libpq links was already in Contents/Frameworks for FreeTDS.
-LIMIT_MB=202
+# 200 MB for the app itself, plus 3 MB for the PostgreSQL client tools.
+# Measured with `du -k` on the packaged bundle: psql 556 KB, pg_restore 268 KB,
+# libpq 344 KB, liblz4 164 KB, libzstd 792 KB and three licence texts at 4 KB
+# each, 2136 KB in all, rounded up to whole MB. The OpenSSL pair libpq links
+# was already in Contents/Frameworks for FreeTDS.
+LIMIT_MB=203
 CONFIG=release
 APP="dist/BerryDB.app"
 BIN="$APP/Contents/MacOS/BerryDB"
@@ -94,7 +95,7 @@ for tool in psql pg_restore; do
     fi
     deps=$(otool -L "$path" | tail -n +2 | awk '{print $1}')
     for dep in $(printf '%s\n' "$deps" \
-        | grep -v -e '^/usr/lib/' -e '^/System/Library/' -e '^@rpath/libpq\.' -e '^@rpath/libssl\.' -e '^@rpath/libcrypto\.' || true); do
+        | grep -v -e '^/usr/lib/' -e '^/System/Library/' -e '^@rpath/libpq\.' -e '^@rpath/libssl\.' -e '^@rpath/libcrypto\.' -e '^@rpath/liblz4\.' -e '^@rpath/libzstd\.' || true); do
         PG_FAIL="$PG_FAIL
   $tool links $dep"
     done

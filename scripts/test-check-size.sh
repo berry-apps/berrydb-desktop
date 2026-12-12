@@ -207,6 +207,38 @@ case "$OUT" in
     *) fail "failure names psql and libreadline" "$OUT" ;;
 esac
 
+# 10b. The readline guard on its own: psql links @rpath/libreadline, which is
+#      embedded in Frameworks, has the rpath and no Homebrew path. Only the
+#      libreadline rule can reject it.
+ROOT="$(make_repo)"
+build_dylib "$ROOT/dist/BerryDB.app/Contents/Frameworks/libreadline.8.dylib" "@rpath/libreadline.8.dylib"
+build_exe "$ROOT/dist/BerryDB.app/Contents/Helpers/psql" \
+    "$ROOT/dist/BerryDB.app/Contents/Frameworks/libpq.5.dylib" \
+    "$ROOT/dist/BerryDB.app/Contents/Frameworks/libreadline.8.dylib" \
+    -Wl,-rpath,@executable_path/../Frameworks
+run_check "$ROOT"
+[ "$CODE" -ne 0 ] \
+    && pass "fails when psql links an embedded libreadline" \
+    || fail "fails when psql links an embedded libreadline" "exit=$CODE out: $OUT"
+case "$OUT" in
+    *psql*@rpath/libreadline.8.dylib*) pass "failure names psql and the embedded libreadline" ;;
+    *) fail "failure names psql and the embedded libreadline" "$OUT" ;;
+esac
+
+# 10c. pg_restore may link the embedded lz4 and zstd libraries.
+ROOT="$(make_repo)"
+build_dylib "$ROOT/dist/BerryDB.app/Contents/Frameworks/liblz4.1.dylib" "@rpath/liblz4.1.dylib"
+build_dylib "$ROOT/dist/BerryDB.app/Contents/Frameworks/libzstd.1.dylib" "@rpath/libzstd.1.dylib"
+build_exe "$ROOT/dist/BerryDB.app/Contents/Helpers/pg_restore" \
+    "$ROOT/dist/BerryDB.app/Contents/Frameworks/libpq.5.dylib" \
+    "$ROOT/dist/BerryDB.app/Contents/Frameworks/liblz4.1.dylib" \
+    "$ROOT/dist/BerryDB.app/Contents/Frameworks/libzstd.1.dylib" \
+    -Wl,-rpath,@executable_path/../Frameworks
+run_check "$ROOT"
+[ "$CODE" -eq 0 ] \
+    && pass "passes when pg_restore links embedded liblz4 and libzstd" \
+    || fail "passes when pg_restore links embedded liblz4 and libzstd" "exit=$CODE out: $OUT"
+
 # 11. pg_restore linking libpq from a Homebrew path fails.
 ROOT="$(make_repo)"
 build_dylib "$TMP/libs/homebrew-libpq.5.dylib" "/opt/homebrew/opt/libpq/lib/libpq.5.dylib"

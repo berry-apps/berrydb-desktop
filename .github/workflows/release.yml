@@ -66,17 +66,15 @@ jobs:
           brew install freetds
           brew list --versions freetds
 
-      - name: "Cache the PostgreSQL client tools"
-        # psql and pg_restore are built from the pinned PostgreSQL source
-        # without readline (GPL-3.0), which Homebrew's psql links. The build
-        # takes minutes, so the prefix is cached on everything that decides
-        # its content.
-        uses: actions/cache@v4
-        with:
-          path: .build-pg-tools
-          key: pg-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/postgresql-version.txt', 'scripts/build-pg-tools.sh') }}
+      - name: "Install lz4 and zstd for the PostgreSQL tools"
+        # Needed to restore archives made with pg_dump -Z lz4 or -Z zstd.
+        run: brew install lz4 zstd
 
       - name: "Build the PostgreSQL client tools"
+        # Built fresh on every release and never restored from a cache, so the
+        # Developer ID signs binaries this run produced. They come from the
+        # pinned PostgreSQL source without readline (GPL-3.0), which
+        # Homebrew's psql links.
         run: scripts/build-pg-tools.sh
 
       - name: "Run the test suite"

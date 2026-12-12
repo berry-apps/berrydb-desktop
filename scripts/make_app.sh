@@ -149,8 +149,10 @@ embed_deps_of() {
 # inside that prefix, so the embed helpers treat the prefix like Homebrew's.
 PG_TOOLS_VERSION="$(grep -v '^#' deploy/postgresql-version.txt | awk 'NF {print $1; exit}')"
 PG_TOOLS_PREFIX="${BERRYDB_PG_TOOLS_DIR:-.build-pg-tools}/$PG_TOOLS_VERSION"
-PG_TOOLS_PREFIX="$(cd "$PG_TOOLS_PREFIX" 2>/dev/null && pwd)" || {
-    echo "error: no PostgreSQL tools in ${BERRYDB_PG_TOOLS_DIR:-.build-pg-tools}/$PG_TOOLS_VERSION; run scripts/build-pg-tools.sh first" >&2
+# Idempotent: builds only when the prefix for the pinned version is absent.
+sh "$(dirname "$0")/build-pg-tools.sh"
+PG_TOOLS_PREFIX="$(cd "$PG_TOOLS_PREFIX" && pwd)" || {
+    echo "error: scripts/build-pg-tools.sh did not produce $PG_TOOLS_PREFIX" >&2
     exit 1
 }
 for tool in psql pg_restore; do
@@ -202,6 +204,10 @@ fi
 # The PostgreSQL License requires its copyright notice and permission text in
 # every copy; the bundled psql, pg_restore and libpq are such copies.
 cp deploy/third-party-notices/LICENSE-PostgreSQL.txt "$APP/Contents/Resources/LICENSE-PostgreSQL.txt"
+# liblz4 and libzstd ship with pg_restore for lz4/zstd-compressed archives;
+# their BSD licences carry the same notice obligation.
+cp deploy/third-party-notices/LICENSE-lz4.txt "$APP/Contents/Resources/LICENSE-lz4.txt"
+cp deploy/third-party-notices/LICENSE-zstd.txt "$APP/Contents/Resources/LICENSE-zstd.txt"
 
 # SPM resource bundles (localization etc.) must ship inside the app —
 # Bundle.module falls back to the main bundle's Resources dir.
