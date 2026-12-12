@@ -208,7 +208,7 @@ struct PEMPrivateKeyTests {
 
     /// OpenSSL 3 and later write HMAC-SHA256 by default. Needs a Homebrew
     /// OpenSSL, which the system LibreSSL does not provide as such.
-    @Test(.enabled(if: Self.modernOpenSSL != nil, "needs OpenSSL 3 or newer"))
+    @Test(.enabled(if: Self.modernOpenSSL != nil, "needs OpenSSL 3 or newer for the HMAC-SHA256 default"))
     func readsPBES2WithHMACSHA256() throws {
         // The system LibreSSL has no `-v2prf` option, so HMAC-SHA256 (the
         // OpenSSL 3 default) can only be produced with a Homebrew OpenSSL.
@@ -227,7 +227,7 @@ struct PEMPrivateKeyTests {
             blob: publicBlob(of: plain))
     }
 
-    @Test(.enabled(if: Self.modernOpenSSL != nil, "needs OpenSSL 3 or newer"))
+    @Test(.enabled(if: Self.modernOpenSSL != nil, "needs OpenSSL 3 or newer to write encrypted Ed25519 PKCS#8"))
     func readsEncryptedPKCS8Ed25519() throws {
         let tool = try #require(Self.modernOpenSSL)
         let dir = try makeDir()
@@ -255,7 +255,11 @@ struct PEMPrivateKeyTests {
             guard (try? process.run()) != nil else { return false }
             let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             process.waitUntilExit()
-            return text.hasPrefix("OpenSSL")
+            // "OpenSSL 3.5.0 8 Apr 2025": the system LibreSSL says "LibreSSL 3.3.6" and lacks the needed options.
+            let words = text.split(separator: " ")
+            guard words.count >= 2, words[0] == "OpenSSL",
+                  let major = Int(words[1].prefix { $0 != "." }) else { return false }
+            return major >= 3
         }
     }()
 
@@ -360,7 +364,6 @@ struct PEMPrivateKeyTests {
             _ = try PEMPrivateKey.parse(pem: pem, passphrase: nil)
         }
     }
-
 
     @Test func wrongPassphraseIsReportedAsWrongPassphrase() throws {
         let dir = try makeDir()
