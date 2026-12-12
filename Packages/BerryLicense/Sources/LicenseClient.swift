@@ -185,6 +185,33 @@ public struct LicenseClient: Sendable {
         try await post("/v1/account/deletion/cancel/confirm", body: ["email": email, "code": code])
     }
 
+    /// The `appAccountToken` StoreKit attaches to a purchase, so the server
+    /// can tell which BerryDB account bought it. Bearer-authenticated; a
+    /// signed-out device gets `plan_required`, an account without an email
+    /// `email_required`.
+    public func appStoreAccountToken(token: String) async throws -> UUID {
+        let response: AppStoreAccountTokenResponse = try await get("/v1/ai/appstore/account-token", bearer: token)
+        guard let uuid = UUID(uuidString: response.token) else { throw LicenseClientError.badResponse }
+        return uuid
+    }
+
+    /// Hands a StoreKit signed transaction (its JWS) to the server, which
+    /// verifies it with Apple's certificate chain and credits its pack once.
+    /// `AppStoreRedeemOutcome.from` turns the answer into whether the
+    /// transaction may be finished.
+    public func redeemAppStore(signedTransaction: String, token: String) async throws -> AppStoreRedeemResponse {
+        try await post("/v1/ai/topup/appstore", body: ["signed_transaction": signedTransaction], bearer: token)
+    }
+
+    private func get<T: Decodable>(_ path: String, bearer: String? = nil) async throws -> T {
+        var request = URLRequest(url: baseURL.appendingPathComponent(String(path.dropFirst())))
+        request.httpMethod = "GET"
+        if let bearer {
+            request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        }
+        return try await send(request)
+    }
+
     private func post<T: Decodable>(_ path: String, body: [String: Any], bearer: String? = nil) async throws -> T {
         var request = URLRequest(url: baseURL.appendingPathComponent(String(path.dropFirst())))
         request.httpMethod = "POST"
@@ -193,7 +220,10 @@ public struct LicenseClient: Sendable {
             request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return try await send(request)
+    }
 
+    private func send<T: Decodable>(_ request: URLRequest) async throws -> T {
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await session.data(for: request)
