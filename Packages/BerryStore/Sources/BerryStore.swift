@@ -1091,6 +1091,19 @@ public final class BerryStore: Sendable {
                 t.add(column: "liveReadUntil", .datetime)
             }
         }
+        migrator.registerMigration("v38-file-bookmarks") { db in
+            // Security-scoped bookmarks for the files a profile points at.
+            // NULL means no bookmark has been made yet; the path columns stay
+            // the displayed and sealed value, so existing rows read back
+            // unchanged and gain a bookmark the first time they connect.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "fileBookmark", .blob)
+                t.add(column: "tlsCACertBookmark", .blob)
+                t.add(column: "tlsClientCertBookmark", .blob)
+                t.add(column: "tlsClientKeyBookmark", .blob)
+                t.add(column: "sshKeyBookmark", .blob)
+            }
+        }
         return migrator
     }
 

@@ -219,6 +219,37 @@ struct MCPProjectTests {
         #expect(isNull == true)
     }
 
+    @Test func v38AddsBookmarkColumnsAndKeepsRows() throws {
+        var configuration = Configuration()
+        configuration.prepareDatabase { db in try SQLiteVecExtension.install(into: db) }
+        let queue = try DatabaseQueue(path: ":memory:", configuration: configuration)
+        try BerryStore.migrator.migrate(queue, upTo: "v37-mcp-profile-access-live-read-until")
+        let profileID = UUID()
+        try queue.write { db in
+            try db.execute(
+                sql: "INSERT INTO connection_profile (id, driverID, name, sortOrder, createdAt, tlsMode, sshEnabled, historyEnabled, elasticsearchAPIKeyEnabled, filePath) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                arguments: [profileID, "sqlite", "Fixture", 0, Date(), "prefer", false, true, false, "/data/app.sqlite"]
+            )
+        }
+        try BerryStore.migrator.migrate(queue)
+        let columns = try queue.read { try $0.columns(in: "connection_profile").map(\.name) }
+        for name in ["fileBookmark", "tlsCACertBookmark", "tlsClientCertBookmark", "tlsClientKeyBookmark", "sshKeyBookmark"] {
+            #expect(columns.contains(name), "missing \(name)")
+        }
+        let store = try BerryStore(path: ":memory:")
+        var profile = ConnectionProfile(driverID: "sqlite", name: "Bookmarked", filePath: "/data/app.sqlite")
+        profile.fileBookmark = Data([9, 8, 7])
+        try store.save(profile)
+        let loaded = try #require(try store.allProfiles().first { $0.id == profile.id })
+        #expect(loaded.fileBookmark == Data([9, 8, 7]))
+        #expect(loaded.sshKeyBookmark == nil)
+        let oldRow = try queue.read {
+            try ConnectionProfile.fetchOne($0, key: profileID)
+        }
+        #expect(oldRow?.filePath == "/data/app.sqlite")
+        #expect(oldRow?.fileBookmark == nil)
+    }
+
     @Test func anAccessExpiryRoundTripsInWholeSeconds() throws {
         let store = try BerryStore(path: ":memory:")
         let profile = ConnectionProfile(driverID: "postgres", name: "Expiring")

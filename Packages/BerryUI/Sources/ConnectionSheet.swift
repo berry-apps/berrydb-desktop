@@ -67,6 +67,8 @@ public struct ConnectionSheet: View {
     @State private var sshKeyPath: String
     @State private var sshPassphrase: String
     @State private var testState: TestState = .idle
+    /// Bookmarks made when a file was picked, with the path each was made for.
+    @State private var pickedBookmarks: [ProfileFileField: (path: String, bookmark: Data?)] = [:]
     @State private var step: SheetStep
     @State private var configTab: ConfigTab = .general
  /// Mongo-only "paste a URI" convenience (task 3, ``)
@@ -309,7 +311,7 @@ public struct ConnectionSheet: View {
                                 HStack {
                                     TextField(L("File path"), text: $filePath)
                                         .truncationMode(.middle)
-                                    Button(L("Choose…")) { pickFile(into: $filePath, updateName: true) }
+                                    Button(L("Choose…")) { pickFile(into: $filePath, updateName: true, field: .file) }
                                 }
                             }
                         } else {
@@ -529,13 +531,13 @@ public struct ConnectionSheet: View {
                                 HStack {
                                     TextField(L("Client certificate (optional)"), text: $tlsClientCertPath)
                                         .truncationMode(.middle)
-                                    Button(L("Choose…")) { pickPEM(into: $tlsClientCertPath) }
+                                    Button(L("Choose…")) { pickPEM(into: $tlsClientCertPath, field: .clientCert) }
                                 }
                                 if !tlsClientCertPath.isEmpty {
                                     HStack {
                                         TextField(L("Client key"), text: $tlsClientKeyPath)
                                             .truncationMode(.middle)
-                                        Button(L("Choose…")) { pickPEM(into: $tlsClientKeyPath) }
+                                        Button(L("Choose…")) { pickPEM(into: $tlsClientKeyPath, field: .clientKey) }
                                     }
                                 }
                             }
@@ -760,6 +762,22 @@ public struct ConnectionSheet: View {
         profile.sshPort = allowsSSH ? (Int(sshPort) ?? 22) : nil
         profile.sshUsername = allowsSSH ? sshUsername : nil
         profile.sshKeyPath = allowsSSH && !sshKeyPath.isEmpty ? sshKeyPath : nil
+        // A bookmark is only valid for the path it was made for, so one
+        // survives only while its path is unchanged. A path edited by hand
+        // gets its bookmark the first time it connects.
+        for field in ProfileFileField.allCases {
+            guard let path = profile[keyPath: field.path] else {
+                profile[keyPath: field.bookmark] = nil
+                continue
+            }
+            if let picked = pickedBookmarks[field], picked.path == path {
+                profile[keyPath: field.bookmark] = picked.bookmark
+            } else if let existing, existing[keyPath: field.path] == path {
+                profile[keyPath: field.bookmark] = existing[keyPath: field.bookmark]
+            } else {
+                profile[keyPath: field.bookmark] = nil
+            }
+        }
         return profile
     }
 
@@ -783,7 +801,7 @@ public struct ConnectionSheet: View {
         )
     }
 
-    private func builtConfig() -> ConnectionConfig {
+    private func builtConfig(from profile: ConnectionProfile) -> ConnectionConfig {
         // Prefer freshly typed secrets; fall back to stored ones when editing
  // (Keychain stays the single access point).
         func effective(_ typed: String, _ kind: KeychainService.SecretKind) -> String? {
@@ -795,7 +813,7 @@ public struct ConnectionSheet: View {
         // `builtProfile()` above from the current mode), same as it gates
         // `SSHConfig` on `sshEnabled` — switching back to Basic actually
         // stops sending a previously stored key, not just hiding the field.
-        return builtProfile().makeConfig(
+        return profile.makeConfig(
             password: effective(effectivePassword, .database),
             sshPassword: effective(sshPassword, .ssh),
             sshPassphrase: effective(sshPassphrase, .sshPassphrase),
@@ -804,7 +822,19 @@ public struct ConnectionSheet: View {
     }
 
     private func runTest() async {
-        testState = .done(await onTest(builtConfig()))
+        // The test opens the same files a connect would, so a saved profile is
+        // tested through its bookmarks and not only through the paths.
+        switch ProfileFileAccess.open(builtProfile()) {
+        case let .success(access):
+            let report = await onTest(builtConfig(from: access.effective))
+            withExtendedLifetime(access.tokens) {}
+            testState = .done(report)
+        case let .failure(needed):
+            testState = .done(ConnectionTestReport(
+                steps: [],
+                errorMessage: L("BerryDB needs permission to open \(needed.lastPath). Choose the file again.")
+            ))
+        }
     }
 
  /// Per-step result list for the last test.
@@ -846,7 +876,7 @@ public struct ConnectionSheet: View {
     }
 
     @MainActor
-    private func pickFile(into binding: Binding<String>, updateName: Bool) {
+    private func pickFile(into binding: Binding<String>, updateName: Bool, field: ProfileFileField) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -856,6 +886,7 @@ public struct ConnectionSheet: View {
         ].compactMap(\.self)
         if panel.runModal() == .OK, let url = panel.url {
             binding.wrappedValue = url.path
+            rememberBookmark(for: url, field: field)
             if updateName && name.isEmpty { name = url.lastPathComponent }
         }
     }
@@ -868,18 +899,20 @@ public struct ConnectionSheet: View {
         panel.showsHiddenFiles = true
         if panel.runModal() == .OK, let url = panel.url {
             sshKeyPath = url.path
+            rememberBookmark(for: url, field: .sshKey)
             if !sshEnabled { sshEnabled = true }
         }
     }
 
     @MainActor
-    private func pickPEM(into binding: Binding<String>) {
+    private func pickPEM(into binding: Binding<String>, field: ProfileFileField) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.showsHiddenFiles = true
         if panel.runModal() == .OK, let url = panel.url {
             binding.wrappedValue = url.path
+            rememberBookmark(for: url, field: field)
         }
     }
 
@@ -896,6 +929,15 @@ public struct ConnectionSheet: View {
         ].compactMap(\.self)
         if panel.runModal() == .OK, let url = panel.url {
             tlsCACertPath = url.path
+            rememberBookmark(for: url, field: .caCert)
         }
+    }
+
+    /// Keeps the bookmark made while the panel's grant is fresh, together with
+    /// the path it was made for. `builtProfile` drops it again if the path is
+    /// edited afterwards.
+    @MainActor
+    private func rememberBookmark(for url: URL, field: ProfileFileField) {
+        pickedBookmarks[field] = (url.path, try? FileBookmark.make(for: url))
     }
 }
