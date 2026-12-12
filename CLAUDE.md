@@ -14,8 +14,9 @@ that is a reason to stop and say so, not to make an exception quietly.
 
 1. **No security regressions.** Don't weaken signing, notarization, or any
    existing guard (`scripts/check-size.sh`'s bundle/LGPL/FreeTDS-pin checks,
-   the codesign steps in `deploy/release.sh`, `SSH_ASKPASS` for tunnel
-   passphrases). Secrets (`SPARKLE_PRIVATE_ED_KEY`, signing identities, R2
+   the codesign steps in `deploy/release.sh`, tunnel key passphrases that are
+   decrypted in-process and never passed to another process, argument,
+   environment variable or file). Secrets (`SPARKLE_PRIVATE_ED_KEY`, signing identities, R2
    credentials) go through stdin or GitHub Actions secrets — never a CLI
    argument (visible in `ps`), never committed, never logged.
 2. **No performance regressions.** `make test` passing says nothing about
