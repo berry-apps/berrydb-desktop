@@ -994,6 +994,69 @@ public final class WorkspaceViewModel {
         profiles = (try? store?.allProfiles()) ?? profiles
     }
 
+    /// A file a saved profile connects with that can no longer be opened. The
+    /// user has to choose it again; `lastPath` is where it used to be.
+    public struct FileChoiceRequest: Equatable, Sendable {
+        let profileID: UUID
+        let field: ProfileFileField
+        public let lastPath: String
+    }
+
+    /// Set when the last connect attempt stopped on a file that must be
+    /// chosen again, and cleared by the next attempt.
+    public private(set) var fileChoiceRequest: FileChoiceRequest?
+
+    /// Access to the files of the connection that is open. Dropping a token
+    /// stops access to its file, so these live exactly as long as the
+    /// connection does.
+    private var fileAccessTokens: [AccessToken] = []
+
+    /// Resolves the bookmarks of `profile`, keeps access to its files open and
+    /// saves any bookmark or path that changed on the way (a renamed file is
+    /// followed; a profile that predates bookmarks gets them). Returns the
+    /// profile to build the configuration from, or nil after reporting that a
+    /// file has to be chosen again.
+    private func openFiles(of profile: ConnectionProfile) -> ConnectionProfile? {
+        switch ProfileFileAccess.open(profile) {
+        case let .success(access):
+            fileAccessTokens = access.tokens
+            if access.needsSaving {
+                do {
+                    try store?.save(access.stored)
+                    reloadProfiles()
+                } catch {
+                    storeError = error.localizedDescription
+                }
+            }
+            return access.effective
+        case let .failure(needed):
+            // The error view replaces the workspace, so the connection behind
+            // it goes too, as it does for any other failed connect.
+            disconnect()
+            fileChoiceRequest = FileChoiceRequest(profileID: profile.id, field: needed.field, lastPath: needed.lastPath)
+            errorMessage = L("BerryDB needs permission to open \(needed.lastPath). Choose the file again.")
+            return nil
+        }
+    }
+
+    /// Stores the file the user chose in place of the one that could not be
+    /// opened, then connects again.
+    public func applyChosenFile(_ url: URL) async {
+        guard let request = fileChoiceRequest,
+              var profile = profiles.first(where: { $0.id == request.profileID }) else { return }
+        do {
+            let bookmark = try FileBookmark.make(for: url)
+            profile[keyPath: request.field.path] = url.path
+            profile[keyPath: request.field.bookmark] = bookmark
+            try store?.save(profile)
+            reloadProfiles()
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        await connect(profile: profile)
+    }
+
  // MARK: - Connect
 
     /// Must be called directly from a tap/menu handler, before creating the
@@ -1011,6 +1074,7 @@ public final class WorkspaceViewModel {
         guard !isConnecting else { return false }
         isConnecting = true
         errorMessage = nil
+        fileChoiceRequest = nil
         return true
     }
 
@@ -1045,7 +1109,8 @@ public final class WorkspaceViewModel {
                 KeychainService.readPassword(kind: .sshPassphrase, profileID: profile.id)
             )
         }.value
-        let config = profile.makeConfig(
+        guard let openable = openFiles(of: profile) else { return }
+        let config = openable.makeConfig(
             password: password,
             sshPassword: sshPassword,
             sshPassphrase: sshPassphrase
@@ -1057,6 +1122,7 @@ public final class WorkspaceViewModel {
             recordHistory: profile.historyEnabled,
             alreadyBegun: true
         )
+        if session == nil { fileAccessTokens = [] }
     }
 
     /// Quick open for a SQLite file (⌘O) without saving a profile.
@@ -1327,6 +1393,7 @@ public final class WorkspaceViewModel {
         session = nil
         dataSourceSession = nil
         keyValueSession = nil
+        fileAccessTokens = []
         activeProfileID = nil
         catalog = nil
         transaction = TransactionController()
@@ -3332,7 +3399,8 @@ public final class WorkspaceViewModel {
                 KeychainService.readPassword(kind: .elasticsearchAPIKey, profileID: profile.id)
             )
         }.value
-        let config = profile.makeConfig(
+        guard let openable = openFiles(of: profile) else { return }
+        let config = openable.makeConfig(
             password: password,
             elasticsearchAPIKey: elasticsearchAPIKey
         )
@@ -3365,6 +3433,7 @@ public final class WorkspaceViewModel {
             dataSourceSession = nil
             activeProfileID = nil
             collections = []
+            fileAccessTokens = []
             errorMessage = error.localizedDescription
         }
     }
@@ -3433,7 +3502,8 @@ public final class WorkspaceViewModel {
         let password = await Task.detached {
             KeychainService.readPassword(kind: .database, profileID: profile.id)
         }.value
-        let config = profile.makeConfig(
+        guard let openable = openFiles(of: profile) else { return }
+        let config = openable.makeConfig(
             password: password
         )
         do {
@@ -3462,6 +3532,7 @@ public final class WorkspaceViewModel {
         } catch {
             keyValueSession = nil
             activeProfileID = nil
+            fileAccessTokens = []
             errorMessage = error.localizedDescription
         }
     }

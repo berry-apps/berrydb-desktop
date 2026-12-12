@@ -586,6 +586,25 @@ struct MCPAccessIntegrityTests {
         """#)
     }
 
+    /// Bookmarks are access grants, not part of what a profile connects to.
+    /// A refreshed bookmark must not leave a sealed live-read row unverifiable.
+    @Test func theSealedPayloadIgnoresBookmarkColumns() throws {
+        var row = try pinnedRow()
+        row.profile.filePath = "/data/app.sqlite"
+        let before = try MCPAccessIntegrity.profilePayload(
+            projectID: row.projectID, access: row.access, profile: row.profile, production: true
+        )
+        row.profile.fileBookmark = Data([1])
+        row.profile.tlsCACertBookmark = Data([2])
+        row.profile.tlsClientCertBookmark = Data([3])
+        row.profile.tlsClientKeyBookmark = Data([4])
+        row.profile.sshKeyBookmark = Data([5])
+        let after = try MCPAccessIntegrity.profilePayload(
+            projectID: row.projectID, access: row.access, profile: row.profile, production: true
+        )
+        #expect(before == after)
+    }
+
     /// The bytes rows were sealed over after the production label joined
     /// the payload and before the live-read expiry did. Rows sealed by
     /// those builds carry a tag over these bytes.

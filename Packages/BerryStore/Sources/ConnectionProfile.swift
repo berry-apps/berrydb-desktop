@@ -15,6 +15,9 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
 
     // SQLite
     public var filePath: String?
+    /// Security-scoped bookmark for `filePath`. The path stays the displayed
+    /// and sealed value; the bookmark is how a sandboxed app reopens the file.
+    public var fileBookmark: Data?
 
     // Network drivers
     public var host: String?
@@ -29,6 +32,10 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
  /// client certificate + key paths for mutual TLS.
     public var tlsClientCertPath: String?
     public var tlsClientKeyPath: String?
+    /// Security-scoped bookmarks for the three TLS file paths above.
+    public var tlsCACertBookmark: Data?
+    public var tlsClientCertBookmark: Data?
+    public var tlsClientKeyBookmark: Data?
 
     /// Mongo replica-set seed members beyond `host`/`port` — comma-separated
  /// `"host:port"` entries, Mongo-only field.
@@ -52,6 +59,8 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     public var sshPort: Int?
     public var sshUsername: String?
     public var sshKeyPath: String?
+    /// Security-scoped bookmark for `sshKeyPath`.
+    public var sshKeyBookmark: Data?
 
     public var createdAt: Date
  /// Whether executed statements are logged to query history.

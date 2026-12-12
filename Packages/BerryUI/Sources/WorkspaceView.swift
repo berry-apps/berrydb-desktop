@@ -642,6 +642,18 @@ public struct WorkspaceView: View {
         showSaveSQL = true
     }
 
+    /// Opens the panel in the folder the file used to be in, so a file that
+    /// was only renamed is one click away.
+    private func chooseFileAgain(near lastPath: String) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        panel.directoryURL = URL(fileURLWithPath: lastPath).deletingLastPathComponent()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await viewModel.applyChosenFile(url) }
+    }
+
     private func hostKeyChangeMessage(_ change: WorkspaceViewModel.HostKeyChange) -> String {
         L("The host key for this server differs from the one you trusted before. Continue only if you expected this — for example, the server was reinstalled. Otherwise the connection may be intercepted.")
             + "\n\n\(change.host):\(change.port)\n"
@@ -2077,11 +2089,15 @@ public struct WorkspaceView: View {
     @ViewBuilder
     private var detailContent: some View {
         if let error = viewModel.errorMessage {
-            ContentUnavailableView(
-                L("Connection Error"),
-                systemImage: "exclamationmark.triangle",
-                description: Text(error)
-            )
+            ContentUnavailableView {
+                Label(L("Connection Error"), systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(error)
+            } actions: {
+                if let request = viewModel.fileChoiceRequest {
+                    Button(L("Choose File…")) { chooseFileAgain(near: request.lastPath) }
+                }
+            }
         } else if viewModel.isConnecting {
             ProgressView(L("Connecting…"))
         } else if let keyValueSession = viewModel.keyValueSession {
