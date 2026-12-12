@@ -30,7 +30,13 @@ public enum DataDirectory {
     private static let resolved = ResolvedOnce()
 
     /// `Application Support/BerryDB`, where every earlier version kept its
-    /// data and where an older version still looks after a downgrade.
+    /// data. In a sandboxed process FileManager answers the Application
+    /// Support folder inside the app's container, where macOS moves the
+    /// folder from the home folder on the sandboxed app's first launch
+    /// (deploy/container-migration.plist says why and how that was
+    /// observed). From then on the original folder no longer exists, so an
+    /// older, unsandboxed version opened after a downgrade starts without
+    /// that data.
     public static func legacy() -> URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("BerryDB", isDirectory: true)

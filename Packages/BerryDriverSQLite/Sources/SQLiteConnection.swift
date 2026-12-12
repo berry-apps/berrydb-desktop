@@ -15,12 +15,15 @@ private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.sel
 public actor SQLiteConnection: DriverConnection {
     public nonisolated let id = UUID()
     nonisolated let handle: SQLiteHandle
+    /// Registered before the database opens, removed once it is closed.
+    private nonisolated let relatedItems: SQLiteRelatedItems?
     private var isClosed = false
 
  /// Batch size pushed to the stream (principle N3).
     static let batchSize = 500
 
     public init(path: String) throws {
+        let relatedItems = SQLiteRelatedItems(databasePath: path)
         var db: OpaquePointer?
         // Open read-write (no CREATE — open an existing file); fall back to read-only.
         var rc = sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, nil)
@@ -32,10 +35,12 @@ public actor SQLiteConnection: DriverConnection {
         guard rc == SQLITE_OK, let db else {
             let message = db.map { String(cString: sqlite3_errmsg($0)) } ?? "cannot open file"
             sqlite3_close_v2(db)
+            relatedItems?.remove()
             throw DriverError.connectionFailed(message)
         }
         sqlite3_busy_timeout(db, 3000)
         self.handle = SQLiteHandle(db: db)
+        self.relatedItems = relatedItems
     }
 
  // MARK: - Execute
@@ -185,6 +190,7 @@ public actor SQLiteConnection: DriverConnection {
         guard !isClosed else { return }
         isClosed = true
         sqlite3_close_v2(handle.db)
+        relatedItems?.remove()
     }
 
     // MARK: - Internal query for introspection (synchronous, small results)

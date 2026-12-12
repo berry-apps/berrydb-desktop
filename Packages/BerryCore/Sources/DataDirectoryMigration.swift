@@ -8,7 +8,8 @@ import os
 ///
 /// Nothing is removed from the legacy folder and none of its data changes,
 /// so an older version opened after a downgrade still finds its data, as it
-/// was at the time of the migration.
+/// was at the time of the migration, unless a sandboxed build has since had
+/// macOS move that folder into its container (`DataDirectory.legacy()`).
 ///
 /// Every item is copied under a temporary name in the target and renamed
 /// into place only when complete, so a crash leaves either the whole item or
