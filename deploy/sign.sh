@@ -22,6 +22,19 @@ app_entitlements() {
   fi
 }
 
+# embed_profile <app> <profile> — copies the provisioning profile to
+# Contents/embedded.provisionprofile. Run before sign_app: the app's seal
+# covers the profile, so one added afterwards invalidates the signature. The
+# profile is what lets macOS accept the restricted entitlements in
+# deploy/BerryDB.entitlements (application identifier, team identifier,
+# keychain access group); without it the app is killed at launch.
+embed_profile() {
+  local app="$1" profile="$2"
+  [ -d "$app/Contents" ] || { echo "✗ $app is not an app bundle" >&2; return 1; }
+  [ -f "$profile" ] || { echo "✗ the provisioning profile $profile does not exist" >&2; return 1; }
+  cp "$profile" "$app/Contents/embedded.provisionprofile"
+}
+
 # sign_app <app> <identity> — signs every piece of code in <app> with
 # <identity>, inner code first. Run from the repository root, which holds the
 # entitlements files.
@@ -150,9 +163,10 @@ entitlements_json() {
 # - every other executable in Contents/Helpers carries exactly the App
 #   Sandbox and the inherit entitlement;
 # - the app carries exactly the set in app_entitlements' file, with the
-#   group under <team id>: the sandbox, client and server networking,
-#   user-selected files, app-scoped bookmarks, the group, and, outside the
-#   Mac App Store, the two Sparkle installer services.
+#   group under <team id>: the application and team identifiers, the
+#   sandbox, client and server networking, user-selected files, app-scoped
+#   bookmarks, the group, the Keychain access group, and, outside the Mac
+#   App Store, the two Sparkle installer services.
 # An exact match, not a search for the expected keys, so an entitlement
 # added to any file by mistake, such as a broader sandbox exception or a
 # debugging entitlement, fails the release too.
@@ -161,7 +175,9 @@ verify_entitlements() {
   local group="[\"${team}.dev.berrydb\"]"
   local helper_expected="{\"com.apple.security.app-sandbox\": true, \"com.apple.security.application-groups\": ${group}}"
   local tool_expected="{\"com.apple.security.app-sandbox\": true, \"com.apple.security.inherit\": true}"
-  local app_expected="{\"com.apple.security.app-sandbox\": true"
+  local app_expected="{\"com.apple.application-identifier\": \"${team}.dev.berrydb.app\""
+  app_expected+=", \"com.apple.developer.team-identifier\": \"${team}\""
+  app_expected+=", \"com.apple.security.app-sandbox\": true"
   app_expected+=", \"com.apple.security.application-groups\": ${group}"
   app_expected+=", \"com.apple.security.files.bookmarks.app-scope\": true"
   app_expected+=", \"com.apple.security.files.user-selected.read-write\": true"
@@ -171,7 +187,7 @@ verify_entitlements() {
     app_expected+=", \"com.apple.security.temporary-exception.mach-lookup.global-name\""
     app_expected+=": [\"dev.berrydb.app-spks\", \"dev.berrydb.app-spki\"]"
   fi
-  app_expected+="}"
+  app_expected+=", \"keychain-access-groups\": ${group}}"
 
   actual="$(entitlements_json "$app/Contents/Helpers/berrydb-mcp")"
   [ "$actual" = "$helper_expected" ] \
@@ -186,4 +202,72 @@ verify_entitlements() {
   actual="$(entitlements_json "$app")"
   [ "$actual" = "$app_expected" ] \
     || { echo "✗ the app's entitlements are $actual, expected $app_expected" >&2; return 1; }
+}
+
+# decode_profile <profile> — the plist inside a CMS-signed provisioning
+# profile. A separate function so tests, which cannot obtain a profile signed
+# by Apple, can replace only this step.
+decode_profile() {
+  security cms -D -i "$1"
+}
+
+# verify_profile <app> <team id> — fails, naming the cause, unless the
+# profile embedded in <app> is usable for the app's entitlements:
+# - it has not expired;
+# - its team is <team id> and its application identifier is
+#   <team id>.dev.berrydb.app, so a profile of another app or team stops the
+#   release instead of an app that is killed at launch;
+# - it allows every entitlement of the app other than the sandbox ones. The
+#   com.apple.security.* keys are not restricted by a profile and real
+#   profiles do not list them (the application group is absent from both
+#   profiles the release uses). A value matches a profile value equal to it
+#   or a pattern ending in * that is its prefix, how a profile writes
+#   keychain-access-groups as <team id>.*.
+# Run after sign_app and before notarization.
+verify_profile() {
+  local app="$1" team="$2" profile="$1/Contents/embedded.provisionprofile" decoded
+  [ -f "$profile" ] \
+    || { echo "✗ Contents/embedded.provisionprofile is missing from the bundle" >&2; return 1; }
+  decoded="$(decode_profile "$profile")" \
+    || { echo "✗ cannot decode Contents/embedded.provisionprofile" >&2; return 1; }
+  PROFILE_PLIST="$decoded" APP_ENTITLEMENTS="$(entitlements_json "$app")" \
+    python3 -I -c '
+import datetime, json, os, plistlib, sys
+
+team = sys.argv[1]
+profile = plistlib.loads(os.environ["PROFILE_PLIST"].encode())
+app = json.loads(os.environ["APP_ENTITLEMENTS"])
+allowed = profile.get("Entitlements", {})
+errors = []
+
+expires = profile.get("ExpirationDate")
+if expires is not None and expires.replace(tzinfo=datetime.timezone.utc) <= datetime.datetime.now(datetime.timezone.utc):
+    errors.append("the provisioning profile expired on %s" % expires.isoformat())
+teams = profile.get("TeamIdentifier", [])
+if team not in teams:
+    errors.append("the provisioning profile is for team %s, not %s" % (", ".join(teams) or "none", team))
+app_id = allowed.get("com.apple.application-identifier")
+if app_id != team + ".dev.berrydb.app":
+    errors.append("the provisioning profile is for application identifier %s, not %s.dev.berrydb.app" % (app_id, team))
+
+def matches(value, pattern):
+    if not isinstance(pattern, str) or not isinstance(value, str):
+        return value == pattern
+    return value == pattern or (pattern.endswith("*") and value.startswith(pattern[:-1]))
+
+def covered(value, patterns):
+    if isinstance(value, list):
+        return isinstance(patterns, list) and all(any(matches(v, p) for p in patterns) for v in value)
+    return any(matches(value, p) for p in (patterns if isinstance(patterns, list) else [patterns]))
+
+for key, value in sorted(app.items()):
+    if key.startswith("com.apple.security."):
+        continue
+    if key not in allowed or not covered(value, allowed[key]):
+        errors.append("the entitlement %s = %s is not allowed by the provisioning profile" % (key, json.dumps(value)))
+
+for error in errors:
+    print("✗ " + error, file=sys.stderr)
+sys.exit(1 if errors else 0)
+' "$team"
 }

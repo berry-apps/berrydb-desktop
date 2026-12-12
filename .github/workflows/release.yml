@@ -135,8 +135,18 @@ jobs:
           rm -f "$RUNNER_TEMP/cert.p12"
           security find-identity -v -p codesigning build.keychain
 
+      - name: "Decode the provisioning profile"
+        env:
+          MACOS_PROVISION_PROFILE_BASE64: ${{ secrets.MACOS_PROVISION_PROFILE_BASE64 }}
+        run: |
+          # Never `set -x` in this step: see the certificate step above.
+          set -eu
+          printf '%s' "$MACOS_PROVISION_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/BerryDB.provisionprofile"
+          test -s "$RUNNER_TEMP/BerryDB.provisionprofile"
+
       - name: "Build, sign, notarize and package"
         env:
+          BERRYDB_PROVISION_PROFILE: ${{ runner.temp }}/BerryDB.provisionprofile
           BERRYDB_VERSION: ${{ steps.version.outputs.version }}
           SIGNING_IDENTITY: ${{ secrets.SIGNING_IDENTITY }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -167,6 +177,26 @@ jobs:
           verify_entitlements dist/BerryDB.app "$APPLE_TEAM_ID"
           grep -qF "<string>${APPLE_TEAM_ID}.dev.berrydb</string>" <<<"$(codesign -d --entitlements - --xml "$HELPER")"
           echo "the app and its helpers are sandboxed; berrydb-mcp is dev.berrydb.mcp in the team's application group"
+
+      - name: "Check the signed app starts and keeps running"
+        # macOS kills an app whose restricted entitlements (the Keychain
+        # access group) no embedded profile allows, right at launch, and
+        # codesign and notarization do not detect it. Starting the signed
+        # binary on the runner is the only check that does. CI only: a
+        # packaged build on a developer's Mac would migrate that user's data.
+        run: |
+          set -u
+          dist/BerryDB.app/Contents/MacOS/BerryDB &
+          PID=$!
+          sleep 15
+          if ! kill -0 "$PID" 2>/dev/null; then
+            wait "$PID" || true
+            echo "the signed app exited within 15 seconds of launch" >&2
+            exit 1
+          fi
+          echo "the signed app is still running after 15 seconds"
+          kill "$PID"
+          wait "$PID" || true
 
       - name: "Check app size and runtime dependencies"
         # SKIP_BUILD=1 checks the bundle release.sh just signed, rather than
