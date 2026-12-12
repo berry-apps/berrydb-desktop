@@ -1,0 +1,211 @@
+name: App Store
+
+# A v* tag starts this workflow and release.yml together: one tag gives the
+# Developer ID DMG and the TestFlight build of the same commit. Only a tag
+# push uploads; a run started by hand builds, signs, packages and validates.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build and validate, without the leading v (e.g. 1.1.0). Nothing is uploaded."
+        required: true
+        type: string
+
+# Nothing here writes to the repository. Uploading an artifact needs no
+# token scope.
+permissions:
+  contents: read
+
+# Tag pushes and manual runs queue apart. GitHub keeps one run pending per
+# group and a newly queued run cancels the pending one
+# (https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency),
+# so in a shared group a manual validation run started while an upload waits
+# would cancel that upload.
+concurrency:
+  group: berrydb-app-store-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  app-store:
+    name: "Build, Sign, Validate & Upload to App Store Connect"
+    if: github.repository == 'berry-apps/berrydb-desktop'
+    runs-on: macos-15
+    timeout-minutes: 90
+
+    steps:
+      - name: "Checkout source"
+        uses: actions/checkout@v7
+
+      - name: "Resolve version, build number and mode"
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -eu
+          # Only a v* tag push uploads. A manual run can start from any
+          # branch, so it only validates.
+          if [ "$EVENT" = "push" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            UPLOAD=1
+          else
+            VERSION="$INPUT_VERSION"
+            UPLOAD=0
+          fi
+          # App Store Connect refuses an upload whose CFBundleVersion it has
+          # already received, and a rerun of a failed upload must not reuse
+          # the number either. run_number grows by one for each run of this
+          # workflow and run_attempt by one for each rerun of a run, so
+          # run_number * 100 + run_attempt is larger for every later run and
+          # every later attempt, while run_attempt stays below 100. The
+          # numbering restarts if this workflow file is renamed.
+          if [ "$RUN_ATTEMPT" -ge 100 ]; then
+            echo "run_attempt $RUN_ATTEMPT would reuse the next run's build number; start a new run" >&2
+            exit 1
+          fi
+          BUILD=$(( RUN_NUMBER * 100 + RUN_ATTEMPT ))
+          {
+            echo "version=$VERSION"
+            echo "build=$BUILD"
+            echo "upload=$UPLOAD"
+          } >> "$GITHUB_OUTPUT"
+          echo "App Store build $VERSION ($BUILD), upload=$UPLOAD"
+
+      - name: "Install FreeTDS dependency"
+        # Homebrew's current FreeTDS, which deploy/freetds-version.txt pins;
+        # see the matching step in release.yml for why `brew update` comes
+        # first.
+        run: |
+          brew update
+          brew install freetds
+          brew list --versions freetds
+
+      - name: "Install lz4 and zstd for the PostgreSQL tools"
+        # Needed to restore archives made with pg_dump -Z lz4 or -Z zstd.
+        run: brew install lz4 zstd
+
+      - name: "Build the PostgreSQL client tools"
+        # Built fresh and never restored from a cache, so the distribution
+        # identity signs binaries this run produced.
+        run: scripts/build-pg-tools.sh
+
+      # No `swift test` here: ci.yml runs the suite on every pull request and
+      # push to main, and release.yml runs it again for the same tag. This
+      # workflow builds the App Store variant only.
+
+      - name: "Select Xcode 26 for packaging"
+        # The toolchain release.yml packages the Developer ID build with, for
+        # the same reasons (see that step there). altool comes from it too.
+        run: |
+          set -eu
+          SELECTED=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$SELECTED" ] || { echo "no Xcode 26 on this image" >&2; exit 1; }
+          sudo xcode-select -s "$SELECTED"
+          echo "selected $SELECTED"
+          xcodebuild -version
+          swift --version
+
+      - name: "Import the App Store signing identities"
+        env:
+          DISTRIBUTION_P12_BASE64: ${{ secrets.MACOS_APPSTORE_DISTRIBUTION_P12_BASE64 }}
+          DISTRIBUTION_P12_PASSWORD: ${{ secrets.MACOS_APPSTORE_DISTRIBUTION_P12_PASSWORD }}
+          INSTALLER_P12_BASE64: ${{ secrets.MACOS_APPSTORE_INSTALLER_P12_BASE64 }}
+          INSTALLER_P12_PASSWORD: ${{ secrets.MACOS_APPSTORE_INSTALLER_P12_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          # Never `set -x` in this step: GitHub masks a secret's exact value in
+          # logs, but not the decoded bytes or anything derived from them.
+          set -eu
+          KEYCHAIN=app-store.keychain
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security default-keychain -s "$KEYCHAIN"
+          # productbuild finds its identity through the keychain search list.
+          security list-keychains -d user -s "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          # Disable the idle auto-lock, or the keychain re-locks part-way
+          # through a long validation or upload.
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          printf '%s' "$DISTRIBUTION_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/distribution.p12"
+          printf '%s' "$INSTALLER_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/installer.p12"
+          security import "$RUNNER_TEMP/distribution.p12" -k "$KEYCHAIN" \
+            -P "$DISTRIBUTION_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
+          security import "$RUNNER_TEMP/installer.p12" -k "$KEYCHAIN" \
+            -P "$INSTALLER_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
+          rm -f "$RUNNER_TEMP/distribution.p12" "$RUNNER_TEMP/installer.p12"
+          # Without this, codesign and productbuild block on a GUI
+          # authorization prompt nobody can answer, and the job dies on
+          # timeout with no error explaining why.
+          security set-key-partition-list -S apple-tool:,apple: -s \
+            -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+
+      - name: "Find the identity names"
+        # Read from the imported certificates by type, so the names follow
+        # the certificates in the secrets and no personal name is written
+        # into this file. `-p codesigning` leaves out installer identities,
+        # so the installer is looked up without a policy. Apple names that
+        # certificate "3rd Party Mac Developer Installer" or, for newer ones,
+        # "Mac Installer Distribution"; either is accepted.
+        run: |
+          set -eu
+          names() { security find-identity -v "$@" app-store.keychain | sed -n 's/^ *[0-9]*) [0-9A-F]\{40\} "\(.*\)"$/\1/p'; }
+          one() { # one <description> <names> — exactly one name, or fail
+            local count
+            count=$(printf '%s' "$2" | grep -c . || true)
+            [ "$count" = 1 ] || { echo "expected one $1 identity in the keychain, found $count" >&2; exit 1; }
+            printf '%s' "$2"
+          }
+          SIGN=$(one "Apple Distribution" "$(names -p codesigning | grep '^Apple Distribution: ' || true)")
+          INSTALLER=$(one "Mac installer" "$(names | grep -E '^(3rd Party Mac Developer Installer|Mac Installer Distribution): ' || true)")
+          {
+            echo "APPSTORE_SIGNING_IDENTITY=$SIGN"
+            echo "APPSTORE_INSTALLER_IDENTITY=$INSTALLER"
+          } >> "$GITHUB_ENV"
+          echo "signing with: $SIGN"
+          echo "packaging with: $INSTALLER"
+
+      - name: "Decode the Mac App Store provisioning profile"
+        env:
+          MACOS_APPSTORE_PROFILE_BASE64: ${{ secrets.MACOS_APPSTORE_PROFILE_BASE64 }}
+        run: |
+          # Never `set -x` in this step: see the identities step above.
+          set -eu
+          [ -n "$MACOS_APPSTORE_PROFILE_BASE64" ] \
+            || { echo "the secret MACOS_APPSTORE_PROFILE_BASE64 is empty or missing" >&2; exit 1; }
+          printf '%s' "$MACOS_APPSTORE_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/BerryDB_Mac_App_Store.provisionprofile"
+          test -s "$RUNNER_TEMP/BerryDB_Mac_App_Store.provisionprofile"
+
+      - name: "Build, sign, package, validate and upload"
+        env:
+          BERRYDB_APPSTORE_PROFILE: ${{ runner.temp }}/BerryDB_Mac_App_Store.provisionprofile
+          BERRYDB_UPLOAD: ${{ steps.version.outputs.upload }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APP_SPEC_PASSWORD: ${{ secrets.APP_SPEC_PASSWORD }}
+          BERRYDB_BACKEND_URL: ${{ vars.BERRYDB_BACKEND_URL }}
+          BERRYDB_LICENSE_PUBLIC_KEY: ${{ vars.BERRYDB_LICENSE_PUBLIC_KEY }}
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD: ${{ steps.version.outputs.build }}
+        # No SU_* variable: the App Store build has no updater and
+        # deploy/app-store.sh refuses a Sparkle key.
+        run: bash deploy/app-store.sh "$VERSION" "$BUILD"
+
+      - name: "Upload the validated package of a manual run"
+        if: steps.version.outputs.upload != '1'
+        uses: actions/upload-artifact@v7
+        with:
+          name: berrydb-app-store-dryrun-${{ steps.version.outputs.version }}-${{ steps.version.outputs.build }}
+          path: dist/BerryDB-${{ steps.version.outputs.version }}.pkg
+          # A public repository's artifacts are downloadable by anyone. Keep a
+          # non-production build around for as short a time as is useful.
+          retention-days: 3
+
+      - name: "Remove the keychain and the profile"
+        if: always()
+        run: |
+          security delete-keychain app-store.keychain 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/BerryDB_Mac_App_Store.provisionprofile"
