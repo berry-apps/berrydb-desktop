@@ -47,24 +47,17 @@ Info.plist key, a binary linking Sparkle, or a missing
 
 `scripts/make_app.sh` copies any `.framework` produced by the build into
 `Contents/Frameworks/` when it assembles the `.app`. For a release build,
-`deploy/release.sh` then re-signs `Sparkle.framework` from the inside out,
-after `swift build -c release` and before the outer `codesign`:
-
-```sh
-FW="$(swift build -c release --show-bin-path)/Sparkle.framework"
-mkdir -p dist/BerryDB.app/Contents/Frameworks
-ditto "$FW" dist/BerryDB.app/Contents/Frameworks/Sparkle.framework
-
-# Sign from inside out: XPCServices + Autoupdate, then framework
-codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" \
-  dist/BerryDB.app/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/*.xpc
-codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" \
-  dist/BerryDB.app/Contents/Frameworks/Sparkle.framework
-```
-
-(`deploy/release.sh` already runs this; it's shown here only for anyone
-reproducing the release process by hand — see "Fallback — releasing by hand"
-below.)
+`deploy/release.sh` embeds `Sparkle.framework` from the release build
+directory, and `sign_app` in `deploy/sign.sh` signs the whole bundle from the
+inside out: the dylibs in `Contents/Frameworks`, the other executables in
+`Contents/Helpers`, Sparkle's XPC services, `Autoupdate`, `Updater.app` and
+the framework, then the `berrydb-mcp` helper with its own identifier and
+entitlements, and the app last. `verify_app` then fails the release unless
+every Mach-O in the bundle carries `APPLE_TEAM_ID`, the hardened runtime and a
+secure timestamp. To repeat the signing by hand, source `deploy/sign.sh` from
+the repository root and run
+`sign_app dist/BerryDB.app "$SIGNING_IDENTITY"` and
+`verify_app dist/BerryDB.app "$APPLE_TEAM_ID"`.
 
 Whether `SparkleUpdater` is actually used at runtime is a separate check in
 `makeUpdater()` (`App/Sources/AppUpdater.swift`): it only returns
@@ -101,7 +94,7 @@ make release 1.1.0
 ```
 
 - `deploy/release.sh` produces `dist/BerryDB-<version>.dmg` (drag-and-drop installer for Applications, notarized and stapled) and `deploy/last-release.json`. The inner app is stapled for offline execution. It signs the update through `scripts/sign-update.sh`, which reads the private key from the Keychain locally and from `SPARKLE_PRIVATE_ED_KEY` on a runner.
-- The bundle includes the `berrydb-mcp` helper that coding agents launch: `scripts/make_app.sh` copies it to `Contents/Helpers/berrydb-mcp` (and refuses to package without it), repoints its FreeTDS reference at the `libsybdb` embedded in `Contents/Frameworks`, and gives it an rpath there. It has no signing step of its own: the outer `codesign --force --deep` in `deploy/release.sh` signs it with the app, replacing any earlier signature, and `release.sh` then fails unless its signature has the hardened runtime flag, a timestamp and `APPLE_TEAM_ID`. The workflow's size check (`scripts/check-size.sh`) fails a bundle whose helper is missing or links anything but system libraries, the Swift runtime and `@rpath/libsybdb`.
+- The bundle includes the `berrydb-mcp` helper that coding agents launch: `scripts/make_app.sh` copies it to `Contents/Helpers/berrydb-mcp` (and refuses to package without it). The helper only relays an agent's MCP session to the app over a socket in the application group container, so it links system libraries only and runs in the App Sandbox. `sign_app` signs it with the identifier `dev.berrydb.mcp`, which the app's relay requires of every connecting process, and `deploy/berrydb-mcp.entitlements` (the App Sandbox and the `CAJ8TACZKD.dev.berrydb` group); `verify_app` fails the release unless it carries both. The workflow's size check (`scripts/check-size.sh`) fails a bundle whose helper is missing or links anything but system libraries.
 - `deploy/upload-release.py` generates `appcast.xml`, uploads release files to Cloudflare R2, and purges CDN cache. It also publishes an alias `BerryDB-latest.dmg` for static download links. **The release history lives in R2**, not in the tracked `deploy/releases.json` — that file only seeds the very first run, and editing it afterwards changes nothing.
 - Before building the appcast, `upload-release.py` also calls `generate_deltas()`, which reconstructs each of the last `DELTA_WINDOW` (5, matching Sparkle's own `generate_appcast` default) prior `.dmg` releases by downloading them from R2 and mounting them (`scripts/extract-app-from-dmg.sh`), diffs each against the freshly built `dist/BerryDB.app` with Sparkle's `BinaryDelta` tool (`scripts/build-delta.sh`), signs the result with `scripts/sign-update.sh` (the same helper `release.sh` uses for the DMG), and uploads it to R2. Each successfully generated delta appears in the newest appcast item as a `sparkle:deltaFrom` enclosure alongside the full-DMG one. A delta that can't be built for any reason (old DMG missing, `BinaryDelta` unavailable or failing, an unsigned result) is logged and skipped — it never fails the release, since the full-DMG item is what every client without a matching delta falls back to.
 
@@ -127,7 +120,7 @@ Place `deploy/icon-1024.png` (1024x1024) in the deploy directory. `scripts/make_
 
 ## 7. Notes
 
-- BerryDB runs with Apple Hardened Runtime (`deploy/BerryDB.entitlements`).
+- BerryDB runs with Apple Hardened Runtime and is not sandboxed; `deploy/BerryDB.entitlements` adds only the application group it shares with the `berrydb-mcp` helper.
 - Appcast and release manifest (`releases.json`) are generated automatically during the release pipeline.
 
 ## 8. Release Announcements

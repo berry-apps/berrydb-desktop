@@ -1,70 +1,68 @@
-import BerryMCP
-import BerryMCPServer
-import BerryStore
+import BerryAppGroup
+import Dispatch
 import Foundation
 
-// Standard output belongs to the JSON-RPC transport from the first byte;
-// every failure before the server starts is reported on standard error.
+// The helper relays a host's MCP session to the app, which serves it over a
+// Unix socket in the application group container. Standard output belongs
+// to the session from the first byte; every diagnostic goes to standard
+// error.
+
+// A write to standard output after the host closed it fails with EPIPE
+// instead of ending the process with SIGPIPE.
+signal(SIGPIPE, SIG_IGN)
 
 // A host ends a session by closing standard input or by sending SIGINT or
-// SIGTERM. The default action of either signal terminates the process at
-// once; handled, it stops the server so the receive loop finishes and the
+// SIGTERM. Handled, either signal stops what the helper serves and the
 // process exits 0, as on end of input. The handlers are installed first so
 // a signal during startup is handled too, and applied once serving begins.
 let shutdown = HelperShutdown()
 let signalSources = shutdown.handle([SIGINT, SIGTERM])
 
-BerryDBMCPComposition.registerDrivers()
-
 let arguments: HelperArguments
 do {
     arguments = try HelperArguments.parse(Array(CommandLine.arguments.dropFirst()))
 } catch {
-    BerryDBMCPComposition.diagnose("\(error)")
+    HelperBundle.diagnose("\(error)")
     exit(2)
 }
 
-let storePath = arguments.storePath ?? BerryDBMCPComposition.defaultStorePath()
-let store: BerryStore
-do {
-    store = try BerryStore.openReadOnly(path: storePath)
-} catch {
-    BerryDBMCPComposition.diagnose(
-        "cannot open the BerryDB store (\(BerryDBMCPComposition.openFailureReason(error)))"
+// The settings and the launch request live beside the socket, so a socket
+// given on the command line brings its own.
+let files = arguments.socketPath.map { MCPRelayFiles(folder: URL(fileURLWithPath: $0).deletingLastPathComponent()) }
+    ?? MCPRelayFiles.standard()
+let socketPath = arguments.socketPath ?? files.socket.path
+
+var descriptor = RelayConnection.connect(to: socketPath)
+if descriptor == nil,
+   MCPRelaySettings.load(from: files.settings).launchAppInBackground,
+   let app = HelperBundle.enclosingApp
+{
+    descriptor = AppLauncher.launch(app, files: files, socketPath: socketPath, shutdown: shutdown)
+}
+
+let unavailable: RelayUnavailable
+if let descriptor {
+    shutdown.serving { Darwin.shutdown(descriptor, SHUT_RDWR) }
+    let line = RelayConnection.handshakeLine(
+        cwd: FileManager.default.currentDirectoryPath, project: arguments.project,
+        helperVersion: HelperBundle.serverVersion
     )
-    exit(1)
+    switch RelayConnection.handshake(on: descriptor, line: line) {
+    case let .success(leftover):
+        RelayConnection.relay(socket: descriptor, leftover: leftover, shutdown: shutdown)
+    case let .failure(reason):
+        // A signal shut the socket down while the helper waited for the
+        // answer. Otherwise the socket stays open until the process exits,
+        // so the stop registered for it can never reach a reused descriptor.
+        if shutdown.isRequested { exit(0) }
+        unavailable = reason
+    }
+} else {
+    unavailable = .notRunning
 }
 
-// A host keeps the helper running for its whole session, mostly idle. The
-// store's caches are released once requests stop for a few seconds, and on
-// memory pressure the cached table graphs go with them.
-let metadata = MCPMetadataService(store: store)
-let memory = StoreMemoryManager(store: store, onPressure: { [metadata] in metadata.dropCachedGraphs() })
-
-let (dependencies, coordinator) = BerryDBMCPComposition.dependencies(
-    store: store,
-    storePath: storePath,
-    metadata: metadata,
-    explicitProject: arguments.project,
-    workingDirectory: FileManager.default.currentDirectoryPath,
-    onRequest: { [memory] in memory.touch() }
-)
-let (server, start) = await BerryMCPServerFactory.makeServer(dependencies)
-
-do {
-    try await start(HostCompatibleStdioTransport())
-} catch {
-    BerryDBMCPComposition.diagnose("cannot start the stdio transport")
-    exit(1)
+HelperBundle.diagnose(StatusServer.message(unavailable))
+Task {
+    await StatusServer.run(unavailable, shutdown: shutdown)
 }
-await shutdown.serving(server)
-
-// The receive loop ends on end of input or after a stop. The process then
-// exits without waiting for requests still being handled: a host that closed
-// standard input or signalled the helper has ended the session and reads no
-// further responses.
-await server.waitUntilCompleted()
-// Close every database connection and SSH tunnel a live read still holds,
-// within the coordinator's shutdown deadline, before the process exits.
-_ = await coordinator.closeAll()
-exit(0)
+dispatchMain()

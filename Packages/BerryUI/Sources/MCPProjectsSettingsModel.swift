@@ -1,3 +1,4 @@
+import BerryAppGroup
 import BerryCore
 import BerryCredentials
 import BerryDriverKit
@@ -161,6 +162,9 @@ public final class MCPProjectsSettingsModel: ObservableObject {
     /// The last failure of a load, save or delete, ready to show; cleared
     /// by the next `reload()`, which every successful save or delete runs.
     @Published public var errorMessage: String?
+    /// Whether a helper that finds the app closed opens it in the
+    /// background, as saved in the relay settings file the helper reads.
+    @Published public private(set) var launchesAppInBackground = false
 
     private let store: BerryStore
     private let keyStore: MCPAccessKeyStore
@@ -170,6 +174,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
     private let privilegeCheckLimit: Duration
     private let auditLogURL: URL
     private let now: @Sendable () -> Date
+    private let relaySettingsURL: URL
     private var helperURL: URL? {
         guard case let .bundled(url) = helperLocation else { return nil }
         return url
@@ -180,13 +185,14 @@ public final class MCPProjectsSettingsModel: ObservableObject {
     /// bundle. Privilege checks connect to the profile's server.
     public convenience init(
         store: BerryStore, keyStore: MCPAccessKeyStore = .keychain,
-        auditKeyStore: MCPAuditKeyStore = .keychain, auditLogURL: URL = MCPAuditLog.defaultURL()
+        auditKeyStore: MCPAuditKeyStore = .keychain, auditLogURL: URL = MCPAuditLog.defaultURL(),
+        relaySettingsURL: URL = MCPRelayFiles.standard().settings
     ) {
         let location = Self.helperLocation(in: Bundle.main.bundleURL, isOnReadOnlyVolume: Self.isOnReadOnlyVolume)
         self.init(
             store: store, keyStore: keyStore, auditKeyStore: auditKeyStore, helperLocation: location,
             privilegeChecker: { try await MCPProjectsSettingsModel.livePrivilegeChecker($0) },
-            auditLogURL: auditLogURL
+            auditLogURL: auditLogURL, relaySettingsURL: relaySettingsURL
         )
     }
 
@@ -195,6 +201,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         store: BerryStore, keyStore: MCPAccessKeyStore, auditKeyStore: MCPAuditKeyStore, helperURL: URL?,
         privilegeCheckLimit: Duration = defaultPrivilegeCheckLimit,
         auditLogURL: URL = MCPAuditLog.defaultURL(),
+        relaySettingsURL: URL = MCPRelayFiles.standard().settings,
         privilegeChecker: @escaping @Sendable (ConnectionProfile) async throws -> [String] = { _ in
             throw PrivilegeCheckUnavailable()
         },
@@ -206,6 +213,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
             privilegeChecker: privilegeChecker,
             privilegeCheckLimit: privilegeCheckLimit,
             auditLogURL: auditLogURL,
+            relaySettingsURL: relaySettingsURL,
             now: now
         )
     }
@@ -216,9 +224,12 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         privilegeChecker: @escaping @Sendable (ConnectionProfile) async throws -> [String],
         privilegeCheckLimit: Duration = defaultPrivilegeCheckLimit,
         auditLogURL: URL = MCPAuditLog.defaultURL(),
+        relaySettingsURL: URL = MCPRelayFiles.standard().settings,
         now: @escaping @Sendable () -> Date = Date.init
     ) {
         self.auditLogURL = auditLogURL
+        self.relaySettingsURL = relaySettingsURL
+        launchesAppInBackground = MCPRelaySettings.load(from: relaySettingsURL).launchAppInBackground
         self.now = now
         self.store = store
         self.keyStore = keyStore
@@ -227,6 +238,17 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         self.privilegeChecker = privilegeChecker
         self.privilegeCheckLimit = privilegeCheckLimit
         reload()
+    }
+
+    /// Saves whether a helper that finds the app closed opens it in the
+    /// background.
+    public func setLaunchesAppInBackground(_ isOn: Bool) {
+        do {
+            try MCPRelaySettings(launchAppInBackground: isOn).save(to: relaySettingsURL)
+            launchesAppInBackground = isOn
+        } catch {
+            errorMessage = L("BerryDB could not save this setting: \(error.localizedDescription)")
+        }
     }
 
     /// One line of the Activity list: a tool call the helper recorded for a project.

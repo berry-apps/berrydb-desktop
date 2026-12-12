@@ -26,6 +26,8 @@ let package = Package(
         .library(name: "BerryMCP", targets: ["BerryMCP"]),
         .library(name: "BerryMCPServer", targets: ["BerryMCPServer"]),
         .library(name: "BerryMCPRelay", targets: ["BerryMCPRelay"]),
+        .library(name: "BerryAppGroup", targets: ["BerryAppGroup"]),
+        .library(name: "BerryMCPTransport", targets: ["BerryMCPTransport"]),
         .library(name: "BerryDriverBootstrap", targets: ["BerryDriverBootstrap"]),
     ],
     dependencies: [
@@ -338,10 +340,11 @@ let package = Package(
             // read as a project ID with the same functions the berrydb-mcp
             // helper selects projects by (`MCPProjectSelector.canonicalPath`,
             // `MCPProjectSelector.namesMatch`, `MCPProjectReference`); it adds
-            // no module the UI did not already link.
+            // no module the UI did not already link. BerryAppGroup: the pane
+            // writes the relay settings the helper reads.
             dependencies: [
                 "BerryCore", "BerryCredentials", "BerryStore", "BerryLicense", "BerryAI", "BerryGraph",
-                "BerryDataSourceKit", "BerryKeyValueKit", "BerryTunnel", "BerryMCP",
+                "BerryDataSourceKit", "BerryKeyValueKit", "BerryTunnel", "BerryMCP", "BerryAppGroup",
             ],
             path: "Packages/BerryUI/Sources",
             resources: [.process("Resources")],
@@ -352,9 +355,11 @@ let package = Package(
         .executableTarget(
             name: "BerryApp",
             // BerryMCPRelay serves MCP sessions to the berrydb-mcp helper over
-            // a local socket; BerryMCP and BerryStore compose those sessions.
+            // a local socket; BerryMCP and BerryStore compose those sessions;
+            // BerryAppGroup locates the socket the helper connects to.
             dependencies: [
                 "BerryUI", "BerryCore", "BerryDriverBootstrap", "BerryMCP", "BerryMCPRelay", "BerryStore",
+                "BerryAppGroup",
             ] + (appStore ? [] : [
                 // See the Sparkle dependency comment above.
                 .product(name: "Sparkle", package: "Sparkle"),
@@ -375,30 +380,60 @@ let package = Package(
         .target(
             name: "BerryMCPServer",
             dependencies: [
-                "BerryMCP", "BerryStore", "BerryGraph", "BerryDriverKit",
+                "BerryMCP", "BerryStore", "BerryGraph", "BerryDriverKit", "BerryMCPTransport",
                 .product(name: "MCP", package: "swift-sdk"),
             ],
             path: "Packages/BerryMCPServer/Sources"
         ),
         // Serves MCP sessions inside the app to helpers that connect over a
-        // Unix socket, and holds the per-session composition the helper
-        // also uses to serve standard input and output itself.
+        // Unix socket, and holds the per-session composition of each.
         .target(
             name: "BerryMCPRelay",
             dependencies: [
-                "BerryCredentials", "BerryMCP", "BerryMCPServer", "BerryStore",
+                "BerryAppGroup", "BerryCredentials", "BerryMCP", "BerryMCPServer", "BerryMCPTransport", "BerryStore",
                 .product(name: "MCP", package: "swift-sdk"),
             ],
             path: "Packages/BerryMCPRelay/Sources"
         ),
+        // What the app and the berrydb-mcp helper share through the
+        // application group: its identifier, and the relay's socket and
+        // settings files. Foundation and Security only, because the helper
+        // links it.
+        .target(
+            name: "BerryAppGroup",
+            path: "Packages/BerryAppGroup/Sources"
+        ),
+        // Transports that make the pinned MCP SDK accept every supported
+        // host's messages. Depends on the SDK only, so the helper can serve
+        // its fallback session with them.
+        .target(
+            name: "BerryMCPTransport",
+            dependencies: [
+                .product(name: "MCP", package: "swift-sdk"),
+            ],
+            path: "Packages/BerryMCPTransport/Sources"
+        ),
+        // The helper coding agents launch. It only relays bytes between its
+        // standard streams and the app's socket, so it links no driver, no
+        // store and no Keychain code, and its sandbox needs nothing beyond
+        // the group container. A sandboxed executable outside a bundle
+        // carries its Info.plist in a __TEXT,__info_plist section; signed
+        // with the sandbox entitlement but without one, the helper was
+        // killed during sandbox setup before main (exit status 133,
+        // observed on macOS 27.2).
         .executableTarget(
             name: "BerryDBMCP",
             dependencies: [
-                "BerryCredentials", "BerryDriverBootstrap", "BerryMCP", "BerryMCPRelay", "BerryMCPServer", "BerryStore",
-                .product(name: "GRDB", package: "GRDB.swift"),
+                "BerryAppGroup", "BerryMCPTransport",
                 .product(name: "MCP", package: "swift-sdk"),
             ],
-            path: "MCP/Sources"
+            path: "MCP/Sources",
+            linkerSettings: [
+                .unsafeFlags([
+                    "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
+                    "-Xlinker", Context.packageDirectory + "/MCP/Info.plist",
+                ]),
+            ]
         ),
         // BerryApp has no other consumer to exercise its launch-time
         // scheduling logic (UpdaterAutoStart) against — Sparkle itself can't
@@ -580,7 +615,7 @@ let package = Package(
             // status.
             dependencies: [
                 "BerryUI", "BerryCore", "BerryCredentials", "BerryStore", "BerryGraph", "BerryAI", "BerryLicense",
-                "BerryDriverKit", "BerryDriverSQLite",
+                "BerryDriverKit", "BerryDriverSQLite", "BerryAppGroup",
                 "BerryDataSourceKit", "BerryDriverMongo", "BerryDriverQdrant", "BerryDriverTestKit",
                 "BerryKeyValueKit", "BerryDriverRedis",
             ],
@@ -609,6 +644,19 @@ let package = Package(
             path: "Packages/BerryMCPServer/Tests"
         ),
         .testTarget(
+            name: "BerryAppGroupTests",
+            dependencies: ["BerryAppGroup"],
+            path: "Packages/BerryAppGroup/Tests"
+        ),
+        .testTarget(
+            name: "BerryMCPTransportTests",
+            dependencies: [
+                "BerryMCPTransport",
+                .product(name: "MCP", package: "swift-sdk"),
+            ],
+            path: "Packages/BerryMCPTransport/Tests"
+        ),
+        .testTarget(
             name: "BerryMCPRelayTests",
             // BerryCredentials: key stores that never touch the login Keychain.
             dependencies: [
@@ -630,12 +678,12 @@ let package = Package(
         ),
         .testTarget(
             name: "BerryDBMCPTests",
-            // BerryStore/GRDB: the stdio tests write the store files the
-            // helper subprocess reads. BerryMCP: `HelperArguments` returns
-            // its `MCPProjectReference`.
+            // The stdio tests run the built helper against a relay served in
+            // the test process: BerryMCPRelay serves it, BerryStore and
+            // BerryMCP write the store it reads, and BerryCredentials gives
+            // it key stores that never touch the login Keychain.
             dependencies: [
-                "BerryDBMCP", "BerryDriverBootstrap", "BerryMCP", "BerryStore",
-                .product(name: "GRDB", package: "GRDB.swift"),
+                "BerryDBMCP", "BerryAppGroup", "BerryCredentials", "BerryMCP", "BerryMCPRelay", "BerryStore",
             ],
             path: "MCP/Tests"
         ),

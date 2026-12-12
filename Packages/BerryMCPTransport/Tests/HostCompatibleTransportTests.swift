@@ -2,7 +2,7 @@ import Foundation
 import MCP
 import Testing
 
-@testable import BerryMCPServer
+@testable import BerryMCPTransport
 
 @Suite("Host-compatible transport")
 struct HostCompatibleTransportTests {

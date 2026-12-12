@@ -8,6 +8,7 @@ import SwiftUI
 @main
 struct BerryDBApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @ObservedObject private var agentLaunch = AgentLaunch.shared
 
     /// `nil` in the App Store build, where no updater exists and the About
     /// sheet hides its update row.
@@ -36,6 +37,9 @@ struct BerryDBApp: App {
                 }
         }
         .handlesExternalEvents(matching: ["*"])
+        // A launch for an agent opens no workspace window. Activating the
+        // app afterwards, from the Dock or by opening it again, shows one.
+        .defaultLaunchBehavior(agentLaunch.suppressesWindow ? .suppressed : .automatic)
  .windowToolbarStyle(.unifiedCompact) // shorter title bar
  // open with a generous default so content shows without
         // scrolling wherever the screen allows.
@@ -145,7 +149,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        if AgentLaunch.shared.isRequested {
+            DispatchQueue.main.async { AgentLaunch.shared.launchFinished() }
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
 
         // Binding the socket blocks, so it runs off the main thread. A
         // failure, such as another instance of the app already serving the
@@ -157,8 +165,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // The store installs the app into /Applications itself, so the
         // move-to-Applications prompt only applies to the direct download.
+        // A launch for an agent shows no alert: nobody is looking at the app.
         #if !APP_STORE
-        warnIfRunningFromAVolumeThatCanVanish()
+        if !AgentLaunch.shared.isRequested {
+            warnIfRunningFromAVolumeThatCanVanish()
+        }
         #endif
 
         // Arms Sparkle's own background-check timer a few seconds from now
@@ -278,7 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        !AgentLaunch.shared.isRequested
     }
 
     func application(_ sender: NSApplication, openFiles filenames: [String]) {

@@ -149,6 +149,17 @@ jobs:
           BERRYDB_LICENSE_PUBLIC_KEY: ${{ vars.BERRYDB_LICENSE_PUBLIC_KEY }}
         run: bash deploy/release.sh "${{ steps.version.outputs.version }}"
 
+      - name: "Check the helper is sandboxed"
+        # The berrydb-mcp helper reaches the app only through the application
+        # group container; release.sh already refuses to notarize without
+        # these entitlements, and this checks the bundle that was signed.
+        run: |
+          set -eu
+          ENTITLEMENTS="$(codesign -d --entitlements - --xml dist/BerryDB.app/Contents/Helpers/berrydb-mcp)"
+          test "$(plutil -extract 'com\.apple\.security\.app-sandbox' raw -o - - <<<"$ENTITLEMENTS")" = true
+          grep -qF '.dev.berrydb</string>' <<<"$ENTITLEMENTS"
+          echo "berrydb-mcp is sandboxed and in the application group"
+
       - name: "Check app size and runtime dependencies"
         # SKIP_BUILD=1 checks the bundle release.sh just signed, rather than
         # building a different one.

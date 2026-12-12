@@ -2,10 +2,11 @@ import BerryDBMCP
 import Foundation
 import Testing
 
-/// The version the helper reports to hosts. A packaged helper sits in
-/// `Contents/Helpers`, where it has no `Info.plist` of its own, so it reads
-/// the version of the app around it. Every layout here is a throwaway
-/// directory; no real app bundle is read.
+/// The app around a packaged helper, and the version the helper reports. A
+/// packaged helper sits in `Contents/Helpers`, and its own embedded
+/// `Info.plist` carries no version, so it reads the version of the app
+/// around it. Every layout here is a throwaway directory; no real app bundle
+/// is read.
 struct ServerVersionTests {
     /// A temporary directory removed when the test ends.
     private final class Sandbox {
@@ -43,7 +44,7 @@ struct ServerVersionTests {
         let sandbox = try Sandbox()
         let helper = try sandbox.app(plist: ["CFBundleShortVersionString": "1.2.3"])
 
-        #expect(BerryDBMCPComposition.serverVersion(executableURL: helper, mainBundleVersion: nil) == "1.2.3")
+        #expect(HelperBundle.serverVersion(executableURL: helper, mainBundleVersion: nil) == "1.2.3")
     }
 
     @Test
@@ -56,7 +57,7 @@ struct ServerVersionTests {
         )
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: helper)
 
-        #expect(BerryDBMCPComposition.serverVersion(executableURL: link, mainBundleVersion: nil) == "1.2.3")
+        #expect(HelperBundle.serverVersion(executableURL: link, mainBundleVersion: nil) == "1.2.3")
     }
 
     @Test
@@ -64,7 +65,7 @@ struct ServerVersionTests {
         let sandbox = try Sandbox()
         let helper = try sandbox.app(plist: nil)
 
-        #expect(BerryDBMCPComposition.serverVersion(executableURL: helper, mainBundleVersion: nil) == "dev")
+        #expect(HelperBundle.serverVersion(executableURL: helper, mainBundleVersion: nil) == "dev")
     }
 
     @Test
@@ -72,7 +73,7 @@ struct ServerVersionTests {
         let sandbox = try Sandbox()
         let helper = try sandbox.app(plist: ["CFBundleIdentifier": "dev.berrydb.app"])
 
-        #expect(BerryDBMCPComposition.serverVersion(executableURL: helper, mainBundleVersion: nil) == "dev")
+        #expect(HelperBundle.serverVersion(executableURL: helper, mainBundleVersion: nil) == "dev")
     }
 
     /// Only `Contents/Helpers` borrows the app's version. Elsewhere, such as
@@ -83,9 +84,9 @@ struct ServerVersionTests {
         let sandbox = try Sandbox()
         let tool = try sandbox.app(folder: "Tools", plist: ["CFBundleShortVersionString": "1.2.3"])
 
-        #expect(BerryDBMCPComposition.serverVersion(executableURL: tool, mainBundleVersion: nil) == "dev")
-        #expect(BerryDBMCPComposition.serverVersion(executableURL: tool, mainBundleVersion: "4.5.6") == "4.5.6")
-        #expect(BerryDBMCPComposition.serverVersion(executableURL: nil, mainBundleVersion: nil) == "dev")
+        #expect(HelperBundle.serverVersion(executableURL: tool, mainBundleVersion: nil) == "dev")
+        #expect(HelperBundle.serverVersion(executableURL: tool, mainBundleVersion: "4.5.6") == "4.5.6")
+        #expect(HelperBundle.serverVersion(executableURL: nil, mainBundleVersion: nil) == "dev")
     }
 
     /// The `Helpers` folder must sit in an app's `Contents`, so a helper
@@ -104,6 +105,25 @@ struct ServerVersionTests {
         let helper = contents.appendingPathComponent("Helpers/berrydb-mcp")
         try Data().write(to: helper)
 
-        #expect(BerryDBMCPComposition.serverVersion(executableURL: helper, mainBundleVersion: nil) == "dev")
+        #expect(HelperBundle.serverVersion(executableURL: helper, mainBundleVersion: nil) == "dev")
+    }
+
+    @Test
+    func theAppAroundAPackagedHelperIsFound() throws {
+        let sandbox = try Sandbox()
+        let helper = try sandbox.app(plist: nil)
+        let app = sandbox.root.appendingPathComponent("BerryDB.app", isDirectory: true)
+
+        #expect(HelperBundle.enclosingApp(of: helper)?.resolvingSymlinksInPath() == app.resolvingSymlinksInPath())
+    }
+
+    /// A helper anywhere else, such as `.build/debug`, has no app to launch.
+    @Test
+    func aHelperOutsideAnAppHasNoEnclosingApp() throws {
+        let sandbox = try Sandbox()
+        let tool = try sandbox.app(folder: "Tools", plist: nil)
+
+        #expect(HelperBundle.enclosingApp(of: tool) == nil)
+        #expect(HelperBundle.enclosingApp(of: sandbox.root.appendingPathComponent("berrydb-mcp")) == nil)
     }
 }

@@ -2,7 +2,7 @@ import Foundation
 import MCP
 import System
 import Testing
-@testable import BerryMCPServer
+@testable import BerryMCPTransport
 
 /// The two ends of one pipe, closed together.
 private struct PipeEnds {

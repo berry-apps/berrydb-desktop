@@ -82,6 +82,14 @@ private struct MCPProjectsPane: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            Toggle(L("Start BerryDB in the background for AI tools"), isOn: Binding(
+                get: { model.launchesAppInBackground },
+                set: { model.setLaunchesAppInBackground($0) }
+            ))
+            Text(L("When an agent starts while BerryDB is closed, the berrydb-mcp helper opens BerryDB without a window. When this is off, the agent is told that BerryDB is not running."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             List(model.projects) { project in
                 row(project)
             }
@@ -372,7 +380,7 @@ private struct MCPProjectEditorSheet: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            Text(L("Written by the helper to mcp-audit.jsonl in BerryDB’s Application Support folder. For visibility only: any process running as you can edit it."))
+            Text(L("Written by BerryDB to mcp-audit.jsonl in its Application Support folder for every tool call an agent makes. For visibility only: any process running as you can edit it."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

@@ -1,4 +1,4 @@
-import BerryCore
+import BerryAppGroup
 import BerryMCP
 import BerryMCPRelay
 import BerryStore
@@ -24,12 +24,11 @@ enum MCPRelayLaunch {
 
     /// `mcp.sock` in the group container, or, for a build without the
     /// application-groups entitlement, beside the store in Application
-    /// Support.
+    /// Support: the socket the helper looks for.
     static func socketURL() throws -> URL {
-        let folder = try AppGroup.containerURL()
-            ?? BerryStore.defaultStoreURL().deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder.appendingPathComponent("mcp.sock")
+        let files = MCPRelayFiles.standard()
+        try FileManager.default.createDirectory(at: files.folder, withIntermediateDirectories: true)
+        return files.socket
     }
 
     /// Starts listening, or logs why not and returns nil; the app runs

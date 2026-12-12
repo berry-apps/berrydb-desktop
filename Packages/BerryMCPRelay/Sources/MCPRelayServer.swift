@@ -1,4 +1,5 @@
 import BerryMCPServer
+import BerryMCPTransport
 import Darwin
 import Dispatch
 import Foundation
