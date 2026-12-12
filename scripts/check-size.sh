@@ -5,7 +5,11 @@
 # (principle: native, zero runtime deps). Fails the build otherwise.
 set -eu
 
-LIMIT_MB=200
+# 200 MB for the app itself, plus 2 MB for the PostgreSQL client tools. Measured
+# with `du -k` on the packaged bundle: psql 556 KB, pg_restore 248 KB, libpq
+# 344 KB and their licence text 4 KB, 1152 KB in all, rounded up to whole MB.
+# The OpenSSL pair libpq links was already in Contents/Frameworks for FreeTDS.
+LIMIT_MB=202
 CONFIG=release
 APP="dist/BerryDB.app"
 BIN="$APP/Contents/MacOS/BerryDB"
@@ -72,6 +76,44 @@ else
   has no LC_RPATH @executable_path/../Frameworks"
 fi
 
+# --- Bundled PostgreSQL client tools ---
+# psql and pg_restore run inside the App Sandbox, where nothing outside the
+# bundle is loadable, and a Homebrew path resolves only on the build machine.
+# They may link system libraries and libpq/OpenSSL from Contents/Frameworks,
+# nothing else. libreadline is named on its own because Homebrew's psql links
+# it: GNU readline is GPL-3.0 and cannot ship in this app, so the tools are
+# built from source without it (scripts/build-pg-tools.sh). Every other
+# Mach-O in Helpers and Frameworks is held to the no-Homebrew, no-readline rule.
+PG_FAIL=""
+for tool in psql pg_restore; do
+    path="$APP/Contents/Helpers/$tool"
+    if [ ! -f "$path" ]; then
+        PG_FAIL="$PG_FAIL
+  missing: Contents/Helpers/$tool"
+        continue
+    fi
+    deps=$(otool -L "$path" | tail -n +2 | awk '{print $1}')
+    for dep in $(printf '%s\n' "$deps" \
+        | grep -v -e '^/usr/lib/' -e '^/System/Library/' -e '^@rpath/libpq\.' -e '^@rpath/libssl\.' -e '^@rpath/libcrypto\.' || true); do
+        PG_FAIL="$PG_FAIL
+  $tool links $dep"
+    done
+    for dep in $(printf '%s\n' "$deps" | grep '^@rpath/' || true); do
+        [ -f "$APP/Contents/Frameworks/${dep#@rpath/}" ] || PG_FAIL="$PG_FAIL
+  $tool links $dep, which is not in Contents/Frameworks"
+    done
+    otool -l "$path" | grep -qF 'path @executable_path/../Frameworks ' || PG_FAIL="$PG_FAIL
+  $tool has no LC_RPATH @executable_path/../Frameworks"
+done
+for f in "$APP"/Contents/Helpers/* "$APP"/Contents/Frameworks/lib*.dylib; do
+    [ -f "$f" ] || continue
+    for dep in $(otool -L "$f" 2>/dev/null | tail -n +2 | awk '{print $1}' \
+        | grep -e '/opt/homebrew' -e '^/usr/local/' -e 'libreadline' || true); do
+        PG_FAIL="$PG_FAIL
+  ${f#"$APP"/} links $dep"
+    done
+done
+
 # --- LGPL notices ---
 # libsybdb (FreeTDS DB-Library) is LGPL-2.1 and dynamically linked. Shipping the
 # bundle without its licence texts is a licence violation, so this is a hard gate,
@@ -118,6 +160,12 @@ fi
 if [ -n "$HELPER_FAIL" ]; then
     echo "FAIL: the berrydb-mcp helper is missing or would not run on a user's Mac:" >&2
     printf '%s\n' "$HELPER_FAIL" | sed '/^$/d' >&2
+    FAIL=1
+fi
+
+if [ -n "$PG_FAIL" ]; then
+    echo "FAIL: the bundled PostgreSQL tools are missing or would not run in the App Sandbox:" >&2
+    printf '%s\n' "$PG_FAIL" | sed '/^$/d' >&2
     FAIL=1
 fi
 

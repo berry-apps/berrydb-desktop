@@ -1,0 +1,5 @@
+# PostgreSQL release whose libpq, psql and pg_restore ship inside the app,
+# built by scripts/build-pg-tools.sh. Format: <version> <sha256 of
+# postgresql-<version>.tar.bz2>. The digest is the one published next to the
+# tarball on ftp.postgresql.org and was re-computed from the downloaded file.
+19.0 a89fd70efbad6a08c7dbed8d4872e3af30170d9e5ca9dc7906523be95b4e692d

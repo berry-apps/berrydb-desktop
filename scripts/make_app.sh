@@ -116,7 +116,7 @@ embed_nonsystem_dep() {
     nested_deps="$(otool -L "$dep_dest" | tail -n +2 | awk '{print $1}')"
     for nested in $nested_deps; do
         case "$nested" in
-            /opt/homebrew/*|/usr/local/*)
+            /opt/homebrew/*|/usr/local/*|"$PG_TOOLS_PREFIX"/*)
                 embed_nonsystem_dep "$nested"
                 quiet_install_name_tool -change "$nested" "@rpath/$(basename "$nested")" "$dep_dest"
                 ;;
@@ -134,7 +134,7 @@ embed_deps_of() {
     deps="$(otool -L "$bin" | tail -n +2 | awk '{print $1}')"
     for dep in $deps; do
         case "$dep" in
-            /opt/homebrew/*|/usr/local/*)
+            /opt/homebrew/*|/usr/local/*|"$PG_TOOLS_PREFIX"/*)
                 embed_nonsystem_dep "$dep"
                 quiet_install_name_tool -change "$dep" "@rpath/$(basename "$dep")" "$bin"
                 ;;
@@ -142,10 +142,29 @@ embed_deps_of() {
     done
 }
 
+# psql and pg_restore come from the PostgreSQL build scripts/build-pg-tools.sh
+# makes, not from Homebrew: Homebrew's psql links GNU readline (GPL-3.0). The
+# restore flow runs them from Contents/Helpers because a sandboxed app cannot
+# run anything outside its bundle. libpq's install name is an absolute path
+# inside that prefix, so the embed helpers treat the prefix like Homebrew's.
+PG_TOOLS_VERSION="$(grep -v '^#' deploy/postgresql-version.txt | awk 'NF {print $1; exit}')"
+PG_TOOLS_PREFIX="${BERRYDB_PG_TOOLS_DIR:-.build-pg-tools}/$PG_TOOLS_VERSION"
+PG_TOOLS_PREFIX="$(cd "$PG_TOOLS_PREFIX" 2>/dev/null && pwd)" || {
+    echo "error: no PostgreSQL tools in ${BERRYDB_PG_TOOLS_DIR:-.build-pg-tools}/$PG_TOOLS_VERSION; run scripts/build-pg-tools.sh first" >&2
+    exit 1
+}
+for tool in psql pg_restore; do
+    [ -x "$PG_TOOLS_PREFIX/bin/$tool" ] || { echo "error: $PG_TOOLS_PREFIX/bin/$tool is missing; run scripts/build-pg-tools.sh" >&2; exit 1; }
+    cp "$PG_TOOLS_PREFIX/bin/$tool" "$APP/Contents/Helpers/$tool"
+    chmod u+w "$APP/Contents/Helpers/$tool"
+done
+
 EMBEDDED_FREETDS=0
 EMBEDDED_OPENSSL=0
 embed_deps_of "$APP/Contents/MacOS/BerryDB"
 embed_deps_of "$HELPER"
+embed_deps_of "$APP/Contents/Helpers/psql"
+embed_deps_of "$APP/Contents/Helpers/pg_restore"
 
 # LGPL/attribution NOTICE for whatever got embedded above — only when it
 # actually applies to this build (a version without FreeTDS linked ships
@@ -175,9 +194,14 @@ if [ "$EMBEDDED_FREETDS" = 1 ]; then
     echo "note: embedded FreeTDS $FREETDS_VERSION" >&2
 fi
 if [ "$EMBEDDED_OPENSSL" = 1 ]; then
-    OPENSSL_NOTICE="$(find /opt/homebrew/Cellar/openssl@3 -maxdepth 2 -iname "LICENSE*" 2>/dev/null | head -1)"
-    [ -n "$OPENSSL_NOTICE" ] && cp "$OPENSSL_NOTICE" "$APP/Contents/Resources/NOTICE-OpenSSL.txt"
+    # Vendored rather than read from Homebrew's keg: the keg is versioned
+    # (openssl@3, openssl@4) and the notice must exist whichever one linked.
+    cp deploy/third-party-notices/LICENSE-OpenSSL.txt "$APP/Contents/Resources/NOTICE-OpenSSL.txt"
 fi
+
+# The PostgreSQL License requires its copyright notice and permission text in
+# every copy; the bundled psql, pg_restore and libpq are such copies.
+cp deploy/third-party-notices/LICENSE-PostgreSQL.txt "$APP/Contents/Resources/LICENSE-PostgreSQL.txt"
 
 # SPM resource bundles (localization etc.) must ship inside the app —
 # Bundle.module falls back to the main bundle's Resources dir.
@@ -355,6 +379,19 @@ if ! otool -l "$HELPER" | grep -qF 'path @executable_path/../Frameworks '; then
         printf '%s\n' "$rpath_output" | grep -v 'invalidate the code signature' >&2 || true
     fi
 fi
+
+# The PostgreSQL tools find libpq and OpenSSL the same way the helper finds
+# libsybdb. Their build leaves no rpath of its own, so add it unconditionally
+# and fail packaging otherwise.
+for tool in psql pg_restore; do
+    if ! otool -l "$APP/Contents/Helpers/$tool" | grep -qF 'path @executable_path/../Frameworks '; then
+        if ! rpath_output="$(install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/Contents/Helpers/$tool" 2>&1)"; then
+            printf '%s\n' "$rpath_output" >&2
+            echo "FAIL: could not add LC_RPATH @executable_path/../Frameworks to $tool" >&2
+            exit 1
+        fi
+    fi
+done
 
 # Re-sign the app bundle ad-hoc so code signature remains valid for local dev
 codesign --force --deep -s - "$APP" 2>/dev/null || true

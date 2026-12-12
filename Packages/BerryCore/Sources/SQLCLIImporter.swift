@@ -30,11 +30,22 @@ public enum SQLCLIImporter {
     /// Homebrew prefixes for Apple silicon and Intel.
     private static let homebrewOptDirectories = ["/opt/homebrew/opt", "/usr/local/opt"]
 
+    /// Environment variable that marks a sandboxed process. Not yet observed
+    /// inside a sandboxed build of this app; without it the lookup falls back
+    /// to the unsandboxed search, whose Homebrew probes simply find nothing
+    /// there. A sandboxed process cannot run anything outside its bundle, so
+    /// those probes must not be offered once it is set.
+    static let sandboxContainerKey = "APP_SANDBOX_CONTAINER_ID"
+
     public static func findExecutable(_ executable: CLIExecutable) -> URL? {
         let fileManager = FileManager.default
+        let environment = ProcessInfo.processInfo.environment
         return findExecutable(
             executable,
-            environmentPATH: ProcessInfo.processInfo.environment["PATH"],
+            environmentPATH: environment["PATH"],
+            bundledHelpers: Bundle.main.bundleURL
+                .appendingPathComponent("Contents/Helpers", isDirectory: true).path,
+            sandboxed: environment[sandboxContainerKey] != nil,
             listDirectory: { (try? fileManager.contentsOfDirectory(atPath: $0)) ?? [] },
             isExecutable: { fileManager.isExecutableFile(atPath: $0) }
         )
@@ -43,10 +54,18 @@ public enum SQLCLIImporter {
     static func findExecutable(
         _ executable: CLIExecutable,
         environmentPATH: String?,
+        bundledHelpers: String? = nil,
+        sandboxed: Bool = false,
         listDirectory: (String) -> [String],
         isExecutable: (String) -> Bool
     ) -> URL? {
-        let dirs = searchDirectories(for: executable, environmentPATH: environmentPATH, listDirectory: listDirectory)
+        let dirs = searchDirectories(
+            for: executable,
+            environmentPATH: environmentPATH,
+            bundledHelpers: bundledHelpers,
+            sandboxed: sandboxed,
+            listDirectory: listDirectory
+        )
         for dir in dirs {
             let path = "\(dir)/\(executable.binaryName)"
             if isExecutable(path) {
@@ -57,6 +76,9 @@ public enum SQLCLIImporter {
     }
 
     /// Every directory to probe for `executable`, in priority order.
+    ///
+    /// `bundledHelpers` is the app's `Contents/Helpers` directory.
+    /// `sandboxed` restricts the search to it and `/usr/bin`.
     ///
     /// Homebrew's `libpq`, `postgresql@N`, `mysql-client` and `mysql@N`
     /// formulae are keg-only (`brew info --json=v2` reports
@@ -70,9 +92,25 @@ public enum SQLCLIImporter {
     static func searchDirectories(
         for executable: CLIExecutable,
         environmentPATH: String?,
+        bundledHelpers: String? = nil,
+        sandboxed: Bool = false,
         listDirectory: (String) -> [String]
     ) -> [String] {
-        var dirs = linkedDirectories
+        // Only psql and pg_restore are shipped in Contents/Helpers; the
+        // bundled copy is probed first so the version the app was tested
+        // with is the one that runs.
+        var bundled: [String] = []
+        if let bundledHelpers, executable == .psql || executable == .pg_restore {
+            bundled = [bundledHelpers]
+        }
+
+        // A sandboxed process can run only what is inside the bundle and the
+        // system's own binaries.
+        if sandboxed {
+            return bundled + ["/usr/bin"]
+        }
+
+        var dirs = bundled + linkedDirectories
 
         switch executable {
         case .psql, .pg_restore:
