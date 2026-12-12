@@ -5,9 +5,10 @@
 # otool reads genuine load commands rather than mocked output. Same approach as
 # scripts/test-check-minos.sh.
 #
-# The helper case that matters most is a berrydb-mcp that still loads libsybdb
-# from Homebrew: it runs on the build machine and on no user's Mac, so only a
-# guard on the packaged bundle catches it.
+# The helper relays bytes to the app and links system libraries only. The case
+# that matters most is a berrydb-mcp that still loads libsybdb from Homebrew:
+# it runs on the build machine and on no user's Mac, so only a guard on the
+# packaged bundle catches it.
 set -eu
 
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/check-size.sh"
@@ -51,9 +52,9 @@ build_dylib "$TMP/libs/homebrew-libsybdb.5.dylib" "$HOMEBREW_SYBDB"
 build_dylib "$TMP/libs/libother.dylib" "@rpath/libother.dylib"
 
 # A fixture repository root holding dist/BerryDB.app as make_app.sh lays it
-# out: main binary and helper both linking the embedded libsybdb through the
-# rpath make_app.sh gives each, plus the LGPL texts check-size.sh requires
-# whenever libsybdb is linked. Prints the root.
+# out: the main binary linking the embedded libsybdb through its rpath, a
+# helper linking only system libraries, and the LGPL texts check-size.sh
+# requires whenever libsybdb is linked. Prints the root.
 make_repo() {
     root="$TMP/repo"
     rm -rf "$root"
@@ -62,8 +63,7 @@ make_repo() {
     cp "$TMP/libs/embedded-libsybdb.5.dylib" "$app/Frameworks/libsybdb.5.dylib"
     build_exe "$app/MacOS/BerryDB" "$app/Frameworks/libsybdb.5.dylib" \
         -Wl,-rpath,@loader_path/../Frameworks
-    build_exe "$app/Helpers/berrydb-mcp" "$app/Frameworks/libsybdb.5.dylib" \
-        -Wl,-rpath,@executable_path/../Frameworks
+    build_exe "$app/Helpers/berrydb-mcp"
     build_dylib "$app/Frameworks/libpq.5.dylib" "@rpath/libpq.5.dylib"
     for tool in psql pg_restore; do
         build_exe "$app/Helpers/$tool" "$app/Frameworks/libpq.5.dylib" \
@@ -90,8 +90,8 @@ echo "testing $SCRIPT"
 ROOT="$(make_repo)"
 run_check "$ROOT"
 [ "$CODE" -eq 0 ] \
-    && pass "passes a bundle whose helper links libsybdb through @rpath" \
-    || fail "passes a bundle whose helper links libsybdb through @rpath" "exit=$CODE out: $OUT"
+    && pass "passes a bundle whose helper links only system libraries" \
+    || fail "passes a bundle whose helper links only system libraries" "exit=$CODE out: $OUT"
 
 # 2. A helper still pointing at Homebrew's libsybdb fails, naming the path.
 ROOT="$(make_repo)"
@@ -120,11 +120,23 @@ case "$OUT" in
 esac
 
 # 4. The main binary's allowance does not carry over: the helper may link no
-#    embedded dylib other than libsybdb.
+#    embedded dylib, libsybdb included, even with an rpath that finds it.
+ROOT="$(make_repo)"
+build_exe "$ROOT/dist/BerryDB.app/Contents/Helpers/berrydb-mcp" \
+    "$ROOT/dist/BerryDB.app/Contents/Frameworks/libsybdb.5.dylib" \
+    -Wl,-rpath,@executable_path/../Frameworks
+run_check "$ROOT"
+[ "$CODE" -ne 0 ] \
+    && pass "fails when the helper links an embedded dylib" \
+    || fail "fails when the helper links an embedded dylib" "exit=$CODE out: $OUT"
+case "$OUT" in
+    *berrydb-mcp*@rpath/libsybdb.5.dylib*) pass "failure names the embedded dylib" ;;
+    *) fail "failure names the embedded dylib" "$OUT" ;;
+esac
+
 ROOT="$(make_repo)"
 cp "$TMP/libs/libother.dylib" "$ROOT/dist/BerryDB.app/Contents/Frameworks/libother.dylib"
 build_exe "$ROOT/dist/BerryDB.app/Contents/Helpers/berrydb-mcp" \
-    "$ROOT/dist/BerryDB.app/Contents/Frameworks/libsybdb.5.dylib" \
     "$ROOT/dist/BerryDB.app/Contents/Frameworks/libother.dylib" \
     -Wl,-rpath,@executable_path/../Frameworks
 run_check "$ROOT"
@@ -136,26 +148,29 @@ case "$OUT" in
     *) fail "failure names the unexpected dylib" "$OUT" ;;
 esac
 
-# 5. libsybdb referenced through @rpath must actually be in Contents/Frameworks.
+# 4c. The Swift runtime in /usr/lib/swift is part of the OS and allowed. A
+#     back-deployment library loaded through @rpath, such as the
+#     libswiftCompatibilitySpan newer toolchains link for a macOS 15 target,
+#     is not: the helper ships no copy and no rpath that finds one there.
 ROOT="$(make_repo)"
-rm "$ROOT/dist/BerryDB.app/Contents/Frameworks/libsybdb.5.dylib"
+build_dylib "$TMP/libs/libswiftFixture.dylib" "/usr/lib/swift/libswiftFixture.dylib"
+build_exe "$ROOT/dist/BerryDB.app/Contents/Helpers/berrydb-mcp" "$TMP/libs/libswiftFixture.dylib"
 run_check "$ROOT"
-[ "$CODE" -ne 0 ] \
-    && pass "fails when the helper's @rpath dylib is not in Contents/Frameworks" \
-    || fail "fails when the helper's @rpath dylib is not in Contents/Frameworks" "exit=$CODE out: $OUT"
+[ "$CODE" -eq 0 ] \
+    && pass "passes when the helper links the Swift runtime in /usr/lib/swift" \
+    || fail "passes when the helper links the Swift runtime in /usr/lib/swift" "exit=$CODE out: $OUT"
 
-# 6. Without an rpath into Contents/Frameworks, @rpath/libsybdb resolves
-#    nowhere once the build directory is gone.
 ROOT="$(make_repo)"
-build_exe "$ROOT/dist/BerryDB.app/Contents/Helpers/berrydb-mcp" \
-    "$ROOT/dist/BerryDB.app/Contents/Frameworks/libsybdb.5.dylib"
+build_dylib "$TMP/libs/libswiftCompatibilitySpan.dylib" "@rpath/libswiftCompatibilitySpan.dylib"
+build_exe "$ROOT/dist/BerryDB.app/Contents/Helpers/berrydb-mcp" "$TMP/libs/libswiftCompatibilitySpan.dylib" \
+    -Wl,-rpath,/usr/lib/swift
 run_check "$ROOT"
 [ "$CODE" -ne 0 ] \
-    && pass "fails when the helper has no rpath into Contents/Frameworks" \
-    || fail "fails when the helper has no rpath into Contents/Frameworks" "exit=$CODE out: $OUT"
+    && pass "fails when the helper loads a Swift back-deployment library through @rpath" \
+    || fail "fails when the helper loads a Swift back-deployment library through @rpath" "exit=$CODE out: $OUT"
 case "$OUT" in
-    *@executable_path/../Frameworks*) pass "failure names the expected rpath" ;;
-    *) fail "failure names the expected rpath" "$OUT" ;;
+    *@rpath/libswiftCompatibilitySpan.dylib*) pass "failure names the back-deployment library" ;;
+    *) fail "failure names the back-deployment library" "$OUT" ;;
 esac
 
 # 7. to 9. The embedded FreeTDS must be the version deploy/freetds-version.txt

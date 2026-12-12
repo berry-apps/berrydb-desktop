@@ -2,10 +2,8 @@ import BerryDBMCP
 import Foundation
 import Testing
 
-/// The version the helper reports to hosts. A packaged helper sits in
-/// `Contents/Helpers`, where it has no `Info.plist` of its own, so it reads
-/// the version of the app around it. Every layout here is a throwaway
-/// directory; no real app bundle is read.
+/// The app around a packaged helper, and the version the helper reports.
+/// Every layout here is a throwaway directory; no real app bundle is read.
 struct ServerVersionTests {
     /// A temporary directory removed when the test ends.
     private final class Sandbox {
@@ -38,72 +36,54 @@ struct ServerVersionTests {
         }
     }
 
+    /// The version comes from the helper's own embedded `Info.plist`, which
+    /// a release build stamps; the app around it is never read, because the
+    /// sandboxed helper may not read it.
     @Test
-    func aHelperInsideAnAppReportsTheAppsVersion() throws {
-        let sandbox = try Sandbox()
-        let helper = try sandbox.app(plist: ["CFBundleShortVersionString": "1.2.3"])
-
-        #expect(BerryDBMCPComposition.serverVersion(executableURL: helper, mainBundleVersion: nil) == "1.2.3")
+    func theEmbeddedVersionIsReported() {
+        #expect(HelperBundle.serverVersion(embeddedInfo: ["CFBundleShortVersionString": "1.2.3"]) == "1.2.3")
     }
 
+    /// A plain `swift build` embeds the committed `MCP/Info.plist`, which
+    /// carries no version.
     @Test
-    func aSymbolicLinkToThePackagedHelperReportsTheAppsVersion() throws {
-        let sandbox = try Sandbox()
-        let helper = try sandbox.app(plist: ["CFBundleShortVersionString": "1.2.3"])
-        let link = sandbox.root.appendingPathComponent("bin/berrydb-mcp")
-        try FileManager.default.createDirectory(
-            at: link.deletingLastPathComponent(), withIntermediateDirectories: true
+    func aBuildWithoutAStampedVersionReportsDev() {
+        #expect(HelperBundle.serverVersion(embeddedInfo: nil) == "dev")
+        #expect(HelperBundle.serverVersion(embeddedInfo: ["CFBundleIdentifier": "dev.berrydb.mcp"]) == "dev")
+        #expect(HelperBundle.serverVersion(embeddedInfo: ["CFBundleShortVersionString": ""]) == "dev")
+    }
+
+    /// The committed plist must stay free of release numbers: the release
+    /// stamps them into a copy, and a number here would be reported by every
+    /// build that skipped the stamp.
+    @Test
+    func theCommittedInfoPlistCarriesNoVersion() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Info.plist")
+        let plist = try #require(
+            PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any]
         )
-        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: helper)
-
-        #expect(BerryDBMCPComposition.serverVersion(executableURL: link, mainBundleVersion: nil) == "1.2.3")
+        #expect(plist["CFBundleIdentifier"] as? String == "dev.berrydb.mcp")
+        #expect(plist["CFBundleShortVersionString"] == nil)
+        #expect(plist["CFBundleVersion"] == nil)
     }
 
     @Test
-    func anAppWithoutAnInfoPlistFallsBackToDev() throws {
+    func theAppAroundAPackagedHelperIsFound() throws {
         let sandbox = try Sandbox()
         let helper = try sandbox.app(plist: nil)
+        let app = sandbox.root.appendingPathComponent("BerryDB.app", isDirectory: true)
 
-        #expect(BerryDBMCPComposition.serverVersion(executableURL: helper, mainBundleVersion: nil) == "dev")
+        #expect(HelperBundle.enclosingApp(of: helper)?.resolvingSymlinksInPath() == app.resolvingSymlinksInPath())
     }
 
+    /// A helper anywhere else, such as `.build/debug`, has no app to launch.
     @Test
-    func anInfoPlistWithoutAVersionFallsBackToDev() throws {
+    func aHelperOutsideAnAppHasNoEnclosingApp() throws {
         let sandbox = try Sandbox()
-        let helper = try sandbox.app(plist: ["CFBundleIdentifier": "dev.berrydb.app"])
+        let tool = try sandbox.app(folder: "Tools", plist: nil)
 
-        #expect(BerryDBMCPComposition.serverVersion(executableURL: helper, mainBundleVersion: nil) == "dev")
-    }
-
-    /// Only `Contents/Helpers` borrows the app's version. Elsewhere, such as
-    /// `.build/debug` or an unrelated folder beside an `Info.plist`, the
-    /// executable's own main bundle decides, as it did before packaging.
-    @Test
-    func anExecutableOutsideContentsHelpersUsesItsMainBundleVersion() throws {
-        let sandbox = try Sandbox()
-        let tool = try sandbox.app(folder: "Tools", plist: ["CFBundleShortVersionString": "1.2.3"])
-
-        #expect(BerryDBMCPComposition.serverVersion(executableURL: tool, mainBundleVersion: nil) == "dev")
-        #expect(BerryDBMCPComposition.serverVersion(executableURL: tool, mainBundleVersion: "4.5.6") == "4.5.6")
-        #expect(BerryDBMCPComposition.serverVersion(executableURL: nil, mainBundleVersion: nil) == "dev")
-    }
-
-    /// The `Helpers` folder must sit in an app's `Contents`, so a helper
-    /// copied into some other `Contents/Helpers` folder borrows no version.
-    @Test
-    func aHelpersFolderOutsideAnAppBundleIsIgnored() throws {
-        let sandbox = try Sandbox()
-        let contents = sandbox.root.appendingPathComponent("NotAnApp/Contents", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: contents.appendingPathComponent("Helpers", isDirectory: true), withIntermediateDirectories: true
-        )
-        let plist = try PropertyListSerialization.data(
-            fromPropertyList: ["CFBundleShortVersionString": "1.2.3"], format: .xml, options: 0
-        )
-        try plist.write(to: contents.appendingPathComponent("Info.plist"))
-        let helper = contents.appendingPathComponent("Helpers/berrydb-mcp")
-        try Data().write(to: helper)
-
-        #expect(BerryDBMCPComposition.serverVersion(executableURL: helper, mainBundleVersion: nil) == "dev")
+        #expect(HelperBundle.enclosingApp(of: tool) == nil)
+        #expect(HelperBundle.enclosingApp(of: sandbox.root.appendingPathComponent("berrydb-mcp")) == nil)
     }
 }

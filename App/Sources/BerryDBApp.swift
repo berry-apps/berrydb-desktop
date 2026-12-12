@@ -1,12 +1,14 @@
 import AppKit
 import BerryCore
 import BerryDriverBootstrap
+import BerryMCPRelay
 import BerryUI
 import SwiftUI
 
 @main
 struct BerryDBApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @ObservedObject private var agentLaunch = AgentLaunch.shared
 
     /// `nil` in the App Store build, where no updater exists and the About
     /// sheet hides its update row.
@@ -35,6 +37,9 @@ struct BerryDBApp: App {
                 }
         }
         .handlesExternalEvents(matching: ["*"])
+        // A launch for an agent opens no workspace window. Activating the
+        // app afterwards, from the Dock or by opening it again, shows one.
+        .defaultLaunchBehavior(agentLaunch.suppressesWindow ? .suppressed : .automatic)
  .windowToolbarStyle(.unifiedCompact) // shorter title bar
  // open with a generous default so content shows without
         // scrolling wherever the screen allows.
@@ -137,15 +142,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     #if !APP_STORE
     private let updaterAutoStart = UpdaterAutoStart()
     #endif
+    /// Serves berrydb-mcp helpers; nil until it has started, and when it
+    /// could not start.
+    private var mcpRelay: MCPRelayServer?
+    private var terminating = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        if AgentLaunch.shared.isRequested {
+            DispatchQueue.main.async { AgentLaunch.shared.launchFinished() }
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+
+        // Binding the socket blocks, so it runs off the main thread. A
+        // failure, such as another instance of the app already serving the
+        // socket, is logged and the app runs without it.
+        Task.detached { [weak self] in
+            let relay = MCPRelayLaunch.start()
+            await self?.relayStarted(relay)
+        }
 
         // The store installs the app into /Applications itself, so the
         // move-to-Applications prompt only applies to the direct download.
+        // A launch for an agent shows no alert: nobody is looking at the app.
         #if !APP_STORE
-        warnIfRunningFromAVolumeThatCanVanish()
+        if !AgentLaunch.shared.isRequested {
+            warnIfRunningFromAVolumeThatCanVanish()
+        }
         #endif
 
         // Arms Sparkle's own background-check timer a few seconds from now
@@ -172,6 +196,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
     }
 
+
+    private nonisolated static func stop(_ relay: MCPRelayServer?) async {
+        await relay?.stop()
+    }
+
+    private func relayStarted(_ relay: MCPRelayServer?) {
+        // A quit that began while the relay was starting has already passed
+        // the point where it stops the relay.
+        if terminating {
+            Task { await relay?.stop() }
+        } else {
+            mcpRelay = relay
+        }
+    }
 
     // MARK: - Running from a volume that can vanish
 
@@ -251,7 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        !AgentLaunch.shared.isRequested
     }
 
     func application(_ sender: NSApplication, openFiles filenames: [String]) {
@@ -288,13 +326,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // AppUpdater.swift's RelaunchWatchdog doc comment.
         updater.cancelPendingRelaunchWatchdog()
 
+        // Stopping the relay removes the socket file, so the next launch
+        // binds without probing a leftover, and ends the helpers' sessions,
+        // cancelling their live reads, within the same bound as the rest.
+        terminating = true
+        let relay = mcpRelay
+        mcpRelay = nil
+
         Task {
             await withTaskGroup(of: Void.self) { group in
                 group.addTask {
                     async let sessions: Void = ConnectionManager.shared.closeAll()
                     async let catalogs: Void = WorkspaceViewModel.closeAllMetadataConnections()
                     async let readOnly: Void = WorkspaceViewModel.closeAllReadOnlyConnections()
-                    _ = await (sessions, catalogs, readOnly)
+                    async let relaySessions: Void = Self.stop(relay)
+                    _ = await (sessions, catalogs, readOnly, relaySessions)
                 }
                 group.addTask { try? await Task.sleep(nanoseconds: 3_000_000_000) }
                 await group.next()

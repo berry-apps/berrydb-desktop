@@ -34,6 +34,11 @@ on:
       - "scripts/make_app.sh"
       - "scripts/check-app-store-bundle.sh"
       - "scripts/test-check-app-store-bundle.sh"
+      - "deploy/sign.sh"
+      - "deploy/test-sign.sh"
+      - "scripts/stamp-helper-info-plist.sh"
+      - "scripts/test-stamp-helper-info-plist.sh"
+      - "deploy/*.entitlements"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -62,10 +67,13 @@ jobs:
       - name: Bundle guard script tests
         # The release workflow relies on these guards; their tests build tiny
         # Mach-O fixtures with clang and need no FreeTDS or signing identity.
+        # The signing test signs its fixture ad hoc.
         run: |
           scripts/test-check-size.sh
           scripts/test-check-minos.sh
           scripts/test-check-app-store-bundle.sh
+          deploy/test-sign.sh
+          scripts/test-stamp-helper-info-plist.sh
 
       - name: Install FreeTDS dependency
         # Same FreeTDS as the release build, whatever runner image the job

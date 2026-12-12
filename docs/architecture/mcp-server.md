@@ -469,6 +469,7 @@ the settings pane says so.
 | `live_reads` | `available` when the project has a connection with live reads turned on whose driver supports them and whose settings verify (the connections `berrydb_execute_read_query` or `berrydb_dynamodb_query` accepts, DynamoDB included), else `not_available` |
 | `integrity` | when selected: `verified` if the project row's tag verifies under the stored key, `unavailable` if it does not or no key could be read; when unconfigured: `unavailable` for `integrity_unavailable` (the store could not be read), null for every other reason |
 | `connections` | when selected: one entry per connection of the project, `{"id", "name", "checked_at", "stale", "stale_reason", "hint"}` as `berrydb_list_connections` reports them, so an agent learns how fresh each stored schema is, why a stale one is, and which needs its schemas selected in the app; null when unconfigured or when the store could not be read |
+| `hint` | for `no_matching_project`, a sentence telling the user to pass `--project <name>` or to open the folder in a client that sends workspace roots; null otherwise. The helper runs in the App Sandbox, where its own working directory is its container, so it sends the `PWD` its host exported when that is absolute, and the working directory is the least reliable input |
 
 The project row's tag covers the project's ID, its enabled flag and its
 workspace folders, and nothing else. It does not cover the project's name,

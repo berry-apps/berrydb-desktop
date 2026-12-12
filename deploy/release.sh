@@ -12,6 +12,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 # shellcheck source=deploy/staple.sh
 . "$ROOT/deploy/staple.sh"
+# shellcheck source=deploy/sign.sh
+. "$ROOT/deploy/sign.sh"
 
 # ---- Config (env / deploy/.env) ---------------------------------------------
 [ -f deploy/.env ] && set -a && . ./deploy/.env && set +a
@@ -20,7 +22,6 @@ VERSION="${1:-${BERRYDB_VERSION:-0.1.0}}"
 BUILD="${BERRYDB_BUILD:-$(date +%Y%m%d%H%M)}"
 SIGNING_IDENTITY="${SIGNING_IDENTITY:-}"
 APPLE_TEAM_ID="${APPLE_TEAM_ID:-}"
-ENTITLEMENTS="deploy/BerryDB.entitlements"
 APP="dist/BerryDB.app"
 ZIP="dist/BerryDB-${VERSION}.zip"
 # Sparkle's sign_update — from a Sparkle checkout / release. Override if needed.
@@ -35,6 +36,11 @@ need APPLE_TEAM_ID
 need SU_FEED_URL
 need SU_PUBLIC_ED_KEY
 
+# berrydb-mcp reports the version embedded in its own Info.plist, so the
+# stamped copy must exist before the helper is linked (Package.swift).
+BERRYDB_HELPER_INFO_PLIST="$(scripts/stamp-helper-info-plist.sh "$VERSION" "$BUILD" "$ROOT/.build/helper-info")"
+export BERRYDB_HELPER_INFO_PLIST
+
 echo "▸ Building release binary…"
 swift build -c release
 
@@ -44,55 +50,40 @@ BERRYDB_VERSION="$VERSION" BERRYDB_BUILD="$BUILD" \
   SU_PUBLIC_ED_KEY="$SU_PUBLIC_ED_KEY" \
   scripts/make_app.sh release
 
-# Embed + sign Sparkle from the inside out (deploy/README.md): XPC services,
-# then the framework; the outer --deep sign below re-signs everything with our
-# Developer ID so library validation passes.
+# SwiftPM does not track the embedded Info.plist as a build input, so a
+# helper left over from an earlier build could carry another version.
+# `launchctl plist` prints a Mach-O's __TEXT,__info_plist section
+# (`man launchctl`).
+HELPER_INFO="$(launchctl plist __TEXT,__info_plist "$APP/Contents/Helpers/berrydb-mcp")" \
+  || { echo "✗ cannot read the Info.plist embedded in Contents/Helpers/berrydb-mcp" >&2; exit 1; }
+grep -qF "\"CFBundleShortVersionString\" = \"${VERSION}\";" <<<"$HELPER_INFO" \
+  || { echo "✗ Contents/Helpers/berrydb-mcp does not embed version ${VERSION}" >&2; exit 1; }
+
+# Embed Sparkle; deploy/sign.sh signs it with the rest of the bundle.
 FW="$(swift build -c release --show-bin-path)/Sparkle.framework"
 if [ -d "$FW" ]; then
   echo "▸ Embedding Sparkle.framework…"
   mkdir -p "$APP/Contents/Frameworks"
   rm -rf "$APP/Contents/Frameworks/Sparkle.framework"
   ditto "$FW" "$APP/Contents/Frameworks/Sparkle.framework"
-  codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" \
-    "$APP"/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/*.xpc
-  codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" \
-    "$APP/Contents/Frameworks/Sparkle.framework"
 else
   echo "⚠ Sparkle.framework not found in release bin path — updater will be a no-op." >&2
 fi
 
-echo "▸ Codesigning (hardened runtime, deep)…"
-# Sign nested code first (frameworks/dylibs), then the app — deep + runtime.
-# --deep applies every option here, the entitlements included, to nested code
-# such as the berrydb-mcp helper (`man codesign`); the file is an empty dict.
-codesign --force --deep --options runtime --timestamp \
-  --entitlements "$ENTITLEMENTS" \
-  --sign "$SIGNING_IDENTITY" "$APP"
-codesign --verify --strict --verbose=2 "$APP"
+echo "▸ Codesigning (hardened runtime, inside-out)…"
+sign_app "$APP" "$SIGNING_IDENTITY"
 
-# The berrydb-mcp helper in Contents/Helpers is signed by the --deep sign above
-# and nowhere else: `man codesign` (macOS 26.6) lists Contents/Helpers among
-# the places --deep signs, and --force --deep replaces every signature in the
-# bundle, which was observed: a helper signed first with its own identifier
-# came out with the derived one. Signed by this command with a throwaway
-# self-signed code-signing certificate, it carried the hardened runtime flag,
-# a secure timestamp, that certificate as authority and the identifier
-# "berrydb-mcp". A self-signed certificate has no team, so that experiment
-# never ran the TeamIdentifier check below against a signature that should
-# pass. Checked here so a change to the sign step fails the release, naming
-# the helper, before a notarization round-trip.
-# The bundled psql and pg_restore sit in the same directory and are covered
-# by the same --deep sign, so they get the same check.
+# verify_app checks every Mach-O it finds, so a helper missing from the
+# bundle would pass it unnoticed; each one the release ships is required here.
 for helper in berrydb-mcp psql pg_restore; do
-  HELPER_SIGNATURE="$(codesign -dvv "$APP/Contents/Helpers/$helper" 2>&1)" \
-    || { echo "✗ cannot read the signature of Contents/Helpers/$helper" >&2; exit 1; }
-  grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' <<<"$HELPER_SIGNATURE" \
-    || { echo "✗ Contents/Helpers/$helper is not signed with the hardened runtime" >&2; exit 1; }
-  grep -q '^Timestamp=' <<<"$HELPER_SIGNATURE" \
-    || { echo "✗ Contents/Helpers/$helper carries no secure timestamp" >&2; exit 1; }
-  grep -qxF "TeamIdentifier=${APPLE_TEAM_ID}" <<<"$HELPER_SIGNATURE" \
-    || { echo "✗ Contents/Helpers/$helper is not signed by APPLE_TEAM_ID" >&2; exit 1; }
+  [ -f "$APP/Contents/Helpers/$helper" ] \
+    || { echo "✗ Contents/Helpers/$helper is missing from the bundle" >&2; exit 1; }
 done
+
+# Every Mach-O must carry the team's signature, the hardened runtime and a
+# timestamp, and the helper its identifier and sandbox entitlements, before
+# the bundle goes to the notary service (deploy/sign.sh).
+verify_app "$APP" "$APPLE_TEAM_ID"
 
 echo "▸ Zipping app for notarization…"
 rm -f "$ZIP"

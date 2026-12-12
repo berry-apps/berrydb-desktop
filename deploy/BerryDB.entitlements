@@ -5,10 +5,16 @@
   BerryDB is intentionally NOT sandboxed: it connects
   to arbitrary DB hosts and opens user-chosen SQLite files, both of which the
   sandbox would block. Hardened runtime comes from the codesign runtime option
-  in deploy/release.sh; this file stays minimal. (XML comments must not contain
-  a double hyphen, so option flags are described in words here.)
+  in deploy/sign.sh. The application group gives the app the container it
+  shares with the sandboxed berrydb-mcp helper, where the MCP relay socket
+  lives. (XML comments must not contain a double hyphen, so option flags are
+  described in words here.)
 -->
 <plist version="1.0">
 <dict>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>CAJ8TACZKD.dev.berrydb</string>
+	</array>
 </dict>
 </plist>
