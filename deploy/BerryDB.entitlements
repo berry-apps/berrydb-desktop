@@ -23,11 +23,13 @@
     (https://sparkle-project.org/documentation/sandboxing/). Info.plist turns
     them on with SUEnableInstallerLauncherService.
 
-  No keychain access group: a Developer ID build of this app signed with one
-  and no embedded provisioning profile was killed at launch (observed on
-  macOS 27.2). Secrets stay in the login keychain (MigratingKeychain in
-  BerryCredentials), which the sandboxed build reads and updates: observed
-  with a Developer ID test app reading an item its unsandboxed build added.
+  - application-identifier, team-identifier, keychain-access-groups: restricted
+    entitlements, which macOS accepts only when an embedded provisioning
+    profile allows them (deploy/sign.sh embeds one and verify_profile checks
+    it). A Developer ID build of this app signed with the access group and no
+    profile was killed at launch (observed on macOS 27.2). The access group
+    makes MigratingKeychain in BerryCredentials move secrets to the
+    data-protection keychain.
 
   Hardened runtime comes from the codesign runtime option in deploy/sign.sh.
   XML comments must not contain a double hyphen, so option flags are
@@ -35,6 +37,10 @@
 -->
 <plist version="1.0">
 <dict>
+	<key>com.apple.application-identifier</key>
+	<string>CAJ8TACZKD.dev.berrydb.app</string>
+	<key>com.apple.developer.team-identifier</key>
+	<string>CAJ8TACZKD</string>
 	<key>com.apple.security.app-sandbox</key>
 	<true/>
 	<key>com.apple.security.application-groups</key>
@@ -53,6 +59,10 @@
 	<array>
 		<string>dev.berrydb.app-spks</string>
 		<string>dev.berrydb.app-spki</string>
+	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>CAJ8TACZKD.dev.berrydb</string>
 	</array>
 </dict>
 </plist>

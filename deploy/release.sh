@@ -32,6 +32,8 @@ need APPLE_ID
 need APP_SPEC_PASSWORD
 need SIGNING_IDENTITY
 need APPLE_TEAM_ID
+# The provisioning profile (a path) that allows the app's access group.
+need BERRYDB_PROVISION_PROFILE
 # BerryDB must ship with its own feed and public EdDSA key for Sparkle updates.
 need SU_FEED_URL
 need SU_PUBLIC_ED_KEY
@@ -70,6 +72,9 @@ else
   echo "⚠ Sparkle.framework not found in release bin path — updater will be a no-op." >&2
 fi
 
+echo "▸ Embedding the provisioning profile…"
+embed_profile "$APP" "$BERRYDB_PROVISION_PROFILE"
+
 echo "▸ Codesigning (hardened runtime, inside-out)…"
 sign_app "$APP" "$SIGNING_IDENTITY"
 
@@ -85,6 +90,9 @@ done
 # exactly their sandbox entitlements, before the bundle goes to the notary
 # service (deploy/sign.sh).
 verify_app "$APP" "$APPLE_TEAM_ID"
+# The embedded profile must be unexpired, for this team and app, and allow
+# the entitlements, or the signed app is killed at launch.
+verify_profile "$APP" "$APPLE_TEAM_ID"
 
 echo "▸ Zipping app for notarization…"
 rm -f "$ZIP"
