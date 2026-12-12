@@ -2,7 +2,7 @@
 # Tests for deploy/app-store.sh. Each case runs the real script, with the real
 # deploy/sign.sh and scripts/check-app-store-bundle.sh, in a throwaway copy of
 # the repository whose PATH puts stubs in front of swift, codesign, security,
-# launchctl, productbuild, pkgutil and xcrun. scripts/make_app.sh and
+# launchctl, productbuild, pkgutil, xcrun, xcodebuild and sw_vers. scripts/make_app.sh and
 # scripts/check-size.sh, which the script runs by path, are stubs in that
 # copy. Nothing here builds, signs, needs a certificate or reaches the
 # network. Every stub appends its arguments to calls.log, which the cases
@@ -143,8 +143,26 @@ STUB
   stub "$dir" xcrun <<'STUB'
 #!/bin/bash
 echo "xcrun $* [password in env: $([ -n "${APP_SPEC_PASSWORD:-}" ] && echo yes || echo no)]" >> "$CALLS"
+case "$*" in
+  "--sdk macosx --show-sdk-version") echo 26.2; exit 0 ;;
+  "--sdk macosx --show-sdk-build-version") echo 25C57; exit 0 ;;
+esac
 case " $* " in *" --validate-app "*) [ -n "${FAKE_VALIDATE_FAILS:-}" ] && exit 1 ;; esac
 exit 0
+STUB
+
+  # The toolchain: FAKE_XCODE_VERSION stands for another Xcode release, and
+  # FAKE_XCODE_OUTPUT for output in a form the script does not know.
+  stub "$dir" xcodebuild <<'STUB'
+#!/bin/bash
+echo "xcodebuild $*" >> "$CALLS"
+[ -n "${FAKE_XCODE_OUTPUT:-}" ] && { echo "$FAKE_XCODE_OUTPUT"; exit 0; }
+printf 'Xcode %s\nBuild version 17C52\n' "${FAKE_XCODE_VERSION:-26.3}"
+STUB
+  stub "$dir" sw_vers <<'STUB'
+#!/bin/bash
+echo "sw_vers $*" >> "$CALLS"
+[ "$*" = -buildVersion ] && echo 24G90
 STUB
 
   # scripts/make_app.sh: records its configuration and environment and lays
@@ -250,6 +268,40 @@ grep -qF "$SECRET" "$D/calls.log" "$D/out" \
   && fail "the password never appears in an argument or the output" "$(grep -F "$SECRET" "$D/calls.log" "$D/out")" \
   || pass "the password never appears in an argument or the output"
 
+# --- toolchainKeysAreRecorded: the build toolchain keys Xcode writes, taken
+# from the stubbed toolchain, in the bundle that is signed.
+PLIST="$D/dist/BerryDB.app/Contents/Info.plist"
+EXPECTED="DTXcode=2630 DTXcodeBuild=17C52 DTSDKName=macosx26.2 DTSDKBuild=25C57 DTPlatformName=macosx DTPlatformVersion=26.2 DTPlatformBuild=25C57 DTCompiler=com.apple.compilers.llvm.clang.1_0 BuildMachineOSBuild=24G90"
+ACTUAL=""
+for pair in $EXPECTED; do
+  ACTUAL+="${pair%%=*}=$(plutil -extract "${pair%%=*}" raw -o - "$PLIST" 2>/dev/null || true) "
+done
+[ "${ACTUAL% }" = "$EXPECTED" ] \
+  && pass "toolchainKeysAreRecorded: the Info.plist carries the toolchain the build used" \
+  || fail "toolchainKeysAreRecorded: the Info.plist carries the toolchain the build used" "got: $ACTUAL"
+RECORDED="$(grep -n '^sw_vers ' "$D/calls.log" | cut -d: -f1)"
+LAST_SIGN="$(grep -n '^codesign .*--sign' "$D/calls.log" | tail -1 | cut -d: -f1)"
+[ -n "$RECORDED" ] && [ "$RECORDED" -lt "$LAST_SIGN" ] \
+  && pass "toolchainKeysAreRecorded: before the app is signed" \
+  || fail "toolchainKeysAreRecorded: before the app is signed" "$(cat "$D/calls.log")"
+D="$TMP/xcodepatch"; make_sandbox "$D"
+run_store "$D" FAKE_XCODE_VERSION=26.0.1 -- 1.2.0 4201 \
+  && [ "$(plutil -extract DTXcode raw -o - "$D/dist/BerryDB.app/Contents/Info.plist" 2>/dev/null || true)" = 2601 ] \
+  && pass "toolchainKeysAreRecorded: Xcode 26.0.1 is DTXcode 2601" \
+  || fail "toolchainKeysAreRecorded: Xcode 26.0.1 is DTXcode 2601" "$(cat "$D/out")"
+D="$TMP/xcodeodd"; make_sandbox "$D"
+run_store "$D" FAKE_XCODE_OUTPUT="Xcode twenty-six" -- 1.2.0 4201 \
+  && fail "toolchainKeysAreRecorded: unreadable xcodebuild output stops the run" "the run succeeded" \
+  || { grep -q "xcodebuild -version" "$D/out" && ! grep -q '^codesign .*--sign' "$D/calls.log" \
+    && pass "toolchainKeysAreRecorded: unreadable xcodebuild output stops the run" \
+    || fail "toolchainKeysAreRecorded: unreadable xcodebuild output stops the run" "$(cat "$D/out")"; }
+# Only the App Store pipeline writes them: deploy/app-store.sh is the one
+# path that builds the App Store variant, and neither the Developer ID
+# pipeline nor the packaging script it shares writes any of these keys.
+grep -lE 'DTXcode|DTSDKName|DTPlatformBuild|BuildMachineOSBuild' "$ROOT/deploy/release.sh" "$ROOT/scripts/make_app.sh" "$ROOT/deploy/sign.sh" >/dev/null \
+  && fail "toolchainKeysAreRecorded: only in App Store mode" "$(grep -lE 'DTXcode|DTSDKName|DTPlatformBuild|BuildMachineOSBuild' "$ROOT/deploy/release.sh" "$ROOT/scripts/make_app.sh" "$ROOT/deploy/sign.sh")" \
+  || pass "toolchainKeysAreRecorded: only in App Store mode"
+
 # --- uploadOnlyWhenRequested
 grep -q -- "--upload-package" "$D/calls.log" \
   && fail "uploadOnlyWhenRequested: a run without BERRYDB_UPLOAD uploads nothing" "$(calls "$D" xcrun)" \
@@ -306,7 +358,7 @@ D="$TMP/sparkle"; make_sandbox "$D"
 run_store "$D" FAKE_SPARKLE=1 BERRYDB_UPLOAD=1 -- 1.2.0 4201 \
   && fail "bundleWithSparkleFails" "the run succeeded" \
   || { grep -q "Sparkle.framework" "$D/out" \
-    && [ -z "$(calls "$D" productbuild)$(calls "$D" xcrun)" ] \
+    && [ -z "$(calls "$D" productbuild)$(grep '^xcrun altool ' "$D/calls.log")" ] \
     && ! grep -q '^codesign .*--sign' "$D/calls.log" \
     && pass "bundleWithSparkleFails" \
     || fail "bundleWithSparkleFails" "$(cat "$D/out"; cat "$D/calls.log")"; }

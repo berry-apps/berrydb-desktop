@@ -80,6 +80,48 @@ swift build -c release --scratch-path "$BERRYDB_BUILD_DIR"
 echo "▸ Packaging ${APP} (v${VERSION} build ${BUILD})…"
 BERRYDB_VERSION="$VERSION" BERRYDB_BUILD="$BUILD" sh scripts/make_app.sh release
 verify_helper_version "$APP" "$VERSION"
+
+# record_toolchain <Info.plist> — writes the build toolchain keys Xcode puts
+# in every app it builds, from the toolchain this build used. App Store
+# Connect validation reads them to check the Xcode and SDK a build was made
+# with, and scripts/make_app.sh, which assembles the bundle without Xcode,
+# writes none. Names and formats as in the Info.plist of a Mac App Store app
+# built by Xcode 27.1: DTXcode "2710", DTXcodeBuild "27A9275", DTSDKName
+# "macosx27.0", DTPlatformVersion "27.0", DTSDKBuild and DTPlatformBuild
+# "26A425", DTPlatformName "macosx", DTCompiler
+# "com.apple.compilers.llvm.clang.1_0", BuildMachineOSBuild the build
+# machine's macOS build.
+record_toolchain() {
+  local plist="$1" xcode xcode_version xcode_build major minor patch sdk sdk_build os_build key value
+  xcode="$(xcodebuild -version)" || fail "cannot read the Xcode version (xcodebuild -version)"
+  xcode_version="$(sed -n 's/^Xcode \([0-9][0-9.]*\)$/\1/p' <<<"$xcode")"
+  xcode_build="$(sed -n 's/^Build version \([0-9A-Za-z]*\)$/\1/p' <<<"$xcode")"
+  [[ "$xcode_version" =~ ^[0-9]+(\.[0-9])?(\.[0-9])?$ ]] && [ -n "$xcode_build" ] \
+    || fail "cannot parse the output of xcodebuild -version: $xcode"
+  # DTXcode is the version as major, minor and patch digits: 26.3 is 2630,
+  # 26.0.1 is 2601.
+  IFS=. read -r major minor patch <<<"$xcode_version"
+  sdk="$(xcrun --sdk macosx --show-sdk-version)" || fail "cannot read the macOS SDK version"
+  sdk_build="$(xcrun --sdk macosx --show-sdk-build-version)" || fail "cannot read the macOS SDK build"
+  os_build="$(sw_vers -buildVersion)" || fail "cannot read the macOS build (sw_vers -buildVersion)"
+  [ -n "$sdk" ] && [ -n "$sdk_build" ] && [ -n "$os_build" ] \
+    || fail "the toolchain reported an empty SDK version, SDK build or macOS build"
+  while read -r key value; do
+    plutil -replace "$key" -string "$value" "$plist"
+  done <<KEYS
+DTXcode $((major * 100 + ${minor:-0} * 10 + ${patch:-0}))
+DTXcodeBuild $xcode_build
+DTSDKName macosx$sdk
+DTSDKBuild $sdk_build
+DTPlatformName macosx
+DTPlatformVersion $sdk
+DTPlatformBuild $sdk_build
+DTCompiler com.apple.compilers.llvm.clang.1_0
+BuildMachineOSBuild $os_build
+KEYS
+}
+record_toolchain "$APP/Contents/Info.plist"
+
 # make_app.sh runs this check too; it is repeated here so that no change to
 # packaging can let Sparkle reach the signing and upload steps below.
 sh scripts/check-app-store-bundle.sh "$APP"

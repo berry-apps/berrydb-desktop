@@ -1,7 +1,8 @@
 name: App Store
 
 # A v* tag starts this workflow and release.yml together: one tag gives the
-# Developer ID DMG and the TestFlight build of the same commit.
+# Developer ID DMG and the TestFlight build of the same commit. Only a tag
+# push uploads; a run started by hand builds, signs, packages and validates.
 on:
   push:
     tags:
@@ -9,22 +10,22 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to build, without the leading v (e.g. 1.1.0)"
+        description: "Version to build and validate, without the leading v (e.g. 1.1.0). Nothing is uploaded."
         required: true
         type: string
-      dry_run:
-        description: "Build, sign, package and validate, but upload nothing"
-        required: false
-        default: true
-        type: boolean
 
 # Nothing here writes to the repository. Uploading an artifact needs no
 # token scope.
 permissions:
   contents: read
 
+# Tag pushes and manual runs queue apart. GitHub keeps one run pending per
+# group and a newly queued run cancels the pending one
+# (https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency),
+# so in a shared group a manual validation run started while an upload waits
+# would cancel that upload.
 concurrency:
-  group: berrydb-app-store
+  group: berrydb-app-store-${{ github.event_name }}
   cancel-in-progress: false
 
 jobs:
@@ -43,25 +44,18 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
           RUN_NUMBER: ${{ github.run_number }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -eu
+          # Only a v* tag push uploads. A manual run can start from any
+          # branch, so it only validates.
           if [ "$EVENT" = "push" ]; then
             VERSION="${GITHUB_REF_NAME#v}"
             UPLOAD=1
           else
             VERSION="$INPUT_VERSION"
-            # Anything but an explicit false is a dry run.
-            if [ "$INPUT_DRY_RUN" = "false" ]; then UPLOAD=1; else UPLOAD=0; fi
-          fi
-          # A dispatched run uploads only from main: one started on any other
-          # branch with dry_run off would otherwise put that branch's build
-          # on TestFlight.
-          if [ "$UPLOAD" = 1 ] && [ "$EVENT" != "push" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "an upload runs from main or a v* tag, not $GITHUB_REF; run it with dry_run" >&2
-            exit 1
+            UPLOAD=0
           fi
           # App Store Connect refuses an upload whose CFBundleVersion it has
           # already received, and a rerun of a failed upload must not reuse
@@ -200,7 +194,7 @@ jobs:
         # deploy/app-store.sh refuses a Sparkle key.
         run: bash deploy/app-store.sh "$VERSION" "$BUILD"
 
-      - name: "Upload the dry-run package"
+      - name: "Upload the validated package of a manual run"
         if: steps.version.outputs.upload != '1'
         uses: actions/upload-artifact@v7
         with:
