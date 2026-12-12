@@ -26,7 +26,8 @@ public struct AppStoreRedeemResponse: Decodable, Equatable, Sendable {
 
 /// Why a purchase is not credited, in the terms the user is shown.
 public enum AppStoreRedeemIssue: Equatable, Sendable, CaseIterable {
-    /// No token on this Mac, or the server no longer knows it.
+    /// No token on this Mac, the server no longer knows it, or this device
+    /// has not confirmed the account's email with a mailed code.
     case signInRequired
     /// The account has no email, so the server cannot attach credit to it.
     case emailRequired
@@ -97,7 +98,7 @@ public enum AppStoreRedeemOutcome: Equatable, Sendable {
             case "transaction_revoked": return .discard(.refunded)
             case "refunded": return .keep(.refunded)
             case "not_consumable", "invalid_environment": return .keep(.notCreditable)
-            case "plan_required": return .keep(.signInRequired)
+            case "plan_required", LicenseManager.signInRequiredCode: return .keep(.signInRequired)
             case "email_required": return .keep(.emailRequired)
             // The server records nothing for another account's token, so
             // that account can still redeem the purchase.

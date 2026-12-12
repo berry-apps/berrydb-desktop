@@ -143,6 +143,21 @@ func licenseErrorMessage(_ code: String) -> String {
         String(localized: "This device has already used its free trial with a different account. Sign in with that account, or use a license key.", bundle: berryModuleBundle)
     case "account_pending_deletion":
         String(localized: "This account is scheduled for deletion.", bundle: berryModuleBundle)
+    case "signin_required":
+        String(localized: "Confirm your email with a sign-in code to continue.", bundle: berryModuleBundle)
+    case "code_invalid":
+        String(localized: "The code is not correct or has expired. Check the latest email, or send a new code.", bundle: berryModuleBundle)
+    // The server stops accepting a code after too many wrong tries.
+    case "code_locked":
+        String(localized: "Too many wrong codes. Send a new code and try again.", bundle: berryModuleBundle)
+    case "mail_unavailable":
+        String(localized: "Codes cannot be emailed right now. Try again later.", bundle: berryModuleBundle)
+    case "invalid_email":
+        String(localized: "Enter a valid email address.", bundle: berryModuleBundle)
+    case "device_required":
+        String(localized: "This Mac could not be identified. Restart BerryDB and try again.", bundle: berryModuleBundle)
+    case "store_error":
+        String(localized: "The sign-in could not be completed. Try again in a few minutes.", bundle: berryModuleBundle)
     // Trial and device lookups answer this for an email pending deletion,
     // and on purpose say no more than that; the cancel link is in the
     // footer while signed out.

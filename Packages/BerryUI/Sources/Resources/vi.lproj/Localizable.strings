@@ -256,7 +256,6 @@
 "AI credit" = "Số dư AI";
 "Renewal needed" = "Cần gia hạn";
 "Fallback mode" = "Chế độ dự phòng";
-"Start a free trial or enter a license key to unlock everything." = "Bắt đầu dùng thử miễn phí hoặc nhập license key để mở khóa tất cả.";
 "%lld days left in your trial." = "Còn %lld ngày dùng thử.";
 "Active — %lld days remaining." = "Đang hoạt động — còn %lld ngày.";
 "Pay-as-you-go — top up any time below." = "Trả theo mức dùng — nạp thêm bất cứ lúc nào bên dưới.";
@@ -265,7 +264,6 @@
 "Activate" = "Kích hoạt";
 "License key" = "License key";
 "Email" = "Email";
-"Start Free Trial" = "Bắt đầu dùng thử";
 "You're subscribed to the Pro plan." = "Bạn đang dùng gói Pro.";
 "Add AI credit" = "Nạp tiền dùng AI";
 "BerryDB is free to use. You only pay for the AI you actually use, billed at cost plus a small margin — BerryDB hosts and manages the AI infrastructure for you." = "BerryDB miễn phí sử dụng. Bạn chỉ trả phí cho lượng AI thực dùng, tính theo giá gốc cộng thêm một khoản nhỏ — BerryDB lo toàn bộ hạ tầng AI.";
@@ -939,5 +937,20 @@
 "AI credit added, up to the limit for test purchases." = "Đã cộng vào số dư AI, tối đa bằng hạn mức cho giao dịch thử nghiệm.";
 "Loading packs…" = "Đang tải các gói…";
 "Purchases are processed by the App Store." = "Giao dịch do App Store xử lý.";
-"Start a free trial with an email address to unlock everything." = "Bắt đầu dùng thử miễn phí bằng địa chỉ email để mở khóa tất cả.";
 "Your free trial has ended. Add AI credit below to keep using AI." = "Thời gian dùng thử miễn phí đã kết thúc. Nạp tiền dùng AI bên dưới để tiếp tục dùng AI.";
+"Confirm your email with a sign-in code to use AI on this Mac." = "Xác nhận email bằng mã đăng nhập để dùng AI trên máy Mac này.";
+"Sign In…" = "Đăng nhập…";
+"Sign in with your email address. A new address starts a free trial." = "Đăng nhập bằng địa chỉ email. Địa chỉ mới sẽ bắt đầu dùng thử miễn phí.";
+"Sign in with your email address, or enter a license key. A new address starts a free trial." = "Đăng nhập bằng địa chỉ email hoặc nhập license key. Địa chỉ mới sẽ bắt đầu dùng thử miễn phí.";
+"A sign-in code is emailed to this address. A new address starts a free trial." = "Mã đăng nhập được gửi tới địa chỉ này. Địa chỉ mới sẽ bắt đầu dùng thử miễn phí.";
+"Enter the code sent to %@." = "Nhập mã đã gửi tới %@.";
+"Code" = "Mã";
+"Sign In" = "Đăng nhập";
+"Send a New Code" = "Gửi mã mới";
+"Use a Different Email" = "Dùng email khác";
+"Confirm your email with a sign-in code to use this account's AI credit on this Mac." = "Xác nhận email bằng mã đăng nhập để dùng số dư AI của tài khoản này trên máy Mac này.";
+"Confirm your email with a sign-in code to continue." = "Xác nhận email bằng mã đăng nhập để tiếp tục.";
+"The code is not correct or has expired. Check the latest email, or send a new code." = "Mã không đúng hoặc đã hết hạn. Kiểm tra email mới nhất hoặc gửi mã mới.";
+"Too many wrong codes. Send a new code and try again." = "Nhập sai mã quá nhiều lần. Gửi mã mới rồi thử lại.";
+"This Mac could not be identified. Restart BerryDB and try again." = "Không xác định được máy Mac này. Khởi động lại BerryDB rồi thử lại.";
+"The sign-in could not be completed. Try again in a few minutes." = "Chưa đăng nhập được. Thử lại sau vài phút.";

@@ -79,7 +79,15 @@ struct AppStoreCreditStringsTests {
         "AI credit added, up to the limit for test purchases.",
         "Loading packs…",
         "Purchases are processed by the App Store.",
-        "Start a free trial with an email address to unlock everything.",
+        "Sign in with your email address. A new address starts a free trial.",
+        "A sign-in code is emailed to this address. A new address starts a free trial.",
+        "Enter the code sent to %@.",
+        "Send a New Code",
+        "Use a Different Email",
+        "Confirm your email with a sign-in code to use this account's AI credit on this Mac.",
+        "Confirm your email with a sign-in code to use AI on this Mac.",
+        "The code is not correct or has expired. Check the latest email, or send a new code.",
+        "Too many wrong codes. Send a new code and try again.",
         "Your free trial has ended. Add AI credit below to keep using AI.",
     ]
 

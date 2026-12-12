@@ -135,32 +135,36 @@ public final class LicenseManager {
         isAwaitingTopup = true
     }
 
-    /// After opening the topup checkout, poll until the webhook has upgraded
- /// this device's own token (gap-fix: the token
-    /// is rewritten in place to carry the paying email and a non-expiring
-    /// "topup" plan, not reissued as a new key) — i.e. until `refresh`
-    /// reports the "topup" plan. Stops on success, an unexpected error, or
-    /// the timeout.
+    /// After opening the top-up checkout, polls the AI balance until the
+    /// payment lands, then refreshes the license once, so a trial the
+    /// server moved to the "topup" plan installs its new license. The plan
+    /// name cannot be the signal: a device signed in to an account that
+    /// already holds credit has a "topup" license before it pays, so a poll
+    /// that waited for that plan ended before the payment arrived. The first
+    /// read is the baseline. Stops on success, an unexpected error, or the
+    /// timeout.
     public func awaitTopup(pollSeconds: UInt64 = 4, maxAttempts: Int = 60) async {
+        guard let token = LicenseKeychain.readToken() else {
+            // The tap handler set the flag before this call.
+            isAwaitingTopup = false
+            return
+        }
+        await awaitTopup(token: token, pollSeconds: pollSeconds, maxAttempts: maxAttempts)
+    }
+
+    func awaitTopup(token: String, pollSeconds: UInt64, maxAttempts: Int) async {
         beginAwaitingTopup()
         defer { isAwaitingTopup = false }
-        guard let token = LicenseKeychain.readToken() else { return }
+        var baseline: AICreditBalance?
         for attempt in 0..<maxAttempts {
             if Task.isCancelled { return }
             do {
-                let response = try await client.refresh(token: token)
-                if response.plan == "topup" {
-                    let verified = try LicenseBlob.verify(response.license, publicKey: publicKey)
-                    guard verified.deviceHash == DeviceID.deviceHash() else { return }
-                    try? Self.persist(blob: response.license)
-                    LicenseKeychain.saveToken(response.apiToken)
-                    payload = verified
-                    status = Self.status(for: verified)
-                    lastError = nil
-                    pendingDeletion = nil
+                let balance = try await client.aiBalance(token: token)
+                if let baseline, Self.creditLanded(from: baseline, to: balance) {
+                    await refresh(token: token)
                     return
                 }
-                // Not credited yet — keep waiting (unless this was the last attempt).
+                if baseline == nil { baseline = balance }
                 if attempt < maxAttempts - 1 {
                     try? await Task.sleep(nanoseconds: pollSeconds * 1_000_000_000)
                 }
@@ -169,6 +173,17 @@ public final class LicenseManager {
                 lastError = (error as? APIError)?.code ?? error.localizedDescription
                 return
             }
+        }
+    }
+
+    /// The paid wallet's lifetime credit only grows with a payment, so AI
+    /// spent while waiting cannot hide one. A server without wallets leaves
+    /// only the balance to compare.
+    nonisolated static func creditLanded(from before: AICreditBalance, to after: AICreditBalance) -> Bool {
+        switch (before.paidCreditMicros, after.paidCreditMicros) {
+        case let (old?, new?): new > old
+        case (nil, _?): true
+        default: after.balanceMicros > before.balanceMicros
         }
     }
 
@@ -185,6 +200,10 @@ public final class LicenseManager {
             lastError = "plan_required"
             return nil
         }
+        return await startTopup(amountCents: amountCents, token: token)
+    }
+
+    func startTopup(amountCents: Int, token: String) async -> URL? {
         lastError = nil
         do {
             let response = try await client.topup(amountCents: amountCents, token: token)
@@ -192,6 +211,11 @@ public final class LicenseManager {
         } catch let error as APIError {
             notePendingDeletion(error)
             lastError = error.code
+            // Credit bought by an unconfirmed device would not show on it,
+            // so the server refuses the checkout until the code is confirmed.
+            if error.code == Self.signInRequiredCode {
+                await requireSignIn(email: payload?.email)
+            }
             return nil
         } catch {
             lastError = error.localizedDescription
@@ -199,8 +223,90 @@ public final class LicenseManager {
         }
     }
 
+    /// An email that already belongs to an account is answered with
+    /// `signin_required`: the trial would bind this device to that account,
+    /// which only a mailed code may do. The answer becomes the code step for
+    /// the same address instead of an error.
     public func startTrial(email: String) async {
         await run { try await self.client.trial(deviceHash: DeviceID.deviceHash(), email: email, appVersion: self.appVersion) }
+        if lastError == Self.signInRequiredCode {
+            lastError = nil
+            await requireSignIn(email: email)
+        }
+    }
+
+    // MARK: - Sign in with an emailed code
+
+    /// Where the email sign-in stands. Held here rather than in the License
+    /// sheet: the AI panel and the App Store purchase flow move it to the
+    /// code step while the sheet is closed, and the sheet starts from fresh
+    /// state on every presentation.
+    public enum SignInStep: Equatable, Sendable {
+        case email
+        /// A code was mailed to `email`.
+        case code(email: String)
+    }
+
+    public private(set) var signInStep: SignInStep = .email
+
+    /// Set once a server answered `signin_required`: this device has not
+    /// confirmed the account's email, so the License sheet offers sign-in
+    /// even for a status that otherwise hides it.
+    public private(set) var signInRequired = false
+
+    /// The answer AI routes, top-up and the App Store routes give (403), and
+    /// the trial route (409), for a device that has not confirmed its email.
+    public nonisolated static let signInRequiredCode = "signin_required"
+
+    public func sendSignInCode(email: String) async {
+        lastError = nil
+        do {
+            _ = try await client.requestSignInCode(email: email, deviceHash: DeviceID.deviceHash())
+            signInStep = .code(email: email)
+        } catch let error as APIError {
+            lastError = error.code
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    /// Confirms the mailed code and installs the license it returns, the
+    /// same way activation does. A new address gets a trial.
+    public func signIn(email: String, code: String) async {
+        let digits = Self.signInCodeDigits(code)
+        await run {
+            try await self.client.confirmSignIn(email: email, code: digits, deviceHash: DeviceID.deviceHash())
+        }
+        guard lastError == nil else { return }
+        signInStep = .email
+        signInRequired = false
+    }
+
+    /// The digits of a typed or pasted code. Mail clients and people group
+    /// long codes with spaces or dashes; the server compares digits only.
+    public nonisolated static func signInCodeDigits(_ code: String) -> String {
+        String(code.filter { $0.isASCII && $0.isNumber })
+    }
+
+    /// Back to the email field, for a code sent to the wrong address.
+    public func changeSignInEmail() {
+        signInStep = .email
+        lastError = nil
+    }
+
+    /// Records a `signin_required` answer and mails a code to `email`, the
+    /// address the account already uses. Without an address the sheet asks
+    /// for one. A code already sent to the same address is not requested
+    /// again: each request counts against the server's rate limit.
+    public func requireSignIn(email: String?) async {
+        signInRequired = true
+        let email = (email ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !email.isEmpty else {
+            signInStep = .email
+            return
+        }
+        if signInStep == .code(email: email) { return }
+        await sendSignInCode(email: email)
     }
 
     /// One-shot: pull a subscription the backend has already granted this device
@@ -261,6 +367,15 @@ public final class LicenseManager {
     /// Replaces writing the blob file and the Keychain token after a
     /// successful activation or refresh, for the same reason.
     var persistInstalled: ((_ blob: String, _ token: String) -> Void)?
+
+    private func store(_ response: ActivationResponse) {
+        if let persistInstalled {
+            persistInstalled(response.license, response.apiToken)
+        } else {
+            try? Self.persist(blob: response.license)
+            LicenseKeychain.saveToken(response.apiToken)
+        }
+    }
 
     nonisolated static func shouldRefresh(exp: Int64, window: TimeInterval, now: Date = Date()) -> Bool {
         Double(exp) - now.timeIntervalSince1970 <= window
@@ -361,12 +476,7 @@ public final class LicenseManager {
                 lastError = "License is bound to a different device"
                 return
             }
-            if let persistInstalled {
-                persistInstalled(response.license, response.apiToken)
-            } else {
-                try? Self.persist(blob: response.license)
-                LicenseKeychain.saveToken(response.apiToken)
-            }
+            store(response)
             payload = verified
             status = Self.status(for: verified)
             pendingDeletion = nil

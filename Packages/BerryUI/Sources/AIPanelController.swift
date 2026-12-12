@@ -215,6 +215,11 @@ public final class AIPanelController {
         /// by model. Empty when the server predates the `wallets` field, so
         /// the views fall back to `tokenQuota` and `models`.
         public var wallets: [Wallet] = []
+        /// False while this device has not confirmed the account's email
+        /// with a mailed code; the server then reports no paid balance for
+        /// it. A server that predates the field sends none, which reads as
+        /// confirmed.
+        public var verified = true
 
         /// One `models[]` entry of a wallet. Its share of the wallet is
         /// `tokens` in a token wallet and `sellMicros` in a dollar wallet.
@@ -444,7 +449,8 @@ public final class AIPanelController {
                 // this replaces — only reachable talking to a backend that
                 // predates this field.
                 quotaFallbackActive: object["quota_fallback_active"] as? Bool ?? (plan == "trial"),
-                wallets: parseWallets(object["wallets"])
+                wallets: parseWallets(object["wallets"]),
+                verified: object["verified"] as? Bool ?? true
             )
         }
     }
@@ -810,6 +816,12 @@ public final class AIPanelController {
     public var isStreaming: Bool { aiSession?.isStreaming ?? false }
     public var transcript: [AITurn] { aiSession?.transcript ?? [] }
     public var lastError: String? { aiSession?.lastError }
+
+    /// Moves the License sheet to the code step for the signed-in account's
+    /// email, after an AI request was refused with `signin_required`.
+    public func requestSignIn() async {
+        await license.requireSignIn(email: license.payload?.email)
+    }
     public var requiresClientUpdate: Bool { aiSession?.requiresClientUpdate ?? false }
     public var capabilityErrorLocalizationKey: String? {
         aiSession?.capabilityErrorLocalizationKey

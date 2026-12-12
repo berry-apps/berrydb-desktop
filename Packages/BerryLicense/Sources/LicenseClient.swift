@@ -38,8 +38,21 @@ public struct APIError: Error, Equatable, Sendable, Decodable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case code, message
+        case code, error, message
         case purgeAt = "purge_at"
+    }
+
+    /// Older routes send the stable code as `code`; the sign-in routes send
+    /// it only as `error`. Either one is the code the client renders by.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let code = try container.decodeIfPresent(String.self, forKey: .code) {
+            self.code = code
+        } else {
+            self.code = try container.decode(String.self, forKey: .error)
+        }
+        message = try container.decodeIfPresent(String.self, forKey: .message) ?? ""
+        purgeAt = try container.decodeIfPresent(Int64.self, forKey: .purgeAt)
     }
 
     /// Code of the answer every bearer route gives while the token's account
@@ -57,6 +70,56 @@ public struct APIError: Error, Equatable, Sendable, Decodable {
 /// Answer to a request for an emailed confirmation code.
 public struct EmailCodeResponse: Decodable, Sendable, Equatable {
     public let status: String
+}
+
+/// Answer to a request for a sign-in code. The server gives the same answer
+/// for every well-formed address, so it never tells whether an account exists.
+public struct SignInCodeResponse: Decodable, Sendable, Equatable {
+    public let status: String
+    public let expiresInSeconds: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case expiresInSeconds = "expires_in_seconds"
+    }
+}
+
+/// The part of `GET /v1/ai/balance` the license layer reads: enough to tell
+/// when bought credit has landed, and whether this device has proved its
+/// email.
+public struct AICreditBalance: Decodable, Sendable, Equatable {
+    public let balanceMicros: Int64
+    /// Credit ever paid into the account: the paid wallet's `limit`. Nil
+    /// from a server that sends no wallets, or for an account that never paid.
+    public let paidCreditMicros: Int64?
+    /// False while this device has not confirmed its email with a code; the
+    /// server then reports no paid balance for it. A server that predates
+    /// the field never makes that distinction, so its absence reads as true.
+    public let verified: Bool
+
+    public init(balanceMicros: Int64, paidCreditMicros: Int64?, verified: Bool) {
+        self.balanceMicros = balanceMicros
+        self.paidCreditMicros = paidCreditMicros
+        self.verified = verified
+    }
+
+    private struct Wallet: Decodable {
+        let kind: String
+        let limit: Int64
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case balanceMicros = "balance_micros"
+        case wallets, verified
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        balanceMicros = try container.decode(Int64.self, forKey: .balanceMicros)
+        let wallets = (try? container.decodeIfPresent([Wallet].self, forKey: .wallets)) ?? []
+        paidCreditMicros = wallets.first { $0.kind == "paid" }?.limit
+        verified = try container.decodeIfPresent(Bool.self, forKey: .verified) ?? true
+    }
 }
 
 /// Answer to a confirmed deletion: the account is suspended now and purged
@@ -159,6 +222,26 @@ public struct LicenseClient: Sendable {
     /// `APIError(code: "amount_too_small")`.
     public func topup(amountCents: Int, token: String) async throws -> TopupResponse {
         try await post("/v1/ai/topup", body: ["amount_cents": amountCents], bearer: token)
+    }
+
+    /// Mails a sign-in code to `email`. Confirming it binds this device to
+    /// the account for that email, or starts a trial for an address the
+    /// server has not seen.
+    public func requestSignInCode(email: String, deviceHash: String) async throws -> SignInCodeResponse {
+        try await post("/v1/account/signin/code", body: ["email": email, "device_hash": deviceHash])
+    }
+
+    /// Exchanges the mailed code for the account's license, in the same
+    /// shape activation and trial return. The plan can be "trial", "topup"
+    /// or a key's plan.
+    public func confirmSignIn(email: String, code: String, deviceHash: String) async throws -> ActivationResponse {
+        try await post("/v1/account/signin/confirm", body: [
+            "email": email, "device_hash": deviceHash, "code": code,
+        ])
+    }
+
+    public func aiBalance(token: String) async throws -> AICreditBalance {
+        try await get("/v1/ai/balance", bearer: token)
     }
 
     /// Mails a deletion code to the token's email. Bearer-authenticated.
