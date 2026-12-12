@@ -25,7 +25,7 @@ struct SQLiteRelatedItemsTests {
     }
 
     @Test func eachSideFileIsPresentedWithTheDatabaseAsItsPrimaryItem() throws {
-        let path = "/tmp/related/data.db"
+        let path = NSTemporaryDirectory() + "related/data.db"
         let items = try #require(SQLiteRelatedItems(databasePath: path, registrar: Recorder().registrar))
 
         #expect(items.presenters.map(\.presentedItemURL?.path) == [path + "-wal", path + "-shm", path + "-journal"])
@@ -37,7 +37,7 @@ struct SQLiteRelatedItemsTests {
     /// presenter is registered, then claimed, before the database opens.
     @Test func everyPresenterIsRegisteredThenClaimed() throws {
         let recorder = Recorder()
-        _ = try #require(SQLiteRelatedItems(databasePath: "/tmp/related/data.db", registrar: recorder.registrar))
+        _ = try #require(SQLiteRelatedItems(databasePath: NSTemporaryDirectory() + "related/data.db", registrar: recorder.registrar))
 
         #expect(recorder.events.withLock { $0 } == [
             "add data.db-wal", "claim data.db-wal",
@@ -48,7 +48,7 @@ struct SQLiteRelatedItemsTests {
 
     @Test func removingUnregistersEachPresenterOnce() throws {
         let recorder = Recorder()
-        let items = try #require(SQLiteRelatedItems(databasePath: "/tmp/related/data.db", registrar: recorder.registrar))
+        let items = try #require(SQLiteRelatedItems(databasePath: NSTemporaryDirectory() + "related/data.db", registrar: recorder.registrar))
         recorder.events.withLock { $0.removeAll() }
 
         items.remove()
@@ -88,6 +88,22 @@ struct SQLiteRelatedItemsTests {
         #expect(presented(for: path) == [name + "-journal", name + "-shm", name + "-wal"])
 
         await connection.close()
+        #expect(presented(for: path).isEmpty)
+    }
+
+    @Test func aConnectionDroppedWithoutClosingUnregistersItsPresenters() throws {
+        let path = NSTemporaryDirectory() + "berrydb-related-dropped-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        defer {
+            for suffix in ["", "-wal", "-shm", "-journal"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+        }
+
+        do {
+            let connection = try SQLiteConnection(path: path)
+            #expect(presented(for: path).count == 3)
+            _ = connection
+        }
+
         #expect(presented(for: path).isEmpty)
     }
 

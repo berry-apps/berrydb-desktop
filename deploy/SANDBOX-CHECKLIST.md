@@ -24,9 +24,10 @@ Developer ID build and once for the Mac App Store build.
 
   Use `/usr/bin/log`: in zsh, a plain `log` can resolve to a shell builtin.
   The stream also shows other processes; a denial naming BerryDB, psql,
-  pg_restore, berrydb-mcp, sqlite3, Autoupdate or Updater is a failure. A quiet log is not proof of success: a sandboxed
-  test app was denied its SQLite side files with nothing printed in this
-  stream. The expected result of each item decides.
+  pg_restore, berrydb-mcp, sqlite3, Autoupdate, Updater, env, node or
+  python is a failure. A quiet log is not proof of success: a sandboxed test
+  app was denied its SQLite side files with nothing printed in this stream.
+  The expected result of each item decides.
 
 ## Developer ID build (DMG)
 
@@ -53,6 +54,7 @@ Install it from the DMG by dragging it into Applications.
 | 16 | MCP from Claude Code with the app open: list tables, run a read query. | Both answer. |
 | 17 | MCP from Claude Code with the app closed and "launch in background" on. | The app starts hidden, without a Dock icon or window, and the agent's call is answered. |
 | 18 | `berrydb_status` from the agent. | It reports the release's version, not `dev`. |
+| 18a | External MCP servers in the AI panel. Release builds ship an empty `Packages/BerryAI/Sources/Resources/mcp-allowlist.json`, so the menu is hidden; for this check, build with two entries added there, one launching `npx` (for example `@modelcontextprotocol/server-everything`) and one launching `uvx` or `python3` (for example `mcp-server-time`). Enable each in the AI panel's MCP servers menu and ask the assistant to call one of its tools. | Its tools are offered to the assistant and the call answers. If not, record the error from `/usr/bin/log show --last 5m --predicate 'subsystem == "dev.berrydb" AND category == "mcp-client"'`, any Sandbox denial naming env, node, npx, python or uv, and where the command is installed (`which npx uvx`). The app runs the command through `/usr/bin/env` with the PATH it was launched with and inside its sandbox, so a command under the home folder or one that writes outside the container may fail. |
 | 19 | Sparkle update: point a test build at a local appcast with a newer signed version and choose Check for Updates. | The update downloads, installs and relaunches as the new version, without a denial. |
 
 ## Mac App Store build

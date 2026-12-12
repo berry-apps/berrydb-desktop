@@ -277,8 +277,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if FileManager.default.fileExists(atPath: installed.path) {
             NSWorkspace.shared.openApplication(
                 at: installed, configuration: NSWorkspace.OpenConfiguration()
-            ) { _, _ in
-                Task { @MainActor in NSApp.terminate(nil) }
+            ) { _, error in
+                let opened = error == nil
+                Task { @MainActor in
+                    // Quitting when the installed copy did not open would
+                    // leave the user with no running app at all.
+                    if opened {
+                        NSApp.terminate(nil)
+                    } else {
+                        NSWorkspace.shared.activateFileViewerSelecting([source])
+                    }
+                }
             }
             return
         }
