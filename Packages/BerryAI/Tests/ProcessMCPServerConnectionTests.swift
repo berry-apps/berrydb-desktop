@@ -214,4 +214,23 @@ struct ProcessMCPServerConnectionTests {
             await client.shutdown()
         }
     }
+
+    // /usr/bin/env exits with status 127 when the command is not on PATH;
+    // the exit status is what tells that apart from a server that started
+    // and then failed.
+    @Test func theExitStatusIsKnownOnceTheServerHasExited() async {
+        let client = connection(script: "exit 3", output: Pipe())
+        #expect(await client.exitStatus() == nil)
+
+        _ = try? await client.start()
+        var status: Int32?
+        for _ in 0..<200 {
+            status = await client.exitStatus()
+            if status != nil { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        #expect(status == 3)
+        await client.shutdown()
+    }
 }
