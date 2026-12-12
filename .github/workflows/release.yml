@@ -149,12 +149,14 @@ jobs:
           BERRYDB_LICENSE_PUBLIC_KEY: ${{ vars.BERRYDB_LICENSE_PUBLIC_KEY }}
         run: bash deploy/release.sh "${{ steps.version.outputs.version }}"
 
-      - name: "Check the helper is sandboxed"
-        # The berrydb-mcp helper reaches the app only through the application
-        # group container, and the app's relay admits only the identifier
-        # dev.berrydb.mcp. release.sh already refuses to notarize otherwise;
-        # this checks the bundle that was signed, with the same exact
-        # entitlement comparison (deploy/sign.sh).
+      - name: "Check the app, the helper and the tools are sandboxed"
+        # The app, the berrydb-mcp helper and the tools in Contents/Helpers
+        # each run in the App Sandbox with their own entitlements, the helper
+        # reaches the app only through the application group container, and
+        # the app's relay admits only the identifier dev.berrydb.mcp.
+        # release.sh already refuses to notarize otherwise; this checks the
+        # bundle that was signed, with the same exact entitlement comparison
+        # (deploy/sign.sh).
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
@@ -164,7 +166,7 @@ jobs:
           grep -qxF "Identifier=dev.berrydb.mcp" <<<"$(codesign -dvv "$HELPER" 2>&1)"
           verify_entitlements dist/BerryDB.app "$APPLE_TEAM_ID"
           grep -qF "<string>${APPLE_TEAM_ID}.dev.berrydb</string>" <<<"$(codesign -d --entitlements - --xml "$HELPER")"
-          echo "berrydb-mcp is dev.berrydb.mcp, sandboxed and in the team's application group"
+          echo "the app and its helpers are sandboxed; berrydb-mcp is dev.berrydb.mcp in the team's application group"
 
       - name: "Check app size and runtime dependencies"
         # SKIP_BUILD=1 checks the bundle release.sh just signed, rather than

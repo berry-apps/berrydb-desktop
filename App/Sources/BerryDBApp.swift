@@ -237,7 +237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 BerryDB is running from the disk image it was downloaded in. \
                 Ejecting that image quits the app immediately, without saving.
 
-                Drag BerryDB into Applications and open it from there.
+                Quit BerryDB, drag it into Applications in the Finder, and open it from there.
                 """)
         case .translocated:
             String(localized: """
@@ -245,48 +245,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 happens the first time a downloaded app is opened outside \
                 Applications. That copy can disappear at any time.
 
-                Move BerryDB into Applications and open it from there.
+                Quit BerryDB, drag it into Applications in the Finder, and open it from there.
                 """)
         default:
             String(localized: """
                 BerryDB is running from a volume that can be detached while it \
                 is open. If that happens the app quits immediately, without saving.
 
-                Move BerryDB into Applications and open it from there.
+                Quit BerryDB, drag it into Applications in the Finder, and open it from there.
                 """)
         }
-        alert.addButton(withTitle: String(localized: "Move to Applications"))
+        alert.addButton(withTitle: String(localized: "Show in Finder"))
         alert.addButton(withTitle: String(localized: "Continue Anyway"))
 
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        moveToApplicationsAndRelaunch(from: bundleURL)
+        openInstalledCopyOrShowInFinder(bundleURL)
     }
 
-    private func moveToApplicationsAndRelaunch(from source: URL) {
-        let destination = URL(fileURLWithPath: "/Applications")
-            .appendingPathComponent(source.lastPathComponent)
-        let fm = FileManager.default
+    /// The app cannot copy itself into /Applications: the App Sandbox lets an
+    /// app write only to its containers and to the files the user chose
+    /// (https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox).
+    /// So the user drags it, in a Finder window that shows the app, next to
+    /// one showing Applications.
+    private func openInstalledCopyOrShowInFinder(_ source: URL) {
+        let applications = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        let installed = applications.appendingPathComponent(source.lastPathComponent)
 
         // An installed copy already being there is the ordinary case: the user
         // installed it earlier and opened the disk image again by accident.
-        // Launch what they already have rather than overwrite it.
-        if !fm.fileExists(atPath: destination.path) {
-            do {
-                try fm.copyItem(at: source, to: destination)
-            } catch {
-                // Copying can fail for reasons the app cannot fix from here
-                // (no permission, disk full). Do not pretend otherwise: put the
-                // Finder in front of them with both folders and let them drag.
-                NSWorkspace.shared.activateFileViewerSelecting([source])
-                return
+        // Launch what they already have.
+        if FileManager.default.fileExists(atPath: installed.path) {
+            NSWorkspace.shared.openApplication(
+                at: installed, configuration: NSWorkspace.OpenConfiguration()
+            ) { _, _ in
+                Task { @MainActor in NSApp.terminate(nil) }
             }
+            return
         }
-
-        NSWorkspace.shared.openApplication(
-            at: destination, configuration: NSWorkspace.OpenConfiguration()
-        ) { _, _ in
-            Task { @MainActor in NSApp.terminate(nil) }
-        }
+        NSWorkspace.shared.open(applications)
+        NSWorkspace.shared.activateFileViewerSelecting([source])
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

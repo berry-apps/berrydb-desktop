@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Container migration manifest, copied into Contents/Resources by
+  scripts/make_app.sh
+  (https://developer.apple.com/documentation/security/migrating-your-app-s-files-to-its-app-sandbox-container).
+  macOS reads it once, when the sandboxed app first launches and its container
+  in Library/Containers/dev.berrydb.app is created, and moves
+  Application Support/BerryDB in the home folder to the same place inside the
+  container.
+
+  Why the data survives the switch to the sandbox:
+  - Inside the sandbox, FileManager answers the container's own
+    Application Support folder, so DataDirectory.legacy() names the moved
+    folder. Observed on macOS 27.2 with a Developer ID signed, sandboxed test
+    app: its Application Support URL was inside its container, a folder
+    listed here was found there with its file intact, and the original
+    folder in the home folder was gone. Its preferences file had moved into
+    the container too.
+  - DataDirectoryMigration then copies that folder into the application
+    group container, as it copies the unmoved folder for an unsandboxed
+    build. A Mac where an unsandboxed build already finished that copy has
+    the group's migration marker, so the moved folder is left as it is.
+  - Without this manifest the sandboxed app would find an empty folder there
+    and start as a new install.
+-->
+<plist version="1.0">
+<dict>
+	<key>Move</key>
+	<array>
+		<string>${ApplicationSupport}/BerryDB</string>
+	</array>
+</dict>
+</plist>

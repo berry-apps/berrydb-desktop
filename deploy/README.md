@@ -120,7 +120,9 @@ Place `deploy/icon-1024.png` (1024x1024) in the deploy directory. `scripts/make_
 
 ## 7. Notes
 
-- BerryDB runs with Apple Hardened Runtime and is not sandboxed; `deploy/BerryDB.entitlements` adds only the application group it shares with the `berrydb-mcp` helper.
+- BerryDB runs in the App Sandbox with the Hardened Runtime. `deploy/BerryDB.entitlements` (Developer ID) and `deploy/BerryDB-AppStore.entitlements` (Mac App Store, the same set without the Sparkle installer exception) explain each entitlement; `sign_app` picks the store file when `BERRYDB_APP_STORE=1`. `psql`, `pg_restore` and any other tool in `Contents/Helpers` except `berrydb-mcp` are signed with `deploy/pg-tool.entitlements` (the App Sandbox and `inherit`, nothing else), and `verify_entitlements` fails the release unless the app, the helper and every tool carry exactly their set.
+- `scripts/make_app.sh` copies `deploy/container-migration.plist` into `Contents/Resources`. On the first launch of a sandboxed build, macOS moves `~/Library/Application Support/BerryDB` into the app's container, where the app's own data migration then copies it into the application group container. After that move an older, unsandboxed version opened after a downgrade no longer finds that folder.
+- A sandboxed build must be checked by hand before it ships: see `deploy/SANDBOX-CHECKLIST.md`.
 - Appcast and release manifest (`releases.json`) are generated automatically during the release pipeline.
 
 ## 8. Release Announcements

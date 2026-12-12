@@ -1,0 +1,68 @@
+# Sandboxed build: manual checklist
+
+Unit tests run unsandboxed, so they cannot show what the App Sandbox denies.
+Run this checklist on a release candidate before it ships: once for the
+Developer ID build and once for the Mac App Store build.
+
+## Before starting
+
+- **Use a separate macOS user account.** The first launch of a sandboxed
+  build has macOS move `~/Library/Application Support/BerryDB` into
+  `~/Library/Containers/dev.berrydb.app` (`deploy/container-migration.plist`).
+  The app then copies that folder into the group container
+  `~/Library/Group Containers/CAJ8TACZKD.dev.berrydb`. Neither step is undone
+  by deleting the app.
+- **Prepare that account.** Before the sandboxed build first runs, install
+  the last unsandboxed release, create one connection of each kind below and
+  choose a SQLite file. This gives the account legacy data, legacy keychain
+  items and bookmarks made outside the sandbox.
+- **Keep a denial log open** in Terminal for the whole session:
+
+  ```sh
+  /usr/bin/log stream --style compact --predicate 'sender == "Sandbox"'
+  ```
+
+  Use `/usr/bin/log`: in zsh, a plain `log` can resolve to a shell builtin.
+  The stream also shows other processes; a denial naming BerryDB, psql,
+  pg_restore, berrydb-mcp, sqlite3, Autoupdate or Updater is a failure. A quiet log is not proof of success: a sandboxed
+  test app was denied its SQLite side files with nothing printed in this
+  stream. The expected result of each item decides.
+
+## Developer ID build (DMG)
+
+Install it from the DMG by dragging it into Applications.
+
+| # | Check | Expected result |
+|---|---|---|
+| 1 | Open the DMG and launch the app from the mounted image. | The alert "Move BerryDB to Applications" tells the user to quit and drag the app. "Show in Finder" opens Applications and selects the app. With an installed copy already in Applications, it opens that copy and quits. |
+| 2 | First launch over the legacy data (account prepared as above with a release that predates the application group, so the data was never copied into the group container). | Every connection, saved query and setting is there. `~/Library/Application Support/BerryDB` is gone. The group container holds `.migrated-from-legacy` and `store.sqlite`. |
+| 3 | First launch on an account where an unsandboxed release with the application group already copied the data into the group container. | Data unchanged. A change made now (rename a connection) updates `store.sqlite` in the group container, not the copy moved into `~/Library/Containers/dev.berrydb.app`. |
+| 4 | Connect to PostgreSQL, MySQL, SQL Server, MongoDB, Redis, Qdrant, Elasticsearch, DynamoDB and LibSQL; run one query each. | Each connects and returns rows. Passwords saved by the unsandboxed build are read without a keychain prompt. |
+| 5 | Delete a connection whose password the unsandboxed build saved. | The connection disappears. `security find-generic-password -s <its service>` no longer finds the item. A sandboxed test app could read and update such an item but got `errSecInvalidOwnerEdit` (-25244) deleting it; an unsandboxed Developer ID build got the same. Record what happens. |
+| 6 | Open a SQLite file in WAL mode (`PRAGMA journal_mode=WAL`) with no `-wal` or `-shm` next to it, insert a row, and keep the connection open. | The insert succeeds. `<file>-wal` and `<file>-shm` appear next to the database. |
+| 6a | With that connection open, open a second tab or run an MCP read on the same file; disconnect and reconnect; insert again. | Every insert succeeds: each connection registers and removes its own presenters. |
+| 7 | Open a SQLite file in rollback mode and insert a row. | The insert succeeds; `<file>-journal` appears during the write. |
+| 8 | Repeat item 6 with files named `.db`, `.sqlite`, `.sqlite3` and `.db3`. | Each one writes. |
+| 9 | Open the SQLite connection the unsandboxed build saved (its bookmark was made outside the sandbox). | It opens without asking for the file again. |
+| 10 | Quit, rename that SQLite file in the Finder, reopen the connection. | It opens the renamed file. The profile shows the new path. A sealed MCP live-read grant on it shows as needing to be saved again. |
+| 11 | SSH tunnel with an OpenSSH key, then with an encrypted PEM key. | Both connect through the tunnel. |
+| 12 | TLS with a CA certificate, then with a client certificate and key. | Both connect. |
+| 13 | Import a CSV file. Import a SQL file with "use the command-line client" on, then off. | All three imports complete. With the toggle on, the bundled or system client runs without a denial. |
+| 14 | Restore a PostgreSQL dump (custom format, and one compressed with lz4 or zstd). | The bundled `pg_restore` runs and the restore completes. |
+| 15 | Export CSV and SQL to a folder chosen in the save panel; run a backup. | The files are written. |
+| 16 | MCP from Claude Code with the app open: list tables, run a read query. | Both answer. |
+| 17 | MCP from Claude Code with the app closed and "launch in background" on. | The app starts hidden, without a Dock icon or window, and the agent's call is answered. |
+| 18 | `berrydb_status` from the agent. | It reports the release's version, not `dev`. |
+| 19 | Sparkle update: point a test build at a local appcast with a newer signed version and choose Check for Updates. | The update downloads, installs and relaunches as the new version, without a denial. |
+
+## Mac App Store build
+
+Build with `BERRYDB_APP_STORE=1` (see `deploy/README.md`), sign it with
+Apple Development and `deploy/BerryDB-AppStore.entitlements`, and run it
+locally. Repeat items 2 to 18 above, skipping 19 (no Sparkle). In addition:
+
+| # | Check | Expected result |
+|---|---|---|
+| 20 | `codesign -d --entitlements - BerryDB.app` | No `mach-lookup` exception. |
+| 21 | `berrydb_status` from the agent, with the store build's helper. | It reports the build's version, not `dev`. |
+| 22 | Item 9 with the store build: a bookmark made by the Developer ID build. | It opens without asking for the file again, or asks once and then remembers. Record which. |

@@ -208,6 +208,12 @@ cp deploy/third-party-notices/LICENSE-PostgreSQL.txt "$APP/Contents/Resources/LI
 cp deploy/third-party-notices/LICENSE-lz4.txt "$APP/Contents/Resources/LICENSE-lz4.txt"
 cp deploy/third-party-notices/LICENSE-zstd.txt "$APP/Contents/Resources/LICENSE-zstd.txt"
 
+# Read by macOS once, when the sandboxed app first launches and its container
+# is created: it moves Application Support/BerryDB into the container, where
+# DataDirectory.legacy() then finds it
+# (https://developer.apple.com/documentation/security/migrating-your-app-s-files-to-its-app-sandbox-container).
+cp deploy/container-migration.plist "$APP/Contents/Resources/container-migration.plist"
+
 # SPM resource bundles (localization etc.) must ship inside the app —
 # Bundle.module falls back to the main bundle's Resources dir.
 for bundle in "$BIN_DIR"/*.bundle "${BUILD_ROOT}/${CONFIG}"/*.bundle; do
@@ -294,6 +300,16 @@ if [ -n "${BERRYDB_LICENSE_PUBLIC_KEY:-}" ]; then
     LICENSE_KEY_KEY="    <key>BERRYDB_LICENSE_PUBLIC_KEY</key><string>${BERRYDB_LICENSE_PUBLIC_KEY}</string>"
 fi
 
+# SQLite keeps <database>-wal, <database>-shm and <database>-journal next to
+# a database. The App Sandbox extends access from a chosen database to those
+# files only for types the app declares with NSIsRelatedItemType
+# (https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox,
+# "Use related file access to work with groups of files"); SQLiteRelatedItems
+# in BerryDriverSQLite then claims them. One type per side file, with the
+# extensions the database panels accept: sqlite, db, sqlite3 and db3. No
+# public type exists for them, so they are declared under the app's own
+# identifiers as imported types, and with LSHandlerRank None so the Finder
+# never offers BerryDB to open one.
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -333,6 +349,22 @@ cat > "$APP/Contents/Info.plist" <<PLIST
                 <string>sql</string>
             </array>
         </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>SQLite Side File</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>None</string>
+            <key>NSIsRelatedItemType</key>
+            <true/>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>dev.berrydb.sqlite-wal</string>
+                <string>dev.berrydb.sqlite-shm</string>
+                <string>dev.berrydb.sqlite-journal</string>
+            </array>
+        </dict>
     </array>
     <key>UTImportedTypeDeclarations</key>
     <array>
@@ -352,6 +384,66 @@ cat > "$APP/Contents/Info.plist" <<PLIST
                 <array>
                     <string>sql</string>
                     <string>SQL</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>dev.berrydb.sqlite-wal</string>
+            <key>UTTypeDescription</key>
+            <string>SQLite Write-Ahead Log</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>sqlite-wal</string>
+                    <string>db-wal</string>
+                    <string>sqlite3-wal</string>
+                    <string>db3-wal</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>dev.berrydb.sqlite-shm</string>
+            <key>UTTypeDescription</key>
+            <string>SQLite Shared-Memory Index</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>sqlite-shm</string>
+                    <string>db-shm</string>
+                    <string>sqlite3-shm</string>
+                    <string>db3-shm</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>dev.berrydb.sqlite-journal</string>
+            <key>UTTypeDescription</key>
+            <string>SQLite Rollback Journal</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>sqlite-journal</string>
+                    <string>db-journal</string>
+                    <string>sqlite3-journal</string>
+                    <string>db3-journal</string>
                 </array>
             </dict>
         </dict>
