@@ -412,19 +412,22 @@ struct MCPPartitionQueryServiceTests {
     }
 
     @Test func aQueryPastItsTimeLimitIsCancelled() async throws {
-        let connection = ScriptedPartitionConnection(schema: orders, pages: [.success(page([]))], delay: .seconds(30))
-        // The open budget puts the whole request's bound at 40 + 1 + 2 s;
+        let connection = ScriptedPartitionConnection(schema: orders, pages: [.success(page([]))], delay: .seconds(300))
+        // The open budget puts the whole request's bound at 240 + 1 + 2 s;
         // it reports the same text as the query's own bound of 1 + 1 s, so
-        // only the time taken shows which fired. A loaded parallel run has
-        // delayed a short deadline here by more than 10 s, so the bound sits
-        // between the two rather than near the query's.
-        let harness = Harness(connection: connection, openBudget: .seconds(40), limits: { _ in
+        // only the time taken shows which fired. The whole suite runs in
+        // parallel on shared CI runners, where this 1 s deadline has been
+        // observed to fire after 31 s, which a 40 s open budget could not
+        // separate from the request bound. With a 240 s budget the check
+        // below sits at half of it, far above any observed delay and far
+        // below the request bound.
+        let harness = Harness(connection: connection, openBudget: .seconds(240), limits: { _ in
             MCPResultLimits(maximumRows: 100, maximumCellBytes: 65_536, maximumSerializedBytes: 1_048_576, maximumElapsed: .seconds(1))
         })
         let clock = ContinuousClock()
         let started = clock.now
         let error = await harness.failure(harness.request(partitionKey: .string("c1")))
-        #expect(clock.now - started < .seconds(25))
+        #expect(clock.now - started < .seconds(120))
         #expect(error == .timedOut(seconds: 1))
         #expect(error?.description == "The query did not finish within 1 seconds.")
         try await eventually { await connection.sawCancellation }
