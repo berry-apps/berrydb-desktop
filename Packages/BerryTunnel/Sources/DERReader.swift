@@ -13,11 +13,14 @@ struct DERReader {
         static let integer: UInt8 = 0x02
         static let bitString: UInt8 = 0x03
         static let octetString: UInt8 = 0x04
+        static let null: UInt8 = 0x05
         static let objectIdentifier: UInt8 = 0x06
         static let sequence: UInt8 = 0x30
         /// Context-specific, constructed, number 0 (`[0]`).
         static let context0: UInt8 = 0xA0
         static let context1: UInt8 = 0xA1
+        /// `[1] IMPLICIT BIT STRING`, the optional public key of RFC 5958 section 2.
+        static let publicKeyImplicit: UInt8 = 0x81
     }
 
     private let bytes: [UInt8]

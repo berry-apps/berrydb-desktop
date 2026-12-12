@@ -5,9 +5,10 @@ import Foundation
 /// Decryption of password-protected PEM private keys, using only system
 /// primitives (CommonCrypto for the ciphers, CryptoKit for MD5).
 ///
-/// This replaces running `ssh-keygen`, which the App Sandbox does not allow
-/// the app to launch with a helper script. The two encrypted containers
-/// below are the ones OpenSSL and `ssh-keygen -m PEM` / `-m PKCS8` write.
+/// It is done in-process because the App Sandbox blocks launching
+/// `ssh-keygen` and writing the executable helper script it would need to
+/// read a passphrase. The two encrypted containers below are the ones OpenSSL
+/// and `ssh-keygen -m PEM` / `-m PKCS8` write.
 enum PEMDecryption {
     private enum Cipher {
         case aes(keyLength: Int)
@@ -63,7 +64,9 @@ enum PEMDecryption {
         guard let iv = hexBytes(parts[1]), iv.count == cipher.blockLength else {
             throw PEMPrivateKey.Error.malformed
         }
-        var key = evpBytesToKey(passphrase: Array(passphrase.utf8), salt: Array(iv[0..<8]), length: cipher.keyLength)
+        var passphraseBytes = Array(passphrase.utf8)
+        defer { wipe(&passphraseBytes) }
+        var key = evpBytesToKey(passphrase: passphraseBytes, salt: Array(iv[0..<8]), length: cipher.keyLength)
         defer { wipe(&key) }
         return try cbcDecrypt(cipher, key: key, iv: iv, ciphertext: ciphertext)
     }
@@ -114,9 +117,10 @@ enum PEMDecryption {
             guard kdf.isAtEnd else { throw DERReader.Malformed() }
             let salt = try kdfParams.readOctetString()
             let iterations = try kdfParams.readSmallInteger()
-            // A bound keeps a crafted file from stalling the app; OpenSSL's own
-            // default is 2048 and tools rarely exceed a few million.
-            guard iterations >= 1, iterations <= 10_000_000 else { throw DERReader.Malformed() }
+            // Real tools write far fewer (OpenSSL's default is 2048, ssh-keygen
+            // writes 2048); the bound limits how long a hostile key file can
+            // stall the connect.
+            guard iterations >= 1, iterations <= 2_000_000 else { throw DERReader.Malformed() }
             var declaredKeyLength: Int?
             if kdfParams.nextTag == DERReader.Tag.integer {
                 declaredKeyLength = try kdfParams.readSmallInteger()
@@ -151,7 +155,8 @@ enum PEMDecryption {
 
             var key = [UInt8](repeating: 0, count: cipher.keyLength)
             defer { wipe(&key) }
-            let passphraseBytes = Array(passphrase.utf8)
+            var passphraseBytes = Array(passphrase.utf8)
+            defer { wipe(&passphraseBytes) }
             let status = passphraseBytes.withUnsafeBufferPointer { pass in
                 salt.withUnsafeBufferPointer { saltBytes in
                     CCKeyDerivationPBKDF(

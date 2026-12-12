@@ -44,6 +44,18 @@ struct SSHKeyAuthTests {
         }
     }
 
+    @Test func openSSHKeyWithLeadingBlankLineStillLoads() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let path = try generateKey(type: "ed25519", into: dir)
+        let original = try String(contentsOfFile: path, encoding: .utf8)
+        try ("\n  \n" + original).write(toFile: path, atomically: true, encoding: .utf8)
+
+        #expect(throws: Never.self) {
+            _ = try SSHTunnel.authMethod(for: config(keyPath: path))
+        }
+    }
+
     @Test func ecdsaCurves384And521Parse() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(atPath: dir) }

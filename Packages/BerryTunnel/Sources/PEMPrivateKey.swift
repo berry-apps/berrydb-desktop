@@ -28,21 +28,23 @@ enum PEMPrivateKey {
     static let conversionHint = "Convert it with `ssh-keygen -p -o -f <key>` and select that file again."
 
     static func parse(pem: String, passphrase: String?) throws -> ParsedKey {
-        let block = try PEMArmor.decode(pem)
-        var der = block.der
-        defer { wipe(&der) }
+        var block = try PEMArmor.decode(pem)
+        // Wiped through the variables that own the storage, never through a copy of them.
+        defer { wipe(&block.der) }
+        var decrypted: [UInt8] = []
+        defer { wipe(&decrypted) }
         var encrypted = false
 
         switch block.label {
         case "ENCRYPTED PRIVATE KEY":
             guard let passphrase, !passphrase.isEmpty else { throw Error.wrongPassphrase }
-            der = try PEMDecryption.decryptPBES2(der, passphrase: passphrase)
+            decrypted = try PEMDecryption.decryptPBES2(block.der, passphrase: passphrase)
             encrypted = true
         case "RSA PRIVATE KEY", "EC PRIVATE KEY":
             if let procType = block.headers["Proc-Type"], procType.hasSuffix("ENCRYPTED") {
                 guard let passphrase, !passphrase.isEmpty else { throw Error.wrongPassphrase }
                 guard let dekInfo = block.headers["DEK-Info"] else { throw Error.malformed }
-                der = try PEMDecryption.decryptLegacy(ciphertext: der, dekInfo: dekInfo, passphrase: passphrase)
+                decrypted = try PEMDecryption.decryptLegacy(ciphertext: block.der, dekInfo: dekInfo, passphrase: passphrase)
                 encrypted = true
             }
         case "PRIVATE KEY":
@@ -53,9 +55,9 @@ enum PEMPrivateKey {
 
         do {
             switch block.label {
-            case "RSA PRIVATE KEY": return try rsaKey(pkcs1: der)
-            case "EC PRIVATE KEY": return try ecKey(sec1: der, curve: nil)
-            default: return try pkcs8Key(der)
+            case "RSA PRIVATE KEY": return try rsaKey(pkcs1: encrypted ? decrypted : block.der)
+            case "EC PRIVATE KEY": return try ecKey(sec1: encrypted ? decrypted : block.der, curve: nil)
+            default: return try pkcs8Key(encrypted ? decrypted : block.der)
             }
         } catch is DERReader.Malformed {
             // After decryption with a wrong passphrase the padding can still
@@ -77,17 +79,28 @@ enum PEMPrivateKey {
         var algorithm = try info.readSequence()
         var inner = try info.readOctetString()
         defer { wipe(&inner) }
+        // Only the optional attributes `[0]` and public key `[1]` may follow (RFC 5958 section 2).
+        if info.nextTag == DERReader.Tag.context0 { _ = try info.read(tag: DERReader.Tag.context0) }
+        if info.nextTag == DERReader.Tag.publicKeyImplicit { _ = try info.read(tag: DERReader.Tag.publicKeyImplicit) }
+        guard info.isAtEnd else { throw DERReader.Malformed() }
         let oid = try algorithm.readObjectIdentifier()
 
         switch oid {
         case OID.rsaEncryption:
+            // RFC 8017 appendix A.1: the parameters are an explicit NULL.
+            if algorithm.nextTag == DERReader.Tag.null {
+                guard try algorithm.read(tag: DERReader.Tag.null).isEmpty else { throw DERReader.Malformed() }
+            }
+            guard algorithm.isAtEnd else { throw DERReader.Malformed() }
             return try rsaKey(pkcs1: inner)
         case OID.ecPublicKey:
             // The curve is the algorithm parameter (RFC 5480 section 2.1.1).
             let curve = try readCurve(&algorithm)
+            guard algorithm.isAtEnd else { throw DERReader.Malformed() }
             return try ecKey(sec1: inner, curve: curve)
         case OID.ed25519:
             // RFC 8410 section 7: CurvePrivateKey is an OCTET STRING holding the 32-byte seed.
+            guard algorithm.isAtEnd else { throw DERReader.Malformed() }  // RFC 8410: parameters absent.
             var reader = DERReader(inner)
             var seed = try reader.readOctetString()
             defer { wipe(&seed) }
@@ -192,7 +205,7 @@ enum PEMPrivateKey {
             guard wrapper.isAtEnd, bits.first == 0 else { throw DERReader.Malformed() }
             publicPoint = Array(bits.dropFirst())
         }
-        guard let resolved else { throw DERReader.Malformed() }
+        guard key.isAtEnd, let resolved else { throw DERReader.Malformed() }
         if resolved.isExplicit, publicPoint == nil {
             throw Error.unsupported("This elliptic curve key does not name its curve. \(conversionHint)")
         }
@@ -245,12 +258,16 @@ enum PEMArmor {
     struct Block {
         let label: String
         let headers: [String: String]
-        let der: [UInt8]
+        var der: [UInt8]
     }
 
     static func decode(_ pem: String) throws -> Block {
         let lines = pem.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-        guard let start = lines.firstIndex(where: { $0.hasPrefix("-----BEGIN ") && $0.hasSuffix("-----") }) else {
+        // `openssl ecparam -genkey` writes an "EC PARAMETERS" block before the
+        // key, so the first block whose label names a private key is the one to read.
+        guard let start = lines.firstIndex(where: {
+            $0.hasPrefix("-----BEGIN ") && $0.hasSuffix("PRIVATE KEY-----")
+        }) else {
             throw PEMPrivateKey.Error.malformed
         }
         let label = String(lines[start].dropFirst("-----BEGIN ".count).dropLast("-----".count))

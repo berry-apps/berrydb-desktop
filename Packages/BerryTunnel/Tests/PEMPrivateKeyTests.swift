@@ -1,6 +1,7 @@
 @preconcurrency import Citadel
 import Crypto
 import Foundation
+import NIOCore
 import Testing
 
 @testable import BerryTunnel
@@ -23,6 +24,10 @@ struct PEMPrivateKeyTests {
 
     @discardableResult
     private func run(_ tool: String, _ arguments: [String]) throws -> String {
+        String(decoding: try run(tool, arguments, binary: true), as: UTF8.self)
+    }
+
+    private func run(_ tool: String, _ arguments: [String], binary: Bool) throws -> Data {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tool)
         process.arguments = arguments
@@ -33,7 +38,7 @@ struct PEMPrivateKeyTests {
         let data = out.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw Failure.toolFailed(tool, arguments) }
-        return String(decoding: data, as: UTF8.self)
+        return data
     }
 
     private enum Failure: Error { case toolFailed(String, [String]) }
@@ -74,8 +79,14 @@ struct PEMPrivateKeyTests {
         // ssh-rsa blob: string "ssh-rsa", mpint e, mpint n. rawRepresentation is mpint e, mpint n.
         #expect(blob == sshString(Data("ssh-rsa".utf8)) + publicKey.rawRepresentation)
         // A signature proves the private exponent is usable, not only the public half.
+        // Signing uses the private exponent, so a signature that verifies against
+        // the public key from ssh-keygen proves the parsed `d` is correct, not only `n` and `e`.
         let signature: Insecure.RSA.Signature = try key.signature(for: Self.message)
-        #expect(!signature.rawRepresentation.isEmpty)
+        var buffer = ByteBuffer(data: blob)
+        buffer.moveReaderIndex(forwardBy: 4 + "ssh-rsa".utf8.count)  // Skip the key type string.
+        let reference = try Insecure.RSA.PublicKey.read(from: &buffer)
+        #expect(reference.isValidSignature(signature, for: Self.message))
+        #expect(!reference.isValidSignature(signature, for: Data("another message".utf8)))
     }
 
     private func expectEd25519(_ parsed: PEMPrivateKey.ParsedKey, blob: Data) throws {
@@ -199,6 +210,8 @@ struct PEMPrivateKeyTests {
     /// OpenSSL, which the system LibreSSL does not provide as such.
     @Test(.enabled(if: Self.modernOpenSSL != nil, "needs OpenSSL 3 or newer"))
     func readsPBES2WithHMACSHA256() throws {
+        // The system LibreSSL has no `-v2prf` option, so HMAC-SHA256 (the
+        // OpenSSL 3 default) can only be produced with a Homebrew OpenSSL.
         let tool = try #require(Self.modernOpenSSL)
         let dir = try makeDir()
         defer { try? FileManager.default.removeItem(atPath: dir) }
@@ -212,6 +225,23 @@ struct PEMPrivateKeyTests {
         try expectRSA(
             PEMPrivateKey.parse(pem: try read(encrypted), passphrase: Self.passphrase),
             blob: publicBlob(of: plain))
+    }
+
+    @Test(.enabled(if: Self.modernOpenSSL != nil, "needs OpenSSL 3 or newer"))
+    func readsEncryptedPKCS8Ed25519() throws {
+        let tool = try #require(Self.modernOpenSSL)
+        let dir = try makeDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let plain = dir + "/plain"
+        let encrypted = dir + "/enc"
+        try run(tool, ["genpkey", "-algorithm", "ed25519", "-out", plain])
+        try run(tool, ["pkcs8", "-topk8", "-in", plain, "-v2", "aes-256-cbc", "-passout", "pass:" + Self.passphrase, "-out", encrypted])
+        // SubjectPublicKeyInfo for Ed25519 ends with the 32-byte public key.
+        let spki = try run(tool, ["pkey", "-in", plain, "-pubout", "-outform", "DER"], binary: true)
+        let blob = sshString(Data("ssh-ed25519".utf8)) + sshString(spki.suffix(32))
+        let pem = try read(encrypted)
+        #expect(pem.hasPrefix("-----BEGIN ENCRYPTED PRIVATE KEY-----"))
+        try expectEd25519(PEMPrivateKey.parse(pem: pem, passphrase: Self.passphrase), blob: blob)
     }
 
     private static let modernOpenSSL: String? = {
@@ -295,7 +325,42 @@ struct PEMPrivateKeyTests {
         try expectEd25519(PEMPrivateKey.parse(pem: pem, passphrase: nil), blob: blob)
     }
 
+    @Test func readsEncryptedPKCS8P256() throws {
+        let dir = try makeDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let plain = dir + "/plain"
+        let encrypted = dir + "/enc"
+        try run("/usr/bin/openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", plain])
+        try run("/usr/bin/openssl", ["pkcs8", "-topk8", "-in", plain, "-v2", "aes256", "-passout", "pass:" + Self.passphrase, "-out", encrypted])
+        let pem = try read(encrypted)
+        #expect(pem.hasPrefix("-----BEGIN ENCRYPTED PRIVATE KEY-----"))
+        try expectECDSA(PEMPrivateKey.parse(pem: pem, passphrase: Self.passphrase), blob: publicBlob(of: plain))
+    }
+
+    /// `openssl ecparam -genkey` writes an EC PARAMETERS block ahead of the key.
+    @Test func skipsECParametersBlockBeforeTheKey() throws {
+        let dir = try makeDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let path = dir + "/k"
+        try run("/usr/bin/openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-out", path])
+        let pem = try read(path)
+        #expect(pem.hasPrefix("-----BEGIN EC PARAMETERS-----"))
+        try expectECDSA(PEMPrivateKey.parse(pem: pem, passphrase: nil), blob: publicBlob(of: path))
+    }
+
     // MARK: Failures
+
+    /// RFC 5958 allows only `[0]` attributes and the `[1]` public key after the
+    /// private key; any other trailing field means the file is not what it claims.
+    @Test func pkcs8WithUnexpectedTrailingFieldIsMalformed() {
+        let prefix: [UInt8] = [0x30, 0x30, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20]
+        let der = Data(prefix) + Data(repeating: 7, count: 32) + Data([0x05, 0x00])
+        let pem = "-----BEGIN PRIVATE KEY-----\n\(der.base64EncodedString())\n-----END PRIVATE KEY-----\n"
+        #expect(throws: PEMPrivateKey.Error.malformed) {
+            _ = try PEMPrivateKey.parse(pem: pem, passphrase: nil)
+        }
+    }
+
 
     @Test func wrongPassphraseIsReportedAsWrongPassphrase() throws {
         let dir = try makeDir()

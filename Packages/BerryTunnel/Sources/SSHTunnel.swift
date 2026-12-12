@@ -148,7 +148,10 @@ public final class SSHTunnel: Sendable {
     /// Citadel (ed25519, RSA) and `OpenSSHECDSAKey` (unencrypted ECDSA);
     /// classic PEM keys (PKCS#1, SEC1, PKCS#8, encrypted or not) are read by
     /// `PEMPrivateKey`, so no other process ever sees the key or passphrase.
-    static func keyAuth(pem: String, ssh: SSHConfig) throws -> SSHAuthenticationMethod {
+    static func keyAuth(pem rawPEM: String, ssh: SSHConfig) throws -> SSHAuthenticationMethod {
+        // Key files saved by editors or copied from chat tools often start with
+        // a blank line; the armor check below and Citadel both need the BEGIN line first.
+        let pem = rawPEM.trimmingCharacters(in: .whitespacesAndNewlines)
         let passphrase = ssh.keyPassphrase.flatMap { $0.isEmpty ? nil : Data($0.utf8) }
         if !pem.hasPrefix("-----BEGIN OPENSSH PRIVATE KEY-----"), pem.contains("PRIVATE KEY-----") {
             return try pemKeyAuth(pem: pem, ssh: ssh)
