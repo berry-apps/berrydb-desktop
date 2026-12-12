@@ -257,8 +257,11 @@ public enum MCPToolCatalog {
             "live_reads": ["type": "string", "enum": ["available", "not_available"]],
             "integrity": ["type": ["string", "null"], "enum": ["verified", "unavailable", .null]],
             "connections": ["type": ["array", "null"], "items": connectionFreshness],
+            "hint": ["type": ["string", "null"]],
         ],
-        required: ["state", "reason", "project", "selected_by", "workspace", "live_reads", "integrity", "connections"]
+        required: [
+            "state", "reason", "project", "selected_by", "workspace", "live_reads", "integrity", "connections", "hint",
+        ]
     )
 
     /// Rows are arrays aligned with `columns`: as object keys, column names
@@ -416,6 +419,12 @@ public struct MCPToolRouter: Sendable {
     static let tooLargeText = "Result too large; narrow the request"
     static let storeFailureText = "BerryDB could not read its store for this request."
     static let noLiveReadsText = "Live reads are not available in this helper."
+    /// The status hint for a session no project folder matches. The working
+    /// directory is the last input to selection, and the sandboxed helper
+    /// reports only the one its launcher exported, so the hint names the two
+    /// inputs that do not depend on it.
+    static let noMatchingProjectHint =
+        "No BerryDB project matches this folder. Pass --project <name> to berrydb-mcp, or open the folder in a client that sends workspace roots."
 
     private let metadata: MCPMetadataService
 
@@ -511,7 +520,7 @@ public struct MCPToolRouter: Sendable {
                 "project": ["id": .string(verified.project.id.uuidString), "name": .string(verified.project.name)],
                 "selected_by": .string(source.rawValue), "workspace": workspace.map { .string($0) } ?? .null,
                 "integrity": verified.projectTagValid ? "verified" : "unavailable",
-                "connections": connectionFreshness(in: verified),
+                "connections": connectionFreshness(in: verified), "hint": .null,
             ]
         case let .unconfigured(reason, workspace):
             fields = [
@@ -519,6 +528,7 @@ public struct MCPToolRouter: Sendable {
                 "selected_by": .null, "workspace": workspace.map { .string($0) } ?? .null,
                 "integrity": reason == .integrityUnavailable ? Value.string("unavailable") : Value.null,
                 "connections": .null,
+                "hint": reason == .noMatchingProject ? Value.string(Self.noMatchingProjectHint) : Value.null,
             ]
         }
         fields["live_reads"] = liveReadsAvailable(context) ? "available" : "not_available"

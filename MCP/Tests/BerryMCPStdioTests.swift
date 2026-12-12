@@ -173,6 +173,32 @@ struct BerryMCPStdioTests {
         Self.expectOnlyJSONRPC(helper.stdout, messages: 3)
     }
 
+    /// The App Sandbox moves the helper's working directory into its
+    /// container, so the directory the host exported in PWD is the one the
+    /// app selects by.
+    @Test
+    func exportedWorkingDirectoryIsTheOneTheAppSelectsBy() async throws {
+        let store = try TemporaryStore()
+        defer { store.remove() }
+        let workingDirectory = try store.folder("working")
+        let exported = try store.folder("exported")
+        let relay = try TestRelay(store: store)
+        defer { relay.remove() }
+        let helper = try HelperProcess(
+            arguments: relay.arguments, workingDirectory: URL(fileURLWithPath: workingDirectory),
+            exportedDirectory: exported
+        )
+        defer { helper.stop() }
+
+        try helper.send(Self.callStatus(id: 1))
+        let status = try await Self.status(helper.response(id: 1))
+        #expect(status["reason"] as? String == "no_matching_project")
+        #expect(status["workspace"] as? String == exported)
+
+        try helper.closeInput()
+        #expect(try await helper.termination().status == 0)
+    }
+
     /// The helper's working directory reaches the app's session through the
     /// handshake. A request sent before `initialize` is answered from it,
     /// and that selection is not kept: once the host has initialized with
@@ -548,7 +574,7 @@ struct BerryMCPStdioTests {
     // MARK: Messages
 
     private static let notRunningText =
-        "BerryDB is not running. Open BerryDB, or turn on 'Start BerryDB in the background for AI tools' in Settings → MCP."
+        "BerryDB is not running. Open BerryDB, or turn on 'Start BerryDB in the background for AI tools' in Settings → AI Agents."
 
     private static func initialize(
         id: Int, protocolVersion: String, client: String, version: String = "1.0",

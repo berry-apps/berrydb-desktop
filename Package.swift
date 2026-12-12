@@ -10,6 +10,13 @@ import PackageDescription
 // build that flips the variable needs its own `--scratch-path` (or a
 // `swift package reset`) to pick the change up.
 let appStore = Context.environment["BERRYDB_APP_STORE"] == "1"
+
+// The Info.plist linked into berrydb-mcp. A release passes a copy stamped
+// with its version (scripts/stamp-helper-info-plist.sh); any other build
+// embeds the committed file, which carries no version, so the helper
+// reports "dev".
+let helperInfoPlist = Context.environment["BERRYDB_HELPER_INFO_PLIST"]
+    ?? Context.packageDirectory + "/MCP/Info.plist"
 let appStoreSettings: [SwiftSetting] = appStore ? [.define("APP_STORE")] : []
 
 let package = Package(
@@ -431,7 +438,7 @@ let package = Package(
             linkerSettings: [
                 .unsafeFlags([
                     "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
-                    "-Xlinker", Context.packageDirectory + "/MCP/Info.plist",
+                    "-Xlinker", helperInfoPlist,
                 ]),
             ]
         ),

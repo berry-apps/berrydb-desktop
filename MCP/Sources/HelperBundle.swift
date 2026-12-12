@@ -1,14 +1,29 @@
 import Foundation
+import MachO
 
-/// Where the running helper sits: the app around it, and the version it
-/// reports.
+/// Where the running helper sits, the version it reports, and the working
+/// directory it sends the app.
 public enum HelperBundle {
     /// The version reported for the running executable.
-    static var serverVersion: String {
-        serverVersion(
-            executableURL: Bundle.main.executableURL,
-            mainBundleVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
-        )
+    static var serverVersion: String { serverVersion(embeddedInfo: embeddedInfo) }
+
+    /// The `Info.plist` the linker embedded in the running executable's
+    /// `__TEXT,__info_plist` section (see the helper target in
+    /// Package.swift), read from the loaded image rather than through
+    /// `Bundle.main`: for an executable in `Contents/Helpers` the main bundle
+    /// is that folder (observed on macOS 26.6), and the sandboxed helper may
+    /// not read the app's own `Info.plist` around it (observed on macOS 27.2
+    /// for a bundle outside `/Applications`).
+    static var embeddedInfo: [String: Any]? {
+        // Image 0 is the main executable (`man 3 dyld`).
+        guard let header = _dyld_get_image_header(0) else { return nil }
+        var size: UInt = 0
+        let bytes = header.withMemoryRebound(to: mach_header_64.self, capacity: 1) {
+            getsectiondata($0, "__TEXT", "__info_plist", &size)
+        }
+        guard let bytes, size > 0 else { return nil }
+        let data = Data(bytes: bytes, count: Int(size))
+        return (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
     }
 
     /// The app whose `Contents/Helpers` folder holds the running executable.
@@ -16,22 +31,34 @@ public enum HelperBundle {
         Bundle.main.executableURL.flatMap(enclosingApp(of:))
     }
 
-    /// The version reported by the executable at `executableURL`.
+    /// The directory sent to the app as the session's working directory:
+    /// `PWD` from `environment` when it is absolute and free of NUL bytes,
+    /// else `current`, the process working directory.
     ///
-    /// Only an executable in an app's `Contents/MacOS` gets the app as its
-    /// main bundle
-    /// (https://developer.apple.com/documentation/foundation/bundle/main);
-    /// one in `Contents/Helpers`, where the app packages the helper, gets
-    /// that folder and no version (observed on macOS 26.6 with a probe
-    /// executable copied into both folders of one app). Such a helper
-    /// therefore reports the short version string of the app around it,
-    /// read from `<app>.app/Contents/Info.plist` after resolving symbolic
-    /// links, so a host's entry pointing at a link to the helper gets the
-    /// same answer. Anywhere else, or when that file has no version, the
-    /// executable's own main bundle version `mainBundleVersion` applies, and
-    /// "dev" without one: the helper's embedded `Info.plist` carries none.
-    public static func serverVersion(executableURL: URL?, mainBundleVersion: String?) -> String {
-        executableURL.flatMap(enclosingAppVersion) ?? mainBundleVersion ?? "dev"
+    /// The App Sandbox moves the helper's working directory into its
+    /// container before `main` runs: a helper signed with its entitlements
+    /// and launched from a project folder reported
+    /// `~/Library/Containers/dev.berrydb.mcp/Data` from `getcwd` (observed on
+    /// macOS 27.2). The environment is passed on unchanged, and hosts
+    /// typically inherit the `PWD` of the shell or project they were started
+    /// from, so it is the better answer whenever it is usable. The app still
+    /// prefers `--project` and the host's roots over this directory.
+    public static func launchDirectory(environment: [String: String], current: String) -> String {
+        guard let exported = environment["PWD"], exported.hasPrefix("/"), !exported.utf8.contains(0) else {
+            return current
+        }
+        return exported
+    }
+
+    /// The short version string of an embedded `Info.plist`, or "dev"
+    /// without one. A release stamps the version into the plist it embeds
+    /// (deploy/release.sh); a plain `swift build` embeds the committed
+    /// `MCP/Info.plist`, which carries none.
+    public static func serverVersion(embeddedInfo: [String: Any]?) -> String {
+        guard let version = embeddedInfo?["CFBundleShortVersionString"] as? String, !version.isEmpty else {
+            return "dev"
+        }
+        return version
     }
 
     /// The `.app` folder whose `Contents/Helpers` folder holds
@@ -45,17 +72,6 @@ public enum HelperBundle {
               app.pathExtension == "app"
         else { return nil }
         return app
-    }
-
-    /// The short version string of the app around `executableURL`, or nil.
-    private static func enclosingAppVersion(_ executableURL: URL) -> String? {
-        guard let app = enclosingApp(of: executableURL),
-              let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
-              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              let version = plist["CFBundleShortVersionString"] as? String,
-              !version.isEmpty
-        else { return nil }
-        return version
     }
 
     /// Writes one line to standard error. Standard output carries only

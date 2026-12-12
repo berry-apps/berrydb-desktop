@@ -44,7 +44,10 @@ let unavailable: RelayUnavailable
 if let descriptor {
     shutdown.serving { Darwin.shutdown(descriptor, SHUT_RDWR) }
     let line = RelayConnection.handshakeLine(
-        cwd: FileManager.default.currentDirectoryPath, project: arguments.project,
+        cwd: HelperBundle.launchDirectory(
+            environment: ProcessInfo.processInfo.environment, current: FileManager.default.currentDirectoryPath
+        ),
+        project: arguments.project,
         helperVersion: HelperBundle.serverVersion
     )
     switch RelayConnection.handshake(on: descriptor, line: line) {

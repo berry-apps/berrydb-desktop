@@ -36,6 +36,8 @@ on:
       - "scripts/test-check-app-store-bundle.sh"
       - "deploy/sign.sh"
       - "deploy/test-sign.sh"
+      - "scripts/stamp-helper-info-plist.sh"
+      - "scripts/test-stamp-helper-info-plist.sh"
       - "deploy/*.entitlements"
 
 concurrency:
@@ -71,6 +73,7 @@ jobs:
           scripts/test-check-minos.sh
           scripts/test-check-app-store-bundle.sh
           deploy/test-sign.sh
+          scripts/test-stamp-helper-info-plist.sh
 
       - name: Install FreeTDS dependency
         # Same FreeTDS as the release build, whatever runner image the job

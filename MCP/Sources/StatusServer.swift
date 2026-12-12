@@ -21,7 +21,7 @@ enum StatusServer {
     static func message(_ unavailable: RelayUnavailable) -> String {
         switch unavailable {
         case .notRunning:
-            "BerryDB is not running. Open BerryDB, or turn on 'Start BerryDB in the background for AI tools' in Settings → MCP."
+            "BerryDB is not running. Open BerryDB, or turn on 'Start BerryDB in the background for AI tools' in Settings → AI Agents."
         case let .refused(reason):
             "BerryDB refused the session: \(reason)."
         case let .versionMismatch(detail):

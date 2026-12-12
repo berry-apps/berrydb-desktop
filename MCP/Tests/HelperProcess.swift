@@ -43,7 +43,10 @@ final class HelperProcess: @unchecked Sendable {
     private let input: FileHandle
     private let exit = ExitWatch()
 
-    init(arguments: [String], workingDirectory: URL) throws {
+    /// `exportedDirectory` is the `PWD` the helper inherits. The test
+    /// runner's own `PWD` is never passed on, so by default the helper sees
+    /// none and reports `workingDirectory`.
+    init(arguments: [String], workingDirectory: URL, exportedDirectory: String? = nil) throws {
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
@@ -57,6 +60,9 @@ final class HelperProcess: @unchecked Sendable {
         process.executableURL = try Self.executableURL()
         process.arguments = arguments
         process.currentDirectoryURL = workingDirectory
+        var environment = ProcessInfo.processInfo.environment
+        environment["PWD"] = exportedDirectory
+        process.environment = environment
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
