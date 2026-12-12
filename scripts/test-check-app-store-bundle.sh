@@ -85,6 +85,43 @@ make_clean_bundle
 write_plist ""
 run_case "missing LSApplicationCategoryType fails" 1 "LSApplicationCategoryType"
 
+# $1 = bundle name, $2 = plist entries. A resource bundle as SwiftPM lays it
+# out: Info.plist at the bundle's root.
+add_resource_bundle() {
+    mkdir -p "$TMP/Fixture.app/Contents/Resources/$1.bundle"
+    cat > "$TMP/Fixture.app/Contents/Resources/$1.bundle/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+$2
+</dict>
+</plist>
+PLIST
+}
+
+make_clean_bundle
+add_resource_bundle BerryDB_BerryUI "    <key>CFBundleIdentifier</key><string>dev.berrydb.app.resources.BerryDB-BerryUI</string>"
+add_resource_bundle GRDB_GRDB "    <key>CFBundleIdentifier</key><string>dev.berrydb.app.resources.GRDB-GRDB</string>"
+run_case "resource bundles with their own identifiers pass" 0
+
+# The bundle as `swift build` writes it, which App Store Connect rejected
+# with "Missing Bundle Identifier".
+make_clean_bundle
+add_resource_bundle BerryDB_BerryUI "    <key>CFBundleIdentifier</key><string>dev.berrydb.app.resources.BerryDB-BerryUI</string>"
+add_resource_bundle GRDB_GRDB ""
+run_case "resource bundle without CFBundleIdentifier fails" 1 "Contents/Resources/GRDB_GRDB.bundle has no CFBundleIdentifier"
+
+make_clean_bundle
+mkdir -p "$TMP/Fixture.app/Contents/Frameworks/Example.framework/Resources"
+run_case "framework without Info.plist fails" 1 "Contents/Frameworks/Example.framework has no Info.plist"
+
+make_clean_bundle
+add_resource_bundle One "    <key>CFBundleIdentifier</key><string>dev.berrydb.app.resources.same</string>"
+add_resource_bundle Two "    <key>CFBundleIdentifier</key><string>dev.berrydb.app.resources.same</string>"
+run_case "two bundles sharing an identifier fail" 1 "share a CFBundleIdentifier: dev.berrydb.app.resources.same"
+
 if [ "$FAILURES" -ne 0 ]; then
     echo "$FAILURES failure(s)"
     exit 1

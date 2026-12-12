@@ -214,10 +214,61 @@ cp deploy/third-party-notices/LICENSE-zstd.txt "$APP/Contents/Resources/LICENSE-
 # (https://developer.apple.com/documentation/security/migrating-your-app-s-files-to-its-app-sandbox-container).
 cp deploy/container-migration.plist "$APP/Contents/Resources/container-migration.plist"
 
-# SPM resource bundles (localization etc.) must ship inside the app —
-# Bundle.module falls back to the main bundle's Resources dir.
+# SPM resource bundles (localization etc.) must ship inside the app. The
+# generated Bundle.module looks in the .app folder itself
+# (Bundle.main.bundleURL), not in Contents/Resources, so the app's own
+# packages look their bundles up under Bundle.main.resourceURL instead
+# (Localization.swift in BerryUI).
 for bundle in "$BIN_DIR"/*.bundle "${BUILD_ROOT}/${CONFIG}"/*.bundle; do
     [ -d "$bundle" ] && cp -R "$bundle" "$APP/Contents/Resources/" 2>/dev/null || true
+done
+
+# App Store Connect rejects a package containing a bundle whose Info.plist has
+# no CFBundleIdentifier ("Validation failed (409) Missing Bundle Identifier",
+# reported by `xcrun altool --validate-app` from Xcode 26.3 for each of the
+# app's resource bundles). The bundle's shape depends on the build system.
+# SwiftPM's native build system writes a flat bundle whose root Info.plist
+# has only CFBundleDevelopmentRegion, the kind App Store Connect rejected.
+# Swift Build, the default of `swift build` in Swift 6.4 (`swift build
+# --help`, Xcode 27.2), writes Contents/Info.plist with an identifier, the
+# package type and the name, and signs the bundle ad hoc. Both observed with
+# `swift build` of this package on Xcode 27.2, the first with
+# `--build-system native`; that build also leaves the bundles holding only
+# a privacy manifest (GRDB's aside) without any Info.plist. A bundle without
+# an identifier, or without an Info.plist, gets those keys here: an
+# identifier under the app's own, the bundle package type, the dictionary
+# version and its name. A bundle that has an identifier is left
+# untouched, since editing its Info.plist would break the signature it
+# carries.
+#
+# Bundle identifiers allow only A-Z, a-z, 0-9, period and hyphen
+# (https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleidentifier),
+# so every other character of the name becomes a hyphen, one for one, which
+# keeps swift-crypto_Crypto and swift-crypto__CryptoExtras distinct;
+# check-app-store-bundle.sh fails on any identifier two bundles share. The
+# app finds these bundles by path (Bundle(url:) under Bundle.main.resourceURL,
+# see Localization.swift in BerryUI), never by identifier, so lookup is
+# unaffected. This runs before any signing, so the app's signature seals the
+# edited files. It can go once the App Store workflow builds with Swift
+# Build, which writes the identifier itself; check-app-store-bundle.sh then
+# shows whether anything still lacks one.
+for bundle in "$APP/Contents/Resources"/*.bundle; do
+    [ -d "$bundle" ] || continue
+    if [ -f "$bundle/Contents/Info.plist" ]; then
+        bundle_plist="$bundle/Contents/Info.plist"
+    else
+        bundle_plist="$bundle/Info.plist"
+    fi
+    [ -f "$bundle_plist" ] || plutil -create xml1 "$bundle_plist"
+    if plutil -extract CFBundleIdentifier raw -o - "$bundle_plist" >/dev/null 2>&1; then
+        continue
+    fi
+    bundle_name="$(basename "$bundle" .bundle)"
+    bundle_id="dev.berrydb.app.resources.$(printf '%s' "$bundle_name" | LC_ALL=C tr -c 'A-Za-z0-9.-' '-')"
+    plutil -replace CFBundleIdentifier -string "$bundle_id" "$bundle_plist"
+    plutil -replace CFBundleName -string "$bundle_name" "$bundle_plist"
+    plutil -replace CFBundlePackageType -string BNDL "$bundle_plist"
+    plutil -replace CFBundleInfoDictionaryVersion -string 6.0 "$bundle_plist"
 done
 
 # Dynamic frameworks (e.g. Sparkle.framework) must ship inside Contents/Frameworks/
