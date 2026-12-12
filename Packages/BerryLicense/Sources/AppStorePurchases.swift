@@ -75,6 +75,9 @@ public final class AppStorePurchases: ObservableObject {
 
     @Published public private(set) var products: [StoreProduct] = []
     @Published public private(set) var state: State = .idle
+    /// Whether a product request has finished, so an empty `products` can
+    /// be told apart from one not asked for yet.
+    @Published public private(set) var productsLoaded = false
 
     private let store: any StoreKitPort
     private let client: LicenseClient
@@ -110,15 +113,14 @@ public final class AppStorePurchases: ObservableObject {
 
     public func loadProducts() async {
         if state == .idle { state = .loading }
-        do {
+        // A failed request is not a purchase problem: nothing was bought,
+        // and the section says the packs are unavailable.
+        if let loaded = try? await store.products(ids: Self.productIDs) {
             let known = Set(Self.productIDs)
-            products = try await store.products(ids: Self.productIDs)
-                .filter { known.contains($0.id) }
-                .sorted { $0.price < $1.price }
-            if state == .loading { state = .idle }
-        } catch {
-            if state == .loading { state = .problem(.temporary) }
+            products = loaded.filter { known.contains($0.id) }.sorted { $0.price < $1.price }
         }
+        productsLoaded = true
+        if state == .loading { state = .idle }
     }
 
     public func buy(_ productID: String) async {

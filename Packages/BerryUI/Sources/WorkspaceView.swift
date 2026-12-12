@@ -30,6 +30,9 @@ public struct WorkspaceView: View {
     @State private var schemaScope: SchemaScopeModel?
     @State private var license: LicenseManager
     @State private var aiController: AIPanelController
+    #if APP_STORE
+    @ObservedObject private var purchases = AppStorePurchases.shared
+    #endif
     @State private var processBuffer = ResultBuffer()
     @State private var usersBuffer = ResultBuffer()
     /// Forwarded to `AboutSheetView`'s "Check for Updates…" button — kept as
@@ -191,6 +194,20 @@ public struct WorkspaceView: View {
         // History / Saved Queries / New Table / Import / Processes / Insights /
  // Graph Explorer are all tabs now, not sheets — see
         // toolTabView.
+        #if APP_STORE
+        .onChange(of: purchases.state) { _, state in
+            // A credit moves this device's token to the "topup" plan on the
+            // server. It can land with the License sheet closed (the launch
+            // sweep, an approved Ask to Buy), so the manager this window
+            // shares with the AI panel refreshes here.
+            guard case .credited = state else { return }
+            Task { await license.refreshNow() }
+        }
+        .onChange(of: license.status) {
+            // A purchase kept while signed out is redeemed once signed in.
+            Task { await purchases.redeemUnfinished() }
+        }
+        #endif
         .sheet(isPresented: $showLicense) {
             LicenseView(license: license, initialBalance: aiController.balance)
         }

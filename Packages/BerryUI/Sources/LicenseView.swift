@@ -8,6 +8,7 @@ import SwiftUI
 /// `LicenseManager`; all verification is offline (N4).
 struct LicenseView: View {
     @Bindable var license: LicenseManager
+    @ObservedObject var purchases: AppStorePurchases
 
     @Environment(\.dismiss) private var dismiss
     @State private var key = ""
@@ -25,9 +26,27 @@ struct LicenseView: View {
     /// provider being slow) to land its first value. This is a one-time
     /// snapshot at open, not a live binding; the `.task` poll below takes
     /// over immediately after.
-    init(license: LicenseManager, initialBalance: AIPanelController.Balance? = nil) {
+    init(
+        license: LicenseManager, initialBalance: AIPanelController.Balance? = nil,
+        purchases: AppStorePurchases = .shared
+    ) {
         self.license = license
+        self.purchases = purchases
         _balance = State(initialValue: initialBalance)
+    }
+
+    /// The Mac App Store build sells AI credit through in-app purchase and
+    /// shows no license key field, outside checkout or donation link: App
+    /// Review Guideline 3.1.1 allows no other way to unlock or pay for
+    /// digital content in the app. Restoring credit bought elsewhere by its
+    /// purchase email stays, as 3.1.3(b) allows.
+    /// https://developer.apple.com/app-store/review/guidelines/#in-app-purchase
+    static var showsAppStorePacks: Bool {
+        #if APP_STORE
+        true
+        #else
+        false
+        #endif
     }
 
     /// Which of the three actions below is in flight — tracked per-button
@@ -91,6 +110,14 @@ struct LicenseView: View {
             // post-checkout poll timed out or the app was reopened after paying).
             await license.syncFromBackend()
         }
+        #if APP_STORE
+        .onChange(of: purchases.state) { _, state in
+            // The window refreshes the license itself; the usage bars here
+            // show the new credit without waiting for the next poll.
+            guard case .credited = state else { return }
+            Task { await refreshBalance() }
+        }
+        #endif
         .task {
             // Live usage while the sheet stays open, not just a one-time
             // snapshot on appear — polls the same endpoint the AI panel
@@ -200,7 +227,7 @@ struct LicenseView: View {
     private var statusDetail: String {
         if isAppleIntelligenceActive { return L("Free with Apple Intelligence — runs entirely on this Mac, no payment needed.") }
         return switch license.status {
-        case .none: L("Start a free trial or enter a license key to unlock everything.")
+        case .none: Self.unlicensedDetail(appStore: Self.showsAppStorePacks)
         case .trial(let days): L("\(days) days left in your trial.")
  // "topup" (gap-fix) has a ~10-year expiry so it keeps
         // authorizing indefinitely — "Active — 3650 days remaining" would
@@ -210,9 +237,23 @@ struct LicenseView: View {
                 ? Self.topupStatusDetail(pendingDeletion: license.pendingDeletion != nil)
                 : L("Active — \(days) days remaining.")
         case .grace(_, let over): L("Expired \(over) days ago. You're in the grace period — renew soon.")
-        case .trialExpired: L("Your free trial has ended. Add AI credit below, or activate a license key, to keep using AI.")
+        case .trialExpired: Self.trialEndedDetail(appStore: Self.showsAppStorePacks)
         case .fallback(let version): L("Running local-only features of \(version). AI is off.")
         }
+    }
+
+    /// The App Store build offers no license key, so its text does not
+    /// mention one.
+    static func unlicensedDetail(appStore: Bool) -> String {
+        appStore
+            ? L("Start a free trial with an email address to unlock everything.")
+            : L("Start a free trial or enter a license key to unlock everything.")
+    }
+
+    static func trialEndedDetail(appStore: Bool) -> String {
+        appStore
+            ? L("Your free trial has ended. Add AI credit below to keep using AI.")
+            : L("Your free trial has ended. Add AI credit below, or activate a license key, to keep using AI.")
     }
 
     /// Add Credit is hidden while a deletion is pending, so the card does
@@ -224,6 +265,7 @@ struct LicenseView: View {
     private var activateSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(L("Activate")).font(.subheadline).fontWeight(.semibold)
+            #if !APP_STORE
             HStack {
                 TextField(L("License key"), text: $key)
                     .textFieldStyle(.roundedBorder)
@@ -237,6 +279,7 @@ struct LicenseView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty || working != nil)
             }
+            #endif
             // Restore a Paddle purchase by the email used at checkout — the
  // fallback when the checkout didn't bind this device.
             HStack {
@@ -327,6 +370,9 @@ struct LicenseView: View {
 
             usageBreakdown
 
+            #if APP_STORE
+            AppStoreCreditSection(purchases: purchases)
+            #else
             HStack(spacing: 6) {
                 ForEach(Self.topupPresetsCents, id: \.self) { cents in
                     Button(Self.formattedUSD(cents)) { startTopup(amountCents: cents) }
@@ -343,6 +389,7 @@ struct LicenseView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            #endif
         }
         .padding(10)
         .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
@@ -474,19 +521,26 @@ struct LicenseView: View {
     /// goodwill/support option, independent of AI credit/usage entirely.
     private var donateSection: some View {
         HStack {
+            #if APP_STORE
+            Text(L("Questions or ideas? Join the BerryDB community."))
+                .font(.caption).foregroundStyle(.secondary)
+            #else
             Text(L("Enjoying BerryDB? Support the project."))
                 .font(.caption).foregroundStyle(.secondary)
+            #endif
             Spacer()
             Button(L("Telegram")) {
                 NSWorkspace.shared.open(URL(string: "https://t.me/berryecosystem")!)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            #if !APP_STORE
             Button(L("Donate")) {
                 NSWorkspace.shared.open(URL(string: "https://ko-fi.com/dautay")!)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            #endif
         }
         .padding(10)
         .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))

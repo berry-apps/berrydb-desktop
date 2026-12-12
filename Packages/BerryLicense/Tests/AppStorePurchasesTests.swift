@@ -8,6 +8,7 @@ import Testing
 private final class FakeStore: StoreKitPort, @unchecked Sendable {
     private let lock = NSLock()
     private var _products: [StoreProduct] = []
+    private var _productsFail = false
     private var _purchaseResult: StorePurchaseResult = .cancelled
     private var _unfinished: [StoreTransaction] = []
     private var _purchases: [(id: String, accountToken: UUID)] = []
@@ -23,6 +24,7 @@ private final class FakeStore: StoreKitPort, @unchecked Sendable {
     var finished: [UInt64] { lock.withLock { _finished } }
 
     func setProducts(_ products: [StoreProduct]) { lock.withLock { _products = products } }
+    func failProducts() { lock.withLock { _productsFail = true } }
     func setPurchaseResult(_ result: StorePurchaseResult) { lock.withLock { _purchaseResult = result } }
     func setUnfinished(_ transactions: [StoreTransaction]) { lock.withLock { _unfinished = transactions } }
     func deliver(_ transaction: StoreTransaction) { continuation.yield(transaction) }
@@ -39,7 +41,10 @@ private final class FakeStore: StoreKitPort, @unchecked Sendable {
     }
 
     func products(ids: [String]) async throws -> [StoreProduct] {
-        lock.withLock { _products }
+        try lock.withLock {
+            if _productsFail { throw URLError(.notConnectedToInternet) }
+            return _products
+        }
     }
 
     func purchase(_ id: String, accountToken: UUID) async throws -> StorePurchaseResult {
@@ -255,6 +260,18 @@ struct AppStorePurchasesTests {
         await purchases.loadProducts()
 
         #expect(purchases.products.map(\.id) == ["dev.berrydb.app.credit.499", "dev.berrydb.app.credit.1999"])
+        #expect(purchases.productsLoaded)
+        #expect(purchases.state == .idle)
+    }
+
+    @Test func aFailedProductRequestIsNotAPurchaseProblem() async {
+        store.failProducts()
+        let purchases = makeController()
+
+        await purchases.loadProducts()
+
+        #expect(purchases.products.isEmpty)
+        #expect(purchases.productsLoaded)
         #expect(purchases.state == .idle)
     }
 
