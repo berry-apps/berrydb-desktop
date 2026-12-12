@@ -32,6 +32,12 @@ struct AppStoreCreditSectionTests {
         #expect(LicenseView.showsAppStorePacks == false)
     }
 
+    /// The purchase-email restore mails a license key, which only the
+    /// direct download can enter, so it is shown only there.
+    @Test func purchaseEmailRestoreIsShownOnlyInTheDirectDownload() {
+        #expect(LicenseView.showsPurchaseEmailRestore == true)
+    }
+
     @Test func statusTextOfTheAppStoreBuildDoesNotMentionALicenseKey() {
         for text in [LicenseView.unlicensedDetail(appStore: true), LicenseView.trialEndedDetail(appStore: true)] {
             #expect(!text.contains("license key"))

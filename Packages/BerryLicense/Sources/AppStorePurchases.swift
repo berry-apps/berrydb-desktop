@@ -106,6 +106,22 @@ public final class AppStorePurchases: ObservableObject {
         self.resync = resync
     }
 
+    /// Refreshes `license` with the stored bearer token after a credit. The
+    /// server moves that token to the "topup" plan in place, and the device
+    /// lookup (`LicenseManager.syncFromBackend()`) only finds accounts that
+    /// hold a license key, so it would miss the new plan.
+    public convenience init(
+        store: any StoreKitPort,
+        client: LicenseClient,
+        license: LicenseManager,
+        token: @escaping @Sendable () -> String? = { LicenseManager.storedToken() }
+    ) {
+        self.init(store: store, client: client, token: token, resync: { [license] in
+            guard let token = token() else { return }
+            await license.refresh(token: token)
+        })
+    }
+
     public var isPurchasing: Bool {
         if case .purchasing = state { return true }
         return false

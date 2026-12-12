@@ -126,10 +126,10 @@ struct AppStoreRedeemTests {
         .ok("credited", .credited(capped: false)),
         .ok("capped", .credited(capped: true)),
         .ok("duplicate", .alreadyCredited),
-        .error("refunded", .discard(.refunded)),
+        .error("refunded", .keep(.refunded)),
         .error("transaction_revoked", .discard(.refunded)),
-        .error("not_consumable", .discard(.notCreditable)),
-        .error("invalid_environment", .discard(.notCreditable)),
+        .error("not_consumable", .keep(.notCreditable)),
+        .error("invalid_environment", .keep(.notCreditable)),
         .error("plan_required", .keep(.signInRequired)),
         .error("email_required", .keep(.emailRequired)),
         .error("account_token_mismatch", .keep(.otherAccount)),
@@ -158,6 +158,7 @@ struct AppStoreRedeemTests {
         #expect(AppStoreRedeemOutcome.credited(capped: true).finishesTransaction)
         #expect(AppStoreRedeemOutcome.alreadyCredited.finishesTransaction)
         #expect(AppStoreRedeemOutcome.discard(.refunded).finishesTransaction)
+        #expect(!AppStoreRedeemOutcome.keep(.refunded).finishesTransaction)
         #expect(!AppStoreRedeemOutcome.keep(.temporary).finishesTransaction)
         #expect(!AppStoreRedeemOutcome.keep(.held).finishesTransaction)
     }

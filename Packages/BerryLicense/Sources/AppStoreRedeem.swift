@@ -57,7 +57,8 @@ public enum AppStoreRedeemOutcome: Equatable, Sendable {
     /// Not credited now; the transaction stays unfinished and is redeemed
     /// again later.
     case keep(AppStoreRedeemIssue)
-    /// Never creditable; the transaction is finished so it stops coming back.
+    /// Settled without credit (a revoked purchase); the transaction is
+    /// finished so it stops coming back.
     case discard(AppStoreRedeemIssue)
 
     public var finishesTransaction: Bool {
@@ -67,9 +68,15 @@ public enum AppStoreRedeemOutcome: Equatable, Sendable {
         }
     }
 
-    /// Anything not known to settle the purchase keeps it: Apple has charged
-    /// the user, and finishing a transaction the server did not record would
-    /// lose the credit for good.
+    /// Follows the finish contract the BerryDB server documents for
+    /// `POST /v1/ai/topup/appstore`: finish on a 200 (`credited`,
+    /// `duplicate`, `capped`) and on 400 `transaction_revoked`; leave every
+    /// other answer unfinished, 409 `refunded` and `held` included. The
+    /// server credits a refund that is later reversed, or a held purchase
+    /// whose refusal is resolved, when the same transaction is delivered
+    /// again, which only happens while it is unfinished. Anything unknown is
+    /// kept too: Apple has charged the user, and finishing a transaction the
+    /// server did not record would lose the credit for good.
     public static func from(_ result: Result<AppStoreRedeemResponse, any Error>) -> AppStoreRedeemOutcome {
         switch result {
         case .success(let response):
@@ -82,8 +89,9 @@ public enum AppStoreRedeemOutcome: Equatable, Sendable {
         case .failure(let error):
             guard let apiError = error as? APIError else { return .keep(.temporary) }
             switch apiError.code {
-            case "refunded", "transaction_revoked": return .discard(.refunded)
-            case "not_consumable", "invalid_environment": return .discard(.notCreditable)
+            case "transaction_revoked": return .discard(.refunded)
+            case "refunded": return .keep(.refunded)
+            case "not_consumable", "invalid_environment": return .keep(.notCreditable)
             case "plan_required": return .keep(.signInRequired)
             case "email_required": return .keep(.emailRequired)
             // The server records nothing for another account's token, so

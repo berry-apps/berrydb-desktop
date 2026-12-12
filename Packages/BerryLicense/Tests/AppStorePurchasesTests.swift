@@ -293,7 +293,9 @@ struct AppStorePurchasesTests {
         #expect(resyncs.value == 1)
     }
 
-    @Test func aRefundedPurchaseIsFinishedAndNamed() async {
+    /// A refund can be reversed, and the reversal is credited on a later
+    /// delivery, so a refunded purchase stays unfinished.
+    @Test func aRefundedPurchaseIsKeptAndNamed() async {
         store.setPurchaseResult(.purchased(store.transaction(13)))
         server.setRedeem(409, #"{"code":"refunded","message":"The purchase was refunded"}"#)
         let resyncs = Counter()
@@ -301,8 +303,40 @@ struct AppStorePurchasesTests {
 
         await purchases.buy("dev.berrydb.app.credit.499")
 
-        #expect(store.finished == [13])
+        #expect(store.finished.isEmpty)
         #expect(purchases.state == .problem(.refunded))
         #expect(resyncs.value == 0)
+    }
+
+    @Test func aRevokedPurchaseIsFinished() async {
+        store.setPurchaseResult(.purchased(store.transaction(14)))
+        server.setRedeem(400, #"{"code":"transaction_revoked","message":"The App Store purchase was refunded"}"#)
+        let purchases = makeController()
+
+        await purchases.buy("dev.berrydb.app.credit.499")
+
+        #expect(store.finished == [14])
+        #expect(purchases.state == .problem(.refunded))
+    }
+
+    /// The server moves the device's token to the "topup" plan in place, so
+    /// the license is refreshed with that bearer token; the device lookup
+    /// would not find an account without a license key.
+    @Test func aCreditRefreshesTheLicenseWithTheBearerToken() async {
+        store.setPurchaseResult(.purchased(store.transaction(15)))
+        let license = LicenseManager(client: server.client())
+        license.persistInstalled = { _, _ in }
+        license.clearOnRejection = {}
+        let purchases = AppStorePurchases(
+            store: store, client: server.client(), license: license, token: { [token] in token.value }
+        )
+
+        await purchases.buy("dev.berrydb.app.credit.499")
+
+        #expect(purchases.state == .credited(capped: false))
+        let refreshes = server.log.requests.filter { $0.path == "/v1/licenses/refresh" }
+        #expect(refreshes.count == 1)
+        #expect(refreshes.first?.authorization == "Bearer device-token")
+        #expect(!server.log.requests.contains { $0.path == "/v1/licenses/by-device" })
     }
 }

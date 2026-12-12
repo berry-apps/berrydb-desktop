@@ -71,14 +71,12 @@ extension AppStorePurchases {
     /// window's License sheet share its in-flight redeems, so a transaction
     /// is never posted twice at once.
     ///
-    /// The server moves the device's token to the "topup" plan in place
-    /// when it credits a purchase. The license is refreshed with that token,
-    /// not looked up by device, because the device lookup only finds
-    /// accounts that hold a license key.
+    /// After a credit it refreshes the stored license with the bearer
+    /// token; each window then refreshes its own manager.
     @MainActor public static let shared = AppStorePurchases(
         store: LiveStoreKit(),
         client: LicenseClient(baseURL: LicenseManager.backendURL()),
-        resync: { await LicenseManager.makeDefault().refreshNow() }
+        license: LicenseManager.makeDefault()
     )
 }
 

@@ -38,8 +38,7 @@ struct LicenseView: View {
     /// The Mac App Store build sells AI credit through in-app purchase and
     /// shows no license key field, outside checkout or donation link: App
     /// Review Guideline 3.1.1 allows no other way to unlock or pay for
-    /// digital content in the app. Restoring credit bought elsewhere by its
-    /// purchase email stays, as 3.1.3(b) allows.
+    /// digital content in the app.
     /// https://developer.apple.com/app-store/review/guidelines/#in-app-purchase
     static var showsAppStorePacks: Bool {
         #if APP_STORE
@@ -47,6 +46,18 @@ struct LicenseView: View {
         #else
         false
         #endif
+    }
+
+    /// The purchase-email restore answers by mailing a license key, and only
+    /// the direct download has a field to enter one.
+    static var showsPurchaseEmailRestore: Bool { !showsAppStorePacks }
+
+    /// Without the key and restore rows, the App Store build has nothing to
+    /// activate except the trial, which is offered only to a Mac with no
+    /// license.
+    private var showsActivateSection: Bool {
+        guard (!license.status.isEntitled && !isAppleIntelligenceActive) || isTrialOrGrace else { return false }
+        return Self.showsPurchaseEmailRestore || license.status == .none
     }
 
     /// Which of the three actions below is in flight — tracked per-button
@@ -67,7 +78,7 @@ struct LicenseView: View {
                     statusCard
                     pendingDeletionBanner
                     lowBalanceBanner
-                    if (!license.status.isEntitled && !isAppleIntelligenceActive) || isTrialOrGrace {
+                    if showsActivateSection {
                         activateSection
                     }
                     subscribedPlanBanner
@@ -279,7 +290,6 @@ struct LicenseView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty || working != nil)
             }
-            #endif
             // Restore a Paddle purchase by the email used at checkout — the
  // fallback when the checkout didn't bind this device.
             HStack {
@@ -293,6 +303,7 @@ struct LicenseView: View {
                 }
                 .disabled(restoreEmail.trimmingCharacters(in: .whitespaces).isEmpty || working != nil)
             }
+            #endif
             if case .none = license.status {
                 // Required server-side (email_required) so trial usage/cost
                 // is attributable and admin can disable/cap a specific
