@@ -146,6 +146,23 @@ struct TopupPollTests {
         #expect(!manager.isAwaitingTopup)
     }
 
+    /// A payment that never shows as a rise before the poll gives up still
+    /// reaches the license: the poll ends with one refresh.
+    @Test func aTimedOutPollStillRefreshesTheLicense() async throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let refreshed = try activation(key, plan: "topup", token: "new-token")
+        let log = RequestLog()
+        let client = stubbedClient(log) { path in
+            path == "/v1/ai/balance" ? (200, #"{"balance_micros":5000000}"#) : (200, refreshed)
+        }
+        let (manager, stored) = manager(client, key: key)
+
+        await manager.awaitTopup(token: "topup-token", pollSeconds: 0, maxAttempts: 3)
+
+        #expect(log.paths == ["/v1/ai/balance", "/v1/ai/balance", "/v1/ai/balance", "/v1/licenses/refresh"])
+        #expect(stored() == ["new-token"])
+    }
+
     /// A server without wallets still reports the balance itself.
     @Test func withoutWalletsTheBalanceRisingEndsThePoll() async throws {
         let key = Curve25519.Signing.PrivateKey()
@@ -258,46 +275,84 @@ struct EmailSignInTests {
         }
     }
 
-    /// A trial for an email that already has an account mails a code to it
-    /// and moves the sheet to the code step instead of showing an error.
+    /// The AI panel's "Sign In…" button mails a code to the account's
+    /// address and moves the sheet to the code step. Pressing it again while
+    /// that code is live sends nothing; once the server's lifetime for it
+    /// has passed, it sends a new one.
     @Test func signInRequiredSwitchesToCodeStep() async {
         let log = RequestLog()
-        let client = stubbedClient(log) { path in
-            path == "/v1/licenses/trial"
-                ? (409, #"{"error":"signin_required","message":"Sign in with the code sent to this email."}"#)
-                : (200, codeSent)
-        }
-        let (manager, _) = manager(client, key: Curve25519.Signing.PrivateKey())
+        let (manager, _) = manager(stubbedClient(log) { _ in (200, codeSent) }, key: Curve25519.Signing.PrivateKey())
+        let sentAt = Date(timeIntervalSince1970: 1_800_000_000)
 
-        await manager.startTrial(email: "owner@example.com")
+        await manager.requireSignIn(email: "owner@example.com", now: sentAt)
 
-        #expect(log.paths == ["/v1/licenses/trial", "/v1/account/signin/code"])
+        #expect(log.paths == ["/v1/account/signin/code"])
         #expect(log.requests.last?.body["email"] == "owner@example.com")
         #expect(manager.signInStep == .code(email: "owner@example.com"))
         #expect(manager.signInRequired)
         #expect(manager.lastError == nil)
 
-        // The same answer again, as from an AI request, does not mail a
-        // second code while the first one is waiting.
-        await manager.requireSignIn(email: "owner@example.com")
+        await manager.requireSignIn(email: "owner@example.com", now: sentAt.addingTimeInterval(899))
+        #expect(log.paths.count == 1)
+
+        await manager.requireSignIn(email: "owner@example.com", now: sentAt.addingTimeInterval(900))
         #expect(log.paths.count == 2)
     }
 
-    /// Top-up answers 403 `signin_required` the same way; without a
-    /// license on this Mac there is no address yet, so the email field stays.
-    @Test func aRefusedTopupAsksForSignIn() async {
+    /// Refusals met by background work only mark the sheet: the email step
+    /// comes up with the address filled in, and nothing is mailed.
+    @Test func backgroundSignInRequiredSendsNoCode() async {
         let log = RequestLog()
-        let client = stubbedClient(log) { _ in
-            (403, #"{"error":"signin_required","message":"Sign in first."}"#)
-        }
-        let (manager, _) = manager(client, key: Curve25519.Signing.PrivateKey())
+        let (manager, _) = manager(stubbedClient(log) { _ in (200, codeSent) }, key: Curve25519.Signing.PrivateKey())
 
-        let url = await manager.startTopup(amountCents: 499, token: "unconfirmed-token")
+        manager.markSignInRequired(email: " owner@example.com ")
 
-        #expect(url == nil)
-        #expect(log.paths == ["/v1/ai/topup"])
+        #expect(log.paths.isEmpty)
         #expect(manager.signInRequired)
         #expect(manager.signInStep == .email)
+        #expect(manager.signInEmailSuggestion == "owner@example.com")
+    }
+
+    /// A live code step survives a later refusal for the same address, so
+    /// the code already in the inbox can still be entered.
+    @Test func aRefusalKeepsALiveCodeStep() async {
+        let (manager, _) = manager(stubbedClient(RequestLog()) { _ in (200, codeSent) }, key: Curve25519.Signing.PrivateKey())
+        let sentAt = Date(timeIntervalSince1970: 1_800_000_000)
+        await manager.sendSignInCode(email: "owner@example.com", now: sentAt)
+
+        manager.markSignInRequired(email: "owner@example.com", now: sentAt.addingTimeInterval(60))
+        #expect(manager.signInStep == .code(email: "owner@example.com"))
+
+        manager.markSignInRequired(email: "owner@example.com", now: sentAt.addingTimeInterval(901))
+        #expect(manager.signInStep == .email)
+    }
+
+    /// Top-up answers 403 `signin_required` for a signed-in but unconfirmed
+    /// device. The refusal prefills the account's address and mails nothing.
+    @Test func aRefusedTopupAsksForSignIn() async throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let confirmed = try activation(key, plan: "trial", token: "trial-token")
+        let log = RequestLog()
+        let client = stubbedClient(log) { path in
+            switch path {
+            case "/v1/ai/topup": (403, #"{"error":"signin_required","message":"Sign in first."}"#)
+            case "/v1/account/signin/confirm": (200, confirmed)
+            default: (200, codeSent)
+            }
+        }
+        let (manager, _) = manager(client, key: key)
+        await manager.sendSignInCode(email: "owner@example.com")
+        await manager.signIn(email: "owner@example.com", code: "12345678")
+        #expect(manager.payload?.email == "owner@example.com")
+
+        let url = await manager.startTopup(amountCents: 499, token: "trial-token")
+
+        #expect(url == nil)
+        #expect(log.paths.last == "/v1/ai/topup")
+        #expect(log.paths.filter { $0 == "/v1/account/signin/code" }.count == 1)
+        #expect(manager.signInRequired)
+        #expect(manager.signInStep == .email)
+        #expect(manager.signInEmailSuggestion == "owner@example.com")
     }
 
     @Test func signInRequiredWithoutAnEmailAsksForOne() async {

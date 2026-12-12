@@ -88,6 +88,7 @@ struct AppStoreCreditStringsTests {
         "Confirm your email with a sign-in code to use AI on this Mac.",
         "The code is not correct or has expired. Check the latest email, or send a new code.",
         "Too many wrong codes. Send a new code and try again.",
+        "This account cannot sign in right now. If a deletion is pending for it, cancel the deletion first. Otherwise contact support at info@berryhub.app.",
         "Your free trial has ended. Add AI credit below to keep using AI.",
     ]
 

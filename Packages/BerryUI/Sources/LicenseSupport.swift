@@ -118,6 +118,18 @@ extension LicenseStatus {
     }
 }
 
+/// An answer to a sign-in code request or confirmation. The server gives
+/// `account_unavailable` there for an account pending deletion without
+/// saying so, so the text names both ways out.
+func signInErrorMessage(_ code: String) -> String {
+    switch code {
+    case "account_unavailable":
+        String(localized: "This account cannot sign in right now. If a deletion is pending for it, cancel the deletion first. Otherwise contact support at info@berryhub.app.", bundle: berryModuleBundle)
+    default:
+        licenseErrorMessage(code)
+    }
+}
+
 /// Maps a stable backend error code (or a raw message) to a localized string
 /// (client renders by code).
 func licenseErrorMessage(_ code: String) -> String {

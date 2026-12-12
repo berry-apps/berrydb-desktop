@@ -22,6 +22,15 @@ struct EmailSignInMessagesTests {
         #expect(Set(messages).count == codes.count)
     }
 
+    /// A refused sign-in for an account pending deletion says what to do,
+    /// and every other answer keeps its general text.
+    @Test func anUnavailableAccountAtSignInNamesTheWaysOut() {
+        let message = signInErrorMessage("account_unavailable")
+        #expect(message != licenseErrorMessage("account_unavailable"))
+        #expect(message.contains("info@berryhub.app"))
+        #expect(signInErrorMessage("code_invalid") == licenseErrorMessage("code_invalid"))
+    }
+
     @Test func missingVerifiedFieldIsTreatedAsVerified() throws {
         let older = #"{"plan":"topup","token_quota":{"used":0,"limit":0},"balance_micros":0}"#
         let unverified = #"{"plan":"topup","token_quota":{"used":0,"limit":0},"balance_micros":0,"verified":false}"#

@@ -817,8 +817,10 @@ public final class AIPanelController {
     public var transcript: [AITurn] { aiSession?.transcript ?? [] }
     public var lastError: String? { aiSession?.lastError }
 
-    /// Moves the License sheet to the code step for the signed-in account's
-    /// email, after an AI request was refused with `signin_required`.
+    /// Mails a sign-in code to the signed-in account's email and moves the
+    /// License sheet to the code step, after an AI request was refused with
+    /// `signin_required`. Called only from the panel's "Sign In…" button,
+    /// so a code is mailed only when the user asks for one.
     public func requestSignIn() async {
         await license.requireSignIn(email: license.payload?.email)
     }

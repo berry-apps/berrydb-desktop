@@ -36,7 +36,7 @@ struct LicenseView: View {
         _balance = State(initialValue: initialBalance)
         // The account's own address, so a device asked to confirm it only
         // has to send the code.
-        _signInEmail = State(initialValue: license.payload?.email ?? "")
+        _signInEmail = State(initialValue: license.signInEmailSuggestion ?? license.payload?.email ?? "")
     }
 
     /// The Mac App Store build sells AI credit through in-app purchase and
@@ -102,12 +102,7 @@ struct LicenseView: View {
                     donateSection
                     // The pending-deletion banner already says this, with its date.
                     if let error = license.lastError, error != APIError.accountPendingDeletion {
-                        Label(licenseErrorMessage(error), systemImage: "exclamationmark.circle")
-                            .font(.callout)
-                            .foregroundStyle(.red)
-                            // Reported: no way to copy this text to report a
-                            // bug — Label isn't selectable by default.
-                            .textSelection(.enabled)
+                        errorLine(error)
                     }
                 }
                 .padding(16)
@@ -145,11 +140,16 @@ struct LicenseView: View {
         .onChange(of: purchases.state) {
             // The App Store routes refuse an unconfirmed device; the
             // purchase stays unfinished until the code is confirmed.
+            // The refusal can come from a background redeem, so it only
+            // marks the sheet; the code is mailed when Send Code is pressed.
             if purchases.state == .problem(.signInRequired) {
-                Task { await license.requireSignIn(email: license.payload?.email) }
+                license.markSignInRequired(email: license.payload?.email)
             }
         }
         #endif
+        .onChange(of: license.signInEmailSuggestion) {
+            if let suggestion = license.signInEmailSuggestion { signInEmail = suggestion }
+        }
         .task {
             // Live usage while the sheet stays open, not just a one-time
             // snapshot on appear — polls the same endpoint the AI panel
@@ -678,13 +678,43 @@ struct LicenseView: View {
     private func makeDeletionFlow(_ mode: AccountDeletionFlow.Mode) -> AccountDeletionFlow {
         AccountDeletionFlow(
             mode: mode,
-            email: license.payload?.email ?? "",
+            email: signInCodeEmail ?? license.payload?.email ?? "",
             client: LicenseClient(baseURL: LicenseManager.backendURL()),
             token: { LicenseManager.storedToken() },
             markPending: { [license] purgeAt in license.markPendingDeletion(purgeAt: purgeAt) },
             resync: { [license] in await license.resyncAfterRestoredAccount() },
             isSignedIn: { [license] in license.canSignOut }
         )
+    }
+
+    /// The address on the code step, which is the account a refused
+    /// sign-in names.
+    private var signInCodeEmail: String? {
+        if case .code(let email) = license.signInStep { return email }
+        return nil
+    }
+
+    /// `account_unavailable` is what the sign-in, trial and device lookups
+    /// answer for an account pending deletion, so the line carries the way
+    /// to cancel it, which the footer offers only while signed out.
+    @ViewBuilder
+    private func errorLine(_ error: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Label(
+                signInCodeEmail != nil ? signInErrorMessage(error) : licenseErrorMessage(error),
+                systemImage: "exclamationmark.circle"
+            )
+            .font(.callout)
+            .foregroundStyle(.red)
+            // Reported: no way to copy this text to report a bug — Label
+            // isn't selectable by default.
+            .textSelection(.enabled)
+            if error == "account_unavailable" {
+                Spacer()
+                Button(L("Cancel a Pending Deletion…")) { deletionMode = .cancel }
+                    .controlSize(.small)
+            }
+        }
     }
 
     private var footer: some View {

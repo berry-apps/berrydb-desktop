@@ -174,6 +174,9 @@ public final class LicenseManager {
                 return
             }
         }
+        // A payment that lands between two reads, or a balance read that
+        // never saw it rise, still reaches the license this way.
+        if !Task.isCancelled { await refresh(token: token) }
     }
 
     /// The paid wallet's lifetime credit only grows with a payment, so AI
@@ -213,25 +216,14 @@ public final class LicenseManager {
             lastError = error.code
             // Credit bought by an unconfirmed device would not show on it,
             // so the server refuses the checkout until the code is confirmed.
+            // The refusal mails nothing; the sheet asks for the code.
             if error.code == Self.signInRequiredCode {
-                await requireSignIn(email: payload?.email)
+                markSignInRequired(email: payload?.email)
             }
             return nil
         } catch {
             lastError = error.localizedDescription
             return nil
-        }
-    }
-
-    /// An email that already belongs to an account is answered with
-    /// `signin_required`: the trial would bind this device to that account,
-    /// which only a mailed code may do. The answer becomes the code step for
-    /// the same address instead of an error.
-    public func startTrial(email: String) async {
-        await run { try await self.client.trial(deviceHash: DeviceID.deviceHash(), email: email, appVersion: self.appVersion) }
-        if lastError == Self.signInRequiredCode {
-            lastError = nil
-            await requireSignIn(email: email)
         }
     }
 
@@ -254,20 +246,37 @@ public final class LicenseManager {
     /// even for a status that otherwise hides it.
     public private(set) var signInRequired = false
 
-    /// The answer AI routes, top-up and the App Store routes give (403), and
-    /// the trial route (409), for a device that has not confirmed its email.
+    /// The address a refusal named, for the email field to start with.
+    public private(set) var signInEmailSuggestion: String?
+
+    /// When the code on the code step stops being accepted, from the
+    /// server's `expires_in_seconds`.
+    private var signInCodeExpiry: Date?
+
+    /// The answer AI routes, top-up and the App Store routes give (403) for
+    /// a device that has not confirmed its email.
     public nonisolated static let signInRequiredCode = "signin_required"
 
-    public func sendSignInCode(email: String) async {
+    public func sendSignInCode(email: String, now: Date = Date()) async {
         lastError = nil
         do {
-            _ = try await client.requestSignInCode(email: email, deviceHash: DeviceID.deviceHash())
+            let response = try await client.requestSignInCode(email: email, deviceHash: DeviceID.deviceHash())
             signInStep = .code(email: email)
+            // Without a lifetime the code counts as expired at once, so a
+            // later request for the same address is never held back.
+            signInCodeExpiry = now.addingTimeInterval(TimeInterval(response.expiresInSeconds ?? 0))
         } catch let error as APIError {
             lastError = error.code
         } catch {
             lastError = error.localizedDescription
         }
+    }
+
+    /// Whether the code step shows a code mailed to `email` that the server
+    /// still accepts.
+    public func hasLiveSignInCode(for email: String, now: Date = Date()) -> Bool {
+        guard signInStep == .code(email: email), let signInCodeExpiry else { return false }
+        return now < signInCodeExpiry
     }
 
     /// Confirms the mailed code and installs the license it returns, the
@@ -278,8 +287,7 @@ public final class LicenseManager {
             try await self.client.confirmSignIn(email: email, code: digits, deviceHash: DeviceID.deviceHash())
         }
         guard lastError == nil else { return }
-        signInStep = .email
-        signInRequired = false
+        resetSignIn()
     }
 
     /// The digits of a typed or pasted code. Mail clients and people group
@@ -291,22 +299,43 @@ public final class LicenseManager {
     /// Back to the email field, for a code sent to the wrong address.
     public func changeSignInEmail() {
         signInStep = .email
+        signInCodeExpiry = nil
         lastError = nil
     }
 
-    /// Records a `signin_required` answer and mails a code to `email`, the
-    /// address the account already uses. Without an address the sheet asks
-    /// for one. A code already sent to the same address is not requested
-    /// again: each request counts against the server's rate limit.
-    public func requireSignIn(email: String?) async {
+    /// Records a `signin_required` answer without mailing anything: the
+    /// sheet shows the email step with `email` filled in, and the code is
+    /// sent only when the user asks for it. Refusals arrive from background
+    /// work too (a purchase redeemed at launch, a top-up check), and each
+    /// code request counts against the server's rate limit. A live code for
+    /// the same address keeps its code step.
+    public func markSignInRequired(email: String?, now: Date = Date()) {
         signInRequired = true
         let email = (email ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !email.isEmpty else {
-            signInStep = .email
+        if !email.isEmpty { signInEmailSuggestion = email }
+        if case .code(let shown) = signInStep, email.isEmpty || shown == email,
+           hasLiveSignInCode(for: shown, now: now) {
             return
         }
-        if signInStep == .code(email: email) { return }
-        await sendSignInCode(email: email)
+        signInStep = .email
+        signInCodeExpiry = nil
+    }
+
+    /// For a control whose label says it signs in: records the refusal and
+    /// mails a code to `email`, unless a code mailed to it is still live.
+    /// Without an address the sheet asks for one.
+    public func requireSignIn(email: String?, now: Date = Date()) async {
+        markSignInRequired(email: email, now: now)
+        let email = (email ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !email.isEmpty, !hasLiveSignInCode(for: email, now: now) else { return }
+        await sendSignInCode(email: email, now: now)
+    }
+
+    private func resetSignIn() {
+        signInStep = .email
+        signInRequired = false
+        signInEmailSuggestion = nil
+        signInCodeExpiry = nil
     }
 
     /// One-shot: pull a subscription the backend has already granted this device
@@ -345,7 +374,7 @@ public final class LicenseManager {
     }
 
     /// Forces a refresh against the backend and re-verifies the returned blob.
-    /// Unlike `activate`/`startTrial`/`restorePurchase`, a definitive rejection
+    /// Unlike `activate`/`signIn`/`restorePurchase`, a definitive rejection
  /// here means the license already installed
     /// is no longer honored — revoked key/device, not just "couldn't reach the
     /// server" — so it clears the stale cached blob instead of leaving
@@ -462,6 +491,7 @@ public final class LicenseManager {
         payload = nil
         status = .none
         pendingDeletion = nil
+        resetSignIn()
     }
 
     private func run(

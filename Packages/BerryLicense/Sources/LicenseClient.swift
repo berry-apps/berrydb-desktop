@@ -185,15 +185,6 @@ public struct LicenseClient: Sendable {
         ])
     }
 
-    /// `email` is required server-side (`email_required`) — trial usage/cost
-    /// needs to be attributable, and it's the only way admin can disable/cap
-    /// a specific trial account.
-    public func trial(deviceHash: String, email: String, appVersion: String) async throws -> ActivationResponse {
-        try await post("/v1/licenses/trial", body: [
-            "device_hash": deviceHash, "email": email, "app_version": appVersion,
-        ])
-    }
-
     /// After a Paddle checkout, fetch the license the webhook granted this
  /// device. Throws `no_subscription` (404) until
     /// the payment webhook has landed.
@@ -240,6 +231,9 @@ public struct LicenseClient: Sendable {
         ])
     }
 
+    /// The AI balance of the token's account, read by the top-up poll to
+    /// see a payment land. Bearer-authenticated; an unconfirmed device is
+    /// answered with no paid balance and `verified: false`.
     public func aiBalance(token: String) async throws -> AICreditBalance {
         try await get("/v1/ai/balance", bearer: token)
     }
