@@ -1,59 +1,57 @@
-import BerryMCP
 import Foundation
 
-/// The command line of `berrydb-mcp`: `--project <uuid|name>` and
-/// `--store-path <absolute path>`, each optional and given at most once.
+/// The command line of `berrydb-mcp`: `--project <uuid|name>`, optional and
+/// given at most once, and `--socket-path <absolute path>`, which points the
+/// helper at a relay other than the app's and exists for tests.
 ///
 /// Neither value is a secret; both are visible in the process list. An
-/// explicit project is a selection input, not an authorization: the project
-/// is still verified against the store on every request.
+/// explicit project is a selection input, not an authorization: the app
+/// still verifies the project on every request.
 public struct HelperArguments: Equatable {
-    /// The project to serve regardless of the host's workspace, by its ID
-    /// or by its name as `MCPProjectReference(argument:)` parses the value;
-    /// nil lets the host's roots or the working directory decide.
-    public let project: MCPProjectReference?
-    /// The store file to read instead of the app's default location; always
-    /// absolute, so it never depends on the directory a host launches from.
-    public let storePath: String?
+    /// The `--project` value trimmed of surrounding whitespace, passed on to
+    /// the app, which reads it as a project ID or name; nil lets the host's
+    /// roots or the working directory decide.
+    public let project: String?
+    /// The socket to connect to instead of the app's; always absolute.
+    public let socketPath: String?
 
-    public init(project: MCPProjectReference?, storePath: String?) {
+    public init(project: String?, socketPath: String?) {
         self.project = project
-        self.storePath = storePath
+        self.socketPath = socketPath
     }
 
     /// Parses the arguments that follow the executable name. Any argument
     /// other than the two flags and their values is rejected rather than
     /// ignored, so a misspelled flag in a host configuration fails loudly
-    /// instead of silently serving a different project or store.
+    /// instead of silently serving a different project.
     public static func parse(_ arguments: [String]) throws -> HelperArguments {
-        var project: MCPProjectReference?
-        var storePath: String?
+        var project: String?
+        var socketPath: String?
         var remaining = arguments[...]
         while let flag = remaining.popFirst() {
             switch flag {
             case "--project":
                 guard project == nil else { throw HelperArgumentsError.repeated(flag) }
                 guard let value = remaining.popFirst() else { throw HelperArgumentsError.missingValue(flag) }
-                guard let reference = MCPProjectReference(argument: value) else {
-                    throw HelperArgumentsError.invalidProject
-                }
-                project = reference
-            case "--store-path":
-                guard storePath == nil else { throw HelperArgumentsError.repeated(flag) }
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { throw HelperArgumentsError.invalidProject }
+                project = trimmed
+            case "--socket-path":
+                guard socketPath == nil else { throw HelperArgumentsError.repeated(flag) }
                 guard let value = remaining.popFirst() else { throw HelperArgumentsError.missingValue(flag) }
-                guard value.hasPrefix("/") else { throw HelperArgumentsError.relativeStorePath }
-                storePath = value
+                guard value.hasPrefix("/") else { throw HelperArgumentsError.relativeSocketPath }
+                socketPath = value
             default:
                 throw rejection(of: flag)
             }
         }
-        return HelperArguments(project: project, storePath: storePath)
+        return HelperArguments(project: project, socketPath: socketPath)
     }
 
     /// The error for an argument that is neither flag. A stray positional
     /// argument is not echoed at all, and of a flag only the leading run of
     /// ASCII letters and hyphens is kept, plus an `=` that directly follows
-    /// it, because the rest of `--store-path=<path>`, `--store-path<path>`
+    /// it, because the rest of `--socket-path=<path>`, `--socket-path<path>`
     /// or `-s<path>` may be a local path, and the error is printed on
     /// standard error.
     private static func rejection(of argument: String) -> HelperArgumentsError {
@@ -76,7 +74,7 @@ public enum HelperArgumentsError: Error, Equatable, CustomStringConvertible {
     case missingValue(String)
     case repeated(String)
     case invalidProject
-    case relativeStorePath
+    case relativeSocketPath
 
     public var description: String {
         switch self {
@@ -90,8 +88,8 @@ public enum HelperArgumentsError: Error, Equatable, CustomStringConvertible {
             return "\(flag) given more than once"
         case .invalidProject:
             return "--project expects a project UUID or name"
-        case .relativeStorePath:
-            return "--store-path expects an absolute path"
+        case .relativeSocketPath:
+            return "--socket-path expects an absolute path"
         }
     }
 }

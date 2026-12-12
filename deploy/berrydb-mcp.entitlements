@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements of the berrydb-mcp helper, signed by deploy/sign.sh. The helper
+  only relays bytes between a coding agent and the app's socket, which lives
+  in the application group container, so the App Sandbox with that one group
+  is all it needs. The group is written with the team identifier in front,
+  the form macOS requires outside the Mac App Store.
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>CAJ8TACZKD.dev.berrydb</string>
+	</array>
+</dict>
+</plist>

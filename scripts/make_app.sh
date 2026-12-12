@@ -86,8 +86,8 @@ quiet_install_name_tool() {
 # end user's Mac, and even if they did, hardened runtime's library validation
 # (on by default without entitlement exceptions) refuses to load a dylib not
 # signed by our Developer ID. Embed a real copy into Contents/Frameworks and
-# repoint references at @rpath — release.sh's own `codesign --deep` on the finished
-# app re-signs everything found there with our identity, satisfying library validation.
+# repoint references at @rpath. release.sh then signs every dylib found there
+# with our identity (sign_app in deploy/sign.sh), satisfying library validation.
 # Note: deliberately using `for x in $(cmd)` below, not `cmd | while read`.
 # A pipe puts the loop body in a subshell, and EMBEDDED_FREETDS/
 # EMBEDDED_OPENSSL are set from inside embed_nonsystem_dep — including when
@@ -125,9 +125,9 @@ embed_nonsystem_dep() {
 }
 
 # Embeds every Homebrew dylib the executable $1 links and repoints $1's own
-# references at @rpath. The helper links the same drivers as the main binary,
-# so its pass usually finds every dylib already embedded and only rewrites
-# its references; any dylib only the helper links is embedded here too.
+# references at @rpath. Only the app needs it: the berrydb-mcp helper relays
+# bytes to the app and links system libraries only, which check-size.sh
+# enforces.
 embed_deps_of() {
     local bin="$1"
     local dep deps
@@ -164,7 +164,6 @@ done
 EMBEDDED_FREETDS=0
 EMBEDDED_OPENSSL=0
 embed_deps_of "$APP/Contents/MacOS/BerryDB"
-embed_deps_of "$HELPER"
 embed_deps_of "$APP/Contents/Helpers/psql"
 embed_deps_of "$APP/Contents/Helpers/pg_restore"
 
@@ -368,27 +367,12 @@ PLIST
 # Ensure @loader_path/../Frameworks is in the executable's LC_RPATH so dyld locates embedded frameworks
 quiet_install_name_tool -add_rpath "@loader_path/../Frameworks" "$APP/Contents/MacOS/BerryDB" 2>/dev/null || true
 
-# The helper's @rpath references must resolve to Contents/Frameworks as well.
-# Unlike the line above, a failure here stops packaging: the helper's own
-# rpaths (/usr/lib/swift, @loader_path, the toolchain's) find no libsybdb, so
-# without this one it does not start. Added only when missing, because
-# install_name_tool refuses a duplicate rpath. Called directly rather than
-# through quiet_install_name_tool, whose failing command substitution ends the
-# script under `set -e` before the error is printed.
-if ! otool -l "$HELPER" | grep -qF 'path @executable_path/../Frameworks '; then
-    if ! rpath_output="$(install_name_tool -add_rpath "@executable_path/../Frameworks" "$HELPER" 2>&1)"; then
-        printf '%s\n' "$rpath_output" >&2
-        echo "FAIL: could not add LC_RPATH @executable_path/../Frameworks to $HELPER" >&2
-        exit 1
-    fi
-    if [ -n "$rpath_output" ]; then
-        printf '%s\n' "$rpath_output" | grep -v 'invalidate the code signature' >&2 || true
-    fi
-fi
-
-# The PostgreSQL tools find libpq and OpenSSL the same way the helper finds
-# libsybdb. Their build leaves no rpath of its own, so add it unconditionally
-# and fail packaging otherwise.
+# The PostgreSQL tools' @rpath references must resolve to Contents/Frameworks,
+# where libpq and OpenSSL are embedded above. Their build leaves no rpath of
+# its own, so add it when missing (install_name_tool refuses a duplicate) and
+# fail packaging otherwise: without it they do not start. Called directly
+# rather than through quiet_install_name_tool, whose failing command
+# substitution ends the script under `set -e` before the error is printed.
 for tool in psql pg_restore; do
     if ! otool -l "$APP/Contents/Helpers/$tool" | grep -qF 'path @executable_path/../Frameworks '; then
         if ! rpath_output="$(install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/Contents/Helpers/$tool" 2>&1)"; then

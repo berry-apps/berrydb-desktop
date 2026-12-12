@@ -966,9 +966,10 @@ struct MCPToolCatalogTests {
         let status = object(result)
         #expect(result.isError != true)
         #expect(Set(status.keys) == [
-            "state", "reason", "project", "selected_by", "workspace", "live_reads", "integrity", "connections",
+            "state", "reason", "project", "selected_by", "workspace", "live_reads", "integrity", "connections", "hint",
         ])
         #expect(status["state"]?.stringValue == "selected")
+        #expect(status["hint"]?.isNull == true)
         #expect(status["reason"]?.isNull == true)
         #expect(status["selected_by"]?.stringValue == "working_directory")
         #expect(status["workspace"]?.stringValue == "/work/shop")
@@ -1044,6 +1045,20 @@ struct MCPToolCatalogTests {
         #expect(status["selected_by"]?.isNull == true)
         #expect(status["workspace"]?.stringValue == "/work/app")
         #expect(status["live_reads"]?.stringValue == "not_available")
+    }
+
+    /// The working directory is only the last input to selection, and a
+    /// sandboxed helper may not know it, so a session no folder matches says
+    /// how else to choose a project.
+    @Test func statusTellsHowToChooseAProjectWhenNoFolderMatches() throws {
+        let status = object(try call(.status, nil, context: .unconfigured(.noMatchingProject, workspace: "/work/app")))
+        #expect(status["reason"]?.stringValue == "no_matching_project")
+        #expect(status["hint"]?.stringValue == MCPToolRouter.noMatchingProjectHint)
+        #expect(MCPToolRouter.noMatchingProjectHint.contains("--project <name>"))
+        #expect(MCPToolRouter.noMatchingProjectHint.contains("roots"))
+
+        let ambiguous = object(try call(.status, nil, context: .unconfigured(.ambiguousProjects, workspace: "/work/app")))
+        #expect(ambiguous["hint"]?.isNull == true)
     }
 
     @Test func statusReportsNoWorkspaceForAnExplicitProject() throws {
