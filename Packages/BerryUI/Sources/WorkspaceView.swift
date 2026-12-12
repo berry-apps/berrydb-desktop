@@ -195,13 +195,13 @@ public struct WorkspaceView: View {
  // Graph Explorer are all tabs now, not sheets — see
         // toolTabView.
         #if APP_STORE
-        .onChange(of: purchases.state) { _, state in
-            // A credit moves this device's token to the "topup" plan on the
-            // server. It can land with the License sheet closed (the launch
-            // sweep, an approved Ask to Buy), so the manager this window
-            // shares with the AI panel refreshes here.
-            guard case .credited = state else { return }
-            Task { await license.refreshNow() }
+        .onChange(of: purchases.creditCount) {
+            // The shared controller has refreshed and stored the license
+            // after a credit, which can land with the License sheet closed
+            // (the launch sweep, an approved Ask to Buy). The manager this
+            // window shares with the AI panel reads the stored copy, so one
+            // credit makes one network refresh however many windows are open.
+            license.reloadInstalled()
         }
         .onChange(of: license.status) {
             // A purchase kept while signed out is redeemed once signed in.

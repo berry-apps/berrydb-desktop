@@ -85,11 +85,13 @@ struct AppStoreCreditSection: View {
     static func message(for issue: AppStoreRedeemIssue) -> String {
         switch issue {
         case .signInRequired:
-            L("Sign in with an email address to buy AI credit: start a free trial above. A purchase already made is added after signing in.")
+            L("Sign in with your email address to buy AI credit. A purchase already made is added after signing in.")
         case .emailRequired:
             L("This account has no email address, and AI credit is added to an account by its email address. Sign in with an email address to buy AI credit.")
         case .otherAccount:
             L("This purchase was made by another BerryDB account. Sign in with that account on this Mac to receive the credit.")
+        case .noAccount:
+            L("This purchase is not linked to a BerryDB account, so it cannot be credited automatically. Contact support at info@berryhub.app.")
         case .held:
             L("The purchase is on hold and has not been credited yet. It is credited when it is confirmed. For help, contact info@berryhub.app.")
         case .refunded:
@@ -98,6 +100,8 @@ struct AppStoreCreditSection: View {
             L("This purchase is not an AI credit pack and adds no credit.")
         case .pendingDeletion:
             L("This account is scheduled for deletion and cannot receive credit. Cancel the deletion to receive it.")
+        case .unverified:
+            L("The App Store could not verify this purchase. Contact support if you were charged.")
         case .temporary:
             L("The purchase could not be finished right now. A payment the App Store took is kept and added automatically once BerryDB confirms it.")
         }

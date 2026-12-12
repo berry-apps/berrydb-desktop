@@ -133,7 +133,7 @@ struct AppStoreRedeemTests {
         .error("plan_required", .keep(.signInRequired)),
         .error("email_required", .keep(.emailRequired)),
         .error("account_token_mismatch", .keep(.otherAccount)),
-        .error("account_token_missing", .keep(.otherAccount)),
+        .error("account_token_missing", .keep(.noAccount)),
         .error("held", .keep(.held)),
         .error("unknown_product", .keep(.held)),
         .error("account_pending_deletion", .keep(.pendingDeletion)),

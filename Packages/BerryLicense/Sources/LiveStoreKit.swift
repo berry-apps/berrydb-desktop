@@ -14,7 +14,6 @@ public struct LiveStoreKit: StoreKitPort {
 
     public enum Failure: Error, Equatable {
         case unknownProduct
-        case unverified
     }
 
     public init() {}
@@ -33,14 +32,16 @@ public struct LiveStoreKit: StoreKitPort {
         guard let product = try await Product.products(for: [id]).first else { throw Failure.unknownProduct }
         switch try await product.purchase(options: [.appAccountToken(accountToken)]) {
         case .success(let verification):
-            guard let transaction = Self.verified(verification) else { throw Failure.unverified }
+            guard let transaction = Self.verified(verification) else { throw StorePurchaseError.unverified }
             return .purchased(transaction)
         case .pending:
             return .pending
         case .userCancelled:
             return .cancelled
+        // Reported as a problem rather than a cancel, so a purchase that
+        // went through under a new result type is not shown as abandoned.
         @unknown default:
-            return .cancelled
+            throw StorePurchaseError.unknownResult
         }
     }
 

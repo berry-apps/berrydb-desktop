@@ -410,6 +410,18 @@ public final class LicenseManager {
         error.code == "plan_required"
     }
 
+    /// Re-reads the license file after another manager in this process
+    /// stored a fresh one, such as the App Store controller's refresh after
+    /// a credit. A file that does not verify leaves the current state.
+    public func reloadInstalled() {
+        guard let token = try? String(contentsOf: Self.blobURL(), encoding: .utf8),
+              let verified = try? LicenseBlob.verify(token, publicKey: publicKey),
+              verified.deviceHash == DeviceID.deviceHash()
+        else { return }
+        payload = verified
+        status = Self.status(for: verified)
+    }
+
     // MARK: - Load installed
 
     private func loadInstalled() {

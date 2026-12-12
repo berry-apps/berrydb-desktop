@@ -921,7 +921,9 @@
 "This account is not available. If a deletion is pending for this account, it can be cancelled below." = "Tài khoản này không khả dụng. Nếu tài khoản đang chờ xoá, có thể huỷ yêu cầu xoá ở bên dưới.";
 "Pay-as-you-go AI credit." = "Số dư AI trả theo mức dùng.";
 "BerryDB needs permission to open %@. Choose the file again." = "BerryDB cần quyền mở %@. Hãy chọn lại tệp.";
-"Sign in with an email address to buy AI credit: start a free trial above. A purchase already made is added after signing in." = "Đăng nhập bằng địa chỉ email để nạp tiền dùng AI: bắt đầu dùng thử miễn phí ở trên. Giao dịch đã mua sẽ được cộng sau khi đăng nhập.";
+"Sign in with your email address to buy AI credit. A purchase already made is added after signing in." = "Đăng nhập bằng địa chỉ email để nạp tiền dùng AI. Giao dịch đã mua sẽ được cộng sau khi đăng nhập.";
+"The App Store could not verify this purchase. Contact support if you were charged." = "App Store không xác minh được giao dịch này. Liên hệ bộ phận hỗ trợ nếu đã bị trừ tiền.";
+"This purchase is not linked to a BerryDB account, so it cannot be credited automatically. Contact support at info@berryhub.app." = "Giao dịch này không gắn với tài khoản BerryDB nào nên không thể tự động cộng vào số dư. Liên hệ hỗ trợ tại info@berryhub.app.";
 "This account has no email address, and AI credit is added to an account by its email address. Sign in with an email address to buy AI credit." = "Tài khoản này chưa có địa chỉ email, mà số dư AI được cộng vào tài khoản theo địa chỉ email. Đăng nhập bằng địa chỉ email để nạp tiền dùng AI.";
 "Questions or ideas? Join the BerryDB community." = "Có câu hỏi hoặc ý tưởng? Tham gia cộng đồng BerryDB.";
 "This purchase was made by another BerryDB account. Sign in with that account on this Mac to receive the credit." = "Giao dịch này do một tài khoản BerryDB khác mua. Đăng nhập tài khoản đó trên máy Mac này để nhận số dư.";

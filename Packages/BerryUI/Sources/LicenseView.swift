@@ -122,10 +122,9 @@ struct LicenseView: View {
             await license.syncFromBackend()
         }
         #if APP_STORE
-        .onChange(of: purchases.state) { _, state in
-            // The window refreshes the license itself; the usage bars here
+        .onChange(of: purchases.creditCount) {
+            // The window reloads the license itself; the usage bars here
             // show the new credit without waiting for the next poll.
-            guard case .credited = state else { return }
             Task { await refreshBalance() }
         }
         #endif

@@ -18,7 +18,10 @@ struct AppStoreCreditSectionTests {
     }
 
     @Test func signInRequiredMessageAsksForEmail() {
-        #expect(AppStoreCreditSection.message(for: .signInRequired).contains("email"))
+        let message = AppStoreCreditSection.message(for: .signInRequired)
+        #expect(message.contains("email"))
+        // The trial row it could point to is not shown in every state.
+        #expect(!message.contains("above"))
     }
 
     @Test func refundedAndHeldMessagesNameTheirCause() {
@@ -58,7 +61,9 @@ struct AppStoreCreditStringsTests {
     }
 
     private static let keys = [
-        "Sign in with an email address to buy AI credit: start a free trial above. A purchase already made is added after signing in.",
+        "Sign in with your email address to buy AI credit. A purchase already made is added after signing in.",
+        "The App Store could not verify this purchase. Contact support if you were charged.",
+        "This purchase is not linked to a BerryDB account, so it cannot be credited automatically. Contact support at info@berryhub.app.",
         "This account has no email address, and AI credit is added to an account by its email address. Sign in with an email address to buy AI credit.",
         "Questions or ideas? Join the BerryDB community.",
         "This purchase was made by another BerryDB account. Sign in with that account on this Mac to receive the credit.",

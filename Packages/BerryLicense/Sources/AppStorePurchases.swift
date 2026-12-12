@@ -31,6 +31,14 @@ public struct StoreTransaction: Sendable {
     }
 }
 
+/// A purchase StoreKit completed without a result this app can redeem.
+public enum StorePurchaseError: Error, Equatable, Sendable {
+    /// StoreKit could not verify the signed transaction.
+    case unverified
+    /// A purchase result added to StoreKit after this code was written.
+    case unknownResult
+}
+
 public enum StorePurchaseResult: Sendable {
     case purchased(StoreTransaction)
     /// Waiting for Ask to Buy or Strong Customer Authentication; the
@@ -78,6 +86,10 @@ public final class AppStorePurchases: ObservableObject {
     /// Whether a product request has finished, so an empty `products` can
     /// be told apart from one not asked for yet.
     @Published public private(set) var productsLoaded = false
+    /// Counts credits whose license refresh has finished. It moves on every
+    /// credit, also while `state` already reads `.credited`, so a view that
+    /// watches it reloads the refreshed license once per credit.
+    @Published public private(set) var creditCount = 0
 
     private let store: any StoreKitPort
     private let client: LicenseClient
@@ -88,6 +100,10 @@ public final class AppStorePurchases: ObservableObject {
     /// launch-time sweeps, and a second post would only race the first.
     private var inFlight: [UInt64: Task<AppStoreRedeemOutcome, Never>] = [:]
     private var listener: Task<Void, Never>?
+    /// Kept transactions whose problem has been shown. A kept transaction is
+    /// posted again on every sweep, and repeating its refusal each time
+    /// would bury anything newer.
+    private var shownProblems: Set<UInt64> = []
 
     /// - Parameters:
     ///   - token: the stored device token, nil when signed out. Never the
@@ -159,13 +175,18 @@ public final class AppStorePurchases: ObservableObject {
         let result: StorePurchaseResult
         do {
             result = try await store.purchase(productID, accountToken: accountToken)
+        } catch StorePurchaseError.unverified {
+            state = .problem(.unverified)
+            return
         } catch {
             state = .problem(.temporary)
             return
         }
         switch result {
         case .purchased(let transaction):
-            state = Self.state(for: await redeem(transaction))
+            let outcome = await redeem(transaction)
+            if case .keep = outcome { shownProblems.insert(transaction.id) }
+            state = Self.state(for: outcome)
         case .pending:
             state = .pending
         case .cancelled:
@@ -178,16 +199,19 @@ public final class AppStorePurchases: ObservableObject {
     /// completed while the app was not running.
     /// https://developer.apple.com/documentation/storekit/transaction/unfinished
     public func redeemUnfinished() async {
+        var outcomes: [(id: UInt64, outcome: AppStoreRedeemOutcome)] = []
         for transaction in await store.unfinished() {
-            show(await redeem(transaction))
+            outcomes.append((transaction.id, await redeem(transaction)))
         }
+        showInBackground(outcomes)
     }
 
     /// Redeems transactions StoreKit delivers while the app runs: approved
     /// Ask to Buy purchases, purchases made on another device, and
     /// redeliveries. Apple asks for this listener from launch, or such
-    /// transactions are missed. The listener holds the controller weakly and
-    /// ends with it.
+    /// transactions are missed. The listener holds the controller weakly:
+    /// once the controller is released, it stops at the next delivered
+    /// transaction. The app keeps one controller for its whole run.
     /// https://developer.apple.com/documentation/storekit/transaction/updates
     public func startListening() {
         guard listener == nil else { return }
@@ -196,7 +220,7 @@ public final class AppStorePurchases: ObservableObject {
             for await transaction in updates {
                 guard let self else { return }
                 let outcome = await self.redeem(transaction)
-                await self.show(outcome)
+                await self.showInBackground([(transaction.id, outcome)])
             }
         }
     }
@@ -227,16 +251,36 @@ public final class AppStorePurchases: ObservableObject {
             await transaction.finish()
         }
         if case .credited = outcome {
-            await resync()
+            // The credit is settled; the purchase result is shown without
+            // waiting for the license refresh.
+            Task {
+                await self.resync()
+                self.creditCount += 1
+            }
         }
         return outcome
     }
 
-    /// A background redeem reports its outcome unless a purchase the user
-    /// started is still running, whose own result follows.
-    private func show(_ outcome: AppStoreRedeemOutcome) {
+    /// Outcomes of redeems nobody waits on (launch, sheet open, sign-in,
+    /// `Transaction.updates`). A credit wins over a problem in the same
+    /// batch, and a kept transaction's problem is shown only once. A
+    /// purchase the user started is still running, so its own result
+    /// follows instead.
+    private func showInBackground(_ outcomes: [(id: UInt64, outcome: AppStoreRedeemOutcome)]) {
         guard !isPurchasing else { return }
-        state = Self.state(for: outcome)
+        if let credit = outcomes.first(where: {
+            if case .credited = $0.outcome { true } else if case .alreadyCredited = $0.outcome { true } else { false }
+        }) {
+            state = Self.state(for: credit.outcome)
+            return
+        }
+        for (id, outcome) in outcomes {
+            if case .keep = outcome {
+                guard shownProblems.insert(id).inserted else { continue }
+            }
+            state = Self.state(for: outcome)
+            return
+        }
     }
 
     private static func state(for outcome: AppStoreRedeemOutcome) -> State {

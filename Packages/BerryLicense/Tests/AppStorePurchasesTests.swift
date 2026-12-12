@@ -10,6 +10,7 @@ private final class FakeStore: StoreKitPort, @unchecked Sendable {
     private var _products: [StoreProduct] = []
     private var _productsFail = false
     private var _purchaseResult: StorePurchaseResult = .cancelled
+    private var _purchaseError: (any Error)?
     private var _unfinished: [StoreTransaction] = []
     private var _purchases: [(id: String, accountToken: UUID)] = []
     private var _finished: [UInt64] = []
@@ -26,6 +27,7 @@ private final class FakeStore: StoreKitPort, @unchecked Sendable {
     func setProducts(_ products: [StoreProduct]) { lock.withLock { _products = products } }
     func failProducts() { lock.withLock { _productsFail = true } }
     func setPurchaseResult(_ result: StorePurchaseResult) { lock.withLock { _purchaseResult = result } }
+    func failPurchase(_ error: any Error) { lock.withLock { _purchaseError = error } }
     func setUnfinished(_ transactions: [StoreTransaction]) { lock.withLock { _unfinished = transactions } }
     func deliver(_ transaction: StoreTransaction) { continuation.yield(transaction) }
 
@@ -48,8 +50,9 @@ private final class FakeStore: StoreKitPort, @unchecked Sendable {
     }
 
     func purchase(_ id: String, accountToken: UUID) async throws -> StorePurchaseResult {
-        lock.withLock {
+        try lock.withLock {
             _purchases.append((id, accountToken))
+            if let _purchaseError { throw _purchaseError }
             return _purchaseResult
         }
     }
@@ -64,12 +67,15 @@ private final class FakeServer: @unchecked Sendable {
     private let lock = NSLock()
     private var _redeem: (Int, String) = (200, #"{"status":"credited","balance_micros":4990000}"#)
     private var _redeemDelay: TimeInterval = 0
+    private var _queued: [(Int, String)] = []
     let log = AppStoreRequestLog()
 
     static let accountToken = UUID(uuidString: "6F1C2A52-8D0B-4C1E-9A77-3B5D2E0F4C11")!
 
     func setRedeem(_ status: Int, _ body: String) { lock.withLock { _redeem = (status, body) } }
     func setRedeemDelay(_ seconds: TimeInterval) { lock.withLock { _redeemDelay = seconds } }
+    /// Answers for the next redeems, in order, before the standing answer.
+    func queueRedeems(_ answers: [(Int, String)]) { lock.withLock { _queued += answers } }
 
     var redeems: [AppStoreSeenRequest] { log.requests.filter { $0.path == "/v1/ai/topup/appstore" } }
 
@@ -78,7 +84,9 @@ private final class FakeServer: @unchecked Sendable {
             if path == "/v1/ai/appstore/account-token" {
                 return (200, #"{"token":"\#(Self.accountToken.uuidString.lowercased())"}"#)
             }
-            let (answer, delay) = lock.withLock { (_redeem, _redeemDelay) }
+            let (answer, delay) = lock.withLock {
+                (_queued.isEmpty ? _redeem : _queued.removeFirst(), _redeemDelay)
+            }
             if delay > 0 { Thread.sleep(forTimeInterval: delay) }
             return answer
         }
@@ -93,6 +101,24 @@ private final class TokenBox: @unchecked Sendable {
     var value: String? {
         get { lock.withLock { _value } }
         set { lock.withLock { _value = newValue } }
+    }
+}
+
+/// Holds a resync open until the test releases it.
+@MainActor
+private final class Gate {
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var isOpen = false
+
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        waiters.forEach { $0.resume() }
+        waiters = []
     }
 }
 
@@ -288,9 +314,120 @@ struct AppStorePurchasesTests {
         let purchases = makeController { resyncs.value += 1 }
 
         await purchases.buy("dev.berrydb.app.credit.499")
+        await waitUntil { purchases.creditCount == 1 }
 
         #expect(purchases.state == .credited(capped: false))
         #expect(resyncs.value == 1)
+        #expect(purchases.creditCount == 1)
+    }
+
+    /// The purchase result is shown before the license refresh finishes, and
+    /// `creditCount` moves only once the refreshed license is stored.
+    @Test func theCreditIsShownBeforeTheResyncFinishes() async {
+        store.setPurchaseResult(.purchased(store.transaction(16)))
+        let gate = Gate()
+        let purchases = AppStorePurchases(
+            store: store, client: server.client(), token: { [token] in token.value },
+            resync: { await gate.wait() }
+        )
+
+        await purchases.buy("dev.berrydb.app.credit.499")
+
+        #expect(purchases.state == .credited(capped: false))
+        #expect(purchases.creditCount == 0)
+
+        gate.open()
+        await waitUntil { purchases.creditCount == 1 }
+        #expect(purchases.creditCount == 1)
+    }
+
+    /// A second credit while the state already reads credited still moves
+    /// `creditCount`, so views watching it refresh again.
+    @Test func aBackgroundCreditWhileCreditedIsStillSeen() async {
+        store.setPurchaseResult(.purchased(store.transaction(17)))
+        let purchases = makeController()
+        purchases.startListening()
+
+        await purchases.buy("dev.berrydb.app.credit.499")
+        await waitUntil { purchases.creditCount == 1 }
+        store.deliver(store.transaction(18))
+        await waitUntil { purchases.creditCount == 2 }
+
+        #expect(purchases.state == .credited(capped: false))
+        #expect(purchases.creditCount == 2)
+    }
+
+    /// A sweep that credits one purchase and is refused for another shows
+    /// the credit.
+    @Test func aSweepShowsACreditOverAProblem() async {
+        store.setUnfinished([store.transaction(20), store.transaction(21)])
+        server.queueRedeems([
+            (200, #"{"status":"credited","balance_micros":4990000}"#),
+            (409, #"{"code":"held","message":"The purchase is held for review"}"#),
+        ])
+        let purchases = makeController()
+
+        await purchases.redeemUnfinished()
+
+        #expect(server.redeems.count == 2)
+        #expect(purchases.state == .credited(capped: false))
+        #expect(store.finished == [20])
+    }
+
+    /// A kept purchase is posted on every sweep, but its problem is shown
+    /// only the first time.
+    @Test func aKeptPurchaseShowsItsProblemOnce() async {
+        store.setUnfinished([store.transaction(22)])
+        server.setRedeem(409, #"{"code":"held","message":"The purchase is held for review"}"#)
+        let purchases = makeController()
+
+        await purchases.redeemUnfinished()
+        #expect(purchases.state == .problem(.held))
+
+        store.setPurchaseResult(.cancelled)
+        await purchases.buy("dev.berrydb.app.credit.499")
+        #expect(purchases.state == .idle)
+
+        await purchases.redeemUnfinished()
+        #expect(server.redeems.count == 2)
+        #expect(purchases.state == .idle)
+    }
+
+    /// An explicit purchase always shows its own outcome, even for a
+    /// transaction whose problem a sweep already showed.
+    @Test func aPurchaseShowsItsOwnOutcomeEvenWhenShownBefore() async {
+        let transaction = store.transaction(23)
+        store.setUnfinished([transaction])
+        server.setRedeem(409, #"{"code":"held","message":"The purchase is held for review"}"#)
+        let purchases = makeController()
+        await purchases.redeemUnfinished()
+        store.setPurchaseResult(.cancelled)
+        await purchases.buy("dev.berrydb.app.credit.499")
+        #expect(purchases.state == .idle)
+
+        store.setPurchaseResult(.purchased(transaction))
+        await purchases.buy("dev.berrydb.app.credit.499")
+
+        #expect(purchases.state == .problem(.held))
+    }
+
+    @Test func anUnverifiedPurchaseIsNamedAndNotPosted() async {
+        store.failPurchase(StorePurchaseError.unverified)
+        let purchases = makeController()
+
+        await purchases.buy("dev.berrydb.app.credit.499")
+
+        #expect(purchases.state == .problem(.unverified))
+        #expect(server.redeems.isEmpty)
+    }
+
+    @Test func anUnknownPurchaseResultIsAProblemNotACancel() async {
+        store.failPurchase(StorePurchaseError.unknownResult)
+        let purchases = makeController()
+
+        await purchases.buy("dev.berrydb.app.credit.499")
+
+        #expect(purchases.state == .problem(.temporary))
     }
 
     /// A refund can be reversed, and the reversal is credited on a later
@@ -332,6 +469,7 @@ struct AppStorePurchasesTests {
         )
 
         await purchases.buy("dev.berrydb.app.credit.499")
+        await waitUntil { purchases.creditCount == 1 }
 
         #expect(purchases.state == .credited(capped: false))
         let refreshes = server.log.requests.filter { $0.path == "/v1/licenses/refresh" }

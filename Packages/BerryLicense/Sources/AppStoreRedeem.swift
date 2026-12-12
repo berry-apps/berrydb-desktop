@@ -30,8 +30,11 @@ public enum AppStoreRedeemIssue: Equatable, Sendable, CaseIterable {
     case signInRequired
     /// The account has no email, so the server cannot attach credit to it.
     case emailRequired
-    /// The purchase carries another BerryDB account's token, or none.
+    /// The purchase carries another BerryDB account's token.
     case otherAccount
+    /// The purchase carries no account token, so the server cannot tell
+    /// which account bought it.
+    case noAccount
     /// The server recorded the purchase but holds it for review.
     case held
     /// Apple refunded the purchase.
@@ -42,6 +45,8 @@ public enum AppStoreRedeemIssue: Equatable, Sendable, CaseIterable {
     case pendingDeletion
     /// The server or the network failed; a later attempt can succeed.
     case temporary
+    /// StoreKit could not verify the purchase, so it is never posted.
+    case unverified
 }
 
 /// What to do with a StoreKit transaction after the server answered.
@@ -96,7 +101,10 @@ public enum AppStoreRedeemOutcome: Equatable, Sendable {
             case "email_required": return .keep(.emailRequired)
             // The server records nothing for another account's token, so
             // that account can still redeem the purchase.
-            case "account_token_mismatch", "account_token_missing": return .keep(.otherAccount)
+            case "account_token_mismatch": return .keep(.otherAccount)
+            // Recorded as held by the server; kept so a later delivery can
+            // still be credited once support resolves it.
+            case "account_token_missing": return .keep(.noAccount)
             // A held purchase is released to its buyer when the same
             // transaction is posted again after the refusal stops applying.
             case "held", "unknown_product": return .keep(.held)
