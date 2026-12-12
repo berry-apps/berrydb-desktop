@@ -507,6 +507,7 @@ let package = Package(
             dependencies: [
                 "BerryTunnel", "BerryDriverKit", "BerryDriverTestKit",
                 "BerryDriverPostgres",
+                .product(name: "Citadel", package: "Citadel"),
             ],
             path: "Packages/BerryTunnel/Tests"
         ),
