@@ -150,16 +150,78 @@ productbuild --component "$APP" /Applications --sign "$APPSTORE_INSTALLER_IDENTI
 # (`man pkgutil`, --check-signature).
 pkgutil --check-signature "$PKG"
 
-# The password is read by altool from the environment variable that holds it
-# (`xcrun altool --help`, "-p @env:<variable>"), so it never appears in the
-# process list.
+# run_altool <altool arguments…> runs altool with JSON output and fails
+# unless the exit status is 0, stdout is a JSON object and it lists no
+# product-errors; a validation must also report a success-message. The exit
+# status alone is not enough: `xcrun altool --validate-app` from Xcode 26.3
+# exited 0 after reporting five "Validation failed (409) Missing Bundle
+# Identifier" errors, and the run went on as if the package were valid. An
+# upload is not held to the success-message test: judging a successful
+# upload failed costs a red run and, on rerun, a second build (the workflow
+# gives each attempt its own build number, run_number * 100 + run_attempt),
+# and a local re-run with the same build number is refused by App Store
+# Connect as a duplicate version. A failed upload therefore points at App
+# Store Connect before any re-run.
+#
+# The key names are those in the altool binary of Xcode 27.2 (`strings`:
+# success-message, product-errors, warnings, tool-version). Failures before
+# App Store Connect answers (an unreadable package, a missing password
+# variable, refused credentials) were observed to exit 1 with nothing on
+# stdout. The JSON of a rejected package was not reproduced locally, so any
+# output this cannot read stops the run too, with that output printed.
+# stdout holds no secret: altool reads the password from the environment
+# variable named after @env: (`xcrun altool --help`), so it appears in
+# neither the process list nor the output. stderr goes to the terminal.
+run_altool() {
+  local action="$1" out status=0 verdict
+  out="$(xcrun altool "$@" --output-format json)" || status=$?
+  printf '%s\n' "$out"
+  if [ "$status" -ne 0 ]; then
+    [ "$action" = --upload-package ] && upload_hint
+    fail "altool ${action} exited with status ${status}"
+  fi
+  verdict="$(python3 -I -c '
+import json, sys
+need_success = sys.argv[1] == "--validate-app"
+try:
+    result = json.loads(sys.stdin.read())
+except ValueError:
+    print("its output is not JSON")
+    sys.exit(0)
+if not isinstance(result, dict):
+    print("its output is not a JSON object")
+    sys.exit(0)
+errors = result.get("product-errors")
+if errors not in (None, []):
+    if isinstance(errors, list):
+        print("App Store Connect reported %d product error(s)" % len(errors))
+    else:
+        print("its product-errors entry is not a list")
+    sys.exit(0)
+if need_success and not result.get("success-message"):
+    print("its output has no success-message")
+    sys.exit(0)
+print("ok")
+' "$action" <<<"$out")" || verdict="python3 could not read it"
+  if [ "$verdict" != ok ]; then
+    [ "$action" = --upload-package ] && upload_hint
+    fail "altool ${action} failed: ${verdict}"
+  fi
+}
+
+# Called when an upload fails: the package may have reached App Store Connect
+# even so, and re-running with the same build number would be refused.
+upload_hint() {
+  echo "note: check App Store Connect for build ${BUILD} of v${VERSION} before re-running" >&2
+}
+
 echo "▸ Validating ${PKG} with App Store Connect…"
-xcrun altool --validate-app -f "$PKG" -t macos -u "$APPLE_ID" -p @env:APP_SPEC_PASSWORD
+run_altool --validate-app -f "$PKG" -t macos -u "$APPLE_ID" -p @env:APP_SPEC_PASSWORD
 
 if [ "$UPLOAD" = 1 ]; then
   echo "▸ Uploading ${PKG} to App Store Connect…"
   # 6846260629 is the app's Apple ID in App Store Connect.
-  xcrun altool --upload-package "$PKG" -t macos --apple-id 6846260629 \
+  run_altool --upload-package "$PKG" -t macos --apple-id 6846260629 \
     --bundle-id dev.berrydb.app --bundle-version "$BUILD" \
     --bundle-short-version-string "$VERSION" \
     -u "$APPLE_ID" -p @env:APP_SPEC_PASSWORD

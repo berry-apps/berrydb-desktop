@@ -139,7 +139,14 @@ printf 'Package "%s":\n   Status: signed by a developer certificate issued by Ap
 STUB
 
   # xcrun altool: records its arguments and whether the password reached it
-  # through the environment; FAKE_VALIDATE_FAILS makes validation fail.
+  # through the environment, and prints JSON with the keys the altool binary
+  # of Xcode 27.2 contains. FAKE_VALIDATE_FAILS makes validation exit 1 with
+  # nothing on stdout, as altool does when it fails before App Store Connect
+  # answers; FAKE_UPLOAD_FAILS does the same for the upload.
+  # FAKE_VALIDATE_REJECTED and FAKE_UPLOAD_REJECTED make it exit 0
+  # with product-errors, as altool --validate-app from Xcode 26.3 did for a
+  # package App Store Connect rejected. FAKE_VALIDATE_OUTPUT and
+  # FAKE_UPLOAD_OUTPUT replace the validation and upload output.
   stub "$dir" xcrun <<'STUB'
 #!/bin/bash
 echo "xcrun $* [password in env: $([ -n "${APP_SPEC_PASSWORD:-}" ] && echo yes || echo no)]" >> "$CALLS"
@@ -147,7 +154,22 @@ case "$*" in
   "--sdk macosx --show-sdk-version") echo 26.2; exit 0 ;;
   "--sdk macosx --show-sdk-build-version") echo 25C57; exit 0 ;;
 esac
-case " $* " in *" --validate-app "*) [ -n "${FAKE_VALIDATE_FAILS:-}" ] && exit 1 ;; esac
+echo "Running altool at path '/fixture/altool'..." >&2
+rejected='{"tool-version":"9.9 (1)","os-version":"26.0.0","product-errors":[{"code":409,"message":"Validation failed (409)","user-info":{"NSLocalizedFailureReason":"Missing Bundle Identifier."}}]}'
+case " $* " in
+  *" --validate-app "*)
+    [ -n "${FAKE_VALIDATE_FAILS:-}" ] && exit 1
+    [ -n "${FAKE_VALIDATE_REJECTED:-}" ] && { echo "$rejected"; exit 0; }
+    [ -n "${FAKE_VALIDATE_OUTPUT+set}" ] && { echo "$FAKE_VALIDATE_OUTPUT"; exit 0; }
+    echo '{"tool-version":"9.9 (1)","os-version":"26.0.0","success-message":"No errors validating archive."}'
+    ;;
+  *" --upload-package "*)
+    [ -n "${FAKE_UPLOAD_FAILS:-}" ] && exit 1
+    [ -n "${FAKE_UPLOAD_REJECTED:-}" ] && { echo "$rejected"; exit 0; }
+    [ -n "${FAKE_UPLOAD_OUTPUT+set}" ] && { echo "$FAKE_UPLOAD_OUTPUT"; exit 0; }
+    echo '{"tool-version":"9.9 (1)","os-version":"26.0.0","success-message":"No errors uploading archive."}'
+    ;;
+esac
 exit 0
 STUB
 
@@ -261,7 +283,7 @@ VALIDATE="$(grep -n '^xcrun altool --validate-app ' "$D/calls.log" | cut -d: -f1
   && [ "$LAST_SIGN" -lt "$PRODUCTBUILD" ] && [ "$PRODUCTBUILD" -lt "$PKGUTIL" ] && [ "$PKGUTIL" -lt "$VALIDATE" ] \
   && pass "signs, then packages, then checks the package signature, then validates" \
   || fail "signs, then packages, then checks the package signature, then validates" "$(cat "$D/calls.log")"
-grep -qF "xcrun altool --validate-app -f dist/BerryDB-1.2.0.pkg -t macos -u release@example.com -p @env:APP_SPEC_PASSWORD [password in env: yes]" "$D/calls.log" \
+grep -qF "xcrun altool --validate-app -f dist/BerryDB-1.2.0.pkg -t macos -u release@example.com -p @env:APP_SPEC_PASSWORD --output-format json [password in env: yes]" "$D/calls.log" \
   && pass "validates the package, reading the password from the environment" \
   || fail "validates the package, reading the password from the environment" "$(calls "$D" xcrun)"
 grep -qF "$SECRET" "$D/calls.log" "$D/out" \
@@ -318,7 +340,7 @@ if run_store "$D" BERRYDB_UPLOAD=1 -- 1.2.0 4201; then
 else
   fail "uploadOnlyWhenRequested: an upload run succeeds" "$(cat "$D/out")"
 fi
-grep -qF "xcrun altool --upload-package dist/BerryDB-1.2.0.pkg -t macos --apple-id 6846260629 --bundle-id dev.berrydb.app --bundle-version 4201 --bundle-short-version-string 1.2.0 -u release@example.com -p @env:APP_SPEC_PASSWORD [password in env: yes]" "$D/calls.log" \
+grep -qF "xcrun altool --upload-package dist/BerryDB-1.2.0.pkg -t macos --apple-id 6846260629 --bundle-id dev.berrydb.app --bundle-version 4201 --bundle-short-version-string 1.2.0 -u release@example.com -p @env:APP_SPEC_PASSWORD --output-format json [password in env: yes]" "$D/calls.log" \
   && pass "uploadOnlyWhenRequested: BERRYDB_UPLOAD=1 uploads the package with its version and build number" \
   || fail "uploadOnlyWhenRequested: BERRYDB_UPLOAD=1 uploads the package with its version and build number" "$(calls "$D" xcrun)"
 VALIDATE="$(grep -n -- '--validate-app' "$D/calls.log" | cut -d: -f1)"
@@ -332,6 +354,36 @@ run_store "$D" BERRYDB_UPLOAD=1 FAKE_VALIDATE_FAILS=1 -- 1.2.0 4201 \
   || { grep -q -- "--upload-package" "$D/calls.log" \
     && fail "uploadOnlyWhenRequested: a package that fails validation is not uploaded" "$(calls "$D" xcrun)" \
     || pass "uploadOnlyWhenRequested: a package that fails validation is not uploaded"; }
+# --- rejectedValidationFails: altool exits 0, but its JSON lists product
+# errors; the run must fail and upload nothing.
+D="$TMP/rejected"; make_sandbox "$D"
+run_store "$D" BERRYDB_UPLOAD=1 FAKE_VALIDATE_REJECTED=1 -- 1.2.0 4201 \
+  && fail "rejectedValidationFails: product errors with exit status 0 stop the run" "the run succeeded" \
+  || { grep -q "product error" "$D/out" && grep -qF "Missing Bundle Identifier" "$D/out" \
+    && ! grep -q -- "--upload-package" "$D/calls.log" \
+    && pass "rejectedValidationFails: product errors with exit status 0 stop the run" \
+    || fail "rejectedValidationFails: product errors with exit status 0 stop the run" "$(cat "$D/out"; calls "$D" xcrun)"; }
+for fake in FAKE_UPLOAD_REJECTED=1 FAKE_UPLOAD_FAILS=1 "FAKE_UPLOAD_OUTPUT=not json"; do
+  D="$TMP/badupload"; rm -rf "$D"; make_sandbox "$D"
+  run_store "$D" BERRYDB_UPLOAD=1 "$fake" -- 1.2.0 4201 \
+    && fail "rejectedValidationFails: upload with $fake fails and points at App Store Connect" "the run succeeded" \
+    || { grep -q "altool --upload-package" "$D/out" && ! grep -q "Uploaded" "$D/out" \
+      && grep -qF "check App Store Connect for build 4201" "$D/out" \
+      && pass "rejectedValidationFails: upload with $fake fails and points at App Store Connect" \
+      || fail "rejectedValidationFails: upload with $fake fails and points at App Store Connect" "$(cat "$D/out")"; }
+done
+for output in "not json" '["a list"]' '{"tool-version":"9.9 (1)"}' '{"success-message":"ok","product-errors":"x"}'; do
+  D="$TMP/unreadable"; rm -rf "$D"; make_sandbox "$D"
+  run_store "$D" BERRYDB_UPLOAD=1 FAKE_VALIDATE_OUTPUT="$output" -- 1.2.0 4201 \
+    && fail "rejectedValidationFails: validation output '$output' stops the run" "the run succeeded" \
+    || { grep -q "altool --validate-app failed" "$D/out" && ! grep -q -- "--upload-package" "$D/calls.log" \
+      && pass "rejectedValidationFails: validation output '$output' stops the run" \
+      || fail "rejectedValidationFails: validation output '$output' stops the run" "$(cat "$D/out")"; }
+done
+grep -qF "No errors validating archive." "$TMP/upload/out" \
+  && pass "rejectedValidationFails: the altool output is printed" \
+  || fail "rejectedValidationFails: the altool output is printed" "$(cat "$TMP/upload/out")"
+
 D="$TMP/true"; make_sandbox "$D"
 run_store "$D" BERRYDB_UPLOAD=true -- 1.2.0 4201 \
   && fail "uploadOnlyWhenRequested: BERRYDB_UPLOAD other than 0 or 1 is refused" "the run succeeded" \
