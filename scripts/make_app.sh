@@ -7,12 +7,16 @@
 set -eu
 
 CONFIG="${1:-release}"
-BIN=".build/${CONFIG}/BerryApp"
+# SwiftPM scratch path the binaries were built into. The App Store build
+# needs its own: flipping BERRYDB_APP_STORE in an existing .build left
+# BerryApp linked against the Sparkle.framework from the earlier build.
+BUILD_ROOT="${BERRYDB_BUILD_DIR:-.build}"
+BIN="${BUILD_ROOT}/${CONFIG}/BerryApp"
 # The stdio MCP server coding agents launch. The settings pane offers agent
 # setup only when it finds this executable at Contents/Helpers/berrydb-mcp, so
 # a bundle without it ships a pane that cannot connect any agent; it is
 # required for every configuration.
-HELPER_BIN=".build/${CONFIG}/berrydb-mcp"
+HELPER_BIN="${BUILD_ROOT}/${CONFIG}/berrydb-mcp"
 APP="dist/BerryDB.app"
 HELPER="$APP/Contents/Helpers/berrydb-mcp"
 
@@ -177,12 +181,12 @@ fi
 
 # SPM resource bundles (localization etc.) must ship inside the app —
 # Bundle.module falls back to the main bundle's Resources dir.
-for bundle in "$BIN_DIR"/*.bundle ".build/${CONFIG}"/*.bundle; do
+for bundle in "$BIN_DIR"/*.bundle "${BUILD_ROOT}/${CONFIG}"/*.bundle; do
     [ -d "$bundle" ] && cp -R "$bundle" "$APP/Contents/Resources/" 2>/dev/null || true
 done
 
 # Dynamic frameworks (e.g. Sparkle.framework) must ship inside Contents/Frameworks/
-for fw in "$BIN_DIR"/*.framework ".build/${CONFIG}"/*.framework; do
+for fw in "$BIN_DIR"/*.framework "${BUILD_ROOT}/${CONFIG}"/*.framework; do
     [ -d "$fw" ] && cp -R "$fw" "$APP/Contents/Frameworks/" 2>/dev/null || true
 done
 
@@ -208,6 +212,20 @@ if [ -f "$ICNS" ]; then
     ICON_KEY="    <key>CFBundleIconFile</key><string>AppIcon</string>"
 else
     echo "note: no app icon (add deploy/AppIcon.icns or deploy/icon-1024.png)" >&2
+fi
+
+# The App Store variant ships no updater: a Sparkle key would only be a
+# misconfigured release environment leaking into it, so refuse it, and fail if
+# any Sparkle.framework reached the bundle.
+if [ "${BERRYDB_APP_STORE:-}" = 1 ]; then
+    if [ -n "$SU_PUBLIC_ED_KEY" ]; then
+        echo "error: SU_PUBLIC_ED_KEY is set, but the App Store build has no updater" >&2
+        exit 1
+    fi
+    if [ -e "$APP/Contents/Frameworks/Sparkle.framework" ]; then
+        echo "error: Sparkle.framework was copied into the App Store bundle; build with BERRYDB_APP_STORE=1 from a clean scratch path" >&2
+        exit 1
+    fi
 fi
 
 # Sparkle keys only when a public key is provided (a real release build).
@@ -265,6 +283,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key><string>${VERSION}</string>
     <key>CFBundleVersion</key><string>${BUILD}</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>CFBundleDocumentTypes</key>
