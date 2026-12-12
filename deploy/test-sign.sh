@@ -186,6 +186,20 @@ case "$OUT" in
   *) fail "the refusal names the file" "$OUT" ;;
 esac
 
+# A bundle with no Contents/Frameworks must not end a `set -euo pipefail`
+# caller silently: release.sh runs that way, and a bare `find` on a missing
+# directory exits 1.
+BARE="$TMP/Bare.app"
+mkdir -p "$BARE/Contents/MacOS" "$BARE/Contents/Helpers"
+cp "$APP/Contents/Info.plist" "$BARE/Contents/Info.plist"
+build_exe "$BARE/Contents/MacOS/BerryDB"
+build_exe "$BARE/Contents/Helpers/berrydb-mcp"
+OUT="$(cd "$ROOT" && bash -c 'set -euo pipefail; . deploy/sign.sh; sign_app "$1" -; echo signed' _ "$BARE" 2>&1)" && CODE=0 || CODE=$?
+case "$CODE:$OUT" in
+  0:*signed*|[1-9]*:*✗*) pass "a bundle without Contents/Frameworks is signed or refused with a message" ;;
+  *) fail "a bundle without Contents/Frameworks is signed or refused with a message" "exit=$CODE output=$OUT" ;;
+esac
+
 echo
 if [ "$FAILURES" -eq 0 ]; then
   echo "All sign.sh tests passed."

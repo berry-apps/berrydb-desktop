@@ -24,10 +24,15 @@ sign_app() {
   #    signature packaging left on it. A bundle other than Sparkle's has no
   #    signing order here, so it stops the signing instead of being signed
   #    file by file, which would leave its own seal invalid.
-  local other
-  other="$(find "$app/Contents/Frameworks" -mindepth 1 -maxdepth 1 \
-    \( -name '*.framework' -o -name '*.app' -o -name '*.xpc' -o -name '*.bundle' \) \
-    ! -name Sparkle.framework 2>/dev/null)"
+  # A bundle without Contents/Frameworks has nothing to sign here; without
+  # this guard `find` exits 1 and `set -e` in the caller ends the release
+  # with no message.
+  local other=""
+  if [ -d "$app/Contents/Frameworks" ]; then
+    other="$(find "$app/Contents/Frameworks" -mindepth 1 -maxdepth 1 \
+      \( -name '*.framework' -o -name '*.app' -o -name '*.xpc' -o -name '*.bundle' \) \
+      ! -name Sparkle.framework)"
+  fi
   if [ -n "$other" ]; then
     echo "✗ no signing order for ${other#"$app"/} in Contents/Frameworks" >&2
     return 1
@@ -41,7 +46,7 @@ sign_app() {
   for item in "$app"/Contents/Helpers/*; do
     [ -f "$item" ] || continue
     [ "$(basename "$item")" = berrydb-mcp ] && continue
-    "${sign[@]}" "$item"
+    "${sign[@]}" "$item" || return 1
   done
 
   # 3. Sparkle, in the order the "Code Signing" section of its documentation
