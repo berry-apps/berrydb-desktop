@@ -39,9 +39,9 @@ trap 'rm -f "$LIST" "$IDS"' EXIT
 # App Store Connect rejects a package in which any nested bundle's Info.plist
 # lacks CFBundleIdentifier ("Validation failed (409) Missing Bundle
 # Identifier" from `xcrun altool --validate-app`), so every nested bundle must
-# carry one, and no two may share it. The Info.plist sits in Contents/ (app,
-# plug-in and Xcode-built resource bundles), in Resources/ (a framework), or
-# at the root (a SwiftPM resource bundle).
+# carry a valid one, and no two may share it. The Info.plist sits in Contents/
+# (app, plug-in and Xcode-built resource bundles), in Resources/ (a
+# framework), or at the root (a SwiftPM resource bundle).
 for dir in Resources Frameworks PlugIns; do
     [ -d "$APP/Contents/$dir" ] || continue
     find "$APP/Contents/$dir" -type d \( -name '*.bundle' -o -name '*.framework' \
@@ -61,6 +61,11 @@ while IFS= read -r b; do
         problem "$rel has no CFBundleIdentifier in its Info.plist"
         continue
     fi
+    # Only A-Z, a-z, 0-9, period and hyphen are allowed
+    # (https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleidentifier).
+    case "$nested_id" in
+        *[!A-Za-z0-9.-]*) problem "$rel has CFBundleIdentifier '$nested_id' with characters other than A-Z, a-z, 0-9, period and hyphen" ;;
+    esac
     echo "$nested_id" >> "$IDS"
 done < "$LIST"
 DUPLICATES="$(sort "$IDS" | uniq -d)"

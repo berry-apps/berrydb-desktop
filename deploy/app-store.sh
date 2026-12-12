@@ -156,9 +156,12 @@ pkgutil --check-signature "$PKG"
 # status alone is not enough: `xcrun altool --validate-app` from Xcode 26.3
 # exited 0 after reporting five "Validation failed (409) Missing Bundle
 # Identifier" errors, and the run went on as if the package were valid. An
-# upload is not held to the success-message test, because a successful
-# upload judged failed would be retried with a build number App Store
-# Connect already holds.
+# upload is not held to the success-message test: judging a successful
+# upload failed costs a red run and, on rerun, a second build (the workflow
+# gives each attempt its own build number, run_number * 100 + run_attempt),
+# and a local re-run with the same build number is refused by App Store
+# Connect as a duplicate version. A failed upload therefore points at App
+# Store Connect before any re-run.
 #
 # The key names are those in the altool binary of Xcode 27.2 (`strings`:
 # success-message, product-errors, warnings, tool-version). Failures before
@@ -173,7 +176,10 @@ run_altool() {
   local action="$1" out status=0 verdict
   out="$(xcrun altool "$@" --output-format json)" || status=$?
   printf '%s\n' "$out"
-  [ "$status" -eq 0 ] || fail "altool ${action} exited with status ${status}"
+  if [ "$status" -ne 0 ]; then
+    [ "$action" = --upload-package ] && upload_hint
+    fail "altool ${action} exited with status ${status}"
+  fi
   verdict="$(python3 -I -c '
 import json, sys
 need_success = sys.argv[1] == "--validate-app"
@@ -196,8 +202,17 @@ if need_success and not result.get("success-message"):
     print("its output has no success-message")
     sys.exit(0)
 print("ok")
-' "$action" <<<"$out")" || fail "cannot read the output of altool ${action} (python3 failed)"
-  [ "$verdict" = ok ] || fail "altool ${action} failed: ${verdict}"
+' "$action" <<<"$out")" || verdict="python3 could not read it"
+  if [ "$verdict" != ok ]; then
+    [ "$action" = --upload-package ] && upload_hint
+    fail "altool ${action} failed: ${verdict}"
+  fi
+}
+
+# Called when an upload fails: the package may have reached App Store Connect
+# even so, and re-running with the same build number would be refused.
+upload_hint() {
+  echo "note: check App Store Connect for build ${BUILD} of v${VERSION} before re-running" >&2
 }
 
 echo "▸ Validating ${PKG} with App Store Connect…"

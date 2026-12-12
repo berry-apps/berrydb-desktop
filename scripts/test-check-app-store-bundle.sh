@@ -122,6 +122,10 @@ add_resource_bundle One "    <key>CFBundleIdentifier</key><string>dev.berrydb.ap
 add_resource_bundle Two "    <key>CFBundleIdentifier</key><string>dev.berrydb.app.resources.same</string>"
 run_case "two bundles sharing an identifier fail" 1 "share a CFBundleIdentifier: dev.berrydb.app.resources.same"
 
+make_clean_bundle
+add_resource_bundle BerryDB_BerryUI "    <key>CFBundleIdentifier</key><string>dev.berrydb.app.resources.BerryDB_BerryUI</string>"
+run_case "identifier with an underscore fails" 1 "characters other than A-Z"
+
 if [ "$FAILURES" -ne 0 ]; then
     echo "$FAILURES failure(s)"
     exit 1

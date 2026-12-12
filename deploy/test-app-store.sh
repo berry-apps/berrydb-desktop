@@ -142,10 +142,11 @@ STUB
   # through the environment, and prints JSON with the keys the altool binary
   # of Xcode 27.2 contains. FAKE_VALIDATE_FAILS makes validation exit 1 with
   # nothing on stdout, as altool does when it fails before App Store Connect
-  # answers. FAKE_VALIDATE_REJECTED and FAKE_UPLOAD_REJECTED make it exit 0
+  # answers; FAKE_UPLOAD_FAILS does the same for the upload.
+  # FAKE_VALIDATE_REJECTED and FAKE_UPLOAD_REJECTED make it exit 0
   # with product-errors, as altool --validate-app from Xcode 26.3 did for a
-  # package App Store Connect rejected. FAKE_VALIDATE_OUTPUT replaces the
-  # validation output.
+  # package App Store Connect rejected. FAKE_VALIDATE_OUTPUT and
+  # FAKE_UPLOAD_OUTPUT replace the validation and upload output.
   stub "$dir" xcrun <<'STUB'
 #!/bin/bash
 echo "xcrun $* [password in env: $([ -n "${APP_SPEC_PASSWORD:-}" ] && echo yes || echo no)]" >> "$CALLS"
@@ -163,7 +164,9 @@ case " $* " in
     echo '{"tool-version":"9.9 (1)","os-version":"26.0.0","success-message":"No errors validating archive."}'
     ;;
   *" --upload-package "*)
+    [ -n "${FAKE_UPLOAD_FAILS:-}" ] && exit 1
     [ -n "${FAKE_UPLOAD_REJECTED:-}" ] && { echo "$rejected"; exit 0; }
+    [ -n "${FAKE_UPLOAD_OUTPUT+set}" ] && { echo "$FAKE_UPLOAD_OUTPUT"; exit 0; }
     echo '{"tool-version":"9.9 (1)","os-version":"26.0.0","success-message":"No errors uploading archive."}'
     ;;
 esac
@@ -360,12 +363,15 @@ run_store "$D" BERRYDB_UPLOAD=1 FAKE_VALIDATE_REJECTED=1 -- 1.2.0 4201 \
     && ! grep -q -- "--upload-package" "$D/calls.log" \
     && pass "rejectedValidationFails: product errors with exit status 0 stop the run" \
     || fail "rejectedValidationFails: product errors with exit status 0 stop the run" "$(cat "$D/out"; calls "$D" xcrun)"; }
-D="$TMP/rejectedupload"; make_sandbox "$D"
-run_store "$D" BERRYDB_UPLOAD=1 FAKE_UPLOAD_REJECTED=1 -- 1.2.0 4201 \
-  && fail "rejectedValidationFails: an upload with product errors fails" "the run succeeded" \
-  || { grep -q "altool --upload-package failed" "$D/out" && ! grep -q "Uploaded" "$D/out" \
-    && pass "rejectedValidationFails: an upload with product errors fails" \
-    || fail "rejectedValidationFails: an upload with product errors fails" "$(cat "$D/out")"; }
+for fake in FAKE_UPLOAD_REJECTED=1 FAKE_UPLOAD_FAILS=1 "FAKE_UPLOAD_OUTPUT=not json"; do
+  D="$TMP/badupload"; rm -rf "$D"; make_sandbox "$D"
+  run_store "$D" BERRYDB_UPLOAD=1 "$fake" -- 1.2.0 4201 \
+    && fail "rejectedValidationFails: upload with $fake fails and points at App Store Connect" "the run succeeded" \
+    || { grep -q "altool --upload-package" "$D/out" && ! grep -q "Uploaded" "$D/out" \
+      && grep -qF "check App Store Connect for build 4201" "$D/out" \
+      && pass "rejectedValidationFails: upload with $fake fails and points at App Store Connect" \
+      || fail "rejectedValidationFails: upload with $fake fails and points at App Store Connect" "$(cat "$D/out")"; }
+done
 for output in "not json" '["a list"]' '{"tool-version":"9.9 (1)"}' '{"success-message":"ok","product-errors":"x"}'; do
   D="$TMP/unreadable"; rm -rf "$D"; make_sandbox "$D"
   run_store "$D" BERRYDB_UPLOAD=1 FAKE_VALIDATE_OUTPUT="$output" -- 1.2.0 4201 \

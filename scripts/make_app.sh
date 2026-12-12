@@ -227,19 +227,19 @@ done
 # no CFBundleIdentifier ("Validation failed (409) Missing Bundle Identifier",
 # reported by `xcrun altool --validate-app` from Xcode 26.3 for each of the
 # app's resource bundles). The bundle's shape depends on the build system.
-# SwiftPM's native build system writes a flat bundle whose root Info.plist
-# has only CFBundleDevelopmentRegion, the kind App Store Connect rejected.
-# Swift Build, the default of `swift build` in Swift 6.4 (`swift build
-# --help`, Xcode 27.2), writes Contents/Info.plist with an identifier, the
-# package type and the name, and signs the bundle ad hoc. Both observed with
-# `swift build` of this package on Xcode 27.2, the first with
-# `--build-system native`; that build also leaves the bundles holding only
-# a privacy manifest (GRDB's aside) without any Info.plist. A bundle without
-# an identifier, or without an Info.plist, gets those keys here: an
-# identifier under the app's own, the bundle package type, the dictionary
-# version and its name. A bundle that has an identifier is left
-# untouched, since editing its Info.plist would break the signature it
-# carries.
+# SwiftPM's native build system writes a flat bundle whose root Info.plist has
+# only CFBundleDevelopmentRegion, the kind App Store Connect rejected. Swift
+# Build, the default of `swift build` in Swift 6.4 (`swift build --help`,
+# Xcode 27.2), writes Contents/Info.plist with an identifier, the package type
+# and the name, and signs the bundle ad hoc. Both observed with `swift build`
+# of this package on Xcode 27.2, the first with `--build-system native`. That
+# build also leaves without any Info.plist the bundles whose only resource is
+# a privacy manifest, such as those of swift-crypto and swift-nio; GRDB's
+# bundle holds one as well but gets an Info.plist. A bundle without an
+# identifier, or without an Info.plist, gets those keys here: an identifier
+# under the app's own, the bundle package type, the dictionary version and its
+# name. A bundle that has an identifier is left untouched, since editing its
+# Info.plist would break the signature it carries.
 #
 # Bundle identifiers allow only A-Z, a-z, 0-9, period and hyphen
 # (https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleidentifier),
