@@ -138,11 +138,14 @@ struct MCPLiveReadServiceTests {
         // query: an agent must not shorten its SQL to fix a network problem.
         #expect(error == .openTimedOut(seconds: 1))
         #expect(error?.description == "BerryDB could not open a connection to this database within 1 seconds.")
-        // Without the open budget the 30 s request limit would apply. A fully
-        // loaded parallel run of the whole suite has delayed this 200 ms
-        // deadline by 8 s, so the bound only separates the two; the reported
-        // seconds above show which limit fired.
-        #expect(waited < .seconds(25))
+        // Without the open budget the 30 s request limit would apply, and that
+        // limit reports a different error, so the equality checks above are
+        // what show the open budget fired. This bound only catches a hang.
+        // The whole suite runs in parallel on shared CI runners, where this
+        // 200 ms deadline has been observed to fire after 8 s and then after
+        // 29 s, so the bound sits well above that and below the 60 s guards
+        // used for the cleanup below.
+        #expect(waited < .seconds(55))
         // The abandoned request still closes what it opens once the open returns.
         await gate.open()
         let tracker = harness.tracker
