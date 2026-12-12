@@ -81,14 +81,18 @@ codesign --verify --strict --verbose=2 "$APP"
 # never ran the TeamIdentifier check below against a signature that should
 # pass. Checked here so a change to the sign step fails the release, naming
 # the helper, before a notarization round-trip.
-HELPER_SIGNATURE="$(codesign -dvv "$APP/Contents/Helpers/berrydb-mcp" 2>&1)" \
-  || { echo "✗ cannot read the signature of Contents/Helpers/berrydb-mcp" >&2; exit 1; }
-grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' <<<"$HELPER_SIGNATURE" \
-  || { echo "✗ Contents/Helpers/berrydb-mcp is not signed with the hardened runtime" >&2; exit 1; }
-grep -q '^Timestamp=' <<<"$HELPER_SIGNATURE" \
-  || { echo "✗ Contents/Helpers/berrydb-mcp carries no secure timestamp" >&2; exit 1; }
-grep -qxF "TeamIdentifier=${APPLE_TEAM_ID}" <<<"$HELPER_SIGNATURE" \
-  || { echo "✗ Contents/Helpers/berrydb-mcp is not signed by APPLE_TEAM_ID" >&2; exit 1; }
+# The bundled psql and pg_restore sit in the same directory and are covered
+# by the same --deep sign, so they get the same check.
+for helper in berrydb-mcp psql pg_restore; do
+  HELPER_SIGNATURE="$(codesign -dvv "$APP/Contents/Helpers/$helper" 2>&1)" \
+    || { echo "✗ cannot read the signature of Contents/Helpers/$helper" >&2; exit 1; }
+  grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' <<<"$HELPER_SIGNATURE" \
+    || { echo "✗ Contents/Helpers/$helper is not signed with the hardened runtime" >&2; exit 1; }
+  grep -q '^Timestamp=' <<<"$HELPER_SIGNATURE" \
+    || { echo "✗ Contents/Helpers/$helper carries no secure timestamp" >&2; exit 1; }
+  grep -qxF "TeamIdentifier=${APPLE_TEAM_ID}" <<<"$HELPER_SIGNATURE" \
+    || { echo "✗ Contents/Helpers/$helper is not signed by APPLE_TEAM_ID" >&2; exit 1; }
+done
 
 echo "▸ Zipping app for notarization…"
 rm -f "$ZIP"

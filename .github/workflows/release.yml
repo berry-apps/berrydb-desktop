@@ -66,6 +66,17 @@ jobs:
           brew install freetds
           brew list --versions freetds
 
+      - name: "Install lz4 and zstd for the PostgreSQL tools"
+        # Needed to restore archives made with pg_dump -Z lz4 or -Z zstd.
+        run: brew install lz4 zstd
+
+      - name: "Build the PostgreSQL client tools"
+        # Built fresh on every release and never restored from a cache, so the
+        # Developer ID signs binaries this run produced. They come from the
+        # pinned PostgreSQL source without readline (GPL-3.0), which
+        # Homebrew's psql links.
+        run: scripts/build-pg-tools.sh
+
       - name: "Run the test suite"
         # Match ci.yml's runner-default toolchain. Xcode 26 is selected below
         # for the release artifact only: its Swift Testing runtime crashed with

@@ -106,3 +106,27 @@ Full text: [https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/
 - **License:** MIT License
 - **Copyright:** (c) 2025 Mattt
 - **Project URL:** [https://github.com/mattt/eventsource](https://github.com/mattt/eventsource)
+
+### 15. PostgreSQL client tools (libpq, psql, pg_restore)
+- **License:** PostgreSQL License
+- **Copyright:** (c) 1996-2026 PostgreSQL Global Development Group; (c) 1994 The Regents of the University of California
+- **Project URL:** [https://www.postgresql.org/](https://www.postgresql.org/)
+- **Notice:** BerryDB ships `psql` and `pg_restore` in `Contents/Helpers` and `libpq` in `Contents/Frameworks`, to run SQL files and custom-format dumps without any PostgreSQL installation (the App Sandbox cannot run tools outside the app). The licence text is at [`deploy/third-party-notices/LICENSE-PostgreSQL.txt`](deploy/third-party-notices/LICENSE-PostgreSQL.txt), taken from the `COPYRIGHT` file of the source release.
+- **Build:** `scripts/build-pg-tools.sh` builds them, unmodified, from the source release pinned with its SHA-256 digest in [`deploy/postgresql-version.txt`](deploy/postgresql-version.txt). They are built **without GNU readline, ICU and GSSAPI/Kerberos** (and with LZ4 and Zstandard compression support): Homebrew's `psql` links readline (GPL-3.0), which cannot ship in this app, and `psql` only runs non-interactively here. `scripts/check-size.sh` fails the build if any bundled executable or library links `libreadline` or a Homebrew path.
+
+### 16. OpenSSL
+- **License:** Apache License 2.0
+- **Project URL:** [https://www.openssl.org/](https://www.openssl.org/)
+- **Notice:** `libssl` and `libcrypto` are embedded in `Contents/Frameworks`, linked by both FreeTDS and the PostgreSQL client library (the build uses the copy FreeTDS links). The licence text is at [`deploy/third-party-notices/LICENSE-OpenSSL.txt`](deploy/third-party-notices/LICENSE-OpenSSL.txt).
+
+### 17. LZ4 (liblz4)
+- **License:** BSD 2-Clause License (the `lib` directory of LZ4; its command-line programs are GPL-2.0-or-later and are not shipped)
+- **Copyright:** (c) 2011-2020 Yann Collet
+- **Project URL:** [https://github.com/lz4/lz4](https://github.com/lz4/lz4)
+- **Notice:** `liblz4` is embedded in `Contents/Frameworks` for `pg_restore`, so archives made with `pg_dump -Z lz4` can be restored. Licence text: [`deploy/third-party-notices/LICENSE-lz4.txt`](deploy/third-party-notices/LICENSE-lz4.txt).
+
+### 18. Zstandard (libzstd)
+- **License:** BSD 3-Clause License. Zstandard is dual-licensed under BSD-3-Clause or GPL-2.0; BerryDB uses it under the BSD-3-Clause option.
+- **Copyright:** (c) Meta Platforms, Inc. and affiliates
+- **Project URL:** [https://github.com/facebook/zstd](https://github.com/facebook/zstd)
+- **Notice:** `libzstd` is embedded in `Contents/Frameworks` for `pg_restore`, so archives made with `pg_dump -Z zstd` can be restored. Licence text: [`deploy/third-party-notices/LICENSE-zstd.txt`](deploy/third-party-notices/LICENSE-zstd.txt).

@@ -203,4 +203,63 @@ struct SQLCLIImporterTests {
         #expect(dirs.allSatisfy { $0.hasPrefix("/") })
         #expect(dirs.last == "/abs/bin")
     }
+
+    @Test("A bundled pg_restore wins over a Homebrew one")
+    func bundledPgRestoreWinsOverHomebrew() {
+        let bundled = "/Apps/BerryDB.app/Contents/Helpers"
+        let url = SQLCLIImporter.findExecutable(
+            .pg_restore,
+            environmentPATH: nil,
+            bundledHelpers: bundled,
+            sandboxed: false,
+            listDirectory: { _ in [] },
+            isExecutable: { $0 == "\(bundled)/pg_restore" || $0 == "/opt/homebrew/opt/libpq/bin/pg_restore" }
+        )
+        #expect(url?.path == "\(bundled)/pg_restore")
+    }
+
+    @Test("A sandboxed search probes only the bundled helpers and /usr/bin")
+    func sandboxedSearchSkipsHomebrew() {
+        let bundled = "/Apps/BerryDB.app/Contents/Helpers"
+        let dirs = SQLCLIImporter.searchDirectories(
+            for: .psql,
+            environmentPATH: "/opt/homebrew/bin:/abs/bin",
+            bundledHelpers: bundled,
+            sandboxed: true,
+            listDirectory: { _ in ["postgresql@17"] }
+        )
+        #expect(dirs == [bundled, "/usr/bin"])
+
+        let url = SQLCLIImporter.findExecutable(
+            .psql,
+            environmentPATH: "/opt/homebrew/bin",
+            bundledHelpers: bundled,
+            sandboxed: true,
+            listDirectory: { _ in [] },
+            isExecutable: { $0 == "/opt/homebrew/bin/psql" }
+        )
+        #expect(url == nil)
+    }
+
+    @Test("The bundled helpers are not searched for mysql")
+    func mysqlIsNotLookedForInHelpers() {
+        let bundled = "/Apps/BerryDB.app/Contents/Helpers"
+        let dirs = SQLCLIImporter.searchDirectories(
+            for: .mysql,
+            environmentPATH: nil,
+            bundledHelpers: bundled,
+            sandboxed: false,
+            listDirectory: { _ in [] }
+        )
+        #expect(!dirs.contains(bundled))
+
+        let sandboxedDirs = SQLCLIImporter.searchDirectories(
+            for: .mysql,
+            environmentPATH: nil,
+            bundledHelpers: bundled,
+            sandboxed: true,
+            listDirectory: { _ in [] }
+        )
+        #expect(sandboxedDirs == ["/usr/bin"])
+    }
 }
