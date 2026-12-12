@@ -6,10 +6,21 @@
 # The bundle is signed inside-out, each piece with its own options, instead of
 # once with `codesign --deep`: --deep applies every option of the outer sign,
 # entitlements included, to all nested code (`man codesign`), and the
-# berrydb-mcp helper needs entitlements of its own (the App Sandbox and the
-# application group), which the app must not get. Nested code has to be signed
-# before the code containing it, because a signature seals the signatures of
-# what it contains.
+# berrydb-mcp helper and the PostgreSQL tools need entitlements of their own,
+# different from the app's. Nested code has to be signed before the code
+# containing it, because a signature seals the signatures of what it
+# contains.
+
+# app_entitlements — the entitlements file the app is signed with: the Mac App
+# Store set when BERRYDB_APP_STORE is 1, the variable scripts/make_app.sh
+# builds the store variant with, and the Developer ID set otherwise.
+app_entitlements() {
+  if [ "${BERRYDB_APP_STORE:-}" = 1 ]; then
+    echo deploy/BerryDB-AppStore.entitlements
+  else
+    echo deploy/BerryDB.entitlements
+  fi
+}
 
 # sign_app <app> <identity> — signs every piece of code in <app> with
 # <identity>, inner code first. Run from the repository root, which holds the
@@ -42,11 +53,14 @@ sign_app() {
   done < <(find "$app/Contents/Frameworks" -path '*/Sparkle.framework' -prune -o -type f -print 2>/dev/null)
 
   # 2. Executables in Contents/Helpers other than berrydb-mcp, which is
-  #    signed with its own entitlements below.
+  #    signed with its own entitlements below: psql, pg_restore and any tool
+  #    added later. The sandboxed app runs them as child processes, so each
+  #    carries the App Sandbox and the inherit entitlement and nothing else
+  #    (deploy/pg-tool.entitlements).
   for item in "$app"/Contents/Helpers/*; do
     [ -f "$item" ] || continue
     [ "$(basename "$item")" = berrydb-mcp ] && continue
-    "${sign[@]}" "$item" || return 1
+    "${sign[@]}" --entitlements deploy/pg-tool.entitlements "$item" || return 1
   done
 
   # 3. Sparkle, in the order the "Code Signing" section of its documentation
@@ -80,14 +94,15 @@ sign_app() {
     "$app/Contents/Helpers/berrydb-mcp"
 
   # 5. The app itself, last, sealing everything above.
-  "${sign[@]}" --entitlements deploy/BerryDB.entitlements "$app"
+  "${sign[@]}" --entitlements "$(app_entitlements)" "$app"
 }
 
 # verify_app <app> <team id> — fails, naming the file, unless every Mach-O in
 # <app> is signed by <team id> with the hardened runtime and a secure
-# timestamp, and the helper and the app carry the identifier and entitlements
-# the relay depends on. Run after sign_app and before notarization, so a
-# change to the sign step fails the release before a notarization round-trip.
+# timestamp, the helper carries the identifier the relay depends on, and
+# every piece carries exactly the entitlements verify_entitlements lists. Run
+# after sign_app and before notarization, so a change to the sign step fails
+# the release before a notarization round-trip.
 verify_app() {
   local app="$1" team="$2" file signature
   local helper="$app/Contents/Helpers/berrydb-mcp"
@@ -129,20 +144,45 @@ entitlements_json() {
     | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin), sort_keys=True))'
 }
 
-# verify_entitlements <app> <team id> — fails unless the helper carries
-# exactly the App Sandbox and the <team id>.dev.berrydb group, and the app
-# exactly that group and no sandbox. An exact match, not a search for the
-# expected keys, so an entitlement added to either file by mistake, such as
-# a sandbox exception or a debugging entitlement, fails the release too.
+# verify_entitlements <app> <team id> — fails unless:
+# - the berrydb-mcp helper carries exactly the App Sandbox and the
+#   <team id>.dev.berrydb group;
+# - every other executable in Contents/Helpers carries exactly the App
+#   Sandbox and the inherit entitlement;
+# - the app carries exactly the set in app_entitlements' file, with the
+#   group under <team id>: the sandbox, client and server networking,
+#   user-selected files, app-scoped bookmarks, the group, and, outside the
+#   Mac App Store, the two Sparkle installer services.
+# An exact match, not a search for the expected keys, so an entitlement
+# added to any file by mistake, such as a broader sandbox exception or a
+# debugging entitlement, fails the release too.
 verify_entitlements() {
-  local app="$1" team="$2" actual
+  local app="$1" team="$2" actual item
   local group="[\"${team}.dev.berrydb\"]"
   local helper_expected="{\"com.apple.security.app-sandbox\": true, \"com.apple.security.application-groups\": ${group}}"
-  local app_expected="{\"com.apple.security.application-groups\": ${group}}"
+  local tool_expected="{\"com.apple.security.app-sandbox\": true, \"com.apple.security.inherit\": true}"
+  local app_expected="{\"com.apple.security.app-sandbox\": true"
+  app_expected+=", \"com.apple.security.application-groups\": ${group}"
+  app_expected+=", \"com.apple.security.files.bookmarks.app-scope\": true"
+  app_expected+=", \"com.apple.security.files.user-selected.read-write\": true"
+  app_expected+=", \"com.apple.security.network.client\": true"
+  app_expected+=", \"com.apple.security.network.server\": true"
+  if [ "$(app_entitlements)" = deploy/BerryDB.entitlements ]; then
+    app_expected+=", \"com.apple.security.temporary-exception.mach-lookup.global-name\""
+    app_expected+=": [\"dev.berrydb.app-spks\", \"dev.berrydb.app-spki\"]"
+  fi
+  app_expected+="}"
 
   actual="$(entitlements_json "$app/Contents/Helpers/berrydb-mcp")"
   [ "$actual" = "$helper_expected" ] \
     || { echo "✗ Contents/Helpers/berrydb-mcp entitlements are $actual, expected $helper_expected" >&2; return 1; }
+  for item in "$app"/Contents/Helpers/*; do
+    [ -f "$item" ] || continue
+    [ "$(basename "$item")" = berrydb-mcp ] && continue
+    actual="$(entitlements_json "$item")"
+    [ "$actual" = "$tool_expected" ] \
+      || { echo "✗ Contents/Helpers/$(basename "$item") entitlements are $actual, expected $tool_expected" >&2; return 1; }
+  done
   actual="$(entitlements_json "$app")"
   [ "$actual" = "$app_expected" ] \
     || { echo "✗ the app's entitlements are $actual, expected $app_expected" >&2; return 1; }

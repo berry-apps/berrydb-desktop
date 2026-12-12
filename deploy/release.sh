@@ -81,8 +81,9 @@ for helper in berrydb-mcp psql pg_restore; do
 done
 
 # Every Mach-O must carry the team's signature, the hardened runtime and a
-# timestamp, and the helper its identifier and sandbox entitlements, before
-# the bundle goes to the notary service (deploy/sign.sh).
+# timestamp, the helper its identifier, and the app, the helper and the tools
+# exactly their sandbox entitlements, before the bundle goes to the notary
+# service (deploy/sign.sh).
 verify_app "$APP" "$APPLE_TEAM_ID"
 
 echo "▸ Zipping app for notarization…"

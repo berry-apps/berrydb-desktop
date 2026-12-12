@@ -43,6 +43,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 build_exe "$APP/Contents/MacOS/BerryDB"
 build_exe "$APP/Contents/Helpers/berrydb-mcp"
+build_exe "$APP/Contents/Helpers/psql"
 build_exe "$APP/Contents/Helpers/another-tool"
 build_dylib "$APP/Contents/Frameworks/libsybdb.5.dylib"
 build_dylib "$APP/Contents/Frameworks/libadded-later.dylib"
@@ -96,11 +97,24 @@ grep -qF "<string>CAJ8TACZKD.dev.berrydb</string>" <<<"$(entitlements "$HELPER")
 grep -qF "<string>CAJ8TACZKD.dev.berrydb</string>" <<<"$(entitlements "$APP")" \
   && pass "the app is in the application group" \
   || fail "the app is in the application group" "$(entitlements "$APP")"
-! has_key "$APP" 'com\.apple\.security\.app-sandbox' \
-  && pass "the app is not sandboxed" \
-  || fail "the app is not sandboxed" "$(entitlements "$APP")"
+[ "$(plutil -extract 'com\.apple\.security\.app-sandbox' raw -o - - <<<"$(entitlements "$APP")")" = true ] \
+  && pass "the app is sandboxed" \
+  || fail "the app is sandboxed" "$(entitlements "$APP")"
+grep -qF "<string>dev.berrydb.app-spki</string>" <<<"$(entitlements "$APP")" \
+  && pass "the Developer ID app may reach Sparkle's installer services" \
+  || fail "the Developer ID app may reach Sparkle's installer services" "$(entitlements "$APP")"
 
-# Nothing nested inherits entitlements, and code no list names is signed too.
+# The tools the app runs, psql and one no list names, inherit the app's
+# sandbox and carry nothing else.
+for tool in psql another-tool; do
+  file="$APP/Contents/Helpers/$tool"
+  [ "$(entitlements_json "$file")" = '{"com.apple.security.app-sandbox": true, "com.apple.security.inherit": true}' ] \
+    && pass "Helpers/$tool carries only the sandbox and inherit" \
+    || fail "Helpers/$tool carries only the sandbox and inherit" "$(entitlements "$file")"
+done
+
+# Nothing else nested inherits entitlements, and code no list names is
+# signed too.
 for nested in Helpers/another-tool Frameworks/libsybdb.5.dylib Frameworks/libadded-later.dylib \
   Frameworks/lib/libnoextension Frameworks/Sparkle.framework/Versions/C/Autoupdate; do
   file="$APP/Contents/$nested"
@@ -108,6 +122,7 @@ for nested in Helpers/another-tool Frameworks/libsybdb.5.dylib Frameworks/libadd
   grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' <<<"$signature" \
     && pass "$nested is signed with the hardened runtime" \
     || fail "$nested is signed with the hardened runtime" "$signature"
+  case "$nested" in Helpers/*) continue ;; esac
   [ -z "$(entitlements "$file")" ] \
     && pass "$nested carries no entitlements" \
     || fail "$nested carries no entitlements" "$(entitlements "$file")"
@@ -143,10 +158,42 @@ OUT="$(cd "$ROOT" && verify_entitlements "$TMP/Extra.app" CAJ8TACZKD 2>&1)" \
   -i dev.berrydb.mcp "$TMP/Extra.app/Contents/Helpers/berrydb-mcp" 2>/dev/null)
 codesign --force --sign - --entitlements "$ROOT/deploy/berrydb-mcp.entitlements" "$TMP/Extra.app" 2>/dev/null
 OUT="$(cd "$ROOT" && verify_entitlements "$TMP/Extra.app" CAJ8TACZKD 2>&1)" \
-  && fail "a sandboxed app is refused" "accepted" \
+  && fail "an app with another set of entitlements is refused" "accepted" \
   || case "$OUT" in
-    *"the app's entitlements"*) pass "a sandboxed app is refused" ;;
-    *) fail "a sandboxed app is refused" "$OUT" ;;
+    *"the app's entitlements"*) pass "an app with another set of entitlements is refused" ;;
+    *) fail "an app with another set of entitlements is refused" "$OUT" ;;
+  esac
+
+# A tool signed without the inherit entitlement would not start from the
+# sandboxed app: refused, naming the tool.
+cp -R "$APP" "$TMP/Tool.app"
+codesign --force --sign - "$TMP/Tool.app/Contents/Helpers/psql" 2>/dev/null
+OUT="$(cd "$ROOT" && verify_entitlements "$TMP/Tool.app" CAJ8TACZKD 2>&1)" \
+  && fail "a tool without the inherit entitlement is refused" "accepted" \
+  || case "$OUT" in
+    *"Contents/Helpers/psql entitlements"*) pass "a tool without the inherit entitlement is refused" ;;
+    *) fail "a tool without the inherit entitlement is refused" "$OUT" ;;
+  esac
+
+# The Mac App Store variant: signed without the Sparkle exception, accepted
+# as that variant, and refused as the Developer ID one.
+STORE="$TMP/Store.app"
+cp -R "$APP" "$STORE"
+rm -rf "$STORE/Contents/Frameworks/Sparkle.framework"
+(cd "$ROOT" && BERRYDB_APP_STORE=1 sign_app "$STORE" - >/dev/null 2>&1) \
+  && pass "sign_app signs the App Store variant" \
+  || fail "sign_app signs the App Store variant" "sign_app failed"
+! grep -qF "mach-lookup" <<<"$(entitlements "$STORE")" \
+  && pass "the App Store app has no Sparkle exception" \
+  || fail "the App Store app has no Sparkle exception" "$(entitlements "$STORE")"
+(cd "$ROOT" && BERRYDB_APP_STORE=1 verify_entitlements "$STORE" CAJ8TACZKD) >/dev/null 2>"$TMP/ent" \
+  && pass "verify_entitlements accepts the App Store variant as such" \
+  || fail "verify_entitlements accepts the App Store variant as such" "$(cat "$TMP/ent")"
+OUT="$(cd "$ROOT" && verify_entitlements "$STORE" CAJ8TACZKD 2>&1)" \
+  && fail "the App Store entitlements fail a Developer ID check" "accepted" \
+  || case "$OUT" in
+    *"the app's entitlements"*) pass "the App Store entitlements fail a Developer ID check" ;;
+    *) fail "the App Store entitlements fail a Developer ID check" "$OUT" ;;
   esac
 
 # A Sparkle.framework whose Versions/Current points nowhere stops the signing.
