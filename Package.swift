@@ -25,6 +25,7 @@ let package = Package(
         .library(name: "BerryCredentials", targets: ["BerryCredentials"]),
         .library(name: "BerryMCP", targets: ["BerryMCP"]),
         .library(name: "BerryMCPServer", targets: ["BerryMCPServer"]),
+        .library(name: "BerryMCPRelay", targets: ["BerryMCPRelay"]),
         .library(name: "BerryDriverBootstrap", targets: ["BerryDriverBootstrap"]),
     ],
     dependencies: [
@@ -350,8 +351,10 @@ let package = Package(
         // MARK: App target — the only place that wires drivers into the registry
         .executableTarget(
             name: "BerryApp",
+            // BerryMCPRelay serves MCP sessions to the berrydb-mcp helper over
+            // a local socket; BerryMCP and BerryStore compose those sessions.
             dependencies: [
-                "BerryUI", "BerryCore", "BerryDriverBootstrap",
+                "BerryUI", "BerryCore", "BerryDriverBootstrap", "BerryMCP", "BerryMCPRelay", "BerryStore",
             ] + (appStore ? [] : [
                 // See the Sparkle dependency comment above.
                 .product(name: "Sparkle", package: "Sparkle"),
@@ -377,10 +380,21 @@ let package = Package(
             ],
             path: "Packages/BerryMCPServer/Sources"
         ),
+        // Serves MCP sessions inside the app to helpers that connect over a
+        // Unix socket, and holds the per-session composition the helper
+        // also uses to serve standard input and output itself.
+        .target(
+            name: "BerryMCPRelay",
+            dependencies: [
+                "BerryCredentials", "BerryMCP", "BerryMCPServer", "BerryStore",
+                .product(name: "MCP", package: "swift-sdk"),
+            ],
+            path: "Packages/BerryMCPRelay/Sources"
+        ),
         .executableTarget(
             name: "BerryDBMCP",
             dependencies: [
-                "BerryCredentials", "BerryDriverBootstrap", "BerryMCP", "BerryMCPServer", "BerryStore",
+                "BerryCredentials", "BerryDriverBootstrap", "BerryMCP", "BerryMCPRelay", "BerryMCPServer", "BerryStore",
                 .product(name: "GRDB", package: "GRDB.swift"),
                 .product(name: "MCP", package: "swift-sdk"),
             ],
@@ -593,6 +607,14 @@ let package = Package(
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Packages/BerryMCPServer/Tests"
+        ),
+        .testTarget(
+            name: "BerryMCPRelayTests",
+            // BerryCredentials: key stores that never touch the login Keychain.
+            dependencies: [
+                "BerryMCPRelay", "BerryMCPServer", "BerryMCP", "BerryCredentials", "BerryStore",
+            ],
+            path: "Packages/BerryMCPRelay/Tests"
         ),
         .testTarget(
             name: "BerryMCPTests",

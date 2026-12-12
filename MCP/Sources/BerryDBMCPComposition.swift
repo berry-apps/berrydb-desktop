@@ -1,6 +1,6 @@
-import BerryCredentials
 import BerryDriverBootstrap
 import BerryMCP
+import BerryMCPRelay
 import BerryMCPServer
 import BerryStore
 import Foundation
@@ -9,12 +9,8 @@ import GRDB
 /// Process composition root for the BerryDB MCP helper.
 ///
 /// Registers exactly the same built-in drivers as the desktop app, and wires
-/// the protocol server to the app's store opened read-only. Nothing composed
-/// here connects until a live read is called. The integrity key is read from
-/// the Keychain on every tool or resource request once selection has chosen
-/// a project, whether or not that project is enabled. Connection secrets are
-/// read from the Keychain only for a live-read profile, and only after the
-/// project's integrity and the profile's verified switch have passed.
+/// the protocol server to the app's store opened read-only, through the
+/// session composition the app's relay uses too.
 public enum BerryDBMCPComposition {
     @discardableResult
     public static func registerDrivers(
@@ -92,59 +88,20 @@ public enum BerryDBMCPComposition {
         }
     }
 
-    /// The server's dependencies over `store`, answering metadata from
-    /// `metadata` and reporting every request to `onRequest`. The integrity
-    /// key is loaded inside `verify`, which runs on every tool or resource
-    /// request once selection has chosen a project, including while that
-    /// project is disabled or after it was deleted, because the key is read
-    /// before the project row. A key rotated in the app therefore applies to
-    /// the next request, and a session whose selection chose no project never
-    /// touches the Keychain.
-    ///
-    /// Tool calls are recorded in the audit file beside the store at
-    /// `storePath` rather than at a fixed location, so a
-    /// helper run on a test store leaves the real audit file alone. The audit
-    /// key is read from the Keychain only when a call's query is digested, so
-    /// a session that never serves a live read, including one that selected
-    /// no project, never reads it.
-    ///
-    /// Also returns the connection coordinator, which owns every connection a
-    /// live read opened, so the caller can close them before the process exits.
+    /// The server's dependencies for the session on standard input and
+    /// output, composed as `MCPRelaySessionComposition` composes every
+    /// session, with diagnostics on standard error. Also returns the
+    /// connection coordinator, so the caller can close every connection a
+    /// live read still holds before the process exits.
     static func dependencies(
         store: BerryStore, storePath: String, metadata: MCPMetadataService, explicitProject: MCPProjectReference?,
         workingDirectory: String, onRequest: @escaping @Sendable () -> Void
     ) -> (BerryMCPServerFactory.Dependencies, MCPConnectionCoordinator) {
-        let resolver = MCPProjectContextResolver(
-            loadProjects: { try store.mcpProjects() },
-            verify: { try store.verifiedMCPProject(id: $0, key: MCPAccessKeyStore.keychain.load()) }
+        MCPRelaySessionComposition.dependencies(
+            store: store, storePath: storePath, metadata: metadata, explicitProject: explicitProject,
+            workingDirectory: workingDirectory, version: serverVersion, onRequest: onRequest,
+            diagnostics: { Self.diagnose($0) }
         )
-        let source = MCPSessionProjectSource()
-        let liveResolver = MCPProjectResolver(
-            loadProject: { await source.project() },
-            profile: MCPProjectResolver.storeProfileLoader(store: store, credentialResolver: .keychain)
-        )
-        let coordinator = MCPConnectionCoordinator(resolver: liveResolver)
-        // Both services take their slots from the live-read service, so SQL
-        // reads and DynamoDB queries together stay within one cap.
-        let liveReads = MCPLiveReadService(coordinator: coordinator)
-        let dependencies = BerryMCPServerFactory.Dependencies(
-            resolver: resolver,
-            metadata: metadata,
-            explicitProject: explicitProject,
-            workingDirectory: workingDirectory,
-            version: serverVersion,
-            liveReads: BerryMCPServerFactory.LiveReads(
-                service: liveReads, projectSource: source, partition: MCPPartitionQueryService(sharing: liveReads)
-            ),
-            onRequest: onRequest,
-            audit: MCPAudit(
-                writer: MCPAuditWriter(
-                    url: MCPAuditLog.url(besideStore: storePath), diagnostics: { Self.diagnose($0) }
-                ),
-                digester: MCPAuditDigester(keyStore: .keychain, diagnostics: { Self.diagnose($0) })
-            )
-        )
-        return (dependencies, coordinator)
     }
 
     /// Writes one line to standard error. Standard output carries only

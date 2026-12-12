@@ -1,6 +1,7 @@
 import AppKit
 import BerryCore
 import BerryDriverBootstrap
+import BerryMCPRelay
 import BerryUI
 import SwiftUI
 
@@ -137,10 +138,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     #if !APP_STORE
     private let updaterAutoStart = UpdaterAutoStart()
     #endif
+    /// Serves berrydb-mcp helpers; nil until it has started, and when it
+    /// could not start.
+    private var mcpRelay: MCPRelayServer?
+    private var terminating = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+
+        // Opening the store read-only and binding the socket block, so they
+        // run off the main thread. A failure, such as another instance of
+        // the app already serving the socket, is logged and the app runs
+        // without it.
+        Task.detached { [weak self] in
+            let relay = await MCPRelayLaunch.start()
+            await self?.relayStarted(relay)
+        }
 
         // The store installs the app into /Applications itself, so the
         // move-to-Applications prompt only applies to the direct download.
@@ -172,6 +186,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
     }
 
+
+    private func relayStarted(_ relay: MCPRelayServer?) {
+        // A quit that began while the relay was starting has already passed
+        // the point where it stops the relay.
+        if terminating {
+            relay?.stop()
+        } else {
+            mcpRelay = relay
+        }
+    }
 
     // MARK: - Running from a volume that can vanish
 
@@ -287,6 +311,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // pending "the relaunch handoff looks stuck" timer is now moot. See
         // AppUpdater.swift's RelaunchWatchdog doc comment.
         updater.cancelPendingRelaunchWatchdog()
+
+        // Stopping ends the helpers' sessions and removes the socket file,
+        // so the next launch binds without probing a leftover.
+        terminating = true
+        mcpRelay?.stop()
+        mcpRelay = nil
 
         Task {
             await withTaskGroup(of: Void.self) { group in

@@ -1,6 +1,7 @@
 import Foundation
 import Logging
 import MCP
+import System
 
 /// The SDK's `StdioTransport` with one compatibility rule for a host message
 /// that swift-sdk 0.12.1 cannot decode, and with outgoing messages written
@@ -46,6 +47,14 @@ public actor HostCompatibleStdioTransport: Transport {
         self.continuation = continuation
     }
 
+    /// Reads messages from `input` and writes them to `output`, which may be
+    /// the same connected socket. The descriptors stay open when the
+    /// transport disconnects; the caller closes them, after
+    /// `waitForPendingWrites()`.
+    public init(input: FileDescriptor, output: FileDescriptor) {
+        self.init(base: StdioTransport(input: input, output: output))
+    }
+
     public func connect() async throws {
         try await base.connect()
         let base = self.base
@@ -85,6 +94,18 @@ public actor HostCompatibleStdioTransport: Transport {
 
     public func receive() -> AsyncThrowingStream<Data, Swift.Error> {
         stream
+    }
+
+    /// Returns once every message queued so far has been written or has
+    /// failed. The wrapped `StdioTransport.send` retries a full output after
+    /// a 10 ms sleep without checking whether it was disconnected meanwhile
+    /// (`send` in StdioTransport.swift of swift-sdk 0.12.1), so a caller that
+    /// closes the output descriptor first calls `shutdown(2)` on it, which
+    /// fails such a write with EPIPE, and then waits here. Closing earlier
+    /// would let that write reach whichever file the descriptor number is
+    /// reused for next.
+    public func waitForPendingWrites() async {
+        _ = await lastWrite?.result
     }
 
     /// swift-sdk 0.12.1 decodes `Client.Capabilities.experimental` as
