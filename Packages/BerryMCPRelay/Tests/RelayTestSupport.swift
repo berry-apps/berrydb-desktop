@@ -245,4 +245,6 @@ final class Flag: Sendable {
     var isSet: Bool { value.withLock { $0 } }
 
     func set() { value.withLock { $0 = true } }
+
+    func clear() { value.withLock { $0 = false } }
 }

@@ -53,6 +53,11 @@ actor RelaySocketTransport: Transport {
     /// connection does not wake while idle.
     nonisolated var readWakeups: Int { channel.readWakeups.load(ordering: .relaxed) }
 
+    /// Bytes held in the write buffer, and those not yet written, for
+    /// tests that check the buffer stays bounded.
+    nonisolated var bufferedBytes: Int { channel.bufferedBytes.held }
+    nonisolated var queuedBytes: Int { channel.bufferedBytes.unwritten }
+
     func connect() async throws {
         try channel.start()
     }
@@ -145,12 +150,25 @@ private final class SocketChannel: @unchecked Sendable {
         if first { reader.activate() }
     }
 
+    /// Bytes held in the write buffer, written prefix included, and those
+    /// not yet written.
+    var bufferedBytes: (held: Int, unwritten: Int) {
+        state.withLock { ($0.pending.count, $0.pending.count - $0.written) }
+    }
+
     func enqueue(_ data: Data) throws {
         enum Outcome { case queued, closed, full }
         let outcome = state.withLock { state -> Outcome in
             guard state.started, !state.closed else { return .closed }
             guard state.pending.count - state.written + data.count + 1 <= maximumQueuedBytes else {
                 state.closed = true
+                // Shut down under the lock: `cancel()` takes it before it
+                // cancels the sources, and the descriptor is closed only
+                // after that, so this can never reach a closed descriptor
+                // whose number was reused. Shutting down ends input as well,
+                // so the read handler finishes the stream and the session
+                // ends.
+                shutdown(descriptor, SHUT_RDWR)
                 return .full
             }
             state.pending.append(data)
@@ -172,9 +190,6 @@ private final class SocketChannel: @unchecked Sendable {
         case .closed:
             throw RelayTransportError.closed
         case .full:
-            // Shutting the socket down ends input as well, so the read
-            // handler finishes the stream and the session ends.
-            shutdown(descriptor, SHUT_RDWR)
             throw RelayTransportError.writeQueueFull
         }
     }
@@ -284,7 +299,19 @@ private final class SocketChannel: @unchecked Sendable {
                     continue
                 }
                 if count < 0, errno == EINTR { continue }
-                if count < 0, errno == EAGAIN { return }
+                if count < 0, errno == EAGAIN {
+                    // A host that reads slowly but steadily may never let
+                    // the buffer drain, so the written prefix is dropped
+                    // once it is half the buffer. The buffer then stays
+                    // below twice the unwritten bytes, which `enqueue`
+                    // bounds, and each byte is moved at most once on
+                    // average.
+                    if state.written * 2 >= state.pending.count {
+                        state.pending.removeSubrange(state.pending.startIndex..<(state.pending.startIndex + state.written))
+                        state.written = 0
+                    }
+                    return
+                }
                 // The host is gone (EPIPE); nothing queued can reach it. The
                 // read side sees end of input and ends the session.
                 state.closed = true

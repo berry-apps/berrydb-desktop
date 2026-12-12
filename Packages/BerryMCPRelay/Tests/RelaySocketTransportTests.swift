@@ -141,4 +141,41 @@ struct RelaySocketTransportTests {
         await transport.disconnect()
         await #expect(throws: RelayTransportError.closed) { try await transport.send(Data("x".utf8)) }
     }
+
+    /// The written prefix of the buffer must not pile up behind a host
+    /// that reads steadily but slower than the app writes, which keeps the
+    /// buffer from ever draining.
+    @Test func slowSteadyReaderKeepsTheBufferBounded() async throws {
+        let pair = try SocketPair()
+        defer { pair.close() }
+        let bound = 64 * 1024
+        let transport = RelaySocketTransport(descriptor: pair.local, maximumQueuedBytes: bound)
+        try await transport.connect()
+
+        let reading = Flag()
+        reading.set()
+        let reader = Thread {
+            var chunk = [UInt8](repeating: 0, count: 4096)
+            while reading.isSet {
+                _ = chunk.withUnsafeMutableBytes { Darwin.read(pair.peer, $0.baseAddress, $0.count) }
+                usleep(500)
+            }
+        }
+        reader.start()
+        defer { reading.clear() }
+
+        let message = Data(repeating: UInt8(ascii: "z"), count: 1023)
+        var largest = 0
+        // Four megabytes in total, with the queue kept about half full so
+        // it never empties and never passes the bound.
+        for _ in 0..<4096 {
+            while transport.queuedBytes > bound / 2 {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            try await transport.send(message)
+            largest = max(largest, transport.bufferedBytes)
+        }
+        #expect(largest <= 2 * bound)
+        await transport.disconnect()
+    }
 }
