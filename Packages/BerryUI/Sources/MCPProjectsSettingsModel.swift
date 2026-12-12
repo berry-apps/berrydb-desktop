@@ -546,7 +546,20 @@ public final class MCPProjectsSettingsModel: ObservableObject {
                 KeychainService.readPassword(kind: .sshPassphrase, profileID: profileID)
             )
         }.value
-        let config = profile.makeConfig(password: password, sshPassword: sshPassword, sshPassphrase: sshPassphrase)
+        // The check opens the profile's files like a connect does, so it goes
+        // through their bookmarks; access stays open until the check is done.
+        let access: ProfileFileAccess
+        switch ProfileFileAccess.open(profile) {
+        case let .success(opened): access = opened
+        case let .failure(needed):
+            throw DriverError.connectionFailed(
+                L("BerryDB needs permission to open \(needed.lastPath). Choose the file again.")
+            )
+        }
+        defer { withExtendedLifetime(access.tokens) {} }
+        let config = access.effective.makeConfig(
+            password: password, sshPassword: sshPassword, sshPassphrase: sshPassphrase
+        )
         let isProduction = profile.envColor == "production"
         let manager = ConnectionManager()
         return try await withOwnConnection(

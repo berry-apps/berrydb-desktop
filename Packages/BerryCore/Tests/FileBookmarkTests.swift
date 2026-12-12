@@ -39,8 +39,30 @@ struct FileBookmarkTests {
 
         #expect(samePath(resolved.url, file))
         #expect(resolved.isStale == false)
-        let token = resolved.startAccess()
-        _ = token
+        #expect(try Data(contentsOf: resolved.url) == Data("contents".utf8))
+    }
+
+    @Test func corruptBookmarkWithAnExistingFileIsRebuiltFromThePath() throws {
+        let directory = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = try makeFile(named: "intact.sqlite", in: directory)
+
+        guard case let .refreshed(url, _, newBookmark)? = FileBookmark.access(bookmark: Data([0]), path: file.path) else {
+            Issue.record("expected .refreshed")
+            return
+        }
+        #expect(samePath(url, file))
+        #expect(samePath(try FileBookmark.resolve(newBookmark).url, file))
+    }
+
+    @Test func corruptBookmarkWithAMissingFileAsksToChooseAgain() {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("no-such-\(UUID().uuidString).sqlite").path
+        guard case let .needsChoosing(lastPath)? = FileBookmark.access(bookmark: Data([0]), path: path) else {
+            Issue.record("expected .needsChoosing")
+            return
+        }
+        #expect(lastPath == path)
     }
 
     @Test func staleBookmarkIsRefreshed() throws {

@@ -1011,15 +1011,23 @@ public final class WorkspaceViewModel {
     /// connection does.
     private var fileAccessTokens: [AccessToken] = []
 
-    /// Resolves the bookmarks of `profile`, keeps access to its files open and
+    /// The profile to connect with and the access that must stay open for as
+    /// long as the connection does.
+    private struct OpenedFiles {
+        let profile: ConnectionProfile
+        let tokens: [AccessToken]
+    }
+
+    /// Resolves the bookmarks of `profile`, starts access to its files and
     /// saves any bookmark or path that changed on the way (a renamed file is
-    /// followed; a profile that predates bookmarks gets them). Returns the
-    /// profile to build the configuration from, or nil after reporting that a
-    /// file has to be chosen again.
-    private func openFiles(of profile: ConnectionProfile) -> ConnectionProfile? {
+    /// followed; a profile that predates bookmarks gets them). Returns nil
+    /// after reporting that a file has to be chosen again. The caller owns
+    /// the returned tokens: they replace `fileAccessTokens` only once the
+    /// previous connection is closed, because closing a SQLite connection can
+    /// still touch the file and its journal.
+    private func openFiles(of profile: ConnectionProfile) -> OpenedFiles? {
         switch ProfileFileAccess.open(profile) {
         case let .success(access):
-            fileAccessTokens = access.tokens
             if access.needsSaving {
                 do {
                     try store?.save(access.stored)
@@ -1028,7 +1036,7 @@ public final class WorkspaceViewModel {
                     storeError = error.localizedDescription
                 }
             }
-            return access.effective
+            return OpenedFiles(profile: access.effective, tokens: access.tokens)
         case let .failure(needed):
             // The error view replaces the workspace, so the connection behind
             // it goes too, as it does for any other failed connect.
@@ -1038,6 +1046,9 @@ public final class WorkspaceViewModel {
             return nil
         }
     }
+
+    /// Number of files the open connection holds access to.
+    var heldFileAccessCount: Int { fileAccessTokens.count }
 
     /// Stores the file the user chose in place of the one that could not be
     /// opened, then connects again.
@@ -1109,8 +1120,9 @@ public final class WorkspaceViewModel {
                 KeychainService.readPassword(kind: .sshPassphrase, profileID: profile.id)
             )
         }.value
-        guard let openable = openFiles(of: profile) else { return }
-        let config = openable.makeConfig(
+        guard let opened = openFiles(of: profile) else { return }
+        let previousTokens = fileAccessTokens
+        let config = opened.profile.makeConfig(
             password: password,
             sshPassword: sshPassword,
             sshPassphrase: sshPassphrase
@@ -1122,7 +1134,8 @@ public final class WorkspaceViewModel {
             recordHistory: profile.historyEnabled,
             alreadyBegun: true
         )
-        if session == nil { fileAccessTokens = [] }
+        fileAccessTokens = session == nil ? [] : opened.tokens
+        withExtendedLifetime(previousTokens) {}
     }
 
     /// Quick open for a SQLite file (⌘O) without saving a profile.
@@ -1365,6 +1378,8 @@ public final class WorkspaceViewModel {
     }
 
     public func disconnect() {
+        // Access to the files stays open until the closes below finish.
+        let tokens = fileAccessTokens
         if let old = session {
             stopGraphWork(sessionID: old.id, profileID: activeProfileID)
             // Best-effort rollback of any open manual transaction before the
@@ -1376,18 +1391,21 @@ public final class WorkspaceViewModel {
                 // The rollback runs through QueryService, which records the
                 // session again after `stopGraphWork` forgot it.
                 SessionStateTracker.shared.forget(sessionID: old.id)
+                withExtendedLifetime(tokens) {}
             }
         }
         if let old = dataSourceSession {
             Task {
                 await old.connection.close()
                 await old.tunnel?.close()
+                withExtendedLifetime(tokens) {}
             }
         }
         if let old = keyValueSession {
             Task {
                 await old.connection.close()
                 await old.tunnel?.close()
+                withExtendedLifetime(tokens) {}
             }
         }
         session = nil
@@ -3399,8 +3417,9 @@ public final class WorkspaceViewModel {
                 KeychainService.readPassword(kind: .elasticsearchAPIKey, profileID: profile.id)
             )
         }.value
-        guard let openable = openFiles(of: profile) else { return }
-        let config = openable.makeConfig(
+        guard let opened = openFiles(of: profile) else { return }
+        fileAccessTokens = opened.tokens
+        let config = opened.profile.makeConfig(
             password: password,
             elasticsearchAPIKey: elasticsearchAPIKey
         )
@@ -3502,8 +3521,9 @@ public final class WorkspaceViewModel {
         let password = await Task.detached {
             KeychainService.readPassword(kind: .database, profileID: profile.id)
         }.value
-        guard let openable = openFiles(of: profile) else { return }
-        let config = openable.makeConfig(
+        guard let opened = openFiles(of: profile) else { return }
+        fileAccessTokens = opened.tokens
+        let config = opened.profile.makeConfig(
             password: password
         )
         do {
