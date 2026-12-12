@@ -36,10 +36,6 @@ public enum DataDirectory {
             .appendingPathComponent("BerryDB", isDirectory: true)
     }
 
-    /// The group container only once the migration has finished there. A
-    /// launch whose migration failed keeps using the legacy folder, where
-    /// the data still is, rather than starting an empty store in the group
-    /// container that the next migration would have to treat as the user's.
     /// A folder looked up on first use and kept.
     final class ResolvedOnce: Sendable {
         private let url = Mutex<URL?>(nil)
@@ -56,6 +52,10 @@ public enum DataDirectory {
         }
     }
 
+    /// The group container only once the migration has finished there. A
+    /// launch whose migration failed keeps using the legacy folder, where
+    /// the data still is, rather than starting an empty store in the group
+    /// container that the next migration would have to treat as the user's.
     static func resolve(groupContainer: URL?, legacy: URL) -> URL {
         guard let groupContainer,
               FileManager.default.fileExists(atPath: groupContainer.appendingPathComponent(migrationMarkerName).path)

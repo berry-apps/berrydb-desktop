@@ -314,6 +314,87 @@ struct DataDirectoryMigrationTests {
         #expect(sandbox.text("skills/group.md", in: sandbox.target) == "# group skill")
     }
 
+    /// The app keeps working on the legacy folder after an interrupted run.
+    /// An item it creates there in the meantime is legacy data, and replaces
+    /// the group container's own item, which the first run had to keep.
+    @Test func aLegacyItemCreatedAfterAnInterruptionReplacesTheGroupOne() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+        try FileManager.default.removeItem(at: sandbox.legacy.appendingPathComponent("skills"))
+        try sandbox.write("# group skill", to: "skills/group.md", in: sandbox.target)
+        #expect(throws: Interrupted.self) {
+            try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target) { _, _ in
+                throw Interrupted()
+            }
+        }
+        try sandbox.write("# new skill", to: "skills/new.md")
+
+        let outcome = try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target, copyStore: Self.byteCopy)
+
+        #expect(outcome == .migrated(movedAside: ["skills"]))
+        #expect(sandbox.text("skills/new.md", in: sandbox.target) == "# new skill")
+        #expect(!FileManager.default.fileExists(atPath: sandbox.target.appendingPathComponent("skills/group.md").path))
+        #expect(sandbox.text(".skills.pre-migration/group.md", in: sandbox.target) == "# group skill")
+    }
+
+    /// A crash after the group store was renamed aside but before its log
+    /// followed leaves the log beside the store's old name. The next run
+    /// moves it after the store instead of discarding it.
+    @Test func aStoreMoveInterruptedBeforeItsSidecarsKeepsThem() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+        let plan = DataDirectoryMigration.Plan(movedAside: ["store.sqlite": ".store.sqlite.pre-migration"], kept: [])
+        try JSONEncoder().encode(plan)
+            .write(to: sandbox.target.appendingPathComponent(DataDirectoryMigration.inProgressMarkerName))
+        try sandbox.write("group store", to: ".store.sqlite.pre-migration", in: sandbox.target)
+        try sandbox.write("group log", to: "store.sqlite-wal", in: sandbox.target)
+        try sandbox.write("group index", to: "store.sqlite-shm", in: sandbox.target)
+
+        let outcome = try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target, copyStore: Self.byteCopy)
+
+        #expect(outcome == .migrated(movedAside: ["store.sqlite"]))
+        #expect(sandbox.text(".store.sqlite.pre-migration-wal", in: sandbox.target) == "group log")
+        #expect(sandbox.text(".store.sqlite.pre-migration-shm", in: sandbox.target) == "group index")
+        #expect(sandbox.text("store.sqlite", in: sandbox.target) == "store")
+        #expect(!FileManager.default.fileExists(atPath: sandbox.target.appendingPathComponent("store.sqlite-wal").path))
+    }
+
+    /// Without its plan a resumed run cannot tell the group container's own
+    /// items from its earlier copies, so it stops rather than guess, and the
+    /// app stays on the legacy folder.
+    @Test func anUnreadablePlanStopsTheMigration() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+        try Data("{\"movedAs".utf8)
+            .write(to: sandbox.target.appendingPathComponent(DataDirectoryMigration.inProgressMarkerName))
+        var copies = 0
+
+        #expect(throws: DataDirectoryMigration.MigrationError.unreadablePlan) {
+            try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target) { _, _ in
+                copies += 1
+            }
+        }
+
+        #expect(copies == 0)
+        #expect(!FileManager.default.fileExists(atPath: sandbox.marker.path))
+        #expect(try sandbox.allPaths(in: sandbox.target) == [DataDirectoryMigration.inProgressMarkerName])
+    }
+
+    /// Temporary copies left by a crash go, also for an item the legacy
+    /// folder no longer has.
+    @Test func leftoverTemporaryCopiesAreRemovedForEveryItem() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+        try FileManager.default.removeItem(at: sandbox.legacy.appendingPathComponent("license.blob"))
+        for leftover in [".license.blob.migrating", ".license.blob.replaced", ".known_hosts.migrating", ".skills.replaced/a.md"] {
+            try sandbox.write("partial", to: leftover, in: sandbox.target)
+        }
+
+        _ = try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target, copyStore: Self.byteCopy)
+
+        #expect(try sandbox.allPaths(in: sandbox.target).filter { $0.hasPrefix(".") } == [DataDirectory.migrationMarkerName])
+    }
+
     /// Two app instances launched together: the second waits for the first
     /// and finds the migration done, instead of removing the first one's
     /// temporary copy or moving its store aside.

@@ -32,6 +32,11 @@ public enum DataDirectoryMigration {
 
     public static let storeFileName = "store.sqlite"
 
+    public enum MigrationError: Error, Equatable {
+        /// `.migrating-from-legacy` exists but cannot be read.
+        case unreadablePlan
+    }
+
     private static let log = Logger(subsystem: "dev.berrydb", category: "data-directory")
 
     /// Everything the app keeps in its data folder. The MCP relay's socket
@@ -102,8 +107,18 @@ public enum DataDirectoryMigration {
         let present = itemNames.filter { exists(legacy.appendingPathComponent($0)) }
         let inProgress = target.appendingPathComponent(inProgressMarkerName)
 
-        let plan: Plan
-        if let data = try? Data(contentsOf: inProgress), let recorded = try? JSONDecoder().decode(Plan.self, from: data) {
+        var plan: Plan
+        if exists(inProgress) {
+            // Without the plan a resumed run cannot tell the target's own
+            // items from the copies an earlier run made, and guessing could
+            // delete the user's data. The marker is not written, so the app
+            // stays on the legacy folder.
+            guard let data = try? Data(contentsOf: inProgress),
+                  let recorded = try? JSONDecoder().decode(Plan.self, from: data)
+            else {
+                log.fault("The data migration's plan cannot be read; the migration stops and the legacy folder stays in use")
+                throw MigrationError.unreadablePlan
+            }
             plan = recorded
         } else {
             if present.isEmpty {
@@ -116,17 +131,37 @@ public enum DataDirectoryMigration {
             }
             let kept = itemNames.filter { !present.contains($0) && itemExists($0, in: target) }
             plan = Plan(movedAside: movedAside, kept: kept)
-            try writeOwnerOnly(try JSONEncoder().encode(plan), to: inProgress)
-            try fullSync(inProgress)
+            try record(plan, at: inProgress, in: target)
         }
 
-        for name in itemNames where !plan.kept.contains(name) {
+        // An item the first run kept because only the target had it may have
+        // been created in the legacy folder since, while the app worked
+        // there. It is legacy data now, so the target's item is moved aside
+        // like any other conflict.
+        let nowInLegacy = plan.kept.filter { present.contains($0) }
+        if !nowInLegacy.isEmpty {
+            for name in nowInLegacy where itemExists(name, in: target) {
+                plan.movedAside[name] = asideName(for: name, in: target)
+            }
+            plan.kept.removeAll { nowInLegacy.contains($0) }
+            try record(plan, at: inProgress, in: target)
+        }
+
+        for name in itemNames {
             let destination = target.appendingPathComponent(name)
+            let temporary = target.appendingPathComponent(temporaryName(for: name))
+            let replaced = target.appendingPathComponent(".\(name).replaced")
+            // Only this run's own copies live under these names.
+            try removeItem(temporary)
+            try removeItem(replaced)
+            if plan.kept.contains(name) { continue }
+
+            let aside = plan.movedAside[name].map { target.appendingPathComponent($0) }
+            if let aside { try completeInterruptedMove(destination, to: aside) }
             // The target's own item, not yet moved aside by an attempt that
             // stopped part-way. The legacy item it conflicted with may be
             // gone since; then nothing replaces it and it stays.
-            let aside = plan.movedAside[name].map { target.appendingPathComponent($0) }
-            let ownItemStillInPlace = aside.map { !itemExists($0.lastPathComponent, in: target) } ?? false
+            let ownItemStillInPlace = aside.map { !exists($0) } ?? false
 
             guard present.contains(name) else {
                 if !ownItemStillInPlace { try removeItem(destination) }
@@ -138,10 +173,6 @@ public enum DataDirectoryMigration {
             }
 
             let source = legacy.appendingPathComponent(name)
-            let temporary = target.appendingPathComponent(temporaryName(for: name))
-            let replaced = target.appendingPathComponent(".\(name).replaced")
-            try removeItem(temporary)
-            try removeItem(replaced)
             do {
                 if name == storeFileName {
                     try copyStore(source, temporary)
@@ -149,7 +180,7 @@ public enum DataDirectoryMigration {
                     try fileManager.copyItem(at: source, to: temporary)
                 }
                 try restrictToOwner(temporary)
-                try fullSyncTree(temporary)
+                try syncTree(temporary)
                 // A copy from an interrupted run is moved away rather than
                 // renamed over, since a rename cannot replace a folder that
                 // has contents. A crash in between leaves the item absent,
@@ -170,16 +201,40 @@ public enum DataDirectoryMigration {
     }
 
     /// Makes everything written so far durable, then writes the marker and
-    /// makes that durable too. `fsync` alone leaves data in the drive's
-    /// cache on macOS; `F_FULLFSYNC` asks the drive to write it out
-    /// (https://developer.apple.com/documentation/xcode/reducing-disk-writes#Minimize-explicit-storage-synchronization),
-    /// so a power loss cannot leave a marker that points at missing copies.
+    /// makes that durable too. Each copied file has had `fsync`, which on
+    /// macOS can leave its data in the drive's cache. One `F_FULLFSYNC` then
+    /// "asks the drive to flush all buffered data to permanent storage"
+    /// (fsync(2), macOS 27.2), the copies included, so a power loss cannot
+    /// leave a marker that points at missing copies. A second one makes the
+    /// marker itself durable.
     private static func finish(target: URL, marker: URL, inProgress: URL) throws {
-        try fullSync(target)
+        try sync(target, full: true)
         try writeOwnerOnly(Data(), to: marker)
-        try fullSync(marker)
-        try fullSync(target)
+        try sync(marker, full: false)
+        try sync(target, full: true)
         try? FileManager.default.removeItem(at: inProgress)
+    }
+
+    /// Writes the plan and makes it durable before anything it describes
+    /// moves: a resumed run relies on it to tell the target's own items
+    /// from earlier copies.
+    private static func record(_ plan: Plan, at url: URL, in target: URL) throws {
+        try writeOwnerOnly(try JSONEncoder().encode(plan), to: url)
+        try sync(url, full: false)
+        try sync(target, full: true)
+    }
+
+    /// `moveItem` renames a store before its sidecar files. After a crash in
+    /// between, the store sits under its aside name while its `-wal` and
+    /// `-shm` are still beside the old name; they follow it here, before
+    /// anything at the old name is replaced.
+    private static func completeInterruptedMove(_ source: URL, to aside: URL) throws {
+        guard exists(aside), !exists(source) else { return }
+        for suffix in storeSidecarSuffixes {
+            let from = URL(fileURLWithPath: source.path + suffix)
+            let to = URL(fileURLWithPath: aside.path + suffix)
+            if exists(from), !exists(to) { try FileManager.default.moveItem(at: from, to: to) }
+        }
     }
 
     /// The name an item is copied under until it is complete. A leading dot
@@ -258,23 +313,24 @@ public enum DataDirectoryMigration {
         return try body()
     }
 
-    /// Flushes one file or folder to permanent storage, falling back to
-    /// `fsync` on a file system that does not support `F_FULLFSYNC`.
-    private static func fullSync(_ url: URL) throws {
+    /// `fsync` on one file or folder, and with `full`, `F_FULLFSYNC`, which
+    /// also flushes the drive's cache for everything written before it. A
+    /// file system without `F_FULLFSYNC` gets `fsync` alone.
+    private static func sync(_ url: URL, full: Bool) throws {
         let descriptor = open(url.path, O_RDONLY | O_CLOEXEC)
         guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { close(descriptor) }
-        if fcntl(descriptor, F_FULLFSYNC) != 0, fsync(descriptor) != 0 {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
+        if full, fcntl(descriptor, F_FULLFSYNC) == 0 { return }
+        if fsync(descriptor) != 0 { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 
-    /// `fullSync` on an item and, for a folder, everything inside it.
+    /// `fsync` on an item and, for a folder, everything inside it. The
+    /// drive's cache is flushed once, before the marker is written.
     /// Symbolic links are skipped: opening one would sync its target.
-    private static func fullSyncTree(_ root: URL) throws {
+    private static func syncTree(_ root: URL) throws {
         for path in try treePaths(root) {
             let type = try FileManager.default.attributesOfItem(atPath: path)[.type] as? FileAttributeType
-            if type != .typeSymbolicLink { try fullSync(URL(fileURLWithPath: path)) }
+            if type != .typeSymbolicLink { try sync(URL(fileURLWithPath: path), full: false) }
         }
     }
 
