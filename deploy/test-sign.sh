@@ -215,16 +215,32 @@ OUT="$(cd "$ROOT" && verify_entitlements "$TMP/NoGroup.app" CAJ8TACZKD 2>&1)" \
 # Everything after the decoding runs as in a release.
 decode_profile() { cat "$1"; }
 
-# make_profile <file> <days until expiry, signed> <app id> <team> <keychain group>...
+# The leaf certificate the fixtures pretend the app is signed with. Ad-hoc
+# signatures carry none, so app_certificate_sha1 (codesign
+# --extract-certificates) is replaced, and the profiles list this blob.
+LEAF_CERT="fixture leaf certificate"
+app_certificate_sha1() { printf '%s' "$LEAF_CERT" | shasum -a 1 | cut -d' ' -f1; }
+
+# make_profile <file> <days until expiry, signed, or "none"> <app id> <team>
+# <keychain group>... — a Developer ID profile unless PROFILE_KIND is store
+# (no device keys) or development (a device list), listing the certificate
+# PROFILE_CERT.
 make_profile() {
-  local file="$1" days="$2" appid="$3" team="$4" groups="" group
+  local file="$1" days="$2" appid="$3" team="$4" groups="" group expiry="" kind=""
   shift 4
+  [ "$days" = none ] || expiry="<key>ExpirationDate</key><date>$(date -u -v"${days}d" +%Y-%m-%dT%H:%M:%SZ)</date>"
+  case "${PROFILE_KIND:-devid}" in
+    devid) kind="<key>ProvisionsAllDevices</key><true/>" ;;
+    development) kind="<key>ProvisionedDevices</key><array><string>00000000-0000000000000000</string></array>" ;;
+  esac
   for group in "$@"; do groups+="<string>$group</string>"; done
   cat > "$file" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>ExpirationDate</key><date>$(date -u -v"${days}d" +%Y-%m-%dT%H:%M:%SZ)</date>
+$expiry
+$kind
+<key>DeveloperCertificates</key><array><data>$(printf '%s' "${PROFILE_CERT:-$LEAF_CERT}" | base64)</data></array>
 <key>TeamIdentifier</key><array><string>$team</string></array>
 <key>Entitlements</key><dict>
 <key>com.apple.application-identifier</key><string>$appid</string>
@@ -272,7 +288,9 @@ verify_profile_case() {
   rm -rf "$TMP/Profiled.app"
   cp -R "$bundle" "$TMP/Profiled.app"
   embed_profile "$TMP/Profiled.app" "$profile"
-  if out="$(cd "$ROOT" && verify_profile "$TMP/Profiled.app" CAJ8TACZKD 2>&1)"; then
+  local store=""
+  [ "$bundle" = "$STORE" ] && store=1
+  if out="$(cd "$ROOT" && BERRYDB_APP_STORE="$store" verify_profile "$TMP/Profiled.app" CAJ8TACZKD 2>&1)"; then
     if [ -z "$fragment" ]; then pass "$name"; else fail "$name" "accepted"; fi
   else
     case "$out" in
@@ -283,7 +301,20 @@ verify_profile_case() {
 }
 
 verify_profile_case "verify_profile accepts a matching profile" "" "$GOOD_PROFILE"
-verify_profile_case "verify_profile accepts a matching profile for the App Store app" "" "$GOOD_PROFILE" "$STORE"
+PROFILE_KIND=store make_profile "$TMP/store.plist" +30 CAJ8TACZKD.dev.berrydb.app CAJ8TACZKD 'CAJ8TACZKD.*'
+verify_profile_case "verify_profile accepts a Mac App Store profile for the App Store app" "" "$TMP/store.plist" "$STORE"
+
+# The profile type must match the build, and the profile must include the
+# certificate the app is signed with.
+PROFILE_KIND=development make_profile "$TMP/development.plist" +30 CAJ8TACZKD.dev.berrydb.app CAJ8TACZKD 'CAJ8TACZKD.*'
+verify_profile_case "a development profile is refused for Developer ID" "not a Developer ID profile" "$TMP/development.plist"
+verify_profile_case "a development profile is refused for the App Store" "not a Mac App Store distribution profile" "$TMP/development.plist" "$STORE"
+verify_profile_case "an App Store profile is refused for Developer ID" "not a Developer ID profile" "$TMP/store.plist"
+verify_profile_case "a Developer ID profile is refused for the App Store" "not a Mac App Store distribution profile" "$GOOD_PROFILE" "$STORE"
+PROFILE_CERT="another certificate" make_profile "$TMP/cert.plist" +30 CAJ8TACZKD.dev.berrydb.app CAJ8TACZKD 'CAJ8TACZKD.*'
+verify_profile_case "a profile without the signing certificate is refused" "does not include the certificate the app is signed with" "$TMP/cert.plist"
+make_profile "$TMP/noexpiry.plist" none CAJ8TACZKD.dev.berrydb.app CAJ8TACZKD 'CAJ8TACZKD.*'
+verify_profile_case "a profile without an expiration date is refused" "has no expiration date" "$TMP/noexpiry.plist"
 
 # A profile for another app id, one of another team and an expired one: the
 # message names which.

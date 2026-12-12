@@ -141,6 +141,8 @@ jobs:
         run: |
           # Never `set -x` in this step: see the certificate step above.
           set -eu
+          [ -n "$MACOS_PROVISION_PROFILE_BASE64" ] \
+            || { echo "the secret MACOS_PROVISION_PROFILE_BASE64 is empty or missing" >&2; exit 1; }
           printf '%s' "$MACOS_PROVISION_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/BerryDB.provisionprofile"
           test -s "$RUNNER_TEMP/BerryDB.provisionprofile"
 
@@ -179,6 +181,7 @@ jobs:
           echo "the app and its helpers are sandboxed; berrydb-mcp is dev.berrydb.mcp in the team's application group"
 
       - name: "Check the signed app starts and keeps running"
+        timeout-minutes: 2
         # macOS kills an app whose restricted entitlements (the Keychain
         # access group) no embedded profile allows, right at launch, and
         # codesign and notarization do not detect it. Starting the signed
@@ -188,6 +191,10 @@ jobs:
           set -u
           dist/BerryDB.app/Contents/MacOS/BerryDB &
           PID=$!
+          # Children the app started are stopped with it, so none outlives
+          # the step.
+          stop_app() { pkill -TERM -P "$PID" 2>/dev/null || true; kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; }
+          trap stop_app EXIT
           sleep 15
           if ! kill -0 "$PID" 2>/dev/null; then
             wait "$PID" || true
@@ -195,8 +202,6 @@ jobs:
             exit 1
           fi
           echo "the signed app is still running after 15 seconds"
-          kill "$PID"
-          wait "$PID" || true
 
       - name: "Check app size and runtime dependencies"
         # SKIP_BUILD=1 checks the bundle release.sh just signed, rather than

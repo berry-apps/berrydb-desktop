@@ -199,7 +199,8 @@ verify_entitlements() {
     [ "$actual" = "$tool_expected" ] \
       || { echo "✗ Contents/Helpers/$(basename "$item") entitlements are $actual, expected $tool_expected" >&2; return 1; }
   done
-  actual="$(entitlements_json "$app")"
+  actual="$(entitlements_json "$app")" \
+    || { echo "✗ cannot read the app's entitlements" >&2; return 1; }
   [ "$actual" = "$app_expected" ] \
     || { echo "✗ the app's entitlements are $actual, expected $app_expected" >&2; return 1; }
 }
@@ -211,9 +212,33 @@ decode_profile() {
   security cms -D -i "$1"
 }
 
+# app_certificate_sha1 <app> — the SHA-1 of the leaf certificate <app> is
+# signed with, in the form `shasum` prints it. A separate function so tests,
+# which sign ad hoc and have no certificate, can replace it. codesign writes
+# the chain as <prefix>0 (the leaf), <prefix>1 and so on
+# (`man codesign`, --extract-certificates).
+app_certificate_sha1() {
+  local dir sha
+  dir="$(mktemp -d)" || return 1
+  if codesign -d --extract-certificates="$dir/cert" "$1" >/dev/null 2>&1 && [ -f "$dir/cert0" ]; then
+    sha="$(shasum -a 1 < "$dir/cert0" | cut -d' ' -f1)"
+    rm -rf "$dir"
+    echo "$sha"
+  else
+    rm -rf "$dir"
+    return 1
+  fi
+}
+
 # verify_profile <app> <team id> — fails, naming the cause, unless the
 # profile embedded in <app> is usable for the app's entitlements:
-# - it has not expired;
+# - it has an expiration date and has not expired;
+# - it is of the type the build needs: a Developer ID profile (all devices,
+#   no device list) for the Developer ID build, a Mac App Store distribution
+#   profile (neither key) when BERRYDB_APP_STORE is 1; a development
+#   profile lists devices and is neither;
+# - it includes the certificate the app is signed with, which macOS
+#   requires or kills the app at launch;
 # - its team is <team id> and its application identifier is
 #   <team id>.dev.berrydb.app, so a profile of another app or team stops the
 #   release instead of an app that is killed at launch;
@@ -230,9 +255,15 @@ verify_profile() {
     || { echo "✗ Contents/embedded.provisionprofile is missing from the bundle" >&2; return 1; }
   decoded="$(decode_profile "$profile")" \
     || { echo "✗ cannot decode Contents/embedded.provisionprofile" >&2; return 1; }
-  PROFILE_PLIST="$decoded" APP_ENTITLEMENTS="$(entitlements_json "$app")" \
+  local app_ents cert variant=devid
+  app_ents="$(entitlements_json "$app")" \
+    || { echo "✗ cannot read the app's entitlements" >&2; return 1; }
+  cert="$(app_certificate_sha1 "$app")" \
+    || { echo "✗ cannot read the certificate the app is signed with" >&2; return 1; }
+  [ "$(app_entitlements)" = deploy/BerryDB.entitlements ] || variant=store
+  PROFILE_PLIST="$decoded" APP_ENTITLEMENTS="$app_ents" APP_CERT_SHA1="$cert" VARIANT="$variant" \
     python3 -I -c '
-import datetime, json, os, plistlib, sys
+import datetime, hashlib, json, os, plistlib, sys
 
 team = sys.argv[1]
 profile = plistlib.loads(os.environ["PROFILE_PLIST"].encode())
@@ -241,8 +272,20 @@ allowed = profile.get("Entitlements", {})
 errors = []
 
 expires = profile.get("ExpirationDate")
-if expires is not None and expires.replace(tzinfo=datetime.timezone.utc) <= datetime.datetime.now(datetime.timezone.utc):
+if expires is None:
+    errors.append("the provisioning profile has no expiration date")
+elif expires.replace(tzinfo=datetime.timezone.utc) <= datetime.datetime.now(datetime.timezone.utc):
     errors.append("the provisioning profile expired on %s" % expires.isoformat())
+has_devices = "ProvisionedDevices" in profile
+all_devices = profile.get("ProvisionsAllDevices") is True
+if os.environ["VARIANT"] == "devid":
+    if not all_devices or has_devices:
+        errors.append("the provisioning profile is not a Developer ID profile")
+elif all_devices or has_devices or "ProvisionsAllDevices" in profile:
+    errors.append("the provisioning profile is not a Mac App Store distribution profile")
+certs = [hashlib.sha1(bytes(c)).hexdigest() for c in profile.get("DeveloperCertificates", [])]
+if os.environ["APP_CERT_SHA1"] not in certs:
+    errors.append("the provisioning profile does not include the certificate the app is signed with")
 teams = profile.get("TeamIdentifier", [])
 if team not in teams:
     errors.append("the provisioning profile is for team %s, not %s" % (", ".join(teams) or "none", team))
