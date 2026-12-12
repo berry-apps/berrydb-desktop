@@ -1,3 +1,4 @@
+import BerryAppGroup
 import CryptoKit
 import Foundation
 import Observation
@@ -451,10 +452,7 @@ public final class LicenseManager {
     // MARK: - Persistence
 
     static func blobURL() throws -> URL {
-        let dir = try FileManager.default.url(
-            for: .applicationSupportDirectory, in: .userDomainMask,
-            appropriateFor: nil, create: true
-        ).appendingPathComponent("BerryDB", isDirectory: true)
+        let dir = DataDirectory.current()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("license.blob")
     }

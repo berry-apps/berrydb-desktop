@@ -1,3 +1,4 @@
+import BerryAppGroup
 import CryptoKit
 import Foundation
 
@@ -78,9 +79,7 @@ public enum MCPAuditLog {
 
     /// Only computes the location; the directory is the app's to create.
     public static func defaultURL() -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        return base.appendingPathComponent("BerryDB").appendingPathComponent(fileName)
+        DataDirectory.current().appendingPathComponent(fileName)
     }
 
     /// A formatter is built per call because `ISO8601DateFormatter` is not

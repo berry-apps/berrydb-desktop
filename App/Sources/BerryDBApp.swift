@@ -21,6 +21,7 @@ struct BerryDBApp: App {
     }
 
     init() {
+        DataDirectoryLaunch.migrate()
         BerryDBAppComposition.registerDrivers()
         BerryDBAppComposition.installDangerConfirmer()
     }

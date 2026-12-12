@@ -78,6 +78,7 @@ let package = Package(
         // MARK: Credential storage — Security.framework only, no UI dependencies
         .target(
             name: "BerryCredentials",
+            dependencies: ["BerryAppGroup"],
             path: "Packages/BerryCredentials/Sources"
         ),
 
@@ -256,6 +257,7 @@ let package = Package(
         .target(
             name: "BerryTunnel",
             dependencies: [
+                "BerryAppGroup",
                 "BerryDriverKit",
                 .product(name: "Citadel", package: "Citadel"),
             ],
@@ -265,7 +267,7 @@ let package = Package(
         // MARK: Business logic — no UI, no concrete drivers
         .target(
             name: "BerryCore",
-            dependencies: ["BerryDriverKit", "BerryTunnel"],
+            dependencies: ["BerryAppGroup", "BerryDriverKit", "BerryTunnel"],
             path: "Packages/BerryCore/Sources"
         ),
 
@@ -286,6 +288,7 @@ let package = Package(
         .target(
             name: "BerryStore",
             dependencies: [
+                "BerryAppGroup",
                 "BerryDriverKit",
                 "CSQLiteVec",
                 .product(name: "GRDB", package: "GRDB.swift"),
@@ -299,6 +302,7 @@ let package = Package(
         // berrydb-backend. No driver/UI dependencies.
         .target(
             name: "BerryLicense",
+            dependencies: ["BerryAppGroup", "BerryCredentials"],
             path: "Packages/BerryLicense/Sources",
             swiftSettings: appStoreSettings
         ),
@@ -377,7 +381,8 @@ let package = Package(
         .target(
             name: "BerryMCP",
             dependencies: [
-                "BerryCredentials", "BerryCore", "BerryDriverKit", "BerryGraph", "BerryStore", "BerryTunnel",
+                "BerryAppGroup", "BerryCredentials", "BerryCore", "BerryDriverKit", "BerryGraph", "BerryStore",
+                "BerryTunnel",
             ],
             path: "Packages/BerryMCP/Sources"
         ),

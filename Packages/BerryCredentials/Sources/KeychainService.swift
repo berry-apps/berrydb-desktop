@@ -43,28 +43,11 @@ public enum KeychainService {
         return String(data: data, encoding: .utf8)
     }
 
-    /// Stores raw bytes under `service` (and `account`, when given) with the
-    /// attributes every BerryDB secret uses. `account` is nil for every
-    /// existing password item; only the MCP access key sets it.
+    /// Stores raw bytes under `service` (and `account`, when given). `account`
+    /// is nil for every existing password item; only the MCP keys set it.
     @discardableResult
     static func saveData(_ data: Data, service: String, account: String? = nil) -> Bool {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-        ]
-        if let account { query[kSecAttrAccount as String] = account }
-        let attributes: [String: Any] = [kSecValueData as String: data]
-
-        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        if updateStatus == errSecItemNotFound {
-            var addQuery = query
-            addQuery[kSecValueData as String] = data
-            // Accessible after first unlock: reconnect-on-wake works without
-            // prompting, but secrets stay protected before first unlock.
-            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-            return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
-        }
-        return updateStatus == errSecSuccess
+        (try? MigratingKeychain.standard.write(data, to: KeychainItem(service: service, account: account))) != nil
     }
 
     /// Reads raw bytes stored under `service` (and `account`, when given).
@@ -72,34 +55,17 @@ public enum KeychainService {
     /// `ReadFailure`, so a caller can tell "nothing stored yet" apart from
     /// "the Keychain refused to answer".
     static func readData(service: String, account: String? = nil) throws -> Data? {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        if let account { query[kSecAttrAccount as String] = account }
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        switch status {
-        case errSecSuccess:
-            guard let data = item as? Data else { throw ReadFailure.unexpectedStatus(status) }
-            return data
-        case errSecItemNotFound:
-            return nil
-        default:
-            throw ReadFailure.unexpectedStatus(status)
+        do {
+            return try MigratingKeychain.standard.read(KeychainItem(service: service, account: account))
+        } catch let error as KeychainBackendError {
+            throw ReadFailure.unexpectedStatus(error.status)
         }
     }
 
     /// Deleting a profile must also delete its secrets — no orphaned entries.
     public static func deleteSecrets(profileID: UUID) {
         for kind in SecretKind.allCases {
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service(kind, profileID),
-            ]
-            SecItemDelete(query as CFDictionary)
+            try? MigratingKeychain.standard.delete(KeychainItem(service: service(kind, profileID)))
         }
     }
 }

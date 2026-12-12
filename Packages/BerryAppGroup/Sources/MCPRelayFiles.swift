@@ -13,11 +13,11 @@ public struct MCPRelayFiles: Equatable, Sendable {
 
     /// The folder this build uses. Computed without creating anything, so
     /// the helper leaves no files behind on a Mac where the app never ran.
+    /// Unlike `DataDirectory.current()`, it does not wait for the data
+    /// migration: the sandboxed helper can reach only the group container,
+    /// and these files hold no data to migrate.
     public static func standard() -> MCPRelayFiles {
-        let folder = AppGroup.containerURL()
-            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("BerryDB", isDirectory: true)
-        return MCPRelayFiles(folder: folder)
+        MCPRelayFiles(folder: AppGroup.containerURL() ?? DataDirectory.legacy())
     }
 
     /// The Unix socket the app listens on.

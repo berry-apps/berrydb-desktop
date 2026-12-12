@@ -789,7 +789,7 @@
 "Recent Activity" = "Recent Activity";
 "No activity recorded yet." = "No activity recorded yet.";
 "connection removed" = "connection removed";
-"Written by BerryDB to mcp-audit.jsonl in its Application Support folder for every tool call an agent makes. For visibility only: any process running as you can edit it." = "Written by BerryDB to mcp-audit.jsonl in its Application Support folder for every tool call an agent makes. For visibility only: any process running as you can edit it.";
+"Written by BerryDB to mcp-audit.jsonl in its data folder for every tool call an agent makes. For visibility only: any process running as you can edit it." = "Written by BerryDB to mcp-audit.jsonl in its data folder for every tool call an agent makes. For visibility only: any process running as you can edit it.";
 "Start BerryDB in the background for AI tools" = "Start BerryDB in the background for AI tools";
 "When an agent starts while BerryDB is closed, the berrydb-mcp helper opens BerryDB without a window. When this is off, the agent is told that BerryDB is not running." = "When an agent starts while BerryDB is closed, the berrydb-mcp helper opens BerryDB without a window. When this is off, the agent is told that BerryDB is not running.";
 "BerryDB could not save this setting: %@" = "BerryDB could not save this setting: %@";

@@ -789,7 +789,7 @@
 "Recent Activity" = "Hoạt động gần đây";
 "No activity recorded yet." = "Chưa ghi nhận hoạt động nào.";
 "connection removed" = "kết nối đã bị xóa";
-"Written by BerryDB to mcp-audit.jsonl in its Application Support folder for every tool call an agent makes. For visibility only: any process running as you can edit it." = "BerryDB ghi vào mcp-audit.jsonl trong thư mục Application Support của mình mỗi lần agent gọi công cụ. Chỉ để theo dõi: mọi tiến trình chạy dưới tài khoản của bạn đều có thể sửa tệp này.";
+"Written by BerryDB to mcp-audit.jsonl in its data folder for every tool call an agent makes. For visibility only: any process running as you can edit it." = "BerryDB ghi vào mcp-audit.jsonl trong thư mục dữ liệu của mình mỗi lần agent gọi công cụ. Chỉ để theo dõi: mọi tiến trình chạy dưới tài khoản của bạn đều có thể sửa tệp này.";
 "Start BerryDB in the background for AI tools" = "Khởi động BerryDB chạy nền cho công cụ AI";
 "When an agent starts while BerryDB is closed, the berrydb-mcp helper opens BerryDB without a window. When this is off, the agent is told that BerryDB is not running." = "Khi agent khởi động lúc BerryDB đang đóng, helper berrydb-mcp mở BerryDB mà không hiện cửa sổ. Khi tắt, agent được báo rằng BerryDB chưa chạy.";
 "BerryDB could not save this setting: %@" = "BerryDB không lưu được cài đặt này: %@";
