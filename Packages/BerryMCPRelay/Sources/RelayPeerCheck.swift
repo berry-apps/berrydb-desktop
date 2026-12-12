@@ -78,14 +78,15 @@ struct RelayPeerCheck: @unchecked Sendable {
     /// `kSecCodeInfoTeamIdentifier` is returned with
     /// `kSecCSSigningInformation`
     /// (https://developer.apple.com/documentation/security/seccodecopysigninginformation(_:_:_:)).
-    /// The signature was checked before this is read, so the value is the
-    /// one the running code was verified against.
+    /// `code` is the running peer that `SecCodeCheckValidity` has just
+    /// validated. `SecCodeRef` is accepted wherever `SecStaticCodeRef` is
+    /// (`SecStaticCode.h`), so the value comes from that same running code,
+    /// not from a file looked up by path.
     static func teamIdentifier(of code: SecCode) -> String? {
-        var staticCode: SecStaticCode?
-        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
         var information: CFDictionary?
-        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information)
-            == errSecSuccess,
+        guard SecCodeCopySigningInformation(
+            unsafeBitCast(code, to: SecStaticCode.self), SecCSFlags(rawValue: kSecCSSigningInformation), &information
+        ) == errSecSuccess,
             let information = information as? [String: Any]
         else { return nil }
         return information[kSecCodeInfoTeamIdentifier as String] as? String

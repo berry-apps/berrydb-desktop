@@ -137,7 +137,7 @@ public final class MCPRelayServer: @unchecked Sendable {
     ///   alone (`alreadyListening`); a socket file nobody listens on is
     ///   replaced.
     public static func start(
-        socketURL: URL, peerRequirement: String?, peerTeamIdentifier: String? = nil, makeSession: @escaping MakeSession
+        socketURL: URL, peerRequirement: String?, peerTeamIdentifier: String?, makeSession: @escaping MakeSession
     ) throws -> MCPRelayServer {
         try start(
             socketURL: socketURL, peerRequirement: peerRequirement, peerTeamIdentifier: peerTeamIdentifier,
@@ -146,7 +146,7 @@ public final class MCPRelayServer: @unchecked Sendable {
     }
 
     static func start(
-        socketURL: URL, peerRequirement: String?, peerTeamIdentifier: String? = nil, limits: Limits,
+        socketURL: URL, peerRequirement: String?, peerTeamIdentifier: String?, limits: Limits,
         makeSession: @escaping MakeSession
     ) throws -> MCPRelayServer {
         let peerCheck = try peerRequirement.map { try RelayPeerCheck(requirement: $0, teamIdentifier: peerTeamIdentifier) }

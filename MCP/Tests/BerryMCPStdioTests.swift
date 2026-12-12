@@ -760,7 +760,7 @@ final class TestRelay: Sendable {
         let accessKeys = MCPAccessKeyStore(read: { nil }, write: { _ in false })
         let auditKeys = MCPAuditKeyStore(read: { nil }, write: { _ in false })
         server = try MCPRelayServer.start(
-            socketURL: folder.socket, peerRequirement: peerRequirement,
+            socketURL: folder.socket, peerRequirement: peerRequirement, peerTeamIdentifier: nil,
             makeSession: makeSession ?? { handshake in
                 let opened = try BerryStore.openReadOnly(path: path)
                 return MCPRelaySessionComposition.session(
