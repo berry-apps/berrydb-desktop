@@ -362,4 +362,11 @@ codesign --force --deep -s - "$APP" 2>/dev/null || true
 # Register with LaunchServices so Finder recognizes the file association immediately
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" 2>/dev/null || true
 
+# The checks above look at the build directory; this one looks at what was
+# actually assembled, so a binary that still links Sparkle (for example one
+# built earlier into a shared .build) cannot reach an App Store submission.
+if [ "${BERRYDB_APP_STORE:-}" = 1 ]; then
+    sh "$(dirname "$0")/check-app-store-bundle.sh" "$APP"
+fi
+
 echo "OK: $APP (v${VERSION} build ${BUILD})"

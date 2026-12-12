@@ -134,7 +134,9 @@ enum BerryDBAppComposition {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let updater: any UpdaterControlling = makeUpdater()
+    #if !APP_STORE
     private let updaterAutoStart = UpdaterAutoStart()
+    #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)

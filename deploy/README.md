@@ -37,8 +37,11 @@ sh scripts/make_app.sh debug
 sh scripts/check-app-store-bundle.sh dist/BerryDB.app
 ```
 
-`make_app.sh` refuses a set `SU_PUBLIC_ED_KEY` in this mode, and
-`check-app-store-bundle.sh` fails on an embedded `Sparkle.framework`, any `SU*`
+An App Store build rewrites `Package.resolved` (it drops the Sparkle pin).
+Do not commit that change; run `git checkout Package.resolved` afterwards.
+
+`make_app.sh` refuses a set `SU_PUBLIC_ED_KEY` in this mode and runs
+`check-app-store-bundle.sh` on the finished bundle. That check fails on an embedded `Sparkle.framework`, any `SU*`
 Info.plist key, a binary linking Sparkle, or a missing
 `LSApplicationCategoryType`.
 
