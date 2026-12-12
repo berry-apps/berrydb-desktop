@@ -1,7 +1,7 @@
 import BerryAppGroup
 import Foundation
+import os
 import Security
-import Synchronization
 
 /// A generic password item: every BerryDB secret is one.
 public struct KeychainItem: Hashable, Sendable {
@@ -105,76 +105,101 @@ public struct DataProtectionKeychain: KeychainBackend {
 /// Moves secrets from the legacy keychain into the data protection keychain
 /// as they are used.
 ///
-/// A read prefers the data protection item. When there is none, the legacy
-/// item is read, copied across and then deleted; it is deleted only once the
-/// copy is stored, so a failure leaves the secret where it was. Writes go to
-/// the data protection keychain and drop any legacy copy; deletes remove
-/// both.
+/// Whether the data protection keychain is used at all is decided once, from
+/// the process's own `keychain-access-groups` entitlement. A build signed
+/// without it, an unsigned or test build included, uses the legacy keychain
+/// only and never queries the data protection keychain, so it stores and
+/// reads every secret exactly as earlier versions did.
 ///
-/// A build without a keychain access group entitlement cannot use the data
-/// protection keychain at all. The first `errSecMissingEntitlement` switches
-/// this instance to the legacy keychain alone for the rest of the process, so
-/// such a build stores and reads every secret exactly as earlier versions
-/// did, at the cost of one extra keychain call.
+/// With the entitlement, a read prefers the data protection item. When there
+/// is none, the legacy item is read, copied across and then deleted; it is
+/// deleted only once the copy is stored, so a failure leaves the secret where
+/// it was and the next read tries again. Writes go to the data protection
+/// keychain and drop any legacy copy; deletes remove both.
+///
+/// An entitled process should never get `errSecMissingEntitlement`. If it
+/// does, it is logged: a read falls back to the legacy item without moving
+/// it, and a write fails rather than putting a new secret where the
+/// berrydb-mcp helper cannot share it. Nothing is remembered, so the next
+/// call asks the data protection keychain again.
 public final class MigratingKeychain: KeychainBackend {
     /// The access group the app and its helpers are to share, written like
     /// the application group, with the team identifier in front.
     public static let accessGroup = AppGroup.identifier
 
     public static let standard = MigratingKeychain(
-        dataProtection: DataProtectionKeychain(accessGroup: accessGroup), legacy: LegacyKeychain()
+        dataProtection: DataProtectionKeychain(accessGroup: accessGroup), legacy: LegacyKeychain(),
+        hasAccessGroupEntitlement: processHasAccessGroupEntitlement(accessGroup)
     )
+
+    private static let log = Logger(subsystem: "dev.berrydb", category: "keychain")
 
     private let dataProtection: any KeychainBackend
     private let legacy: any KeychainBackend
-    private let legacyOnly = Mutex(false)
+    private let usesDataProtection: Bool
 
-    public init(dataProtection: any KeychainBackend, legacy: any KeychainBackend) {
+    public init(dataProtection: any KeychainBackend, legacy: any KeychainBackend, hasAccessGroupEntitlement: Bool) {
         self.dataProtection = dataProtection
         self.legacy = legacy
+        usesDataProtection = hasAccessGroupEntitlement
     }
 
-    private var usesLegacyOnly: Bool { legacyOnly.withLock { $0 } }
+    /// Whether the running process is signed with `group` in its
+    /// `keychain-access-groups` entitlement, read with
+    /// `SecTaskCopyValueForEntitlement`
+    /// (https://developer.apple.com/documentation/security/sectaskcopyvalueforentitlement(_:_:_:)),
+    /// the same way `AppGroup` checks the application-groups entitlement.
+    static func processHasAccessGroupEntitlement(_ group: String) -> Bool {
+        guard let task = SecTaskCreateFromSelf(nil),
+              let value = SecTaskCopyValueForEntitlement(task, "keychain-access-groups" as CFString, nil),
+              let groups = value as? [String]
+        else { return false }
+        return groups.contains(group)
+    }
 
-    /// Runs `body` against the data protection keychain. Returns false, and
-    /// remembers it, when the process is not entitled to that keychain.
-    private func onDataProtection(_ body: (any KeychainBackend) throws -> Void) throws -> Bool {
-        guard !usesLegacyOnly else { return false }
-        do {
-            try body(dataProtection)
-            return true
-        } catch KeychainBackendError.missingEntitlement {
-            legacyOnly.withLock { $0 = true }
-            return false
-        }
+    private static func logMissingEntitlement(_ operation: String, _ item: KeychainItem) {
+        log.error("Data protection keychain refused \(operation, privacy: .public) of \(item.service, privacy: .public) with errSecMissingEntitlement despite the keychain access group entitlement")
     }
 
     public func read(_ item: KeychainItem) throws -> Data? {
-        var found: Data?
-        guard try onDataProtection({ found = try $0.read(item) }) else { return try legacy.read(item) }
+        guard usesDataProtection else { return try legacy.read(item) }
+        let found: Data?
+        do {
+            found = try dataProtection.read(item)
+        } catch KeychainBackendError.missingEntitlement {
+            Self.logMissingEntitlement("a read", item)
+            return try legacy.read(item)
+        }
         if let found { return found }
 
         guard let value = try legacy.read(item) else { return nil }
-        // The value is returned whether or not the move succeeds; a failed
-        // move is tried again on the next read.
-        if (try? onDataProtection({ try $0.write(value, to: item) })) == true {
+        do {
+            try dataProtection.write(value, to: item)
             try? legacy.delete(item)
+        } catch KeychainBackendError.missingEntitlement {
+            Self.logMissingEntitlement("a move", item)
+        } catch {
+            // The value is returned anyway; the next read tries the move again.
         }
         return value
     }
 
     public func write(_ data: Data, to item: KeychainItem) throws {
-        if try onDataProtection({ try $0.write(data, to: item) }) {
-            try? legacy.delete(item)
-        } else {
-            try legacy.write(data, to: item)
+        guard usesDataProtection else { return try legacy.write(data, to: item) }
+        do {
+            try dataProtection.write(data, to: item)
+        } catch KeychainBackendError.missingEntitlement {
+            Self.logMissingEntitlement("a write", item)
+            throw KeychainBackendError.missingEntitlement
         }
+        try? legacy.delete(item)
     }
 
     public func delete(_ item: KeychainItem) throws {
+        guard usesDataProtection else { return try legacy.delete(item) }
         var failure: Error?
         do {
-            _ = try onDataProtection { try $0.delete(item) }
+            try dataProtection.delete(item)
         } catch {
             failure = error
         }

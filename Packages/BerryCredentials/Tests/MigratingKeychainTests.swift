@@ -55,10 +55,32 @@ struct MigratingKeychainTests {
     private let item = KeychainItem(service: "dev.berrydb.db.aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
     private let secret = Data("secret".utf8)
 
+    /// A process signed with the keychain access group.
+    private func entitled(_ dataProtection: any KeychainBackend, _ legacy: any KeychainBackend) -> MigratingKeychain {
+        MigratingKeychain(dataProtection: dataProtection, legacy: legacy, hasAccessGroupEntitlement: true)
+    }
+
+    /// Without the keychain access group entitlement every secret stays
+    /// where earlier versions stored it, and the data protection keychain is
+    /// never asked.
+    @Test func missingEntitlementFallsBackToLegacy() throws {
+        let dataProtection = MemoryKeychain(items: [item: Data("unused".utf8)])
+        let legacy = MemoryKeychain(items: [item: secret])
+        let keychain = MigratingKeychain(dataProtection: dataProtection, legacy: legacy, hasAccessGroupEntitlement: false)
+        let other = KeychainItem(service: "dev.berrydb.mcp.access-key", account: "berrydb.mcp")
+
+        #expect(try keychain.read(item) == secret)
+        try keychain.write(Data("key".utf8), to: other)
+        try keychain.delete(item)
+
+        #expect(legacy.items == [other: Data("key".utf8)])
+        #expect(dataProtection.calls == 0)
+    }
+
     @Test func legacyItemMovesOnFirstRead() throws {
         let dataProtection = MemoryKeychain()
         let legacy = MemoryKeychain(items: [item: secret])
-        let keychain = MigratingKeychain(dataProtection: dataProtection, legacy: legacy)
+        let keychain = entitled(dataProtection, legacy)
 
         #expect(try keychain.read(item) == secret)
 
@@ -70,64 +92,51 @@ struct MigratingKeychainTests {
     @Test func dataProtectionItemWins() throws {
         let dataProtection = MemoryKeychain(items: [item: secret])
         let legacy = MemoryKeychain(items: [item: Data("stale".utf8)])
-        let keychain = MigratingKeychain(dataProtection: dataProtection, legacy: legacy)
+        let keychain = entitled(dataProtection, legacy)
 
         #expect(try keychain.read(item) == secret)
         #expect(legacy.items == [item: Data("stale".utf8)])
     }
 
-    /// Without a keychain access group entitlement every secret stays where
-    /// it is today, and the data protection keychain is asked only once.
-    @Test func missingEntitlementFallsBackToLegacy() throws {
+    /// With the entitlement present, a missing-entitlement answer is not
+    /// taken as a reason to store secrets in the legacy keychain from then
+    /// on: a read falls back to the legacy item without moving it, a write
+    /// fails, and the next call asks the data protection keychain again.
+    @Test func missingEntitlementWithTheEntitlementPresentDoesNotSwitchToLegacy() throws {
         let dataProtection = MemoryKeychain(failure: .missingEntitlement)
         let legacy = MemoryKeychain(items: [item: secret])
-        let keychain = MigratingKeychain(dataProtection: dataProtection, legacy: legacy)
+        let keychain = entitled(dataProtection, legacy)
         let other = KeychainItem(service: "dev.berrydb.mcp.access-key", account: "berrydb.mcp")
 
         #expect(try keychain.read(item) == secret)
-        try keychain.write(Data("key".utf8), to: other)
-        try keychain.delete(item)
+        #expect(throws: KeychainBackendError.missingEntitlement) { try keychain.write(Data("key".utf8), to: other) }
+        #expect(try keychain.read(item) == secret)
 
-        #expect(legacy.items == [other: Data("key".utf8)])
-        #expect(dataProtection.calls == 1)
+        #expect(legacy.items == [item: secret])
+        #expect(dataProtection.calls == 3)
     }
 
-    /// An unentitled process finds nothing in the data protection keychain
-    /// when it reads without an access group, and learns of the missing
-    /// entitlement only from the write that would move the item.
-    @Test func missingEntitlementOnTheMoveKeepsTheLegacyItem() throws {
-        final class ReadsButCannotWrite: KeychainBackend {
+    /// The legacy item is deleted only once its copy is stored, and a move
+    /// that failed is tried again on the next read.
+    @Test func aFailedMoveKeepsTheLegacyItem() throws {
+        final class RefusesWrites: KeychainBackend {
             let writes = Mutex(0)
             func read(_ item: KeychainItem) throws -> Data? { nil }
             func write(_ data: Data, to item: KeychainItem) throws {
                 writes.withLock { $0 += 1 }
                 throw KeychainBackendError.missingEntitlement
             }
-            func delete(_ item: KeychainItem) throws { throw KeychainBackendError.missingEntitlement }
-        }
-        let dataProtection = ReadsButCannotWrite()
-        let legacy = MemoryKeychain(items: [item: secret])
-        let keychain = MigratingKeychain(dataProtection: dataProtection, legacy: legacy)
-
-        #expect(try keychain.read(item) == secret)
-        #expect(try keychain.read(item) == secret)
-
-        #expect(legacy.items == [item: secret])
-        #expect(dataProtection.writes.withLock { $0 } == 1)
-    }
-
-    /// The legacy item is deleted only once its copy is stored.
-    @Test func aFailedMoveKeepsTheLegacyItem() throws {
-        final class RefusesWrites: KeychainBackend {
-            func read(_ item: KeychainItem) throws -> Data? { nil }
-            func write(_ data: Data, to item: KeychainItem) throws { throw KeychainBackendError.unexpectedStatus(-25308) }
             func delete(_ item: KeychainItem) throws {}
         }
+        let dataProtection = RefusesWrites()
         let legacy = MemoryKeychain(items: [item: secret])
-        let keychain = MigratingKeychain(dataProtection: RefusesWrites(), legacy: legacy)
+        let keychain = entitled(dataProtection, legacy)
 
         #expect(try keychain.read(item) == secret)
+        #expect(try keychain.read(item) == secret)
+
         #expect(legacy.items == [item: secret])
+        #expect(dataProtection.writes.withLock { $0 } == 2)
     }
 
     /// A read the data protection keychain refuses for any other reason is
@@ -135,7 +144,7 @@ struct MigratingKeychainTests {
     @Test func anotherReadFailureIsReported() {
         let dataProtection = MemoryKeychain(failure: .unexpectedStatus(-25308))
         let legacy = MemoryKeychain(items: [item: secret])
-        let keychain = MigratingKeychain(dataProtection: dataProtection, legacy: legacy)
+        let keychain = entitled(dataProtection, legacy)
 
         #expect(throws: KeychainBackendError.unexpectedStatus(-25308)) { try keychain.read(item) }
     }
@@ -143,7 +152,7 @@ struct MigratingKeychainTests {
     @Test func writeGoesToDataProtectionAndDropsTheLegacyCopy() throws {
         let dataProtection = MemoryKeychain()
         let legacy = MemoryKeychain(items: [item: Data("old".utf8)])
-        let keychain = MigratingKeychain(dataProtection: dataProtection, legacy: legacy)
+        let keychain = entitled(dataProtection, legacy)
 
         try keychain.write(secret, to: item)
 
@@ -154,13 +163,19 @@ struct MigratingKeychainTests {
     @Test func deleteRemovesBothCopies() throws {
         let dataProtection = MemoryKeychain(items: [item: secret])
         let legacy = MemoryKeychain(items: [item: Data("old".utf8)])
-        let keychain = MigratingKeychain(dataProtection: dataProtection, legacy: legacy)
+        let keychain = entitled(dataProtection, legacy)
 
         try keychain.delete(item)
 
         #expect(dataProtection.items.isEmpty)
         #expect(legacy.items.isEmpty)
         #expect(try keychain.read(item) == nil)
+    }
+
+    /// The test runner is not signed with the keychain access group, so the
+    /// shared instance uses the legacy keychain only.
+    @Test func theEntitlementIsReadFromTheRunningProcess() {
+        #expect(!MigratingKeychain.processHasAccessGroupEntitlement(MigratingKeychain.accessGroup))
     }
 
     /// The policy relies on this answer to keep an unentitled build on the
