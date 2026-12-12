@@ -1,3 +1,4 @@
+import BerryAppGroup
 import Crypto
 import Foundation
 @preconcurrency import Citadel
@@ -25,19 +26,11 @@ public struct KnownHostsStore: Sendable {
         self.fileURL = fileURL
     }
 
-    /// Default store at Application Support/BerryDB/known_hosts.
+    /// Default store at `known_hosts` in `DataDirectory.current()`.
     public static func standard() -> KnownHostsStore {
-        let base: URL
-        if let dir = try? FileManager.default.url(
-            for: .applicationSupportDirectory, in: .userDomainMask,
-            appropriateFor: nil, create: true
-        ).appendingPathComponent("BerryDB", isDirectory: true) {
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            base = dir
-        } else {
-            base = URL(fileURLWithPath: NSTemporaryDirectory())
-        }
-        return KnownHostsStore(fileURL: base.appendingPathComponent("known_hosts"))
+        let dir = DataDirectory.current()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return KnownHostsStore(fileURL: dir.appendingPathComponent("known_hosts"))
     }
 
     /// OpenSSH-style SHA-256 fingerprint of a host key: `SHA256:<base64>` over

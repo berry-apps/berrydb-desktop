@@ -1,4 +1,5 @@
 import BerryAI
+import BerryAppGroup
 import BerryCore
 import BerryDataSourceKit
 import BerryDriverKit
@@ -1810,9 +1811,7 @@ public final class AIPanelController {
 
  /// Global skills directory.
     private static var skillsDirectory: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        return base.appendingPathComponent("BerryDB/skills", isDirectory: true)
+        DataDirectory.current().appendingPathComponent("skills", isDirectory: true)
     }
 
  /// Stable per-connection schema hash for the gateway's DDL cache.

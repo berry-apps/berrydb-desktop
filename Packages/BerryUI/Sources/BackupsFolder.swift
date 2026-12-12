@@ -1,3 +1,4 @@
+import BerryAppGroup
 import Foundation
 import Observation
 
@@ -29,14 +30,12 @@ public struct BackupFile: Identifiable, Hashable, Sendable {
     public var name: String { url.lastPathComponent }
 }
 
-/// The per-connection backups directory: a stable location
-/// under Application Support so the Backup manager can list past backups
-/// instead of the user hunting for loose files.
+/// The per-connection backups directory: a stable location in the app's
+/// data folder so the Backup manager can list past backups instead of the
+/// user hunting for loose files.
 enum BackupsFolder {
     static func directory(forKey key: String) -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        let dir = base.appendingPathComponent("BerryDB/backups/\(sanitize(key))", isDirectory: true)
+        let dir = DataDirectory.current().appendingPathComponent("backups/\(sanitize(key))", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

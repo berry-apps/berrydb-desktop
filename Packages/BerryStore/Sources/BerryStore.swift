@@ -1,11 +1,11 @@
+import BerryAppGroup
 import BerryDriverKit
 import CryptoKit
 import Foundation
 import GRDB
 import Synchronization
 
-/// Local persistence:
-/// `~/Library/Application Support/BerryDB/store.sqlite`.
+/// Local persistence: `store.sqlite` in `DataDirectory.current()`.
 /// Versioned migrations; backup logic added at the first schema change.
 public final class BerryStore: Sendable {
     /// The app's connection, the only one that writes: the writer of a pool
@@ -67,21 +67,16 @@ public final class BerryStore: Sendable {
         return try await writer.write(body)
     }
 
-    /// `~/Library/Application Support/BerryDB/store.sqlite` — exposed so
-    /// callers that need the file itself (e.g. a "reset local data" action)
-    /// don't have to duplicate this path logic.
+    /// `store.sqlite` in `DataDirectory.current()` — exposed so callers that
+    /// need the file itself (e.g. a "reset local data" action) don't have to
+    /// duplicate this path logic.
     public static func defaultStoreURL() throws -> URL {
-        let dir = try FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        ).appendingPathComponent("BerryDB", isDirectory: true)
+        let dir = DataDirectory.current()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("store.sqlite")
     }
 
-    /// Default store in Application Support.
+    /// The default store, in `DataDirectory.current()`.
     public static func open() throws -> BerryStore {
         try BerryStore(path: defaultStoreURL().path)
     }
@@ -2749,6 +2744,47 @@ public final class BerryStore: Sendable {
                 let key: String = row["objectKey"]
                 return (name: String(key.dropFirst(prefix.count)), distance: row["distance"])
             }
+        }
+    }
+}
+
+extension BerryStore {
+    /// Copies the store file at `source` to a new file at `destination`
+    /// through SQLite's online backup, for the data folder migration.
+    ///
+    /// Copying `store.sqlite` with its `-wal` and `-shm` files could pair a
+    /// main file and a log from different moments. The backup reads one
+    /// consistent snapshot, rows still in the write-ahead log included
+    /// (https://www.sqlite.org/backup.html), and writes a single file: the
+    /// destination connection uses the default rollback journal, which
+    /// SQLite deletes when the copy commits, so no sidecar is left to be
+    /// separated from the file when it is renamed into place.
+    ///
+    /// The source is opened without this build's migrator and with
+    /// `query_only`, so its rows and schema stay exactly as an older version
+    /// wrote them. It is not opened read-only: the system SQLite refuses a
+    /// read-only open of a WAL-mode file that has no `-shm` file beside it,
+    /// failing with "unable to open database file" (observed on macOS 27.2),
+    /// and a store the app closed cleanly has none. Closing the connection
+    /// may checkpoint the log into the main file, which changes its bytes but
+    /// not its contents.
+    public static func copyStore(from source: URL, to destination: URL) throws {
+        var queryOnly = Configuration()
+        // An older version still running on the legacy store can hold its
+        // lock for a moment; wait as the app's own connections do.
+        queryOnly.busyMode = .timeout(busyTimeout)
+        queryOnly.prepareDatabase { db in
+            try db.execute(sql: "PRAGMA query_only = 1")
+        }
+        let sourceQueue = try DatabaseQueue(path: source.path, configuration: queryOnly)
+        defer { try? sourceQueue.close() }
+        let destinationQueue = try DatabaseQueue(path: destination.path)
+        do {
+            try sourceQueue.backup(to: destinationQueue)
+            try destinationQueue.close()
+        } catch {
+            try? destinationQueue.close()
+            throw error
         }
     }
 }

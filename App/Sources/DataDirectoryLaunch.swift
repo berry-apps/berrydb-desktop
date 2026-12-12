@@ -1,0 +1,35 @@
+import BerryAppGroup
+import BerryCore
+import BerryStore
+import Foundation
+import os
+
+/// Moves the app's data into the application group container before
+/// anything opens the store.
+enum DataDirectoryLaunch {
+    private static let log = Logger(subsystem: "dev.berrydb", category: "data-directory")
+
+    /// Runs synchronously at the start of `BerryDBApp.init()`: the workspace
+    /// opens the store when the scene body is first evaluated, and the relay
+    /// and the settings panes open it later still. Once the migration is
+    /// done, the cost of a launch is one entitlement check and one file
+    /// lookup. A build without the application-groups entitlement has no
+    /// group container and keeps its data in Application Support.
+    static func migrate() {
+        guard let group = AppGroup.containerURL() else { return }
+        do {
+            let outcome = try DataDirectoryMigration.runIfNeeded(
+                legacy: DataDirectory.legacy(), target: group, copyStore: BerryStore.copyStore(from:to:)
+            )
+            if case .migrated(let kept) = outcome, !kept.isEmpty {
+                log.error("Data migration kept what the group container already held instead of the legacy copy: \(kept.joined(separator: ", "), privacy: .public)")
+            }
+        } catch {
+            // `DataDirectory.current()` answers the legacy folder until the
+            // migration finishes, so this launch runs on the data where it is
+            // and the next launch tries again. The error names file paths,
+            // which hold the user name, so it keeps the default redaction.
+            log.error("Data migration failed; using the legacy folder: \(error.localizedDescription)")
+        }
+    }
+}

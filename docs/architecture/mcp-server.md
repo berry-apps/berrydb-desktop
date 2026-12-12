@@ -993,8 +993,9 @@ ended the page, and `truncated_cells` counts cells cut at 64 KiB.
 
 The helper writes one record for every `tools/call` it serves, including calls
 that fail, are refused for invalid parameters, or are cancelled. The records
-go to `mcp-audit.jsonl` beside the store (`~/Library/Application Support/BerryDB/mcp-audit.jsonl`
-for the default store), one JSON object per line, in a file created with mode
+go to `mcp-audit.jsonl` beside the store (for the default store, in the
+application group container `~/Library/Group Containers/CAJ8TACZKD.dev.berrydb`
+for a release build, or `~/Library/Application Support/BerryDB` for a debug build), one JSON object per line, in a file created with mode
 0600. Each record is appended before the response is returned.
 
 | Field | Meaning |

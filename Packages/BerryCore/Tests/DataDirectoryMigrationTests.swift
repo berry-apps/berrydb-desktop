@@ -1,0 +1,291 @@
+import BerryAppGroup
+@testable import BerryCore
+import Foundation
+import Testing
+
+/// Every folder here is a throwaway one under the temporary directory; the
+/// group container and Application Support are never touched. The store
+/// copy is a plain byte copy: the GRDB copy the app passes in is tested in
+/// BerryStoreTests.
+@Suite("Data directory migration")
+struct DataDirectoryMigrationTests {
+    private final class Sandbox {
+        let root: URL
+        let legacy: URL
+        let target: URL
+
+        init() throws {
+            root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("berrydb-data-migration-\(UUID().uuidString)", isDirectory: true)
+            legacy = root.appendingPathComponent("Application Support/BerryDB", isDirectory: true)
+            target = root.appendingPathComponent("Group Container", isDirectory: true)
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        }
+
+        deinit { try? FileManager.default.removeItem(at: root) }
+
+        /// A legacy folder as an existing install leaves it: files 0644 and
+        /// folders 0755, the modes the app created them with.
+        func populateLegacy() throws {
+            try write("store", to: "store.sqlite")
+            try write("host ssh-ed25519 AAAA", to: "known_hosts")
+            try write("license", to: "license.blob")
+            try write("{\"tool\":\"query\"}\n", to: "mcp-audit.jsonl")
+            try write("dump", to: "backups/profile-1/2026-01-01.sql")
+            try write("{}", to: "backups/profile-1/bundle/manifest.json")
+            try write("# skill", to: "skills/review.md")
+            for path in try allPaths(in: legacy) {
+                let isFolder = (try? legacy.appendingPathComponent(path).resourceValues(forKeys: [.isDirectoryKey]))?
+                    .isDirectory == true
+                try FileManager.default.setAttributes(
+                    [.posixPermissions: isFolder ? 0o755 : 0o644], ofItemAtPath: legacy.appendingPathComponent(path).path
+                )
+            }
+        }
+
+        func write(_ text: String, to path: String, in folder: URL? = nil) throws {
+            let url = (folder ?? legacy).appendingPathComponent(path)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try Data(text.utf8).write(to: url)
+        }
+
+        func text(_ path: String, in folder: URL) -> String? {
+            (try? Data(contentsOf: folder.appendingPathComponent(path))).map { String(decoding: $0, as: UTF8.self) }
+        }
+
+        /// Every path under `folder`, relative to it, sorted.
+        func allPaths(in folder: URL) throws -> [String] {
+            guard let enumerator = FileManager.default.enumerator(atPath: folder.path) else { return [] }
+            return enumerator.compactMap { $0 as? String }.sorted()
+        }
+
+        var marker: URL { target.appendingPathComponent(DataDirectory.migrationMarkerName) }
+    }
+
+    private static let legacyPaths = [
+        "backups", "backups/profile-1", "backups/profile-1/2026-01-01.sql", "backups/profile-1/bundle",
+        "backups/profile-1/bundle/manifest.json", "known_hosts", "license.blob", "mcp-audit.jsonl", "skills",
+        "skills/review.md", "store.sqlite",
+    ]
+
+    private static let legacyFiles = [
+        "backups/profile-1/2026-01-01.sql", "backups/profile-1/bundle/manifest.json", "known_hosts", "license.blob",
+        "mcp-audit.jsonl", "skills/review.md", "store.sqlite",
+    ]
+
+    /// Copies the store's bytes, standing in for the GRDB backup.
+    private static func byteCopy(_ source: URL, _ destination: URL) throws {
+        try Data(contentsOf: source).write(to: destination)
+    }
+
+    private struct Interrupted: Error {}
+
+    @Test func migrationCopiesEveryFileAndKeepsLegacy() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+        let legacyBefore = try sandbox.allPaths(in: sandbox.legacy)
+        var storeDestinations: [URL] = []
+
+        let outcome = try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target) {
+            storeDestinations.append($1)
+            try Self.byteCopy($0, $1)
+        }
+
+        #expect(outcome == .migrated(kept: []))
+        #expect(try sandbox.allPaths(in: sandbox.target) == (Self.legacyPaths + [DataDirectory.migrationMarkerName]).sorted())
+        for path in Self.legacyFiles {
+            #expect(sandbox.text(path, in: sandbox.target) == sandbox.text(path, in: sandbox.legacy), "\(path)")
+        }
+        // The store is copied to another name in the target and renamed into
+        // place, so a crash cannot leave a partial store.sqlite.
+        #expect(storeDestinations.count == 1)
+        #expect(storeDestinations.first?.deletingLastPathComponent().standardizedFileURL
+            == sandbox.target.standardizedFileURL)
+        #expect(storeDestinations.first?.lastPathComponent != DataDirectoryMigration.storeFileName)
+        // The legacy folder is what an older build reads after a downgrade.
+        #expect(try sandbox.allPaths(in: sandbox.legacy) == legacyBefore)
+        #expect(sandbox.text("store.sqlite", in: sandbox.legacy) == "store")
+    }
+
+    /// The group container is created with mode 0700, and copies must not
+    /// carry the legacy folder's group- and world-readable modes into it.
+    @Test func copiesAreReadableByTheOwnerOnly() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+
+        _ = try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target, copyStore: Self.byteCopy)
+
+        let paths = try sandbox.allPaths(in: sandbox.target)
+        #expect(paths.count == Self.legacyPaths.count + 1)
+        for path in paths {
+            let url = sandbox.target.appendingPathComponent(path)
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            let mode = (attributes[.posixPermissions] as? NSNumber)?.intValue
+            let isFolder = attributes[.type] as? FileAttributeType == .typeDirectory
+            #expect(mode == (isFolder ? 0o700 : 0o600), "\(path) has mode \(String(mode ?? -1, radix: 8))")
+        }
+    }
+
+    @Test func migrationRunsOnce() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+        _ = try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target, copyStore: Self.byteCopy)
+        try sandbox.write("changed in the group", to: "known_hosts", in: sandbox.target)
+        var copies = 0
+
+        let second = try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target) { _, _ in
+            copies += 1
+        }
+
+        #expect(second == .alreadyMigrated)
+        #expect(copies == 0)
+        #expect(sandbox.text("known_hosts", in: sandbox.target) == "changed in the group")
+    }
+
+    /// "Reset local data" deletes the store in the data folder. The marker
+    /// stays, so the next launch starts empty instead of bringing back the
+    /// legacy store the reset was meant to discard.
+    @Test func aResetStoreIsNotCopiedAgain() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+        _ = try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target, copyStore: Self.byteCopy)
+        try FileManager.default.removeItem(at: sandbox.target.appendingPathComponent("store.sqlite"))
+
+        let again = try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target, copyStore: Self.byteCopy)
+
+        #expect(again == .alreadyMigrated)
+        #expect(!FileManager.default.fileExists(atPath: sandbox.target.appendingPathComponent("store.sqlite").path))
+    }
+
+    @Test func existingGroupStoreIsNotOverwritten() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+        try sandbox.write("group store", to: "store.sqlite", in: sandbox.target)
+        var copies = 0
+
+        let outcome = try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target) {
+            copies += 1
+            try Self.byteCopy($0, $1)
+        }
+
+        #expect(outcome == .migrated(kept: ["store.sqlite"]))
+        #expect(copies == 0)
+        #expect(sandbox.text("store.sqlite", in: sandbox.target) == "group store")
+        #expect(sandbox.text("known_hosts", in: sandbox.target) == "host ssh-ed25519 AAAA")
+        #expect(FileManager.default.fileExists(atPath: sandbox.marker.path))
+    }
+
+    @Test func migrationWithNoLegacyDataDoesNothing() throws {
+        let sandbox = try Sandbox()
+        var copies = 0
+
+        let outcome = try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target) { _, _ in
+            copies += 1
+        }
+
+        #expect(outcome == .nothingToMigrate)
+        #expect(copies == 0)
+        // The marker alone: a new install starts in the group container.
+        #expect(try sandbox.allPaths(in: sandbox.target) == [DataDirectory.migrationMarkerName])
+        #expect(!FileManager.default.fileExists(atPath: sandbox.legacy.path))
+    }
+
+    @Test func anEmptyLegacyFolderHasNothingToMigrate() throws {
+        let sandbox = try Sandbox()
+        try FileManager.default.createDirectory(at: sandbox.legacy, withIntermediateDirectories: true)
+
+        let outcome = try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target, copyStore: Self.byteCopy)
+
+        #expect(outcome == .nothingToMigrate)
+        #expect(try sandbox.allPaths(in: sandbox.target) == [DataDirectory.migrationMarkerName])
+    }
+
+    @Test func interruptedMigrationResumes() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+
+        // A copy that dies part-way, leaving a partial file behind as a
+        // crash would.
+        #expect(throws: Interrupted.self) {
+            try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target) { _, destination in
+                try Data("sto".utf8).write(to: destination)
+                throw Interrupted()
+            }
+        }
+        #expect(!FileManager.default.fileExists(atPath: sandbox.marker.path))
+        #expect(!FileManager.default.fileExists(atPath: sandbox.target.appendingPathComponent("store.sqlite").path))
+
+        let outcome = try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target, copyStore: Self.byteCopy)
+
+        // What the first run copied is its own work, not a conflict.
+        #expect(outcome == .migrated(kept: []))
+        #expect(try sandbox.allPaths(in: sandbox.target) == (Self.legacyPaths + [DataDirectory.migrationMarkerName]).sorted())
+        #expect(sandbox.text("store.sqlite", in: sandbox.target) == "store")
+    }
+
+    /// Between an interrupted run and the next, the app keeps working on
+    /// the legacy folder, so what the first run copied may be out of date.
+    @Test func aResumedMigrationCopiesTheLatestLegacyData() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+        #expect(throws: Interrupted.self) {
+            try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target) { _, _ in
+                throw Interrupted()
+            }
+        }
+        try sandbox.write("host ssh-ed25519 BBBB", to: "known_hosts")
+        try sandbox.write("second dump", to: "backups/profile-1/2026-01-02.sql")
+
+        let outcome = try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target, copyStore: Self.byteCopy)
+
+        #expect(outcome == .migrated(kept: []))
+        #expect(sandbox.text("known_hosts", in: sandbox.target) == "host ssh-ed25519 BBBB")
+        #expect(sandbox.text("backups/profile-1/2026-01-02.sql", in: sandbox.target) == "second dump")
+        #expect(try sandbox.allPaths(in: sandbox.target).filter { $0.hasPrefix(".") } == [DataDirectory.migrationMarkerName])
+    }
+
+    /// What the target held before the migration began stays kept when an
+    /// interrupted run is resumed.
+    @Test func aResumedMigrationStillKeepsWhatWasThereBefore() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+        try sandbox.write("group hosts", to: "known_hosts", in: sandbox.target)
+        #expect(throws: Interrupted.self) {
+            try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target) { _, _ in
+                throw Interrupted()
+            }
+        }
+
+        let outcome = try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target, copyStore: Self.byteCopy)
+
+        #expect(outcome == .migrated(kept: ["known_hosts"]))
+        #expect(sandbox.text("known_hosts", in: sandbox.target) == "group hosts")
+    }
+
+    /// A folder is copied under a temporary name and renamed when complete,
+    /// so one that a crash stopped part-way is never taken for a whole one.
+    @Test func aPartlyCopiedFolderIsCopiedAgain() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+        let partial = DataDirectoryMigration.temporaryName(for: "backups")
+        try sandbox.write("partial", to: "\(partial)/profile-1/2026-01-01.sql", in: sandbox.target)
+
+        let outcome = try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.target, copyStore: Self.byteCopy)
+
+        #expect(outcome == .migrated(kept: []))
+        #expect(try sandbox.allPaths(in: sandbox.target) == (Self.legacyPaths + [DataDirectory.migrationMarkerName]).sorted())
+        #expect(sandbox.text("backups/profile-1/2026-01-01.sql", in: sandbox.target) == "dump")
+    }
+
+    @Test func theSameFolderIsNotMigrated() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+
+        let outcome = try DataDirectoryMigration.runIfNeeded(legacy: sandbox.legacy, target: sandbox.legacy, copyStore: Self.byteCopy)
+
+        #expect(outcome == .sameFolder)
+        #expect(try sandbox.allPaths(in: sandbox.legacy) == Self.legacyPaths)
+    }
+}

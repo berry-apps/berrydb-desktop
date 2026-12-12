@@ -380,7 +380,7 @@ private struct MCPProjectEditorSheet: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            Text(L("Written by BerryDB to mcp-audit.jsonl in its Application Support folder for every tool call an agent makes. For visibility only: any process running as you can edit it."))
+            Text(L("Written by BerryDB to mcp-audit.jsonl in its data folder for every tool call an agent makes. For visibility only: any process running as you can edit it."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
