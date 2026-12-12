@@ -17,7 +17,7 @@ struct MCPRelayServerTests {
         limits: MCPRelayServer.Limits = .init()
     ) throws -> MCPRelayServer {
         let metadata = MCPMetadataService(store: store.store)
-        return try MCPRelayServer.start(socketURL: socket, peerRequirement: peerRequirement, limits: limits) { handshake in
+        return try MCPRelayServer.start(socketURL: socket, peerRequirement: peerRequirement, peerTeamIdentifier: nil, limits: limits) { handshake in
             MCPRelaySessionComposition.session(
                 store: store.store, storePath: store.path, metadata: metadata, handshake: handshake,
                 version: "test", onRequest: {}, diagnostics: { _ in }, sessionDiagnostics: { _ in },
@@ -195,6 +195,37 @@ struct MCPRelayServerTests {
         #expect(await client.line() == Self.okLine)
     }
 
+    @Test func peerOfAnotherTeamIsDropped() async throws {
+        let folder = try ShortFolder()
+        defer { folder.remove() }
+        let store = try RelayTestStore()
+        defer { store.remove() }
+        let metadata = MCPMetadataService(store: store.store)
+        // The requirement is the process's own, so only the team differs.
+        var me: SecCode?
+        var staticMe: SecStaticCode?
+        var requirement: SecRequirement?
+        var text: CFString?
+        #expect(SecCodeCopySelf([], &me) == errSecSuccess)
+        #expect(SecCodeCopyStaticCode(try #require(me), [], &staticMe) == errSecSuccess)
+        #expect(SecCodeCopyDesignatedRequirement(try #require(staticMe), [], &requirement) == errSecSuccess)
+        #expect(SecRequirementCopyString(try #require(requirement), [], &text) == errSecSuccess)
+        let relay = try MCPRelayServer.start(
+            socketURL: folder.socket, peerRequirement: try #require(text) as String,
+            peerTeamIdentifier: "NOTOURTEAM0"
+        ) { handshake in
+            MCPRelaySessionComposition.session(
+                store: store.store, storePath: store.path, metadata: metadata, handshake: handshake,
+                version: "test", onRequest: {}, diagnostics: { _ in }, sessionDiagnostics: { _ in },
+                accessKeys: store.accessKeys, auditKeys: store.auditKeys
+            )
+        }
+        defer { stopSoon(relay) }
+        let client = try RelayClient(path: folder.socket.path)
+        try? client.handshake(cwd: store.projectRoot)
+        #expect(await client.line() == nil)
+    }
+
     @Test func invalidPeerRequirementIsReported() throws {
         let folder = try ShortFolder()
         defer { folder.remove() }
@@ -307,7 +338,7 @@ struct MCPRelayServerTests {
         let folder = try ShortFolder()
         defer { folder.remove() }
         struct Unavailable: Error {}
-        let relay = try MCPRelayServer.start(socketURL: folder.socket, peerRequirement: nil) { _ -> MCPRelaySession in
+        let relay = try MCPRelayServer.start(socketURL: folder.socket, peerRequirement: nil, peerTeamIdentifier: nil) { _ -> MCPRelaySession in
             throw Unavailable()
         }
         defer { stopSoon(relay) }
@@ -327,7 +358,7 @@ struct MCPRelayServerTests {
         let blocked = Flag()
         let ended = Flag()
         let metadata = MCPMetadataService(store: store.store)
-        let relay = try MCPRelayServer.start(socketURL: folder.socket, peerRequirement: nil) { handshake in
+        let relay = try MCPRelayServer.start(socketURL: folder.socket, peerRequirement: nil, peerTeamIdentifier: nil) { handshake in
             // A request that stays in flight: reading the projects blocks
             // until the test opens the gate.
             let resolver = MCPProjectContextResolver(
@@ -366,7 +397,7 @@ struct MCPRelayServerTests {
         defer { store.remove() }
         let ended = Flag()
         let metadata = MCPMetadataService(store: store.store)
-        let relay = try MCPRelayServer.start(socketURL: folder.socket, peerRequirement: nil) { handshake in
+        let relay = try MCPRelayServer.start(socketURL: folder.socket, peerRequirement: nil, peerTeamIdentifier: nil) { handshake in
             let session = MCPRelaySessionComposition.session(
                 store: store.store, storePath: store.path, metadata: metadata, handshake: handshake,
                 version: "test", onRequest: {}, diagnostics: { _ in }, sessionDiagnostics: { _ in },
