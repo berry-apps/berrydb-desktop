@@ -28,14 +28,24 @@ enum AppLauncher {
                 failed.set()
             }
         }
+        // A request left behind would make the next launch by the user,
+        // within the marker's lifetime, open without a window too.
+        let withdraw = { try? FileManager.default.removeItem(at: files.backgroundLaunchRequest) }
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: launchTimeout)
         while clock.now < deadline {
-            if shutdown.isRequested { exit(0) }
-            if failed.isSet { return nil }
+            if shutdown.isRequested {
+                withdraw()
+                exit(0)
+            }
+            if failed.isSet {
+                withdraw()
+                return nil
+            }
             if let descriptor = RelayConnection.connect(to: socketPath) { return descriptor }
             Thread.sleep(forTimeInterval: 0.2)
         }
+        withdraw()
         return nil
     }
 }

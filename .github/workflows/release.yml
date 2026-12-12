@@ -151,14 +151,20 @@ jobs:
 
       - name: "Check the helper is sandboxed"
         # The berrydb-mcp helper reaches the app only through the application
-        # group container; release.sh already refuses to notarize without
-        # these entitlements, and this checks the bundle that was signed.
+        # group container, and the app's relay admits only the identifier
+        # dev.berrydb.mcp. release.sh already refuses to notarize otherwise;
+        # this checks the bundle that was signed, with the same exact
+        # entitlement comparison (deploy/sign.sh).
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -eu
-          ENTITLEMENTS="$(codesign -d --entitlements - --xml dist/BerryDB.app/Contents/Helpers/berrydb-mcp)"
-          test "$(plutil -extract 'com\.apple\.security\.app-sandbox' raw -o - - <<<"$ENTITLEMENTS")" = true
-          grep -qF '.dev.berrydb</string>' <<<"$ENTITLEMENTS"
-          echo "berrydb-mcp is sandboxed and in the application group"
+          . deploy/sign.sh
+          HELPER=dist/BerryDB.app/Contents/Helpers/berrydb-mcp
+          grep -qxF "Identifier=dev.berrydb.mcp" <<<"$(codesign -dvv "$HELPER" 2>&1)"
+          verify_entitlements dist/BerryDB.app "$APPLE_TEAM_ID"
+          grep -qF "<string>${APPLE_TEAM_ID}.dev.berrydb</string>" <<<"$(codesign -d --entitlements - --xml "$HELPER")"
+          echo "berrydb-mcp is dev.berrydb.mcp, sandboxed and in the team's application group"
 
       - name: "Check app size and runtime dependencies"
         # SKIP_BUILD=1 checks the bundle release.sh just signed, rather than

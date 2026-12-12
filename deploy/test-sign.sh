@@ -26,8 +26,10 @@ build_dylib() { # build_dylib <path>
   clang -dynamiclib -mmacosx-version-min=15.0 -install_name "@rpath/$(basename "$1")" -o "$1" "$TMP/lib.c"
 }
 
-# A bundle laid out as scripts/make_app.sh lays it out, plus a second helper
-# and a second dylib standing in for code added after sign.sh was written.
+# A bundle laid out as scripts/make_app.sh lays it out, plus a second helper,
+# a second dylib and a library without the .dylib extension standing in for
+# code added after sign.sh was written, and a Sparkle.framework whose current
+# version is not B.
 APP="$TMP/BerryDB.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Frameworks"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
@@ -44,6 +46,29 @@ build_exe "$APP/Contents/Helpers/berrydb-mcp"
 build_exe "$APP/Contents/Helpers/another-tool"
 build_dylib "$APP/Contents/Frameworks/libsybdb.5.dylib"
 build_dylib "$APP/Contents/Frameworks/libadded-later.dylib"
+mkdir -p "$APP/Contents/Frameworks/lib"
+build_dylib "$APP/Contents/Frameworks/lib/libnoextension"
+
+# make_sparkle <framework> <version> — a minimal versioned framework.
+make_sparkle() {
+  local fw="$1" version="$2"
+  mkdir -p "$fw/Versions/$version/Resources"
+  build_dylib "$fw/Versions/$version/Sparkle"
+  cat > "$fw/Versions/$version/Resources/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Sparkle</string>
+<key>CFBundleIdentifier</key><string>org.sparkle-project.Sparkle</string>
+<key>CFBundlePackageType</key><string>FMWK</string>
+</dict></plist>
+PLIST
+  build_exe "$fw/Versions/$version/Autoupdate"
+  ln -s "$version" "$fw/Versions/Current"
+  ln -s Versions/Current/Sparkle "$fw/Sparkle"
+  ln -s Versions/Current/Resources "$fw/Resources"
+}
+make_sparkle "$APP/Contents/Frameworks/Sparkle.framework" C
 
 echo "testing $ROOT/deploy/sign.sh"
 (cd "$ROOT" && sign_app "$APP" - >/dev/null 2>&1) \
@@ -76,7 +101,8 @@ grep -qF "<string>CAJ8TACZKD.dev.berrydb</string>" <<<"$(entitlements "$APP")" \
   || fail "the app is not sandboxed" "$(entitlements "$APP")"
 
 # Nothing nested inherits entitlements, and code no list names is signed too.
-for nested in Helpers/another-tool Frameworks/libsybdb.5.dylib Frameworks/libadded-later.dylib; do
+for nested in Helpers/another-tool Frameworks/libsybdb.5.dylib Frameworks/libadded-later.dylib \
+  Frameworks/lib/libnoextension Frameworks/Sparkle.framework/Versions/C/Autoupdate; do
   file="$APP/Contents/$nested"
   signature="$(codesign -dvv "$file" 2>&1)"
   grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' <<<"$signature" \
@@ -86,6 +112,65 @@ for nested in Helpers/another-tool Frameworks/libsybdb.5.dylib Frameworks/libadd
     && pass "$nested carries no entitlements" \
     || fail "$nested carries no entitlements" "$(entitlements "$file")"
 done
+
+# Exact entitlements: the fixture passes, and one extra entitlement on either
+# the helper or the app fails, naming which.
+(cd "$ROOT" && verify_entitlements "$APP" CAJ8TACZKD) >/dev/null 2>"$TMP/ent" \
+  && pass "verify_entitlements accepts the entitlements sign_app applies" \
+  || fail "verify_entitlements accepts the entitlements sign_app applies" "$(cat "$TMP/ent")"
+(cd "$ROOT" && verify_entitlements "$APP" OTHERTEAM1) >/dev/null 2>&1 \
+  && fail "verify_entitlements requires the team's own group" "accepted another team" \
+  || pass "verify_entitlements requires the team's own group"
+cp -R "$APP" "$TMP/Extra.app"
+cat > "$TMP/extra.entitlements" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>com.apple.security.app-sandbox</key><true/>
+<key>com.apple.security.application-groups</key><array><string>CAJ8TACZKD.dev.berrydb</string></array>
+<key>com.apple.security.network.client</key><true/>
+</dict></plist>
+PLIST
+codesign --force --sign - -i dev.berrydb.mcp --entitlements "$TMP/extra.entitlements" \
+  "$TMP/Extra.app/Contents/Helpers/berrydb-mcp" 2>/dev/null
+OUT="$(cd "$ROOT" && verify_entitlements "$TMP/Extra.app" CAJ8TACZKD 2>&1)" \
+  && fail "an extra helper entitlement is refused" "accepted" \
+  || case "$OUT" in
+    *"Contents/Helpers/berrydb-mcp entitlements"*) pass "an extra helper entitlement is refused" ;;
+    *) fail "an extra helper entitlement is refused" "$OUT" ;;
+  esac
+(cd "$ROOT" && codesign --force --sign - --entitlements deploy/berrydb-mcp.entitlements \
+  -i dev.berrydb.mcp "$TMP/Extra.app/Contents/Helpers/berrydb-mcp" 2>/dev/null)
+codesign --force --sign - --entitlements "$ROOT/deploy/berrydb-mcp.entitlements" "$TMP/Extra.app" 2>/dev/null
+OUT="$(cd "$ROOT" && verify_entitlements "$TMP/Extra.app" CAJ8TACZKD 2>&1)" \
+  && fail "a sandboxed app is refused" "accepted" \
+  || case "$OUT" in
+    *"the app's entitlements"*) pass "a sandboxed app is refused" ;;
+    *) fail "a sandboxed app is refused" "$OUT" ;;
+  esac
+
+# A Sparkle.framework whose Versions/Current points nowhere stops the signing.
+BROKEN="$TMP/Broken.app"
+cp -R "$APP" "$BROKEN"
+rm "$BROKEN/Contents/Frameworks/Sparkle.framework/Versions/Current"
+ln -s Z "$BROKEN/Contents/Frameworks/Sparkle.framework/Versions/Current"
+OUT="$(cd "$ROOT" && sign_app "$BROKEN" - 2>&1)" \
+  && fail "a Sparkle.framework without a current version stops the signing" "signed" \
+  || case "$OUT" in
+    *"Versions/Current"*) pass "a Sparkle.framework without a current version stops the signing" ;;
+    *) fail "a Sparkle.framework without a current version stops the signing" "$OUT" ;;
+  esac
+
+# Another bundle in Contents/Frameworks has no signing order: refused.
+OTHER="$TMP/Other.app"
+cp -R "$APP" "$OTHER"
+make_sparkle "$OTHER/Contents/Frameworks/Else.framework" A
+OUT="$(cd "$ROOT" && sign_app "$OTHER" - 2>&1)" \
+  && fail "another bundle in Contents/Frameworks stops the signing" "signed" \
+  || case "$OUT" in
+    *"no signing order for Contents/Frameworks/Else.framework"*) pass "another bundle in Contents/Frameworks stops the signing" ;;
+    *) fail "another bundle in Contents/Frameworks stops the signing" "$OUT" ;;
+  esac
 
 # An ad-hoc signature has no team and no timestamp: verify_app must refuse it
 # and name the file.

@@ -173,6 +173,31 @@ struct BerryMCPStdioTests {
         Self.expectOnlyJSONRPC(helper.stdout, messages: 3)
     }
 
+    /// A message far larger than one socket buffer crosses the relay intact
+    /// in both directions: the SDK answers an unknown method with an error
+    /// that repeats the method's name.
+    @Test
+    func largeMessagesCrossTheRelayIntact() async throws {
+        let store = try TemporaryStore()
+        defer { store.remove() }
+        let relay = try TestRelay(store: store)
+        defer { relay.remove() }
+        let helper = try HelperProcess(arguments: relay.arguments, workingDirectory: relay.folder.url)
+        defer { helper.stop() }
+
+        try helper.send(Self.initialize(id: 1, protocolVersion: "2025-11-25", client: "berrydb-tests"))
+        _ = try await helper.response(id: 1)
+        try helper.send(["jsonrpc": "2.0", "method": "notifications/initialized"])
+        let method = "large/" + String(repeating: "0123456789abcdef", count: 200 * 1024 / 16)
+        try helper.send(["jsonrpc": "2.0", "id": 2, "method": method])
+        let response = try await helper.response(id: 2)
+        let message = try #require((response["error"] as? [String: Any])?["message"] as? String)
+        #expect(message.contains(method))
+
+        try helper.closeInput()
+        #expect(try await helper.termination().status == 0)
+    }
+
     /// The App Sandbox moves the helper's working directory into its
     /// container, so the directory the host exported in PWD is the one the
     /// app selects by.
@@ -371,6 +396,34 @@ struct BerryMCPStdioTests {
         try MCPRelaySettings(launchAppInBackground: true).save(to: files.settings)
         let helper = try HelperProcess(
             arguments: ["--socket-path", folder.socket.path], workingDirectory: folder.url
+        )
+        defer { helper.stop() }
+
+        try helper.send(Self.callStatus(id: 1))
+        #expect(try await Self.statusReason(helper.response(id: 1)) == "app_not_running")
+        #expect(!FileManager.default.fileExists(atPath: files.backgroundLaunchRequest.path))
+
+        try helper.closeInput()
+        #expect(try await helper.termination().status == 0)
+    }
+
+    /// A helper inside an app that cannot be opened answers with the status
+    /// tool and withdraws its launch request, so the user's next launch of
+    /// the app within the request's lifetime still opens a window.
+    @Test
+    func launchRequestIsWithdrawnWhenTheAppCannotOpen() async throws {
+        let folder = try ShortFolder()
+        defer { folder.remove() }
+        let files = MCPRelayFiles(folder: folder.url)
+        try MCPRelaySettings(launchAppInBackground: true).save(to: files.settings)
+        // An app folder with no Info.plist and no executable, which Launch
+        // Services refuses to open.
+        let helpers = folder.url.appendingPathComponent("Broken.app/Contents/Helpers", isDirectory: true)
+        try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
+        let copy = helpers.appendingPathComponent("berrydb-mcp")
+        try FileManager.default.copyItem(at: HelperProcess.executableURL(), to: copy)
+        let helper = try HelperProcess(
+            arguments: ["--socket-path", folder.socket.path], workingDirectory: folder.url, executable: copy
         )
         defer { helper.stop() }
 
@@ -726,14 +779,15 @@ final class TestRelay: Sendable {
         await server.stop()
     }
 
-    /// Stops the relay without waiting and removes its folder; for `defer`.
+    /// Removes the relay's folder at once, socket and lock file included,
+    /// and stops the relay in the background; for `defer`, which cannot
+    /// await. The folder is removed synchronously so a test run that ends
+    /// before the stop finishes leaves no files behind; the stopping relay
+    /// only closes its descriptors.
     func remove() {
+        folder.remove()
         let server = server
-        let folder = folder
-        Task {
-            await server.stop()
-            folder.remove()
-        }
+        Task { await server.stop() }
     }
 }
 

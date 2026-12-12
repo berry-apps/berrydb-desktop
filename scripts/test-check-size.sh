@@ -148,6 +148,31 @@ case "$OUT" in
     *) fail "failure names the unexpected dylib" "$OUT" ;;
 esac
 
+# 4c. The Swift runtime in /usr/lib/swift is part of the OS and allowed. A
+#     back-deployment library loaded through @rpath, such as the
+#     libswiftCompatibilitySpan newer toolchains link for a macOS 15 target,
+#     is not: the helper ships no copy and no rpath that finds one there.
+ROOT="$(make_repo)"
+build_dylib "$TMP/libs/libswiftFixture.dylib" "/usr/lib/swift/libswiftFixture.dylib"
+build_exe "$ROOT/dist/BerryDB.app/Contents/Helpers/berrydb-mcp" "$TMP/libs/libswiftFixture.dylib"
+run_check "$ROOT"
+[ "$CODE" -eq 0 ] \
+    && pass "passes when the helper links the Swift runtime in /usr/lib/swift" \
+    || fail "passes when the helper links the Swift runtime in /usr/lib/swift" "exit=$CODE out: $OUT"
+
+ROOT="$(make_repo)"
+build_dylib "$TMP/libs/libswiftCompatibilitySpan.dylib" "@rpath/libswiftCompatibilitySpan.dylib"
+build_exe "$ROOT/dist/BerryDB.app/Contents/Helpers/berrydb-mcp" "$TMP/libs/libswiftCompatibilitySpan.dylib" \
+    -Wl,-rpath,/usr/lib/swift
+run_check "$ROOT"
+[ "$CODE" -ne 0 ] \
+    && pass "fails when the helper loads a Swift back-deployment library through @rpath" \
+    || fail "fails when the helper loads a Swift back-deployment library through @rpath" "exit=$CODE out: $OUT"
+case "$OUT" in
+    *@rpath/libswiftCompatibilitySpan.dylib*) pass "failure names the back-deployment library" ;;
+    *) fail "failure names the back-deployment library" "$OUT" ;;
+esac
+
 # 7. to 9. The embedded FreeTDS must be the version deploy/freetds-version.txt
 #    pins. FreeTDS 1.6 identifies itself as "freetds v1.6", with no patch
 #    number, so two-part versions have to be read as well as three-part ones.

@@ -55,7 +55,11 @@ FOREIGN=$(otool -L "$BIN" | tail -n +2 | awk '{print $1}' \
 # relays bytes to the app and runs in the App Sandbox, so it may link system
 # libraries and nothing else: no driver, no embedded dylib from
 # Contents/Frameworks, and no Homebrew path, which resolves only on the build
-# machine.
+# machine. The Swift runtime in /usr/lib/swift is part of the OS and passes;
+# a Swift back-deployment library loaded through @rpath does not, because the
+# helper ships no copy of it. Swift 6.4.2 links one,
+# @rpath/libswiftCompatibilitySpan.dylib, into the app for its macOS 15
+# target (observed with otool -L); the helper links none.
 HELPER_FAIL=""
 if [ ! -f "$HELPER" ]; then
     HELPER_FAIL="  missing: Contents/Helpers/berrydb-mcp"

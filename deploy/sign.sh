@@ -18,13 +18,23 @@ sign_app() {
   local app="$1" identity="$2" item
   local sign=(codesign --force --options runtime --timestamp --sign "$identity")
 
-  # 1. Dylibs embedded by scripts/make_app.sh. Every file is signed, not a
-  #    list of names, so a dylib added later cannot ship with the ad-hoc
-  #    signature packaging left on it.
-  for item in "$app"/Contents/Frameworks/*.dylib; do
-    [ -f "$item" ] || continue
-    "${sign[@]}" "$item"
-  done
+  # 1. Every Mach-O in Contents/Frameworks outside Sparkle, such as the
+  #    dylibs scripts/make_app.sh embeds. Found by content, not by a list of
+  #    names or extensions, so code added later cannot ship with the ad-hoc
+  #    signature packaging left on it. A bundle other than Sparkle's has no
+  #    signing order here, so it stops the signing instead of being signed
+  #    file by file, which would leave its own seal invalid.
+  local other
+  other="$(find "$app/Contents/Frameworks" -mindepth 1 -maxdepth 1 \
+    \( -name '*.framework' -o -name '*.app' -o -name '*.xpc' -o -name '*.bundle' \) \
+    ! -name Sparkle.framework 2>/dev/null)"
+  if [ -n "$other" ]; then
+    echo "✗ no signing order for ${other#"$app"/} in Contents/Frameworks" >&2
+    return 1
+  fi
+  while IFS= read -r item; do
+    case "$(file -b "$item")" in *Mach-O*) "${sign[@]}" "$item" || return 1 ;; esac
+  done < <(find "$app/Contents/Frameworks" -path '*/Sparkle.framework' -prune -o -type f -print 2>/dev/null)
 
   # 2. Executables in Contents/Helpers other than berrydb-mcp, which is
   #    signed with its own entitlements below.
@@ -40,15 +50,23 @@ sign_app() {
   #    also keeps the Downloader service's own entitlements; they are not
   #    kept here, as the earlier deep sign did not keep them either, and the
   #    app sets no SUEnableDownloaderService key, so the service is unused.
-  local sparkle="$app/Contents/Frameworks/Sparkle.framework"
+  #    The version folder is the one Versions/Current points at, so a
+  #    Sparkle release that moves past Versions/B is signed rather than
+  #    skipped.
+  local sparkle="$app/Contents/Frameworks/Sparkle.framework" current
   if [ -d "$sparkle" ]; then
-    for item in "$sparkle"/Versions/B/XPCServices/*.xpc; do
+    current="$sparkle/Versions/$(readlink "$sparkle/Versions/Current" 2>/dev/null)"
+    if [ ! -L "$sparkle/Versions/Current" ] || [ ! -d "$current" ]; then
+      echo "✗ Sparkle.framework/Versions/Current does not point at a version folder" >&2
+      return 1
+    fi
+    for item in "$current"/XPCServices/*.xpc; do
       [ -d "$item" ] || continue
-      "${sign[@]}" "$item"
+      "${sign[@]}" "$item" || return 1
     done
-    [ -f "$sparkle/Versions/B/Autoupdate" ] && "${sign[@]}" "$sparkle/Versions/B/Autoupdate"
-    [ -d "$sparkle/Versions/B/Updater.app" ] && "${sign[@]}" "$sparkle/Versions/B/Updater.app"
-    "${sign[@]}" "$sparkle"
+    if [ -f "$current/Autoupdate" ]; then "${sign[@]}" "$current/Autoupdate" || return 1; fi
+    if [ -d "$current/Updater.app" ]; then "${sign[@]}" "$current/Updater.app" || return 1; fi
+    "${sign[@]}" "$sparkle" || return 1
   fi
 
   # 4. The helper, under the identifier the app's relay requires of a
@@ -66,7 +84,7 @@ sign_app() {
 # the relay depends on. Run after sign_app and before notarization, so a
 # change to the sign step fails the release before a notarization round-trip.
 verify_app() {
-  local app="$1" team="$2" file signature entitlements
+  local app="$1" team="$2" file signature
   local helper="$app/Contents/Helpers/berrydb-mcp"
 
   # `codesign --verify --deep` accepts nested code signed ad hoc or by
@@ -90,15 +108,37 @@ verify_app() {
   signature="$(codesign -dvv "$helper" 2>&1)"
   grep -qxF "Identifier=dev.berrydb.mcp" <<<"$signature" \
     || { echo "✗ Contents/Helpers/berrydb-mcp is not signed with the identifier dev.berrydb.mcp" >&2; return 1; }
-  entitlements="$(codesign -d --entitlements - --xml "$helper" 2>/dev/null)"
-  # plutil reads a dot in a key path as a separator, hence the escapes.
-  [ "$(plutil -extract 'com\.apple\.security\.app-sandbox' raw -o - - <<<"$entitlements" 2>/dev/null)" = true ] \
-    || { echo "✗ Contents/Helpers/berrydb-mcp is not signed with the App Sandbox entitlement" >&2; return 1; }
-  grep -qF "<string>${team}.dev.berrydb</string>" <<<"$entitlements" \
-    || { echo "✗ Contents/Helpers/berrydb-mcp is not in the ${team}.dev.berrydb application group" >&2; return 1; }
-  entitlements="$(codesign -d --entitlements - --xml "$app" 2>/dev/null)"
-  grep -qF "<string>${team}.dev.berrydb</string>" <<<"$entitlements" \
-    || { echo "✗ the app is not in the ${team}.dev.berrydb application group" >&2; return 1; }
+  verify_entitlements "$app" "$team" || return 1
 
   codesign --verify --strict --deep --verbose=2 "$app"
+}
+
+# entitlements_json <file> — the entitlements <file> is signed with, as JSON
+# with sorted keys, or "{}" when it has none. plutil keeps the key order of
+# the plist, so the keys are sorted to compare two sets.
+entitlements_json() {
+  local xml
+  xml="$(codesign -d --entitlements - --xml "$1" 2>/dev/null)"
+  [ -n "$xml" ] || { echo "{}"; return; }
+  plutil -convert json -o - - <<<"$xml" \
+    | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin), sort_keys=True))'
+}
+
+# verify_entitlements <app> <team id> — fails unless the helper carries
+# exactly the App Sandbox and the <team id>.dev.berrydb group, and the app
+# exactly that group and no sandbox. An exact match, not a search for the
+# expected keys, so an entitlement added to either file by mistake, such as
+# a sandbox exception or a debugging entitlement, fails the release too.
+verify_entitlements() {
+  local app="$1" team="$2" actual
+  local group="[\"${team}.dev.berrydb\"]"
+  local helper_expected="{\"com.apple.security.app-sandbox\": true, \"com.apple.security.application-groups\": ${group}}"
+  local app_expected="{\"com.apple.security.application-groups\": ${group}}"
+
+  actual="$(entitlements_json "$app/Contents/Helpers/berrydb-mcp")"
+  [ "$actual" = "$helper_expected" ] \
+    || { echo "✗ Contents/Helpers/berrydb-mcp entitlements are $actual, expected $helper_expected" >&2; return 1; }
+  actual="$(entitlements_json "$app")"
+  [ "$actual" = "$app_expected" ] \
+    || { echo "✗ the app's entitlements are $actual, expected $app_expected" >&2; return 1; }
 }
