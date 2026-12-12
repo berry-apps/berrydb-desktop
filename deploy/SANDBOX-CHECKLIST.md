@@ -61,7 +61,7 @@ Install it from the DMG by dragging it into Applications.
 
 Build with `BERRYDB_APP_STORE=1` (see `deploy/README.md`), sign it with
 Apple Development and `deploy/BerryDB-AppStore.entitlements`, and run it
-locally. Repeat items 2 to 18 above, skipping 19 (no Sparkle). In addition:
+locally. Repeat items 2 to 18a above, skipping 19 (no Sparkle). In addition:
 
 | # | Check | Expected result |
 |---|---|---|

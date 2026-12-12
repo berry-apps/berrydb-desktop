@@ -58,12 +58,32 @@ public final class MCPToolExecutor: AIToolExecutor {
                 connectionFailures[manifest.id] = nil
                 generation &+= 1
             } catch {
+                // Read before shutdown(), which terminates a process still
+                // running. /usr/bin/env exits with 127 when the command is
+                // not on PATH.
+                let status = await connection.exitStatus().map(String.init) ?? "none"
                 await connection.shutdown()
                 let reason = String(describing: error)
                 connectionFailures[manifest.id] = reason
+                // The error text can come from the server and may repeat a
+                // secret it was given, so only its case is public.
+                let errorCase = Self.caseName(of: error)
                 Self.log.error(
-                    "MCP server \(manifest.id, privacy: .public) did not start: \(reason, privacy: .public)")
+                    "MCP server \(manifest.id, privacy: .public) did not start: \(errorCase, privacy: .public), exit status \(status, privacy: .public): \(reason, privacy: .private)")
             }
+        }
+    }
+
+    /// The error's case without its payload, safe to log publicly.
+    nonisolated static func caseName(of error: any Error) -> String {
+        guard let error = error as? ProcessMCPServerConnection.MCPError else {
+            return String(describing: type(of: error))
+        }
+        switch error {
+        case .launchFailed: return "launchFailed"
+        case .serverError: return "serverError"
+        case .timedOut: return "timedOut"
+        case .notRunning: return "notRunning"
         }
     }
 

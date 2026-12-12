@@ -14,6 +14,9 @@ public actor ProcessMCPServerConnection: MCPServerConnection {
     private var pending: [Int: CheckedContinuation<JSONRPC.Response, Error>] = [:]
     private var timeoutTasks: [Int: Task<Void, Never>] = [:]
     private var started = false
+    /// Set once `run()` succeeds: `terminationStatus` raises an Objective-C
+    /// exception for a process that was never launched.
+    private var launched = false
     /// Set once stdout reaches EOF: no response can arrive after that.
     private var outputClosed = false
     private var outputReads: AsyncStream<Data>.Continuation?
@@ -91,6 +94,7 @@ public actor ProcessMCPServerConnection: MCPServerConnection {
 
         do {
             try process.run()
+            launched = true
         } catch {
             outPipe.fileHandleForReading.readabilityHandler = nil
             started = false
@@ -124,6 +128,13 @@ public actor ProcessMCPServerConnection: MCPServerConnection {
         let response = try await request(method: "tools/call", params: ["name": name, "arguments": arguments])
         if let error = response.error { throw MCPError.serverError(error) }
         return response.result ?? "{}"
+    }
+
+    /// The status the server process exited with, or nil while it runs or
+    /// before it was launched.
+    public func exitStatus() -> Int32? {
+        guard launched, !process.isRunning else { return nil }
+        return process.terminationStatus
     }
 
     public func shutdown() {

@@ -326,4 +326,10 @@ struct MCPTests {
         await executor.disconnectAll()
         #expect(executor.connectionFailures.isEmpty)
     }
+
+    @Test func theLoggedCaseNameCarriesNoServerText() {
+        let error = ProcessMCPServerConnection.MCPError.serverError("token=abc123")
+        #expect(MCPToolExecutor.caseName(of: error) == "serverError")
+        #expect(MCPToolExecutor.caseName(of: CancellationError()) == "CancellationError")
+    }
 }
