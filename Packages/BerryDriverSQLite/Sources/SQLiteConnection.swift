@@ -43,6 +43,15 @@ public actor SQLiteConnection: DriverConnection {
         self.relatedItems = relatedItems
     }
 
+    /// A connection dropped without `close()` still unregisters its
+    /// presenters: the file coordinator keeps a registered presenter, and so
+    /// the related-file access, until it is removed. `relatedItems` is a
+    /// nonisolated, Sendable constant and `remove()` is safe to repeat, so
+    /// the nonisolated deinit may call it.
+    deinit {
+        relatedItems?.remove()
+    }
+
  // MARK: - Execute
 
     public nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {

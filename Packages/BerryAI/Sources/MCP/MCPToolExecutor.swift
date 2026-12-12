@@ -1,5 +1,6 @@
 import BerryCore
 import Foundation
+import os
 
 /// Approval for one MCP tool call. MCP tools are
 /// black boxes — no DangerGuard classification is possible — so unless the user
@@ -30,6 +31,11 @@ public final class MCPToolExecutor: AIToolExecutor {
     private var servers: [String: ConnectedServer]
     private let gate: (any MCPApprovalGate)?
     private var generation: UInt64 = 0
+    /// The error each enabled server failed to start with, by server id,
+    /// until the next `disconnectAll`.
+    public private(set) var connectionFailures: [String: String] = [:]
+
+    private static let log = Logger(subsystem: "dev.berrydb", category: "mcp-client")
 
     public init(servers: [ConnectedServer] = [], gate: (any MCPApprovalGate)? = nil) {
         var map: [String: ConnectedServer] = [:]
@@ -38,14 +44,25 @@ public final class MCPToolExecutor: AIToolExecutor {
         self.gate = gate
     }
 
- /// Spawns each enabled allowlisted server and caches its `tools/list`.
-    /// A server that fails to launch/handshake is skipped, not fatal.
+    /// Spawns each enabled allowlisted server and caches its `tools/list`.
+    /// A server that fails to launch or to complete the handshake is
+    /// skipped, not fatal, and recorded in `connectionFailures` and the log:
+    /// the app runs these commands inside its App Sandbox, so one that works
+    /// from a terminal can still fail here.
     public func connect(_ manifests: [MCPServerManifest], enabled: Set<String>) async {
         for manifest in manifests where enabled.contains(manifest.id) && servers[manifest.id] == nil {
             let connection = ProcessMCPServerConnection(manifest: manifest)
-            if let tools = try? await connection.start() {
+            do {
+                let tools = try await connection.start()
                 servers[manifest.id] = ConnectedServer(connection: connection, tools: tools)
+                connectionFailures[manifest.id] = nil
                 generation &+= 1
+            } catch {
+                await connection.shutdown()
+                let reason = String(describing: error)
+                connectionFailures[manifest.id] = reason
+                Self.log.error(
+                    "MCP server \(manifest.id, privacy: .public) did not start: \(reason, privacy: .public)")
             }
         }
     }
@@ -59,6 +76,7 @@ public final class MCPToolExecutor: AIToolExecutor {
             }
         }
         servers.removeAll()
+        connectionFailures.removeAll()
         if hadServers { generation &+= 1 }
     }
 

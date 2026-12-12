@@ -99,9 +99,10 @@ sign_app() {
 
 # verify_app <app> <team id> — fails, naming the file, unless every Mach-O in
 # <app> is signed by <team id> with the hardened runtime and a secure
-# timestamp, the helper carries the identifier the relay depends on, and every
-# piece carries exactly the entitlements verify_entitlements lists. Run after sign_app and before notarization, so a
-# change to the sign step fails the release before a notarization round-trip.
+# timestamp, the helper carries the identifier the relay depends on, and
+# every piece carries exactly the entitlements verify_entitlements lists. Run
+# after sign_app and before notarization, so a change to the sign step fails
+# the release before a notarization round-trip.
 verify_app() {
   local app="$1" team="$2" file signature
   local helper="$app/Contents/Helpers/berrydb-mcp"
@@ -160,11 +161,17 @@ verify_entitlements() {
   local group="[\"${team}.dev.berrydb\"]"
   local helper_expected="{\"com.apple.security.app-sandbox\": true, \"com.apple.security.application-groups\": ${group}}"
   local tool_expected="{\"com.apple.security.app-sandbox\": true, \"com.apple.security.inherit\": true}"
-  local app_expected="{\"com.apple.security.app-sandbox\": true, \"com.apple.security.application-groups\": ${group}, \"com.apple.security.files.bookmarks.app-scope\": true, \"com.apple.security.files.user-selected.read-write\": true, \"com.apple.security.network.client\": true, \"com.apple.security.network.server\": true"
+  local app_expected="{\"com.apple.security.app-sandbox\": true"
+  app_expected+=", \"com.apple.security.application-groups\": ${group}"
+  app_expected+=", \"com.apple.security.files.bookmarks.app-scope\": true"
+  app_expected+=", \"com.apple.security.files.user-selected.read-write\": true"
+  app_expected+=", \"com.apple.security.network.client\": true"
+  app_expected+=", \"com.apple.security.network.server\": true"
   if [ "$(app_entitlements)" = deploy/BerryDB.entitlements ]; then
-    app_expected="${app_expected}, \"com.apple.security.temporary-exception.mach-lookup.global-name\": [\"dev.berrydb.app-spks\", \"dev.berrydb.app-spki\"]"
+    app_expected+=", \"com.apple.security.temporary-exception.mach-lookup.global-name\""
+    app_expected+=": [\"dev.berrydb.app-spks\", \"dev.berrydb.app-spki\"]"
   fi
-  app_expected="${app_expected}}"
+  app_expected+="}"
 
   actual="$(entitlements_json "$app/Contents/Helpers/berrydb-mcp")"
   [ "$actual" = "$helper_expected" ] \
