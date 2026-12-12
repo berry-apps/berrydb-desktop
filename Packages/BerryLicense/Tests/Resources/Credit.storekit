@@ -1,0 +1,90 @@
+{
+  "identifier": "B3F1C0DE",
+  "nonRenewingSubscriptions": [],
+  "products": [
+    {
+      "displayPrice": "4.99",
+      "familyShareable": false,
+      "internalID": "70000001",
+      "localizations": [
+        {
+          "description": "US$4.99 of AI credit for BerryDB.",
+          "displayName": "AI Credit 4.99",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "dev.berrydb.app.credit.499",
+      "referenceName": "AI Credit 4.99",
+      "type": "Consumable"
+    },
+    {
+      "displayPrice": "9.99",
+      "familyShareable": false,
+      "internalID": "70000002",
+      "localizations": [
+        {
+          "description": "US$9.99 of AI credit for BerryDB.",
+          "displayName": "AI Credit 9.99",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "dev.berrydb.app.credit.999",
+      "referenceName": "AI Credit 9.99",
+      "type": "Consumable"
+    },
+    {
+      "displayPrice": "19.99",
+      "familyShareable": false,
+      "internalID": "70000003",
+      "localizations": [
+        {
+          "description": "US$19.99 of AI credit for BerryDB.",
+          "displayName": "AI Credit 19.99",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "dev.berrydb.app.credit.1999",
+      "referenceName": "AI Credit 19.99",
+      "type": "Consumable"
+    },
+    {
+      "displayPrice": "49.99",
+      "familyShareable": false,
+      "internalID": "70000004",
+      "localizations": [
+        {
+          "description": "US$49.99 of AI credit for BerryDB.",
+          "displayName": "AI Credit 49.99",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "dev.berrydb.app.credit.4999",
+      "referenceName": "AI Credit 49.99",
+      "type": "Consumable"
+    },
+    {
+      "displayPrice": "99.99",
+      "familyShareable": false,
+      "internalID": "70000005",
+      "localizations": [
+        {
+          "description": "US$99.99 of AI credit for BerryDB.",
+          "displayName": "AI Credit 99.99",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "dev.berrydb.app.credit.9999",
+      "referenceName": "AI Credit 99.99",
+      "type": "Consumable"
+    }
+  ],
+  "settings": {
+    "_failTransactionsEnabled": false,
+    "_storeKitErrors": []
+  },
+  "subscriptionGroups": [],
+  "version": {
+    "major": 4,
+    "minor": 0
+  }
+}

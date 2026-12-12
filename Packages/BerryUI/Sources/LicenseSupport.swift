@@ -66,6 +66,20 @@ extension LicenseManager {
     }
 }
 
+extension AppStorePurchases {
+    /// One controller for the whole app: the launch listener and every
+    /// window's License sheet share its in-flight redeems, so a transaction
+    /// is never posted twice at once.
+    ///
+    /// After a credit it refreshes the stored license with the bearer
+    /// token; each window then refreshes its own manager.
+    @MainActor public static let shared = AppStorePurchases(
+        store: LiveStoreKit(),
+        client: LicenseClient(baseURL: LicenseManager.backendURL()),
+        license: LicenseManager.makeDefault()
+    )
+}
+
 extension LicenseStatus {
     /// Short label for the toolbar badge.
     var shortLabel: String {

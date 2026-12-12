@@ -1,0 +1,93 @@
+import BerryLicense
+import Foundation
+import Testing
+
+@testable import BerryUI
+
+@MainActor
+@Suite("App Store credit section")
+struct AppStoreCreditSectionTests {
+    @Test func everyIssueHasAMessage() {
+        let messages = AppStoreRedeemIssue.allCases.map(AppStoreCreditSection.message(for:))
+        #expect(messages.allSatisfy { !$0.isEmpty })
+        #expect(Set(messages).count == AppStoreRedeemIssue.allCases.count)
+    }
+
+    @Test func otherAccountMessageNamesTheCause() {
+        #expect(AppStoreCreditSection.message(for: .otherAccount).contains("another BerryDB account"))
+    }
+
+    @Test func signInRequiredMessageAsksForEmail() {
+        let message = AppStoreCreditSection.message(for: .signInRequired)
+        #expect(message.contains("email"))
+        // The trial row it could point to is not shown in every state.
+        #expect(!message.contains("above"))
+    }
+
+    @Test func refundedAndHeldMessagesNameTheirCause() {
+        #expect(AppStoreCreditSection.message(for: .refunded).contains("refunded"))
+        #expect(AppStoreCreditSection.message(for: .held).contains("on hold"))
+    }
+
+    /// The default build is the direct download, which keeps its own
+    /// checkout and never shows the App Store packs.
+    @Test func packsAreShownOnlyInTheAppStoreBuild() {
+        #expect(LicenseView.showsAppStorePacks == false)
+    }
+
+    /// The purchase-email restore mails a license key, which only the
+    /// direct download can enter, so it is shown only there.
+    @Test func purchaseEmailRestoreIsShownOnlyInTheDirectDownload() {
+        #expect(LicenseView.showsPurchaseEmailRestore == true)
+    }
+
+    @Test func statusTextOfTheAppStoreBuildDoesNotMentionALicenseKey() {
+        for text in [LicenseView.unlicensedDetail(appStore: true), LicenseView.trialEndedDetail(appStore: true)] {
+            #expect(!text.contains("license key"))
+        }
+        #expect(LicenseView.unlicensedDetail(appStore: false).contains("license key"))
+    }
+}
+
+@Suite("App Store credit strings")
+struct AppStoreCreditStringsTests {
+    private func localized(_ key: String, in language: String) -> String? {
+        guard let path = berryModuleBundle.path(forResource: language, ofType: "lproj"),
+              let bundle = Bundle(path: path)
+        else { return nil }
+        let missing = "\u{0}missing"
+        let value = bundle.localizedString(forKey: key, value: missing, table: nil)
+        return value == missing ? nil : value
+    }
+
+    private static let keys = [
+        "Sign in with your email address to buy AI credit. A purchase already made is added after signing in.",
+        "The App Store could not verify this purchase. Contact support if you were charged.",
+        "This purchase is not linked to a BerryDB account, so it cannot be credited automatically. Contact support at info@berryhub.app.",
+        "This account has no email address, and AI credit is added to an account by its email address. Sign in with an email address to buy AI credit.",
+        "Questions or ideas? Join the BerryDB community.",
+        "This purchase was made by another BerryDB account. Sign in with that account on this Mac to receive the credit.",
+        "The purchase is on hold and has not been credited yet. It is credited when it is confirmed. For help, contact info@berryhub.app.",
+        "The App Store refunded this purchase, so it adds no credit.",
+        "This purchase is not an AI credit pack and adds no credit.",
+        "This account is scheduled for deletion and cannot receive credit. Cancel the deletion to receive it.",
+        "The purchase could not be finished right now. A payment the App Store took is kept and added automatically once BerryDB confirms it.",
+        "AI credit packs are not available right now. Try again later.",
+        "Waiting for the App Store…",
+        "Waiting for approval. The credit is added once the purchase is approved.",
+        "AI credit added.",
+        "AI credit added, up to the limit for test purchases.",
+        "Loading packs…",
+        "Purchases are processed by the App Store.",
+        "Start a free trial with an email address to unlock everything.",
+        "Your free trial has ended. Add AI credit below to keep using AI.",
+    ]
+
+    @Test func everyStringIsTranslatedForEveryShippedLanguage() throws {
+        for key in Self.keys {
+            #expect(localized(key, in: "en") == key)
+            let vietnamese = try #require(localized(key, in: "vi"), "vi.lproj has no entry for \(key)")
+            #expect(vietnamese != key)
+        }
+    }
+}

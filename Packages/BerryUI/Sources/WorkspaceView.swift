@@ -191,6 +191,11 @@ public struct WorkspaceView: View {
         // History / Saved Queries / New Table / Import / Processes / Insights /
  // Graph Explorer are all tabs now, not sheets — see
         // toolTabView.
+        #if APP_STORE
+        // A separate modifier keeps the body's modifier chain short enough
+        // for the Swift 6.1 type checker, which timed out on it inline.
+        .modifier(AppStorePurchaseSync(license: license))
+        #endif
         .sheet(isPresented: $showLicense) {
             LicenseView(license: license, initialBalance: aiController.balance)
         }
@@ -2774,3 +2779,28 @@ private enum ConnectionSheetTarget: Identifiable {
         }
     }
 }
+
+#if APP_STORE
+/// Keeps the window's license in step with App Store purchases settled
+/// outside the License sheet.
+private struct AppStorePurchaseSync: ViewModifier {
+    let license: LicenseManager
+    @ObservedObject private var purchases = AppStorePurchases.shared
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: purchases.creditCount) {
+                // The shared controller has refreshed and stored the license
+                // after a credit, which can land with the License sheet closed
+                // (the launch sweep, an approved Ask to Buy). The manager this
+                // window shares with the AI panel reads the stored copy, so one
+                // credit makes one network refresh however many windows are open.
+                license.reloadInstalled()
+            }
+            .onChange(of: license.status) {
+                // A purchase kept while signed out is redeemed once signed in.
+                Task { await purchases.redeemUnfinished() }
+            }
+    }
+}
+#endif

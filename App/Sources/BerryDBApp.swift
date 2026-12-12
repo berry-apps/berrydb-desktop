@@ -1,6 +1,7 @@
 import AppKit
 import BerryCore
 import BerryDriverBootstrap
+import BerryLicense
 import BerryMCPRelay
 import BerryUI
 import SwiftUI
@@ -163,6 +164,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let relay = MCPRelayLaunch.start()
             await self?.relayStarted(relay)
         }
+
+        // StoreKit delivers approved Ask to Buy purchases, purchases made
+        // on another device and redeliveries through `Transaction.updates`
+        // only to a listener that is running, so it starts at launch, and
+        // purchases left unfinished by an earlier run are redeemed now.
+        // https://developer.apple.com/documentation/storekit/transaction/updates
+        #if APP_STORE
+        let purchases = AppStorePurchases.shared
+        purchases.startListening()
+        Task { await purchases.redeemUnfinished() }
+        #endif
 
         // The store installs the app into /Applications itself, so the
         // move-to-Applications prompt only applies to the direct download.
