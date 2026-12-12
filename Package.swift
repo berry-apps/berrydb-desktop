@@ -368,9 +368,10 @@ let package = Package(
             // BerryMCPRelay serves MCP sessions to the berrydb-mcp helper over
             // a local socket; BerryMCP and BerryStore compose those sessions;
             // BerryAppGroup locates the socket the helper connects to.
+            // BerryLicense: the App Store build redeems purchases from launch.
             dependencies: [
                 "BerryUI", "BerryCore", "BerryDriverBootstrap", "BerryMCP", "BerryMCPRelay", "BerryStore",
-                "BerryAppGroup",
+                "BerryAppGroup", "BerryLicense",
             ] + (appStore ? [] : [
                 // See the Sparkle dependency comment above.
                 .product(name: "Sparkle", package: "Sparkle"),
@@ -595,7 +596,12 @@ let package = Package(
         .testTarget(
             name: "BerryLicenseTests",
             dependencies: ["BerryLicense"],
-            path: "Packages/BerryLicense/Tests"
+            path: "Packages/BerryLicense/Tests",
+            // StoreKit configuration for trying purchases in Xcode. It is
+            // not a test resource: `SKTestSession(contentsOf:)` aborts in
+            // `-[SKTestSession bundleID]` inside a SwiftPM xctest bundle,
+            // which has no host app (observed with Swift 6.4 on macOS 27.2).
+            exclude: ["Resources/Credit.storekit"]
         ),
         .testTarget(
             name: "BerryGraphTests",

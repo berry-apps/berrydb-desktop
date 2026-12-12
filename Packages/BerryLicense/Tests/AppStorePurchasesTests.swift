@@ -1,0 +1,291 @@
+import Foundation
+import Testing
+
+@testable import BerryLicense
+
+/// StoreKit stand-in: products, purchase results and transactions are
+/// scripted, and every `finish()` is counted.
+private final class FakeStore: StoreKitPort, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _products: [StoreProduct] = []
+    private var _purchaseResult: StorePurchaseResult = .cancelled
+    private var _unfinished: [StoreTransaction] = []
+    private var _purchases: [(id: String, accountToken: UUID)] = []
+    private var _finished: [UInt64] = []
+    private let stream: AsyncStream<StoreTransaction>
+    private let continuation: AsyncStream<StoreTransaction>.Continuation
+
+    init() {
+        (stream, continuation) = AsyncStream.makeStream(of: StoreTransaction.self)
+    }
+
+    var purchases: [(id: String, accountToken: UUID)] { lock.withLock { _purchases } }
+    var finished: [UInt64] { lock.withLock { _finished } }
+
+    func setProducts(_ products: [StoreProduct]) { lock.withLock { _products = products } }
+    func setPurchaseResult(_ result: StorePurchaseResult) { lock.withLock { _purchaseResult = result } }
+    func setUnfinished(_ transactions: [StoreTransaction]) { lock.withLock { _unfinished = transactions } }
+    func deliver(_ transaction: StoreTransaction) { continuation.yield(transaction) }
+
+    /// A transaction whose `finish()` is recorded here and drops it from
+    /// `unfinished`, as StoreKit does.
+    func transaction(_ id: UInt64) -> StoreTransaction {
+        StoreTransaction(id: id, jws: "jws-\(id)") { [self] in
+            lock.withLock {
+                _finished.append(id)
+                _unfinished.removeAll { $0.id == id }
+            }
+        }
+    }
+
+    func products(ids: [String]) async throws -> [StoreProduct] {
+        lock.withLock { _products }
+    }
+
+    func purchase(_ id: String, accountToken: UUID) async throws -> StorePurchaseResult {
+        lock.withLock {
+            _purchases.append((id, accountToken))
+            return _purchaseResult
+        }
+    }
+
+    func updates() -> AsyncStream<StoreTransaction> { stream }
+
+    func unfinished() async -> [StoreTransaction] { lock.withLock { _unfinished } }
+}
+
+/// Mutable server answers for the stubbed `LicenseClient`.
+private final class FakeServer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _redeem: (Int, String) = (200, #"{"status":"credited","balance_micros":4990000}"#)
+    private var _redeemDelay: TimeInterval = 0
+    let log = AppStoreRequestLog()
+
+    static let accountToken = UUID(uuidString: "6F1C2A52-8D0B-4C1E-9A77-3B5D2E0F4C11")!
+
+    func setRedeem(_ status: Int, _ body: String) { lock.withLock { _redeem = (status, body) } }
+    func setRedeemDelay(_ seconds: TimeInterval) { lock.withLock { _redeemDelay = seconds } }
+
+    var redeems: [AppStoreSeenRequest] { log.requests.filter { $0.path == "/v1/ai/topup/appstore" } }
+
+    func client() -> LicenseClient {
+        appStoreStubbedClient(log) { [self] path in
+            if path == "/v1/ai/appstore/account-token" {
+                return (200, #"{"token":"\#(Self.accountToken.uuidString.lowercased())"}"#)
+            }
+            let (answer, delay) = lock.withLock { (_redeem, _redeemDelay) }
+            if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+            return answer
+        }
+    }
+}
+
+/// The device token as the controller reads it; nil means signed out.
+private final class TokenBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: String?
+    init(_ value: String?) { _value = value }
+    var value: String? {
+        get { lock.withLock { _value } }
+        set { lock.withLock { _value = newValue } }
+    }
+}
+
+@MainActor
+private final class Counter {
+    var value = 0
+}
+
+private let downAnswer = (503, #"{"code":"retry","message":"try again"}"#)
+
+@MainActor
+@Suite("App Store purchases: controller and listener")
+struct AppStorePurchasesTests {
+    private let store = FakeStore()
+    private let server = FakeServer()
+    private let token = TokenBox("device-token")
+
+    private func makeController(onResync: @escaping @MainActor () -> Void = {}) -> AppStorePurchases {
+        AppStorePurchases(
+            store: store,
+            client: server.client(),
+            token: { [token] in token.value },
+            resync: { onResync() }
+        )
+    }
+
+    /// Waits for work started off the test's own call stack, such as the
+    /// update listener.
+    private func waitUntil(_ condition: @MainActor () -> Bool) async {
+        for _ in 0..<200 where !condition() {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    @Test func buySendsTheServerAccountTokenAndFinishesOnCredit() async throws {
+        store.setPurchaseResult(.purchased(store.transaction(42)))
+        let purchases = makeController()
+
+        await purchases.buy("dev.berrydb.app.credit.499")
+
+        let purchase = try #require(store.purchases.first)
+        #expect(purchase.id == "dev.berrydb.app.credit.499")
+        #expect(purchase.accountToken == FakeServer.accountToken)
+        let redeem = try #require(server.redeems.first)
+        #expect(redeem.body == ["signed_transaction": "jws-42"])
+        #expect(redeem.authorization == "Bearer device-token")
+        #expect(store.finished == [42])
+        #expect(purchases.state == .credited(capped: false))
+    }
+
+    @Test func buyKeepsTheTransactionWhenTheServerIsDown() async {
+        let transaction = store.transaction(9)
+        store.setPurchaseResult(.purchased(transaction))
+        store.setUnfinished([transaction])
+        server.setRedeem(downAnswer.0, downAnswer.1)
+        let purchases = makeController()
+
+        await purchases.buy("dev.berrydb.app.credit.999")
+
+        #expect(store.finished.isEmpty)
+        #expect(purchases.state == .problem(.temporary))
+
+        server.setRedeem(200, #"{"status":"credited","balance_micros":9990000}"#)
+        await purchases.redeemUnfinished()
+
+        #expect(server.redeems.count == 2)
+        #expect(store.finished == [9])
+        #expect(purchases.state == .credited(capped: false))
+    }
+
+    @Test func aMacWithoutNetworkKeepsTheTransaction() async {
+        store.setPurchaseResult(.purchased(store.transaction(10)))
+        server.setRedeem(0, "")
+        let purchases = makeController()
+
+        await purchases.buy("dev.berrydb.app.credit.999")
+
+        #expect(store.finished.isEmpty)
+        #expect(purchases.state == .problem(.temporary))
+    }
+
+    @Test func signedOutPurchaseIsKeptAndRedeemedAfterSignIn() async {
+        token.value = nil
+        store.setUnfinished([store.transaction(5)])
+        let purchases = makeController()
+
+        await purchases.buy("dev.berrydb.app.credit.499")
+
+        #expect(store.purchases.isEmpty)
+        #expect(purchases.state == .problem(.signInRequired))
+
+        await purchases.redeemUnfinished()
+
+        #expect(server.redeems.isEmpty)
+        #expect(store.finished.isEmpty)
+
+        token.value = "device-token"
+        await purchases.redeemUnfinished()
+
+        #expect(server.redeems.count == 1)
+        #expect(store.finished == [5])
+    }
+
+    @Test func aSignedOutAnswerFromTheServerKeepsTheTransaction() async {
+        store.setPurchaseResult(.purchased(store.transaction(6)))
+        server.setRedeem(401, #"{"code":"plan_required","message":"Missing or unknown token"}"#)
+        let purchases = makeController()
+
+        await purchases.buy("dev.berrydb.app.credit.499")
+
+        #expect(store.finished.isEmpty)
+        #expect(purchases.state == .problem(.signInRequired))
+    }
+
+    @Test func sameTransactionFromPurchaseAndUpdatesIsRedeemedOnce() async {
+        server.setRedeemDelay(0.2)
+        let purchases = makeController()
+        let transaction = store.transaction(7)
+
+        async let first = purchases.redeem(transaction)
+        async let second = purchases.redeem(transaction)
+        let outcomes = await [first, second]
+
+        #expect(server.redeems.count == 1)
+        #expect(outcomes == [.credited(capped: false), .credited(capped: false)])
+        #expect(store.finished == [7])
+    }
+
+    @Test func pendingPurchaseShowsWaitingAndIsRedeemedFromUpdates() async {
+        store.setPurchaseResult(.pending)
+        let purchases = makeController()
+        purchases.startListening()
+
+        await purchases.buy("dev.berrydb.app.credit.1999")
+
+        #expect(purchases.state == .pending)
+        #expect(server.redeems.isEmpty)
+
+        store.deliver(store.transaction(11))
+        await waitUntil { store.finished == [11] }
+
+        #expect(server.redeems.count == 1)
+        #expect(store.finished == [11])
+        #expect(purchases.state == .credited(capped: false))
+    }
+
+    @Test func cancelledPurchaseLeavesNoProblem() async {
+        store.setPurchaseResult(.cancelled)
+        let purchases = makeController()
+
+        await purchases.buy("dev.berrydb.app.credit.499")
+
+        #expect(purchases.state == .idle)
+        #expect(server.redeems.isEmpty)
+    }
+
+    @Test func productsAreSortedByPriceAndUnknownIdsIgnored() async {
+        store.setProducts([
+            StoreProduct(id: "dev.berrydb.app.credit.1999", displayName: "AI Credit", displayPrice: "$19.99", price: 19.99),
+            StoreProduct(id: "dev.berrydb.app.other", displayName: "Other", displayPrice: "$0.99", price: 0.99),
+            StoreProduct(id: "dev.berrydb.app.credit.499", displayName: "AI Credit", displayPrice: "$4.99", price: 4.99),
+        ])
+        let purchases = makeController()
+
+        await purchases.loadProducts()
+
+        #expect(purchases.products.map(\.id) == ["dev.berrydb.app.credit.499", "dev.berrydb.app.credit.1999"])
+        #expect(purchases.state == .idle)
+    }
+
+    @Test func productIDsAreTheFivePacks() {
+        #expect(AppStorePurchases.productIDs == [
+            "dev.berrydb.app.credit.499", "dev.berrydb.app.credit.999", "dev.berrydb.app.credit.1999",
+            "dev.berrydb.app.credit.4999", "dev.berrydb.app.credit.9999",
+        ])
+    }
+
+    @Test func creditTriggersALicenseResync() async {
+        store.setPurchaseResult(.purchased(store.transaction(12)))
+        let resyncs = Counter()
+        let purchases = makeController { resyncs.value += 1 }
+
+        await purchases.buy("dev.berrydb.app.credit.499")
+
+        #expect(purchases.state == .credited(capped: false))
+        #expect(resyncs.value == 1)
+    }
+
+    @Test func aRefundedPurchaseIsFinishedAndNamed() async {
+        store.setPurchaseResult(.purchased(store.transaction(13)))
+        server.setRedeem(409, #"{"code":"refunded","message":"The purchase was refunded"}"#)
+        let resyncs = Counter()
+        let purchases = makeController { resyncs.value += 1 }
+
+        await purchases.buy("dev.berrydb.app.credit.499")
+
+        #expect(store.finished == [13])
+        #expect(purchases.state == .problem(.refunded))
+        #expect(resyncs.value == 0)
+    }
+}
