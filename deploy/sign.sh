@@ -1,7 +1,9 @@
 #!/bin/bash
-# Code signing helpers sourced by deploy/release.sh, kept apart so the exact
-# signing a release performs can also run on a packaged bundle without the
-# notarization secrets release.sh requires.
+# Code signing helpers sourced by deploy/release.sh (Developer ID) and
+# deploy/app-store.sh (Mac App Store), kept apart so both builds are signed
+# and checked the same way, and so the exact signing a release performs can
+# also run on a packaged bundle without the notarization secrets release.sh
+# requires.
 #
 # The bundle is signed inside-out, each piece with its own options, instead of
 # once with `codesign --deep`: --deep applies every option of the outer sign,
@@ -20,6 +22,20 @@ app_entitlements() {
   else
     echo deploy/BerryDB.entitlements
   fi
+}
+
+# verify_helper_version <app> <version> — fails unless the berrydb-mcp helper
+# in <app> embeds <version>, which it reports to agents. SwiftPM does not
+# track the embedded Info.plist (scripts/stamp-helper-info-plist.sh) as a
+# build input, so a helper left over from an earlier build could carry
+# another version, or "dev". `launchctl plist` prints a Mach-O's
+# __TEXT,__info_plist section (`man launchctl`).
+verify_helper_version() {
+  local app="$1" version="$2" info
+  info="$(launchctl plist __TEXT,__info_plist "$app/Contents/Helpers/berrydb-mcp")" \
+    || { echo "✗ cannot read the Info.plist embedded in Contents/Helpers/berrydb-mcp" >&2; return 1; }
+  grep -qF "\"CFBundleShortVersionString\" = \"${version}\";" <<<"$info" \
+    || { echo "✗ Contents/Helpers/berrydb-mcp does not embed version ${version}" >&2; return 1; }
 }
 
 # embed_profile <app> <profile> — copies the provisioning profile to

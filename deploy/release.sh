@@ -52,14 +52,7 @@ BERRYDB_VERSION="$VERSION" BERRYDB_BUILD="$BUILD" \
   SU_PUBLIC_ED_KEY="$SU_PUBLIC_ED_KEY" \
   scripts/make_app.sh release
 
-# SwiftPM does not track the embedded Info.plist as a build input, so a
-# helper left over from an earlier build could carry another version.
-# `launchctl plist` prints a Mach-O's __TEXT,__info_plist section
-# (`man launchctl`).
-HELPER_INFO="$(launchctl plist __TEXT,__info_plist "$APP/Contents/Helpers/berrydb-mcp")" \
-  || { echo "✗ cannot read the Info.plist embedded in Contents/Helpers/berrydb-mcp" >&2; exit 1; }
-grep -qF "\"CFBundleShortVersionString\" = \"${VERSION}\";" <<<"$HELPER_INFO" \
-  || { echo "✗ Contents/Helpers/berrydb-mcp does not embed version ${VERSION}" >&2; exit 1; }
+verify_helper_version "$APP" "$VERSION"
 
 # Embed Sparkle; deploy/sign.sh signs it with the rest of the bundle.
 FW="$(swift build -c release --show-bin-path)/Sparkle.framework"

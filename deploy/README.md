@@ -81,6 +81,30 @@ git push --tags
 
 To rehearse without publishing, run the workflow manually from the Actions tab with `dry_run` enabled: it builds, signs and notarizes, then stops before R2 and before creating the Release, and attaches the DMG as a workflow artifact.
 
+### Both builds from one tag
+
+A `v*` tag starts two workflows on the same commit:
+
+| Workflow | Produces | Secrets and variables |
+| :--- | :--- | :--- |
+| `release.yml` | The Developer ID DMG, notarized, on R2 with the appcast and a GitHub Release | `MACOS_CERT_P12_BASE64`, `MACOS_CERT_PASSWORD`, `KEYCHAIN_PASSWORD`, `SIGNING_IDENTITY`, `MACOS_PROVISION_PROFILE_BASE64`, `APPLE_TEAM_ID`, `APPLE_ID`, `APP_SPEC_PASSWORD`, `SPARKLE_PRIVATE_ED_KEY`, the R2 and Cloudflare secrets; variables `SU_PUBLIC_ED_KEY`, `SU_FEED_URL`, `BERRYDB_BACKEND_URL`, `BERRYDB_LICENSE_PUBLIC_KEY`, `R2_BUCKET`, `DOWNLOAD_BASE_URL` |
+| `app-store.yml` | The Mac App Store package, validated by App Store Connect and uploaded to TestFlight | `MACOS_APPSTORE_DISTRIBUTION_P12_BASE64`, `MACOS_APPSTORE_DISTRIBUTION_P12_PASSWORD`, `MACOS_APPSTORE_INSTALLER_P12_BASE64`, `MACOS_APPSTORE_INSTALLER_P12_PASSWORD`, `MACOS_APPSTORE_PROFILE_BASE64`, `KEYCHAIN_PASSWORD`, `APPLE_TEAM_ID`, `APPLE_ID`, `APP_SPEC_PASSWORD`; variables `BERRYDB_BACKEND_URL`, `BERRYDB_LICENSE_PUBLIC_KEY` |
+
+`app-store.yml` runs `deploy/app-store.sh <version> <build>`, which:
+
+1. builds the App Store variant (`BERRYDB_APP_STORE=1`, no Sparkle) with `swift build -c release` into `.build-app-store`, after stamping the helper's version as `release.sh` does. The script takes no build configuration: a debug build lets the app's MCP relay admit any local process;
+2. packages it with `scripts/make_app.sh release`, checks that the helper embeds the version, and runs `scripts/check-app-store-bundle.sh`;
+3. embeds the Mac App Store profile (`BERRYDB_APPSTORE_PROFILE`), signs with the Apple Distribution identity (`sign_app`), and runs `verify_app` and `verify_profile`, which for this build requires a Mac App Store distribution profile;
+4. runs `scripts/check-size.sh` on the signed bundle;
+5. wraps the app with `productbuild` and the Mac installer identity into `dist/BerryDB-<version>.pkg`, and checks its signature with `pkgutil`;
+6. validates the package with `xcrun altool --validate-app`, and uploads it with `xcrun altool --upload-package` only when `BERRYDB_UPLOAD=1`. The password reaches `altool` as `-p @env:APP_SPEC_PASSWORD`, never as an argument.
+
+The version and the build number must each be one to three period-separated integers, as App Store Connect requires, so a tag such as `v1.2.0-rc1` fails before the build. The workflow sets the build number (`CFBundleVersion`) to `run_number * 100 + run_attempt`: App Store Connect refuses a build number it has already received, and this one grows with every run and every rerun. A tag push uploads. A manual run with `dry_run` enabled (the default) builds, signs, packages and validates, uploads nothing, and attaches the `.pkg` as an artifact kept for 3 days; a manual run with `dry_run` disabled uploads, and is refused on any branch other than `main`.
+
+The workflow looks up the two identity names in the imported keychain by certificate type, so they follow the certificates in the secrets. The Info.plist does not set `ITSAppUsesNonExemptEncryption`; the export compliance questions are answered in App Store Connect for the first build. Review submission stays a manual step in App Store Connect.
+
+Running `deploy/app-store.sh` by hand needs the identities in the login keychain and the variables above in the environment. It does not read `deploy/.env`, which holds the Sparkle key it refuses. The build rewrites `Package.resolved` without the Sparkle pin; run `git checkout Package.resolved` afterwards. Its tests run with `deploy/test-app-store.sh` and stub every build and Apple tool.
+
 **Fallback — releasing by hand.** Still supported and unchanged, for when Actions is unavailable:
 
 ```sh

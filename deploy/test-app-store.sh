@@ -1,0 +1,365 @@
+#!/bin/bash
+# Tests for deploy/app-store.sh. Each case runs the real script, with the real
+# deploy/sign.sh and scripts/check-app-store-bundle.sh, in a throwaway copy of
+# the repository whose PATH puts stubs in front of swift, codesign, security,
+# launchctl, productbuild, pkgutil and xcrun. scripts/make_app.sh and
+# scripts/check-size.sh, which the script runs by path, are stubs in that
+# copy. Nothing here builds, signs, needs a certificate or reaches the
+# network. Every stub appends its arguments to calls.log, which the cases
+# assert on.
+set -eu
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+FAILURES=0
+pass() { echo "ok   - $1"; }
+fail() { echo "FAIL - $1"; echo "       $2"; FAILURES=$((FAILURES + 1)); }
+
+SECRET="fixture-app-specific-password"
+SIGN_ID="Apple Distribution: Fixture (CAJ8TACZKD)"
+INSTALLER_ID="3rd Party Mac Developer Installer: Fixture (CAJ8TACZKD)"
+LEAF_CERT="fixture leaf certificate"
+
+# A Mac App Store distribution profile as `security cms -D` would print it:
+# no device keys, this team and app, the keychain group as the wildcard real
+# profiles use, and the leaf certificate the codesign stub reports.
+PROFILE="$TMP/store.provisionprofile"
+cat > "$PROFILE" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>ExpirationDate</key><date>$(date -u -v+30d +%Y-%m-%dT%H:%M:%SZ)</date>
+<key>DeveloperCertificates</key><array><data>$(printf '%s' "$LEAF_CERT" | base64)</data></array>
+<key>TeamIdentifier</key><array><string>CAJ8TACZKD</string></array>
+<key>Entitlements</key><dict>
+<key>com.apple.application-identifier</key><string>CAJ8TACZKD.dev.berrydb.app</string>
+<key>com.apple.developer.team-identifier</key><string>CAJ8TACZKD</string>
+<key>keychain-access-groups</key><array><string>CAJ8TACZKD.*</string></array>
+</dict>
+</dict></plist>
+PLIST
+
+stub() { # stub <dir> <name> — writes the script read from stdin to <dir>/bin/<name>
+  cat > "$1/bin/$2"
+  chmod +x "$1/bin/$2"
+}
+
+# make_sandbox <dir> — a copy of the files deploy/app-store.sh uses, plus the
+# stubs.
+make_sandbox() {
+  local dir="$1" file
+  mkdir -p "$dir/deploy" "$dir/scripts" "$dir/MCP" "$dir/bin" "$dir/state"
+  for file in deploy/app-store.sh deploy/sign.sh scripts/check-app-store-bundle.sh \
+    scripts/stamp-helper-info-plist.sh MCP/Info.plist; do
+    [ -f "$ROOT/$file" ] && cp "$ROOT/$file" "$dir/$file"
+  done
+  cp "$ROOT"/deploy/*.entitlements "$dir/deploy/"
+  : > "$dir/calls.log"
+
+  # swift build: records the configuration, scratch path and variant, and
+  # writes the two products. The helper's content stands for its embedded
+  # Info.plist: the version from the stamped copy it was linked with, or
+  # FAKE_HELPER_VERSION to model a helper left over from another build.
+  stub "$dir" swift <<'STUB'
+#!/bin/bash
+echo "swift $* [BERRYDB_APP_STORE=${BERRYDB_APP_STORE:-}]" >> "$CALLS"
+config=debug scratch=.build
+while [ $# -gt 0 ]; do
+  case "$1" in -c) config="$2"; shift ;; --scratch-path) scratch="$2"; shift ;; esac
+  shift
+done
+mkdir -p "$scratch/$config"
+echo app > "$scratch/$config/BerryApp"
+version="${FAKE_HELPER_VERSION:-$(plutil -extract CFBundleShortVersionString raw -o - "${BERRYDB_HELPER_INFO_PLIST:-/nonexistent}" 2>/dev/null || echo dev)}"
+printf '"CFBundleShortVersionString" = "%s";\n' "$version" > "$scratch/$config/berrydb-mcp"
+chmod +x "$scratch/$config/BerryApp" "$scratch/$config/berrydb-mcp"
+STUB
+
+  # codesign: a signing call remembers which entitlements file each path was
+  # signed with, and a later read returns that file, so verify_entitlements
+  # compares what sign_app actually passed. Signature details read with -dvv
+  # are those of a team-signed, timestamped, hardened binary.
+  stub "$dir" codesign <<'STUB'
+#!/bin/bash
+echo "codesign $*" >> "$CALLS"
+target="${*: -1}"
+key="$(dirname "$CALLS")/state/$(printf '%s' "$target" | shasum | cut -d' ' -f1)"
+ents="" read=0 sign=0 certs=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --entitlements) ents="$2"; shift ;;
+    --sign) sign=1; shift ;;
+    -d) read=1 ;;
+    -dvv) read=2 ;;
+    --extract-certificates=*) certs="${1#*=}" ;;
+    --verify) exit 0 ;;
+  esac
+  shift
+done
+if [ "$sign" = 1 ]; then
+  if [ -n "$ents" ] && [ "$ents" != - ]; then cp "$ents" "$key"; else rm -f "$key"; fi
+  exit 0
+fi
+if [ -n "$certs" ]; then printf '%s' "fixture leaf certificate" > "${certs}0"; exit 0; fi
+if [ "$read" = 2 ]; then
+  id=dev.berrydb.app
+  case "$target" in */berrydb-mcp) id=dev.berrydb.mcp ;; esac
+  printf 'Executable=%s\nIdentifier=%s\nCodeDirectory v=20500 size=1 flags=0x10000(runtime) hashes=1+0 location=embedded\nTimestamp=13 Dec 2026\nTeamIdentifier=CAJ8TACZKD\n' "$target" "$id" >&2
+  exit 0
+fi
+if [ "$read" = 1 ]; then [ -f "$key" ] && cat "$key"; exit 0; fi
+exit 0
+STUB
+
+  stub "$dir" security <<'STUB'
+#!/bin/bash
+echo "security $*" >> "$CALLS"
+[ "$1" = cms ] && [ "$2" = -D ] && [ "$3" = -i ] && exec cat "$4"
+exit 1
+STUB
+
+  stub "$dir" launchctl <<'STUB'
+#!/bin/bash
+echo "launchctl $*" >> "$CALLS"
+[ "$1" = plist ] && exec cat "$3"
+exit 1
+STUB
+
+  stub "$dir" productbuild <<'STUB'
+#!/bin/bash
+echo "productbuild $*" >> "$CALLS"
+echo pkg > "${*: -1}"
+STUB
+
+  stub "$dir" pkgutil <<'STUB'
+#!/bin/bash
+echo "pkgutil $*" >> "$CALLS"
+printf 'Package "%s":\n   Status: signed by a developer certificate issued by Apple for distribution\n   Certificate Chain:\n    1. 3rd Party Mac Developer Installer: Fixture (CAJ8TACZKD)\n' "${*: -1}"
+STUB
+
+  # xcrun altool: records its arguments and whether the password reached it
+  # through the environment; FAKE_VALIDATE_FAILS makes validation fail.
+  stub "$dir" xcrun <<'STUB'
+#!/bin/bash
+echo "xcrun $* [password in env: $([ -n "${APP_SPEC_PASSWORD:-}" ] && echo yes || echo no)]" >> "$CALLS"
+case " $* " in *" --validate-app "*) [ -n "${FAKE_VALIDATE_FAILS:-}" ] && exit 1 ;; esac
+exit 0
+STUB
+
+  # scripts/make_app.sh: records its configuration and environment and lays
+  # out a bundle from the build products, as the real script does, with
+  # Sparkle.framework copied in when FAKE_SPARKLE is 1.
+  cat > "$dir/scripts/make_app.sh" <<'STUB'
+#!/bin/sh
+set -eu
+echo "make_app $* [BERRYDB_BUILD_DIR=${BERRYDB_BUILD_DIR:-} BERRYDB_VERSION=${BERRYDB_VERSION:-} BERRYDB_BUILD=${BERRYDB_BUILD:-} BERRYDB_APP_STORE=${BERRYDB_APP_STORE:-}]" >> "$CALLS"
+B="${BERRYDB_BUILD_DIR:-.build}/$1"
+[ -x "$B/BerryApp" ] || { echo "Not built yet" >&2; exit 1; }
+APP=dist/BerryDB.app
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Frameworks"
+cp "$B/BerryApp" "$APP/Contents/MacOS/BerryDB"
+cp "$B/berrydb-mcp" "$APP/Contents/Helpers/berrydb-mcp"
+echo tool > "$APP/Contents/Helpers/psql"
+echo tool > "$APP/Contents/Helpers/pg_restore"
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.berrydb.app</string>
+<key>CFBundleShortVersionString</key><string>${BERRYDB_VERSION:-}</string>
+<key>CFBundleVersion</key><string>${BERRYDB_BUILD:-}</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+</dict></plist>
+PLIST
+[ "${FAKE_SPARKLE:-}" = 1 ] && mkdir -p "$APP/Contents/Frameworks/Sparkle.framework"
+exit 0
+STUB
+  cat > "$dir/scripts/check-size.sh" <<'STUB'
+#!/bin/sh
+echo "check-size $* [SKIP_BUILD=${SKIP_BUILD:-}]" >> "$CALLS"
+STUB
+}
+
+# run_store <dir> [NAME=value ...] -- [script arguments ...] — runs the script
+# in the sandbox with a clean environment holding complete credentials,
+# overridden by the assignments given. Output goes to <dir>/out.
+run_store() {
+  local dir="$1"; shift
+  local assignments=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do assignments+=("$1"); shift; done
+  shift
+  (cd "$dir" && env -i HOME="$HOME" PATH="$dir/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+    CALLS="$dir/calls.log" \
+    APPLE_ID=release@example.com APP_SPEC_PASSWORD="$SECRET" APPLE_TEAM_ID=CAJ8TACZKD \
+    APPSTORE_SIGNING_IDENTITY="$SIGN_ID" APPSTORE_INSTALLER_IDENTITY="$INSTALLER_ID" \
+    BERRYDB_APPSTORE_PROFILE="$PROFILE" \
+    ${assignments[@]+"${assignments[@]}"} bash deploy/app-store.sh "$@") >"$dir/out" 2>&1
+}
+
+calls() { grep "^$2 " "$1/calls.log" || true; }
+
+echo "testing $ROOT/deploy/app-store.sh"
+
+# --- A dry run: release build, signed, packaged and validated, never uploaded.
+D="$TMP/dry"; make_sandbox "$D"
+if run_store "$D" -- 1.2.0 4201; then
+  pass "a dry run succeeds"
+else
+  fail "a dry run succeeds" "$(cat "$D/out")"
+fi
+SWIFT="$(calls "$D" swift)"
+grep -q -- "build -c release --scratch-path .build-app-store \[BERRYDB_APP_STORE=1\]" <<<"$SWIFT" \
+  && ! grep -q -- "-c debug" <<<"$SWIFT" \
+  && pass "builds the release configuration of the App Store variant in its own scratch path" \
+  || fail "builds the release configuration of the App Store variant in its own scratch path" "swift calls: $SWIFT"
+grep -qxF "make_app release [BERRYDB_BUILD_DIR=.build-app-store BERRYDB_VERSION=1.2.0 BERRYDB_BUILD=4201 BERRYDB_APP_STORE=1]" <<<"$(calls "$D" make_app)" \
+  && pass "packages the release products with the version and build number" \
+  || fail "packages the release products with the version and build number" "$(calls "$D" make_app)"
+grep -qF "launchctl plist __TEXT,__info_plist dist/BerryDB.app/Contents/Helpers/berrydb-mcp" "$D/calls.log" \
+  && pass "checks the version embedded in the packaged helper" \
+  || fail "checks the version embedded in the packaged helper" "$(calls "$D" launchctl)"
+cmp -s "$PROFILE" "$D/dist/BerryDB.app/Contents/embedded.provisionprofile" \
+  && pass "embeds the App Store profile" \
+  || fail "embeds the App Store profile" "Contents/embedded.provisionprofile differs or is missing"
+grep -qF -- "--sign $SIGN_ID --entitlements deploy/BerryDB-AppStore.entitlements dist/BerryDB.app" <<<"$(calls "$D" codesign)" \
+  && pass "signs the app with the distribution identity and the App Store entitlements" \
+  || fail "signs the app with the distribution identity and the App Store entitlements" "$(calls "$D" codesign | tail -3)"
+grep -qF "security cms -D -i dist/BerryDB.app/Contents/embedded.provisionprofile" "$D/calls.log" \
+  && pass "checks the embedded profile" \
+  || fail "checks the embedded profile" "$(calls "$D" security)"
+grep -qxF "check-size  [SKIP_BUILD=1]" <<<"$(calls "$D" check-size)" \
+  && pass "checks the size and dependencies of the signed bundle" \
+  || fail "checks the size and dependencies of the signed bundle" "$(calls "$D" check-size)"
+grep -qxF "productbuild --component dist/BerryDB.app /Applications --sign $INSTALLER_ID dist/BerryDB-1.2.0.pkg" <<<"$(calls "$D" productbuild)" \
+  && pass "wraps the app in an installer package signed with the installer identity" \
+  || fail "wraps the app in an installer package signed with the installer identity" "$(calls "$D" productbuild)"
+LAST_SIGN="$(grep -n '^codesign .*--sign' "$D/calls.log" | tail -1 | cut -d: -f1)"
+PRODUCTBUILD="$(grep -n '^productbuild ' "$D/calls.log" | cut -d: -f1)"
+PKGUTIL="$(grep -n '^pkgutil --check-signature ' "$D/calls.log" | cut -d: -f1)"
+VALIDATE="$(grep -n '^xcrun altool --validate-app ' "$D/calls.log" | cut -d: -f1)"
+[ -n "$LAST_SIGN" ] && [ -n "$PRODUCTBUILD" ] && [ -n "$PKGUTIL" ] && [ -n "$VALIDATE" ] \
+  && [ "$LAST_SIGN" -lt "$PRODUCTBUILD" ] && [ "$PRODUCTBUILD" -lt "$PKGUTIL" ] && [ "$PKGUTIL" -lt "$VALIDATE" ] \
+  && pass "signs, then packages, then checks the package signature, then validates" \
+  || fail "signs, then packages, then checks the package signature, then validates" "$(cat "$D/calls.log")"
+grep -qF "xcrun altool --validate-app -f dist/BerryDB-1.2.0.pkg -t macos -u release@example.com -p @env:APP_SPEC_PASSWORD [password in env: yes]" "$D/calls.log" \
+  && pass "validates the package, reading the password from the environment" \
+  || fail "validates the package, reading the password from the environment" "$(calls "$D" xcrun)"
+grep -qF "$SECRET" "$D/calls.log" "$D/out" \
+  && fail "the password never appears in an argument or the output" "$(grep -F "$SECRET" "$D/calls.log" "$D/out")" \
+  || pass "the password never appears in an argument or the output"
+
+# --- uploadOnlyWhenRequested
+grep -q -- "--upload-package" "$D/calls.log" \
+  && fail "uploadOnlyWhenRequested: a run without BERRYDB_UPLOAD uploads nothing" "$(calls "$D" xcrun)" \
+  || pass "uploadOnlyWhenRequested: a run without BERRYDB_UPLOAD uploads nothing"
+D="$TMP/zero"; make_sandbox "$D"
+run_store "$D" BERRYDB_UPLOAD=0 -- 1.2.0 4201 \
+  && ! grep -q -- "--upload-package" "$D/calls.log" \
+  && grep -q -- "--validate-app" "$D/calls.log" \
+  && pass "uploadOnlyWhenRequested: BERRYDB_UPLOAD=0 validates and uploads nothing" \
+  || fail "uploadOnlyWhenRequested: BERRYDB_UPLOAD=0 validates and uploads nothing" "$(cat "$D/out")"
+D="$TMP/upload"; make_sandbox "$D"
+if run_store "$D" BERRYDB_UPLOAD=1 -- 1.2.0 4201; then
+  pass "uploadOnlyWhenRequested: an upload run succeeds"
+else
+  fail "uploadOnlyWhenRequested: an upload run succeeds" "$(cat "$D/out")"
+fi
+grep -qF "xcrun altool --upload-package dist/BerryDB-1.2.0.pkg -t macos --apple-id 6846260629 --bundle-id dev.berrydb.app --bundle-version 4201 --bundle-short-version-string 1.2.0 -u release@example.com -p @env:APP_SPEC_PASSWORD [password in env: yes]" "$D/calls.log" \
+  && pass "uploadOnlyWhenRequested: BERRYDB_UPLOAD=1 uploads the package with its version and build number" \
+  || fail "uploadOnlyWhenRequested: BERRYDB_UPLOAD=1 uploads the package with its version and build number" "$(calls "$D" xcrun)"
+VALIDATE="$(grep -n -- '--validate-app' "$D/calls.log" | cut -d: -f1)"
+UPLOAD="$(grep -n -- '--upload-package' "$D/calls.log" | cut -d: -f1)"
+[ -n "$VALIDATE" ] && [ -n "$UPLOAD" ] && [ "$VALIDATE" -lt "$UPLOAD" ] \
+  && pass "uploadOnlyWhenRequested: validates before uploading" \
+  || fail "uploadOnlyWhenRequested: validates before uploading" "$(calls "$D" xcrun)"
+D="$TMP/invalid"; make_sandbox "$D"
+run_store "$D" BERRYDB_UPLOAD=1 FAKE_VALIDATE_FAILS=1 -- 1.2.0 4201 \
+  && fail "uploadOnlyWhenRequested: a package that fails validation is not uploaded" "the run succeeded" \
+  || { grep -q -- "--upload-package" "$D/calls.log" \
+    && fail "uploadOnlyWhenRequested: a package that fails validation is not uploaded" "$(calls "$D" xcrun)" \
+    || pass "uploadOnlyWhenRequested: a package that fails validation is not uploaded"; }
+D="$TMP/true"; make_sandbox "$D"
+run_store "$D" BERRYDB_UPLOAD=true -- 1.2.0 4201 \
+  && fail "uploadOnlyWhenRequested: BERRYDB_UPLOAD other than 0 or 1 is refused" "the run succeeded" \
+  || { grep -q "BERRYDB_UPLOAD" "$D/out" && [ -z "$(calls "$D" swift)" ] \
+    && pass "uploadOnlyWhenRequested: BERRYDB_UPLOAD other than 0 or 1 is refused" \
+    || fail "uploadOnlyWhenRequested: BERRYDB_UPLOAD other than 0 or 1 is refused" "$(cat "$D/out")"; }
+
+# --- missingProfileFails: before anything is built.
+D="$TMP/noprofile"; make_sandbox "$D"
+run_store "$D" BERRYDB_APPSTORE_PROFILE= -- 1.2.0 4201 \
+  && fail "missingProfileFails: an unset BERRYDB_APPSTORE_PROFILE" "the run succeeded" \
+  || { grep -q "BERRYDB_APPSTORE_PROFILE" "$D/out" && [ -z "$(calls "$D" swift)" ] \
+    && pass "missingProfileFails: an unset BERRYDB_APPSTORE_PROFILE" \
+    || fail "missingProfileFails: an unset BERRYDB_APPSTORE_PROFILE" "$(cat "$D/out"; calls "$D" swift)"; }
+D="$TMP/absentprofile"; make_sandbox "$D"
+run_store "$D" BERRYDB_APPSTORE_PROFILE="$TMP/absent.provisionprofile" -- 1.2.0 4201 \
+  && fail "missingProfileFails: a profile path that does not exist" "the run succeeded" \
+  || { grep -q "absent.provisionprofile" "$D/out" && [ -z "$(calls "$D" swift)" ] \
+    && pass "missingProfileFails: a profile path that does not exist" \
+    || fail "missingProfileFails: a profile path that does not exist" "$(cat "$D/out"; calls "$D" swift)"; }
+
+# --- bundleWithSparkleFails: nothing is signed, packaged or sent to Apple.
+D="$TMP/sparkle"; make_sandbox "$D"
+run_store "$D" FAKE_SPARKLE=1 BERRYDB_UPLOAD=1 -- 1.2.0 4201 \
+  && fail "bundleWithSparkleFails" "the run succeeded" \
+  || { grep -q "Sparkle.framework" "$D/out" \
+    && [ -z "$(calls "$D" productbuild)$(calls "$D" xcrun)" ] \
+    && ! grep -q '^codesign .*--sign' "$D/calls.log" \
+    && pass "bundleWithSparkleFails" \
+    || fail "bundleWithSparkleFails" "$(cat "$D/out"; cat "$D/calls.log")"; }
+
+# --- debugConfigurationIsRefused: a debug build lets the app's MCP relay
+# admit any local peer, so the script takes no configuration and refuses one.
+D="$TMP/debug"; make_sandbox "$D"
+run_store "$D" -- 1.2.0 4201 debug \
+  && fail "debugConfigurationIsRefused" "the run succeeded" \
+  || { [ -z "$(calls "$D" swift)$(calls "$D" make_app)" ] \
+    && pass "debugConfigurationIsRefused" \
+    || fail "debugConfigurationIsRefused" "$(cat "$D/out"; cat "$D/calls.log")"; }
+
+# --- buildNumberMustBeNumeric: App Store Connect takes CFBundleVersion and
+# CFBundleShortVersionString as one to three period-separated integers.
+for case in "1.2.0 42a" "1.2.0 1.2.3.4" "1.2.0 ''" "1.2.0-rc1 4201" "v1.2.0 4201"; do
+  eval "set -- $case"
+  D="$TMP/number"; rm -rf "$D"; make_sandbox "$D"
+  run_store "$D" -- "$@" \
+    && fail "buildNumberMustBeNumeric: refuses version '$1' build '$2'" "the run succeeded" \
+    || { [ -z "$(calls "$D" swift)" ] && grep -q "integers" "$D/out" \
+      && pass "buildNumberMustBeNumeric: refuses version '$1' build '$2'" \
+      || fail "buildNumberMustBeNumeric: refuses version '$1' build '$2'" "$(cat "$D/out")"; }
+done
+
+# --- The packaged helper must report the release's version, not "dev".
+D="$TMP/helper"; make_sandbox "$D"
+run_store "$D" FAKE_HELPER_VERSION=dev -- 1.2.0 4201 \
+  && fail "a helper that does not embed the version stops the run" "the run succeeded" \
+  || { grep -q "does not embed version 1.2.0" "$D/out" && [ -z "$(calls "$D" productbuild)" ] \
+    && pass "a helper that does not embed the version stops the run" \
+    || fail "a helper that does not embed the version stops the run" "$(cat "$D/out")"; }
+
+# --- Every credential is required before anything is built.
+for name in APPLE_ID APP_SPEC_PASSWORD APPLE_TEAM_ID APPSTORE_SIGNING_IDENTITY APPSTORE_INSTALLER_IDENTITY; do
+  D="$TMP/cred"; rm -rf "$D"; make_sandbox "$D"
+  run_store "$D" "$name=" -- 1.2.0 4201 \
+    && fail "a missing $name stops the run" "the run succeeded" \
+    || { grep -q "$name" "$D/out" && [ -z "$(calls "$D" swift)" ] \
+      && pass "a missing $name stops the run" \
+      || fail "a missing $name stops the run" "$(cat "$D/out")"; }
+done
+
+# --- A Sparkle key in the environment is refused, not packaged.
+D="$TMP/sukey"; make_sandbox "$D"
+run_store "$D" SU_PUBLIC_ED_KEY=fixture -- 1.2.0 4201 \
+  && fail "a Sparkle public key in the environment stops the run" "the run succeeded" \
+  || { grep -q "SU_PUBLIC_ED_KEY" "$D/out" && [ -z "$(calls "$D" swift)" ] \
+    && pass "a Sparkle public key in the environment stops the run" \
+    || fail "a Sparkle public key in the environment stops the run" "$(cat "$D/out")"; }
+
+if [ "$FAILURES" -ne 0 ]; then
+  echo "$FAILURES test(s) failed"
+  exit 1
+fi
+echo "all tests passed"
