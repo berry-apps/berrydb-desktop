@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// The folder that holds the app's data: the store, `known_hosts`,
 /// `license.blob`, the MCP audit log, `backups/` and `skills/`.
@@ -15,10 +16,18 @@ public enum DataDirectory {
     public static let migrationMarkerName = ".migrated-from-legacy"
 
     /// The folder this build reads and writes. Computed without creating
-    /// anything.
+    /// anything, on the first call, and the same for the rest of the
+    /// process: a marker written later must not move half of the app's files
+    /// to another folder. The app runs `DataDirectoryMigration` before
+    /// anything asks.
     public static func current() -> URL {
-        resolve(groupContainer: AppGroup.containerURL(), legacy: legacy())
+        resolved.value { resolve(groupContainer: AppGroup.containerURL(), legacy: legacy()) }
     }
+
+    /// Whether `current()` has been answered in this process.
+    public static var isResolved: Bool { resolved.isResolved }
+
+    private static let resolved = ResolvedOnce()
 
     /// `Application Support/BerryDB`, where every earlier version kept its
     /// data and where an older version still looks after a downgrade.
@@ -31,6 +40,22 @@ public enum DataDirectory {
     /// launch whose migration failed keeps using the legacy folder, where
     /// the data still is, rather than starting an empty store in the group
     /// container that the next migration would have to treat as the user's.
+    /// A folder looked up on first use and kept.
+    final class ResolvedOnce: Sendable {
+        private let url = Mutex<URL?>(nil)
+
+        var isResolved: Bool { url.withLock { $0 != nil } }
+
+        func value(_ resolve: () -> URL) -> URL {
+            url.withLock { stored in
+                if let known = stored { return known }
+                let found = resolve()
+                stored = found
+                return found
+            }
+        }
+    }
+
     static func resolve(groupContainer: URL?, legacy: URL) -> URL {
         guard let groupContainer,
               FileManager.default.fileExists(atPath: groupContainer.appendingPathComponent(migrationMarkerName).path)

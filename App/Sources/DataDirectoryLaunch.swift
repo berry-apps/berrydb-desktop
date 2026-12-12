@@ -16,6 +16,12 @@ enum DataDirectoryLaunch {
     /// lookup. A build without the application-groups entitlement has no
     /// group container and keeps its data in Application Support.
     static func migrate() {
+        // `DataDirectory.current()` keeps its first answer for the process,
+        // so a lookup before this point would pin the legacy folder for this
+        // launch even after a successful migration.
+        if DataDirectory.isResolved {
+            log.fault("The data folder was looked up before the data migration ran")
+        }
         guard let group = AppGroup.containerURL() else { return }
         do {
             let outcome = try DataDirectoryMigration.runIfNeeded(
