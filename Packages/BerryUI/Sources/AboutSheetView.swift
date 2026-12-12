@@ -3,9 +3,11 @@ import SwiftUI
 
 public struct AboutSheetView: View {
     @Environment(\.dismiss) private var dismiss
-    private let checkForUpdates: () -> Void
+    /// `nil` hides the update row: a build that has no in-app updater (the
+    /// App Store variant) has nothing for the button to call.
+    private let checkForUpdates: (() -> Void)?
 
-    public init(checkForUpdates: @escaping () -> Void = {}) {
+    public init(checkForUpdates: (() -> Void)? = nil) {
         self.checkForUpdates = checkForUpdates
     }
 
@@ -62,21 +64,23 @@ public struct AboutSheetView: View {
                     }
                     .font(.system(size: 12))
 
-                    HStack(spacing: 6) {
-                        Text("•").foregroundStyle(.secondary)
-                        Text(L("Updates:"))
-                            .fontWeight(.medium)
-                        Button {
-                            checkForUpdates()
-                        } label: {
-                            Text(L("Check for Updates…"))
-                                .foregroundStyle(BerryTheme.accent)
+                    if let checkForUpdates {
+                        HStack(spacing: 6) {
+                            Text("•").foregroundStyle(.secondary)
+                            Text(L("Updates:"))
+                                .fontWeight(.medium)
+                            Button {
+                                checkForUpdates()
+                            } label: {
+                                Text(L("Check for Updates…"))
+                                    .foregroundStyle(BerryTheme.accent)
+                            }
+                            .buttonStyle(.plain)
+                            .focusable(false)
+                            .focusEffectDisabled()
                         }
-                        .buttonStyle(.plain)
-                        .focusable(false)
-                        .focusEffectDisabled()
+                        .font(.system(size: 12))
                     }
-                    .font(.system(size: 12))
                 }
 
                 // Section 2: Description

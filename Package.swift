@@ -3,6 +3,15 @@
 // Pure Swift 6, AppKit & SwiftUI native architecture.
 import PackageDescription
 
+// BERRYDB_APP_STORE=1 selects the Mac App Store variant: no Sparkle package or
+// product, and the APP_STORE compilation condition on the targets that branch
+// on it. The store distributes updates itself, and a bundle embedding another
+// updater is rejected at review. SwiftPM caches the evaluated manifest, so a
+// build that flips the variable needs its own `--scratch-path` (or a
+// `swift package reset`) to pick the change up.
+let appStore = Context.environment["BERRYDB_APP_STORE"] == "1"
+let appStoreSettings: [SwiftSetting] = appStore ? [.define("APP_STORE")] : []
+
 let package = Package(
     name: "BerryDB",
     defaultLocalization: "en",
@@ -38,22 +47,23 @@ let package = Package(
  // `ssh-rsa` by default. Re-point at upstream once that PR
         // merges and a release including it ships.
         .package(url: "https://github.com/quangtaned/Citadel.git", revision: "aef7eebf90860a6abca4580c31e85b88ab9ce832"),
-        // Sparkle auto-update — unconditional, like every other dependency
-        // here. `canImport(Sparkle)` in AppUpdater.swift is therefore true
-        // for every ordinary build (`swift build`/`swift test`/`swift run`),
-        // not only a packaged release. scripts/check-size.sh's runtime-
-        // dependency guard already sanctions Sparkle.framework as a permanent
-        // embedded exception (see its own comment) and deploy/release.sh
-        // embeds and signs it unconditionally too, so there is no
-        // dependency-free build variant to preserve here. See deploy/README.md.
-        .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.6.0"),
+        // Sparkle auto-update — present in every ordinary build
+        // (`swift build`/`swift test`/`swift run`), so `canImport(Sparkle)` in
+        // AppUpdater.swift is true there, not only in a packaged release.
+        // scripts/check-size.sh's runtime-dependency guard sanctions
+        // Sparkle.framework as a permanent embedded exception and
+        // deploy/release.sh embeds and signs it. Only the App Store variant
+        // (BERRYDB_APP_STORE=1) leaves it out. See deploy/README.md.
+        // It is appended after this list, conditionally.
         // Official Model Context Protocol Swift SDK. Pre-1.0 releases are
         // pinned exactly so a protocol or API change cannot enter implicitly.
         .package(
             url: "https://github.com/modelcontextprotocol/swift-sdk.git",
             exact: "0.12.1"
         ),
-    ],
+    ] + (appStore ? [] : [
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.6.0"),
+    ]),
     targets: [
         // MARK: Credential storage — Security.framework only, no UI dependencies
         .target(
@@ -279,7 +289,8 @@ let package = Package(
         // berrydb-backend. No driver/UI dependencies.
         .target(
             name: "BerryLicense",
-            path: "Packages/BerryLicense/Sources"
+            path: "Packages/BerryLicense/Sources",
+            swiftSettings: appStoreSettings
         ),
 
  // MARK: Database Intelligence graph — in-memory
@@ -332,7 +343,8 @@ let package = Package(
                 "BerryDataSourceKit", "BerryKeyValueKit", "BerryTunnel", "BerryMCP",
             ],
             path: "Packages/BerryUI/Sources",
-            resources: [.process("Resources")]
+            resources: [.process("Resources")],
+            swiftSettings: appStoreSettings
         ),
 
         // MARK: App target — the only place that wires drivers into the registry
@@ -340,11 +352,12 @@ let package = Package(
             name: "BerryApp",
             dependencies: [
                 "BerryUI", "BerryCore", "BerryDriverBootstrap",
-                // Sparkle product — unconditional, see the dependency
-                // comment above.
+            ] + (appStore ? [] : [
+                // See the Sparkle dependency comment above.
                 .product(name: "Sparkle", package: "Sparkle"),
-            ],
-            path: "App/Sources"
+            ]),
+            path: "App/Sources",
+            swiftSettings: appStoreSettings
         ),
         .target(
             name: "BerryMCP",

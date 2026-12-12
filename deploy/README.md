@@ -16,14 +16,34 @@ All secrets reside in `deploy/.env` (gitignored) — see `deploy/.env.example`. 
 
 ## 2. In-App Updater (Sparkle Framework)
 
-Sparkle is an unconditional dependency: both the `.package(...)` entry and the
-`BerryApp` target's `Sparkle` product in `Package.swift` are always active, so
+Sparkle is a dependency of every build except the App Store variant: the
+`.package(...)` entry and the `BerryApp` target's `Sparkle` product in
+`Package.swift` are active unless `BERRYDB_APP_STORE=1`, so
 `#if canImport(Sparkle)` in `App/Sources/AppUpdater.swift` compiles the real
-`SparkleUpdater` for every build — `swift build`/`swift test`/`swift run`
-included, not only a packaged release. `scripts/check-size.sh`'s
+`SparkleUpdater` for `swift build`/`swift test`/`swift run`, not only a
+packaged release. `scripts/check-size.sh`'s
 runtime-dependency guard already allowlists `Sparkle.framework` as a
 permanent embedded exception (see the comment next to its `FOREIGN` check),
 so there is nothing to opt into or add here.
+
+The App Store variant has no updater. Build it into its own scratch path,
+because flipping the variable inside an existing `.build` left `BerryApp`
+linked against Sparkle:
+
+```sh
+export BERRYDB_APP_STORE=1 BERRYDB_BUILD_DIR=.build-app-store
+swift build -c debug --scratch-path "$BERRYDB_BUILD_DIR"
+sh scripts/make_app.sh debug
+sh scripts/check-app-store-bundle.sh dist/BerryDB.app
+```
+
+An App Store build rewrites `Package.resolved` (it drops the Sparkle pin).
+Do not commit that change; run `git checkout Package.resolved` afterwards.
+
+`make_app.sh` refuses a set `SU_PUBLIC_ED_KEY` in this mode and runs
+`check-app-store-bundle.sh` on the finished bundle. That check fails on an embedded `Sparkle.framework`, any `SU*`
+Info.plist key, a binary linking Sparkle, or a missing
+`LSApplicationCategoryType`.
 
 `scripts/make_app.sh` copies any `.framework` produced by the build into
 `Contents/Frameworks/` when it assembles the `.app`. For a release build,

@@ -34,10 +34,10 @@ public struct WorkspaceView: View {
     @State private var usersBuffer = ResultBuffer()
     /// Forwarded to `AboutSheetView`'s "Check for Updates…" button — kept as
     /// a plain closure (not the app target's own `UpdaterControlling` type)
- /// so BerryUI stays decoupled from BerryApp (-way
-    /// dependency direction). Defaults to a no-op so existing/test call sites
-    /// that construct `WorkspaceView()` without it keep compiling.
-    private let checkForUpdates: () -> Void
+    /// so BerryUI stays decoupled from BerryApp. Defaults to `nil`, which
+    /// hides the button: call sites that construct `WorkspaceView()` without
+    /// an updater, and the App Store build, show no update row.
+    private let checkForUpdates: (() -> Void)?
     private enum SidebarTab: String, CaseIterable, Identifiable {
         case connections
         case objects
@@ -114,7 +114,7 @@ public struct WorkspaceView: View {
  /// Opens detached-tab windows (D1).
     @Environment(\.openWindow) private var openWindow
 
-    public init(checkForUpdates: @escaping () -> Void = {}) {
+    public init(checkForUpdates: (() -> Void)? = nil) {
         // License and AI panel share ONE LicenseManager so activation updates
         // both the toolbar badge and the AI entitlement/token together.
         let license = LicenseManager.makeDefault()

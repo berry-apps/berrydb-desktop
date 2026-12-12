@@ -31,6 +31,9 @@ on:
       - "scripts/test-check-size.sh"
       - "scripts/check-minos.sh"
       - "scripts/test-check-minos.sh"
+      - "scripts/make_app.sh"
+      - "scripts/check-app-store-bundle.sh"
+      - "scripts/test-check-app-store-bundle.sh"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -62,6 +65,7 @@ jobs:
         run: |
           scripts/test-check-size.sh
           scripts/test-check-minos.sh
+          scripts/test-check-app-store-bundle.sh
 
       - name: Install FreeTDS dependency
         # Same FreeTDS as the release build, whatever runner image the job
@@ -111,3 +115,12 @@ jobs:
             fi
           done
           exit "$(cat test-exit-code)"
+
+      - name: Build the App Store variant (no Sparkle)
+        # A separate scratch path: flipping BERRYDB_APP_STORE inside the
+        # existing .build left BerryApp linked against Sparkle.
+        run: |
+          export BERRYDB_APP_STORE=1 BERRYDB_BUILD_DIR=.build-app-store
+          swift build -c debug --scratch-path "$BERRYDB_BUILD_DIR"
+          sh scripts/make_app.sh debug
+          sh scripts/check-app-store-bundle.sh dist/BerryDB.app
