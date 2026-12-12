@@ -81,4 +81,27 @@ public enum MCPRelaySessionComposition {
         )
         return (dependencies, coordinator)
     }
+
+    /// A relay session composed as `dependencies` composes one. When the
+    /// session ends, the coordinator cancels the live reads still in flight
+    /// and closes their connections within its deadline.
+    public static func session(
+        store: BerryStore,
+        storePath: String,
+        metadata: MCPMetadataService,
+        handshake: RelayHandshake,
+        version: String,
+        onRequest: @escaping @Sendable () -> Void,
+        diagnostics: @escaping @Sendable (String) -> Void,
+        sessionDiagnostics: @escaping @Sendable (String) -> Void = MCPSessionContext.standardError,
+        accessKeys: MCPAccessKeyStore = .keychain,
+        auditKeys: MCPAuditKeyStore = .keychain
+    ) -> MCPRelaySession {
+        let (dependencies, coordinator) = self.dependencies(
+            store: store, storePath: storePath, metadata: metadata, explicitProject: handshake.project,
+            workingDirectory: handshake.cwd, version: version, onRequest: onRequest, diagnostics: diagnostics,
+            sessionDiagnostics: sessionDiagnostics, accessKeys: accessKeys, auditKeys: auditKeys
+        )
+        return MCPRelaySession(dependencies: dependencies, onEnd: { _ = await coordinator.closeAll() })
+    }
 }

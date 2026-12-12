@@ -147,12 +147,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
 
-        // Opening the store read-only and binding the socket block, so they
-        // run off the main thread. A failure, such as another instance of
-        // the app already serving the socket, is logged and the app runs
-        // without it.
+        // Binding the socket blocks, so it runs off the main thread. A
+        // failure, such as another instance of the app already serving the
+        // socket, is logged and the app runs without it.
         Task.detached { [weak self] in
-            let relay = await MCPRelayLaunch.start()
+            let relay = MCPRelayLaunch.start()
             await self?.relayStarted(relay)
         }
 
@@ -187,11 +186,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
 
+    private nonisolated static func stop(_ relay: MCPRelayServer?) async {
+        await relay?.stop()
+    }
+
     private func relayStarted(_ relay: MCPRelayServer?) {
         // A quit that began while the relay was starting has already passed
         // the point where it stops the relay.
         if terminating {
-            relay?.stop()
+            Task { await relay?.stop() }
         } else {
             mcpRelay = relay
         }
@@ -312,10 +315,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // AppUpdater.swift's RelaunchWatchdog doc comment.
         updater.cancelPendingRelaunchWatchdog()
 
-        // Stopping ends the helpers' sessions and removes the socket file,
-        // so the next launch binds without probing a leftover.
+        // Stopping the relay removes the socket file, so the next launch
+        // binds without probing a leftover, and ends the helpers' sessions,
+        // cancelling their live reads, within the same bound as the rest.
         terminating = true
-        mcpRelay?.stop()
+        let relay = mcpRelay
         mcpRelay = nil
 
         Task {
@@ -324,7 +328,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     async let sessions: Void = ConnectionManager.shared.closeAll()
                     async let catalogs: Void = WorkspaceViewModel.closeAllMetadataConnections()
                     async let readOnly: Void = WorkspaceViewModel.closeAllReadOnlyConnections()
-                    _ = await (sessions, catalogs, readOnly)
+                    async let relaySessions: Void = Self.stop(relay)
+                    _ = await (sessions, catalogs, readOnly, relaySessions)
                 }
                 group.addTask { try? await Task.sleep(nanoseconds: 3_000_000_000) }
                 await group.next()

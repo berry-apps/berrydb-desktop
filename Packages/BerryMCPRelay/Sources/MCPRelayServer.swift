@@ -3,14 +3,13 @@ import Darwin
 import Dispatch
 import Foundation
 import Synchronization
-import System
 
 /// Why a relay could not start.
 public enum MCPRelayError: Error, Equatable, CustomStringConvertible {
     /// The socket path does not fit in `sockaddr_un.sun_path`.
     case socketPathTooLong(bytes: Int, limit: Int)
-    /// Another server answers on the socket path, such as a second instance
-    /// of the app; its socket file is left in place.
+    /// Another server holds the socket path, such as a second instance of
+    /// the app; its socket file is left in place.
     case alreadyListening
     /// The peer requirement is not valid code signing requirement text.
     case invalidPeerRequirement
@@ -31,6 +30,22 @@ public enum MCPRelayError: Error, Equatable, CustomStringConvertible {
     }
 }
 
+/// What the relay serves one connection with.
+public struct MCPRelaySession: Sendable {
+    public let dependencies: BerryMCPServerFactory.Dependencies
+    /// Runs once the session has ended, after its server stopped, on every
+    /// path; `MCPRelayServer.stop()` waits for it. Live reads still in
+    /// flight are cancelled here: the SDK server does not cancel the tasks
+    /// of requests it is still handling when it stops (`stop` in Server.swift
+    /// of swift-sdk 0.12.1).
+    public let onEnd: @Sendable () async -> Void
+
+    public init(dependencies: BerryMCPServerFactory.Dependencies, onEnd: @escaping @Sendable () async -> Void = {}) {
+        self.dependencies = dependencies
+        self.onEnd = onEnd
+    }
+}
+
 /// Serves MCP sessions to berrydb-mcp helpers that connect to a Unix socket.
 ///
 /// Each connection is checked against the peer requirement, then sends one
@@ -40,14 +55,15 @@ public enum MCPRelayError: Error, Equatable, CustomStringConvertible {
 /// app and from the app to the host, such as `roots/list`, travel as they do
 /// over standard input and output.
 ///
-/// Nothing runs on the main actor. Connections are accepted by a dispatch
-/// source, never by a thread blocked in `accept`. The peer check and the
-/// handshake, which block, run on a dispatch thread per connection with a
-/// receive timeout, outside the Swift concurrency pool, so a client that
-/// connects and stays silent holds neither the pool nor other connections.
+/// Nothing runs on the main actor, and nothing polls. Connections are
+/// accepted by a dispatch source. The peer check and the handshake, which
+/// block, run on a dedicated queue with a receive timeout, at most
+/// `Limits.handshakes` at a time, so silent clients cannot hold an unbounded
+/// number of threads. A session then reads and writes through dispatch
+/// sources (`RelaySocketTransport`).
 ///
 /// Invariant: a connection's descriptor is closed exactly once, by
-/// `finish`, and only after its transport can no longer read or write it.
+/// `finish`, and only after its transport has stopped reading and writing.
 /// `stop()` shuts the descriptors down under the same lock, so it never
 /// touches a descriptor number that was closed and reused.
 ///
@@ -55,37 +71,58 @@ public enum MCPRelayError: Error, Equatable, CustomStringConvertible {
 /// stored properties are immutable, and a dispatch source may be cancelled
 /// from any thread (https://developer.apple.com/documentation/dispatch/dispatchsourceprotocol/cancel()).
 public final class MCPRelayServer: @unchecked Sendable {
-    public typealias MakeDependencies = @Sendable (RelayHandshake) async throws -> BerryMCPServerFactory.Dependencies
+    public typealias MakeSession = @Sendable (RelayHandshake) async throws -> MCPRelaySession
+
+    /// Bounds on what clients can make the app hold.
+    struct Limits: Sendable {
+        /// Connections in the peer check or handshake at once, each holding
+        /// a thread for up to `handshakeTimeout`.
+        var handshakes = 8
+        /// Connections at once, handshakes included. A host runs one helper
+        /// per configured server entry, so real use stays in single digits.
+        var sessions = 64
+        /// Bytes queued for a host that does not read. One tool reply is at
+        /// most about 1 MiB (`MCPResultLimits.maximumSerializedBytes` of a
+        /// live read, an estimated 512 KB for a schema page), so 16 MiB is
+        /// many replies behind; past it the session ends rather than letting
+        /// memory grow without limit.
+        var queuedWriteBytes = 16 * 1024 * 1024
+        /// Bytes of one incoming message, for the same reason.
+        var lineBytes = 16 * 1024 * 1024
+    }
 
     private struct State {
         var stopped = false
         var nextConnection = 0
         var connections: [Int: Int32] = [:]
+        var handshaking = 0
+        var waiters: [CheckedContinuation<Void, Never>] = []
     }
 
     /// How long a connection may take to send its handshake line.
     static var handshakeTimeout: timeval { timeval(tv_sec: 10, tv_usec: 0) }
 
     private let state = Mutex(State())
-    private let path: String
-    private let file: RelaySocket.FileIdentity
+    private let socket: RelaySocket.Listener
     private let peerCheck: RelayPeerCheck?
-    private let makeDependencies: MakeDependencies
+    private let makeSession: MakeSession
+    private let limits: Limits
     private let acceptSource: any DispatchSourceRead
+    private let handshakeQueue = DispatchQueue(label: "dev.berrydb.mcp-relay.handshake", attributes: .concurrent)
 
     private init(
-        path: String, file: RelaySocket.FileIdentity, peerCheck: RelayPeerCheck?,
-        makeDependencies: @escaping MakeDependencies, acceptSource: any DispatchSourceRead
+        socket: RelaySocket.Listener, peerCheck: RelayPeerCheck?, makeSession: @escaping MakeSession,
+        limits: Limits, acceptSource: any DispatchSourceRead
     ) {
-        self.path = path
-        self.file = file
+        self.socket = socket
         self.peerCheck = peerCheck
-        self.makeDependencies = makeDependencies
+        self.makeSession = makeSession
+        self.limits = limits
         self.acceptSource = acceptSource
     }
 
-    /// Listens at `socketURL` and serves each connection with the
-    /// dependencies `makeDependencies` builds from its handshake.
+    /// Listens at `socketURL` and serves each connection with the session
+    /// `makeSession` builds from its handshake.
     ///
     /// - Parameter peerRequirement: Code signing requirement text the
     ///   connecting process must meet; a connection that fails it is closed
@@ -96,16 +133,22 @@ public final class MCPRelayServer: @unchecked Sendable {
     ///   alone (`alreadyListening`); a socket file nobody listens on is
     ///   replaced.
     public static func start(
-        socketURL: URL, peerRequirement: String?, makeDependencies: @escaping MakeDependencies
+        socketURL: URL, peerRequirement: String?, makeSession: @escaping MakeSession
+    ) throws -> MCPRelayServer {
+        try start(socketURL: socketURL, peerRequirement: peerRequirement, limits: Limits(), makeSession: makeSession)
+    }
+
+    static func start(
+        socketURL: URL, peerRequirement: String?, limits: Limits, makeSession: @escaping MakeSession
     ) throws -> MCPRelayServer {
         let peerCheck = try peerRequirement.map(RelayPeerCheck.init(requirement:))
-        let path = socketURL.path
-        let (listener, file) = try RelaySocket.listen(at: path)
+        let socket = try RelaySocket.listen(at: socketURL.path)
+        let listener = socket.descriptor
         let source = DispatchSource.makeReadSource(
             fileDescriptor: listener, queue: DispatchQueue(label: "dev.berrydb.mcp-relay.accept")
         )
         let server = MCPRelayServer(
-            path: path, file: file, peerCheck: peerCheck, makeDependencies: makeDependencies, acceptSource: source
+            socket: socket, peerCheck: peerCheck, makeSession: makeSession, limits: limits, acceptSource: source
         )
         source.setEventHandler { [weak server] in
             server?.acceptPending(on: listener)
@@ -117,10 +160,10 @@ public final class MCPRelayServer: @unchecked Sendable {
         return server
     }
 
-    /// Stops accepting, ends every session, and removes the socket file if
-    /// it is still the one this server created. Sessions end asynchronously:
-    /// each sees end of input, stops its server and closes its descriptor.
-    public func stop() {
+    /// Stops accepting, removes the socket file if it is still the one this
+    /// server created, ends every session and returns once each has ended,
+    /// its `onEnd` included.
+    public func stop() async {
         let first = state.withLock { state in
             guard !state.stopped else { return false }
             state.stopped = true
@@ -129,10 +172,19 @@ public final class MCPRelayServer: @unchecked Sendable {
             }
             return true
         }
-        guard first else { return }
-        acceptSource.cancel()
-        if RelaySocket.FileIdentity(path: path) == file {
-            unlink(path)
+        if first {
+            acceptSource.cancel()
+            socket.release()
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let ended = state.withLock { state in
+                guard state.connections.isEmpty else {
+                    state.waiters.append(continuation)
+                    return false
+                }
+                return true
+            }
+            if ended { continuation.resume() }
         }
     }
 
@@ -146,14 +198,16 @@ public final class MCPRelayServer: @unchecked Sendable {
             }
             guard let connection = register(descriptor) else {
                 close(descriptor)
-                return
+                continue
             }
-            DispatchQueue.global().async { [self] in
+            handshakeQueue.async { [self] in
                 admit(descriptor, connection: connection)
             }
         }
     }
 
+    /// Records a new connection, or returns nil when the server is stopped
+    /// or at a limit; the caller then closes it without a reply.
     private func register(_ descriptor: Int32) -> Int? {
         // An accepted socket inherits O_NONBLOCK from the listener (accept(2)),
         // and the handshake is read with blocking calls bounded by a timeout.
@@ -167,78 +221,90 @@ public final class MCPRelayServer: @unchecked Sendable {
         setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         return state.withLock { state in
-            guard !state.stopped else { return nil }
+            guard !state.stopped,
+                  state.handshaking < limits.handshakes,
+                  state.connections.count < limits.sessions
+            else { return nil }
             let connection = state.nextConnection
             state.nextConnection += 1
             state.connections[connection] = descriptor
+            state.handshaking += 1
             return connection
         }
     }
 
-    /// Checks the peer and reads the handshake; blocks, so it runs on a
-    /// dispatch thread.
+    /// Checks the peer and reads the handshake; blocks, so it runs on the
+    /// handshake queue.
     private func admit(_ descriptor: Int32, connection: Int) {
-        if let peerCheck, !peerCheck.admits(descriptor) {
+        let handshake = handshake(on: descriptor)
+        state.withLock { $0.handshaking -= 1 }
+        guard let handshake else {
             finish(descriptor, connection: connection)
             return
         }
-        let handshake: RelayHandshake
-        do {
-            handshake = try RelayHandshake.read(from: descriptor)
-        } catch {
-            if let error = error as? RelayHandshakeError, error != .endOfStream {
-                Self.write(RelayHandshake.refusedLine(error), to: descriptor)
-            }
-            finish(descriptor, connection: connection)
-            return
-        }
-        // The MCP transport reads without a timeout: a session stays open
-        // for as long as the host keeps it.
-        var none = timeval()
-        setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &none, socklen_t(MemoryLayout<timeval>.size))
         Task {
             await serve(descriptor, connection: connection, handshake: handshake)
         }
     }
 
-    private func serve(_ descriptor: Int32, connection: Int, handshake: RelayHandshake) async {
-        let dependencies: BerryMCPServerFactory.Dependencies
+    private func handshake(on descriptor: Int32) -> RelayHandshake? {
+        if let peerCheck, !peerCheck.admits(descriptor) { return nil }
         do {
-            dependencies = try await makeDependencies(handshake)
+            return try RelayHandshake.read(from: descriptor)
+        } catch let error as RelayHandshakeError {
+            if error != .endOfStream {
+                Self.write(RelayHandshake.refusedLine(error), to: descriptor)
+            }
+            return nil
+        } catch {
+            return nil
+        }
+    }
+
+    private func serve(_ descriptor: Int32, connection: Int, handshake: RelayHandshake) async {
+        let session: MCPRelaySession
+        do {
+            session = try await makeSession(handshake)
         } catch {
             Self.write(RelayHandshake.refusedLine("the session could not start"), to: descriptor)
             finish(descriptor, connection: connection)
             return
         }
-        guard Self.write(RelayHandshake.acceptedLine, to: descriptor) else {
-            finish(descriptor, connection: connection)
-            return
+        if Self.write(RelayHandshake.acceptedLine, to: descriptor) {
+            let transport = RelaySocketTransport(
+                descriptor: descriptor,
+                maximumQueuedBytes: limits.queuedWriteBytes,
+                maximumLineBytes: limits.lineBytes
+            )
+            let (server, start) = await BerryMCPServerFactory.makeServer(session.dependencies)
+            do {
+                try await start(HostCompatibleTransport(base: transport))
+                // Ends when the host closes the connection, the transport
+                // ends the session, or `stop()` shuts it down; each finishes
+                // the receive stream.
+                await server.waitUntilCompleted()
+            } catch {}
+            // Stopping the server disconnects the transport and fails pending
+            // requests to the host, such as `roots/list`. The transport's
+            // own disconnect returns only once its dispatch sources are
+            // cancelled, so nothing reads or writes the descriptor after it.
+            await server.stop()
+            await transport.disconnect()
         }
-        let transport = HostCompatibleStdioTransport(
-            input: FileDescriptor(rawValue: descriptor), output: FileDescriptor(rawValue: descriptor)
-        )
-        let (server, start) = await BerryMCPServerFactory.makeServer(dependencies)
-        do {
-            try await start(transport)
-            // Ends when the host closes the connection or `stop()` shuts it
-            // down; either way the transport reads end of input.
-            await server.waitUntilCompleted()
-        } catch {}
-        // A request still being handled may write its response after the
-        // receive loop ended. Shutting the socket down fails that write with
-        // EPIPE instead of letting it wait for a host that reads no more;
-        // stopping the server disconnects the transport and fails pending
-        // requests to the host, such as `roots/list`.
-        shutdown(descriptor, SHUT_RDWR)
-        await server.stop()
-        await transport.waitForPendingWrites()
+        await session.onEnd()
         finish(descriptor, connection: connection)
     }
 
     private func finish(_ descriptor: Int32, connection: Int) {
-        state.withLock { state in
+        let waiters = state.withLock { state -> [CheckedContinuation<Void, Never>] in
             state.connections[connection] = nil
             close(descriptor)
+            guard state.connections.isEmpty else { return [] }
+            defer { state.waiters = [] }
+            return state.waiters
+        }
+        for waiter in waiters {
+            waiter.resume()
         }
     }
 

@@ -43,21 +43,34 @@ public struct RelayHandshake: Sendable, Equatable {
         return Data(#"{"relay":1,"ok":false,"error":\#(quoted)}"#.utf8 + [UInt8(ascii: "\n")])
     }
 
-    /// Parses one handshake line, without its newline.
+    /// Parses one handshake line, without its newline. The version is read
+    /// on its own first, so a helper speaking another version of the relay
+    /// is told so even when the rest of its line has a different shape.
     static func parse(_ line: Data) throws -> RelayHandshake {
-        struct Wire: Decodable {
+        struct Version: Decodable {
             let relay: Int
+        }
+        struct Wire: Decodable {
             let cwd: String
             let project: String?
             let helperVersion: String
         }
         // JSONDecoder refuses `true` for an Int, which JSONSerialization
         // would read as 1.
+        guard let announced = try? JSONDecoder().decode(Version.self, from: line) else {
+            throw RelayHandshakeError.malformed
+        }
+        guard announced.relay == version else { throw RelayHandshakeError.unsupportedVersion(announced.relay) }
         guard let wire = try? JSONDecoder().decode(Wire.self, from: line) else {
             throw RelayHandshakeError.malformed
         }
-        guard wire.relay == version else { throw RelayHandshakeError.unsupportedVersion }
         guard wire.cwd.hasPrefix("/") else { throw RelayHandshakeError.relativeWorkingDirectory }
+        // A path with NUL cannot reach a system call intact, and macOS
+        // refuses paths of PATH_MAX bytes or more, terminator included
+        // (`PATH_MAX` is 1024 in <sys/syslimits.h>).
+        guard !wire.cwd.utf8.contains(0), wire.cwd.utf8.count < Int(PATH_MAX) else {
+            throw RelayHandshakeError.invalidWorkingDirectory
+        }
         var project: MCPProjectReference?
         if let argument = wire.project {
             guard let reference = MCPProjectReference(argument: argument) else {
@@ -91,8 +104,9 @@ public struct RelayHandshake: Sendable, Equatable {
 /// line's `error` member.
 enum RelayHandshakeError: Error, Equatable, CustomStringConvertible {
     case malformed
-    case unsupportedVersion
+    case unsupportedVersion(Int)
     case relativeWorkingDirectory
+    case invalidWorkingDirectory
     case invalidProject
     case tooLong
     /// The connection ended or timed out before a newline; nothing is sent.
@@ -101,8 +115,9 @@ enum RelayHandshakeError: Error, Equatable, CustomStringConvertible {
     var description: String {
         switch self {
         case .malformed: "malformed handshake"
-        case .unsupportedVersion: "unsupported relay version"
+        case let .unsupportedVersion(announced): "unsupported relay version \(announced)"
         case .relativeWorkingDirectory: "cwd must be an absolute path"
+        case .invalidWorkingDirectory: "cwd is not a valid path"
         case .invalidProject: "project must be a project UUID or name"
         case .tooLong: "handshake line too long"
         case .endOfStream: "no handshake"

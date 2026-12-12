@@ -1,8 +1,10 @@
 import BerryMCP
+import BerryMCPRelay
 import BerryStore
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 
 @testable import BerryCredentials
 
@@ -198,4 +200,49 @@ func leaveStaleSocket(at url: URL) throws {
         }
     }
     guard result == 0 else { throw POSIXError(.init(rawValue: errno)!) }
+}
+
+/// Binds and listens at `url` the way a server that takes no lock would.
+func listenWithoutLock(at url: URL) throws -> Int32 {
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    let bytes = Array(url.path.utf8)
+    withUnsafeMutableBytes(of: &address.sun_path) { raw in
+        raw.copyBytes(from: bytes)
+        raw[bytes.count] = 0
+    }
+    let result = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+    }
+    guard result == 0, listen(fd, 4) == 0 else {
+        close(fd)
+        throw POSIXError(.init(rawValue: errno)!)
+    }
+    return fd
+}
+
+/// Stops `relay` without holding up the test's own exit; a `defer` cannot await.
+func stopSoon(_ relay: MCPRelayServer) {
+    Task { await relay.stop() }
+}
+
+/// Whether `condition` holds within five seconds.
+func eventually(_ condition: @escaping @Sendable () -> Bool) async -> Bool {
+    for _ in 0..<500 {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return condition()
+}
+
+/// A fact set once from any thread.
+final class Flag: Sendable {
+    private let value = Mutex(false)
+
+    var isSet: Bool { value.withLock { $0 } }
+
+    func set() { value.withLock { $0 = true } }
 }
