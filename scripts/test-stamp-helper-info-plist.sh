@@ -10,7 +10,10 @@ trap 'rm -rf "$TMP"' EXIT
 FAILURES=0
 pass() { echo "ok   - $1"; }
 fail() { echo "FAIL - $1"; echo "       $2"; FAILURES=$((FAILURES + 1)); }
-key() { plutil -extract "$2" raw -o - "$1" 2>/dev/null; }
+# Prints the value only when the key exists. On a missing key plutil exits
+# non-zero, and some releases print the "Could not extract value" error on
+# stdout, where it would read as a value.
+key() { local v; v="$(plutil -extract "$2" raw -o - "$1" 2>/dev/null)" && printf '%s' "$v"; }
 
 echo "testing $SCRIPT"
 BEFORE="$(shasum "$ROOT/MCP/Info.plist")"
@@ -30,7 +33,7 @@ CODE=$?
     || fail "the copy keeps the identifier" "$(key "$PLIST" CFBundleIdentifier)"
 [ "$(shasum "$ROOT/MCP/Info.plist")" = "$BEFORE" ] && [ -z "$(key "$ROOT/MCP/Info.plist" CFBundleShortVersionString)" ] \
     && pass "the committed plist is left without a version" \
-    || fail "the committed plist is left without a version" "MCP/Info.plist changed"
+    || fail "the committed plist is left without a version" "unchanged=$([ "$(shasum "$ROOT/MCP/Info.plist")" = "$BEFORE" ] && echo yes || echo no) version='$(key "$ROOT/MCP/Info.plist" CFBundleShortVersionString)'"
 
 OTHER="$("$SCRIPT" 1.4.1 202612131000 "$TMP/out" 2>/dev/null)"
 [ -n "$OTHER" ] && [ "$OTHER" != "$PLIST" ] \

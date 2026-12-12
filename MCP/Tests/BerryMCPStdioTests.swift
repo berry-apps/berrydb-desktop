@@ -820,9 +820,9 @@ final class FakeRelay: @unchecked Sendable {
             Darwin.close(listener)
             throw POSIXError(.init(rawValue: code)!)
         }
-        let listener = listener
+        let listening = listener
         Thread.detachNewThread { [self] in
-            let client = accept(listener, nil, nil)
+            let client = accept(listening, nil, nil)
             guard client >= 0 else { return }
             var line = Data()
             var byte: UInt8 = 0
