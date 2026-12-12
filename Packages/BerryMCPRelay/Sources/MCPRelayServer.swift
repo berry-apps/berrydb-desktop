@@ -130,19 +130,26 @@ public final class MCPRelayServer: @unchecked Sendable {
     ///   without a reply. Nil admits any process of the same user, which the
     ///   socket file's mode 0600 already limits it to; only tests and debug
     ///   builds pass nil.
+    /// - Parameter peerTeamIdentifier: When non-nil, the connecting process
+    ///   must also be signed by this team. Ignored when `peerRequirement` is
+    ///   nil.
     /// - Throws: `MCPRelayError`. A live server at the same path is left
     ///   alone (`alreadyListening`); a socket file nobody listens on is
     ///   replaced.
     public static func start(
-        socketURL: URL, peerRequirement: String?, makeSession: @escaping MakeSession
+        socketURL: URL, peerRequirement: String?, peerTeamIdentifier: String? = nil, makeSession: @escaping MakeSession
     ) throws -> MCPRelayServer {
-        try start(socketURL: socketURL, peerRequirement: peerRequirement, limits: Limits(), makeSession: makeSession)
+        try start(
+            socketURL: socketURL, peerRequirement: peerRequirement, peerTeamIdentifier: peerTeamIdentifier,
+            limits: Limits(), makeSession: makeSession
+        )
     }
 
     static func start(
-        socketURL: URL, peerRequirement: String?, limits: Limits, makeSession: @escaping MakeSession
+        socketURL: URL, peerRequirement: String?, peerTeamIdentifier: String? = nil, limits: Limits,
+        makeSession: @escaping MakeSession
     ) throws -> MCPRelayServer {
-        let peerCheck = try peerRequirement.map(RelayPeerCheck.init(requirement:))
+        let peerCheck = try peerRequirement.map { try RelayPeerCheck(requirement: $0, teamIdentifier: peerTeamIdentifier) }
         let socket = try RelaySocket.listen(at: socketURL.path)
         let listener = socket.descriptor
         let source = DispatchSource.makeReadSource(

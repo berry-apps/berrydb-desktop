@@ -195,6 +195,37 @@ struct MCPRelayServerTests {
         #expect(await client.line() == Self.okLine)
     }
 
+    @Test func peerOfAnotherTeamIsDropped() async throws {
+        let folder = try ShortFolder()
+        defer { folder.remove() }
+        let store = try RelayTestStore()
+        defer { store.remove() }
+        let metadata = MCPMetadataService(store: store.store)
+        // The requirement is the process's own, so only the team differs.
+        var me: SecCode?
+        var staticMe: SecStaticCode?
+        var requirement: SecRequirement?
+        var text: CFString?
+        #expect(SecCodeCopySelf([], &me) == errSecSuccess)
+        #expect(SecCodeCopyStaticCode(try #require(me), [], &staticMe) == errSecSuccess)
+        #expect(SecCodeCopyDesignatedRequirement(try #require(staticMe), [], &requirement) == errSecSuccess)
+        #expect(SecRequirementCopyString(try #require(requirement), [], &text) == errSecSuccess)
+        let relay = try MCPRelayServer.start(
+            socketURL: folder.socket, peerRequirement: try #require(text) as String,
+            peerTeamIdentifier: "NOTOURTEAM0"
+        ) { handshake in
+            MCPRelaySessionComposition.session(
+                store: store.store, storePath: store.path, metadata: metadata, handshake: handshake,
+                version: "test", onRequest: {}, diagnostics: { _ in }, sessionDiagnostics: { _ in },
+                accessKeys: store.accessKeys, auditKeys: store.auditKeys
+            )
+        }
+        defer { stopSoon(relay) }
+        let client = try RelayClient(path: folder.socket.path)
+        try? client.handshake(cwd: store.projectRoot)
+        #expect(await client.line() == nil)
+    }
+
     @Test func invalidPeerRequirementIsReported() throws {
         let folder = try ShortFolder()
         defer { folder.remove() }

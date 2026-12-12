@@ -10,7 +10,28 @@ import os
 enum MCPRelayLaunch {
     fileprivate static let log = Logger(subsystem: "dev.berrydb", category: "mcp-relay")
 
-    /// The signature a connecting helper must carry. A debug build admits
+    /// The team that signs the app and the helper.
+    static let teamIdentifier = "CAJ8TACZKD"
+
+    /// The signature a connecting helper must carry, in a build signed by the
+    /// team.
+    ///
+    /// Apple re-signs an app and its nested code for the Mac App Store and
+    /// TestFlight. The re-signed helper's leaf certificate is "Apple Mac OS
+    /// Application Signing", which carries the Mac App Store marker
+    /// extension (`field.1.2.840.113635.100.6.1.9`) and no team in its
+    /// subject, so `certificate leaf[subject.OU]` no longer names the team.
+    /// Apple's designated requirement for such code tests that marker in
+    /// place of the subject, and `codesign -dv` still reports the team in
+    /// `TeamIdentifier`. The marker alone is shared by every developer's
+    /// App Store code, so the relay also requires `teamIdentifier` from the
+    /// signature. A Developer ID or Apple Distribution signature keeps the
+    /// team in its subject.
+    static let releasePeerRequirement =
+        #"anchor apple generic and identifier "dev.berrydb.mcp" and "#
+        + #"(certificate leaf[field.1.2.840.113635.100.6.1.9] or certificate leaf[subject.OU] = "\#(teamIdentifier)")"#
+
+    /// The requirement a connecting helper must meet. A debug build admits
     /// any process of the same user: neither it nor a helper built beside it
     /// is signed by the team, and the socket file's mode 0600 already keeps
     /// other users out.
@@ -18,8 +39,14 @@ enum MCPRelayLaunch {
         #if DEBUG
         return nil
         #else
-        return #"anchor apple generic and identifier "dev.berrydb.mcp" and certificate leaf[subject.OU] = "CAJ8TACZKD""#
+        return releasePeerRequirement
         #endif
+    }
+
+    /// The team a connecting helper must be signed by; nil exactly when
+    /// `peerRequirement` is.
+    static var peerTeamIdentifier: String? {
+        peerRequirement == nil ? nil : teamIdentifier
     }
 
     /// `mcp.sock` in the group container, or, for a build without the
@@ -41,7 +68,9 @@ enum MCPRelayLaunch {
         // keep the unified log's default private redaction.
         let diagnose: @Sendable (String) -> Void = { log.error("\($0)") }
         do {
-            return try MCPRelayServer.start(socketURL: socketURL(), peerRequirement: peerRequirement) { handshake in
+            return try MCPRelayServer.start(
+                socketURL: socketURL(), peerRequirement: peerRequirement, peerTeamIdentifier: peerTeamIdentifier
+            ) { handshake in
                 let opened = try await store.open()
                 return MCPRelaySessionComposition.session(
                     store: opened.store, storePath: opened.path, metadata: opened.metadata, handshake: handshake,
