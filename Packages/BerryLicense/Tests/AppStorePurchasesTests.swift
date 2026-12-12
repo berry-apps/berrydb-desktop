@@ -148,7 +148,9 @@ struct AppStorePurchasesTests {
     /// Waits for work started off the test's own call stack, such as the
     /// update listener.
     private func waitUntil(_ condition: @MainActor () -> Bool) async {
-        for _ in 0..<200 where !condition() {
+        // Up to ten seconds: shared CI runners can be slow to schedule the
+        // listener task.
+        for _ in 0..<1000 where !condition() {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
     }
@@ -258,7 +260,9 @@ struct AppStorePurchasesTests {
         #expect(server.redeems.isEmpty)
 
         store.deliver(store.transaction(11))
-        await waitUntil { store.finished == [11] }
+        // The transaction is finished before the outcome is shown, with a
+        // suspension in between, so wait for the state itself.
+        await waitUntil { purchases.state == .credited(capped: false) }
 
         #expect(server.redeems.count == 1)
         #expect(store.finished == [11])
