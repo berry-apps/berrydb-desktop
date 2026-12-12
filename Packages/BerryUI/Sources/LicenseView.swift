@@ -16,6 +16,7 @@ struct LicenseView: View {
     @State private var working: WorkingAction?
     @State private var isAddingCredit = false
     @State private var balance: AIPanelController.Balance?
+    @State private var deletionMode: AccountDeletionFlow.Mode?
 
     /// Seeded from the AI panel's own already-cached balance (when there is
     /// one) so the sheet doesn't start blank every time it's reopened —
@@ -45,14 +46,19 @@ struct LicenseView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     statusCard
+                    pendingDeletionBanner
                     lowBalanceBanner
                     if (!license.status.isEntitled && !isAppleIntelligenceActive) || isTrialOrGrace {
                         activateSection
                     }
                     subscribedPlanBanner
-                    addCreditSection
+                    // Top-up answers 409 while the account waits to be purged.
+                    if license.pendingDeletion == nil {
+                        addCreditSection
+                    }
                     donateSection
-                    if let error = license.lastError {
+                    // The pending-deletion banner already says this, with its date.
+                    if let error = license.lastError, error != APIError.accountPendingDeletion {
                         Label(licenseErrorMessage(error), systemImage: "exclamationmark.circle")
                             .font(.callout)
                             .foregroundStyle(.red)
@@ -68,11 +74,18 @@ struct LicenseView: View {
             // the sheet's height is chosen to fit its content, scrolling
             // stays off, and each wallet legend is capped at
             // `Wallet.shownModelCount` models plus a row for the rest.
-            .scrollDisabled(true)
+            // The pending-deletion banner is not part of that fitted height.
+            .scrollDisabled(license.pendingDeletion == nil)
             Divider()
             footer
         }
         .frame(width: 520, height: 760)
+        // Attached here rather than to the footer button, which disappears
+        // once the deletion signs this Mac out and would take the
+        // confirmation down with it.
+        .sheet(item: $deletionMode) { mode in
+            AccountDeletionView(flow: makeDeletionFlow(mode))
+        }
         .task {
             // Pull a subscription already granted to this device (e.g. the
             // post-checkout poll timed out or the app was reopened after paying).
@@ -103,7 +116,10 @@ struct LicenseView: View {
     /// whole three-bar usage section until the next poll succeeded.
     private func refreshBalance() async {
         guard let token = LicenseManager.apiToken() else { return }
-        guard let fetched = await AIPanelController.Balance.fetch(token: token, backendURL: LicenseManager.backendURL()) else { return }
+        guard let fetched = await AIPanelController.Balance.fetch(
+            token: token, backendURL: LicenseManager.backendURL(),
+            onAccountState: { [license] pending in await license.noteAccountState(pending, answeredFor: token) }
+        ) else { return }
         balance = fetched
     }
 
@@ -190,11 +206,19 @@ struct LicenseView: View {
         // authorizing indefinitely — "Active — 3650 days remaining" would
         // read as an obvious bug, not a feature.
         case .active(let plan, let days):
-            plan == "topup" ? L("Pay-as-you-go — top up any time below.") : L("Active — \(days) days remaining.")
+            plan == "topup"
+                ? Self.topupStatusDetail(pendingDeletion: license.pendingDeletion != nil)
+                : L("Active — \(days) days remaining.")
         case .grace(_, let over): L("Expired \(over) days ago. You're in the grace period — renew soon.")
         case .trialExpired: L("Your free trial has ended. Add AI credit below, or activate a license key, to keep using AI.")
         case .fallback(let version): L("Running local-only features of \(version). AI is off.")
         }
+    }
+
+    /// Add Credit is hidden while a deletion is pending, so the card does
+    /// not point to it then.
+    static func topupStatusDetail(pendingDeletion: Bool) -> String {
+        pendingDeletion ? L("Pay-as-you-go AI credit.") : L("Pay-as-you-go — top up any time below.")
     }
 
     private var activateSection: some View {
@@ -235,7 +259,7 @@ struct LicenseView: View {
                         .textFieldStyle(.roundedBorder)
                     Button {
                         beginWork(.trial)
-                        Task { await finishWork { await license.startTrial(email: trialEmail.trimmingCharacters(in: .whitespaces)) } }
+                        Task { await finishWork { await license.startTrial(email: trialEmail.trimmingCharacters(in: .whitespacesAndNewlines)) } }
                     } label: {
                         if working == .trial {
                             ProgressView().controlSize(.small)
@@ -243,7 +267,7 @@ struct LicenseView: View {
                             Label(L("Start Free Trial"), systemImage: "gift")
                         }
                     }
-                    .disabled(working != nil || !trialEmail.trimmingCharacters(in: .whitespaces).contains("@"))
+                    .disabled(working != nil || !trialEmail.trimmingCharacters(in: .whitespacesAndNewlines).contains("@"))
                 }
                 // Apple Intelligence access is additional, not a replacement
                 // for the real trial above — a Mac that has it still needs a
@@ -253,11 +277,11 @@ struct LicenseView: View {
                 if AppleFoundationProvider.isAvailable() {
                     HStack {
                         Button {
-                            AppleIntelligenceAccess.grant(email: trialEmail.trimmingCharacters(in: .whitespaces))
+                            AppleIntelligenceAccess.grant(email: trialEmail.trimmingCharacters(in: .whitespacesAndNewlines))
                         } label: {
                             Label(L("Use Free On-Device Instead"), systemImage: "apple.intelligence")
                         }
-                        .disabled(!trialEmail.trimmingCharacters(in: .whitespaces).contains("@"))
+                        .disabled(!trialEmail.trimmingCharacters(in: .whitespacesAndNewlines).contains("@"))
                         Text(L("This Mac supports Apple Intelligence — skip the trial and run AI on-device for free."))
                             .font(.caption2).foregroundStyle(.secondary)
                     }
@@ -468,15 +492,69 @@ struct LicenseView: View {
         .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
     }
 
+    /// Shown while the server reports this account as scheduled for
+    /// deletion, with the way back.
+    @ViewBuilder
+    private var pendingDeletionBanner: some View {
+        if let pending = license.pendingDeletion {
+            HStack(alignment: .firstTextBaseline) {
+                Label(
+                    pending.purgeAt.map { L("This account is scheduled for deletion on \(accountDeletionDateText($0)).") }
+                        ?? L("This account is scheduled for deletion."),
+                    systemImage: "trash"
+                )
+                .font(.callout)
+                .foregroundStyle(.orange)
+                Spacer()
+                Button(L("Cancel Deletion…")) { deletionMode = .cancel }
+                    .controlSize(.small)
+            }
+            .padding(10)
+            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    /// Deleting needs the email the server mails the code to, and a token
+    /// to authorize the request.
+    private var canDeleteAccount: Bool {
+        guard let email = license.payload?.email, !email.isEmpty else { return false }
+        return license.pendingDeletion == nil && LicenseManager.storedToken() != nil
+    }
+
+    private func signOut() {
+        license.clear()
+        AppleIntelligenceAccess.revoke()
+    }
+
+    private func makeDeletionFlow(_ mode: AccountDeletionFlow.Mode) -> AccountDeletionFlow {
+        AccountDeletionFlow(
+            mode: mode,
+            email: license.payload?.email ?? "",
+            client: LicenseClient(baseURL: LicenseManager.backendURL()),
+            token: { LicenseManager.storedToken() },
+            markPending: { [license] purgeAt in license.markPendingDeletion(purgeAt: purgeAt) },
+            resync: { [license] in await license.resyncAfterRestoredAccount() },
+            isSignedIn: { [license] in license.canSignOut }
+        )
+    }
+
     private var footer: some View {
         HStack {
             if license.canSignOut || AppleIntelligenceAccess.isGranted {
                 Button(role: .destructive) {
-                    license.clear()
-                    AppleIntelligenceAccess.revoke()
+                    signOut()
                 } label: {
                     Label(L("Sign Out"), systemImage: "rectangle.portrait.and.arrow.right")
                 }
+            }
+            if canDeleteAccount {
+                Button(L("Delete Account…")) { deletionMode = .delete }
+                    .buttonStyle(.link)
+                    .font(.caption)
+            } else if !license.canSignOut {
+                Button(L("Cancel a Pending Deletion…")) { deletionMode = .cancel }
+                    .buttonStyle(.link)
+                    .font(.caption)
             }
             Spacer()
             Button(L("Done")) { dismiss() }

@@ -27,6 +27,57 @@ public struct TopupResponse: Decodable, Sendable {
 public struct APIError: Error, Equatable, Sendable, Decodable {
     public let code: String
     public let message: String
+    /// Unix time at which an account pending deletion is purged. Sent only
+    /// with `code == "account_pending_deletion"`.
+    public let purgeAt: Int64?
+
+    public init(code: String, message: String, purgeAt: Int64? = nil) {
+        self.code = code
+        self.message = message
+        self.purgeAt = purgeAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case code, message
+        case purgeAt = "purge_at"
+    }
+
+    /// Code of the answer every bearer route gives while the token's account
+    /// waits to be purged. The token is suspended, not revoked for good: a
+    /// cancelled deletion makes it valid again.
+    public static let accountPendingDeletion = "account_pending_deletion"
+
+    public var isAccountPendingDeletion: Bool { code == Self.accountPendingDeletion }
+
+    public var purgeDate: Date? {
+        purgeAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+    }
+}
+
+/// Answer to a request for an emailed confirmation code.
+public struct EmailCodeResponse: Decodable, Sendable, Equatable {
+    public let status: String
+}
+
+/// Answer to a confirmed deletion: the account is suspended now and purged
+/// at `purgeAfter` unless the deletion is cancelled first.
+public struct AccountDeletionResponse: Decodable, Sendable, Equatable {
+    public let status: String
+    public let requestedAt: Int64
+    public let purgeAfter: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case requestedAt = "requested_at"
+        case purgeAfter = "purge_after"
+    }
+
+    public var purgeDate: Date { Date(timeIntervalSince1970: TimeInterval(purgeAfter)) }
+}
+
+/// Answer to a cancelled deletion.
+public struct AccountRestoreResponse: Decodable, Sendable, Equatable {
+    public let status: String
 }
 
 public enum LicenseClientError: Error, Equatable {
@@ -110,6 +161,30 @@ public struct LicenseClient: Sendable {
         try await post("/v1/ai/topup", body: ["amount_cents": amountCents], bearer: token)
     }
 
+    /// Mails a deletion code to the token's email. Bearer-authenticated.
+    public func requestDeletionCode(token: String) async throws -> EmailCodeResponse {
+        try await post("/v1/account/deletion/code", body: [:], bearer: token)
+    }
+
+    /// Confirms the deletion with the mailed code. Every token of the account
+    /// stops working once this succeeds.
+    public func confirmDeletion(code: String, token: String) async throws -> AccountDeletionResponse {
+        try await post("/v1/account/deletion/confirm", body: ["code": code], bearer: token)
+    }
+
+    /// Asks for a cancel code. Sent without a token, because the account's
+    /// tokens are suspended while the deletion is pending. The answer is the
+    /// same whether or not a deletion is pending for `email`.
+    public func requestCancelDeletionCode(email: String) async throws -> EmailCodeResponse {
+        try await post("/v1/account/deletion/cancel/code", body: ["email": email])
+    }
+
+    /// Cancels a pending deletion with the mailed code; the suspended tokens
+    /// work again.
+    public func confirmCancelDeletion(email: String, code: String) async throws -> AccountRestoreResponse {
+        try await post("/v1/account/deletion/cancel/confirm", body: ["email": email, "code": code])
+    }
+
     private func post<T: Decodable>(_ path: String, body: [String: Any], bearer: String? = nil) async throws -> T {
         var request = URLRequest(url: baseURL.appendingPathComponent(String(path.dropFirst())))
         request.httpMethod = "POST"
@@ -129,7 +204,8 @@ public struct LicenseClient: Sendable {
         if (200..<300).contains(http.statusCode) {
             return try JSONDecoder().decode(T.self, from: data)
         }
-        // Non-2xx carries a stable { code, message } body.
+        // Non-2xx carries a stable { code, message } body; the pending-deletion
+        // answer adds `purge_at`.
         if let apiError = try? JSONDecoder().decode(APIError.self, from: data) {
             throw apiError
         }

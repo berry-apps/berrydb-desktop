@@ -393,13 +393,31 @@ public final class AIPanelController {
         /// Fetches `GET /v1/ai/balance`. Shared by the AI panel footer and
         /// `LicenseView`'s per-model breakdown so both read the identical
         /// shape rather than duplicating the parsing.
-        public static func fetch(token: String, backendURL: URL) async -> Balance? {
+        ///
+        /// This poll is often the first call to meet a 401 for an account
+        /// scheduled for deletion, and the first to succeed again once the
+        /// deletion is cancelled elsewhere, so `onAccountState` gets the
+        /// pending answer, or nil on success.
+        public static func fetch(
+            token: String, backendURL: URL,
+            onAccountState: (@Sendable (PendingDeletion?) async -> Void)? = nil
+        ) async -> Balance? {
             var request = URLRequest(url: backendURL.appendingPathComponent("v1/ai/balance"))
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             guard let (data, response) = try? await URLSession.shared.data(for: request),
-                  let http = response as? HTTPURLResponse, http.statusCode == 200,
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                  let http = response as? HTTPURLResponse
             else { return nil }
+            guard http.statusCode == 200,
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else {
+                if http.statusCode == 401, let onAccountState,
+                   let apiError = try? JSONDecoder().decode(APIError.self, from: data),
+                   apiError.isAccountPendingDeletion {
+                    await onAccountState(PendingDeletion(purgeAt: apiError.purgeDate))
+                }
+                return nil
+            }
+            await onAccountState?(nil)
             return parse(object)
         }
 
@@ -767,6 +785,11 @@ public final class AIPanelController {
         self.licenseStatus = { license.status }
         self.backendURL = backendURL
         self.store = store
+        self.fetchBalance = { token, backendURL in
+            await Balance.fetch(token: token, backendURL: backendURL) { pending in
+                await license.noteAccountState(pending, answeredFor: token)
+            }
+        }
         // Nothing else purges `ai_pending_interaction` rows past their
         // expiry — an interaction the user starts but never resumes (closes
         // the app, abandons the chat) would otherwise sit in store.sqlite
@@ -1042,11 +1065,10 @@ public final class AIPanelController {
     /// reads the login Keychain, where `LicenseManager.apiToken()` looks.
     var apiToken: @Sendable () -> String? = { LicenseManager.apiToken() }
 
-    /// Fetches the AI balance the panel's footer shows. Replaceable so a test
-    /// that binds the panel sends no request to the AI service.
-    var fetchBalance: @Sendable (_ token: String, _ backendURL: URL) async -> Balance? = { token, backendURL in
-        await Balance.fetch(token: token, backendURL: backendURL)
-    }
+    /// Fetches the AI balance the panel's footer shows, and reports a pending
+    /// account deletion to the license manager. Replaceable so a test that
+    /// binds the panel sends no request to the AI service.
+    var fetchBalance: @Sendable (_ token: String, _ backendURL: URL) async -> Balance?
 
     /// Whether Apple's on-device model can run on this Mac, and the model a
     /// local turn runs on. Replaceable so tests can exercise the on-device
