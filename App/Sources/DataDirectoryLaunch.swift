@@ -21,8 +21,8 @@ enum DataDirectoryLaunch {
             let outcome = try DataDirectoryMigration.runIfNeeded(
                 legacy: DataDirectory.legacy(), target: group, copyStore: BerryStore.copyStore(from:to:)
             )
-            if case .migrated(let kept) = outcome, !kept.isEmpty {
-                log.error("Data migration kept what the group container already held instead of the legacy copy: \(kept.joined(separator: ", "), privacy: .public)")
+            if case .migrated(let movedAside) = outcome, !movedAside.isEmpty {
+                log.notice("Data migration moved the group container's earlier copies aside as .<name>.pre-migration: \(movedAside.joined(separator: ", "), privacy: .public)")
             }
         } catch {
             // `DataDirectory.current()` answers the legacy folder until the

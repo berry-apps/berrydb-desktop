@@ -1,5 +1,7 @@
 import BerryAppGroup
+import Darwin
 import Foundation
+import os
 
 /// Copies the app's data from `Application Support/BerryDB` into the
 /// application group container, once, before anything opens the store.
@@ -21,27 +23,54 @@ public enum DataDirectoryMigration {
         case alreadyMigrated
         /// The legacy folder holds no data: a new install.
         case nothingToMigrate
-        /// The data was copied, except the items named in `kept`, which the
-        /// target already held before the migration began and which were
-        /// left as they were instead of being overwritten.
-        case migrated(kept: [String])
+        /// The data was copied. The items named in `movedAside` were already
+        /// in the target when the migration began; each was renamed to
+        /// `.<name>.pre-migration` and replaced by the legacy copy, which is
+        /// the data the app has been using.
+        case migrated(movedAside: [String])
     }
 
     public static let storeFileName = "store.sqlite"
+
+    private static let log = Logger(subsystem: "dev.berrydb", category: "data-directory")
 
     /// Everything the app keeps in its data folder. The MCP relay's socket
     /// and settings are not listed: they are in the group container already.
     static let itemNames = ["known_hosts", "license.blob", "mcp-audit.jsonl", "skills", "backups", storeFileName]
 
-    /// Present while a migration is under way. It lists the items the target
-    /// held before the first attempt. A resumed run keeps those and copies
-    /// every other item again: until the migration finishes the app works on
-    /// the legacy folder, so a copy an interrupted run made may be out of
-    /// date.
+    /// SQLite's files beside a store. They belong to the store file and move
+    /// with it: a log left beside a different store would be replayed into
+    /// it.
+    private static let storeSidecarSuffixes = ["-wal", "-shm", "-journal"]
+
+    /// Present while a migration is under way; holds a `Plan`.
     static let inProgressMarkerName = ".migrating-from-legacy"
+
+    /// Held with `flock` for the whole migration, so a second instance of
+    /// the app launched at the same moment waits instead of removing the
+    /// first one's temporary copies. The file stays once created: removing
+    /// it would let a third process lock a new file while the second still
+    /// holds the old one.
+    public static let lockFileName = ".migration.lock"
+
+    /// What the first attempt found in the target, kept for every later
+    /// attempt until the migration finishes. Recorded before anything moves,
+    /// because a resumed run cannot tell a copy it made from what was there
+    /// before.
+    struct Plan: Codable, Equatable {
+        /// Items in both folders, with the name each is moved aside to.
+        var movedAside: [String: String]
+        /// Items only the target held. They are not legacy data and stay.
+        var kept: [String]
+    }
 
     /// Copies whatever `legacy` holds into `target`, unless that has been
     /// done already.
+    ///
+    /// A resumed run copies every item again, because until the migration
+    /// finishes the app works on the legacy folder: a copy an interrupted run
+    /// made may be out of date, and an item deleted from the legacy folder
+    /// since is removed from the target rather than brought back.
     ///
     /// - Parameter copyStore: copies a SQLite store from its first argument
     ///   to a new file at its second, including the rows still in the
@@ -50,37 +79,69 @@ public enum DataDirectoryMigration {
     public static func runIfNeeded(
         legacy: URL, target: URL, copyStore: (URL, URL) throws -> Void
     ) throws -> Outcome {
-        let fileManager = FileManager.default
         if legacy.standardizedFileURL.resolvingSymlinksInPath() == target.standardizedFileURL.resolvingSymlinksInPath() {
             return .sameFolder
         }
         let marker = target.appendingPathComponent(DataDirectory.migrationMarkerName)
-        if fileManager.fileExists(atPath: marker.path) { return .alreadyMigrated }
+        if FileManager.default.fileExists(atPath: marker.path) { return .alreadyMigrated }
 
         try createOwnerOnlyFolder(target)
-        let present = itemNames.filter { fileManager.fileExists(atPath: legacy.appendingPathComponent($0).path) }
+        return try withExclusiveLock(target.appendingPathComponent(lockFileName)) {
+            // Another instance may have finished while this one waited. Once
+            // the marker exists, that instance may have the store open, so
+            // nothing in the target is touched.
+            if FileManager.default.fileExists(atPath: marker.path) { return .alreadyMigrated }
+            return try migrate(legacy: legacy, target: target, marker: marker, copyStore: copyStore)
+        }
+    }
+
+    private static func migrate(
+        legacy: URL, target: URL, marker: URL, copyStore: (URL, URL) throws -> Void
+    ) throws -> Outcome {
+        let fileManager = FileManager.default
+        let present = itemNames.filter { exists(legacy.appendingPathComponent($0)) }
         let inProgress = target.appendingPathComponent(inProgressMarkerName)
-        guard !present.isEmpty else {
-            try writeOwnerOnly(Data(), to: marker)
-            try? fileManager.removeItem(at: inProgress)
-            return .nothingToMigrate
-        }
 
-        let kept: [String]
-        if let recorded = try? String(contentsOf: inProgress, encoding: .utf8) {
-            kept = recorded.split(separator: "\n").map(String.init)
+        let plan: Plan
+        if let data = try? Data(contentsOf: inProgress), let recorded = try? JSONDecoder().decode(Plan.self, from: data) {
+            plan = recorded
         } else {
-            kept = present.filter { fileManager.fileExists(atPath: target.appendingPathComponent($0).path) }
-            try writeOwnerOnly(Data(kept.joined(separator: "\n").utf8), to: inProgress)
+            if present.isEmpty {
+                try finish(target: target, marker: marker, inProgress: inProgress)
+                return .nothingToMigrate
+            }
+            var movedAside: [String: String] = [:]
+            for name in present where itemExists(name, in: target) {
+                movedAside[name] = asideName(for: name, in: target)
+            }
+            let kept = itemNames.filter { !present.contains($0) && itemExists($0, in: target) }
+            plan = Plan(movedAside: movedAside, kept: kept)
+            try writeOwnerOnly(try JSONEncoder().encode(plan), to: inProgress)
+            try fullSync(inProgress)
         }
 
-        for name in present where !kept.contains(name) {
+        for name in itemNames where !plan.kept.contains(name) {
             let destination = target.appendingPathComponent(name)
+            // The target's own item, not yet moved aside by an attempt that
+            // stopped part-way. The legacy item it conflicted with may be
+            // gone since; then nothing replaces it and it stays.
+            let aside = plan.movedAside[name].map { target.appendingPathComponent($0) }
+            let ownItemStillInPlace = aside.map { !itemExists($0.lastPathComponent, in: target) } ?? false
+
+            guard present.contains(name) else {
+                if !ownItemStillInPlace { try removeItem(destination) }
+                continue
+            }
+            if let aside, ownItemStillInPlace {
+                try moveItem(destination, to: aside)
+                log.notice("Moved the group container's \(name, privacy: .public) aside to \(aside.lastPathComponent, privacy: .public); the legacy copy replaces it")
+            }
+
             let source = legacy.appendingPathComponent(name)
             let temporary = target.appendingPathComponent(temporaryName(for: name))
             let replaced = target.appendingPathComponent(".\(name).replaced")
-            try removeLeftover(temporary)
-            try removeLeftover(replaced)
+            try removeItem(temporary)
+            try removeItem(replaced)
             do {
                 if name == storeFileName {
                     try copyStore(source, temporary)
@@ -88,24 +149,37 @@ public enum DataDirectoryMigration {
                     try fileManager.copyItem(at: source, to: temporary)
                 }
                 try restrictToOwner(temporary)
-                // A copy from an interrupted run is moved aside rather than
+                try fullSyncTree(temporary)
+                // A copy from an interrupted run is moved away rather than
                 // renamed over, since a rename cannot replace a folder that
                 // has contents. A crash in between leaves the item absent,
                 // and the next run copies it again.
-                if (try? fileManager.attributesOfItem(atPath: destination.path)) != nil {
-                    try fileManager.moveItem(at: destination, to: replaced)
-                }
+                try moveItem(destination, to: replaced)
                 try fileManager.moveItem(at: temporary, to: destination)
-                try removeLeftover(replaced)
+                try removeItem(replaced)
             } catch {
-                try? removeLeftover(temporary)
+                try? removeItem(temporary)
                 throw error
             }
         }
 
+        try finish(target: target, marker: marker, inProgress: inProgress)
+        return .migrated(movedAside: itemNames.filter { name in
+            plan.movedAside[name].map { itemExists($0, in: target) } ?? false
+        })
+    }
+
+    /// Makes everything written so far durable, then writes the marker and
+    /// makes that durable too. `fsync` alone leaves data in the drive's
+    /// cache on macOS; `F_FULLFSYNC` asks the drive to write it out
+    /// (https://developer.apple.com/documentation/xcode/reducing-disk-writes#Minimize-explicit-storage-synchronization),
+    /// so a power loss cannot leave a marker that points at missing copies.
+    private static func finish(target: URL, marker: URL, inProgress: URL) throws {
+        try fullSync(target)
         try writeOwnerOnly(Data(), to: marker)
-        try? fileManager.removeItem(at: inProgress)
-        return .migrated(kept: kept)
+        try fullSync(marker)
+        try fullSync(target)
+        try? FileManager.default.removeItem(at: inProgress)
     }
 
     /// The name an item is copied under until it is complete. A leading dot
@@ -114,14 +188,46 @@ public enum DataDirectoryMigration {
         ".\(name).migrating"
     }
 
-    /// Removes a temporary copy an earlier, interrupted run left, with any
-    /// SQLite sidecar files beside it.
-    private static func removeLeftover(_ temporary: URL) throws {
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let path = temporary.path + suffix
-            // `fileExists` follows symbolic links; a dangling one is a
-            // leftover too.
-            if (try? FileManager.default.attributesOfItem(atPath: path)) != nil {
+    /// `.<name>.pre-migration`, or with a number added when that name is
+    /// taken, so nothing already there is overwritten.
+    private static func asideName(for name: String, in folder: URL) -> String {
+        let base = ".\(name).pre-migration"
+        var candidate = base
+        var number = 2
+        while itemExists(candidate, in: folder) {
+            candidate = "\(base)-\(number)"
+            number += 1
+        }
+        return candidate
+    }
+
+    /// Whether `url` exists, a dangling symbolic link included, which
+    /// `fileExists` would miss.
+    private static func exists(_ url: URL) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil
+    }
+
+    /// Whether the item, or for a store any of its sidecar files, exists.
+    private static func itemExists(_ name: String, in folder: URL) -> Bool {
+        let url = folder.appendingPathComponent(name)
+        return ([""] + storeSidecarSuffixes).contains { exists(URL(fileURLWithPath: url.path + $0)) }
+    }
+
+    /// Moves an item and any SQLite sidecar files beside it.
+    private static func moveItem(_ source: URL, to destination: URL) throws {
+        for suffix in [""] + storeSidecarSuffixes {
+            let from = URL(fileURLWithPath: source.path + suffix)
+            if exists(from) {
+                try FileManager.default.moveItem(at: from, to: URL(fileURLWithPath: destination.path + suffix))
+            }
+        }
+    }
+
+    /// Removes an item and any SQLite sidecar files beside it.
+    private static func removeItem(_ url: URL) throws {
+        for suffix in [""] + storeSidecarSuffixes {
+            let path = url.path + suffix
+            if exists(URL(fileURLWithPath: path)) {
                 try FileManager.default.removeItem(atPath: path)
             }
         }
@@ -139,19 +245,56 @@ public enum DataDirectoryMigration {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
+    /// Runs `body` while holding an exclusive `flock` on `lockFile`, waiting
+    /// for any other holder. The lock belongs to the open file, so it is
+    /// released when the descriptor closes, also when the process dies.
+    private static func withExclusiveLock<T>(_ lockFile: URL, _ body: () throws -> T) throws -> T {
+        let descriptor = open(lockFile.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(descriptor) }
+        while flock(descriptor, LOCK_EX) != 0 {
+            guard errno == EINTR else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+        return try body()
+    }
+
+    /// Flushes one file or folder to permanent storage, falling back to
+    /// `fsync` on a file system that does not support `F_FULLFSYNC`.
+    private static func fullSync(_ url: URL) throws {
+        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC)
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(descriptor) }
+        if fcntl(descriptor, F_FULLFSYNC) != 0, fsync(descriptor) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
+    /// `fullSync` on an item and, for a folder, everything inside it.
+    /// Symbolic links are skipped: opening one would sync its target.
+    private static func fullSyncTree(_ root: URL) throws {
+        for path in try treePaths(root) {
+            let type = try FileManager.default.attributesOfItem(atPath: path)[.type] as? FileAttributeType
+            if type != .typeSymbolicLink { try fullSync(URL(fileURLWithPath: path)) }
+        }
+    }
+
+    private static func treePaths(_ root: URL) throws -> [String] {
+        var paths = [root.path]
+        if let enumerator = FileManager.default.enumerator(atPath: root.path) {
+            paths += enumerator.compactMap { ($0 as? String).map { root.appendingPathComponent($0).path } }
+        }
+        return paths
+    }
+
     /// The legacy files were created with the default umask, readable by
     /// every user of the Mac, and a copy keeps that mode. The system creates
     /// the group container with mode 0700 (observed on macOS 27.2), and its
-    /// contents are made owner-only too: the store, the license and the audit log are nobody
-    /// else's to read. Symbolic links are left alone, since changing one's
-    /// mode would change the file it points to.
+    /// contents are made owner-only too: the store, the license and the
+    /// audit log are nobody else's to read. Symbolic links are left alone,
+    /// since changing one's mode would change the file it points to.
     private static func restrictToOwner(_ root: URL) throws {
         let fileManager = FileManager.default
-        var paths = [root.path]
-        if let enumerator = fileManager.enumerator(atPath: root.path) {
-            paths += enumerator.compactMap { ($0 as? String).map { root.appendingPathComponent($0).path } }
-        }
-        for path in paths {
+        for path in try treePaths(root) {
             let type = try fileManager.attributesOfItem(atPath: path)[.type] as? FileAttributeType
             switch type {
             case .typeDirectory?:
