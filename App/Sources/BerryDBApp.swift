@@ -8,6 +8,16 @@ import SwiftUI
 struct BerryDBApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
+    /// `nil` in the App Store build, where no updater exists and the About
+    /// sheet hides its update row.
+    private var appStoreAwareCheckForUpdates: (() -> Void)? {
+        #if APP_STORE
+        return nil
+        #else
+        return { appDelegate.updater.checkForUpdates() }
+        #endif
+    }
+
     init() {
         BerryDBAppComposition.registerDrivers()
         BerryDBAppComposition.installDangerConfirmer()
@@ -15,7 +25,7 @@ struct BerryDBApp: App {
 
     var body: some Scene {
         WindowGroup {
-            WorkspaceView(checkForUpdates: { appDelegate.updater.checkForUpdates() })
+            WorkspaceView(checkForUpdates: appStoreAwareCheckForUpdates)
                 .frame(minWidth: 900, minHeight: 560)
                 .onOpenURL { url in
                     if url.pathExtension.lowercased() == "sql" {
@@ -37,7 +47,9 @@ struct BerryDBApp: App {
                 Button(L("About BerryDB")) {
                     showAboutPanel()
                 }
+                #if !APP_STORE
                 Button(L("Check for Updates…")) { appDelegate.updater.checkForUpdates() }
+                #endif
             }
             CommandGroup(replacing: .help) {
                 Button(L("BerryDB Documentation")) {
@@ -122,13 +134,19 @@ enum BerryDBAppComposition {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let updater: any UpdaterControlling = makeUpdater()
+    #if !APP_STORE
     private let updaterAutoStart = UpdaterAutoStart()
+    #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
 
+        // The store installs the app into /Applications itself, so the
+        // move-to-Applications prompt only applies to the direct download.
+        #if !APP_STORE
         warnIfRunningFromAVolumeThatCanVanish()
+        #endif
 
         // Arms Sparkle's own background-check timer a few seconds from now
         // (see UpdaterAutoStart.delay) so update checks happen every launch,
@@ -136,7 +154,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // starting Sparkle in this same call, which is the collision with
         // the Gatekeeper quarantine re-scan that `startingUpdater: false`
         // exists to avoid.
+        #if !APP_STORE
         updaterAutoStart.run(updater: updater)
+        #endif
 
         #if DEBUG
         // Load the icon for local development (run.sh)
