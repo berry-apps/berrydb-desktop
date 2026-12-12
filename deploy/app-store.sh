@@ -82,13 +82,15 @@ BERRYDB_VERSION="$VERSION" BERRYDB_BUILD="$BUILD" sh scripts/make_app.sh release
 verify_helper_version "$APP" "$VERSION"
 
 # record_toolchain <Info.plist> — writes the build toolchain keys Xcode puts
-# in every app it builds, from the toolchain this build used. App Store
-# Connect validation reads them to check the Xcode and SDK a build was made
-# with, and scripts/make_app.sh, which assembles the bundle without Xcode,
-# writes none. Names and formats as in the Info.plist of a Mac App Store app
-# built by Xcode 27.1: DTXcode "2710", DTXcodeBuild "27A9275", DTSDKName
-# "macosx27.0", DTPlatformVersion "27.0", DTSDKBuild and DTPlatformBuild
-# "26A425", DTPlatformName "macosx", DTCompiler
+# in every app it builds, from the toolchain this build used.
+# scripts/make_app.sh assembles the bundle without Xcode and writes none, so
+# without this step the uploaded bundle would not record the Xcode and SDK
+# it was built with, which App Store Connect tracks for each build. Names and
+# formats as in the Info.plist of a Mac App Store app built by Xcode 27.1:
+# DTXcode "2710", DTXcodeBuild "27A9275", DTSDKName "macosx27.0",
+# DTPlatformVersion "27.0", DTSDKBuild and DTPlatformBuild "26A425" (an SDK
+# build id need not share the SDK's major version: the macOS 27.2 SDK
+# reports build 26B118), DTPlatformName "macosx", DTCompiler
 # "com.apple.compilers.llvm.clang.1_0", BuildMachineOSBuild the build
 # machine's macOS build.
 record_toolchain() {
