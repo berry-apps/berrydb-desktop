@@ -1,8 +1,10 @@
 name: App Store
 
 # A v* tag starts this workflow and release.yml together: one tag gives the
-# Developer ID DMG and the TestFlight build of the same commit. Only a tag
-# push uploads; a run started by hand builds, signs, packages and validates.
+# Developer ID DMG and the TestFlight build of the same commit. A run started
+# by hand builds, signs, packages and validates; it uploads to TestFlight only
+# when `testflight` is set and the run is on main, which puts a build in
+# testers' hands before the tag publishes the DMG.
 on:
   push:
     tags:
@@ -10,9 +12,14 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to build and validate, without the leading v (e.g. 1.1.0). Nothing is uploaded."
+        description: "Version to build and validate, without the leading v (e.g. 1.1.0)."
         required: true
         type: string
+      testflight:
+        description: "Also upload the build to TestFlight. Honoured only on main."
+        required: false
+        default: false
+        type: boolean
 
 # Nothing here writes to the repository. Uploading an artifact needs no
 # token scope.
@@ -23,9 +30,10 @@ permissions:
 # group and a newly queued run cancels the pending one
 # (https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency),
 # so in a shared group a manual validation run started while an upload waits
-# would cancel that upload.
+# would cancel that upload. Manual uploads to TestFlight get a group of their
+# own for the same reason.
 concurrency:
-  group: berrydb-app-store-${{ github.event_name }}
+  group: berrydb-app-store-${{ github.event_name }}${{ inputs.testflight && '-testflight' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -44,18 +52,27 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_TESTFLIGHT: ${{ inputs.testflight }}
           RUN_NUMBER: ${{ github.run_number }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -eu
-          # Only a v* tag push uploads. A manual run can start from any
-          # branch, so it only validates.
+          # A v* tag push uploads. A manual run can start from any branch,
+          # so it uploads only from main and only when asked; anywhere else
+          # it validates.
           if [ "$EVENT" = "push" ]; then
             VERSION="${GITHUB_REF_NAME#v}"
             UPLOAD=1
           else
             VERSION="$INPUT_VERSION"
             UPLOAD=0
+            if [ "$INPUT_TESTFLIGHT" = "true" ]; then
+              if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+                echo "a TestFlight upload runs only on main, not $GITHUB_REF" >&2
+                exit 1
+              fi
+              UPLOAD=1
+            fi
           fi
           # App Store Connect refuses an upload whose CFBundleVersion it has
           # already received, and a rerun of a failed upload must not reuse
