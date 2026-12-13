@@ -30,10 +30,12 @@ permissions:
 # group and a newly queued run cancels the pending one
 # (https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency),
 # so in a shared group a manual validation run started while an upload waits
-# would cancel that upload. Manual uploads to TestFlight get a group of their
-# own for the same reason.
+# would cancel that upload. A manual TestFlight upload from main gets a group
+# of its own run, so no later run, upload or validation, can cancel it while
+# it waits. A request from another ref stays in the shared group: it fails
+# before building and must not displace a pending upload.
 concurrency:
-  group: berrydb-app-store-${{ github.event_name }}${{ inputs.testflight && '-testflight' || '' }}
+  group: berrydb-app-store-${{ github.event_name }}${{ (inputs.testflight && github.ref == 'refs/heads/main') && format('-testflight-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 jobs:
