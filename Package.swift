@@ -637,7 +637,10 @@ let package = Package(
                 "BerryDataSourceKit", "BerryDriverMongo", "BerryDriverQdrant", "BerryDriverTestKit",
                 "BerryKeyValueKit", "BerryDriverRedis",
             ],
-            path: "Packages/BerryUI/Tests"
+            path: "Packages/BerryUI/Tests",
+            // The tests that tell the two builds apart branch on APP_STORE
+            // the same way BerryUI does.
+            swiftSettings: appStoreSettings
         ),
         .testTarget(
             name: "BerryAITests",

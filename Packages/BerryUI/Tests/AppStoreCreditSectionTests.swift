@@ -29,16 +29,26 @@ struct AppStoreCreditSectionTests {
         #expect(AppStoreCreditSection.message(for: .held).contains("on hold"))
     }
 
-    /// The default build is the direct download, which keeps its own
-    /// checkout and never shows the App Store packs.
+    /// CI runs this suite in both builds, so the expectation follows the
+    /// build being tested.
+    private static let isAppStoreBuild: Bool = {
+        #if APP_STORE
+        true
+        #else
+        false
+        #endif
+    }()
+
+    /// The direct download keeps its own checkout and never shows the App
+    /// Store packs.
     @Test func packsAreShownOnlyInTheAppStoreBuild() {
-        #expect(LicenseView.showsAppStorePacks == false)
+        #expect(LicenseView.showsAppStorePacks == Self.isAppStoreBuild)
     }
 
     /// The purchase-email restore mails a license key, which only the
     /// direct download can enter, so it is shown only there.
     @Test func purchaseEmailRestoreIsShownOnlyInTheDirectDownload() {
-        #expect(LicenseView.showsPurchaseEmailRestore == true)
+        #expect(LicenseView.showsPurchaseEmailRestore == !Self.isAppStoreBuild)
     }
 
     @Test func statusTextOfTheAppStoreBuildDoesNotMentionALicenseKey() {
