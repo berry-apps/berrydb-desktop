@@ -19,6 +19,8 @@ struct LicenseView: View {
     @State private var isAddingCredit = false
     @State private var balance: AIPanelController.Balance?
     @State private var deletionMode: AccountDeletionFlow.Mode?
+    /// The address the error line's cancel button hands to the flow.
+    @State private var deletionEmail: String?
 
     /// Seeded from the AI panel's own already-cached balance (when there is
     /// one) so the sheet doesn't start blank every time it's reopened —
@@ -123,7 +125,7 @@ struct LicenseView: View {
         // Attached here rather than to the footer button, which disappears
         // once the deletion signs this Mac out and would take the
         // confirmation down with it.
-        .sheet(item: $deletionMode) { mode in
+        .sheet(item: $deletionMode, onDismiss: { deletionEmail = nil }) { mode in
             AccountDeletionView(flow: makeDeletionFlow(mode))
         }
         .task {
@@ -678,7 +680,7 @@ struct LicenseView: View {
     private func makeDeletionFlow(_ mode: AccountDeletionFlow.Mode) -> AccountDeletionFlow {
         AccountDeletionFlow(
             mode: mode,
-            email: signInCodeEmail ?? license.payload?.email ?? "",
+            email: deletionEmail ?? signInCodeEmail ?? license.payload?.email ?? "",
             client: LicenseClient(baseURL: LicenseManager.backendURL()),
             token: { LicenseManager.storedToken() },
             markPending: { [license] purgeAt in license.markPendingDeletion(purgeAt: purgeAt) },
@@ -696,12 +698,14 @@ struct LicenseView: View {
 
     /// `account_unavailable` is what the sign-in, trial and device lookups
     /// answer for an account pending deletion, so the line carries the way
-    /// to cancel it, which the footer offers only while signed out.
+    /// to cancel it, which the footer offers only while signed out. The
+    /// request-code step gets it as well as the code step.
     @ViewBuilder
     private func errorLine(_ error: String) -> some View {
+        let offer = accountUnavailableOffer(error: error, step: license.signInStep, typedEmail: signInEmail)
         HStack(alignment: .firstTextBaseline) {
             Label(
-                signInCodeEmail != nil ? signInErrorMessage(error) : licenseErrorMessage(error),
+                offer?.message ?? licenseErrorMessage(error),
                 systemImage: "exclamationmark.circle"
             )
             .font(.callout)
@@ -709,10 +713,14 @@ struct LicenseView: View {
             // Reported: no way to copy this text to report a bug — Label
             // isn't selectable by default.
             .textSelection(.enabled)
-            if error == "account_unavailable" {
+            if let offer {
                 Spacer()
-                Button(L("Cancel a Pending Deletion…")) { deletionMode = .cancel }
-                    .controlSize(.small)
+                Button(L("Cancel a Pending Deletion…")) {
+                    deletionEmail = offer.cancelEmail
+                    deletionMode = .cancel
+                }
+                .controlSize(.small)
+                .disabled(offer.cancelEmail == nil)
             }
         }
     }

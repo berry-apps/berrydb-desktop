@@ -141,8 +141,9 @@ public final class LicenseManager {
     /// name cannot be the signal: a device signed in to an account that
     /// already holds credit has a "topup" license before it pays, so a poll
     /// that waited for that plan ended before the payment arrived. The first
-    /// read is the baseline. Stops on success, an unexpected error, or the
-    /// timeout.
+    /// read is the baseline. Stops on success or an unexpected error. When
+    /// the poll times out it still refreshes the license once, since a
+    /// payment can land between two reads without the balance showing it.
     public func awaitTopup(pollSeconds: UInt64 = 4, maxAttempts: Int = 60) async {
         guard let token = LicenseKeychain.readToken() else {
             // The tap handler set the flag before this call.

@@ -31,6 +31,30 @@ struct EmailSignInMessagesTests {
         #expect(signInErrorMessage("code_invalid") == licenseErrorMessage("code_invalid"))
     }
 
+    /// The request-code step gets the same text and cancel offer as the code
+    /// step, and the offer carries the address the user typed.
+    @Test func anUnavailableAccountOffersCancellationOnBothSteps() throws {
+        let onEmailStep = try #require(
+            accountUnavailableOffer(error: "account_unavailable", step: .email, typedEmail: "  a@example.com "))
+        let onCodeStep = try #require(
+            accountUnavailableOffer(error: "account_unavailable", step: .code(email: "a@example.com"), typedEmail: ""))
+        #expect(onEmailStep.message == signInErrorMessage("account_unavailable"))
+        #expect(onEmailStep.message == onCodeStep.message)
+        #expect(onEmailStep.cancelEmail == "a@example.com")
+        #expect(onCodeStep.cancelEmail == "a@example.com")
+        #expect(accountUnavailableOffer(error: "code_invalid", step: .email, typedEmail: "a@example.com") == nil)
+    }
+
+    /// With no usable address on the request-code step the offer stays, but
+    /// has no email to pass, so the button is disabled.
+    @Test func theCancelOfferHasNoEmailUntilTheFieldHoldsOne() throws {
+        for typed in ["", "   ", "not-an-email", "@example.com", "a@", "a b@example.com"] {
+            let offer = try #require(
+                accountUnavailableOffer(error: "account_unavailable", step: .email, typedEmail: typed))
+            #expect(offer.cancelEmail == nil, "\(typed) is not an address")
+        }
+    }
+
     @Test func missingVerifiedFieldIsTreatedAsVerified() throws {
         let older = #"{"plan":"topup","token_quota":{"used":0,"limit":0},"balance_micros":0}"#
         let unverified = #"{"plan":"topup","token_quota":{"used":0,"limit":0},"balance_micros":0,"verified":false}"#

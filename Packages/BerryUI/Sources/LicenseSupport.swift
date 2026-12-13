@@ -130,6 +130,43 @@ func signInErrorMessage(_ code: String) -> String {
     }
 }
 
+/// What the License sheet shows for `account_unavailable`: the sign-in text,
+/// and a way to cancel the pending deletion. The server answers it on the
+/// request-code route as well as the confirm route, so both steps use it.
+struct AccountUnavailableOffer: Equatable {
+    let message: String
+    /// The address to cancel the deletion for. Nil while the request-code
+    /// field holds no usable address, which leaves the cancel button
+    /// disabled rather than opening a flow with an empty email.
+    let cancelEmail: String?
+}
+
+func accountUnavailableOffer(
+    error: String,
+    step: LicenseManager.SignInStep,
+    typedEmail: String
+) -> AccountUnavailableOffer? {
+    guard error == "account_unavailable" else { return nil }
+    let email: String
+    switch step {
+    case .code(let sent): email = sent.trimmingCharacters(in: .whitespacesAndNewlines)
+    case .email: email = typedEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    return AccountUnavailableOffer(
+        message: signInErrorMessage(error),
+        cancelEmail: isPlausibleEmail(email) ? email : nil
+    )
+}
+
+/// One `@` with text on both sides and no whitespace. The server decides
+/// whether the address is real; this only keeps an empty or obviously
+/// malformed field from opening the cancel flow.
+private func isPlausibleEmail(_ text: String) -> Bool {
+    let parts = text.split(separator: "@", omittingEmptySubsequences: false)
+    return parts.count == 2 && !parts[0].isEmpty && !parts[1].isEmpty
+        && !text.contains(where: \.isWhitespace)
+}
+
 /// Maps a stable backend error code (or a raw message) to a localized string
 /// (client renders by code).
 func licenseErrorMessage(_ code: String) -> String {
