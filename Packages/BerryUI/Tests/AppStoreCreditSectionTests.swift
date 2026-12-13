@@ -29,8 +29,8 @@ struct AppStoreCreditSectionTests {
         #expect(AppStoreCreditSection.message(for: .held).contains("on hold"))
     }
 
-    /// CI runs this suite in both builds, so the expectation follows the
-    /// build being tested.
+    /// The suite also runs with BERRYDB_APP_STORE=1 (CI runs only the
+    /// default build), so the expectation follows the build being tested.
     private static let isAppStoreBuild: Bool = {
         #if APP_STORE
         true

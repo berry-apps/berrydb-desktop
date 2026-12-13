@@ -408,12 +408,9 @@ struct ReadOnlyStatementTests {
         #expect(ReadOnlyStatement.sqlLexingSteps(select) <= 5 * select.unicodeScalars.count)
     }
 
-    /// Long text of the shape each lexer loop scans. Every read of the text
-    /// is counted where it happens, so a loop that rescans what it already
-    /// read raises the count however it is written.
     /// Built one string at a time with a declared type: as one array literal
-    /// of concatenations inside the attribute, Swift 6.4 cannot type-check
-    /// the expression in reasonable time.
+    /// of concatenations inside the attribute, Swift 6.4.2 reports that it
+    /// cannot type-check the expression in reasonable time.
     static let lexerLoopTexts: [String] = {
         var texts: [String] = []
         texts.append("SELECT " + String(repeating: "@a::", count: 3_000) + "b FROM t")
@@ -426,6 +423,9 @@ struct ReadOnlyStatementTests {
         return texts
     }()
 
+    /// Long text of the shape each lexer loop scans. Every read of the text
+    /// is counted where it happens, so a loop that rescans what it already
+    /// read raises the count however it is written.
     @Test(arguments: lexerLoopTexts)
     func everyLexerLoopRunsInLinearSteps(_ text: String) {
         #expect(Self.sql(text))

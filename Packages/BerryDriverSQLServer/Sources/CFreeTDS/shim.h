@@ -1,8 +1,9 @@
 #ifndef CFREETDS_SHIM_H
 #define CFREETDS_SHIM_H
-// The -I flags in Package.swift reach only BerryDriverSQLServer. With the
-// Swift 6.4 toolchain, every target that depends on it, even indirectly,
-// scans this module map without those flags and fails on <sybfront.h>. The
+// The -I flags in Package.swift reach only BerryDriverSQLServer. With Swift
+// 6.4.2, `swift build --build-tests` scans this module map for targets that
+// depend on it, such as BerryDriverBootstrap, without those flags, and stops
+// with "clang dependency scanning failure: 'sybfront.h' file not found". The
 // fallbacks name the two Homebrew prefixes Package.swift already searches.
 // The FreeTDS headers include each other with quotes, which resolve next to
 // the including file, so no search path is needed after the first one.
