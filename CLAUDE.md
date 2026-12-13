@@ -147,8 +147,7 @@ noise in a public repo.
 ## Test style — match what's already here before inventing a new pattern
 
 - Swift: `Testing` framework, `@Suite`/`@Test`, TDD — write the failing test,
-  run it, read the real failure, then implement. `make test` must stay green
-  (~1428 tests as of this writing).
+  run it, read the real failure, then implement. `make test` must stay green.
 - Python release tooling (`deploy/upload-release.py` etc.): stdlib-only tests
   with a stub like `FakeS3` in `deploy/test_upload_release.py` — no live
   network, no real credentials.
