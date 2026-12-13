@@ -203,10 +203,16 @@ struct WorkspaceGraphTests {
         try await vm.refreshObjects()
         await vm.harvestGraphNow()
 
-        // A real SELECT against `orders`, run through the actual history-sink
-        // path (not the raw connection the other tests use), so it lands in
-        // query_history the same way a user's query would.
-        for try await _ in QueryService.execute("SELECT * FROM orders", on: session) {}
+        // A SELECT against `orders`, recorded through the history sink of this
+        // view model's own store rather than `QueryService.historySink`. That
+        // sink is process-wide, and every `WorkspaceViewModel` replaces it
+        // when it is created. Tests in other suites create view models in
+        // parallel, so on CI the statement sometimes landed in another test's
+        // store and this report counted no call.
+        StoreHistorySink(store: try #require(vm.store)).record(ExecutedStatement(
+            profileID: session.profileID, sql: "SELECT * FROM orders", startedAt: Date(), duration: .milliseconds(1),
+            status: .success, rowCount: 0, errorMessage: nil
+        ))
 
         let report = try #require(await vm.simulateImpact("customers"))
 

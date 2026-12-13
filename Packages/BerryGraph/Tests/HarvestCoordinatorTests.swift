@@ -585,14 +585,31 @@ struct HarvestCoordinatorTests {
     }
 
     @Test func requestsDuringAPassCoalesceIntoOneFollowUp() async throws {
-        let fake = ScriptedIntrospector(); fake.seed(tables: 50); fake.detailDelay = .milliseconds(100)
-        let (_, coordinator) = try make(fake)
-        async let a = coordinator.request(.statistics, for: profile)
-        // The later requests must arrive while the first pass runs.
-        try await waitUntil { fake.calls.contains { $0.name == "token" } }
-        async let b = coordinator.request(.userAction, for: profile)
-        async let c = coordinator.request(.ownDDL, for: profile)
-        _ = await (a, b, c)
+        let fake = ScriptedIntrospector(); fake.seed(tables: 50)
+        let log = ProviderLog()
+        let gate = Gate()
+        let store = try BerryStore(path: ":memory:")
+        let coordinator = HarvestCoordinator(
+            store: store,
+            introspector: { profileID in
+                log.append(profileID)
+                await gate.wait()
+                return fake
+            },
+            maxConcurrent: 2, chunkSize: 500
+        )
+        // The later requests must arrive while the first pass runs. A fixed
+        // detail delay of 100 ms did not guarantee that: on a loaded CI
+        // runner a later request reached the coordinator after the first
+        // pass ended and got a pass of its own. The gate holds the first
+        // pass until both later requests are waiting.
+        let a = Task { await coordinator.request(.statistics, for: profile) }
+        try await waitUntil { log.profiles.count == 1 }
+        let b = Task { await coordinator.request(.userAction, for: profile) }
+        let c = Task { await coordinator.request(.ownDDL, for: profile) }
+        try await waitUntil { await coordinator.waitingCount == 2 }
+        await gate.open()
+        _ = await (a.value, b.value, c.value)
         #expect(fake.calls.filter { $0.name == "summaries" }.count == 2)
         // The follow-up starts only after the first pass wrote every
         // definition, so it reads none: the two passes never overlapped.
