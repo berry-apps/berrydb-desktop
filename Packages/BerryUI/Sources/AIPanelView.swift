@@ -291,6 +291,11 @@ struct AIPanelView: View {
                     format: L("The AI service did not accept the tools of %@, so the assistant cannot use them."),
                     controller.mcpServersWithRejectedTools.map(\.name).joined(separator: ", ")
                 ))
+            } else if controller.balance?.verified == false, controller.balance?.isExhausted == true {
+                // An unconfirmed device sees no paid balance, so the empty
+                // balance below would wrongly ask for more credit.
+                Divider()
+                errorBar(AISession.signInRequiredCode)
             } else if controller.balance?.isExhausted == true {
                 // Surfaced proactively (not just after a failed submit) so the
                 // user isn't left guessing why Send is disabled. Passes the
@@ -948,6 +953,8 @@ struct AIPanelView: View {
             L("AI token quota exhausted for this billing period.")
         case "trial_reactivation_required":
             L("Your trial predates email-based usage tracking. Sign out and start a new trial to keep using AI.")
+        case AISession.signInRequiredCode:
+            L("Confirm your email with a sign-in code to use AI on this Mac.")
         default:
             error
         }
@@ -958,6 +965,12 @@ struct AIPanelView: View {
             CopyButton(text: displayError, help: L("Copy error"))
             if error == "insufficient_credit" {
                 Button(L("Add Credit"), action: onUpgrade).controlSize(.small)
+            } else if error == AISession.signInRequiredCode {
+                Button(L("Sign In…")) {
+                    Task { await controller.requestSignIn() }
+                    onUpgrade()
+                }
+                .controlSize(.small)
             } else if error == "trial_reactivation_required" {
                 Button(L("Open License"), action: onUpgrade).controlSize(.small)
             } else if error.localizedCaseInsensitiveContains("quota") {

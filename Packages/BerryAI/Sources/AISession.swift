@@ -3479,11 +3479,18 @@ public final class AISession {
         }
     }
 
+    /// The 403 the AI routes give a device that has not confirmed its
+    /// account's email with a mailed code.
+    public nonisolated static let signInRequiredCode = "signin_required"
+
     static func describe(_ error: Error) -> String {
         if let transport = error as? AITransportError {
             switch transport {
             case let .badResponse(code, message):
                 if let message, !message.isEmpty {
+                    // The bare code, so the panel can offer sign-in rather
+                    // than show a raw server error.
+                    if message == signInRequiredCode { return message }
                     if message.contains("control_token_expired") || message.contains("control_token_unknown") {
                         return "The tool execution timed out on the AI Server (exceeded time limit). Please ask again to retry."
                     }

@@ -118,6 +118,55 @@ extension LicenseStatus {
     }
 }
 
+/// An answer to a sign-in code request or confirmation. The server gives
+/// `account_unavailable` there for an account pending deletion without
+/// saying so, so the text names both ways out.
+func signInErrorMessage(_ code: String) -> String {
+    switch code {
+    case "account_unavailable":
+        String(localized: "This account cannot sign in right now. If a deletion is pending for it, cancel the deletion first. Otherwise contact support at info@berryhub.app.", bundle: berryModuleBundle)
+    default:
+        licenseErrorMessage(code)
+    }
+}
+
+/// What the License sheet shows for `account_unavailable`: the sign-in text,
+/// and a way to cancel the pending deletion. The server answers it on the
+/// request-code route as well as the confirm route, so both steps use it.
+struct AccountUnavailableOffer: Equatable {
+    let message: String
+    /// The address to cancel the deletion for. Nil while the request-code
+    /// field holds no usable address, which leaves the cancel button
+    /// disabled rather than opening a flow with an empty email.
+    let cancelEmail: String?
+}
+
+func accountUnavailableOffer(
+    error: String,
+    step: LicenseManager.SignInStep,
+    typedEmail: String
+) -> AccountUnavailableOffer? {
+    guard error == "account_unavailable" else { return nil }
+    let email: String
+    switch step {
+    case .code(let sent): email = sent.trimmingCharacters(in: .whitespacesAndNewlines)
+    case .email: email = typedEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    return AccountUnavailableOffer(
+        message: signInErrorMessage(error),
+        cancelEmail: isPlausibleEmail(email) ? email : nil
+    )
+}
+
+/// One `@` with text on both sides and no whitespace. The server decides
+/// whether the address is real; this only keeps an empty or obviously
+/// malformed field from opening the cancel flow.
+private func isPlausibleEmail(_ text: String) -> Bool {
+    let parts = text.split(separator: "@", omittingEmptySubsequences: false)
+    return parts.count == 2 && !parts[0].isEmpty && !parts[1].isEmpty
+        && !text.contains(where: \.isWhitespace)
+}
+
 /// Maps a stable backend error code (or a raw message) to a localized string
 /// (client renders by code).
 func licenseErrorMessage(_ code: String) -> String {
@@ -143,6 +192,21 @@ func licenseErrorMessage(_ code: String) -> String {
         String(localized: "This device has already used its free trial with a different account. Sign in with that account, or use a license key.", bundle: berryModuleBundle)
     case "account_pending_deletion":
         String(localized: "This account is scheduled for deletion.", bundle: berryModuleBundle)
+    case "signin_required":
+        String(localized: "Confirm your email with a sign-in code to continue.", bundle: berryModuleBundle)
+    case "code_invalid":
+        String(localized: "The code is not correct or has expired. Check the latest email, or send a new code.", bundle: berryModuleBundle)
+    // The server stops accepting a code after too many wrong tries.
+    case "code_locked":
+        String(localized: "Too many wrong codes. Send a new code and try again.", bundle: berryModuleBundle)
+    case "mail_unavailable":
+        String(localized: "Codes cannot be emailed right now. Try again later.", bundle: berryModuleBundle)
+    case "invalid_email":
+        String(localized: "Enter a valid email address.", bundle: berryModuleBundle)
+    case "device_required":
+        String(localized: "This Mac could not be identified. Restart BerryDB and try again.", bundle: berryModuleBundle)
+    case "store_error":
+        String(localized: "The sign-in could not be completed. Try again in a few minutes.", bundle: berryModuleBundle)
     // Trial and device lookups answer this for an email pending deletion,
     // and on purpose say no more than that; the cancel link is in the
     // footer while signed out.

@@ -13,11 +13,14 @@ struct LicenseView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var key = ""
     @State private var restoreEmail = ""
-    @State private var trialEmail = ""
+    @State private var signInEmail: String
+    @State private var signInCode = ""
     @State private var working: WorkingAction?
     @State private var isAddingCredit = false
     @State private var balance: AIPanelController.Balance?
     @State private var deletionMode: AccountDeletionFlow.Mode?
+    /// The address the error line's cancel button hands to the flow.
+    @State private var deletionEmail: String?
 
     /// Seeded from the AI panel's own already-cached balance (when there is
     /// one) so the sheet doesn't start blank every time it's reopened —
@@ -33,6 +36,9 @@ struct LicenseView: View {
         self.license = license
         self.purchases = purchases
         _balance = State(initialValue: initialBalance)
+        // The account's own address, so a device asked to confirm it only
+        // has to send the code.
+        _signInEmail = State(initialValue: license.signInEmailSuggestion ?? license.payload?.email ?? "")
     }
 
     /// The Mac App Store build sells AI credit through in-app purchase and
@@ -52,12 +58,20 @@ struct LicenseView: View {
     /// the direct download has a field to enter one.
     static var showsPurchaseEmailRestore: Bool { !showsAppStorePacks }
 
-    /// Without the key and restore rows, the App Store build has nothing to
-    /// activate except the trial, which is offered only to a Mac with no
-    /// license.
+    /// A device the server has not seen confirm the account's email gets
+    /// the sign-in rows whatever its status: an entitled license there can
+    /// still be refused AI and shown no paid balance.
     private var showsActivateSection: Bool {
-        guard (!license.status.isEntitled && !isAppleIntelligenceActive) || isTrialOrGrace else { return false }
-        return Self.showsPurchaseEmailRestore || license.status == .none
+        if needsSignIn { return true }
+        return (!license.status.isEntitled && !isAppleIntelligenceActive) || isTrialOrGrace
+    }
+
+    private var needsSignIn: Bool {
+        license.signInRequired || balance?.verified == false
+    }
+
+    private var trimmedSignInEmail: String {
+        signInEmail.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Which of the three actions below is in flight — tracked per-button
@@ -66,7 +80,7 @@ struct LicenseView: View {
     /// separate caption elsewhere on the sheet, easy to miss during the
     /// first request's cold TLS handshake.
     private enum WorkingAction: Equatable {
-        case activate, restore, trial
+        case activate, restore, sendCode, signIn
     }
 
     var body: some View {
@@ -77,6 +91,7 @@ struct LicenseView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     statusCard
                     pendingDeletionBanner
+                    signInBanner
                     lowBalanceBanner
                     if showsActivateSection {
                         activateSection
@@ -89,12 +104,7 @@ struct LicenseView: View {
                     donateSection
                     // The pending-deletion banner already says this, with its date.
                     if let error = license.lastError, error != APIError.accountPendingDeletion {
-                        Label(licenseErrorMessage(error), systemImage: "exclamationmark.circle")
-                            .font(.callout)
-                            .foregroundStyle(.red)
-                            // Reported: no way to copy this text to report a
-                            // bug — Label isn't selectable by default.
-                            .textSelection(.enabled)
+                        errorLine(error)
                     }
                 }
                 .padding(16)
@@ -104,8 +114,10 @@ struct LicenseView: View {
             // the sheet's height is chosen to fit its content, scrolling
             // stays off, and each wallet legend is capped at
             // `Wallet.shownModelCount` models plus a row for the rest.
-            // The pending-deletion banner is not part of that fitted height.
-            .scrollDisabled(license.pendingDeletion == nil)
+            // The pending-deletion banner, the sign-in banner and the code
+            // step are not part of that fitted height, so they turn
+            // scrolling on rather than push the error line out of view.
+            .scrollDisabled(license.pendingDeletion == nil && !needsSignIn && license.signInStep == .email)
             Divider()
             footer
         }
@@ -113,7 +125,7 @@ struct LicenseView: View {
         // Attached here rather than to the footer button, which disappears
         // once the deletion signs this Mac out and would take the
         // confirmation down with it.
-        .sheet(item: $deletionMode) { mode in
+        .sheet(item: $deletionMode, onDismiss: { deletionEmail = nil }) { mode in
             AccountDeletionView(flow: makeDeletionFlow(mode))
         }
         .task {
@@ -127,7 +139,19 @@ struct LicenseView: View {
             // show the new credit without waiting for the next poll.
             Task { await refreshBalance() }
         }
+        .onChange(of: purchases.state) {
+            // The App Store routes refuse an unconfirmed device; the
+            // purchase stays unfinished until the code is confirmed.
+            // The refusal can come from a background redeem, so it only
+            // marks the sheet; the code is mailed when Send Code is pressed.
+            if purchases.state == .problem(.signInRequired) {
+                license.markSignInRequired(email: license.payload?.email)
+            }
+        }
         #endif
+        .onChange(of: license.signInEmailSuggestion) {
+            if let suggestion = license.signInEmailSuggestion { signInEmail = suggestion }
+        }
         .task {
             // Live usage while the sheet stays open, not just a one-time
             // snapshot on appear — polls the same endpoint the AI panel
@@ -256,8 +280,8 @@ struct LicenseView: View {
     /// mention one.
     static func unlicensedDetail(appStore: Bool) -> String {
         appStore
-            ? L("Start a free trial with an email address to unlock everything.")
-            : L("Start a free trial or enter a license key to unlock everything.")
+            ? L("Sign in with your email address. A new address starts a free trial.")
+            : L("Sign in with your email address, or enter a license key. A new address starts a free trial.")
     }
 
     static func trialEndedDetail(appStore: Bool) -> String {
@@ -303,43 +327,106 @@ struct LicenseView: View {
                 .disabled(restoreEmail.trimmingCharacters(in: .whitespaces).isEmpty || working != nil)
             }
             #endif
-            if case .none = license.status {
-                // Required server-side (email_required) so trial usage/cost
-                // is attributable and admin can disable/cap a specific
-                // trial account — no longer a fully anonymous grant.
+            signInRows
+            // Apple Intelligence access is additional, not a replacement
+            // for the cloud trial the sign-in starts: a Mac that has it
+            // still needs a way to reach cloud AI, so this offers the free
+            // local option alongside it rather than hiding it.
+            if case .none = license.status, AppleFoundationProvider.isAvailable() {
                 HStack {
-                    TextField(L("Email"), text: $trialEmail)
-                        .textFieldStyle(.roundedBorder)
                     Button {
-                        beginWork(.trial)
-                        Task { await finishWork { await license.startTrial(email: trialEmail.trimmingCharacters(in: .whitespacesAndNewlines)) } }
+                        AppleIntelligenceAccess.grant(email: trimmedSignInEmail)
                     } label: {
-                        if working == .trial {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Label(L("Start Free Trial"), systemImage: "gift")
-                        }
+                        Label(L("Use Free On-Device Instead"), systemImage: "apple.intelligence")
                     }
-                    .disabled(working != nil || !trialEmail.trimmingCharacters(in: .whitespacesAndNewlines).contains("@"))
-                }
-                // Apple Intelligence access is additional, not a replacement
-                // for the real trial above — a Mac that has it still needs a
-                // way to reach cloud AI (a different model, or just because
-                // the user wants it), so this offers the free local option
-                // alongside the real trial rather than hiding it.
-                if AppleFoundationProvider.isAvailable() {
-                    HStack {
-                        Button {
-                            AppleIntelligenceAccess.grant(email: trialEmail.trimmingCharacters(in: .whitespacesAndNewlines))
-                        } label: {
-                            Label(L("Use Free On-Device Instead"), systemImage: "apple.intelligence")
-                        }
-                        .disabled(!trialEmail.trimmingCharacters(in: .whitespacesAndNewlines).contains("@"))
-                        Text(L("This Mac supports Apple Intelligence — skip the trial and run AI on-device for free."))
-                            .font(.caption2).foregroundStyle(.secondary)
-                    }
+                    .disabled(!trimmedSignInEmail.contains("@"))
+                    Text(L("This Mac supports Apple Intelligence — skip the trial and run AI on-device for free."))
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
             }
+        }
+    }
+
+    /// One email field, then the mailed code. Confirming the code binds this
+    /// Mac to the account for that address, or starts a trial for an address
+    /// the server has not seen, so it replaces the separate trial row. The
+    /// code field takes any length and ignores spaces and dashes; the server
+    /// decides whether the code is right.
+    @ViewBuilder
+    private var signInRows: some View {
+        switch license.signInStep {
+        case .email:
+            HStack {
+                TextField(L("Email"), text: $signInEmail)
+                    .textFieldStyle(.roundedBorder)
+                Button {
+                    beginWork(.sendCode)
+                    Task { await finishWork { await license.sendSignInCode(email: trimmedSignInEmail) } }
+                } label: {
+                    workingLabel(L("Send Code"), while: .sendCode)
+                }
+                .disabled(working != nil || !trimmedSignInEmail.contains("@"))
+            }
+            Text(L("A sign-in code is emailed to this address. A new address starts a free trial."))
+                .font(.caption2).foregroundStyle(.secondary)
+        case .code(let email):
+            Text(L("Enter the code sent to \(email)."))
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                TextField(L("Code"), text: $signInCode)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                Button {
+                    beginWork(.signIn)
+                    Task { await finishWork { await signIn(email: email) } }
+                } label: {
+                    workingLabel(L("Sign In"), while: .signIn)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(working != nil || LicenseManager.signInCodeDigits(signInCode).isEmpty)
+            }
+            HStack(spacing: 12) {
+                Button(L("Send a New Code")) {
+                    beginWork(.sendCode)
+                    Task { await finishWork { await license.sendSignInCode(email: email) } }
+                }
+                Button(L("Use a Different Email")) {
+                    signInEmail = email
+                    signInCode = ""
+                    license.changeSignInEmail()
+                }
+            }
+            .buttonStyle(.link)
+            .font(.caption)
+            .disabled(working != nil)
+        }
+    }
+
+    private func signIn(email: String) async {
+        await license.signIn(email: email, code: signInCode)
+        guard license.lastError == nil else { return }
+        signInCode = ""
+        await refreshBalance()
+        #if APP_STORE
+        // A purchase refused before the sign-in is still unfinished. The
+        // window redeems it when the status changes, which a device that
+        // keeps its plan never does.
+        await purchases.redeemUnfinished()
+        #endif
+    }
+
+    /// Shown while the server reports that this device has not confirmed
+    /// the account's email. Until then the server shows it no paid balance,
+    /// so the usage bars below would read as empty.
+    @ViewBuilder
+    private var signInBanner: some View {
+        if needsSignIn, license.signInStep == .email, license.status != .none {
+            Label(L("Confirm your email with a sign-in code to use this account's AI credit on this Mac."), systemImage: "envelope.badge")
+                .font(.callout)
+                .foregroundStyle(.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
         }
     }
 
@@ -593,13 +680,49 @@ struct LicenseView: View {
     private func makeDeletionFlow(_ mode: AccountDeletionFlow.Mode) -> AccountDeletionFlow {
         AccountDeletionFlow(
             mode: mode,
-            email: license.payload?.email ?? "",
+            email: deletionEmail ?? signInCodeEmail ?? license.payload?.email ?? "",
             client: LicenseClient(baseURL: LicenseManager.backendURL()),
             token: { LicenseManager.storedToken() },
             markPending: { [license] purgeAt in license.markPendingDeletion(purgeAt: purgeAt) },
             resync: { [license] in await license.resyncAfterRestoredAccount() },
             isSignedIn: { [license] in license.canSignOut }
         )
+    }
+
+    /// The address on the code step, which is the account a refused
+    /// sign-in names.
+    private var signInCodeEmail: String? {
+        if case .code(let email) = license.signInStep { return email }
+        return nil
+    }
+
+    /// `account_unavailable` is what the sign-in, trial and device lookups
+    /// answer for an account pending deletion, so the line carries the way
+    /// to cancel it, which the footer offers only while signed out. The
+    /// request-code step gets it as well as the code step.
+    @ViewBuilder
+    private func errorLine(_ error: String) -> some View {
+        let offer = accountUnavailableOffer(error: error, step: license.signInStep, typedEmail: signInEmail)
+        HStack(alignment: .firstTextBaseline) {
+            Label(
+                offer?.message ?? licenseErrorMessage(error),
+                systemImage: "exclamationmark.circle"
+            )
+            .font(.callout)
+            .foregroundStyle(.red)
+            // Reported: no way to copy this text to report a bug — Label
+            // isn't selectable by default.
+            .textSelection(.enabled)
+            if let offer {
+                Spacer()
+                Button(L("Cancel a Pending Deletion…")) {
+                    deletionEmail = offer.cancelEmail
+                    deletionMode = .cancel
+                }
+                .controlSize(.small)
+                .disabled(offer.cancelEmail == nil)
+            }
+        }
     }
 
     private var footer: some View {
