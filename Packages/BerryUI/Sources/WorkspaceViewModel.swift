@@ -865,17 +865,25 @@ public final class WorkspaceViewModel {
             try store?.save(profile)
  // Single Keychain write point — only freshly typed secrets
             // are written; empty means "keep what is stored".
+            var allStored = true
             if let dbPassword = secrets.dbPassword {
-                KeychainService.savePassword(dbPassword, kind: .database, profileID: profile.id)
+                allStored = KeychainService.savePassword(dbPassword, kind: .database, profileID: profile.id) && allStored
             }
             if let sshPassword = secrets.sshPassword {
-                KeychainService.savePassword(sshPassword, kind: .ssh, profileID: profile.id)
+                allStored = KeychainService.savePassword(sshPassword, kind: .ssh, profileID: profile.id) && allStored
             }
             if let passphrase = secrets.sshPassphrase {
-                KeychainService.savePassword(passphrase, kind: .sshPassphrase, profileID: profile.id)
+                allStored = KeychainService.savePassword(passphrase, kind: .sshPassphrase, profileID: profile.id) && allStored
             }
             if let apiKey = secrets.elasticsearchAPIKey {
-                KeychainService.savePassword(apiKey, kind: .elasticsearchAPIKey, profileID: profile.id)
+                allStored = KeychainService.savePassword(apiKey, kind: .elasticsearchAPIKey, profileID: profile.id) && allStored
+            }
+            let keychainMessage = L("The connection was saved, but its password could not be stored in the Keychain.")
+            if !allStored {
+                storeError = keychainMessage
+            } else if storeError == keychainMessage {
+                // A later successful save retires the earlier Keychain warning.
+                storeError = nil
             }
             reloadProfiles()
         } catch {

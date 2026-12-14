@@ -85,7 +85,7 @@ struct MigratingKeychainTests {
         #expect(try keychain.read(item) == secret)
 
         #expect(dataProtection.items == [item: secret])
-        #expect(legacy.items.isEmpty)
+        #expect(legacy.items == [item: secret])
         #expect(try keychain.read(item) == secret)
     }
 
@@ -116,8 +116,8 @@ struct MigratingKeychainTests {
         #expect(dataProtection.calls == 3)
     }
 
-    /// The legacy item is deleted only once its copy is stored, and a move
-    /// that failed is tried again on the next read.
+    /// The move never deletes the legacy item, so a refused copy leaves it in
+    /// place and the next read tries the move again.
     @Test func aFailedMoveKeepsTheLegacyItem() throws {
         final class RefusesWrites: KeychainBackend {
             let writes = Mutex(0)
@@ -170,6 +170,83 @@ struct MigratingKeychainTests {
         #expect(dataProtection.items.isEmpty)
         #expect(legacy.items.isEmpty)
         #expect(try keychain.read(item) == nil)
+    }
+
+    /// A backend that holds nothing and refuses every write with a status
+    /// the Security framework can return (`errSecInteractionNotAllowed`).
+    final class RefusesWritesOnly: KeychainBackend {
+        func read(_ item: KeychainItem) throws -> Data? { nil }
+        func write(_ data: Data, to item: KeychainItem) throws { throw KeychainBackendError.unexpectedStatus(-25308) }
+        func delete(_ item: KeychainItem) throws {}
+    }
+
+    /// The routing seen in the system log of a sandboxed, entitled process:
+    /// legacy and data protection calls reach one store. A delete through
+    /// either backend removes what the other wrote.
+    @Test func sharedStoreWriteThenReadReturnsTheValue() throws {
+        let store = MemoryKeychain()
+        let keychain = entitled(store, store)
+
+        try keychain.write(secret, to: item)
+
+        #expect(try keychain.read(item) == secret)
+    }
+
+    @Test func sharedStoreOverwriteReadsBackTheNewValue() throws {
+        let store = MemoryKeychain(items: [item: Data("old".utf8)])
+        let keychain = entitled(store, store)
+
+        try keychain.write(secret, to: item)
+
+        #expect(try keychain.read(item) == secret)
+    }
+
+    @Test func sharedStoreDeleteRemovesTheItem() throws {
+        let store = MemoryKeychain(items: [item: secret])
+        let keychain = entitled(store, store)
+
+        try keychain.delete(item)
+
+        #expect(try keychain.read(item) == nil)
+    }
+
+    /// A refused copy is logged; the value is returned and the legacy item
+    /// is untouched.
+    @Test func aFailedMoveReturnsTheValueAndLeavesTheLegacyItem() throws {
+        let legacy = MemoryKeychain(items: [item: secret])
+        let keychain = entitled(RefusesWritesOnly(), legacy)
+
+        #expect(try keychain.read(item) == secret)
+
+        #expect(legacy.items == [item: secret])
+    }
+
+    /// A successful move keeps the legacy item; reads prefer the data
+    /// protection copy and the next write removes the legacy one.
+    @Test func aMoveLeavesTheLegacyItemUntilTheNextWrite() throws {
+        let dataProtection = MemoryKeychain()
+        let legacy = MemoryKeychain(items: [item: secret])
+        let keychain = entitled(dataProtection, legacy)
+
+        #expect(try keychain.read(item) == secret)
+        #expect(dataProtection.items == [item: secret])
+        #expect(legacy.items == [item: secret])
+
+        let updated = Data("updated".utf8)
+        try keychain.write(updated, to: item)
+
+        #expect(legacy.items.isEmpty)
+        #expect(try keychain.read(item) == updated)
+    }
+
+    /// A refused write throws, and the legacy copy is already gone because
+    /// the delete comes first.
+    @Test func aFailedWriteThrowsAfterTheLegacyDelete() {
+        let legacy = MemoryKeychain(items: [item: Data("old".utf8)])
+        let keychain = entitled(RefusesWritesOnly(), legacy)
+
+        #expect(throws: KeychainBackendError.unexpectedStatus(-25308)) { try keychain.write(secret, to: item) }
+        #expect(legacy.items.isEmpty)
     }
 
     /// The test runner is not signed with the keychain access group, so the

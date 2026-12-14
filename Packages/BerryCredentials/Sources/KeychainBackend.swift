@@ -112,16 +112,31 @@ public struct DataProtectionKeychain: KeychainBackend {
 /// reads every secret exactly as earlier versions did.
 ///
 /// With the entitlement, a read prefers the data protection item. When there
-/// is none, the legacy item is read, copied across and then deleted; it is
-/// deleted only once the copy is stored, so a failure leaves the secret where
-/// it was and the next read tries again. Writes go to the data protection
-/// keychain and drop any legacy copy; deletes remove both.
+/// is none, the legacy item is read and copied to the data protection
+/// keychain. The move never deletes or rewrites the legacy item. Deleting
+/// first opens a window in which neither keychain holds the secret, so a
+/// read in the berrydb-mcp helper or in the app sees nothing stored, and the
+/// app then creates a replacement; a failed restore after such a delete would
+/// lose the secret outright. Leaving the legacy copy is harmless because
+/// reads prefer the data protection item, and the next write or delete
+/// removes the legacy copy. A failed copy is logged and the value is still
+/// returned; the next read tries again.
+///
+/// A write deletes the legacy item and then stores the new value in the data
+/// protection keychain. The legacy delete comes first: a legacy query
+/// carries no data protection attribute, yet in a sandboxed process with the
+/// entitlement macOS was observed (macOS 27.2, system log of a TestFlight
+/// build) to route a legacy `SecItemDelete` to the data protection keychain,
+/// where it removed the item written a moment earlier. Deleting first is
+/// correct whichever keychain a legacy call reaches. The caller holds the
+/// value, so a failed data protection write loses nothing it does not have,
+/// and the write throws so the caller can report it. Deletes remove both.
 ///
 /// An entitled process should never get `errSecMissingEntitlement`. If it
-/// does, it is logged: a read falls back to the legacy item without moving
-/// it, and a write fails rather than putting a new secret where the
-/// berrydb-mcp helper cannot share it. Nothing is remembered, so the next
-/// call asks the data protection keychain again.
+/// does, it is logged: a read falls back to the legacy item, and a write
+/// fails rather than putting a new secret where the berrydb-mcp helper
+/// cannot share it. Nothing is remembered, so the next call asks the data
+/// protection keychain again.
 public final class MigratingKeychain: KeychainBackend {
     /// The access group the app and its helpers are to share, written like
     /// the application group, with the team identifier in front.
@@ -158,7 +173,16 @@ public final class MigratingKeychain: KeychainBackend {
     }
 
     private static func logMissingEntitlement(_ operation: String, _ item: KeychainItem) {
-        log.error("Data protection keychain refused \(operation, privacy: .public) of \(item.service, privacy: .public) with errSecMissingEntitlement despite the keychain access group entitlement")
+        log.error("Data protection keychain refused \(operation, privacy: .public) of \(item.service, privacy: .private) with errSecMissingEntitlement despite the keychain access group entitlement")
+    }
+
+    private static func logFailure(_ operation: String, _ item: KeychainItem, _ error: Error) {
+        let status = (error as? KeychainBackendError)?.status
+        if let status {
+            log.error("Keychain \(operation, privacy: .public) of \(item.service, privacy: .private) failed, status \(status, privacy: .public)")
+        } else {
+            log.error("Keychain \(operation, privacy: .public) of \(item.service, privacy: .private) failed with a non-keychain error")
+        }
     }
 
     public func read(_ item: KeychainItem) throws -> Data? {
@@ -175,24 +199,33 @@ public final class MigratingKeychain: KeychainBackend {
         guard let value = try legacy.read(item) else { return nil }
         do {
             try dataProtection.write(value, to: item)
-            try? legacy.delete(item)
         } catch KeychainBackendError.missingEntitlement {
             Self.logMissingEntitlement("a move", item)
         } catch {
-            // The value is returned anyway; the next read tries the move again.
+            Self.logFailure("move to the data protection keychain", item, error)
         }
         return value
     }
 
     public func write(_ data: Data, to item: KeychainItem) throws {
         guard usesDataProtection else { return try legacy.write(data, to: item) }
+        // The legacy copy goes first because a legacy delete may reach the
+        // data protection keychain; see the type documentation. The caller
+        // holds `data`, so a failure below loses nothing it does not have.
+        do {
+            try legacy.delete(item)
+        } catch {
+            Self.logFailure("legacy delete before a write", item, error)
+        }
         do {
             try dataProtection.write(data, to: item)
         } catch KeychainBackendError.missingEntitlement {
             Self.logMissingEntitlement("a write", item)
             throw KeychainBackendError.missingEntitlement
+        } catch {
+            Self.logFailure("write to the data protection keychain", item, error)
+            throw error
         }
-        try? legacy.delete(item)
     }
 
     public func delete(_ item: KeychainItem) throws {

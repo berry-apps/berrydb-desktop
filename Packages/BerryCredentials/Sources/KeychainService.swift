@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Security
 
 /// The single point of Keychain access in the app.
@@ -12,6 +13,18 @@ public enum KeychainService {
         /// Elasticsearch API-key auth mode — a real second secret shape, not
         /// another `password`-reuse hack like Qdrant's API key.
         case elasticsearchAPIKey = "esapikey"
+    }
+
+    private static let log = Logger(subsystem: "dev.berrydb", category: "keychain")
+
+    /// Logs a failed Keychain call with its status. Only the status and the
+    /// service name (private) are logged, never the secret.
+    private static func logFailure(_ operation: String, service: String, error: Error) {
+        if let error = error as? KeychainBackendError {
+            log.error("Keychain \(operation, privacy: .public) of \(service, privacy: .private) failed, status \(error.status, privacy: .public)")
+        } else {
+            log.error("Keychain \(operation, privacy: .public) of \(service, privacy: .private) failed with a non-keychain error")
+        }
     }
 
     static func service(_ kind: SecretKind, _ profileID: UUID) -> String {
@@ -39,6 +52,7 @@ public enum KeychainService {
         kind: SecretKind = .database,
         profileID: UUID
     ) -> String? {
+        // `readData` has already logged the failure.
         guard let data = try? readData(service: service(kind, profileID)) else { return nil }
         return String(data: data, encoding: .utf8)
     }
@@ -47,7 +61,13 @@ public enum KeychainService {
     /// is nil for every existing password item; only the MCP keys set it.
     @discardableResult
     static func saveData(_ data: Data, service: String, account: String? = nil) -> Bool {
-        (try? MigratingKeychain.standard.write(data, to: KeychainItem(service: service, account: account))) != nil
+        do {
+            try MigratingKeychain.standard.write(data, to: KeychainItem(service: service, account: account))
+            return true
+        } catch {
+            logFailure("save", service: service, error: error)
+            return false
+        }
     }
 
     /// Reads raw bytes stored under `service` (and `account`, when given).
@@ -58,6 +78,7 @@ public enum KeychainService {
         do {
             return try MigratingKeychain.standard.read(KeychainItem(service: service, account: account))
         } catch let error as KeychainBackendError {
+            logFailure("read", service: service, error: error)
             throw ReadFailure.unexpectedStatus(error.status)
         }
     }
@@ -65,7 +86,12 @@ public enum KeychainService {
     /// Deleting a profile must also delete its secrets — no orphaned entries.
     public static func deleteSecrets(profileID: UUID) {
         for kind in SecretKind.allCases {
-            try? MigratingKeychain.standard.delete(KeychainItem(service: service(kind, profileID)))
+            let service = service(kind, profileID)
+            do {
+                try MigratingKeychain.standard.delete(KeychainItem(service: service))
+            } catch {
+                logFailure("delete", service: service, error: error)
+            }
         }
     }
 }
