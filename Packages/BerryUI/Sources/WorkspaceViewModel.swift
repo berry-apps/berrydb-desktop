@@ -878,8 +878,12 @@ public final class WorkspaceViewModel {
             if let apiKey = secrets.elasticsearchAPIKey {
                 allStored = KeychainService.savePassword(apiKey, kind: .elasticsearchAPIKey, profileID: profile.id) && allStored
             }
+            let keychainMessage = L("The connection was saved, but its password could not be stored in the Keychain.")
             if !allStored {
-                storeError = L("The connection was saved, but its password could not be stored in the Keychain.")
+                storeError = keychainMessage
+            } else if storeError == keychainMessage {
+                // A later successful save retires the earlier Keychain warning.
+                storeError = nil
             }
             reloadProfiles()
         } catch {
