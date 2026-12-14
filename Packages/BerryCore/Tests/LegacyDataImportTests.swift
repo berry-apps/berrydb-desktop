@@ -21,37 +21,42 @@ struct LegacyDataImportTests {
     // MARK: Offer decision
 
     @Test func aRecordedOfferIsShown() {
-        #expect(LegacyDataImport.shouldOffer(Self.state(offerRecorded: true, profileCount: 3)))
+        #expect(LegacyDataImport.offer(Self.state(offerRecorded: true, profileCount: 3)) == .chooseFolder)
     }
 
     /// Builds before the offer marker existed left only the migration
     /// marker and an empty store.
     @Test func anEmptyMigratedStoreIsOfferedTheImportWithoutTheMarker() {
-        #expect(LegacyDataImport.shouldOffer(Self.state()))
-        #expect(!LegacyDataImport.shouldOffer(Self.state(profileCount: 1)))
+        #expect(LegacyDataImport.offer(Self.state()) == .chooseFolder)
+        #expect(LegacyDataImport.offer(Self.state(profileCount: 1)) == .none)
     }
 
     @Test func noOfferOutsideTheSandbox() {
-        #expect(!LegacyDataImport.shouldOffer(Self.state(sandboxed: false, offerRecorded: true)))
+        #expect(LegacyDataImport.offer(Self.state(sandboxed: false, offerRecorded: true)) == .none)
     }
 
     /// Before the migration finishes the app still runs on the old folder.
     @Test func noOfferBeforeTheMigrationFinished() {
-        #expect(!LegacyDataImport.shouldOffer(Self.state(migrated: false, offerRecorded: true)))
+        #expect(LegacyDataImport.offer(Self.state(migrated: false, offerRecorded: true)) == .none)
     }
 
     @Test func noOfferOnceDeclined() {
-        #expect(!LegacyDataImport.shouldOffer(Self.state(offerRecorded: true, declined: true)))
+        #expect(LegacyDataImport.offer(Self.state(offerRecorded: true, declined: true)) == .none)
     }
 
-    @Test func noOfferWhileARequestWaits() {
-        #expect(!LegacyDataImport.shouldOffer(Self.state(offerRecorded: true, requestPending: true)))
+    /// A chosen folder that a launch did not import, because another
+    /// instance was running or the attempt failed, is reported instead of
+    /// leaving the window on an empty store.
+    @Test func aWaitingRequestIsReported() {
+        #expect(LegacyDataImport.offer(Self.state(offerRecorded: true, requestPending: true)) == .requestWaiting)
+        #expect(LegacyDataImport.offer(Self.state(declined: true, requestPending: true, profileCount: 2)) == .requestWaiting)
+        #expect(LegacyDataImport.offer(Self.state(sandboxed: false, requestPending: true)) == .none)
     }
 
     /// A store that did not open has an unknown number of profiles, and the
     /// window already reports the failure.
     @Test func noOfferWhenTheStoreDidNotOpen() {
-        #expect(!LegacyDataImport.shouldOffer(Self.state(offerRecorded: true, storeOpened: false)))
+        #expect(LegacyDataImport.offer(Self.state(offerRecorded: true, storeOpened: false)) == .none)
     }
 
     // MARK: Requests
@@ -111,6 +116,7 @@ struct LegacyDataImportTests {
         let folders = try Folders()
         try LegacyDataImport.saveRequest(bookmark: folders.bookmark, in: folders.target)
         #expect(folders.state().requestPending)
+        #expect(LegacyDataImport.hasPendingWork(in: folders.target))
         var accessStopped = false
 
         let outcome = LegacyDataImport.runPendingRequest(
@@ -146,7 +152,7 @@ struct LegacyDataImportTests {
         #expect(!state.requestPending)
         #expect(state.offerRecorded)
         #expect(LegacyDataImport.lastImportFailed(in: folders.target))
-        #expect(LegacyDataImport.shouldOffer(state))
+        #expect(LegacyDataImport.offer(state) == .chooseFolder)
     }
 
     /// A folder that cannot be opened again fails the same way every time.
@@ -162,6 +168,7 @@ struct LegacyDataImportTests {
         #expect(!folders.state().requestPending)
         #expect(LegacyDataImport.lastImportFailed(in: folders.target))
         #expect(folders.text("store.sqlite") == "group store")
+        #expect(!LegacyDataImport.hasPendingWork(in: folders.target))
     }
 
     @Test func aFolderThatLostItsStoreIsDroppedAtOnce() throws {
@@ -191,7 +198,7 @@ struct LegacyDataImportTests {
         let folders = try Folders()
         LegacyDataImport.decline(in: folders.target)
         #expect(folders.state().declined)
-        #expect(!LegacyDataImport.shouldOffer(folders.state()))
+        #expect(LegacyDataImport.offer(folders.state()) == .none)
     }
 
     /// Tests run unsandboxed, where there is nothing to import.

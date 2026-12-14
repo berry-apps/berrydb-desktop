@@ -970,3 +970,4 @@
 "Choose the BerryDB data folder of an earlier version." = "Chọn thư mục dữ liệu BerryDB của phiên bản trước.";
 "This folder has no store.sqlite file. Choose the BerryDB folder in Library/Application Support." = "Thư mục này không có tệp store.sqlite. Chọn thư mục BerryDB trong Library/Application Support.";
 "The folder could not be kept for the import. Choose it again." = "Không lưu được thư mục để nhập. Chọn lại thư mục.";
+"The import has not run yet. Quit every copy of BerryDB, then open BerryDB again." = "Dữ liệu chưa được nhập. Thoát mọi bản BerryDB đang chạy rồi mở lại BerryDB.";

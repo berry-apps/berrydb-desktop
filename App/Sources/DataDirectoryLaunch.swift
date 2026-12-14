@@ -13,8 +13,9 @@ enum DataDirectoryLaunch {
     /// Runs synchronously at the start of `BerryDBApp.init()`: the workspace
     /// opens the store when the scene body is first evaluated, and the relay
     /// and the settings panes open it later still. Once the migration is
-    /// done, the cost of a launch is one entitlement check and one file
-    /// lookup. A build without the application-groups entitlement has no
+    /// done, the cost of a launch is three entitlement checks and three file
+    /// lookups: the migration marker, and the import request and plan of a
+    /// sandboxed build. A build without the application-groups entitlement has no
     /// group container and keeps its data in Application Support.
     static func migrate() {
         // `DataDirectory.current()` keeps its first answer for the process,
@@ -31,10 +32,10 @@ enum DataDirectoryLaunch {
             if case .migrated(let movedAside) = outcome, !movedAside.isEmpty {
                 log.notice("Data migration moved the group container's earlier copies aside as .<name>.pre-migration: \(movedAside.joined(separator: ", "), privacy: .public)")
             }
-            if outcome == .nothingToMigrate, let folder = LegacyDataImport.folder() {
-                LegacyDataImport.recordOffer(in: folder)
+            if let folder = LegacyDataImport.folder() {
+                if outcome == .nothingToMigrate { LegacyDataImport.recordOffer(in: folder) }
+                if LegacyDataImport.hasPendingWork(in: folder) { importRequestedFolder(into: folder) }
             }
-            if let folder = LegacyDataImport.folder() { importRequestedFolder(into: folder) }
         } catch {
             // `DataDirectory.current()` answers the legacy folder until the
             // migration finishes, so this launch runs on the data where it is

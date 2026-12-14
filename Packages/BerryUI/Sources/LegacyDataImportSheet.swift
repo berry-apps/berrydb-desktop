@@ -28,7 +28,7 @@ struct LegacyDataImportPresenter: ViewModifier {
                 let state = LegacyDataImport.offerState(
                     in: folder, storeOpened: viewModel.store != nil, profileCount: viewModel.profiles.count
                 )
-                guard LegacyDataImport.shouldOffer(state) else { return }
+                guard LegacyDataImport.offer(state) != .none else { return }
                 Self.offeredThisLaunch = true
                 offeredAtLaunch = true
                 isPresented = true
@@ -46,11 +46,16 @@ struct LegacyDataImportSheet: View {
     let offeredAtLaunch: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var problem: String?
-    @State private var readyToQuit = false
+    @State private var readyToQuit: Bool
+    /// The sheet opened on a request an earlier launch saved but did not
+    /// import.
+    private let requestWaiting: Bool
 
     init(folder: URL, offeredAtLaunch: Bool) {
         self.folder = folder
         self.offeredAtLaunch = offeredAtLaunch
+        requestWaiting = LegacyDataImport.requestPending(in: folder)
+        _readyToQuit = State(initialValue: requestWaiting)
         _problem = State(initialValue: LegacyDataImport.lastImportFailed(in: folder)
             ? L("The last import did not complete. Choose the folder again.") : nil)
     }
@@ -59,7 +64,9 @@ struct LegacyDataImportSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(L("Import Data from an Earlier Version"))
                 .font(.headline)
-            if readyToQuit {
+            if readyToQuit && requestWaiting {
+                Text(L("The import has not run yet. Quit every copy of BerryDB, then open BerryDB again."))
+            } else if readyToQuit {
                 Text(L("BerryDB quits to import the data. Open BerryDB again to finish."))
             } else {
                 Text(L("Connections from an earlier version of BerryDB may still be in its old data folder. Choose that folder to import them."))

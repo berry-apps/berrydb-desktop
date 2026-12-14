@@ -63,7 +63,17 @@ public enum LegacyDataImport {
         }
     }
 
-    /// Whether the window offers the import when it appears.
+    public enum Offer: Equatable, Sendable {
+        case none
+        /// Ask for the earlier version's folder.
+        case chooseFolder
+        /// A folder was chosen but has not been imported yet, for example
+        /// because another instance was still running at launch. Without
+        /// saying so the window would show the empty store and nothing else.
+        case requestWaiting
+    }
+
+    /// What the window shows when it appears.
     ///
     /// A store with no connection profiles is offered the import even
     /// without the offer marker: builds before this one wrote the migration
@@ -71,11 +81,21 @@ public enum LegacyDataImport {
     /// store to show for it. A user who never had an earlier version is
     /// asked too, until a connection exists or "Don't Ask Again" is chosen;
     /// the sandbox cannot look for the old folder to tell the two apart.
-    public static func shouldOffer(_ state: OfferState) -> Bool {
-        guard state.sandboxed, state.migrated, state.storeOpened, !state.declined, !state.requestPending else {
-            return false
-        }
-        return state.offerRecorded || state.profileCount == 0
+    public static func offer(_ state: OfferState) -> Offer {
+        guard state.sandboxed, state.migrated else { return .none }
+        if state.requestPending { return .requestWaiting }
+        guard state.storeOpened, !state.declined else { return .none }
+        return state.offerRecorded || state.profileCount == 0 ? .chooseFolder : .none
+    }
+
+    /// Whether a launch has an import to carry out or finish, so the check
+    /// for other running instances is made only then.
+    public static func hasPendingWork(in folder: URL) -> Bool {
+        exists(requestFileName, in: folder) || exists(DataDirectoryMigration.importInProgressMarkerName, in: folder)
+    }
+
+    public static func requestPending(in folder: URL) -> Bool {
+        exists(requestFileName, in: folder)
     }
 
     /// The group container when this process can import into it: sandboxed
