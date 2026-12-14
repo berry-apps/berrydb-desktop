@@ -13,7 +13,7 @@ enum DataDirectoryLaunch {
     /// Runs synchronously at the start of `BerryDBApp.init()`: the workspace
     /// opens the store when the scene body is first evaluated, and the relay
     /// and the settings panes open it later still. Once the migration is
-    /// done, the cost of a launch is three entitlement checks and three file
+    /// done, the cost of a launch is two entitlement checks and three file
     /// lookups: the migration marker, and the import request and plan of a
     /// sandboxed build. A build without the application-groups entitlement has no
     /// group container and keeps its data in Application Support.
@@ -32,9 +32,12 @@ enum DataDirectoryLaunch {
             if case .migrated(let movedAside) = outcome, !movedAside.isEmpty {
                 log.notice("Data migration moved the group container's earlier copies aside as .<name>.pre-migration: \(movedAside.joined(separator: ", "), privacy: .public)")
             }
-            if let folder = LegacyDataImport.folder() {
-                if outcome == .nothingToMigrate { LegacyDataImport.recordOffer(in: folder) }
-                if LegacyDataImport.hasPendingWork(in: folder) { importRequestedFolder(into: folder) }
+            // The import is for sandboxed builds, which cannot read the home
+            // folder's Application Support; `group` is the folder
+            // `LegacyDataImport.folder()` answers there.
+            if AppGroup.isSandboxed() {
+                if outcome == .nothingToMigrate { LegacyDataImport.recordOffer(in: group) }
+                if LegacyDataImport.hasPendingWork(in: group) { importRequestedFolder(into: group) }
             }
         } catch {
             // `DataDirectory.current()` answers the legacy folder until the
@@ -49,30 +52,38 @@ enum DataDirectoryLaunch {
     /// which saved it as a bookmark and quit, so that no store is open.
     ///
     /// Another running instance may still have the store open: one that is
-    /// quitting keeps it for up to 3 seconds while its sessions close. The
+    /// quitting keeps it for up to 3 seconds while its sessions close, and a
+    /// second copy of the app installed elsewhere can run beside this one.
+    /// `runPendingRequest` asks once it holds the import lock, and the
     /// import then waits for a later launch rather than replace files under
-    /// an open connection.
+    /// an open connection. Returning only after that lock was released is
+    /// what keeps this instance from opening the store while another one
+    /// imports.
     private static func importRequestedFolder(into folder: URL) {
         let ownID = ProcessInfo.processInfo.processIdentifier
-        if let bundleID = Bundle.main.bundleIdentifier,
-           NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-               .contains(where: { $0.processIdentifier != ownID }) {
-            log.notice("Another instance of the app is running; the data import waits for the next launch")
-            return
-        }
+        let bundleID = Bundle.main.bundleIdentifier
         let outcome = LegacyDataImport.runPendingRequest(
             in: folder,
+            otherInstanceRunning: {
+                guard let bundleID else { return false }
+                return NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                    .contains { $0.processIdentifier != ownID }
+            },
             open: { bookmark in
                 var isStale = false
                 let url = try URL(
                     resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI],
                     relativeTo: nil, bookmarkDataIsStale: &isStale
                 )
-                // A stale bookmark still resolves; it is used once and then
-                // removed, so it is not renewed.
+                // Resolution succeeds for stale data too, and reports it so
+                // that a new bookmark can be made from the URL
+                // (https://developer.apple.com/documentation/foundation/url/init(resolvingbookmarkdata:options:relativeto:bookmarkdataisstale:)).
+                // This one is used once and then removed, so it is not
+                // renewed.
                 guard url.startAccessingSecurityScopedResource() else { throw CocoaError(.fileReadNoPermission) }
                 return (url, { url.stopAccessingSecurityScopedResource() })
             },
+            checkStore: DataDirectoryMigration.quickCheck,
             copyStore: BerryStore.copyStore(from:to:)
         )
         if case .imported(let movedAside) = outcome {

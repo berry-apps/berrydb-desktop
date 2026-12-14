@@ -2,6 +2,7 @@ import BerryAppGroup
 import Darwin
 import Foundation
 import os
+import SQLite3
 
 /// Copies the app's data from `Application Support/BerryDB` into the
 /// application group container, once, before anything opens the store.
@@ -205,6 +206,8 @@ public enum DataDirectoryMigration {
         case sameFolder
         /// `.importing-from-earlier-version` exists but cannot be read.
         case unreadablePlan
+        /// SQLite's `quick_check` did not answer `ok` for the copied store.
+        case damagedStore
     }
 
     /// Present from the moment every item of an import has been copied into
@@ -251,22 +254,81 @@ public enum DataDirectoryMigration {
     /// copied byte for byte into the target, and `copyStore` reads that
     /// copy.
     ///
+    /// - Parameter checkStore: throws if the copied store is damaged, before
+    ///   anything in the target moves. The app passes `quickCheck`.
     /// - Returns: the items that were in the target, each now renamed to
     ///   `.<name>.pre-import`.
     public static func importFolder(
-        _ source: URL, into target: URL, copyStore: (URL, URL) throws -> Void
+        _ source: URL, into target: URL, checkStore: (URL) throws -> Void, copyStore: (URL, URL) throws -> Void
+    ) throws -> [String] {
+        try withImportLock(in: target) {
+            try importFolderLocked(source, into: target, checkStore: checkStore, copyStore: copyStore)
+        }
+    }
+
+    /// Runs `body` holding the lock the migration and every import take, so
+    /// that a second instance of the app launched meanwhile waits for an
+    /// import to finish before it goes on to open the store.
+    public static func withImportLock<T>(in target: URL, _ body: () throws -> T) throws -> T {
+        try createOwnerOnlyFolder(target)
+        return try withExclusiveLock(target.appendingPathComponent(lockFileName), body)
+    }
+
+    /// `importFolder` for a caller that holds the lock already. `flock`
+    /// locks belong to an open file, so taking it again on a second
+    /// descriptor in the same process would wait forever.
+    static func importFolderLocked(
+        _ source: URL, into target: URL, checkStore: (URL) throws -> Void, copyStore: (URL, URL) throws -> Void
     ) throws -> [String] {
         if source.standardizedFileURL.resolvingSymlinksInPath() == target.standardizedFileURL.resolvingSymlinksInPath() {
             throw ImportError.sameFolder
         }
         guard exists(source.appendingPathComponent(storeFileName)) else { throw ImportError.noStore }
-        try createOwnerOnlyFolder(target)
-        return try withExclusiveLock(target.appendingPathComponent(lockFileName)) {
-            // An earlier import that stopped part-way is finished first; its
-            // copies are complete and a new set would only replace them.
-            if let movedAside = try finishImport(in: target) { return movedAside }
-            return try importItems(from: source, into: target, copyStore: copyStore)
-        }
+        // An earlier import that stopped part-way is finished first; its
+        // copies are complete and a new set would only replace them.
+        if let movedAside = try finishImport(in: target) { return movedAside }
+        return try importItems(from: source, into: target, checkStore: checkStore, copyStore: copyStore)
+    }
+
+    /// Runs SQLite's `quick_check` on a store and throws unless it answers
+    /// `ok`. A byte copy of a store and its log taken while another process
+    /// wrote to them can pair a main file and a log from different moments;
+    /// the check catches the damage that leaves in the database structure
+    /// (https://www.sqlite.org/pragma.html#pragma_quick_check).
+    ///
+    /// The store is opened read-write with `query_only`, because the system
+    /// SQLite refuses a read-only open of a WAL-mode file that has no `-shm`
+    /// beside it (observed on macOS 27.2, see `BerryStore.copyStore`). The
+    /// system SQLite also keeps a WAL store's `-wal` and `-shm` after the
+    /// last connection closes (observed on macOS 27.2); turning
+    /// `SQLITE_FCNTL_PERSIST_WAL` off for this connection makes the close
+    /// remove them, so the copy is renamed into place without sidecars
+    /// (https://www.sqlite.org/c3ref/c_fcntl_begin_atomic_write.html#sqlitefcntlpersistwal).
+    public static func quickCheck(_ store: URL) throws {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(store.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
+              sqlite3_exec(db, "PRAGMA query_only = 1", nil, nil, nil) == SQLITE_OK
+        else { throw ImportError.damagedStore }
+        var keepLog: Int32 = 0
+        sqlite3_file_control(db, "main", SQLITE_FCNTL_PERSIST_WAL, &keepLog)
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(db, "PRAGMA quick_check", -1, &statement, nil) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW,
+              let answer = sqlite3_column_text(statement, 0),
+              String(cString: answer) == "ok"
+        else { throw ImportError.damagedStore }
+    }
+
+    /// Removes the copies of an import that stopped before its plan was
+    /// recorded. They belong to no plan, so nothing would use them, and a
+    /// copy of the backups folder can be large. Copies a plan lists are
+    /// kept: they are all that can finish it. Call with the lock held.
+    static func removeImportLeftovers(in target: URL) {
+        guard !exists(target.appendingPathComponent(importInProgressMarkerName)) else { return }
+        for name in itemNames { try? removeItem(target.appendingPathComponent(importTemporaryName(for: name))) }
+        try? removeItem(target.appendingPathComponent(storeSnapshotName))
     }
 
     /// Finishes an import that stopped after its plan was recorded. Returns
@@ -280,7 +342,7 @@ public enum DataDirectoryMigration {
     }
 
     private static func importItems(
-        from source: URL, into target: URL, copyStore: (URL, URL) throws -> Void
+        from source: URL, into target: URL, checkStore: (URL) throws -> Void, copyStore: (URL, URL) throws -> Void
     ) throws -> [String] {
         let snapshot = target.appendingPathComponent(storeSnapshotName)
         // Copies a crash left behind belong to no plan.
@@ -297,6 +359,7 @@ public enum DataDirectoryMigration {
                     from = snapshot
                 }
                 try copyCompleteItem(name, from: from, to: temporary, copyStore: copyStore)
+                if name == storeFileName { try checkStore(temporary) }
             }
             try removeItem(snapshot)
         } catch {
@@ -328,8 +391,8 @@ public enum DataDirectoryMigration {
     }
 
     /// Renames every copy the plan lists into place, moving what is there
-    /// aside first, then removes the plan.
-    private static func finishImport(in target: URL) throws -> [String]? {
+    /// aside first, then removes the plan. Call with the lock held.
+    static func finishImport(in target: URL) throws -> [String]? {
         let planURL = target.appendingPathComponent(importInProgressMarkerName)
         guard exists(planURL) else { return nil }
         guard let data = try? Data(contentsOf: planURL),
@@ -339,6 +402,31 @@ public enum DataDirectoryMigration {
             throw ImportError.unreadablePlan
         }
 
+        do {
+            try renameIntoPlace(plan, in: target)
+        } catch {
+            // A rename that failed after a store moved aside but before its
+            // log followed would leave the log beside the store's old name,
+            // where the store this launch creates would replay it. The logs
+            // follow their stores now rather than at the next launch.
+            for (name, aside) in plan.movedAside {
+                try? completeInterruptedMove(target.appendingPathComponent(name), to: target.appendingPathComponent(aside))
+            }
+            throw error
+        }
+
+        try sync(target, full: true)
+        let marker = target.appendingPathComponent(DataDirectory.migrationMarkerName)
+        if !exists(marker) {
+            try writeOwnerOnly(Data(), to: marker)
+            try sync(target, full: true)
+        }
+        try FileManager.default.removeItem(at: planURL)
+        try sync(target, full: true)
+        return itemNames.filter { plan.movedAside[$0] != nil }
+    }
+
+    private static func renameIntoPlace(_ plan: ImportPlan, in target: URL) throws {
         for name in plan.imported {
             let destination = target.appendingPathComponent(name)
             let temporary = target.appendingPathComponent(importTemporaryName(for: name))
@@ -359,16 +447,6 @@ public enum DataDirectoryMigration {
             }
             try FileManager.default.moveItem(at: temporary, to: destination)
         }
-
-        try sync(target, full: true)
-        let marker = target.appendingPathComponent(DataDirectory.migrationMarkerName)
-        if !exists(marker) {
-            try writeOwnerOnly(Data(), to: marker)
-            try sync(target, full: true)
-        }
-        try FileManager.default.removeItem(at: planURL)
-        try sync(target, full: true)
-        return itemNames.filter { plan.movedAside[$0] != nil }
     }
 
     /// Copies one item to `temporary`, owner-only and synced, ready to be

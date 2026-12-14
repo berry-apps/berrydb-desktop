@@ -153,14 +153,25 @@ public enum LegacyDataImport {
     public enum RequestOutcome: Equatable, Sendable {
         case noRequest
         case imported(movedAside: [String])
+        /// Another instance of the app is running and may have the store
+        /// open; the request waits for a later launch, and no failure is
+        /// counted.
+        case deferred
         /// The request stays for the next launch.
         case willRetry(attempt: Int)
-        /// The request was dropped and the import is offered again.
+        /// The request was dropped.
         case abandoned
     }
 
     /// Imports the requested folder, if any. Runs before anything opens
     /// the store.
+    ///
+    /// Everything happens under `DataDirectoryMigration`'s lock. A second
+    /// instance launched meanwhile waits there, so it opens the store only
+    /// after the import is over, and then finds the request gone instead of
+    /// importing again and moving the first instance's open store aside.
+    /// Other instances are looked for only once the lock is held: one that
+    /// is running may have the store open, and nothing moves under it.
     ///
     /// An import that stopped part-way is finished first, from its copies,
     /// whether or not the request can still be read. On failure the data
@@ -169,23 +180,58 @@ public enum LegacyDataImport {
     /// retry would find the same; any other failure is retried on the next
     /// launch, up to `maximumAttempts`.
     ///
-    /// - Parameter open: resolves the bookmark and starts access to the
-    ///   folder; returns the folder and a closure that ends the access.
+    /// - Parameters:
+    ///   - otherInstanceRunning: whether another process of the app runs.
+    ///   - open: resolves the bookmark and starts access to the folder;
+    ///     returns the folder and a closure that ends the access.
+    ///   - checkStore: see `DataDirectoryMigration.importFolder`.
     public static func runPendingRequest(
         in target: URL,
+        otherInstanceRunning: () -> Bool,
         open: (Data) throws -> (folder: URL, stopAccess: () -> Void),
+        checkStore: (URL) throws -> Void,
         copyStore: (URL, URL) throws -> Void
     ) -> RequestOutcome {
-        let request = target.appendingPathComponent(requestFileName)
         do {
-            if let movedAside = try DataDirectoryMigration.resumeImportIfNeeded(in: target) {
+            return try DataDirectoryMigration.withImportLock(in: target) {
+                runLocked(
+                    in: target, otherInstanceRunning: otherInstanceRunning, open: open, checkStore: checkStore,
+                    copyStore: copyStore
+                )
+            }
+        } catch {
+            // Only taking the lock can throw here; nothing has moved.
+            log.error("The data import could not take its lock: \(error.localizedDescription)")
+            return .deferred
+        }
+    }
+
+    private static func runLocked(
+        in target: URL,
+        otherInstanceRunning: () -> Bool,
+        open: (Data) throws -> (folder: URL, stopAccess: () -> Void),
+        checkStore: (URL) throws -> Void,
+        copyStore: (URL, URL) throws -> Void
+    ) -> RequestOutcome {
+        // Read again under the lock: an instance that held it before this
+        // one may have finished the import and removed both.
+        let bookmark = try? Data(contentsOf: target.appendingPathComponent(requestFileName))
+        let unfinished = exists(DataDirectoryMigration.importInProgressMarkerName, in: target)
+        guard bookmark != nil || unfinished else { return .noRequest }
+        if otherInstanceRunning() {
+            log.notice("Another instance of the app is running; the data import waits for a later launch")
+            return .deferred
+        }
+
+        do {
+            if let movedAside = try DataDirectoryMigration.finishImport(in: target) {
                 finish(in: target)
                 return .imported(movedAside: movedAside)
             }
         } catch {
             return failed(in: target, error: error)
         }
-        guard let bookmark = try? Data(contentsOf: request) else { return .noRequest }
+        guard let bookmark else { return .noRequest }
 
         let source: URL
         let stopAccess: () -> Void
@@ -197,7 +243,9 @@ public enum LegacyDataImport {
         }
         defer { stopAccess() }
         do {
-            let movedAside = try DataDirectoryMigration.importFolder(source, into: target, copyStore: copyStore)
+            let movedAside = try DataDirectoryMigration.importFolderLocked(
+                source, into: target, checkStore: checkStore, copyStore: copyStore
+            )
             finish(in: target)
             return .imported(movedAside: movedAside)
         } catch DataDirectoryMigration.ImportError.noStore, DataDirectoryMigration.ImportError.sameFolder {
@@ -224,13 +272,24 @@ public enum LegacyDataImport {
         return .willRetry(attempt: attempt)
     }
 
-    /// Drops the request and records the failure, and lets the offer
-    /// appear once more to say the import did not complete.
+    /// Drops the request, removes copies no plan needs, and records the
+    /// failure so the sheet says the import did not complete.
+    ///
+    /// The automatic offer is re-armed only while the count is below the
+    /// limit, which is once per request. An unfinished import whose plan
+    /// cannot be read or whose renames keep failing stays pending, and
+    /// fails again on every launch; re-arming each time would show the
+    /// sheet on every launch, and choosing a folder again cannot help while
+    /// that plan remains.
     private static func abandon(in target: URL) -> RequestOutcome {
+        let rearm = failureCount(in: target) < maximumAttempts
         cancelRequest(in: target)
+        DataDirectoryMigration.removeImportLeftovers(in: target)
         write(Data("\(maximumAttempts)".utf8), named: failureCountFileName, in: target)
-        recordOffer(in: target)
-        try? FileManager.default.removeItem(at: target.appendingPathComponent(offerShownMarkerName))
+        if rearm {
+            recordOffer(in: target)
+            try? FileManager.default.removeItem(at: target.appendingPathComponent(offerShownMarkerName))
+        }
         return .abandoned
     }
 

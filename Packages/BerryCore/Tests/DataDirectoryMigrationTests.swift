@@ -1,6 +1,7 @@
 import BerryAppGroup
 @testable import BerryCore
 import Foundation
+import SQLite3
 import Synchronization
 import Testing
 
@@ -85,6 +86,10 @@ struct DataDirectoryMigrationTests {
     }
 
     private struct Interrupted: Error {}
+
+    /// The stores in these tests are text, not SQLite files; the check the
+    /// app runs is tested on real stores below.
+    private static func noCheck(_: URL) throws {}
 
     @Test func migrationCopiesEveryFileAndKeepsLegacy() throws {
         let sandbox = try Sandbox()
@@ -477,7 +482,7 @@ struct DataDirectoryMigrationTests {
         let sourceBefore = try sandbox.allPaths(in: sandbox.legacy)
         var storeSources: [URL] = []
 
-        let movedAside = try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target) { source, destination in
+        let movedAside = try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck) { source, destination in
             storeSources.append(source)
             // The backup reads the log as well as the main file.
             #expect(FileManager.default.fileExists(atPath: source.path + "-wal"))
@@ -513,7 +518,7 @@ struct DataDirectoryMigrationTests {
         try sandbox.populateLegacy()
         try Self.populateNewInstall(sandbox)
 
-        _ = try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, copyStore: Self.byteCopy)
+        _ = try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck, copyStore: Self.byteCopy)
 
         for path in Self.legacyPaths {
             let attributes = try FileManager.default.attributesOfItem(
@@ -533,7 +538,7 @@ struct DataDirectoryMigrationTests {
         let targetBefore = try sandbox.allPaths(in: sandbox.target)
 
         #expect(throws: DataDirectoryMigration.ImportError.noStore) {
-            try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, copyStore: Self.byteCopy)
+            try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck, copyStore: Self.byteCopy)
         }
         #expect(try sandbox.allPaths(in: sandbox.target) == targetBefore)
         #expect(sandbox.text("store.sqlite", in: sandbox.target) == "group store")
@@ -544,7 +549,7 @@ struct DataDirectoryMigrationTests {
         try Self.populateNewInstall(sandbox)
 
         #expect(throws: DataDirectoryMigration.ImportError.sameFolder) {
-            try DataDirectoryMigration.importFolder(sandbox.target, into: sandbox.target, copyStore: Self.byteCopy)
+            try DataDirectoryMigration.importFolder(sandbox.target, into: sandbox.target, checkStore: Self.noCheck, copyStore: Self.byteCopy)
         }
         #expect(sandbox.text("store.sqlite", in: sandbox.target) == "group store")
     }
@@ -559,7 +564,7 @@ struct DataDirectoryMigrationTests {
         let targetBefore = try sandbox.allPaths(in: sandbox.target)
 
         #expect(throws: Interrupted.self) {
-            try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target) { _, destination in
+            try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck) { _, destination in
                 try Data("sto".utf8).write(to: destination)
                 throw Interrupted()
             }
@@ -568,7 +573,7 @@ struct DataDirectoryMigrationTests {
         #expect(sandbox.text("store.sqlite", in: sandbox.target) == "group store")
         #expect(try DataDirectoryMigration.resumeImportIfNeeded(in: sandbox.target) == nil)
 
-        let movedAside = try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, copyStore: Self.byteCopy)
+        let movedAside = try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck, copyStore: Self.byteCopy)
 
         #expect(movedAside == ["known_hosts", "store.sqlite"])
         #expect(sandbox.text("store.sqlite", in: sandbox.target) == "store")
@@ -637,12 +642,51 @@ struct DataDirectoryMigrationTests {
         try sandbox.populateLegacy()
         try Self.populateNewInstall(sandbox)
 
-        _ = try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, copyStore: Self.byteCopy)
+        _ = try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck, copyStore: Self.byteCopy)
         let outcome = try DataDirectoryMigration.runIfNeeded(
             legacy: sandbox.root.appendingPathComponent("missing"), target: sandbox.target, copyStore: Self.byteCopy
         )
 
         #expect(outcome == .alreadyMigrated)
         #expect(sandbox.text("store.sqlite", in: sandbox.target) == "store")
+    }
+
+    /// A store that SQLite reports as damaged, such as one copied while an
+    /// older version was writing to it, does not replace the store in use.
+    @Test func aDamagedImportedStoreIsRejected() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+        try Self.populateNewInstall(sandbox)
+        let targetBefore = try sandbox.allPaths(in: sandbox.target)
+
+        #expect(throws: (any Error).self) {
+            try DataDirectoryMigration.importFolder(
+                sandbox.legacy, into: sandbox.target, checkStore: DataDirectoryMigration.quickCheck
+            ) { _, destination in
+                try Data(repeating: 0x5A, count: 8192).write(to: destination)
+            }
+        }
+        #expect(try sandbox.allPaths(in: sandbox.target) == targetBefore)
+        #expect(sandbox.text("store.sqlite", in: sandbox.target) == "group store")
+    }
+
+    @Test func aSoundStorePassesTheCheck() throws {
+        let sandbox = try Sandbox()
+        let store = sandbox.root.appendingPathComponent("sound.sqlite")
+        var db: OpaquePointer?
+        #expect(sqlite3_open(store.path, &db) == SQLITE_OK)
+        #expect(sqlite3_exec(db, "PRAGMA journal_mode=WAL; CREATE TABLE t(x); INSERT INTO t VALUES (1);", nil, nil, nil) == SQLITE_OK)
+        // A WAL store without its sidecars, as a clean close leaves it on a
+        // SQLite that does not keep them.
+        var keepLog: Int32 = 0
+        sqlite3_file_control(db, "main", SQLITE_FCNTL_PERSIST_WAL, &keepLog)
+        sqlite3_close(db)
+        #expect(!FileManager.default.fileExists(atPath: store.path + "-wal"))
+
+        try DataDirectoryMigration.quickCheck(store)
+
+        // The check leaves no sidecar beside the store it opened.
+        #expect(!FileManager.default.fileExists(atPath: store.path + "-wal"))
+        #expect(!FileManager.default.fileExists(atPath: store.path + "-shm"))
     }
 }
