@@ -20,6 +20,7 @@ public struct WorkspaceView: View {
     @State private var showLicense = false
     @State private var showAIPanel = false
     @State private var showAbout = false
+    @State private var showLegacyImport = false
     @State private var showQuickOpen = false
     @State private var showCommandPalette = false
     @State private var showNewCollectionSheet = false
@@ -188,6 +189,7 @@ public struct WorkspaceView: View {
         .background(WindowCloseObserver { viewModel.closeWorkspace() })
         .toolbar { toolbarContent }
         .focusedSceneValue(\.workspaceMenu, menuActions)
+        .modifier(LegacyDataImportPresenter(isPresented: $showLegacyImport, viewModel: viewModel))
         // History / Saved Queries / New Table / Import / Processes / Insights /
  // Graph Explorer are all tabs now, not sheets — see
         // toolTabView.
@@ -894,7 +896,8 @@ public struct WorkspaceView: View {
             backup: { viewModel.openTool(.backup) },
             restoreDump: { showRestoreDumpSheet = true },
             goToTable: { showQuickOpen = true },
-            commandPalette: { showCommandPalette = true }
+            commandPalette: { showCommandPalette = true },
+            importLegacyData: LegacyDataImportPresenter.folder == nil ? nil : { showLegacyImport = true }
         )
     }
 

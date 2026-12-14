@@ -71,6 +71,9 @@ public struct WorkspaceMenuActions {
  /// Global command palette (⌘K): fuzzy-search and run a workspace
     /// action from anywhere.
     public var commandPalette: () -> Void
+    /// Opens the import of an earlier version's data folder; nil where
+    /// there is nothing to import from, outside the sandbox.
+    public var importLegacyData: (() -> Void)?
 
     public init(
         hasSession: Bool,
@@ -113,7 +116,8 @@ public struct WorkspaceMenuActions {
         backup: @escaping () -> Void,
         restoreDump: @escaping () -> Void = {},
         goToTable: @escaping () -> Void,
-        commandPalette: @escaping () -> Void
+        commandPalette: @escaping () -> Void,
+        importLegacyData: (() -> Void)? = nil
     ) {
         self.hasSession = hasSession
         self.canOpenQueryTab = canOpenQueryTab
@@ -156,6 +160,7 @@ public struct WorkspaceMenuActions {
         self.restoreDump = restoreDump
         self.goToTable = goToTable
         self.commandPalette = commandPalette
+        self.importLegacyData = importLegacyData
     }
 }
 
@@ -207,6 +212,11 @@ public struct WorkspaceCommands: Commands {
                 .disabled(actions?.canOpenQueryTab != true)
             Button(L("Open Database or SQL File…")) { actions?.openFile() }
                 .keyboardShortcut("o", modifiers: .command)
+            // In the File menu rather than Settings: it acts on the app's
+            // data files, like opening one, and Settings holds preferences.
+            if let importLegacyData = actions?.importLegacyData {
+                Button(L("Import Data from an Earlier Version…")) { importLegacyData() }
+            }
             Divider()
         }
 
