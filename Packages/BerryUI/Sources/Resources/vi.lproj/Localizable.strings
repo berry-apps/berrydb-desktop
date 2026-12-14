@@ -969,3 +969,9 @@
 "The folder could not be kept for the import. Choose it again." = "Không lưu được thư mục để nhập. Chọn lại thư mục.";
 "The import has not run yet. Quit every copy of BerryDB, then open BerryDB again." = "Dữ liệu chưa được nhập. Thoát mọi bản BerryDB đang chạy rồi mở lại BerryDB.";
 "If you used an earlier version of BerryDB on this Mac, its connections can be brought over. Choose its data folder to import them." = "Nếu máy Mac này từng dùng phiên bản BerryDB trước, có thể chuyển các kết nối sang. Chọn thư mục dữ liệu cũ để nhập.";
+"Open Sample Database" = "Mở cơ sở dữ liệu mẫu";
+"Sample Database" = "Cơ sở dữ liệu mẫu";
+"The sample database could not be created: %@" = "Không tạo được cơ sở dữ liệu mẫu: %@";
+"The sample database could not be created." = "Không tạo được cơ sở dữ liệu mẫu.";
+"The sample database could not be saved as a connection." = "Không lưu được cơ sở dữ liệu mẫu thành kết nối.";
+"The sample database script is missing from the app." = "Ứng dụng thiếu tệp script của cơ sở dữ liệu mẫu.";

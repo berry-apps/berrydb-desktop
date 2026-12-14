@@ -30,6 +30,8 @@ public struct WorkspaceMenuActions {
 
     // Commands.
     public var newConnection: () -> Void
+    /// Builds the sample database if needed and connects to it.
+    public var openSampleDatabase: () -> Void
     public var openFile: () -> Void
     public var newSQLTab: () -> Void
     public var runCurrent: () -> Void
@@ -86,6 +88,7 @@ public struct WorkspaceMenuActions {
         focusedTabIsEditor: Bool,
         focusedTabIsQueryable: Bool,
         newConnection: @escaping () -> Void,
+        openSampleDatabase: @escaping () -> Void = {},
         openFile: @escaping () -> Void,
         newSQLTab: @escaping () -> Void,
         runCurrent: @escaping () -> Void,
@@ -129,6 +132,7 @@ public struct WorkspaceMenuActions {
         self.focusedTabIsEditor = focusedTabIsEditor
         self.focusedTabIsQueryable = focusedTabIsQueryable
         self.newConnection = newConnection
+        self.openSampleDatabase = openSampleDatabase
         self.openFile = openFile
         self.newSQLTab = newSQLTab
         self.runCurrent = runCurrent
@@ -207,6 +211,7 @@ public struct WorkspaceCommands: Commands {
         CommandGroup(after: .newItem) {
             Button(L("New Connection…")) { actions?.newConnection() }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
+            Button(L("Open Sample Database")) { actions?.openSampleDatabase() }
             Button(L("New SQL Tab")) { actions?.newSQLTab() }
                 .keyboardShortcut(combo(.newSQLTab))
                 .disabled(actions?.canOpenQueryTab != true)

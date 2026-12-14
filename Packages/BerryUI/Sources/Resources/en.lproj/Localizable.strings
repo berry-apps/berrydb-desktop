@@ -969,3 +969,9 @@
 "The folder could not be kept for the import. Choose it again." = "The folder could not be kept for the import. Choose it again.";
 "The import has not run yet. Quit every copy of BerryDB, then open BerryDB again." = "The import has not run yet. Quit every copy of BerryDB, then open BerryDB again.";
 "If you used an earlier version of BerryDB on this Mac, its connections can be brought over. Choose its data folder to import them." = "If you used an earlier version of BerryDB on this Mac, its connections can be brought over. Choose its data folder to import them.";
+"Open Sample Database" = "Open Sample Database";
+"Sample Database" = "Sample Database";
+"The sample database could not be created: %@" = "The sample database could not be created: %@";
+"The sample database could not be created." = "The sample database could not be created.";
+"The sample database could not be saved as a connection." = "The sample database could not be saved as a connection.";
+"The sample database script is missing from the app." = "The sample database script is missing from the app.";

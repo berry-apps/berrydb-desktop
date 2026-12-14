@@ -2,7 +2,8 @@ import Foundation
 import Synchronization
 
 /// The folder that holds the app's data: the store, `known_hosts`,
-/// `license.blob`, the MCP audit log, `backups/` and `skills/`.
+/// `license.blob`, the MCP audit log, `backups/`, `skills/` and `Samples/`,
+/// where the sample database is built.
 ///
 /// A sandboxed process reaches only its own containers, so the data moves
 /// into the application group container the app shares with the
