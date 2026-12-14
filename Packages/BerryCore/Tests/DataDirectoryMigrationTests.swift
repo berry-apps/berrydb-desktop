@@ -87,6 +87,20 @@ struct DataDirectoryMigrationTests {
 
     private struct Interrupted: Error {}
 
+    /// Imports under the lock, as `LegacyDataImport.runPendingRequest` does.
+    private static func importFolder(
+        _ source: URL, into target: URL, checkStore: (URL) throws -> Void, copyStore: (URL, URL) throws -> Void
+    ) throws -> [String] {
+        try DataDirectoryMigration.withImportLock(in: target) {
+            try DataDirectoryMigration.importFolder(source, into: target, checkStore: checkStore, copyStore: copyStore)
+        }
+    }
+
+    /// Finishes an unfinished import under the lock, as a launch does.
+    private static func resumeImport(in target: URL) throws -> [String]? {
+        try DataDirectoryMigration.withImportLock(in: target) { try DataDirectoryMigration.finishImport(in: target) }
+    }
+
     /// The stores in these tests are text, not SQLite files; the check the
     /// app runs is tested on real stores below.
     private static func noCheck(_: URL) throws {}
@@ -482,7 +496,7 @@ struct DataDirectoryMigrationTests {
         let sourceBefore = try sandbox.allPaths(in: sandbox.legacy)
         var storeSources: [URL] = []
 
-        let movedAside = try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck) { source, destination in
+        let movedAside = try Self.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck) { source, destination in
             storeSources.append(source)
             // The backup reads the log as well as the main file.
             #expect(FileManager.default.fileExists(atPath: source.path + "-wal"))
@@ -518,7 +532,7 @@ struct DataDirectoryMigrationTests {
         try sandbox.populateLegacy()
         try Self.populateNewInstall(sandbox)
 
-        _ = try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck, copyStore: Self.byteCopy)
+        _ = try Self.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck, copyStore: Self.byteCopy)
 
         for path in Self.legacyPaths {
             let attributes = try FileManager.default.attributesOfItem(
@@ -538,7 +552,7 @@ struct DataDirectoryMigrationTests {
         let targetBefore = try sandbox.allPaths(in: sandbox.target)
 
         #expect(throws: DataDirectoryMigration.ImportError.noStore) {
-            try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck, copyStore: Self.byteCopy)
+            try Self.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck, copyStore: Self.byteCopy)
         }
         #expect(try sandbox.allPaths(in: sandbox.target) == targetBefore)
         #expect(sandbox.text("store.sqlite", in: sandbox.target) == "group store")
@@ -549,7 +563,7 @@ struct DataDirectoryMigrationTests {
         try Self.populateNewInstall(sandbox)
 
         #expect(throws: DataDirectoryMigration.ImportError.sameFolder) {
-            try DataDirectoryMigration.importFolder(sandbox.target, into: sandbox.target, checkStore: Self.noCheck, copyStore: Self.byteCopy)
+            try Self.importFolder(sandbox.target, into: sandbox.target, checkStore: Self.noCheck, copyStore: Self.byteCopy)
         }
         #expect(sandbox.text("store.sqlite", in: sandbox.target) == "group store")
     }
@@ -564,16 +578,16 @@ struct DataDirectoryMigrationTests {
         let targetBefore = try sandbox.allPaths(in: sandbox.target)
 
         #expect(throws: Interrupted.self) {
-            try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck) { _, destination in
+            try Self.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck) { _, destination in
                 try Data("sto".utf8).write(to: destination)
                 throw Interrupted()
             }
         }
         #expect(try sandbox.allPaths(in: sandbox.target) == targetBefore)
         #expect(sandbox.text("store.sqlite", in: sandbox.target) == "group store")
-        #expect(try DataDirectoryMigration.resumeImportIfNeeded(in: sandbox.target) == nil)
+        #expect(try Self.resumeImport(in: sandbox.target) == nil)
 
-        let movedAside = try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck, copyStore: Self.byteCopy)
+        let movedAside = try Self.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck, copyStore: Self.byteCopy)
 
         #expect(movedAside == ["known_hosts", "store.sqlite"])
         #expect(sandbox.text("store.sqlite", in: sandbox.target) == "store")
@@ -599,7 +613,7 @@ struct DataDirectoryMigrationTests {
         try sandbox.write("group log", to: "store.sqlite-wal", in: sandbox.target)
         try sandbox.write("store", to: DataDirectoryMigration.importTemporaryName(for: "store.sqlite"), in: sandbox.target)
 
-        let movedAside = try DataDirectoryMigration.resumeImportIfNeeded(in: sandbox.target)
+        let movedAside = try Self.resumeImport(in: sandbox.target)
 
         #expect(movedAside == ["known_hosts", "store.sqlite"])
         #expect(sandbox.text("store.sqlite", in: sandbox.target) == "store")
@@ -611,7 +625,7 @@ struct DataDirectoryMigrationTests {
         #expect(!FileManager.default.fileExists(
             atPath: sandbox.target.appendingPathComponent(DataDirectoryMigration.importInProgressMarkerName).path
         ))
-        #expect(try DataDirectoryMigration.resumeImportIfNeeded(in: sandbox.target) == nil)
+        #expect(try Self.resumeImport(in: sandbox.target) == nil)
     }
 
     /// If an attempt to finish failed and the app then created a new store,
@@ -628,7 +642,7 @@ struct DataDirectoryMigrationTests {
         try sandbox.write("store created since", to: "store.sqlite", in: sandbox.target)
         try sandbox.write("store", to: DataDirectoryMigration.importTemporaryName(for: "store.sqlite"), in: sandbox.target)
 
-        _ = try DataDirectoryMigration.resumeImportIfNeeded(in: sandbox.target)
+        _ = try Self.resumeImport(in: sandbox.target)
 
         #expect(sandbox.text("store.sqlite", in: sandbox.target) == "store")
         #expect(sandbox.text(".store.sqlite.pre-import", in: sandbox.target) == "group store")
@@ -642,7 +656,7 @@ struct DataDirectoryMigrationTests {
         try sandbox.populateLegacy()
         try Self.populateNewInstall(sandbox)
 
-        _ = try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck, copyStore: Self.byteCopy)
+        _ = try Self.importFolder(sandbox.legacy, into: sandbox.target, checkStore: Self.noCheck, copyStore: Self.byteCopy)
         let outcome = try DataDirectoryMigration.runIfNeeded(
             legacy: sandbox.root.appendingPathComponent("missing"), target: sandbox.target, copyStore: Self.byteCopy
         )
@@ -660,7 +674,7 @@ struct DataDirectoryMigrationTests {
         let targetBefore = try sandbox.allPaths(in: sandbox.target)
 
         #expect(throws: (any Error).self) {
-            try DataDirectoryMigration.importFolder(
+            try Self.importFolder(
                 sandbox.legacy, into: sandbox.target, checkStore: DataDirectoryMigration.quickCheck
             ) { _, destination in
                 try Data(repeating: 0x5A, count: 8192).write(to: destination)
@@ -688,5 +702,17 @@ struct DataDirectoryMigrationTests {
         // The check leaves no sidecar beside the store it opened.
         #expect(!FileManager.default.fileExists(atPath: store.path + "-wal"))
         #expect(!FileManager.default.fileExists(atPath: store.path + "-shm"))
+    }
+
+    /// A file SQLite cannot read as a database is reported apart from a
+    /// database the check finds damaged; both fail the import.
+    @Test func aFileThatIsNotADatabaseCannotBeChecked() throws {
+        let sandbox = try Sandbox()
+        let file = sandbox.root.appendingPathComponent("not-a-store.sqlite")
+        try Data(repeating: 0x5A, count: 8192).write(to: file)
+
+        #expect(throws: DataDirectoryMigration.ImportError.storeNotCheckable) {
+            try DataDirectoryMigration.quickCheck(file)
+        }
     }
 }

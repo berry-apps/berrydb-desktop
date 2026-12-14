@@ -208,6 +208,8 @@ public enum DataDirectoryMigration {
         case unreadablePlan
         /// SQLite's `quick_check` did not answer `ok` for the copied store.
         case damagedStore
+        /// SQLite could not open the copied store or run `quick_check` on it.
+        case storeNotCheckable
     }
 
     /// Present from the moment every item of an import has been copied into
@@ -232,6 +234,14 @@ public enum DataDirectoryMigration {
     /// that `copyStore` reads from.
     private static let storeSnapshotName = ".store.sqlite.import-source"
 
+    /// Runs `body` holding the lock the migration and every import take, so
+    /// that a second instance of the app launched meanwhile waits for an
+    /// import to finish before it goes on to open the store.
+    public static func withImportLock<T>(in target: URL, _ body: () throws -> T) throws -> T {
+        try createOwnerOnlyFolder(target)
+        return try withExclusiveLock(target.appendingPathComponent(lockFileName), body)
+    }
+
     /// Copies a BerryDB data folder the user chose into `target`, which the
     /// app already uses, replacing the items it holds there.
     ///
@@ -243,8 +253,8 @@ public enum DataDirectoryMigration {
     /// Unlike the migration, the app works on `target` between attempts, so
     /// nothing there moves until every item has been copied under a
     /// temporary name. A failed copy leaves the target as it was. The plan
-    /// is then recorded, and `resumeImportIfNeeded` finishes the renames
-    /// from the copies alone if this run stops part-way. Items the target
+    /// is then recorded, and `finishImport` completes the renames from the
+    /// copies alone if this run stops part-way. Items the target
     /// holds that the chosen folder lacks stay, as the migration does.
     ///
     /// Nothing in `source` is written, renamed or removed. The store is not
@@ -254,30 +264,15 @@ public enum DataDirectoryMigration {
     /// copied byte for byte into the target, and `copyStore` reads that
     /// copy.
     ///
+    /// Call with the lock held, through `withImportLock`: `flock` locks
+    /// belong to an open file, so taking it again on a second descriptor in
+    /// the same process would wait forever.
+    ///
     /// - Parameter checkStore: throws if the copied store is damaged, before
     ///   anything in the target moves. The app passes `quickCheck`.
     /// - Returns: the items that were in the target, each now renamed to
     ///   `.<name>.pre-import`.
-    public static func importFolder(
-        _ source: URL, into target: URL, checkStore: (URL) throws -> Void, copyStore: (URL, URL) throws -> Void
-    ) throws -> [String] {
-        try withImportLock(in: target) {
-            try importFolderLocked(source, into: target, checkStore: checkStore, copyStore: copyStore)
-        }
-    }
-
-    /// Runs `body` holding the lock the migration and every import take, so
-    /// that a second instance of the app launched meanwhile waits for an
-    /// import to finish before it goes on to open the store.
-    public static func withImportLock<T>(in target: URL, _ body: () throws -> T) throws -> T {
-        try createOwnerOnlyFolder(target)
-        return try withExclusiveLock(target.appendingPathComponent(lockFileName), body)
-    }
-
-    /// `importFolder` for a caller that holds the lock already. `flock`
-    /// locks belong to an open file, so taking it again on a second
-    /// descriptor in the same process would wait forever.
-    static func importFolderLocked(
+    static func importFolder(
         _ source: URL, into target: URL, checkStore: (URL) throws -> Void, copyStore: (URL, URL) throws -> Void
     ) throws -> [String] {
         if source.standardizedFileURL.resolvingSymlinksInPath() == target.standardizedFileURL.resolvingSymlinksInPath() {
@@ -304,21 +299,31 @@ public enum DataDirectoryMigration {
     /// `SQLITE_FCNTL_PERSIST_WAL` off for this connection makes the close
     /// remove them, so the copy is renamed into place without sidecars
     /// (https://www.sqlite.org/c3ref/c_fcntl_begin_atomic_write.html#sqlitefcntlpersistwal).
+    ///
+    /// A store the check cannot run on, for example because SQLite answers
+    /// busy or "not a database", throws `storeNotCheckable`; one it runs on
+    /// and reports problems in throws `damagedStore`. Either fails the
+    /// import, and the two are logged apart.
     public static func quickCheck(_ store: URL) throws {
         var db: OpaquePointer?
         defer { sqlite3_close(db) }
-        guard sqlite3_open_v2(store.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
-              sqlite3_exec(db, "PRAGMA query_only = 1", nil, nil, nil) == SQLITE_OK
-        else { throw ImportError.damagedStore }
+        var code = sqlite3_open_v2(store.path, &db, SQLITE_OPEN_READWRITE, nil)
+        if code == SQLITE_OK { code = sqlite3_exec(db, "PRAGMA query_only = 1", nil, nil, nil) }
         var keepLog: Int32 = 0
-        sqlite3_file_control(db, "main", SQLITE_FCNTL_PERSIST_WAL, &keepLog)
+        if code == SQLITE_OK { sqlite3_file_control(db, "main", SQLITE_FCNTL_PERSIST_WAL, &keepLog) }
         var statement: OpaquePointer?
         defer { sqlite3_finalize(statement) }
-        guard sqlite3_prepare_v2(db, "PRAGMA quick_check", -1, &statement, nil) == SQLITE_OK,
-              sqlite3_step(statement) == SQLITE_ROW,
-              let answer = sqlite3_column_text(statement, 0),
-              String(cString: answer) == "ok"
-        else { throw ImportError.damagedStore }
+        if code == SQLITE_OK { code = sqlite3_prepare_v2(db, "PRAGMA quick_check", -1, &statement, nil) }
+        if code == SQLITE_OK { code = sqlite3_step(statement) }
+        guard code == SQLITE_ROW else {
+            log.error("The imported store's integrity check could not run: SQLite result code \(code, privacy: .public)")
+            throw ImportError.storeNotCheckable
+        }
+        let answer = sqlite3_column_text(statement, 0).map { String(cString: $0) }
+        guard answer == "ok" else {
+            log.error("The imported store failed its integrity check: \(answer ?? "no answer", privacy: .public)")
+            throw ImportError.damagedStore
+        }
     }
 
     /// Removes the copies of an import that stopped before its plan was
@@ -329,16 +334,6 @@ public enum DataDirectoryMigration {
         guard !exists(target.appendingPathComponent(importInProgressMarkerName)) else { return }
         for name in itemNames { try? removeItem(target.appendingPathComponent(importTemporaryName(for: name))) }
         try? removeItem(target.appendingPathComponent(storeSnapshotName))
-    }
-
-    /// Finishes an import that stopped after its plan was recorded. Returns
-    /// nil when none is under way. Cheap enough to call on every launch:
-    /// one file lookup.
-    public static func resumeImportIfNeeded(in target: URL) throws -> [String]? {
-        guard exists(target.appendingPathComponent(importInProgressMarkerName)) else { return nil }
-        return try withExclusiveLock(target.appendingPathComponent(lockFileName)) {
-            try finishImport(in: target)
-        }
     }
 
     private static func importItems(

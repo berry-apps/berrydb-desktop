@@ -184,7 +184,7 @@ public enum LegacyDataImport {
     ///   - otherInstanceRunning: whether another process of the app runs.
     ///   - open: resolves the bookmark and starts access to the folder;
     ///     returns the folder and a closure that ends the access.
-    ///   - checkStore: see `DataDirectoryMigration.importFolder`.
+    ///   - checkStore: see `DataDirectoryMigration.importFolder(_:into:checkStore:copyStore:)`.
     public static func runPendingRequest(
         in target: URL,
         otherInstanceRunning: () -> Bool,
@@ -243,7 +243,7 @@ public enum LegacyDataImport {
         }
         defer { stopAccess() }
         do {
-            let movedAside = try DataDirectoryMigration.importFolderLocked(
+            let movedAside = try DataDirectoryMigration.importFolder(
                 source, into: target, checkStore: checkStore, copyStore: copyStore
             )
             finish(in: target)
