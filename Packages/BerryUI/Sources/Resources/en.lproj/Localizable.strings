@@ -955,3 +955,4 @@
 "This Mac could not be identified. Restart BerryDB and try again." = "This Mac could not be identified. Restart BerryDB and try again.";
 "The sign-in could not be completed. Try again in a few minutes." = "The sign-in could not be completed. Try again in a few minutes.";
 "This account cannot sign in right now. If a deletion is pending for it, cancel the deletion first. Otherwise contact support at info@berryhub.app." = "This account cannot sign in right now. If a deletion is pending for it, cancel the deletion first. Otherwise contact support at info@berryhub.app.";
+"The connection was saved, but its password could not be stored in the Keychain." = "The connection was saved, but its password could not be stored in the Keychain.";

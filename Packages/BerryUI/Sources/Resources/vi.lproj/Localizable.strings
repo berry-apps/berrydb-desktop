@@ -955,3 +955,4 @@
 "This Mac could not be identified. Restart BerryDB and try again." = "Không xác định được máy Mac này. Khởi động lại BerryDB rồi thử lại.";
 "The sign-in could not be completed. Try again in a few minutes." = "Chưa đăng nhập được. Thử lại sau vài phút.";
 "This account cannot sign in right now. If a deletion is pending for it, cancel the deletion first. Otherwise contact support at info@berryhub.app." = "Tài khoản này hiện không đăng nhập được. Nếu tài khoản đang chờ xoá, hãy huỷ việc xoá trước. Nếu không, liên hệ hỗ trợ tại info@berryhub.app.";
+"The connection was saved, but its password could not be stored in the Keychain." = "Đã lưu kết nối nhưng không lưu được mật khẩu vào Keychain.";

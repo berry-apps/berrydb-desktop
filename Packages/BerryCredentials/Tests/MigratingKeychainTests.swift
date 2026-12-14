@@ -172,6 +172,62 @@ struct MigratingKeychainTests {
         #expect(try keychain.read(item) == nil)
     }
 
+    /// A backend that reads and deletes like `MemoryKeychain` but refuses
+    /// every write, the way a data protection keychain that cannot store.
+    final class RefusesWritesOnly: KeychainBackend {
+        func read(_ item: KeychainItem) throws -> Data? { nil }
+        func write(_ data: Data, to item: KeychainItem) throws { throw KeychainBackendError.unexpectedStatus(-34018) }
+        func delete(_ item: KeychainItem) throws {}
+    }
+
+    /// The routing seen in the system log of a sandboxed, entitled process:
+    /// legacy and data protection calls reach one store. A delete through
+    /// either backend removes what the other wrote.
+    @Test func sharedStoreWriteThenReadReturnsTheValue() throws {
+        let store = MemoryKeychain()
+        let keychain = entitled(store, store)
+
+        try keychain.write(secret, to: item)
+
+        #expect(try keychain.read(item) == secret)
+    }
+
+    @Test func sharedStoreOverwriteReadsBackTheNewValue() throws {
+        let store = MemoryKeychain(items: [item: Data("old".utf8)])
+        let keychain = entitled(store, store)
+
+        try keychain.write(secret, to: item)
+
+        #expect(try keychain.read(item) == secret)
+    }
+
+    @Test func sharedStoreDeleteRemovesTheItem() throws {
+        let store = MemoryKeychain(items: [item: secret])
+        let keychain = entitled(store, store)
+
+        try keychain.delete(item)
+
+        #expect(try keychain.read(item) == nil)
+    }
+
+    /// The legacy item is deleted before the move writes, so a refused write
+    /// must put it back; the value is still returned.
+    @Test func aFailedMoveRestoresTheLegacyItem() throws {
+        let legacy = MemoryKeychain(items: [item: secret])
+        let keychain = entitled(RefusesWritesOnly(), legacy)
+
+        #expect(try keychain.read(item) == secret)
+
+        #expect(legacy.items == [item: secret])
+    }
+
+    @Test func aFailedWriteThrowsAndLeavesNothingBehind() {
+        let legacy = MemoryKeychain(items: [item: Data("old".utf8)])
+        let keychain = entitled(RefusesWritesOnly(), legacy)
+
+        #expect(throws: KeychainBackendError.unexpectedStatus(-34018)) { try keychain.write(secret, to: item) }
+    }
+
     /// The test runner is not signed with the keychain access group, so the
     /// shared instance uses the legacy keychain only.
     @Test func theEntitlementIsReadFromTheRunningProcess() {
