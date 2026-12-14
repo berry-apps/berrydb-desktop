@@ -958,12 +958,10 @@
 "The connection was saved, but its password could not be stored in the Keychain." = "The connection was saved, but its password could not be stored in the Keychain.";
 "Import Data from an Earlier Version…" = "Import Data from an Earlier Version…";
 "Import Data from an Earlier Version" = "Import Data from an Earlier Version";
-"Connections from an earlier version of BerryDB may still be in its old data folder. Choose that folder to import them." = "Connections from an earlier version of BerryDB may still be in its old data folder. Choose that folder to import them.";
 "Data already here is kept as a hidden backup. The chosen folder is not changed." = "Data already here is kept as a hidden backup. The chosen folder is not changed.";
 "Saved passwords are not imported. Enter the password again for each connection after the import." = "Saved passwords are not imported. Enter the password again for each connection after the import.";
 "The last import did not complete. Choose the folder again." = "The last import did not complete. Choose the folder again.";
 "BerryDB quits to import the data. Open BerryDB again to finish." = "BerryDB quits to import the data. Open BerryDB again to finish.";
-"Don't Ask Again" = "Don't Ask Again";
 "Not Now" = "Not Now";
 "Choose Folder…" = "Choose Folder…";
 "Quit BerryDB" = "Quit BerryDB";
@@ -971,3 +969,4 @@
 "This folder has no store.sqlite file. Choose the BerryDB folder in Library/Application Support." = "This folder has no store.sqlite file. Choose the BerryDB folder in Library/Application Support.";
 "The folder could not be kept for the import. Choose it again." = "The folder could not be kept for the import. Choose it again.";
 "The import has not run yet. Quit every copy of BerryDB, then open BerryDB again." = "The import has not run yet. Quit every copy of BerryDB, then open BerryDB again.";
+"If you used an earlier version of BerryDB on this Mac, its connections can be brought over. Choose its data folder to import them." = "If you used an earlier version of BerryDB on this Mac, its connections can be brought over. Choose its data folder to import them.";

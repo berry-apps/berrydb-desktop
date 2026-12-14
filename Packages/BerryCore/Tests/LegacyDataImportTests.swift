@@ -9,11 +9,11 @@ import Testing
 @Suite("Import of an earlier version's data folder")
 struct LegacyDataImportTests {
     private static func state(
-        sandboxed: Bool = true, migrated: Bool = true, offerRecorded: Bool = false, declined: Bool = false,
+        sandboxed: Bool = true, migrated: Bool = true, offerRecorded: Bool = false, alreadyOffered: Bool = false,
         requestPending: Bool = false, storeOpened: Bool = true, profileCount: Int = 0
     ) -> LegacyDataImport.OfferState {
         LegacyDataImport.OfferState(
-            sandboxed: sandboxed, migrated: migrated, offerRecorded: offerRecorded, declined: declined,
+            sandboxed: sandboxed, migrated: migrated, offerRecorded: offerRecorded, alreadyOffered: alreadyOffered,
             requestPending: requestPending, storeOpened: storeOpened, profileCount: profileCount
         )
     }
@@ -40,8 +40,11 @@ struct LegacyDataImportTests {
         #expect(LegacyDataImport.offer(Self.state(migrated: false, offerRecorded: true)) == .none)
     }
 
-    @Test func noOfferOnceDeclined() {
-        #expect(LegacyDataImport.offer(Self.state(offerRecorded: true, declined: true)) == .none)
+    /// The automatic offer appears once per install, whichever button
+    /// closed it, so a new install is not asked again on every launch.
+    @Test func theOfferAppearsOncePerInstall() {
+        #expect(LegacyDataImport.offer(Self.state(offerRecorded: true, alreadyOffered: true)) == .none)
+        #expect(LegacyDataImport.offer(Self.state(alreadyOffered: true)) == .none)
     }
 
     /// A chosen folder that a launch did not import, because another
@@ -49,7 +52,7 @@ struct LegacyDataImportTests {
     /// leaving the window on an empty store.
     @Test func aWaitingRequestIsReported() {
         #expect(LegacyDataImport.offer(Self.state(offerRecorded: true, requestPending: true)) == .requestWaiting)
-        #expect(LegacyDataImport.offer(Self.state(declined: true, requestPending: true, profileCount: 2)) == .requestWaiting)
+        #expect(LegacyDataImport.offer(Self.state(alreadyOffered: true, requestPending: true, profileCount: 2)) == .requestWaiting)
         #expect(LegacyDataImport.offer(Self.state(sandboxed: false, requestPending: true)) == .none)
     }
 
@@ -194,11 +197,28 @@ struct LegacyDataImportTests {
         #expect(!LegacyDataImport.lastImportFailed(in: folders.target))
     }
 
-    @Test func declineIsRemembered() throws {
+    @Test func aShownOfferIsRemembered() throws {
         let folders = try Folders()
-        LegacyDataImport.decline(in: folders.target)
-        #expect(folders.state().declined)
+        #expect(LegacyDataImport.offer(folders.state()) == .chooseFolder)
+
+        LegacyDataImport.markOffered(in: folders.target)
+
+        #expect(folders.state().alreadyOffered)
         #expect(LegacyDataImport.offer(folders.state()) == .none)
+    }
+
+    /// A requested import that failed brings the offer back once, to say so.
+    @Test func aFailedRequestOffersAgainOnce() throws {
+        let folders = try Folders()
+        LegacyDataImport.markOffered(in: folders.target)
+        try LegacyDataImport.saveRequest(bookmark: folders.bookmark, in: folders.target)
+
+        _ = LegacyDataImport.runPendingRequest(in: folders.target, open: { _ in throw Unavailable() }, copyStore: Self.byteCopy)
+
+        #expect(LegacyDataImport.offer(folders.state()) == .chooseFolder)
+        LegacyDataImport.markOffered(in: folders.target)
+        #expect(LegacyDataImport.offer(folders.state()) == .none)
+        #expect(LegacyDataImport.lastImportFailed(in: folders.target))
     }
 
     /// Tests run unsandboxed, where there is nothing to import.

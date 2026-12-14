@@ -3,7 +3,7 @@ import BerryCore
 import Darwin
 import SwiftUI
 
-/// Offers the import of an earlier version's data folder once per launch,
+/// Offers the import of an earlier version's data folder once per install,
 /// in the first workspace window that appears, and presents the same sheet
 /// from File > "Import Data from an Earlier Version…".
 ///
@@ -12,8 +12,8 @@ import SwiftUI
 struct LegacyDataImportPresenter: ViewModifier {
     @Binding var isPresented: Bool
     let viewModel: WorkspaceViewModel
-    /// Whether the sheet was opened by the launch offer, which can be put
-    /// off or declined, rather than from the menu.
+    /// Whether the sheet was opened by the launch offer rather than from
+    /// the menu.
     @State private var offeredAtLaunch = false
 
     /// The group container, looked up once: the entitlement check behind it
@@ -30,6 +30,7 @@ struct LegacyDataImportPresenter: ViewModifier {
                 )
                 guard LegacyDataImport.offer(state) != .none else { return }
                 Self.offeredThisLaunch = true
+                LegacyDataImport.markOffered(in: folder)
                 offeredAtLaunch = true
                 isPresented = true
             }
@@ -69,7 +70,7 @@ struct LegacyDataImportSheet: View {
             } else if readyToQuit {
                 Text(L("BerryDB quits to import the data. Open BerryDB again to finish."))
             } else {
-                Text(L("Connections from an earlier version of BerryDB may still be in its old data folder. Choose that folder to import them."))
+                Text(L("If you used an earlier version of BerryDB on this Mac, its connections can be brought over. Choose its data folder to import them."))
                 Text(L("Data already here is kept as a hidden backup. The chosen folder is not changed."))
                     .foregroundStyle(.secondary)
             }
@@ -92,19 +93,9 @@ struct LegacyDataImportSheet: View {
                     Button(L("Quit BerryDB")) { NSApp.terminate(nil) }
                         .keyboardShortcut(.defaultAction)
                 } else {
-                    if offeredAtLaunch {
-                        Button(L("Don't Ask Again")) {
-                            LegacyDataImport.decline(in: folder)
-                            dismiss()
-                        }
-                        Spacer()
-                        Button(L("Not Now")) { dismiss() }
-                            .keyboardShortcut(.cancelAction)
-                    } else {
-                        Spacer()
-                        Button(L("Cancel")) { dismiss() }
-                            .keyboardShortcut(.cancelAction)
-                    }
+                    Spacer()
+                    Button(offeredAtLaunch ? L("Not Now") : L("Cancel")) { dismiss() }
+                        .keyboardShortcut(.cancelAction)
                     Button(L("Choose Folder…")) { chooseFolder() }
                         .keyboardShortcut(.defaultAction)
                 }

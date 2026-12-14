@@ -18,8 +18,10 @@ import os
 public enum LegacyDataImport {
     /// Written when the migration found nothing in a sandboxed launch.
     static let offerMarkerName = ".legacy-import-offered"
-    /// Written by "Don't Ask Again".
-    static let declinedMarkerName = ".legacy-import-declined"
+    /// Written when the offer is first shown. The automatic offer appears
+    /// once per install: a new install, which has no earlier version to
+    /// import from, must not be asked on every launch.
+    static let offerShownMarkerName = ".legacy-import-offer-shown"
     /// An app-scope security-scoped bookmark of the chosen folder, waiting
     /// for the next launch to import it before the store opens.
     static let requestFileName = ".legacy-import-request"
@@ -42,7 +44,8 @@ public enum LegacyDataImport {
         public var migrated: Bool
         /// The migration found nothing to copy in some launch.
         public var offerRecorded: Bool
-        public var declined: Bool
+        /// The automatic offer has been shown in this install.
+        public var alreadyOffered: Bool
         /// A folder has been chosen and waits for the next launch.
         public var requestPending: Bool
         /// The store opened, so `profileCount` is known.
@@ -50,13 +53,13 @@ public enum LegacyDataImport {
         public var profileCount: Int
 
         public init(
-            sandboxed: Bool, migrated: Bool, offerRecorded: Bool, declined: Bool, requestPending: Bool,
+            sandboxed: Bool, migrated: Bool, offerRecorded: Bool, alreadyOffered: Bool, requestPending: Bool,
             storeOpened: Bool, profileCount: Int
         ) {
             self.sandboxed = sandboxed
             self.migrated = migrated
             self.offerRecorded = offerRecorded
-            self.declined = declined
+            self.alreadyOffered = alreadyOffered
             self.requestPending = requestPending
             self.storeOpened = storeOpened
             self.profileCount = profileCount
@@ -78,13 +81,13 @@ public enum LegacyDataImport {
     /// A store with no connection profiles is offered the import even
     /// without the offer marker: builds before this one wrote the migration
     /// marker and recorded nothing else, so their users have only an empty
-    /// store to show for it. A user who never had an earlier version is
-    /// asked too, until a connection exists or "Don't Ask Again" is chosen;
-    /// the sandbox cannot look for the old folder to tell the two apart.
+    /// store to show for it. The sandbox cannot look for the old folder, so
+    /// a user who never had an earlier version is asked as well, once; the
+    /// File menu reaches the import after that.
     public static func offer(_ state: OfferState) -> Offer {
         guard state.sandboxed, state.migrated else { return .none }
         if state.requestPending { return .requestWaiting }
-        guard state.storeOpened, !state.declined else { return .none }
+        guard state.storeOpened, !state.alreadyOffered else { return .none }
         return state.offerRecorded || state.profileCount == 0 ? .chooseFolder : .none
     }
 
@@ -111,7 +114,7 @@ public enum LegacyDataImport {
             sandboxed: true,
             migrated: exists(DataDirectory.migrationMarkerName, in: folder),
             offerRecorded: exists(offerMarkerName, in: folder),
-            declined: exists(declinedMarkerName, in: folder),
+            alreadyOffered: exists(offerShownMarkerName, in: folder),
             requestPending: exists(requestFileName, in: folder),
             storeOpened: storeOpened,
             profileCount: profileCount
@@ -122,8 +125,11 @@ public enum LegacyDataImport {
         write(Data(), named: offerMarkerName, in: folder)
     }
 
-    public static func decline(in folder: URL) {
-        write(Data(), named: declinedMarkerName, in: folder)
+    /// Called when the automatic offer is presented rather than when it is
+    /// closed, so that a quit or a crash with the sheet open does not bring
+    /// it back either.
+    public static func markOffered(in folder: URL) {
+        write(Data(), named: offerShownMarkerName, in: folder)
     }
 
     /// Saves the chosen folder for the next launch, replacing any earlier
@@ -218,12 +224,13 @@ public enum LegacyDataImport {
         return .willRetry(attempt: attempt)
     }
 
-    /// Drops the request and records the failure, so the offer reappears
-    /// and says the import did not complete.
+    /// Drops the request and records the failure, and lets the offer
+    /// appear once more to say the import did not complete.
     private static func abandon(in target: URL) -> RequestOutcome {
         cancelRequest(in: target)
         write(Data("\(maximumAttempts)".utf8), named: failureCountFileName, in: target)
         recordOffer(in: target)
+        try? FileManager.default.removeItem(at: target.appendingPathComponent(offerShownMarkerName))
         return .abandoned
     }
 
