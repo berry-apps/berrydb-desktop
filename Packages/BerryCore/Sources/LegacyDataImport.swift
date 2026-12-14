@@ -1,0 +1,230 @@
+import BerryAppGroup
+import Foundation
+import os
+
+/// Offers, and carries out, the import of a data folder that an earlier,
+/// unsandboxed version left in the home folder.
+///
+/// macOS moves `Application Support/BerryDB` into the container on the
+/// sandboxed app's first launch only when the container does not exist yet
+/// (deploy/container-migration.plist). A container the App Store agent
+/// created at install time, before that launch, was observed on macOS 27.2
+/// to leave the folder where it was. `DataDirectoryMigration` then finds
+/// nothing, and the app starts with an empty store. The sandbox reaches the
+/// folder only once the user chooses it in an open panel.
+///
+/// The state lives in the group container as small files, beside the data
+/// they concern, so it survives exactly as long as that data does.
+public enum LegacyDataImport {
+    /// Written when the migration found nothing in a sandboxed launch.
+    static let offerMarkerName = ".legacy-import-offered"
+    /// Written by "Don't Ask Again".
+    static let declinedMarkerName = ".legacy-import-declined"
+    /// An app-scope security-scoped bookmark of the chosen folder, waiting
+    /// for the next launch to import it before the store opens.
+    static let requestFileName = ".legacy-import-request"
+    /// How many launches have failed to import the requested folder.
+    static let failureCountFileName = ".legacy-import-failures"
+
+    /// Launches that try one request before it is dropped. A failure that
+    /// repeats three times, such as a disk too full for the copies, is not
+    /// going to clear without the user, and retrying it on every launch
+    /// would delay each one by a full copy attempt.
+    static let maximumAttempts = 3
+
+    private static let log = Logger(subsystem: "dev.berrydb", category: "data-directory")
+
+    /// What decides whether the window offers the import.
+    public struct OfferState: Equatable, Sendable {
+        /// The process runs in the App Sandbox and has the group container.
+        public var sandboxed: Bool
+        /// The data folder is the group container: the migration finished.
+        public var migrated: Bool
+        /// The migration found nothing to copy in some launch.
+        public var offerRecorded: Bool
+        public var declined: Bool
+        /// A folder has been chosen and waits for the next launch.
+        public var requestPending: Bool
+        /// The store opened, so `profileCount` is known.
+        public var storeOpened: Bool
+        public var profileCount: Int
+
+        public init(
+            sandboxed: Bool, migrated: Bool, offerRecorded: Bool, declined: Bool, requestPending: Bool,
+            storeOpened: Bool, profileCount: Int
+        ) {
+            self.sandboxed = sandboxed
+            self.migrated = migrated
+            self.offerRecorded = offerRecorded
+            self.declined = declined
+            self.requestPending = requestPending
+            self.storeOpened = storeOpened
+            self.profileCount = profileCount
+        }
+    }
+
+    /// Whether the window offers the import when it appears.
+    ///
+    /// A store with no connection profiles is offered the import even
+    /// without the offer marker: builds before this one wrote the migration
+    /// marker and recorded nothing else, so their users have only an empty
+    /// store to show for it. A user who never had an earlier version is
+    /// asked too, until a connection exists or "Don't Ask Again" is chosen;
+    /// the sandbox cannot look for the old folder to tell the two apart.
+    public static func shouldOffer(_ state: OfferState) -> Bool {
+        guard state.sandboxed, state.migrated, state.storeOpened, !state.declined, !state.requestPending else {
+            return false
+        }
+        return state.offerRecorded || state.profileCount == 0
+    }
+
+    /// The group container when this process can import into it: sandboxed
+    /// and entitled to the group. Nil in tests and in `swift run`, which
+    /// read the home folder directly and have nothing to import.
+    public static func folder() -> URL? {
+        guard AppGroup.isSandboxed() else { return nil }
+        return AppGroup.containerURL()
+    }
+
+    public static func offerState(in folder: URL, storeOpened: Bool, profileCount: Int) -> OfferState {
+        OfferState(
+            sandboxed: true,
+            migrated: exists(DataDirectory.migrationMarkerName, in: folder),
+            offerRecorded: exists(offerMarkerName, in: folder),
+            declined: exists(declinedMarkerName, in: folder),
+            requestPending: exists(requestFileName, in: folder),
+            storeOpened: storeOpened,
+            profileCount: profileCount
+        )
+    }
+
+    public static func recordOffer(in folder: URL) {
+        write(Data(), named: offerMarkerName, in: folder)
+    }
+
+    public static func decline(in folder: URL) {
+        write(Data(), named: declinedMarkerName, in: folder)
+    }
+
+    /// Saves the chosen folder for the next launch, replacing any earlier
+    /// request and its failures.
+    public static func saveRequest(bookmark: Data, in folder: URL) throws {
+        try? FileManager.default.removeItem(at: folder.appendingPathComponent(failureCountFileName))
+        let url = folder.appendingPathComponent(requestFileName)
+        try bookmark.write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    public static func cancelRequest(in folder: URL) {
+        try? FileManager.default.removeItem(at: folder.appendingPathComponent(requestFileName))
+    }
+
+    /// Whether the last requested import failed, so the offer can say so.
+    public static func lastImportFailed(in folder: URL) -> Bool {
+        failureCount(in: folder) > 0
+    }
+
+    public enum RequestOutcome: Equatable, Sendable {
+        case noRequest
+        case imported(movedAside: [String])
+        /// The request stays for the next launch.
+        case willRetry(attempt: Int)
+        /// The request was dropped and the import is offered again.
+        case abandoned
+    }
+
+    /// Imports the requested folder, if any. Runs before anything opens
+    /// the store.
+    ///
+    /// An import that stopped part-way is finished first, from its copies,
+    /// whether or not the request can still be read. On failure the data
+    /// the app has been using stays in use. A request whose folder cannot
+    /// be opened or no longer holds a store is dropped at once, since a
+    /// retry would find the same; any other failure is retried on the next
+    /// launch, up to `maximumAttempts`.
+    ///
+    /// - Parameter open: resolves the bookmark and starts access to the
+    ///   folder; returns the folder and a closure that ends the access.
+    public static func runPendingRequest(
+        in target: URL,
+        open: (Data) throws -> (folder: URL, stopAccess: () -> Void),
+        copyStore: (URL, URL) throws -> Void
+    ) -> RequestOutcome {
+        let request = target.appendingPathComponent(requestFileName)
+        do {
+            if let movedAside = try DataDirectoryMigration.resumeImportIfNeeded(in: target) {
+                finish(in: target)
+                return .imported(movedAside: movedAside)
+            }
+        } catch {
+            return failed(in: target, error: error)
+        }
+        guard let bookmark = try? Data(contentsOf: request) else { return .noRequest }
+
+        let source: URL
+        let stopAccess: () -> Void
+        do {
+            (source, stopAccess) = try open(bookmark)
+        } catch {
+            log.error("The folder chosen for the data import cannot be opened: \(error.localizedDescription)")
+            return abandon(in: target)
+        }
+        defer { stopAccess() }
+        do {
+            let movedAside = try DataDirectoryMigration.importFolder(source, into: target, copyStore: copyStore)
+            finish(in: target)
+            return .imported(movedAside: movedAside)
+        } catch DataDirectoryMigration.ImportError.noStore, DataDirectoryMigration.ImportError.sameFolder {
+            log.error("The folder chosen for the data import is not a BerryDB data folder")
+            return abandon(in: target)
+        } catch {
+            return failed(in: target, error: error)
+        }
+    }
+
+    private static func finish(in target: URL) {
+        for name in [requestFileName, offerMarkerName, failureCountFileName] {
+            try? FileManager.default.removeItem(at: target.appendingPathComponent(name))
+        }
+    }
+
+    private static func failed(in target: URL, error: Error) -> RequestOutcome {
+        let attempt = failureCount(in: target) + 1
+        // The error names file paths, which hold the user name, so it keeps
+        // the default redaction.
+        log.error("Data import attempt \(attempt, privacy: .public) failed; the current data stays in use: \(error.localizedDescription)")
+        guard attempt < maximumAttempts else { return abandon(in: target) }
+        write(Data("\(attempt)".utf8), named: failureCountFileName, in: target)
+        return .willRetry(attempt: attempt)
+    }
+
+    /// Drops the request and records the failure, so the offer reappears
+    /// and says the import did not complete.
+    private static func abandon(in target: URL) -> RequestOutcome {
+        cancelRequest(in: target)
+        write(Data("\(maximumAttempts)".utf8), named: failureCountFileName, in: target)
+        recordOffer(in: target)
+        return .abandoned
+    }
+
+    private static func failureCount(in folder: URL) -> Int {
+        (try? String(contentsOf: folder.appendingPathComponent(failureCountFileName), encoding: .utf8))
+            .flatMap { Int($0) } ?? 0
+    }
+
+    private static func exists(_ name: String, in folder: URL) -> Bool {
+        FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path)
+    }
+
+    /// The state files are hints: one that cannot be written costs at most
+    /// an offer shown once more or once less, never data.
+    private static func write(_ data: Data, named name: String, in folder: URL) {
+        let url = folder.appendingPathComponent(name)
+        do {
+            try data.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch {
+            log.error("Could not write \(name, privacy: .public): \(error.localizedDescription)")
+        }
+    }
+}

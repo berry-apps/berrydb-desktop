@@ -24,13 +24,21 @@ public enum AppGroup {
         return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier)
     }
 
+    /// Whether the running process is signed into the App Sandbox. Read
+    /// from the entitlement rather than from `APP_SANDBOX_CONTAINER_ID` in
+    /// the environment, which has not been observed in a sandboxed build of
+    /// this app.
+    public static func isSandboxed() -> Bool {
+        entitlement("com.apple.security.app-sandbox") as? Bool == true
+    }
+
     private static func isEntitled() -> Bool {
-        guard let task = SecTaskCreateFromSelf(nil),
-              let value = SecTaskCopyValueForEntitlement(
-                  task, "com.apple.security.application-groups" as CFString, nil
-              ),
-              let groups = value as? [String]
-        else { return false }
+        guard let groups = entitlement("com.apple.security.application-groups") as? [String] else { return false }
         return groups.contains(identifier)
+    }
+
+    private static func entitlement(_ key: String) -> Any? {
+        guard let task = SecTaskCreateFromSelf(nil) else { return nil }
+        return SecTaskCopyValueForEntitlement(task, key as CFString, nil)
     }
 }

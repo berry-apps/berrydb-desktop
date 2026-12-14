@@ -455,4 +455,194 @@ struct DataDirectoryMigrationTests {
         #expect(outcome == .sameFolder)
         #expect(try sandbox.allPaths(in: sandbox.legacy) == Self.legacyPaths)
     }
+
+    // MARK: - Import from a folder the user chose
+
+    /// The group container of a launch that found nothing to migrate: the
+    /// marker, a new store with its log, and items the new install created.
+    private static func populateNewInstall(_ sandbox: Sandbox) throws {
+        try Data().write(to: sandbox.marker)
+        try sandbox.write("group store", to: "store.sqlite", in: sandbox.target)
+        try sandbox.write("group log", to: "store.sqlite-wal", in: sandbox.target)
+        try sandbox.write("group hosts", to: "known_hosts", in: sandbox.target)
+    }
+
+    @Test func importMovesTheTargetsItemsAsideAndKeepsTheSource() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+        try sandbox.write("legacy log", to: "store.sqlite-wal")
+        try FileManager.default.removeItem(at: sandbox.legacy.appendingPathComponent("skills"))
+        try Self.populateNewInstall(sandbox)
+        try sandbox.write("# group skill", to: "skills/group.md", in: sandbox.target)
+        let sourceBefore = try sandbox.allPaths(in: sandbox.legacy)
+        var storeSources: [URL] = []
+
+        let movedAside = try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target) { source, destination in
+            storeSources.append(source)
+            // The backup reads the log as well as the main file.
+            #expect(FileManager.default.fileExists(atPath: source.path + "-wal"))
+            try Self.byteCopy(source, destination)
+        }
+
+        #expect(movedAside == ["known_hosts", "store.sqlite"])
+        #expect(sandbox.text("store.sqlite", in: sandbox.target) == "store")
+        #expect(sandbox.text("known_hosts", in: sandbox.target) == "host ssh-ed25519 AAAA")
+        #expect(sandbox.text("backups/profile-1/2026-01-01.sql", in: sandbox.target) == "dump")
+        #expect(sandbox.text(".store.sqlite.pre-import", in: sandbox.target) == "group store")
+        #expect(sandbox.text(".store.sqlite.pre-import-wal", in: sandbox.target) == "group log")
+        #expect(sandbox.text(".known_hosts.pre-import", in: sandbox.target) == "group hosts")
+        // The new store must not inherit the old one's log.
+        #expect(!FileManager.default.fileExists(atPath: sandbox.target.appendingPathComponent("store.sqlite-wal").path))
+        // Only the target has skills: that is the new install's own data.
+        #expect(sandbox.text("skills/group.md", in: sandbox.target) == "# group skill")
+        #expect(try sandbox.allPaths(in: sandbox.target).filter { $0.hasPrefix(".") && !$0.contains("/") } == [
+            ".known_hosts.pre-import", DataDirectory.migrationMarkerName, ".store.sqlite.pre-import",
+            ".store.sqlite.pre-import-wal",
+        ])
+        // The store is backed up from a copy in the target, so SQLite never
+        // opens, checkpoints or removes anything in the chosen folder.
+        #expect(storeSources.count == 1)
+        #expect(storeSources.first?.deletingLastPathComponent().standardizedFileURL == sandbox.target.standardizedFileURL)
+        #expect(try sandbox.allPaths(in: sandbox.legacy) == sourceBefore)
+        #expect(sandbox.text("store.sqlite", in: sandbox.legacy) == "store")
+        #expect(sandbox.text("store.sqlite-wal", in: sandbox.legacy) == "legacy log")
+    }
+
+    @Test func importedItemsAreReadableByTheOwnerOnly() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+        try Self.populateNewInstall(sandbox)
+
+        _ = try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, copyStore: Self.byteCopy)
+
+        for path in Self.legacyPaths {
+            let attributes = try FileManager.default.attributesOfItem(
+                atPath: sandbox.target.appendingPathComponent(path).path
+            )
+            let mode = (attributes[.posixPermissions] as? NSNumber)?.intValue
+            let isFolder = attributes[.type] as? FileAttributeType == .typeDirectory
+            #expect(mode == (isFolder ? 0o700 : 0o600), "\(path) has mode \(String(mode ?? -1, radix: 8))")
+        }
+    }
+
+    @Test func aFolderWithoutAStoreIsRejected() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+        try FileManager.default.removeItem(at: sandbox.legacy.appendingPathComponent("store.sqlite"))
+        try Self.populateNewInstall(sandbox)
+        let targetBefore = try sandbox.allPaths(in: sandbox.target)
+
+        #expect(throws: DataDirectoryMigration.ImportError.noStore) {
+            try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, copyStore: Self.byteCopy)
+        }
+        #expect(try sandbox.allPaths(in: sandbox.target) == targetBefore)
+        #expect(sandbox.text("store.sqlite", in: sandbox.target) == "group store")
+    }
+
+    @Test func theTargetCannotBeImportedIntoItself() throws {
+        let sandbox = try Sandbox()
+        try Self.populateNewInstall(sandbox)
+
+        #expect(throws: DataDirectoryMigration.ImportError.sameFolder) {
+            try DataDirectoryMigration.importFolder(sandbox.target, into: sandbox.target, copyStore: Self.byteCopy)
+        }
+        #expect(sandbox.text("store.sqlite", in: sandbox.target) == "group store")
+    }
+
+    /// Every item is copied before anything in the target moves. A copy
+    /// that fails leaves the app's current data exactly as it was, and a
+    /// later attempt starts over.
+    @Test func aFailedImportLeavesTheTargetUntouched() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+        try Self.populateNewInstall(sandbox)
+        let targetBefore = try sandbox.allPaths(in: sandbox.target)
+
+        #expect(throws: Interrupted.self) {
+            try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target) { _, destination in
+                try Data("sto".utf8).write(to: destination)
+                throw Interrupted()
+            }
+        }
+        #expect(try sandbox.allPaths(in: sandbox.target) == targetBefore)
+        #expect(sandbox.text("store.sqlite", in: sandbox.target) == "group store")
+        #expect(try DataDirectoryMigration.resumeImportIfNeeded(in: sandbox.target) == nil)
+
+        let movedAside = try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, copyStore: Self.byteCopy)
+
+        #expect(movedAside == ["known_hosts", "store.sqlite"])
+        #expect(sandbox.text("store.sqlite", in: sandbox.target) == "store")
+    }
+
+    /// A crash during the renames leaves the plan and the remaining copies.
+    /// The next launch finishes from those copies alone, without the chosen
+    /// folder, whose access may not be available again.
+    @Test func anInterruptedImportFinishesWithoutTheSource() throws {
+        let sandbox = try Sandbox()
+        try Data().write(to: sandbox.marker)
+        let plan = DataDirectoryMigration.ImportPlan(
+            movedAside: ["known_hosts": ".known_hosts.pre-import", "store.sqlite": ".store.sqlite.pre-import"],
+            imported: ["known_hosts", "store.sqlite"]
+        )
+        try JSONEncoder().encode(plan)
+            .write(to: sandbox.target.appendingPathComponent(DataDirectoryMigration.importInProgressMarkerName))
+        // known_hosts is done; the store was renamed aside before its log
+        // followed, and its copy is still under the temporary name.
+        try sandbox.write("group hosts", to: ".known_hosts.pre-import", in: sandbox.target)
+        try sandbox.write("host ssh-ed25519 AAAA", to: "known_hosts", in: sandbox.target)
+        try sandbox.write("group store", to: ".store.sqlite.pre-import", in: sandbox.target)
+        try sandbox.write("group log", to: "store.sqlite-wal", in: sandbox.target)
+        try sandbox.write("store", to: DataDirectoryMigration.importTemporaryName(for: "store.sqlite"), in: sandbox.target)
+
+        let movedAside = try DataDirectoryMigration.resumeImportIfNeeded(in: sandbox.target)
+
+        #expect(movedAside == ["known_hosts", "store.sqlite"])
+        #expect(sandbox.text("store.sqlite", in: sandbox.target) == "store")
+        #expect(sandbox.text("known_hosts", in: sandbox.target) == "host ssh-ed25519 AAAA")
+        #expect(sandbox.text(".store.sqlite.pre-import", in: sandbox.target) == "group store")
+        #expect(sandbox.text(".store.sqlite.pre-import-wal", in: sandbox.target) == "group log")
+        #expect(sandbox.text(".known_hosts.pre-import", in: sandbox.target) == "group hosts")
+        #expect(!FileManager.default.fileExists(atPath: sandbox.target.appendingPathComponent("store.sqlite-wal").path))
+        #expect(!FileManager.default.fileExists(
+            atPath: sandbox.target.appendingPathComponent(DataDirectoryMigration.importInProgressMarkerName).path
+        ))
+        #expect(try DataDirectoryMigration.resumeImportIfNeeded(in: sandbox.target) == nil)
+    }
+
+    /// If an attempt to finish failed and the app then created a new store,
+    /// that store is moved aside too, never deleted.
+    @Test func aStoreCreatedBeforeAnImportFinishedIsMovedAsideToo() throws {
+        let sandbox = try Sandbox()
+        try Data().write(to: sandbox.marker)
+        let plan = DataDirectoryMigration.ImportPlan(
+            movedAside: ["store.sqlite": ".store.sqlite.pre-import"], imported: ["store.sqlite"]
+        )
+        try JSONEncoder().encode(plan)
+            .write(to: sandbox.target.appendingPathComponent(DataDirectoryMigration.importInProgressMarkerName))
+        try sandbox.write("group store", to: ".store.sqlite.pre-import", in: sandbox.target)
+        try sandbox.write("store created since", to: "store.sqlite", in: sandbox.target)
+        try sandbox.write("store", to: DataDirectoryMigration.importTemporaryName(for: "store.sqlite"), in: sandbox.target)
+
+        _ = try DataDirectoryMigration.resumeImportIfNeeded(in: sandbox.target)
+
+        #expect(sandbox.text("store.sqlite", in: sandbox.target) == "store")
+        #expect(sandbox.text(".store.sqlite.pre-import", in: sandbox.target) == "group store")
+        #expect(sandbox.text(".store.sqlite.pre-import-2", in: sandbox.target) == "store created since")
+    }
+
+    /// The legacy migration and the import keep separate plans, so neither
+    /// mistakes the other's files for its own.
+    @Test func anImportDoesNotChangeTheMigrationsOutcome() throws {
+        let sandbox = try Sandbox()
+        try sandbox.populateLegacy()
+        try Self.populateNewInstall(sandbox)
+
+        _ = try DataDirectoryMigration.importFolder(sandbox.legacy, into: sandbox.target, copyStore: Self.byteCopy)
+        let outcome = try DataDirectoryMigration.runIfNeeded(
+            legacy: sandbox.root.appendingPathComponent("missing"), target: sandbox.target, copyStore: Self.byteCopy
+        )
+
+        #expect(outcome == .alreadyMigrated)
+        #expect(sandbox.text("store.sqlite", in: sandbox.target) == "store")
+    }
 }

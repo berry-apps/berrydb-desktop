@@ -1,3 +1,4 @@
+import AppKit
 import BerryAppGroup
 import BerryCore
 import BerryStore
@@ -30,12 +31,51 @@ enum DataDirectoryLaunch {
             if case .migrated(let movedAside) = outcome, !movedAside.isEmpty {
                 log.notice("Data migration moved the group container's earlier copies aside as .<name>.pre-migration: \(movedAside.joined(separator: ", "), privacy: .public)")
             }
+            if outcome == .nothingToMigrate, let folder = LegacyDataImport.folder() {
+                LegacyDataImport.recordOffer(in: folder)
+            }
+            if let folder = LegacyDataImport.folder() { importRequestedFolder(into: folder) }
         } catch {
             // `DataDirectory.current()` answers the legacy folder until the
             // migration finishes, so this launch runs on the data where it is
             // and the next launch tries again. The error names file paths,
             // which hold the user name, so it keeps the default redaction.
             log.error("Data migration failed; using the legacy folder: \(error.localizedDescription)")
+        }
+    }
+
+    /// Imports a folder chosen in "Import Data from an Earlier Version…",
+    /// which saved it as a bookmark and quit, so that no store is open.
+    ///
+    /// Another running instance may still have the store open: one that is
+    /// quitting keeps it for up to 3 seconds while its sessions close. The
+    /// import then waits for a later launch rather than replace files under
+    /// an open connection.
+    private static func importRequestedFolder(into folder: URL) {
+        let ownID = ProcessInfo.processInfo.processIdentifier
+        if let bundleID = Bundle.main.bundleIdentifier,
+           NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+               .contains(where: { $0.processIdentifier != ownID }) {
+            log.notice("Another instance of the app is running; the data import waits for the next launch")
+            return
+        }
+        let outcome = LegacyDataImport.runPendingRequest(
+            in: folder,
+            open: { bookmark in
+                var isStale = false
+                let url = try URL(
+                    resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI],
+                    relativeTo: nil, bookmarkDataIsStale: &isStale
+                )
+                // A stale bookmark still resolves; it is used once and then
+                // removed, so it is not renewed.
+                guard url.startAccessingSecurityScopedResource() else { throw CocoaError(.fileReadNoPermission) }
+                return (url, { url.stopAccessingSecurityScopedResource() })
+            },
+            copyStore: BerryStore.copyStore(from:to:)
+        )
+        if case .imported(let movedAside) = outcome {
+            log.notice("Imported the data folder of an earlier version; earlier copies moved aside as .<name>.pre-import: \(movedAside.joined(separator: ", "), privacy: .public)")
         }
     }
 }
