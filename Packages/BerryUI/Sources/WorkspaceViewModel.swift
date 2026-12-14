@@ -1,4 +1,5 @@
 import BerryAI
+import BerryAppGroup
 import BerryCore
 import BerryCredentials
 import BerryDataSourceKit
@@ -1149,6 +1150,53 @@ public final class WorkspaceViewModel {
     /// Quick open for a SQLite file (⌘O) without saving a profile.
     public func openSQLiteFile(at url: URL, alreadyBegun: Bool = false) async {
         await open(config: ConnectionConfig.sqlite(path: url.path), profileID: nil, alreadyBegun: alreadyBegun)
+    }
+
+    /// Builds the sample database if it is missing, saves a profile for it
+    /// unless one already points at the file, and connects with that
+    /// profile. `dataDirectory` is the folder that holds the store; a test
+    /// passes a temporary one so it never touches the app's real data.
+    ///
+    /// The profile is saved with a path only. The file is inside the app's
+    /// own data folder, which a sandboxed build reaches without a
+    /// security-scoped bookmark, the same way it opens `store.sqlite` there;
+    /// the first connect then adds a bookmark like for any other file.
+    public func openSampleDatabase(dataDirectory: URL = DataDirectory.current(), alreadyBegun: Bool = false) async {
+        guard alreadyBegun || beginConnect() else { return }
+        defer { isConnecting = false }
+        let url = SampleDatabase.fileURL(in: dataDirectory)
+        do {
+            let script = try SampleDatabase.script()
+            try await Task.detached { try SampleDatabase.ensureFile(at: url, script: script) }.value
+        } catch {
+            errorMessage = L("The sample database could not be created: \(error.localizedDescription)")
+            return
+        }
+        guard let profile = sampleDatabaseProfile(at: url) else {
+            // A failed save has already set `storeError`; without a store
+            // there is nothing to save into.
+            if storeError == nil {
+                errorMessage = L("The sample database could not be saved as a connection.")
+            }
+            return
+        }
+        await connect(profile: profile, alreadyBegun: true)
+    }
+
+    /// The saved profile for the sample file at `url`, created and saved if
+    /// none points at it yet, so opening the sample again reuses the same
+    /// connection. Nil when the profile could not be saved: `save` reports
+    /// that through `storeError` and leaves `profiles` unchanged.
+    func sampleDatabaseProfile(at url: URL) -> ConnectionProfile? {
+        if let existing = SampleDatabase.existingProfile(for: url, in: profiles) { return existing }
+        let profile = ConnectionProfile(
+            driverID: DriverID.sqlite.rawValue,
+            name: L("Sample Database"),
+            sortOrder: (profiles.map(\.sortOrder).max() ?? 0) + 1,
+            filePath: url.path
+        )
+        save(profile: profile, secrets: ConnectionSecrets())
+        return profiles.first { $0.id == profile.id }
     }
 
     private func open(

@@ -838,6 +838,7 @@ public struct WorkspaceView: View {
                 }
             }(),
             newConnection: { connectionSheetTarget = .new },
+            openSampleDatabase: { openSampleDatabase() },
             openFile: { openFilePanel() },
             newSQLTab: { viewModel.newQueryTab() },
             runCurrent: { viewModel.runFocusedEditor() },
@@ -1021,6 +1022,9 @@ public struct WorkspaceView: View {
                         .font(.callout)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
+                    Button(L("Open Sample Database")) { openSampleDatabase() }
+                        .disabled(viewModel.isConnecting)
+                        .padding(.horizontal, 12)
                 } else {
                     let firstGroupName = viewModel.connectionGroups.first?.name
                     ForEach(viewModel.connectionGroups, id: \.name) { group in
@@ -2080,10 +2084,22 @@ public struct WorkspaceView: View {
         default:
             await viewModel.connect(profile: profile, alreadyBegun: true)
         }
+        showObjectsIfConnected()
+    }
+
+    private func showObjectsIfConnected() {
         if viewModel.session != nil || viewModel.dataSourceSession != nil || viewModel.keyValueSession != nil {
             DispatchQueue.main.async {
                 sidebarTab = .objects
             }
+        }
+    }
+
+    private func openSampleDatabase() {
+        guard viewModel.beginConnect() else { return }
+        Task {
+            await viewModel.openSampleDatabase(alreadyBegun: true)
+            showObjectsIfConnected()
         }
     }
 
