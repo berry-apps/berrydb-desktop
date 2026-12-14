@@ -1157,9 +1157,10 @@ public final class WorkspaceViewModel {
     /// profile. `dataDirectory` is the folder that holds the store; a test
     /// passes a temporary one so it never touches the app's real data.
     ///
-    /// The profile carries a path and no bookmark. The file is inside the
-    /// app's own data folder, which a sandboxed build reaches without a
-    /// security-scoped bookmark, the same way it opens `store.sqlite` there.
+    /// The profile is saved with a path only. The file is inside the app's
+    /// own data folder, which a sandboxed build reaches without a
+    /// security-scoped bookmark, the same way it opens `store.sqlite` there;
+    /// the first connect then adds a bookmark like for any other file.
     public func openSampleDatabase(dataDirectory: URL = DataDirectory.current(), alreadyBegun: Bool = false) async {
         guard alreadyBegun || beginConnect() else { return }
         defer { isConnecting = false }

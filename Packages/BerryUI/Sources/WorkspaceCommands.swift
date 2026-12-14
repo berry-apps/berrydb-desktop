@@ -88,7 +88,7 @@ public struct WorkspaceMenuActions {
         focusedTabIsEditor: Bool,
         focusedTabIsQueryable: Bool,
         newConnection: @escaping () -> Void,
-        openSampleDatabase: @escaping () -> Void = {},
+        openSampleDatabase: @escaping () -> Void,
         openFile: @escaping () -> Void,
         newSQLTab: @escaping () -> Void,
         runCurrent: @escaping () -> Void,
