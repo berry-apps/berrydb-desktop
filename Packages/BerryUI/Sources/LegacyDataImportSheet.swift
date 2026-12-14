@@ -74,8 +74,12 @@ struct LegacyDataImportSheet: View {
                 Text(L("Data already here is kept as a hidden backup. The chosen folder is not changed."))
                     .foregroundStyle(.secondary)
             }
-            // A sandboxed build cannot read the login keychain items the
-            // unsandboxed versions wrote, so passwords do not come along.
+            // Login keychain items carry an access list naming the code that
+            // may read them
+            // (https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains),
+            // and the earlier versions were signed and ran outside the
+            // sandbox. The import assumes this build cannot read their items
+            // without a prompt per password, and does not try.
             Text(L("Saved passwords are not imported. Enter the password again for each connection after the import."))
                 .foregroundStyle(.secondary)
             if let problem, !readyToQuit {
@@ -94,7 +98,7 @@ struct LegacyDataImportSheet: View {
                         .keyboardShortcut(.defaultAction)
                 } else {
                     Spacer()
-                    Button(offeredAtLaunch ? L("Not Now") : L("Cancel")) { dismiss() }
+                    Button(offeredAtLaunch ? L("Close") : L("Cancel")) { dismiss() }
                         .keyboardShortcut(.cancelAction)
                     Button(L("Choose Folder…")) { chooseFolder() }
                         .keyboardShortcut(.defaultAction)
@@ -116,8 +120,9 @@ struct LegacyDataImportSheet: View {
         panel.directoryURL = Self.earlierDataFolder()
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
-        // The panel grants access to the folder for the rest of this run,
-        // enough to check it and to make the bookmark.
+        // A folder chosen in an open panel stays reachable for the rest of
+        // this run, enough to check it and to make the bookmark
+        // (https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox).
         guard FileManager.default.fileExists(atPath: url.appendingPathComponent(DataDirectoryMigration.storeFileName).path) else {
             problem = L("This folder has no store.sqlite file. Choose the BerryDB folder in Library/Application Support.")
             return

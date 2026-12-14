@@ -962,7 +962,6 @@
 "Saved passwords are not imported. Enter the password again for each connection after the import." = "Mật khẩu đã lưu không được nhập theo. Sau khi nhập, cần nhập lại mật khẩu cho từng kết nối.";
 "The last import did not complete. Choose the folder again." = "Lần nhập trước chưa hoàn tất. Chọn lại thư mục.";
 "BerryDB quits to import the data. Open BerryDB again to finish." = "BerryDB sẽ thoát để nhập dữ liệu. Mở lại BerryDB để hoàn tất.";
-"Not Now" = "Để sau";
 "Choose Folder…" = "Chọn thư mục…";
 "Quit BerryDB" = "Thoát BerryDB";
 "Choose the BerryDB data folder of an earlier version." = "Chọn thư mục dữ liệu BerryDB của phiên bản trước.";

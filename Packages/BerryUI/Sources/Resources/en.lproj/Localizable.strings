@@ -962,7 +962,6 @@
 "Saved passwords are not imported. Enter the password again for each connection after the import." = "Saved passwords are not imported. Enter the password again for each connection after the import.";
 "The last import did not complete. Choose the folder again." = "The last import did not complete. Choose the folder again.";
 "BerryDB quits to import the data. Open BerryDB again to finish." = "BerryDB quits to import the data. Open BerryDB again to finish.";
-"Not Now" = "Not Now";
 "Choose Folder…" = "Choose Folder…";
 "Quit BerryDB" = "Quit BerryDB";
 "Choose the BerryDB data folder of an earlier version." = "Choose the BerryDB data folder of an earlier version.";
