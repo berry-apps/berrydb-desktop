@@ -442,13 +442,13 @@ struct LicenseView: View {
         }
     }
 
-    /// Both billing periods used to collapse to the "pro" tier in the
-    /// license, so this couldn't tell monthly from yearly — that's moot now
- /// (removed both), this only fires for an admin-granted comp plan.
+    /// Shown only for an admin-granted comp plan; no plan is sold any more.
+    /// It names no tier, because "Pro" is also the name of a credit pack in
+    /// the store, and it does not say "subscribed", because nothing renews.
     @ViewBuilder
     private var subscribedPlanBanner: some View {
         if isSubscribedPaid {
-            Label(L("You're subscribed to the Pro plan."), systemImage: "checkmark.seal.fill")
+            Label(L("Your account includes a complimentary plan."), systemImage: "checkmark.seal.fill")
                 .font(.caption).foregroundStyle(.green)
         }
     }
