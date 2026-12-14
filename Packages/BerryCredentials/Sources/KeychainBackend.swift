@@ -114,9 +114,9 @@ public struct DataProtectionKeychain: KeychainBackend {
 /// With the entitlement, a read prefers the data protection item. When there
 /// is none, the legacy item is read and copied to the data protection
 /// keychain. The move never deletes or rewrites the legacy item. Deleting
-/// first opens a window in which neither keychain holds the secret, so the
-/// berrydb-mcp helper or a concurrent read in the app sees nothing stored
-/// and can create a replacement; a failed restore after such a delete would
+/// first opens a window in which neither keychain holds the secret, so a
+/// read in the berrydb-mcp helper or in the app sees nothing stored, and the
+/// app then creates a replacement; a failed restore after such a delete would
 /// lose the secret outright. Leaving the legacy copy is harmless because
 /// reads prefer the data protection item, and the next write or delete
 /// removes the legacy copy. A failed copy is logged and the value is still
