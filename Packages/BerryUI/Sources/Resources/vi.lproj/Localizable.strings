@@ -956,3 +956,17 @@
 "The sign-in could not be completed. Try again in a few minutes." = "Chưa đăng nhập được. Thử lại sau vài phút.";
 "This account cannot sign in right now. If a deletion is pending for it, cancel the deletion first. Otherwise contact support at info@berryhub.app." = "Tài khoản này hiện không đăng nhập được. Nếu tài khoản đang chờ xoá, hãy huỷ việc xoá trước. Nếu không, liên hệ hỗ trợ tại info@berryhub.app.";
 "The connection was saved, but its password could not be stored in the Keychain." = "Đã lưu kết nối nhưng không lưu được mật khẩu vào Keychain.";
+"Import Data from an Earlier Version…" = "Nhập dữ liệu từ phiên bản trước…";
+"Import Data from an Earlier Version" = "Nhập dữ liệu từ phiên bản trước";
+"Connections from an earlier version of BerryDB may still be in its old data folder. Choose that folder to import them." = "Kết nối từ phiên bản BerryDB trước có thể vẫn nằm trong thư mục dữ liệu cũ. Chọn thư mục đó để nhập.";
+"Data already here is kept as a hidden backup. The chosen folder is not changed." = "Dữ liệu hiện có được giữ lại thành bản sao lưu ẩn. Thư mục được chọn không bị thay đổi.";
+"Saved passwords are not imported. Enter the password again for each connection after the import." = "Mật khẩu đã lưu không được nhập theo. Sau khi nhập, cần nhập lại mật khẩu cho từng kết nối.";
+"The last import did not complete. Choose the folder again." = "Lần nhập trước chưa hoàn tất. Chọn lại thư mục.";
+"BerryDB quits to import the data. Open BerryDB again to finish." = "BerryDB sẽ thoát để nhập dữ liệu. Mở lại BerryDB để hoàn tất.";
+"Don't Ask Again" = "Không hỏi lại";
+"Not Now" = "Để sau";
+"Choose Folder…" = "Chọn thư mục…";
+"Quit BerryDB" = "Thoát BerryDB";
+"Choose the BerryDB data folder of an earlier version." = "Chọn thư mục dữ liệu BerryDB của phiên bản trước.";
+"This folder has no store.sqlite file. Choose the BerryDB folder in Library/Application Support." = "Thư mục này không có tệp store.sqlite. Chọn thư mục BerryDB trong Library/Application Support.";
+"The folder could not be kept for the import. Choose it again." = "Không lưu được thư mục để nhập. Chọn lại thư mục.";
