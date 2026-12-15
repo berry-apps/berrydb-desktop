@@ -398,6 +398,15 @@ struct MongoWireClientTests {
         #expect(transport.sentCommands.count == 1)
     }
 
+    /// Records the `host:port` of every transport the client asks for beyond
+    /// the first seed.
+    private final class FactoryCalls: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _addresses: [String] = []
+        var addresses: [String] { lock.lock(); defer { lock.unlock() }; return _addresses }
+        func record(_ host: String, _ port: Int) { lock.lock(); _addresses.append("\(host):\(port)"); lock.unlock() }
+    }
+
     @Test func connectReconnectsToTheReportedPrimaryWhenTheSeedIsSecondary() async throws {
         let seedTransport = MongoStubTransport(handlers: [
             secondaryHello(setName: "berryrs", primary: "primary-host:27018"),
@@ -406,23 +415,17 @@ struct MongoWireClientTests {
             primaryHello(setName: "berryrs", primary: "primary-host:27018"),
             { _ in okReply() }, // trailing ping below
         ])
-        final class Requested: @unchecked Sendable {
-            var host: String?
-            var port: Int?
-        }
-        let requested = Requested()
+        let calls = FactoryCalls()
         let client = try MongoWireClient(
             config: makeSeedConfig(additionalHosts: ["backup-seed:27017"], replicaSet: "berryrs"),
             transport: seedTransport,
             transportFactory: { host, port, _ in
-                requested.host = host
-                requested.port = port
+                calls.record(host, port)
                 return primaryTransport
             }
         )
         try await client.connect() // must not throw
-        #expect(requested.host == "primary-host")
-        #expect(requested.port == 27018)
+        #expect(calls.addresses == ["primary-host:27018"])
         #expect(seedTransport.sentCommands.count == 1) // hello only, then abandoned
         #expect(primaryTransport.sentCommands.count == 1) // hello — subsequent commands go here
         _ = try await client.runCommand(.object([("ping", .int(1))]), database: "admin")
@@ -498,14 +501,6 @@ struct MongoWireClientTests {
 
     // MARK: - Through an SSH tunnel
 
-    /// Counts the transports the client asks for beyond the first seed.
-    private final class FactoryCalls: @unchecked Sendable {
-        private let lock = NSLock()
-        private var _hosts: [String] = []
-        var hosts: [String] { lock.lock(); defer { lock.unlock() }; return _hosts }
-        func record(_ host: String) { lock.lock(); _hosts.append(host); lock.unlock() }
-    }
-
     /// The address a secondary names as primary is resolvable from the
     /// bastion, not from this machine, so dialing it would bypass the tunnel.
     @Test func connectThroughATunnelNeverDialsTheReportedPrimary() async throws {
@@ -516,15 +511,15 @@ struct MongoWireClientTests {
         let client = try MongoWireClient(
             config: makeSeedConfig(replicaSet: "berryrs").replacingEndpoint(host: "127.0.0.1", port: 61_000),
             transport: seedTransport,
-            transportFactory: { host, _, _ in
-                calls.record(host)
+            transportFactory: { host, port, _ in
+                calls.record(host, port)
                 return MongoStubTransport(handlers: [self.primaryHello(setName: "berryrs")])
             }
         )
         let error = await #expect(throws: DataSourceError.self) {
             try await client.connect()
         }
-        #expect(calls.hosts.isEmpty)
+        #expect(calls.addresses.isEmpty)
         #expect(seedTransport.sentCommands.count == 1)
         let message = error?.localizedDescription ?? ""
         #expect(message.contains("primary-host:27018"))
@@ -537,15 +532,15 @@ struct MongoWireClientTests {
         let client = try MongoWireClient(
             config: makeSeedConfig().replacingEndpoint(host: "127.0.0.1", port: 61_000),
             transport: seedTransport,
-            transportFactory: { host, _, _ in
-                calls.record(host)
+            transportFactory: { host, port, _ in
+                calls.record(host, port)
                 return MongoStubTransport(handlers: [self.primaryHello()])
             }
         )
         let error = await #expect(throws: DataSourceError.self) {
             try await client.connect()
         }
-        #expect(calls.hosts.isEmpty)
+        #expect(calls.addresses.isEmpty)
         #expect(error?.localizedDescription.contains("SSH tunnel") == true)
     }
 
@@ -555,13 +550,13 @@ struct MongoWireClientTests {
         let client = try MongoWireClient(
             config: makeSeedConfig().replacingEndpoint(host: "127.0.0.1", port: 61_000),
             transport: seedTransport,
-            transportFactory: { host, _, _ in
-                calls.record(host)
+            transportFactory: { host, port, _ in
+                calls.record(host, port)
                 return MongoStubTransport(handlers: [self.primaryHello()])
             }
         )
         try await client.connect()
-        #expect(calls.hosts.isEmpty)
+        #expect(calls.addresses.isEmpty)
     }
 
     /// The tunnel is known from the config, not guessed from a loopback
@@ -574,13 +569,13 @@ struct MongoWireClientTests {
         let client = try MongoWireClient(
             config: ConnectionConfig(driver: .mongodb, name: "local", host: "127.0.0.1", port: 27017),
             transport: seedTransport,
-            transportFactory: { host, _, _ in
-                calls.record(host)
+            transportFactory: { host, port, _ in
+                calls.record(host, port)
                 return MongoStubTransport(handlers: [self.primaryHello()])
             }
         )
         try await client.connect()
-        #expect(calls.hosts == ["127.0.0.1"])
+        #expect(calls.addresses == ["127.0.0.1:27018"])
     }
 }
 

@@ -90,6 +90,9 @@ actor MongoWireClient {
     /// any other driver) — a session-level reconnect is a separate, larger
     /// feature. All reads AND writes go to whatever node this function lands
     /// on; there is no secondary read routing.
+    ///
+    /// Through an SSH tunnel (`throughSSHTunnel`) it never follows `primary`
+    /// and fails instead; `tunnelTargetIsNotPrimary` explains why.
     private func connectToPrimary() async throws {
         var lastError: Error?
         for (index, seed) in seeds.enumerated() {
@@ -187,7 +190,7 @@ actor MongoWireClient {
         }
         return .connectionFailed(
             "The server behind the SSH tunnel is not the replica-set primary; it reports \(reportedPrimary) as primary. "
-                + fix + " An address reported by the server is not dialed around the tunnel."
+                + fix
         )
     }
 
