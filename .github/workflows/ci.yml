@@ -40,6 +40,8 @@ on:
       - "deploy/test-app-store.sh"
       - "scripts/stamp-helper-info-plist.sh"
       - "scripts/test-stamp-helper-info-plist.sh"
+      - "scripts/launch-smoke.sh"
+      - "scripts/test-launch-smoke.sh"
       - "deploy/*.entitlements"
 
 concurrency:
@@ -78,6 +80,7 @@ jobs:
           deploy/test-sign.sh
           deploy/test-app-store.sh
           scripts/test-stamp-helper-info-plist.sh
+          scripts/test-launch-smoke.sh
 
       - name: Install FreeTDS dependency
         # Same FreeTDS as the release build, whatever runner image the job
@@ -159,3 +162,10 @@ jobs:
           swift build -c debug --scratch-path "$BERRYDB_BUILD_DIR"
           sh scripts/make_app.sh debug
           sh scripts/check-app-store-bundle.sh dist/BerryDB.app
+
+      - name: Launch the App Store variant
+        # Unit tests never start the app; this catches a crash during launch
+        # (store migrations, scene setup, bundled resources) before a build
+        # reaches TestFlight. The runner has no BerryDB data, so the app
+        # starts as it would on a first install.
+        run: sh scripts/launch-smoke.sh dist/BerryDB.app 30
