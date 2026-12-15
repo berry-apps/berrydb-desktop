@@ -178,7 +178,7 @@ struct AIPanelView: View {
     private var unlicensed: some View {
         VStack(spacing: 12) {
             Image(systemName: "sparkles").font(.largeTitle).foregroundStyle(.tint)
-            Text(L("AI needs a trial or license")).font(.headline)
+            Text(LicenseWording.aiGateTitle()).font(.headline)
             Text(L("BerryDB itself is free — start a free trial to use the AI assistant, billed as pay-as-you-go credit."))
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
             Button(L("Get started"), action: onUpgrade).buttonStyle(.borderedProminent)
@@ -203,9 +203,15 @@ struct AIPanelView: View {
     /// What the consent screen says leaves the Mac. It has to match the
     /// executor's defaults: read-only queries run without a prompt unless
     /// "Auto-run safe SELECTs" is off, and every query the assistant runs
-    /// returns up to 100 rows to it. A static so a test can hold the text to
+    /// returns up to 100 rows to it. Three tools read SQL without a prompt:
+    /// `read_current_tab` and `get_open_tabs` return the text of the open
+    /// editor panes, `get_slow_queries` returns the SQL, duration and row
+    /// count of the slowest successful queries in the connection's recent
+    /// history, and `simulate_impact` returns history SQL with how often each
+    /// statement ran. The named providers are the ones the AI service is
+    /// configured with in production. A static so a test can hold the text to
     /// those defaults; it is also the localization key.
-    static let consentMessage = "The assistant sends your schema (table and column names), the database type, and your questions to BerryDB's AI service. By default it may run read-only queries without asking, and it sees up to 100 rows of each query it runs. To approve every query first, turn off “Auto-run safe SELECTs” in AI settings. Statements it can't tell are read-only need your approval. Sample rows are sent only if you turn them on."
+    static let consentMessage = "The assistant sends your schema (table and column names), the database type, and your questions to BerryDB's AI service, which passes each request to third-party AI model providers, such as Anthropic, DeepSeek and OpenRouter, to generate the answer. By default it may run read-only queries without asking, and it sees up to 100 rows of each query it runs. It can also read the SQL in your open editor tabs, and the SQL of recent queries on this connection from query history, with details such as their duration, row count or how often they ran. To approve every query first, turn off “Auto-run safe SELECTs” in AI settings. Statements it can't tell are read-only need your approval. Sample rows are sent only if you turn them on."
 
     private var consent: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -213,6 +219,8 @@ struct AIPanelView: View {
                 .font(.headline)
             Text(L(String.LocalizationValue(Self.consentMessage)))
                 .font(.callout).foregroundStyle(.secondary)
+            Link(L("Privacy Policy"), destination: BerryLinks.privacyPolicy)
+                .font(.caption)
             if controller.isProduction {
                 Label(L("This is a production connection — review every statement carefully."), systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange)
@@ -972,7 +980,7 @@ struct AIPanelView: View {
                 }
                 .controlSize(.small)
             } else if error == "trial_reactivation_required" {
-                Button(L("Open License"), action: onUpgrade).controlSize(.small)
+                Button(LicenseWording.openSheetButton(), action: onUpgrade).controlSize(.small)
             } else if error.localizedCaseInsensitiveContains("quota") {
                 Button(L("Upgrade"), action: onUpgrade).controlSize(.small)
             }

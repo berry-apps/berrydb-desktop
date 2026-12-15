@@ -15,7 +15,7 @@ struct EmailSignInMessagesTests {
             "code_invalid", "code_locked", "account_unavailable", "mail_unavailable",
             "rate_limited", "invalid_email", "device_required", "store_error", "signin_required",
         ]
-        let messages = codes.map(licenseErrorMessage)
+        let messages = codes.map { licenseErrorMessage($0) }
         for (code, message) in zip(codes, messages) {
             #expect(message != code, "\(code) has no text")
         }

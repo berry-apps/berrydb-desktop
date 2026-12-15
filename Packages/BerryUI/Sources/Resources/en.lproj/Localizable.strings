@@ -326,7 +326,7 @@
 "Turn AI on…" = "Turn AI on…";
 "Turn AI off for this connection" = "Turn AI off for this connection";
 "Before you start" = "Before you start";
-"The assistant sends your schema (table and column names), the database type, and your questions to BerryDB's AI service. By default it may run read-only queries without asking, and it sees up to 100 rows of each query it runs. To approve every query first, turn off “Auto-run safe SELECTs” in AI settings. Statements it can't tell are read-only need your approval. Sample rows are sent only if you turn them on." = "The assistant sends your schema (table and column names), the database type, and your questions to BerryDB's AI service. By default it may run read-only queries without asking, and it sees up to 100 rows of each query it runs. To approve every query first, turn off “Auto-run safe SELECTs” in AI settings. Statements it can't tell are read-only need your approval. Sample rows are sent only if you turn them on.";
+"The assistant sends your schema (table and column names), the database type, and your questions to BerryDB's AI service, which passes each request to third-party AI model providers, such as Anthropic, DeepSeek and OpenRouter, to generate the answer. By default it may run read-only queries without asking, and it sees up to 100 rows of each query it runs. It can also read the SQL in your open editor tabs, and the SQL of recent queries on this connection from query history, with details such as their duration, row count or how often they ran. To approve every query first, turn off “Auto-run safe SELECTs” in AI settings. Statements it can't tell are read-only need your approval. Sample rows are sent only if you turn them on." = "The assistant sends your schema (table and column names), the database type, and your questions to BerryDB's AI service, which passes each request to third-party AI model providers, such as Anthropic, DeepSeek and OpenRouter, to generate the answer. By default it may run read-only queries without asking, and it sees up to 100 rows of each query it runs. It can also read the SQL in your open editor tabs, and the SQL of recent queries on this connection from query history, with details such as their duration, row count or how often they ran. To approve every query first, turn off “Auto-run safe SELECTs” in AI settings. Statements it can't tell are read-only need your approval. Sample rows are sent only if you turn them on.";
 "This is a production connection — review every statement carefully." = "This is a production connection — review every statement carefully.";
 "I understand — enable AI" = "I understand — enable AI";
 "Ask about your schema, or ask the assistant to write a query." = "Ask about your schema, or ask the assistant to write a query.";
@@ -934,7 +934,7 @@
 "Waiting for the App Store…" = "Waiting for the App Store…";
 "Waiting for approval. The credit is added once the purchase is approved." = "Waiting for approval. The credit is added once the purchase is approved.";
 "AI credit added." = "AI credit added.";
-"AI credit added, up to the limit for test purchases." = "AI credit added, up to the limit for test purchases.";
+"No AI credit was added because this account has reached the limit for test purchases." = "No AI credit was added because this account has reached the limit for test purchases.";
 "Loading packs…" = "Loading packs…";
 "Purchases are processed by the App Store." = "Purchases are processed by the App Store.";
 "Your free trial has ended. Add AI credit below to keep using AI." = "Your free trial has ended. Add AI credit below to keep using AI.";
@@ -975,3 +975,24 @@
 "The sample database could not be created." = "The sample database could not be created.";
 "The sample database could not be saved as a connection." = "The sample database could not be saved as a connection.";
 "The sample database script is missing from the app." = "The sample database script is missing from the app.";
+
+/* Account wording of the Mac App Store build, and the privacy policy link */
+"BerryDB Account" = "BerryDB Account";
+"Account" = "Account";
+"Open Account" = "Open Account";
+"Account…" = "Account…";
+"Not signed in" = "Not signed in";
+"AI needs a free trial or AI credit" = "AI needs a free trial or AI credit";
+"On-device AI is off, and this Mac has no free trial or AI credit for cloud AI. Turn on-device back on in AI settings, or sign in or add AI credit in BerryDB Account." = "On-device AI is off, and this Mac has no free trial or AI credit for cloud AI. Turn on-device back on in AI settings, or sign in or add AI credit in BerryDB Account.";
+"On-device AI is off, and this Mac has no free trial or AI credit for cloud AI. Turn on-device back on above, or sign in or add AI credit in BerryDB Account to use cloud AI instead." = "On-device AI is off, and this Mac has no free trial or AI credit for cloud AI. Turn on-device back on above, or sign in or add AI credit in BerryDB Account to use cloud AI instead.";
+"Editing needs cloud AI — on-device doesn't support it yet. Sign in or add AI credit in BerryDB Account to edit this message." = "Editing needs cloud AI — on-device doesn't support it yet. Sign in or add AI credit in BerryDB Account to edit this message.";
+"The account data will be deleted on %@. Until then, the deletion can be cancelled from the BerryDB Account window with the account's email address." = "The account data will be deleted on %@. Until then, the deletion can be cancelled from the BerryDB Account window with the account's email address.";
+"Until the deletion date, the deletion can be cancelled from the BerryDB Account window with the account's email address." = "Until the deletion date, the deletion can be cancelled from the BerryDB Account window with the account's email address.";
+"The deletion is cancelled. Sign in again on this Mac with the account's email address." = "The deletion is cancelled. Sign in again on this Mac with the account's email address.";
+"This device has already used its free trial with a different account. Sign in with that account." = "This device has already used its free trial with a different account. Sign in with that account.";
+"Could not reach the BerryDB server" = "Could not reach the BerryDB server";
+"The sign-in on this Mac could not be read — it may be corrupted. Sign in again with your email address." = "The sign-in on this Mac could not be read — it may be corrupted. Sign in again with your email address.";
+"The sign-in on this Mac was signed with a key this app doesn't recognize — it may have been issued for a different environment. Sign in again, or contact support if this keeps happening." = "The sign-in on this Mac was signed with a key this app doesn't recognize — it may have been issued for a different environment. Sign in again, or contact support if this keeps happening.";
+"This sign-in was issued for a different Mac. Sign in again on this Mac." = "This sign-in was issued for a different Mac. Sign in again on this Mac.";
+"Privacy Policy" = "Privacy Policy";
+"Privacy Policy:" = "Privacy Policy:";

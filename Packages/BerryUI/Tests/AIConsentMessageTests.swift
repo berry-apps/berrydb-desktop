@@ -54,6 +54,25 @@ struct AIConsentMessageTests {
         #expect(!AIPanelView.consentMessage.contains("only after you approve"))
     }
 
+    /// BerryDB's AI service forwards each request to model providers it does
+    /// not operate. `read_current_tab` and `get_open_tabs` hand the assistant
+    /// the open editors' SQL, and `get_slow_queries` and `simulate_impact`
+    /// hand it SQL from the connection's history, all without a prompt.
+    @Test func disclosesThirdPartyProvidersAndQueryHistory() {
+        let message = AIPanelView.consentMessage
+        #expect(message.contains("third-party AI model providers"))
+        #expect(message.contains("Anthropic, DeepSeek and OpenRouter"))
+        #expect(message.contains("SQL in your open editor tabs"))
+        #expect(message.contains("SQL of recent queries on this connection from query history"))
+        #expect(message.contains("how often they ran"))
+    }
+
+    /// Version 1 was accepted for a text that named neither the model
+    /// providers nor query history, so that acceptance has to be asked again.
+    @Test func anAcceptanceOfTheTextWithoutTheseDisclosuresIsAskedAgain() {
+        #expect(AIPanelController.consentVersion > 1)
+    }
+
     @Test func isTranslatedForEveryShippedLanguage() throws {
         let key = AIPanelView.consentMessage
         #expect(localized(key, in: "en") == key)

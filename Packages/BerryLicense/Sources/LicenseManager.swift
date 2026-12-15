@@ -53,6 +53,10 @@ public enum LicenseFeature {
 @MainActor
 @Observable
 public final class LicenseManager {
+    /// `lastError` when a sign-in answer was issued for another device hash.
+    /// Public so the UI can match it and show its own wording.
+    public nonisolated static let boundToDifferentDeviceError = "License is bound to a different device"
+
  /// Grace window after expiry.
     public nonisolated static let graceDays = 14
 
@@ -504,7 +508,7 @@ public final class LicenseManager {
             let response = try await activate()
             let verified = try LicenseBlob.verify(response.license, publicKey: publicKey)
             guard verified.deviceHash == DeviceID.deviceHash() else {
-                lastError = "License is bound to a different device"
+                lastError = Self.boundToDifferentDeviceError
                 return
             }
             store(response)
