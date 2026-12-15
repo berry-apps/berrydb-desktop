@@ -117,9 +117,8 @@ struct BalanceFooterLine: Equatable {
 /// behind it and the model picker, on one line. Full wallet bars and a token
 /// estimate per model stacked under the prompt took several rows of a panel
 /// that is often narrow, so they sit in the popover. Its own view, compared
-/// by `==`, so the
-/// panel's `body` running per streamed token does not rebuild it while the
-/// balance and the selected model stay the same.
+/// by `==`, so the panel's `body` running per streamed token does not
+/// rebuild it while the balance and the selected model stay the same.
 struct AIUsageFooter: View, Equatable {
     typealias Balance = AIPanelController.Balance
 
