@@ -54,6 +54,22 @@ struct AIConsentMessageTests {
         #expect(!AIPanelView.consentMessage.contains("only after you approve"))
     }
 
+    /// BerryDB's AI service forwards each request to model providers it does
+    /// not operate, and `get_slow_queries` hands the assistant the SQL text,
+    /// duration and row count of queries from the connection's history.
+    @Test func disclosesThirdPartyProvidersAndQueryHistory() {
+        let message = AIPanelView.consentMessage
+        #expect(message.contains("third-party AI model providers"))
+        #expect(message.contains("SQL text of recent queries on this connection from query history"))
+        #expect(message.contains("duration and row count"))
+    }
+
+    /// Version 1 was accepted for a text that named neither the model
+    /// providers nor query history, so that acceptance has to be asked again.
+    @Test func anAcceptanceOfTheTextWithoutTheseDisclosuresIsAskedAgain() {
+        #expect(AIPanelController.consentVersion > 1)
+    }
+
     @Test func isTranslatedForEveryShippedLanguage() throws {
         let key = AIPanelView.consentMessage
         #expect(localized(key, in: "en") == key)

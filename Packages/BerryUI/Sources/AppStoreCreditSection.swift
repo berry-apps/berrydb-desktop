@@ -71,14 +71,24 @@ struct AppStoreCreditSection: View {
             Label(L("Waiting for approval. The credit is added once the purchase is approved."), systemImage: "hourglass")
                 .font(.caption).foregroundStyle(.secondary)
         case .credited(let capped):
-            Label(capped ? L("AI credit added, up to the limit for test purchases.") : L("AI credit added."),
-                  systemImage: "checkmark.circle.fill")
-                .font(.caption).foregroundStyle(.green)
+            Label(Self.creditedMessage(capped: capped),
+                  systemImage: capped ? "exclamationmark.circle" : "checkmark.circle.fill")
+                .font(.caption).foregroundStyle(capped ? .orange : .green)
         case .problem(let issue):
             Label(Self.message(for: issue), systemImage: "exclamationmark.circle")
                 .font(.caption).foregroundStyle(issue == .temporary ? .orange : .red)
                 .textSelection(.enabled)
         }
+    }
+
+    /// The server answers `capped` for a test (sandbox) purchase only when
+    /// the account has no room left under its limit for test purchases: it
+    /// records the purchase with no credit. A purchase that partly fits is
+    /// credited the room left and answered as `credited`.
+    static func creditedMessage(capped: Bool) -> String {
+        capped
+            ? L("No AI credit was added because this account has reached the limit for test purchases.")
+            : L("AI credit added.")
     }
 
     /// The cause of a purchase that added no credit, and what clears it.

@@ -46,7 +46,7 @@ struct LicenseView: View {
     /// Review Guideline 3.1.1 allows no other way to unlock or pay for
     /// digital content in the app.
     /// https://developer.apple.com/app-store/review/guidelines/#in-app-purchase
-    static var showsAppStorePacks: Bool {
+    nonisolated static var showsAppStorePacks: Bool {
         #if APP_STORE
         true
         #else
@@ -56,7 +56,7 @@ struct LicenseView: View {
 
     /// The purchase-email restore answers by mailing a license key, and only
     /// the direct download has a field to enter one.
-    static var showsPurchaseEmailRestore: Bool { !showsAppStorePacks }
+    nonisolated static var showsPurchaseEmailRestore: Bool { !showsAppStorePacks }
 
     /// A device the server has not seen confirm the account's email gets
     /// the sign-in rows whatever its status: an entitled license there can
@@ -210,8 +210,8 @@ struct LicenseView: View {
 
     private var header: some View {
         HStack {
-            Image(systemName: "key.fill")
-            Text(L("BerryDB License")).font(.headline)
+            Image(systemName: LicenseWording.sheetSystemImage())
+            Text(LicenseWording.sheetTitle()).font(.headline)
             Spacer()
             if isAppleIntelligenceActive {
                 Label(L("Active"), systemImage: "apple.intelligence")
@@ -249,7 +249,7 @@ struct LicenseView: View {
     private var statusTitle: String {
         if isAppleIntelligenceActive { return L("Active") }
         return switch license.status {
-        case .none: L("Not activated")
+        case .none: LicenseWording.noEntitlementTitle()
         case .trial: L("Free trial")
         case .active(let plan, _): plan == "topup" ? L("AI credit") : L("\(plan.capitalized) plan")
         case .grace: L("Renewal needed")
@@ -298,7 +298,7 @@ struct LicenseView: View {
 
     private var activateSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(L("Activate")).font(.subheadline).fontWeight(.semibold)
+            Text(LicenseWording.signInSectionTitle()).font(.subheadline).fontWeight(.semibold)
             #if !APP_STORE
             HStack {
                 TextField(L("License key"), text: $key)

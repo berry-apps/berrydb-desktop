@@ -2249,8 +2249,8 @@ public struct WorkspaceView: View {
             }
             .buttonStyle(.borderless)
             .tint(isAppleIntelligenceLicenseActive ? .green : license.status.tint)
-            .help(L("License"))
-            .accessibilityLabel(L("License"))
+            .help(LicenseWording.sheetButtonLabel())
+            .accessibilityLabel(LicenseWording.sheetButtonLabel())
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)

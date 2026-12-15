@@ -59,15 +59,15 @@ struct LicenseSupportTests {
     }
 
     @Test func mapsTransportAndBadResponseToAReadableMessage() {
-        #expect(licenseErrorMessage("transport").localizedCaseInsensitiveContains("could not reach"))
-        #expect(licenseErrorMessage("badResponse").localizedCaseInsensitiveContains("could not reach"))
+        #expect(licenseErrorMessage("transport", appStore: false).localizedCaseInsensitiveContains("could not reach"))
+        #expect(licenseErrorMessage("badResponse", appStore: false).localizedCaseInsensitiveContains("could not reach"))
     }
 
  /// the backend rejects a second email's trial on an
     /// already-claimed device with `trial_already_used` — without a mapping
     /// here the user would see that raw code instead of an explanation.
     @Test func mapsTrialAlreadyUsedToAReadableMessage() {
-        #expect(licenseErrorMessage("trial_already_used").localizedCaseInsensitiveContains("already used its free trial"))
+        #expect(licenseErrorMessage("trial_already_used", appStore: false).localizedCaseInsensitiveContains("already used its free trial"))
     }
 
     /// Reported: a badSignature verify failure showed as Swift's generic
@@ -77,12 +77,12 @@ struct LicenseSupportTests {
     /// default. LicenseManager now maps LicenseVerifyError to these stable
     /// codes before it ever reaches here (same convention as APIError.code).
     @Test func mapsLicenseVerifyBadSignatureToAReadableMessage() {
-        #expect(licenseErrorMessage("license_verify_bad_signature").localizedCaseInsensitiveContains("key this app doesn't recognize"))
+        #expect(licenseErrorMessage("license_verify_bad_signature", appStore: false).localizedCaseInsensitiveContains("key this app doesn't recognize"))
     }
 
     @Test func mapsLicenseVerifyMalformedBadBase64AndBadPayloadToTheSameReadableMessage() {
         for code in ["license_verify_malformed", "license_verify_bad_base64", "license_verify_bad_payload"] {
-            #expect(licenseErrorMessage(code).localizedCaseInsensitiveContains("could not be read"))
+            #expect(licenseErrorMessage(code, appStore: false).localizedCaseInsensitiveContains("could not be read"))
         }
     }
 }

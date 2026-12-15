@@ -57,6 +57,15 @@ struct AppStoreCreditSectionTests {
         }
         #expect(LicenseView.unlicensedDetail(appStore: false).contains("license key"))
     }
+
+    /// The server answers `capped` only for a test purchase that added no
+    /// credit at all, so the text must not say credit was added.
+    @Test func cappedMessageSaysNoCreditWasAdded() {
+        let capped = AppStoreCreditSection.creditedMessage(capped: true)
+        #expect(capped.contains("No AI credit was added"))
+        #expect(capped.contains("limit for test purchases"))
+        #expect(AppStoreCreditSection.creditedMessage(capped: false) == "AI credit added.")
+    }
 }
 
 @Suite("App Store credit strings")
@@ -86,7 +95,7 @@ struct AppStoreCreditStringsTests {
         "Waiting for the App Store…",
         "Waiting for approval. The credit is added once the purchase is approved.",
         "AI credit added.",
-        "AI credit added, up to the limit for test purchases.",
+        "No AI credit was added because this account has reached the limit for test purchases.",
         "Loading packs…",
         "Purchases are processed by the App Store.",
         "Sign in with your email address. A new address starts a free trial.",

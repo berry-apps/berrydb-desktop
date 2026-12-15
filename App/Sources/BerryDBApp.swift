@@ -11,8 +11,8 @@ struct BerryDBApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @ObservedObject private var agentLaunch = AgentLaunch.shared
 
-    /// `nil` in the App Store build, where no updater exists and the About
-    /// sheet hides its update row.
+    /// `nil` in the App Store build, where no updater exists: the About
+    /// sheet hides its update row and the app menu has no update item.
     private var appStoreAwareCheckForUpdates: (() -> Void)? {
         #if APP_STORE
         return nil
@@ -47,30 +47,12 @@ struct BerryDBApp: App {
         // scrolling wherever the screen allows.
         .defaultSize(width: 1240, height: 800)
         .commands {
- // Sparkle auto-update entry. No-op in
-            // dev / unsigned builds; the real updater lights up in a signed
-            // release (see AppUpdater + deploy/README.md).
-            CommandGroup(replacing: .appInfo) {
-                Button(L("About BerryDB")) {
-                    showAboutPanel()
-                }
-                #if !APP_STORE
-                Button(L("Check for Updates…")) { appDelegate.updater.checkForUpdates() }
-                #endif
-            }
-            CommandGroup(replacing: .help) {
-                Button(L("BerryDB Documentation")) {
-                    if let url = URL(string: "https://berrydb.app/docs") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }
-                Button(L("Keyboard Shortcuts")) {
-                    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-                }
-            }
- // The full BerryDB menu bar — File/Query/Database/
-            // Intelligence/View, all keyboard-navigable.
-            WorkspaceCommands()
+            // The full BerryDB menu bar: the app and Help menus, then
+            // File/Query/Database/Intelligence/View, all keyboard-navigable.
+            // The Sparkle update item is a no-op in dev and unsigned builds;
+            // the real updater lights up in a signed release (see AppUpdater
+            // and deploy/README.md).
+            WorkspaceCommands(checkForUpdates: appStoreAwareCheckForUpdates)
         }
 
         // Settings (⌘,): keyboard shortcuts, and the MCP projects coding
@@ -91,26 +73,6 @@ struct BerryDBApp: App {
         }
         .windowToolbarStyle(.unifiedCompact)
         .defaultSize(width: 900, height: 620)
-    }
-
-    @MainActor
-    private func showAboutPanel() {
-        var options: [NSApplication.AboutPanelOptionKey: Any] = [
-            .applicationName: "BerryDB",
-            .version: "1.0.0",
-            .applicationVersion: "Build 2026.1",
-            .credits: NSAttributedString(
-                string: "BerryDB — Fast, Native Database Client for macOS\nCopyright © 2026 BerryDB Team. All rights reserved.",
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 11),
-                    .foregroundColor: NSColor.secondaryLabelColor
-                ]
-            )
-        ]
-        if let icon = NSApp.applicationIconImage {
-            options[.applicationIcon] = icon
-        }
-        NSApp.orderFrontStandardAboutPanel(options)
     }
 }
 

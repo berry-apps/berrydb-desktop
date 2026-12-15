@@ -326,7 +326,7 @@
 "Turn AI on…" = "Bật AI…";
 "Turn AI off for this connection" = "Tắt AI cho kết nối này";
 "Before you start" = "Trước khi bắt đầu";
-"The assistant sends your schema (table and column names), the database type, and your questions to BerryDB's AI service. By default it may run read-only queries without asking, and it sees up to 100 rows of each query it runs. To approve every query first, turn off “Auto-run safe SELECTs” in AI settings. Statements it can't tell are read-only need your approval. Sample rows are sent only if you turn them on." = "Trợ lý gửi schema (tên bảng và cột), loại cơ sở dữ liệu và câu hỏi của bạn tới dịch vụ AI của BerryDB. Theo mặc định, trợ lý có thể tự chạy truy vấn chỉ đọc mà không hỏi, và thấy tối đa 100 dòng kết quả của mỗi truy vấn nó chạy. Để tự duyệt mọi truy vấn trước, hãy tắt “Tự chạy SELECT an toàn” trong Cài đặt AI. Các câu lệnh mà trợ lý không xác định được là chỉ đọc cần bạn phê duyệt. Dòng mẫu chỉ được gửi khi bạn bật.";
+"The assistant sends your schema (table and column names), the database type, and your questions to BerryDB's AI service, which passes each request to third-party AI model providers to generate the answer. By default it may run read-only queries without asking, and it sees up to 100 rows of each query it runs. It can also read the SQL text of recent queries on this connection from query history, with their duration and row count. To approve every query first, turn off “Auto-run safe SELECTs” in AI settings. Statements it can't tell are read-only need your approval. Sample rows are sent only if you turn them on." = "Trợ lý gửi schema (tên bảng và cột), loại cơ sở dữ liệu và câu hỏi của bạn tới dịch vụ AI của BerryDB; dịch vụ này chuyển từng yêu cầu tới các nhà cung cấp mô hình AI bên thứ ba để tạo câu trả lời. Theo mặc định, trợ lý có thể tự chạy truy vấn chỉ đọc mà không hỏi, và thấy tối đa 100 dòng kết quả của mỗi truy vấn nó chạy. Trợ lý cũng có thể đọc nội dung SQL của các truy vấn gần đây trên kết nối này từ lịch sử truy vấn, kèm thời gian chạy và số dòng. Để tự duyệt mọi truy vấn trước, hãy tắt “Tự chạy SELECT an toàn” trong Cài đặt AI. Các câu lệnh mà trợ lý không xác định được là chỉ đọc cần bạn phê duyệt. Dòng mẫu chỉ được gửi khi bạn bật.";
 "This is a production connection — review every statement carefully." = "Đây là kết nối production — hãy xem kỹ từng câu lệnh.";
 "I understand — enable AI" = "Tôi đã hiểu — bật AI";
 "Ask about your schema, or ask the assistant to write a query." = "Hỏi về schema, hoặc nhờ trợ lý viết truy vấn.";
@@ -934,7 +934,7 @@
 "Waiting for the App Store…" = "Đang chờ App Store…";
 "Waiting for approval. The credit is added once the purchase is approved." = "Đang chờ phê duyệt. Số dư được cộng khi giao dịch được phê duyệt.";
 "AI credit added." = "Đã cộng vào số dư AI.";
-"AI credit added, up to the limit for test purchases." = "Đã cộng vào số dư AI, tối đa bằng hạn mức cho giao dịch thử nghiệm.";
+"No AI credit was added because this account has reached the limit for test purchases." = "Không cộng thêm số dư AI vì tài khoản này đã đạt hạn mức cho giao dịch thử nghiệm.";
 "Loading packs…" = "Đang tải các gói…";
 "Purchases are processed by the App Store." = "Giao dịch do App Store xử lý.";
 "Your free trial has ended. Add AI credit below to keep using AI." = "Thời gian dùng thử miễn phí đã kết thúc. Nạp tiền dùng AI bên dưới để tiếp tục dùng AI.";
@@ -975,3 +975,24 @@
 "The sample database could not be created." = "Không tạo được cơ sở dữ liệu mẫu.";
 "The sample database could not be saved as a connection." = "Không lưu được cơ sở dữ liệu mẫu thành kết nối.";
 "The sample database script is missing from the app." = "Ứng dụng thiếu tệp script của cơ sở dữ liệu mẫu.";
+
+/* Account wording of the Mac App Store build, and the privacy policy link */
+"BerryDB Account" = "Tài khoản BerryDB";
+"Account" = "Tài khoản";
+"Open Account" = "Mở Tài khoản";
+"Account…" = "Tài khoản…";
+"Not signed in" = "Chưa đăng nhập";
+"AI needs a free trial or AI credit" = "AI cần bản dùng thử miễn phí hoặc số dư AI";
+"On-device AI is off, and this Mac has no free trial or AI credit for cloud AI. Turn on-device back on in AI settings, or sign in or add AI credit in BerryDB Account." = "AI on-device đang tắt, và máy Mac này chưa có bản dùng thử miễn phí hay số dư AI cho AI đám mây. Bật lại on-device trong Cài đặt AI, hoặc đăng nhập hay nạp số dư AI trong Tài khoản BerryDB.";
+"On-device AI is off, and this Mac has no free trial or AI credit for cloud AI. Turn on-device back on above, or sign in or add AI credit in BerryDB Account to use cloud AI instead." = "AI on-device đang tắt, và máy Mac này chưa có bản dùng thử miễn phí hay số dư AI cho AI đám mây. Bật lại on-device ở trên, hoặc đăng nhập hay nạp số dư AI trong Tài khoản BerryDB để dùng AI đám mây.";
+"Editing needs cloud AI — on-device doesn't support it yet. Sign in or add AI credit in BerryDB Account to edit this message." = "Sửa tin nhắn cần AI đám mây — on-device chưa hỗ trợ. Đăng nhập hoặc nạp số dư AI trong Tài khoản BerryDB để sửa tin nhắn này.";
+"The account data will be deleted on %@. Until then, the deletion can be cancelled from the BerryDB Account window with the account's email address." = "Dữ liệu tài khoản sẽ bị xoá vào ngày %@. Trước ngày đó, có thể huỷ yêu cầu xoá trong cửa sổ Tài khoản BerryDB bằng địa chỉ email của tài khoản.";
+"Until the deletion date, the deletion can be cancelled from the BerryDB Account window with the account's email address." = "Trước ngày xoá, có thể huỷ yêu cầu xoá trong cửa sổ Tài khoản BerryDB bằng địa chỉ email của tài khoản.";
+"The deletion is cancelled. Sign in again on this Mac with the account's email address." = "Yêu cầu xoá đã được huỷ. Hãy đăng nhập lại trên máy Mac này bằng địa chỉ email của tài khoản.";
+"This device has already used its free trial with a different account. Sign in with that account." = "Máy này đã dùng thử miễn phí với một tài khoản khác. Hãy đăng nhập bằng tài khoản đó.";
+"Could not reach the BerryDB server" = "Không kết nối được máy chủ BerryDB";
+"The sign-in on this Mac could not be read — it may be corrupted. Sign in again with your email address." = "Không đọc được thông tin đăng nhập trên máy Mac này — có thể đã bị hỏng. Hãy đăng nhập lại bằng địa chỉ email.";
+"The sign-in on this Mac was signed with a key this app doesn't recognize — it may have been issued for a different environment. Sign in again, or contact support if this keeps happening." = "Thông tin đăng nhập trên máy Mac này được ký bằng khóa mà app không nhận ra — có thể đã được cấp cho môi trường khác. Hãy đăng nhập lại, hoặc liên hệ hỗ trợ nếu vẫn còn lỗi.";
+"This sign-in was issued for a different Mac. Sign in again on this Mac." = "Thông tin đăng nhập này được cấp cho một máy Mac khác. Hãy đăng nhập lại trên máy Mac này.";
+"Privacy Policy" = "Chính sách quyền riêng tư";
+"Privacy Policy:" = "Chính sách quyền riêng tư:";

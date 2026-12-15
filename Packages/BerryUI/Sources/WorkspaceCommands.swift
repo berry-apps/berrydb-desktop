@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Actions the workspace publishes to the macOS menu bar. The window fills this
@@ -185,8 +186,25 @@ public struct WorkspaceCommands: Commands {
     /// Bumped by ShortcutStore on every remap so the menu rebuilds with the
  /// user's combos (shortcut editor).
     @AppStorage("berry.shortcutsRev") private var shortcutsRev = 0
+    /// `nil` in the App Store build, which has no in-app updater.
+    private let checkForUpdates: (() -> Void)?
 
-    public init() {}
+    public init(checkForUpdates: (() -> Void)? = nil) {
+        self.checkForUpdates = checkForUpdates
+    }
+
+    /// The workspace window publishes `actions` only while it is focused.
+    /// With another window in front, such as Settings, the menu item falls
+    /// back to the standard About panel, which reads the name, icon and
+    /// version from the bundle's Info.plist.
+    @MainActor
+    private func showAbout() {
+        if let actions {
+            actions.showAbout()
+        } else {
+            NSApp.orderFrontStandardAboutPanel(nil)
+        }
+    }
 
     private func combo(_ action: ShortcutAction) -> KeyboardShortcut {
         _ = shortcutsRev // menu re-evaluates when a shortcut changes
@@ -196,16 +214,15 @@ public struct WorkspaceCommands: Commands {
 
     public var body: some Commands {
         CommandGroup(replacing: .appInfo) {
-            Button(L("About BerryDB")) { actions?.showAbout() }
+            Button(L("About BerryDB")) { showAbout() }
+            if let checkForUpdates {
+                Button(L("Check for Updates…")) { checkForUpdates() }
+            }
         }
 
         CommandGroup(replacing: .help) {
-            Button(L("BerryDB Documentation")) {
-                if let url = URL(string: "https://db.berryhub.app") {
-                    NSWorkspace.shared.open(url)
-                }
-            }
-            Button(L("About BerryDB")) { actions?.showAbout() }
+            Button(L("BerryDB Documentation")) { NSWorkspace.shared.open(BerryLinks.documentation) }
+            Button(L("Privacy Policy")) { NSWorkspace.shared.open(BerryLinks.privacyPolicy) }
         }
         // File → connection / tab / open, next to the system "New" group.
         CommandGroup(after: .newItem) {
@@ -295,7 +312,7 @@ public struct WorkspaceCommands: Commands {
                 Button(L("Graph Explorer")) { actions?.showGraphExplorer() }
                 Button(L("Time Machine")) { actions?.showTimeline() }
                 Divider()
-                Button(L("License Details…")) { actions?.unlockIntelligence() }
+                Button(LicenseWording.sheetMenuItem()) { actions?.unlockIntelligence() }
             } else {
                 Button(L("Unlock Intelligence…")) { actions?.unlockIntelligence() }
             }

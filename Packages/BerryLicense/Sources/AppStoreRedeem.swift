@@ -58,6 +58,9 @@ public enum AppStoreRedeemIssue: Equatable, Sendable, CaseIterable {
 /// https://developer.apple.com/documentation/storekit/transaction/finish()
 /// https://developer.apple.com/documentation/storekit/transaction/unfinished
 public enum AppStoreRedeemOutcome: Equatable, Sendable {
+    /// `capped` is a test (sandbox) purchase the server recorded without
+    /// adding credit, because the account reached its limit for test
+    /// purchases. It settles the transaction like a credit does.
     case credited(capped: Bool)
     case alreadyCredited
     /// Not credited now; the transaction stays unfinished and is redeemed

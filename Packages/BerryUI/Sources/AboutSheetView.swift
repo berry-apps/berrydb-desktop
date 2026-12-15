@@ -122,6 +122,21 @@ public struct AboutSheetView: View {
 
                         HStack(spacing: 6) {
                             Text("•").foregroundStyle(.secondary)
+                            Text(L("Privacy Policy:"))
+                                .fontWeight(.medium)
+                            Button {
+                                NSWorkspace.shared.open(BerryLinks.privacyPolicy)
+                            } label: {
+                                Text(BerryLinks.privacyPolicy.absoluteString)
+                                    .foregroundStyle(BerryTheme.accent)
+                            }
+                            .buttonStyle(.plain)
+                            .focusable(false)
+                            .focusEffectDisabled()
+                        }
+
+                        HStack(spacing: 6) {
+                            Text("•").foregroundStyle(.secondary)
                             Text(L("Support:"))
                                 .fontWeight(.medium)
                             Button {
@@ -175,7 +190,7 @@ public struct AboutSheetView: View {
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 24)
-        .frame(width: 450, height: 452)
+        .frame(width: 450, height: 472)
         .focusable(false)
         .focusEffectDisabled()
     }

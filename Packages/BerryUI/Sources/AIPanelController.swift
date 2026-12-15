@@ -1451,9 +1451,7 @@ public final class AIPanelController {
         case let .closed(reason):
             return .gateClosed(reason)
         case .noCloudAccess:
-            return .reply(L(
-                "On-device AI is off, and there's no trial or license for cloud AI. Turn on-device back on in AI settings, or add a trial, license, or credit in License settings."
-            ))
+            return .reply(LicenseWording.noCloudAccessFromSettings())
         case .onDevice, .backend:
             break
         }
@@ -1549,7 +1547,7 @@ public final class AIPanelController {
     /// a way a user who already accepted must see. An acceptance stored with
     /// an older version, or with none, counts as not given, so the screen
     /// shows again for that connection.
-    static let consentVersion = 1
+    static let consentVersion = 2
 
     /// The accepted version is kept in user defaults per connection profile,
     /// beside the acceptance in the store, so the store needs no migration.
@@ -1653,9 +1651,7 @@ public final class AIPanelController {
         if let messageID = editingMessageID {
             editingMessageID = nil
             guard hasRealLicense else {
-                aiSession.admitBlocked(text, reason: L(
-                    "Editing needs cloud AI — on-device doesn't support it yet. Add a trial, license, or credit in License settings to edit this message."
-                ))
+                aiSession.admitBlocked(text, reason: LicenseWording.editNeedsCloudAI())
                 return .handled
             }
             // With the on-device model preferred, the edited turn would go to
@@ -1679,9 +1675,7 @@ public final class AIPanelController {
             // trial would post it to the license server from a send that
             // never mentioned one. A trial starts only from the License
             // sheet's trial button.
-            aiSession.admitBlocked(text, reason: L(
-                "On-device AI is off, and there's no trial or license for cloud AI. Turn on-device back on above, or add a trial, license, or credit in License settings to use cloud AI instead."
-            ))
+            aiSession.admitBlocked(text, reason: LicenseWording.noCloudAccessInPanel())
             return .handled
         case .backend:
             return .backend(aiSession.admitSend(text))
