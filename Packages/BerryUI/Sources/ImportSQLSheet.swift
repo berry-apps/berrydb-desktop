@@ -126,33 +126,15 @@ public struct ImportSQLSheet: View {
     }
 
     private func runCLIImport(fileURL: URL, executable: CLIExecutable, exeURL: URL) async throws {
-        let dbName: String?
-        if session.config.driver == .sqlite {
-            dbName = session.config.filePath ?? session.config.database
-        } else {
-            dbName = session.config.database
-        }
-
-        let args = SQLCLIImporter.buildArguments(
+        let invocation = SQLCLIImporter.invocation(
             for: executable,
             fileURL: fileURL,
-            host: session.config.host,
-            port: session.config.port,
-            database: dbName,
-            user: session.config.username
+            config: session.config,
+            tunnelLocalPort: session.tunnel?.localPort,
+            inheritedEnvironment: ProcessInfo.processInfo.environment
         )
-
-        var env = ProcessInfo.processInfo.environment
-        if let password = session.config.password, !password.isEmpty {
-            switch executable {
-            case .psql, .pg_restore:
-                env["PGPASSWORD"] = password
-            case .mysql:
-                env["MYSQL_PWD"] = password
-            default:
-                break
-            }
-        }
+        let args = invocation.arguments
+        let env = invocation.environment
 
         try await Task.detached {
             let process = Process()

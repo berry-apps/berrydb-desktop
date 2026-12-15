@@ -183,23 +183,17 @@ public struct RestoreDumpSheet: View {
     }
 
     private func runPGRestore(fileURL: URL, exeURL: URL, session: Session) async throws -> (PGRestoreOutcome, String) {
-        let args = SQLCLIImporter.buildArguments(
+        let invocation = SQLCLIImporter.invocation(
             for: .pg_restore,
             fileURL: fileURL,
-            host: session.config.host,
-            port: session.config.port,
-            database: session.config.database,
-            user: session.config.username,
+            config: session.config,
+            tunnelLocalPort: session.tunnel?.localPort,
+            inheritedEnvironment: ProcessInfo.processInfo.environment,
             clean: state.cleanBeforeRestore,
             skipOwnershipAndPrivileges: state.skipOwnershipAndPrivileges
         )
-
-        var env = ProcessInfo.processInfo.environment
-        if let password = session.config.password, !password.isEmpty {
-            env["PGPASSWORD"] = password
-        }
-        // PGRestoreOutcome matches pg_restore's untranslated summary line.
-        env["LC_ALL"] = "C"
+        let args = invocation.arguments
+        let env = invocation.environment
 
         return try await Task.detached {
             let process = Process()

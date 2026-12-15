@@ -99,10 +99,7 @@ public actor MetadataConnections {
     }
 
     private func open(_ session: Session) async throws -> Opened {
-        let effective =
-            session.tunnel.map {
-                session.config.replacingEndpoint(host: "127.0.0.1", port: $0.localPort)
-            } ?? session.config
+        let effective = session.effectiveConfig
         guard let driverType = driverType(effective.driver) else {
             throw DriverError.unsupported("Driver \(effective.driver.rawValue) is not registered")
         }
