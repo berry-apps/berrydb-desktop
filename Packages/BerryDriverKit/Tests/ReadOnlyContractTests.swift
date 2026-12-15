@@ -103,6 +103,22 @@ struct ReadOnlyContractTests {
         #expect(tunneled.additionalHosts == nil && tunneled.mongoReplicaSet == nil)
     }
 
+    /// Drivers that learn addresses from the server (a Mongo secondary naming
+    /// its primary) must know the endpoint is a tunnel, and the MCP
+    /// coordinator names the connection after the endpoint is swapped.
+    @Test func theTunnelEndpointIsMarkedAndNamingKeepsTheMark() {
+        let config = ConnectionConfig(
+            driver: .mongodb, name: "rs", host: "mongo-2.internal", port: 27017,
+            ssh: SSHConfig(host: "bastion", username: "ops")
+        )
+
+        let tunneled = config.replacingEndpoint(host: "127.0.0.1", port: 61_002)
+
+        #expect(!config.throughSSHTunnel)
+        #expect(tunneled.throughSSHTunnel)
+        #expect(tunneled.withApplicationName("BerryDB MCP (read-only)").throughSSHTunnel)
+    }
+
     @Test func namingAConnectionKeepsEveryOtherSetting() {
         let ssh = SSHConfig(host: "bastion", username: "ops")
         let config = ConnectionConfig(

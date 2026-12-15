@@ -22,6 +22,7 @@ actor MongoWireClient {
     /// `replicaSet=<name>`, verified against each candidate's `hello`
     /// `setName` — `nil` skips the check.
     private let replicaSetName: String?
+    private let throughSSHTunnel: Bool
     /// Test-only hook for connecting to a *second* host during primary
     /// discovery (e.g. "seed reports it isn't primary, reconnect to the host
     /// it names") without a real socket — mirrors the `transport:` param's
@@ -58,6 +59,7 @@ actor MongoWireClient {
         self.seeds = seedList
         self.useTLS = resolvedUseTLS
         self.replicaSetName = config.mongoReplicaSet
+        self.throughSSHTunnel = config.throughSSHTunnel
         self.transportFactory = transportFactory
         self.authDatabase = (config.database?.isEmpty == false) ? config.database! : "admin"
         self.username = config.username
@@ -88,6 +90,9 @@ actor MongoWireClient {
     /// any other driver) — a session-level reconnect is a separate, larger
     /// feature. All reads AND writes go to whatever node this function lands
     /// on; there is no secondary read routing.
+    ///
+    /// Through an SSH tunnel (`throughSSHTunnel`) it never follows `primary`
+    /// and fails instead; `tunnelTargetIsNotPrimary` explains why.
     private func connectToPrimary() async throws {
         var lastError: Error?
         for (index, seed) in seeds.enumerated() {
@@ -116,6 +121,10 @@ actor MongoWireClient {
 
             if info.isWritablePrimary != false {
                 return // primary, a standalone server, or one that didn't opine — proceed as before
+            }
+            if throughSSHTunnel {
+                await transport.close()
+                throw Self.tunnelTargetIsNotPrimary(reportedPrimary: info.primary)
             }
             guard let primaryAddress = info.primary else {
                 await transport.close()
@@ -161,6 +170,27 @@ actor MongoWireClient {
         throw DataSourceError.connectionFailed(
             "Could not find a primary among seed hosts (\(seeds.map { "\($0.host):\($0.port)" }.joined(separator: ", "))): "
                 + (lastError?.localizedDescription ?? "unknown error")
+        )
+    }
+
+    /// Through an SSH tunnel the connection fails instead of following the
+    /// `primary` the member reports: that address resolves from the bastion,
+    /// so dialing it from this machine bypasses the tunnel and can reach an
+    /// unrelated host of the same name. Staying on the secondary as a direct
+    /// connection is not an option either: this client sends no
+    /// `$readPreference`, and drivers on a single-server connection must send
+    /// `primaryPreferred` precisely so a non-primary member accepts reads
+    /// (https://github.com/mongodb/specifications/blob/master/source/server-selection/server-selection.md#topology-type-single).
+    private static func tunnelTargetIsNotPrimary(reportedPrimary: String?) -> DataSourceError {
+        let fix = "Point the SSH tunnel at the primary by setting the connection's host to the primary's address."
+        guard let reportedPrimary else {
+            return .connectionFailed(
+                "The server behind the SSH tunnel is not the replica-set primary and reported no primary. " + fix
+            )
+        }
+        return .connectionFailed(
+            "The server behind the SSH tunnel is not the replica-set primary; it reports \(reportedPrimary) as primary. "
+                + fix
         )
     }
 
