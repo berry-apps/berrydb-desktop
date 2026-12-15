@@ -479,10 +479,7 @@ public actor ReadOnlyConnections {
         _ session: Session,
         driverType: @Sendable (DriverID) -> (any DatabaseDriver.Type)?
     ) async throws -> PooledReadOnlyConnection {
-        var effective = session.config.withApplicationName(applicationName)
-        if let tunnel = session.tunnel {
-            effective = effective.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort)
-        }
+        let effective = session.effectiveConfig.withApplicationName(applicationName)
         guard let driver = driverType(effective.driver) else {
             throw DriverError.unsupported("Driver \(effective.driver.rawValue) is not registered")
         }

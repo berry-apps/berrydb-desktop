@@ -126,39 +126,20 @@ public struct ImportSQLSheet: View {
     }
 
     private func runCLIImport(fileURL: URL, executable: CLIExecutable, exeURL: URL) async throws {
-        let dbName: String?
-        if session.config.driver == .sqlite {
-            dbName = session.config.filePath ?? session.config.database
-        } else {
-            dbName = session.config.database
-        }
-
-        let args = SQLCLIImporter.buildArguments(
-            for: executable,
-            fileURL: fileURL,
-            host: session.config.host,
-            port: session.config.port,
-            database: dbName,
-            user: session.config.username
-        )
-
-        var env = ProcessInfo.processInfo.environment
-        if let password = session.config.password, !password.isEmpty {
-            switch executable {
-            case .psql, .pg_restore:
-                env["PGPASSWORD"] = password
-            case .mysql:
-                env["MYSQL_PWD"] = password
-            default:
-                break
-            }
-        }
-
+        let session = session
         try await Task.detached {
+            // Off the main actor: exporting the keychain's roots reads every
+            // trusted certificate.
+            let invocation = try session.cliInvocation(
+                for: executable,
+                fileURL: fileURL,
+                inheritedEnvironment: ProcessInfo.processInfo.environment
+            )
+            defer { invocation.removeTemporaryFiles() }
             let process = Process()
             process.executableURL = exeURL
-            process.arguments = args
-            process.environment = env
+            process.arguments = invocation.arguments
+            process.environment = invocation.environment
             process.standardOutput = FileHandle.nullDevice
 
             let errorPipe = Pipe()

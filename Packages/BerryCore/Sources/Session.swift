@@ -24,6 +24,46 @@ public struct Session: Sendable, Identifiable {
     public let recordHistory: Bool
 
     public var displayName: String { config.name }
+
+    /// The endpoint the session's driver dialed. `config` keeps the profile's
+    /// own host and port, which on an SSH profile is often reachable only
+    /// from the bastion, so anything else that connects for this session
+    /// starts from this value.
+    public var effectiveConfig: ConnectionConfig {
+        config.throughTunnel(localPort: tunnel?.localPort)
+    }
+
+    /// Arguments and environment for a client tool that works on this
+    /// session's database: it dials the session's tunnel when there is one
+    /// and verifies the server as the driver does. The caller runs the tool
+    /// and then calls `removeTemporaryFiles()` on the result.
+    public func cliInvocation(
+        for executable: CLIExecutable,
+        fileURL: URL,
+        inheritedEnvironment: [String: String],
+        clean: Bool = false,
+        skipOwnershipAndPrivileges: Bool = false
+    ) throws -> CLIInvocation {
+        try SQLCLIImporter.invocation(
+            for: executable,
+            fileURL: fileURL,
+            config: config,
+            tunnelLocalPort: tunnel?.localPort,
+            inheritedEnvironment: inheritedEnvironment,
+            clean: clean,
+            skipOwnershipAndPrivileges: skipOwnershipAndPrivileges,
+            systemTrustRoots: { try KeychainTrustRoots.writePEMFile(in: FileManager.default.temporaryDirectory) }
+        )
+    }
+}
+
+extension ConnectionConfig {
+    /// Copy of this config that dials the local end of an SSH tunnel, or this
+    /// config unchanged when there is no tunnel.
+    func throughTunnel(localPort: Int?) -> ConnectionConfig {
+        guard let localPort else { return self }
+        return replacingEndpoint(host: "127.0.0.1", port: localPort)
+    }
 }
 
 /// Per-step outcome of a connection test. `steps` holds every stage
@@ -196,7 +236,7 @@ public actor ConnectionManager {
         }
         let targetPort = config.port ?? defaultPort(for: config.driver)
         let tunnel = try await SSHTunnel.open(ssh, targetHost: targetHost, targetPort: targetPort)
-        return (config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort), tunnel)
+        return (config.throughTunnel(localPort: tunnel.localPort), tunnel)
     }
 
     private func defaultPort(for driver: DriverID) -> Int {
