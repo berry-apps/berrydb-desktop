@@ -1,0 +1,178 @@
+import Foundation
+import Security
+
+/// Root certificates the macOS keychain trusts for TLS, written as a PEM file
+/// that libpq can load through sslrootcert.
+///
+/// The database drivers verify servers against the keychain through the
+/// Security framework (swift-nio-ssl 2.37.2). libpq links OpenSSL instead,
+/// and sslrootcert=system loads OpenSSL's compiled-in CA location: in the
+/// bundled libcrypto that is /opt/homebrew/etc/openssl@4 (read with
+/// `strings`), which a Mac without Homebrew does not have, and which never
+/// holds a CA the user added to the keychain. Exporting the keychain's roots
+/// gives psql and pg_restore the same roots the driver uses.
+public enum KeychainTrustRoots {
+    public enum ExportError: Error, LocalizedError {
+        case noTrustedRoots
+
+        public var errorDescription: String? {
+            "No trusted root certificates could be read from the keychain, so the server certificate cannot be verified. Set a CA certificate file in the connection's TLS settings."
+        }
+    }
+
+    /// The policy one trust settings entry is limited to.
+    enum Policy: Equatable {
+        /// No policy constraint: the entry applies to every use.
+        case any
+        case ssl
+        case other
+    }
+
+    /// One usage-constraints dictionary of a certificate's trust settings.
+    struct SettingsEntry: Equatable {
+        let policy: Policy
+        /// Limited to one application, host name or key usage, so it does not
+        /// hold for every TLS connection libpq makes.
+        let isConditional: Bool
+        let result: SecTrustSettingsResult
+    }
+
+    enum Decision: Equatable {
+        case trusted
+        case denied
+        case unspecified
+    }
+
+    /// Decision of one domain's trust settings for TLS server verification.
+    /// Rules from SecTrustSettings.h in the macOS SDK: an empty array means
+    /// "always trust this cert", a missing result defaults to TrustRoot, and
+    /// the array holds if any entry matches the usage. A deny that applies to
+    /// TLS in any form rejects the certificate, and only an unconditional
+    /// trust accepts it, so the exported set is never wider than what the
+    /// keychain trusts for every TLS connection.
+    static func decision(for entries: [SettingsEntry]) -> Decision {
+        if entries.isEmpty { return .trusted }
+        let tls = entries.filter { $0.policy != .other }
+        if tls.contains(where: { $0.result == .deny }) { return .denied }
+        let trusts = tls.contains {
+            !$0.isConditional && ($0.result == .trustRoot || $0.result == .trustAsRoot)
+        }
+        return trusts ? .trusted : .unspecified
+    }
+
+    /// Per-user settings override admin settings, which override the
+    /// system's (SecTrustSettings.h). nil means the domain has no settings
+    /// for the certificate. A system anchor with no settings anywhere is
+    /// trusted; any other certificate needs an explicit trust.
+    static func isTrustedForSSL(
+        isSystemAnchor: Bool,
+        user: [SettingsEntry]?,
+        admin: [SettingsEntry]?,
+        system: [SettingsEntry]?
+    ) -> Bool {
+        for entries in [user, admin, system] {
+            guard let entries else { continue }
+            switch decision(for: entries) {
+            case .trusted: return true
+            case .denied: return false
+            case .unspecified: continue
+            }
+        }
+        return isSystemAnchor
+    }
+
+    /// Writes the trusted roots to a new file in `directory`, readable by
+    /// its owner only, and returns its URL. The caller removes the file once
+    /// the tool that reads it has exited.
+    public static func writePEMFile(in directory: URL) throws -> URL {
+        let certificates = trustedCertificates()
+        guard !certificates.isEmpty else { throw ExportError.noTrustedRoots }
+        let pem = certificates.map(pemBlock).joined()
+        let url = directory.appendingPathComponent("berrydb-trust-roots-\(UUID().uuidString).pem")
+        guard FileManager.default.createFile(
+            atPath: url.path,
+            contents: Data(pem.utf8),
+            attributes: [.posixPermissions: 0o600]
+        ) else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path])
+        }
+        return url
+    }
+
+    private static func trustedCertificates() -> [Data] {
+        var anchors: CFArray?
+        let systemAnchors = SecTrustCopyAnchorCertificates(&anchors) == errSecSuccess
+            ? (anchors as? [SecCertificate]) ?? []
+            : []
+        var candidates = systemAnchors.map { ($0, true) }
+        for domain in [SecTrustSettingsDomain.admin, .user] {
+            var certificates: CFArray?
+            if SecTrustSettingsCopyCertificates(domain, &certificates) == errSecSuccess {
+                candidates += ((certificates as? [SecCertificate]) ?? []).map { ($0, false) }
+            }
+        }
+
+        // System anchors come first, so a keychain copy of a system root is
+        // skipped and the root keeps its anchor default.
+        var seen = Set<Data>()
+        var trusted: [Data] = []
+        for (certificate, isSystemAnchor) in candidates {
+            let der = SecCertificateCopyData(certificate) as Data
+            guard seen.insert(der).inserted else { continue }
+            if isTrustedForSSL(
+                isSystemAnchor: isSystemAnchor,
+                user: settings(of: certificate, in: .user),
+                admin: settings(of: certificate, in: .admin),
+                system: settings(of: certificate, in: .system)
+            ) {
+                trusted.append(der)
+            }
+        }
+        return trusted
+    }
+
+    private static func settings(of certificate: SecCertificate, in domain: SecTrustSettingsDomain) -> [SettingsEntry]? {
+        var raw: CFArray?
+        guard SecTrustSettingsCopyTrustSettings(certificate, domain, &raw) == errSecSuccess else { return nil }
+        guard let array = raw as? [Any] else { return [unreadable] }
+        return entries(from: array)
+    }
+
+    /// Stands in for settings that exist but cannot be read.
+    private static let unreadable = SettingsEntry(policy: .any, isConditional: false, result: .deny)
+
+    /// Reads usage-constraints dictionaries. Anything not understood, such
+    /// as an unknown result or a policy that is not a SecPolicy, becomes a
+    /// deny, so a misread never adds trust.
+    static func entries(from raw: [Any]) -> [SettingsEntry] {
+        raw.map { element in
+            guard let dictionary = element as? [String: Any] else { return unreadable }
+            let policy: Policy
+            if let value = dictionary[kSecTrustSettingsPolicy as String] {
+                guard CFGetTypeID(value as CFTypeRef) == SecPolicyGetTypeID() else { return unreadable }
+                let properties = SecPolicyCopyProperties(value as! SecPolicy) as? [String: Any]
+                let oid = properties?[kSecPolicyOid as String] as? String
+                policy = oid == (kSecPolicyAppleSSL as String) ? .ssl : .other
+            } else {
+                policy = .any
+            }
+            let isConditional = [kSecTrustSettingsApplication, kSecTrustSettingsPolicyString, kSecTrustSettingsKeyUsage]
+                .contains { dictionary[$0 as String] != nil }
+            let result: SecTrustSettingsResult
+            if let value = dictionary[kSecTrustSettingsResult as String] {
+                guard let number = value as? NSNumber,
+                      let known = SecTrustSettingsResult(rawValue: number.uint32Value),
+                      [.trustRoot, .trustAsRoot, .deny, .unspecified].contains(known) else { return unreadable }
+                result = known
+            } else {
+                result = .trustRoot
+            }
+            return SettingsEntry(policy: policy, isConditional: isConditional, result: result)
+        }
+    }
+
+    private static func pemBlock(_ der: Data) -> String {
+        let base64 = der.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+        return "-----BEGIN CERTIFICATE-----\n\(base64)\n-----END CERTIFICATE-----\n"
+    }
+}

@@ -1,3 +1,4 @@
+import BerryDriverKit
 import Foundation
 
 public enum CLIExecutable: Sendable {
@@ -12,6 +13,22 @@ public enum CLIExecutable: Sendable {
         case .mysql: "mysql"
         case .sqlite3: "sqlite3"
         case .pg_restore: "pg_restore"
+        }
+    }
+}
+
+/// Arguments and environment for one run of a client tool.
+public struct CLIInvocation: Sendable, Equatable {
+    public let arguments: [String]
+    public let environment: [String: String]
+    /// Files written for this run, such as exported root certificates.
+    /// The tool reads them for as long as it runs, so they are removed only
+    /// after it exits.
+    public let temporaryFiles: [URL]
+
+    public func removeTemporaryFiles() {
+        for file in temporaryFiles {
+            try? FileManager.default.removeItem(at: file)
         }
     }
 }
@@ -220,5 +237,125 @@ public enum SQLCLIImporter {
             if let database, !database.isEmpty { args.append(database) }
         }
         return args
+    }
+
+    /// Arguments and environment that make a client tool reach the same
+    /// server as the session's driver, with TLS settings taken from the
+    /// profile instead of the tool's defaults. `tunnelLocalPort` is the local
+    /// end of the session's SSH tunnel, nil when the session has none.
+    /// Passwords go into the environment, never into an argument, which
+    /// `ps` shows to every local user. `systemTrustRoots` writes the
+    /// keychain's trusted roots to a file; it runs only when libpq verifies
+    /// the server without a CA file from the profile.
+    static func invocation(
+        for executable: CLIExecutable,
+        fileURL: URL,
+        config: ConnectionConfig,
+        tunnelLocalPort: Int?,
+        inheritedEnvironment: [String: String],
+        clean: Bool = false,
+        skipOwnershipAndPrivileges: Bool = false,
+        systemTrustRoots: () throws -> URL
+    ) throws -> CLIInvocation {
+        let effective = config.throughTunnel(localPort: tunnelLocalPort)
+        var environment = inheritedEnvironment
+        var temporaryFiles: [URL] = []
+        let host: String?
+        switch executable {
+        case .psql, .pg_restore:
+            // Through a tunnel libpq dials `hostaddr` and still checks the
+            // server certificate against `host`, so verify-full keeps
+            // verifying the profile's host name instead of 127.0.0.1.
+            // https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNECT-HOSTADDR
+            // Verified with psql 19.0 against PostgreSQL 16 and a
+            // certificate for one DNS name: host set to that name with
+            // hostaddr 127.0.0.1 connected under verify-full, another
+            // host name was rejected as not matching the certificate.
+            // The driver dials 127.0.0.1 itself, and with an IP host
+            // PostgresNIO sends no TLS server name, so NIOSSL accepts only
+            // a certificate listing 127.0.0.1 as an IP address (read from
+            // the source of postgres-nio 1.33.0 and swift-nio-ssl 2.37.2,
+            // not run); the check here is on the profile's name instead.
+            // The profile alone decides where and how libpq connects, as it
+            // does for the driver, so every inherited libpq variable is
+            // removed rather than only the ones set below. A service named by
+            // PGSERVICE overrides PGHOSTADDR: with a service file setting
+            // hostaddr=127.0.0.2 and PGHOSTADDR=127.0.0.1, psql 19.0 dialed
+            // 127.0.0.2. Others such as PGSSLSNI or PGSSLCRL change how the
+            // certificate is checked.
+            // https://www.postgresql.org/docs/current/libpq-envars.html
+            environment = environment.filter { !$0.key.hasPrefix("PG") }
+            host = config.host
+            if tunnelLocalPort != nil {
+                environment["PGHOSTADDR"] = effective.host
+            }
+            let rootsFile: URL?
+            if config.tlsMode.verifiesCertificate, config.caCertPath == nil {
+                let file = try systemTrustRoots()
+                temporaryFiles.append(file)
+                rootsFile = file
+            } else {
+                rootsFile = nil
+            }
+            environment.merge(libpqTLSEnvironment(config, systemTrustRoots: rootsFile)) { _, profile in profile }
+            if let password = config.password, !password.isEmpty {
+                environment["PGPASSWORD"] = password
+            }
+            if executable == .pg_restore {
+                // PGRestoreOutcome matches pg_restore's untranslated summary line.
+                environment["LC_ALL"] = "C"
+            }
+        case .mysql:
+            // 127.0.0.1 rather than localhost: the mysql client reads
+            // localhost as its Unix socket and would bypass the tunnel.
+            // https://dev.mysql.com/doc/refman/8.4/en/connecting.html
+            // The profile's TLS settings are not passed to mysql; it runs
+            // with the client's own defaults.
+            host = effective.host
+            if let password = config.password, !password.isEmpty {
+                environment["MYSQL_PWD"] = password
+            }
+        case .sqlite3:
+            host = nil
+        }
+        let arguments = buildArguments(
+            for: executable,
+            fileURL: fileURL,
+            host: host,
+            port: effective.port,
+            database: config.driver == .sqlite ? (config.filePath ?? config.database) : config.database,
+            user: config.username,
+            clean: clean,
+            skipOwnershipAndPrivileges: skipOwnershipAndPrivileges
+        )
+        return CLIInvocation(arguments: arguments, environment: environment, temporaryFiles: temporaryFiles)
+    }
+
+    /// libpq settings matching the driver's TLS handling for the profile.
+    /// `systemTrustRoots` is the keychain's roots exported to a file, set
+    /// when the profile verifies the server without a CA file of its own;
+    /// the driver then checks against the same keychain.
+    /// https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNECT-SSLROOTCERT
+    static func libpqTLSEnvironment(_ config: ConnectionConfig, systemTrustRoots: URL?) -> [String: String] {
+        var environment: [String: String] = [:]
+        switch config.tlsMode {
+        case .disable: environment["PGSSLMODE"] = "disable"
+        case .prefer: environment["PGSSLMODE"] = "prefer"
+        case .require: environment["PGSSLMODE"] = "require"
+        case .verifyCA: environment["PGSSLMODE"] = "verify-ca"
+        case .verifyFull: environment["PGSSLMODE"] = "verify-full"
+        }
+        if config.tlsMode.verifiesCertificate {
+            environment["PGSSLROOTCERT"] = config.caCertPath ?? systemTrustRoots?.path
+        }
+        // Same condition as the driver's client identity: both files set and
+        // TLS not disabled.
+        if config.tlsMode != .disable,
+           let cert = config.clientCertPath, !cert.isEmpty,
+           let key = config.clientKeyPath, !key.isEmpty {
+            environment["PGSSLCERT"] = cert
+            environment["PGSSLKEY"] = key
+        }
+        return environment
     }
 }
