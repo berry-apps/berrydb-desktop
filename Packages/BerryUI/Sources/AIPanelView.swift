@@ -629,7 +629,8 @@ struct AIPanelView: View {
         case let .after(delay):
             let pinned = $isPinnedToBottom
             let coordinator = scrollCoordinator
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(delay))
                 box.throttle.trailingScrollFired(at: ProcessInfo.processInfo.systemUptime)
                 guard TranscriptScrollThrottle.shouldAutoScroll(
                     isPinnedToBottom: pinned.wrappedValue,
