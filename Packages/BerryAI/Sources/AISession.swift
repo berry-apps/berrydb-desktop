@@ -898,6 +898,21 @@ public final class AISession {
         loadThread(id: id, turns: turns)
     }
 
+    /// `siblings(of:)` for every message of the thread, from one store read.
+    /// The panel needs this for each user turn on every render, and a render
+    /// happens per streamed token, so two reads per user turn per render
+    /// would grow with the conversation's length.
+    public func siblingIDsByMessage() -> [UUID: [UUID]] {
+        guard let id = threadID, let uuid = UUID(uuidString: id),
+              let groups = try? store.siblingGroups(threadID: uuid)
+        else { return [:] }
+        var byMessage: [UUID: [UUID]] = [:]
+        for group in groups.values {
+            for messageID in group { byMessage[messageID] = group }
+        }
+        return byMessage
+    }
+
     /// Every version of `messageID`'s message (siblings sharing its parent),
     /// oldest first — a single-element (or empty) result means nothing to
     /// navigate. The UI shows `‹ i/N ›` only when this has more than one.

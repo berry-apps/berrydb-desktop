@@ -428,6 +428,9 @@ struct AIPanelView: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     let currentTranscript = controller.aiSession?.transcript ?? []
                     let runningTool = controller.runningTool
+                    let siblingIDsByMessage = Self.hasEditableMessage(currentTranscript)
+                        ? controller.aiSession?.siblingIDsByMessage() ?? [:]
+                        : [:]
                     if currentTranscript.isEmpty {
                         Text(L("Ask about your schema, or ask the assistant to write a query."))
                             .font(.callout).foregroundStyle(.secondary)
@@ -435,7 +438,8 @@ struct AIPanelView: View {
                             .padding(.top, 40)
                     }
                     ForEach(currentTranscript) { turn in
-                        turnView(for: turn, in: currentTranscript)
+                        turnView(for: turn, in: currentTranscript, siblingIDsByMessage: siblingIDsByMessage)
+                            .equatable()
  // Nest each turn's sub-agents right under it.
                         ForEach(controller.aiSession?.subThreads(for: turn.id) ?? []) { sub in
                             subAgentCard(sub)
@@ -1386,13 +1390,21 @@ struct AIPanelView: View {
         .padding(.horizontal, 10).padding(.vertical, 6)
     }
 
+    /// Sibling lookups cost a store read, and only a persisted user message
+    /// can have siblings.
+    private static func hasEditableMessage(_ transcript: [AITurn]) -> Bool {
+        transcript.contains { $0.role == .user && $0.messageID != nil }
+    }
+
  // plain methods (an explicitly-`TurnView`-typed builder, plus its
     // helpers) rather than constructing TurnView(...) with all its trailing
     // closures directly inside the transcript ForEach — inline there, it
     // pushed the call past what the type checker would resolve in reasonable
     // time (SwiftUI's "too many arguments/closures in one expression" trap);
     // a plain function with a concrete return type sidesteps it.
-    private func turnView(for turn: AITurn, in currentTranscript: [AITurn]) -> TurnView {
+    private func turnView(
+        for turn: AITurn, in currentTranscript: [AITurn], siblingIDsByMessage: [UUID: [UUID]]
+    ) -> TurnView {
         TurnView(
             turn: turn,
             // Only the last turn can still be streaming; drives the
@@ -1410,16 +1422,11 @@ struct AIPanelView: View {
             // `/command`/`@mention` autocomplete already use elsewhere in
             // this file.
             canEditMessages: controller.aiSession?.isStreaming != true,
-            siblingIDs: siblingIDs(for: turn),
+            siblingIDs: turn.messageID.flatMap { siblingIDsByMessage[$0] } ?? [],
             onEditMessage: beginEditingMessage,
             onSelectSibling: selectSibling,
             mentionCandidates: { query in controller.mentionCandidates?(query) ?? [] }
         )
-    }
-
-    private func siblingIDs(for turn: AITurn) -> [UUID] {
-        guard let messageID = turn.messageID else { return [] }
-        return controller.aiSession?.siblings(of: messageID) ?? []
     }
 
     /// Loads a past message back into the composer for editing — the same
@@ -1910,6 +1917,26 @@ struct TurnView: View {
         .focusEffectDisabled()
         .font(.system(size: 9, weight: .medium))
         .foregroundStyle(.secondary)
+    }
+}
+
+/// A streamed token rewrites only the last turn, but the transcript's
+/// `ForEach` rebuilds every visible `TurnView`, and the closures it passes are
+/// new each time and never compare equal, so every turn's body ran per token.
+/// The action closures only forward to the panel controller, so leaving them
+/// out of `==` loses nothing. `mentionCandidates` is called during `body`:
+/// the workspace's observable objects and active profile it reads invalidate
+/// this view directly, without going through `==`. Saved artifacts come from
+/// a store read instead, so an `@{Name}` that names an artifact saved after
+/// the message was rendered links on the turn's next change. A mention is
+/// picked from those same candidates in the composer, so it normally
+/// resolves already.
+extension TurnView: Equatable {
+    nonisolated static func == (lhs: TurnView, rhs: TurnView) -> Bool {
+        lhs.turn == rhs.turn
+            && lhs.isStreaming == rhs.isStreaming
+            && lhs.canEditMessages == rhs.canEditMessages
+            && lhs.siblingIDs == rhs.siblingIDs
     }
 }
 

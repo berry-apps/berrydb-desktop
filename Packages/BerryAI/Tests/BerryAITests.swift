@@ -6201,3 +6201,27 @@ private func sessionWaitingForNetwork(_ transport: MockTransport) async throws -
 }
 
 
+
+// MARK: - Sibling map
+
+/// The panel looks up every user turn's versions on each render; one store
+/// read must give the same answer as `siblings(of:)` per message.
+@MainActor
+@Test func siblingIDsByMessageMatchesSiblingsOfEachMessage() async throws {
+    let transport = MockTransport(before: [.delta("Hi there!"), .complete(totalTokens: 3)], after: [])
+    let session = AISession(
+        transport: transport, executor: SchemaExecutor(outcome: .ok("{}")),
+        dialect: "postgres", schemaDigest: "d", store: makeStore()
+    )
+    #expect(session.siblingIDsByMessage().isEmpty)
+    await session.send("first")
+    let originalID = try #require(session.transcript[0].messageID)
+    let admission = try #require(session.prepareEdit(messageID: originalID, newText: "first-edited"))
+    await session.run(admission)
+    let editedID = try #require(session.transcript[0].messageID)
+
+    let byMessage = session.siblingIDsByMessage()
+    #expect(Set(byMessage[editedID] ?? []) == Set([originalID, editedID]))
+    #expect(byMessage[editedID] == session.siblings(of: editedID))
+    #expect(byMessage[originalID] == session.siblings(of: originalID))
+}
