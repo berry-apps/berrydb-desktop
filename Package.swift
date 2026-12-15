@@ -579,9 +579,11 @@ let package = Package(
             // in-process database.
             // BerryDriverPostgres, BerryDriverMySQL, BerryDriverTestKit: tests read the statement bound of a
             // metadata connection from a real server.
+            // BerryTunnel: a session's client tool invocation is checked
+            // against a real SSH tunnel.
             dependencies: [
                 "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
-                "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverTestKit",
+                "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverTestKit", "BerryTunnel",
             ],
             path: "Packages/BerryCore/Tests"
         ),

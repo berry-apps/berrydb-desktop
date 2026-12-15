@@ -1,0 +1,104 @@
+import BerryDriverKit
+import BerryDriverPostgres
+import BerryDriverSQLite
+import BerryDriverTestKit
+import BerryTunnel
+import Foundation
+import Testing
+
+@testable import BerryCore
+
+@Suite("Session client tool invocation")
+struct SessionCLIInvocationTests {
+    private let file = URL(fileURLWithPath: "/tmp/dump.sql")
+
+    private func value(after flag: String, in args: [String]) -> String? {
+        guard let index = args.firstIndex(of: flag), args.indices.contains(index + 1) else { return nil }
+        return args[index + 1]
+    }
+
+    private func session(config: ConnectionConfig, connection: any DriverConnection, tunnel: SSHTunnel?) -> Session {
+        Session(
+            id: UUID(), profileID: nil, isProduction: false,
+            config: config, connection: connection,
+            capabilities: Capabilities(), dialect: SQLiteDialect(),
+            driverDisplayName: "Test", tunnel: tunnel, recordHistory: false
+        )
+    }
+
+    @Test("A verifying profile without a CA file gets the keychain's roots in a file removed after the run")
+    func exportsKeychainRoots() async throws {
+        let connection = try await SQLiteDriver().connect(.sqlite(path: ":memory:"))
+        defer { Task { await connection.close() } }
+        let config = ConnectionConfig(
+            driver: .postgres, name: "pg", host: "db.example", port: 5432,
+            username: "app", database: "appdb", tlsMode: .verifyFull
+        )
+        let invocation = try session(config: config, connection: connection, tunnel: nil)
+            .cliInvocation(for: .psql, fileURL: file, inheritedEnvironment: [:])
+
+        let rootsPath = try #require(invocation.environment["PGSSLROOTCERT"])
+        #expect(invocation.temporaryFiles.map(\.path) == [rootsPath])
+        #expect(try String(contentsOfFile: rootsPath, encoding: .utf8).hasPrefix("-----BEGIN CERTIFICATE-----\n"))
+        #expect(value(after: "-h", in: invocation.arguments) == "db.example")
+        #expect(invocation.environment["PGHOSTADDR"] == nil)
+
+        invocation.removeTemporaryFiles()
+        #expect(!FileManager.default.fileExists(atPath: rootsPath))
+    }
+
+    /// Needs the sshd bastion and postgres16 from Tests/docker/compose.yml.
+    /// The profile's host is the docker-network name, reachable only from
+    /// the bastion, so psql connecting proves it went through the tunnel.
+    @Test(
+        "Through a real SSH tunnel psql dials the tunnel's local port and reaches the server",
+        .enabled(if: TestServer.ssh != nil && TestServer.postgres != nil)
+    )
+    func tunneledPsqlReachesServer() async throws {
+        let ssh = try #require(TestServer.ssh)
+        let pg = try #require(TestServer.postgres)
+        let knownHostsFile = FileManager.default.temporaryDirectory.appendingPathComponent("berry-kh-\(UUID().uuidString)")
+        let knownHosts = KnownHostsStore(fileURL: knownHostsFile)
+        defer { try? FileManager.default.removeItem(at: knownHostsFile) }
+        let tunnel = try await SSHTunnel.open(
+            SSHConfig(host: ssh.host, port: ssh.port, username: ssh.username, password: ssh.password),
+            targetHost: "postgres16", targetPort: 5432, knownHosts: knownHosts
+        )
+        defer { Task { await tunnel.close() } }
+        let config = ConnectionConfig(
+            driver: .postgres, name: "pg", host: "postgres16", port: 5432,
+            username: pg.username, password: pg.password, database: pg.database,
+            tlsMode: .disable,
+            ssh: SSHConfig(host: ssh.host, port: ssh.port, username: ssh.username, password: ssh.password)
+        )
+        let connection = try await PostgresDriverConnection(config: config.throughTunnel(localPort: tunnel.localPort))
+        defer { Task { await connection.close() } }
+
+        let script = FileManager.default.temporaryDirectory.appendingPathComponent("berry-select-\(UUID().uuidString).sql")
+        try "SELECT 'through-tunnel';\n".write(to: script, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: script) }
+
+        let invocation = try session(config: config, connection: connection, tunnel: tunnel)
+            .cliInvocation(for: .psql, fileURL: script, inheritedEnvironment: ProcessInfo.processInfo.environment)
+        #expect(value(after: "-p", in: invocation.arguments) == String(tunnel.localPort))
+        #expect(value(after: "-h", in: invocation.arguments) == "postgres16")
+        #expect(invocation.environment["PGHOSTADDR"] == "127.0.0.1")
+
+        // psql is not installed on every machine that runs the suite; the
+        // checks above still cover the wiring there.
+        guard let psql = SQLCLIImporter.findExecutable(.psql) else { return }
+        let process = Process()
+        process.executableURL = psql
+        process.arguments = invocation.arguments + ["-At"]
+        process.environment = invocation.environment
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let text = String(decoding: data, as: UTF8.self)
+        #expect(process.terminationStatus == 0, "\(text)")
+        #expect(text.contains("through-tunnel"))
+    }
+}

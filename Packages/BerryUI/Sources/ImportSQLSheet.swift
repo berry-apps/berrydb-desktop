@@ -126,13 +126,12 @@ public struct ImportSQLSheet: View {
     }
 
     private func runCLIImport(fileURL: URL, executable: CLIExecutable, exeURL: URL) async throws {
-        let invocation = SQLCLIImporter.invocation(
+        let invocation = try session.cliInvocation(
             for: executable,
             fileURL: fileURL,
-            config: session.config,
-            tunnelLocalPort: session.tunnel?.localPort,
             inheritedEnvironment: ProcessInfo.processInfo.environment
         )
+        defer { invocation.removeTemporaryFiles() }
         let args = invocation.arguments
         let env = invocation.environment
 

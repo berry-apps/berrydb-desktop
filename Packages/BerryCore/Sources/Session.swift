@@ -32,6 +32,29 @@ public struct Session: Sendable, Identifiable {
     public var effectiveConfig: ConnectionConfig {
         config.throughTunnel(localPort: tunnel?.localPort)
     }
+
+    /// Arguments and environment for a client tool that works on this
+    /// session's database: it dials the session's tunnel when there is one
+    /// and verifies the server as the driver does. The caller runs the tool
+    /// and then calls `removeTemporaryFiles()` on the result.
+    public func cliInvocation(
+        for executable: CLIExecutable,
+        fileURL: URL,
+        inheritedEnvironment: [String: String],
+        clean: Bool = false,
+        skipOwnershipAndPrivileges: Bool = false
+    ) throws -> CLIInvocation {
+        try SQLCLIImporter.invocation(
+            for: executable,
+            fileURL: fileURL,
+            config: config,
+            tunnelLocalPort: tunnel?.localPort,
+            inheritedEnvironment: inheritedEnvironment,
+            clean: clean,
+            skipOwnershipAndPrivileges: skipOwnershipAndPrivileges,
+            systemTrustRoots: { try KeychainTrustRoots.writePEMFile(in: FileManager.default.temporaryDirectory) }
+        )
+    }
 }
 
 extension ConnectionConfig {

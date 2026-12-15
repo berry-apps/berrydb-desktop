@@ -183,15 +183,14 @@ public struct RestoreDumpSheet: View {
     }
 
     private func runPGRestore(fileURL: URL, exeURL: URL, session: Session) async throws -> (PGRestoreOutcome, String) {
-        let invocation = SQLCLIImporter.invocation(
+        let invocation = try session.cliInvocation(
             for: .pg_restore,
             fileURL: fileURL,
-            config: session.config,
-            tunnelLocalPort: session.tunnel?.localPort,
             inheritedEnvironment: ProcessInfo.processInfo.environment,
             clean: state.cleanBeforeRestore,
             skipOwnershipAndPrivileges: state.skipOwnershipAndPrivileges
         )
+        defer { invocation.removeTemporaryFiles() }
         let args = invocation.arguments
         let env = invocation.environment
 

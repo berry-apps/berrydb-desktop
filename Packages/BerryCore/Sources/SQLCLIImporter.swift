@@ -21,6 +21,16 @@ public enum CLIExecutable: Sendable {
 public struct CLIInvocation: Sendable, Equatable {
     public let arguments: [String]
     public let environment: [String: String]
+    /// Files written for this run, such as exported root certificates.
+    /// The tool reads them for as long as it runs, so they are removed only
+    /// after it exits.
+    public let temporaryFiles: [URL]
+
+    public func removeTemporaryFiles() {
+        for file in temporaryFiles {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
 }
 
 public enum SQLCLIImporter {
@@ -234,18 +244,22 @@ public enum SQLCLIImporter {
     /// profile instead of the tool's defaults. `tunnelLocalPort` is the local
     /// end of the session's SSH tunnel, nil when the session has none.
     /// Passwords go into the environment, never into an argument, which
-    /// `ps` shows to every local user.
-    public static func invocation(
+    /// `ps` shows to every local user. `systemTrustRoots` writes the
+    /// keychain's trusted roots to a file; it runs only when libpq verifies
+    /// the server without a CA file from the profile.
+    static func invocation(
         for executable: CLIExecutable,
         fileURL: URL,
         config: ConnectionConfig,
         tunnelLocalPort: Int?,
         inheritedEnvironment: [String: String],
         clean: Bool = false,
-        skipOwnershipAndPrivileges: Bool = false
-    ) -> CLIInvocation {
+        skipOwnershipAndPrivileges: Bool = false,
+        systemTrustRoots: () throws -> URL
+    ) throws -> CLIInvocation {
         let effective = config.throughTunnel(localPort: tunnelLocalPort)
         var environment = inheritedEnvironment
+        var temporaryFiles: [URL] = []
         let host: String?
         switch executable {
         case .psql, .pg_restore:
@@ -262,16 +276,28 @@ public enum SQLCLIImporter {
             // a certificate listing 127.0.0.1 as an IP address (read from
             // the source of postgres-nio 1.33.0 and swift-nio-ssl 2.37.2,
             // not run); the check here is on the profile's name instead.
-            // Without a tunnel an inherited PGHOSTADDR is dropped, because
-            // libpq would dial it instead of the profile's host.
+            // The profile alone decides where and how libpq connects, as it
+            // does for the driver, so every inherited libpq variable is
+            // removed rather than only the ones set below. A service named by
+            // PGSERVICE overrides PGHOSTADDR: with a service file setting
+            // hostaddr=127.0.0.2 and PGHOSTADDR=127.0.0.1, psql 19.0 dialed
+            // 127.0.0.2. Others such as PGSSLSNI or PGSSLCRL change how the
+            // certificate is checked.
+            // https://www.postgresql.org/docs/current/libpq-envars.html
+            environment = environment.filter { !$0.key.hasPrefix("PG") }
             host = config.host
-            environment["PGHOSTADDR"] = tunnelLocalPort == nil ? nil : effective.host
-            // The profile decides TLS, as it does for the driver, so a file
-            // variable the profile does not set is removed, not inherited.
-            let tls = libpqTLSEnvironment(config)
-            for key in ["PGSSLMODE", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY"] {
-                environment[key] = tls[key]
+            if tunnelLocalPort != nil {
+                environment["PGHOSTADDR"] = effective.host
             }
+            let rootsFile: URL?
+            if config.tlsMode.verifiesCertificate, config.caCertPath == nil {
+                let file = try systemTrustRoots()
+                temporaryFiles.append(file)
+                rootsFile = file
+            } else {
+                rootsFile = nil
+            }
+            environment.merge(libpqTLSEnvironment(config, systemTrustRoots: rootsFile)) { _, profile in profile }
             if let password = config.password, !password.isEmpty {
                 environment["PGPASSWORD"] = password
             }
@@ -302,35 +328,25 @@ public enum SQLCLIImporter {
             clean: clean,
             skipOwnershipAndPrivileges: skipOwnershipAndPrivileges
         )
-        return CLIInvocation(arguments: arguments, environment: environment)
+        return CLIInvocation(arguments: arguments, environment: environment, temporaryFiles: temporaryFiles)
     }
 
     /// libpq settings matching the driver's TLS handling for the profile.
-    /// The driver checks certificates against the system trust store when
-    /// the profile names no CA file; libpq's nearest equivalent is
-    /// sslrootcert=system, and without it libpq looks for
-    /// ~/.postgresql/root.crt.
-    /// libpq refuses verify-ca together with sslrootcert=system ("weak
-    /// sslmode "verify-ca" may not be used with sslrootcert=system", psql
-    /// 19.0), so that combination runs as verify-full: stricter than the
-    /// driver, never weaker. "system" loads the default CA location of the
-    /// OpenSSL that libpq links, not the macOS trust store that the driver
-    /// checks through the Security framework (swift-nio-ssl 2.37.2);
-    /// where that location is missing or unreadable, as it may be for the
-    /// bundled tools, verification fails and the tool does not connect.
+    /// `systemTrustRoots` is the keychain's roots exported to a file, set
+    /// when the profile verifies the server without a CA file of its own;
+    /// the driver then checks against the same keychain.
     /// https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNECT-SSLROOTCERT
-    static func libpqTLSEnvironment(_ config: ConnectionConfig) -> [String: String] {
-        let customCA = config.caCertPath.flatMap { $0.isEmpty ? nil : $0 }
+    static func libpqTLSEnvironment(_ config: ConnectionConfig, systemTrustRoots: URL?) -> [String: String] {
         var environment: [String: String] = [:]
         switch config.tlsMode {
         case .disable: environment["PGSSLMODE"] = "disable"
         case .prefer: environment["PGSSLMODE"] = "prefer"
         case .require: environment["PGSSLMODE"] = "require"
-        case .verifyCA: environment["PGSSLMODE"] = customCA == nil ? "verify-full" : "verify-ca"
+        case .verifyCA: environment["PGSSLMODE"] = "verify-ca"
         case .verifyFull: environment["PGSSLMODE"] = "verify-full"
         }
         if config.tlsMode.verifiesCertificate {
-            environment["PGSSLROOTCERT"] = customCA ?? "system"
+            environment["PGSSLROOTCERT"] = config.caCertPath ?? systemTrustRoots?.path
         }
         // Same condition as the driver's client identity: both files set and
         // TLS not disabled.
