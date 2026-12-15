@@ -239,8 +239,8 @@
     </section>
     <section class="space-y-3">
       <h2 class="font-display text-xl font-semibold t-primary">AI assistant</h2>
-      <p>When you use the AI assistant in cloud mode, the app sends your question, the database type, your schema (table and column names) and the results of queries the assistant runs (up to 100 rows each) to BerryDB&rsquo;s AI service. If the assistant reads your query history, the SQL text of recent queries on that connection, with their duration and row count, is included. Sample rows from your tables are sent only if you turn that on.</p>
-      <p>BerryDB&rsquo;s AI service passes the request to third-party AI model providers, which generate the answer, and returns the answer to the app. The service does not store your conversations: it keeps what a request needs in memory only while the request runs, and records the number of tokens and the cost of each request to charge AI credit. AI model providers process requests under their own API terms, which can include keeping a request for a limited time for abuse monitoring.</p>
+      <p>When you use the AI assistant in cloud mode, the app sends your question, the database type, your schema (table and column names) and the results of queries the assistant runs (up to 100 rows each) to BerryDB&rsquo;s AI service. If the assistant reads your open editor tabs or your query history, the SQL in those tabs, or the SQL of recent queries on that connection with details such as their duration, row count or how often they ran, is included. Sample rows from your tables are sent only if you turn that on.</p>
+      <p>BerryDB&rsquo;s AI service passes the request to a third-party AI model provider, currently Anthropic, DeepSeek or OpenRouter, which generates the answer, and returns the answer to the app. The service does not store your conversations: it keeps what a request needs in memory only while the request runs, and records the number of tokens and the cost of each request to charge AI credit. AI model providers process requests under their own API terms, which can include keeping a request for a limited time for abuse monitoring.</p>
       <p>On macOS 26 with Apple Intelligence, you can choose Apple&rsquo;s on-device model. Those requests are not sent to BerryDB.</p>
     </section>
     <section class="space-y-3">
@@ -257,7 +257,7 @@
     </section>
     <section class="space-y-3">
       <h2 class="font-display text-xl font-semibold t-primary">Deleting your data</h2>
-      <p>You can delete your account in the app: open the License window and choose Delete Account. The deletion is confirmed with a code sent to your email address. Data on your Mac is removed when you delete the app and its data.</p>
+      <p>You can delete your account in the app: open the BerryDB Account window (called License in the version downloaded from this site) and choose Delete Account. The deletion is confirmed with a code sent to your email address. Data on your Mac is removed when you delete the app and its data.</p>
     </section>
     <section class="space-y-3">
       <h2 class="font-display text-xl font-semibold t-primary">Changes</h2>

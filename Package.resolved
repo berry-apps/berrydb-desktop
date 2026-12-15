@@ -1,5 +1,5 @@
 {
-  "originHash" : "bb9da762eeb27e81bdcbe02d2154e2e834432ccfcfa5800b6bd209795efcfc8c",
+  "originHash" : "818f45af90e98af89167fc03561747b430f5176ed2fab0facb5b90a125ea1b44",
   "pins" : [
     {
       "identity" : "bigint",
@@ -52,6 +52,15 @@
       "state" : {
         "revision" : "f2188e05ba3546a76e61a5193c071b82c4d69a45",
         "version" : "1.33.0"
+      }
+    },
+    {
+      "identity" : "sparkle",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/sparkle-project/Sparkle.git",
+      "state" : {
+        "revision" : "b6496a74a087257ef5e6da1c5b29a447a60f5bd7",
+        "version" : "2.9.4"
       }
     },
     {

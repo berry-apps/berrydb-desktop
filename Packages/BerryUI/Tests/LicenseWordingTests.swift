@@ -1,3 +1,4 @@
+import BerryLicense
 import Foundation
 import Testing
 
@@ -30,7 +31,7 @@ struct LicenseWordingTests {
         ] + [
             "trial_already_used", "transport", "badResponse",
             "license_verify_malformed", "license_verify_bad_base64", "license_verify_bad_payload",
-            "license_verify_bad_signature", "License is bound to a different device",
+            "license_verify_bad_signature", LicenseManager.boundToDifferentDeviceError,
         ].map { licenseErrorMessage($0, appStore: appStore) }
     }
 
@@ -59,8 +60,8 @@ struct LicenseWordingTests {
         #expect(LicenseWording.signInSectionTitle(appStore: false) == "Activate")
         #expect(LicenseWording.aiGateTitle(appStore: false) == "AI needs a trial or license")
         #expect(licenseErrorMessage("transport", appStore: false) == "Could not reach the license server")
-        #expect(licenseErrorMessage("License is bound to a different device", appStore: false)
-            == "License is bound to a different device")
+        #expect(licenseErrorMessage(LicenseManager.boundToDifferentDeviceError, appStore: false)
+            == LicenseManager.boundToDifferentDeviceError)
     }
 
     @Test func documentationAndPrivacyLinksUseTheServedPaths() {

@@ -55,13 +55,16 @@ struct AIConsentMessageTests {
     }
 
     /// BerryDB's AI service forwards each request to model providers it does
-    /// not operate, and `get_slow_queries` hands the assistant the SQL text,
-    /// duration and row count of queries from the connection's history.
+    /// not operate. `read_current_tab` and `get_open_tabs` hand the assistant
+    /// the open editors' SQL, and `get_slow_queries` and `simulate_impact`
+    /// hand it SQL from the connection's history, all without a prompt.
     @Test func disclosesThirdPartyProvidersAndQueryHistory() {
         let message = AIPanelView.consentMessage
         #expect(message.contains("third-party AI model providers"))
-        #expect(message.contains("SQL text of recent queries on this connection from query history"))
-        #expect(message.contains("duration and row count"))
+        #expect(message.contains("Anthropic, DeepSeek and OpenRouter"))
+        #expect(message.contains("SQL in your open editor tabs"))
+        #expect(message.contains("SQL of recent queries on this connection from query history"))
+        #expect(message.contains("how often they ran"))
     }
 
     /// Version 1 was accepted for a text that named neither the model

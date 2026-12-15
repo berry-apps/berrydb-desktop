@@ -327,7 +327,7 @@ private func appStoreLicenseErrorMessage(_ code: String) -> String? {
         L("The sign-in on this Mac was signed with a key this app doesn't recognize — it may have been issued for a different environment. Sign in again, or contact support if this keeps happening.")
     // `LicenseManager` sets this text itself, untranslated, when a sign-in
     // answer was issued for another device hash.
-    case "License is bound to a different device":
+    case LicenseManager.boundToDifferentDeviceError:
         L("This sign-in was issued for a different Mac. Sign in again on this Mac.")
     default:
         nil
