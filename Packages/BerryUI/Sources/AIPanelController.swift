@@ -287,12 +287,24 @@ public final class AIPanelController {
                 expiresAt.map { $0 <= now } ?? false
             }
 
-            /// The wallets the compact AI panel footer shows. An expired
+            /// The wallets the AI panel's usage popover shows. An expired
             /// trial no longer gates anything the account can do, and its
             /// red bar above a healthy credit row reads as AI being blocked,
             /// so only the License sheet keeps it.
             public static func footerWallets(_ wallets: [Wallet], now: Date = Date()) -> [Wallet] {
                 wallets.filter { !$0.isExpired(now: now) }
+            }
+
+            /// `used` has reached `limit`. The server charges a turn after
+            /// admitting it, so `used` can pass `limit`; a zero limit is an
+            /// unmetered grant.
+            public var isOverdrawn: Bool {
+                limit > 0 && used >= limit
+            }
+
+            /// Spent by the server's verdict or by the figures.
+            public var isSpent: Bool {
+                level == .exhausted || isOverdrawn
             }
 
             /// One drawn segment of the bar and its legend row.
@@ -361,6 +373,18 @@ public final class AIPanelController {
         static func parseWallets(_ field: Any?) -> [Wallet] {
             var seen = Set<Wallet.Kind>()
             return (field as? [[String: Any]] ?? []).compactMap(Wallet.parse).filter { seen.insert($0.kind).inserted }
+        }
+
+        /// The wallet whose balance the next turn draws on, which the AI
+        /// panel footer names. The trial gates while it is neither expired
+        /// nor spent; after that the paid wallet does. A trial past either
+        /// point is still returned when there is no paid wallet, so the
+        /// footer can say why AI stopped.
+        public func primaryWallet(now: Date = Date()) -> Wallet? {
+            let trial = wallets.first { $0.kind == .trial }
+            let paid = wallets.first { $0.kind == .paid }
+            if let trial, !trial.isExpired(now: now), !trial.isSpent { return trial }
+            return paid ?? trial
         }
 
         /// Mirrors `check_ai_allowance`'s actual gate: when a quota fallback
@@ -528,14 +552,16 @@ public final class AIPanelController {
     /// `WorkspaceViewModel.openMermaidDiagram(source:)`.
     public var openMermaidInTab: ((String) -> Void)?
 
-    /// Bumped whenever a working block expands or collapses, so the transcript
-    /// can re-run its scroll-to-bottom.
+    /// Bumped whenever a working block expands or collapses, or a mermaid
+    /// diagram in the transcript reports a new rendered height, so the
+    /// transcript can re-run its scroll-to-bottom.
     ///
     /// The disclosure's own `isExpanded` is `@State` private to
-    /// `TurnWorkSummary`, and a toggle changes the content height without
-    /// changing any text — so nothing the panel already observes moves, and it
-    /// kept the old scroll offset with the newest content off screen. A counter
-    /// rather than a Bool: two collapses in a row must each register.
+    /// `TurnWorkSummary`, and the diagram's height is private to
+    /// `MermaidBlock`. Either changes the content height without changing any
+    /// text — so nothing the panel already observes moves, and it kept the old
+    /// scroll offset with the newest content off screen. A counter rather than
+    /// a Bool: two changes in a row must each register.
     public private(set) var workingBlockLayoutGeneration = 0
 
     public func noteWorkingBlockLayoutChange() {

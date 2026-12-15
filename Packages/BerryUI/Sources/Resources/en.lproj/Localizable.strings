@@ -362,8 +362,11 @@
 "Your trial predates email-based usage tracking. Sign out and start a new trial to keep using AI." = "Your trial predates email-based usage tracking. Sign out and start a new trial to keep using AI.";
 "Default model" = "Default model";
 "$%@ credit" = "$%@ credit";
-"$%@ credit · %@" = "$%1$@ credit · %2$@";
-"%@ · %lld/%lld tokens" = "%1$@ · %2$lld/%3$lld tokens";
+"%@ tokens left" = "%@ tokens left";
+"%@ left" = "%@ left";
+"Estimated tokens left by model" = "Estimated tokens left by model";
+"Shows usage details" = "Shows usage details";
+"Loading usage…" = "Loading usage…";
 "%lld/%lld tokens" = "%1$lld/%2$lld tokens";
 "%lld tokens (unlimited)" = "%lld tokens (unlimited)";
 "%@/%@ tokens" = "%1$@/%2$@ tokens";

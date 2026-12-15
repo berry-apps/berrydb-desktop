@@ -257,6 +257,20 @@ public enum AISkillRankPolicy {
 @Observable
 public final class AISession {
     public private(set) var transcript: [AITurn] = []
+    /// Changes each time a different conversation replaces the transcript:
+    /// a saved thread opened, a new chat started, or a transcript carried
+    /// into a rebuilt session. The panel's scroll view keeps its offset
+    /// across such a swap, so it watches this to start the new conversation
+    /// at its newest message. `currentThreadID` cannot serve: reopening the
+    /// same thread and a rebuilt session both keep the id, and the first send
+    /// of a new chat changes it without switching anything. Switching
+    /// branches with `selectSibling` keeps this value on purpose.
+    public private(set) var threadSwitchID = UUID()
+    /// `siblings(of:)` for every message of the current thread. The panel
+    /// reads it for each user turn on every render, and a render happens per
+    /// streamed token, so it is kept here and re-read from the store only
+    /// when the thread's saved user messages change, never per lookup.
+    public private(set) var siblingIDsByMessage: [UUID: [UUID]] = [:]
     public private(set) var isStreaming = false
     public private(set) var lastError: String?
     public private(set) var requiresClientUpdate = false
@@ -895,7 +909,26 @@ public final class AISession {
         thread.activeLeafMessageID = tip
         try? store.saveAIThread(thread)
         guard let turns = try? activeTurns(threadID: uuid) else { return }
-        loadThread(id: id, turns: turns)
+        // The same conversation along another branch: `threadSwitchID` stays,
+        // so the panel keeps the reader at the fork they navigated from.
+        replaceTranscript(id: id, turns: turns)
+    }
+
+    /// Re-reads `siblingIDsByMessage` from the store. Called only where the
+    /// thread's saved user messages change: a user message persisted, the
+    /// transcript replaced, or the thread forgotten.
+    private func refreshSiblingIDs() {
+        guard let id = threadID, let uuid = UUID(uuidString: id),
+              let groups = try? store.siblingGroups(threadID: uuid)
+        else {
+            siblingIDsByMessage = [:]
+            return
+        }
+        var byMessage: [UUID: [UUID]] = [:]
+        for group in groups.values {
+            for messageID in group { byMessage[messageID] = group }
+        }
+        siblingIDsByMessage = byMessage
     }
 
     /// Every version of `messageID`'s message (siblings sharing its parent),
@@ -1012,6 +1045,7 @@ public final class AISession {
                 try await streamTurn(threadID: thread, text: trimmed, tools: tools, capabilities: capabilities, context: context, resume: nil, assistantIndex: assistant, assistantTurnID: assistantTurnID)
             } catch AITransportError.badResponse(let code, _) where code == 404 {
                 threadID = nil
+                siblingIDsByMessage = [:]
                 thread = try await ensureThread()
                 let retryCapabilities = try (executor as? LocalCapabilityHost)?
                     .beginTurn(with: tools)
@@ -1055,6 +1089,7 @@ public final class AISession {
             }
             if case let AITransportError.badResponse(code, _) = error, code == 404 {
                 threadID = nil
+                siblingIDsByMessage = [:]
             }
             if case let AITransportError.protocolViolation(code) = error {
                 lastError = code
@@ -1408,6 +1443,9 @@ public final class AISession {
     /// only to the embedding indexer and otherwise discarded, leaving every
     /// `AITurn` with no stable link back to its DB row.
     private func applyPersistedMessageIDs(_ persisted: [AIMessageRecord], assistant: Int) {
+        defer {
+            if persisted.contains(where: { $0.role == "user" }) { refreshSiblingIDs() }
+        }
         for record in persisted {
             switch record.role {
             case "user" where transcript.indices.contains(assistant - 1):
@@ -2376,7 +2414,9 @@ public final class AISession {
     /// New chat: forget the current thread so the next send() opens a fresh one.
     public func startNewThread() {
         guard canChangeThread else { return }
+        threadSwitchID = UUID()
         threadID = nil
+        siblingIDsByMessage = [:]
         transcript = []
         subThreads = [:]
         subThreadIDsByParentTurn = [:]
@@ -2408,8 +2448,16 @@ public final class AISession {
  /// Open a saved conversation for display + continuation.
     public func loadThread(id: String, turns: [AITurn]) {
         guard canChangeThread else { return }
+        threadSwitchID = UUID()
+        replaceTranscript(id: id, turns: turns)
+    }
+
+    /// Callers check `canChangeThread` first: `loadThread` before it changes
+    /// `threadSwitchID`, `selectSibling` with the same conditions spelled out.
+    private func replaceTranscript(id: String, turns: [AITurn]) {
         threadID = id
         transcript = turns
+        refreshSiblingIDs()
         subThreads = [:]
         subThreadIDsByParentTurn = [:]
         lastError = nil

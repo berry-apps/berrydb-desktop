@@ -185,4 +185,26 @@ struct ScrollViewTrackerCoordinatorTests {
 
         #expect(isPinnedToBottom, "content growth right after an explicit submit must not re-unpin")
     }
+
+    /// Automatic scrolls are skipped while a gesture is in progress, so a
+    /// gesture that ends near the bottom has to close the gap to content that
+    /// streamed in meanwhile; one that ends further up leaves the reader there.
+    @Test func endingALiveScrollNearTheBottomAsksForOneScrollToTheBottom() {
+        var isPinnedToBottom = true
+        let binding = Binding(get: { isPinnedToBottom }, set: { isPinnedToBottom = $0 })
+        let scrollView = makeFarFromBottomScrollView()
+        let coordinator = makeCoordinator(isPinnedToBottom: binding, on: scrollView)
+        var requests = 0
+        coordinator.onLiveScrollEndedNearBottom = { requests += 1 }
+
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
+        #expect(requests == 0)
+
+        // 30pt above the bottom: inside the 45pt pinned distance.
+        scrollView.contentView.bounds = NSRect(x: 0, y: 1770, width: 400, height: 200)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
+        #expect(requests == 1)
+    }
 }

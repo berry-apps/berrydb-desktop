@@ -16,6 +16,11 @@ struct WalletUsageBar: View {
     /// AI panel at its 300pt minimum width: no expiry, compact token
     /// figures, and the details in the tooltip instead.
     var showsLegend = false
+    /// Shows "Used up" in place of figures once `used` reaches `limit`. The
+    /// server charges a turn after admitting it, so an overdrawn wallet reads
+    /// as a ratio above 100% ("4.4K/1K used"); the true figures stay in the
+    /// tooltip. The License sheet leaves this off and keeps its figures.
+    var capsOverflow = false
 
     /// Segment colours by model position. Green, mint, yellow, orange, red
     /// and pink are left out because they read as a `level` (pink renders
@@ -86,6 +91,10 @@ struct WalletUsageBar: View {
         }
     }
 
+    nonisolated static func headerSummary(of wallet: Wallet, compact: Bool, capsOverflow: Bool) -> String {
+        capsOverflow && wallet.isOverdrawn ? levelDescription(.exhausted) : usageSummary(of: wallet, compact: compact)
+    }
+
     /// Full figures, the expiry if any, then the legend rows, so the
     /// compact footer loses no detail.
     nonisolated static func tooltip(of wallet: Wallet, now: Date = Date()) -> String {
@@ -152,7 +161,7 @@ struct WalletUsageBar: View {
                     Text(Self.expiryText(expiresAt))
                         .foregroundStyle(.secondary)
                 }
-                Text(Self.usageSummary(of: wallet, compact: !showsLegend))
+                Text(Self.headerSummary(of: wallet, compact: !showsLegend, capsOverflow: capsOverflow))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
