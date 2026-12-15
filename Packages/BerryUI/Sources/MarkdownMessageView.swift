@@ -17,7 +17,7 @@ struct MarkdownMessageView: View {
     // Without this, every token in a long reply re-parsed every message in
     // the conversation from scratch, which reads as the reply lagging behind
     // the incoming text the longer the conversation gets.
-    @State private var blocks: [ChatBlock] = []
+    @State private var blocks: [RenderedChatBlock] = []
     // Coalesces the re-parse triggered by each streamed delta so a long reply
     // doesn't re-parse its whole accumulated text from scratch on every
     // token (quadratic in the final message length). The first parse (empty
@@ -43,9 +43,18 @@ struct MarkdownMessageView: View {
     @State private var pendingParse: Task<Void, Never>?
     @State private var latestText: String = ""
 
+    /// `blocks` is still empty on a row's first layout, since it is only
+    /// filled by `onChange(initial:)` after that layout. Rendering from the
+    /// cache then gives the row its final height on the first pass instead of
+    /// a near-zero one that grows a frame later.
+    private var shownBlocks: [RenderedChatBlock] {
+        guard blocks.isEmpty, !text.isEmpty else { return blocks }
+        return MarkdownRenderCache.blocks(for: text, cacheable: !isStreaming)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+            ForEach(Array(shownBlocks.enumerated()), id: \.offset) { _, block in
                 blockView(block)
             }
         }
@@ -55,11 +64,11 @@ struct MarkdownMessageView: View {
             guard isStreaming else {
                 pendingParse?.cancel()
                 pendingParse = nil
-                blocks = ChatMarkdown.parse(newText)
+                blocks = MarkdownRenderCache.blocks(for: newText, cacheable: true)
                 return
             }
             guard !blocks.isEmpty else {
-                blocks = ChatMarkdown.parse(newText)
+                blocks = RenderedChatBlock.render(newText)
                 return
             }
             guard pendingParse == nil else { return }
@@ -76,7 +85,7 @@ struct MarkdownMessageView: View {
                 try? await Task.sleep(nanoseconds: 100_000_000)
                 pendingParse = nil
                 guard !Task.isCancelled else { return }
-                blocks = ChatMarkdown.parse(latestText)
+                blocks = RenderedChatBlock.render(latestText)
             }
         }
         // The throttle above only ever *schedules* a reparse of whatever
@@ -92,20 +101,20 @@ struct MarkdownMessageView: View {
         .onChange(of: isStreaming) { _, streaming in
             guard !streaming else { return }
             pendingParse?.cancel()
-            blocks = ChatMarkdown.parse(text)
+            blocks = MarkdownRenderCache.blocks(for: text, cacheable: true)
         }
     }
 
     @ViewBuilder
-    private func blockView(_ block: ChatBlock) -> some View {
+    private func blockView(_ block: RenderedChatBlock) -> some View {
         switch block {
         case let .heading(level, text):
-            Text(inline(text))
+            Text(text)
                 .font(.system(size: headingSize(level), weight: .semibold))
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         case let .paragraph(text):
-            Text(inline(text))
+            Text(text)
                 .font(.callout)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -127,12 +136,12 @@ struct MarkdownMessageView: View {
         }
     }
 
-    private func listView(_ items: [String], marker: @escaping (Int) -> some View) -> some View {
+    private func listView(_ items: [AttributedString], marker: @escaping (Int) -> some View) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     marker(index).font(.callout)
-                    Text(inline(item)).font(.callout).textSelection(.enabled)
+                    Text(item).font(.callout).textSelection(.enabled)
                     Spacer(minLength: 0)
                 }
             }
@@ -146,15 +155,6 @@ struct MarkdownMessageView: View {
         case 2: 15
         default: 13
         }
-    }
-
-    /// Inline-only markdown so a paragraph's **bold**/`code`/links render but its
-    /// line breaks survive; falls back to plain text on a parse error.
-    private func inline(_ markdown: String) -> AttributedString {
-        (try? AttributedString(
-            markdown: markdown,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        )) ?? AttributedString(markdown)
     }
 }
 

@@ -12,11 +12,45 @@ struct MermaidBlock: View {
     /// convention every other former-sheet tool already follows).
     var onOpenInTab: (String) -> Void = { _ in }
     @Environment(\.colorScheme) private var colorScheme
-    @State private var height: CGFloat = 44
+    /// Nil until the page reports its rendered height.
+    @State private var measuredHeight: CGFloat?
+
+    static let defaultHeight: CGFloat = 44
+
+    private struct HeightKey: Hashable {
+        let source: String
+        let isDark: Bool
+    }
+
+    /// Last rendered height per diagram and theme. The height arrives from
+    /// the page only after mermaid.js has run, and `LazyVStack` recreates a
+    /// row (losing its `@State`) whenever it scrolls back into view, so
+    /// without this every such row first lays out at `defaultHeight` and
+    /// then jumps to its real size under the reader. Only the inline block
+    /// records here: the tab view's page fills its pane, so its reported
+    /// height is not the diagram's.
+    @MainActor private static var heights = BoundedCache<HeightKey, CGFloat>(capacity: 64)
+
+    @MainActor static func initialHeight(source: String, isDark: Bool) -> CGFloat {
+        heights[HeightKey(source: source, isDark: isDark)] ?? defaultHeight
+    }
+
+    @MainActor static func recordHeight(_ height: CGFloat, source: String, isDark: Bool) {
+        heights.insert(height, for: HeightKey(source: source, isDark: isDark))
+    }
 
     var body: some View {
-        MermaidWebView(source: source, isDark: colorScheme == .dark, height: $height)
+        let isDark = colorScheme == .dark
+        let height = measuredHeight ?? Self.initialHeight(source: source, isDark: isDark)
+        MermaidWebView(
+            source: source, isDark: isDark,
+            height: Binding(get: { height }, set: { measuredHeight = $0 })
+        )
             .frame(height: height)
+            .onChange(of: measuredHeight) { _, measured in
+                guard let measured else { return }
+                Self.recordHeight(measured, source: source, isDark: isDark)
+            }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.08), lineWidth: 1))

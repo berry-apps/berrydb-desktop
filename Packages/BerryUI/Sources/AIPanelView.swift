@@ -1856,7 +1856,7 @@ struct TurnView: View {
 
     /// Same `@{Name}` resolution as `styledMessageText`, but emits markdown
     /// link syntax instead of building an `AttributedString` directly — for
-    /// `MarkdownMessageView`, whose `inline(_:)` already turns `[text](url)`
+    /// `MarkdownMessageView`, whose `RenderedChatBlock.inline(_:)` turns `[text](url)`
     /// into a real `.link` run via `AttributedString(markdown:)`. Feeding it
     /// raw `@{Name}` (rather than pre-resolving it here) would either leak
     /// the braces as literal text or need its own mention-aware parser — this
