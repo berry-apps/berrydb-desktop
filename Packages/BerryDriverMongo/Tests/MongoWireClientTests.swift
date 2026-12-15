@@ -495,6 +495,93 @@ struct MongoWireClientTests {
             try await client.connect()
         }
     }
+
+    // MARK: - Through an SSH tunnel
+
+    /// Counts the transports the client asks for beyond the first seed.
+    private final class FactoryCalls: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _hosts: [String] = []
+        var hosts: [String] { lock.lock(); defer { lock.unlock() }; return _hosts }
+        func record(_ host: String) { lock.lock(); _hosts.append(host); lock.unlock() }
+    }
+
+    /// The address a secondary names as primary is resolvable from the
+    /// bastion, not from this machine, so dialing it would bypass the tunnel.
+    @Test func connectThroughATunnelNeverDialsTheReportedPrimary() async throws {
+        let seedTransport = MongoStubTransport(handlers: [
+            secondaryHello(setName: "berryrs", primary: "primary-host:27018"),
+        ])
+        let calls = FactoryCalls()
+        let client = try MongoWireClient(
+            config: makeSeedConfig(replicaSet: "berryrs").replacingEndpoint(host: "127.0.0.1", port: 61_000),
+            transport: seedTransport,
+            transportFactory: { host, _, _ in
+                calls.record(host)
+                return MongoStubTransport(handlers: [self.primaryHello(setName: "berryrs")])
+            }
+        )
+        let error = await #expect(throws: DataSourceError.self) {
+            try await client.connect()
+        }
+        #expect(calls.hosts.isEmpty)
+        #expect(seedTransport.sentCommands.count == 1)
+        let message = error?.localizedDescription ?? ""
+        #expect(message.contains("primary-host:27018"))
+        #expect(message.contains("SSH tunnel"))
+    }
+
+    @Test func connectThroughATunnelToASecondaryNamingNoPrimaryFailsWithoutRetrying() async throws {
+        let seedTransport = MongoStubTransport(handlers: [secondaryHello(setName: "berryrs", primary: nil)])
+        let calls = FactoryCalls()
+        let client = try MongoWireClient(
+            config: makeSeedConfig().replacingEndpoint(host: "127.0.0.1", port: 61_000),
+            transport: seedTransport,
+            transportFactory: { host, _, _ in
+                calls.record(host)
+                return MongoStubTransport(handlers: [self.primaryHello()])
+            }
+        )
+        let error = await #expect(throws: DataSourceError.self) {
+            try await client.connect()
+        }
+        #expect(calls.hosts.isEmpty)
+        #expect(error?.localizedDescription.contains("SSH tunnel") == true)
+    }
+
+    @Test func connectThroughATunnelToThePrimaryStaysOnTheTunnel() async throws {
+        let seedTransport = MongoStubTransport(handlers: [primaryHello(setName: "berryrs", primary: "primary-host:27017")])
+        let calls = FactoryCalls()
+        let client = try MongoWireClient(
+            config: makeSeedConfig().replacingEndpoint(host: "127.0.0.1", port: 61_000),
+            transport: seedTransport,
+            transportFactory: { host, _, _ in
+                calls.record(host)
+                return MongoStubTransport(handlers: [self.primaryHello()])
+            }
+        )
+        try await client.connect()
+        #expect(calls.hosts.isEmpty)
+    }
+
+    /// The tunnel is known from the config, not guessed from a loopback
+    /// host: a direct connection to 127.0.0.1 still follows the redirect.
+    @Test func connectToALoopbackSeedWithoutATunnelStillFollowsTheReportedPrimary() async throws {
+        let seedTransport = MongoStubTransport(handlers: [
+            secondaryHello(setName: nil, primary: "127.0.0.1:27018"),
+        ])
+        let calls = FactoryCalls()
+        let client = try MongoWireClient(
+            config: ConnectionConfig(driver: .mongodb, name: "local", host: "127.0.0.1", port: 27017),
+            transport: seedTransport,
+            transportFactory: { host, _, _ in
+                calls.record(host)
+                return MongoStubTransport(handlers: [self.primaryHello()])
+            }
+        )
+        try await client.connect()
+        #expect(calls.hosts == ["127.0.0.1"])
+    }
 }
 
 /// A standalone-shaped `hello` reply: `isWritablePrimary: true`, no `setName`

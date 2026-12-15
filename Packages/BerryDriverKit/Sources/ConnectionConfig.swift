@@ -110,6 +110,11 @@ public struct ConnectionConfig: Sendable {
     /// (https://www.postgresql.org/docs/current/runtime-config-logging.html#GUC-APPLICATION-NAME).
     /// Nil leaves the driver's default. Other drivers ignore it.
     public let applicationName: String?
+    /// True when `host`/`port` are the local end of an SSH tunnel (set by
+    /// `replacingEndpoint`). A driver that learns other addresses from the
+    /// server, such as a Mongo secondary naming its primary, must not dial
+    /// them: they resolve on the far side of the tunnel, not on this machine.
+    public let throughSSHTunnel: Bool
 
     public init(
         driver: DriverID,
@@ -132,7 +137,8 @@ public struct ConnectionConfig: Sendable {
         additionalHosts: [String]? = nil,
         mongoReplicaSet: String? = nil,
         elasticsearchAPIKey: String? = nil,
-        applicationName: String? = nil
+        applicationName: String? = nil,
+        throughSSHTunnel: Bool = false
     ) {
         self.driver = driver
         self.name = name
@@ -155,6 +161,7 @@ public struct ConnectionConfig: Sendable {
         self.mongoReplicaSet = mongoReplicaSet
         self.elasticsearchAPIKey = elasticsearchAPIKey
         self.applicationName = applicationName
+        self.throughSSHTunnel = throughSSHTunnel
     }
 
     /// Copy of this config whose connection the server lists under `name`.
@@ -168,7 +175,8 @@ public struct ConnectionConfig: Sendable {
             awsAccessKeyID: awsAccessKeyID, awsSecretAccessKey: awsSecretAccessKey,
             awsSessionToken: awsSessionToken, awsRegion: awsRegion,
             additionalHosts: additionalHosts, mongoReplicaSet: mongoReplicaSet,
-            elasticsearchAPIKey: elasticsearchAPIKey, applicationName: name
+            elasticsearchAPIKey: elasticsearchAPIKey, applicationName: name,
+            throughSSHTunnel: throughSSHTunnel
         )
     }
 
@@ -332,6 +340,8 @@ public struct ConnectionConfig: Sendable {
     /// the local end of an SSH tunnel. Credentials travel with it, the AWS
     /// SigV4 key, token and region included; `additionalHosts` and
     /// `mongoReplicaSet` do not, because the tunnel reaches exactly one host.
+    /// Every caller swaps in a tunnel endpoint, so the copy is marked
+    /// `throughSSHTunnel`.
     public func replacingEndpoint(host: String, port: Int) -> ConnectionConfig {
         ConnectionConfig(
             driver: driver, name: name, filePath: filePath,
@@ -341,7 +351,8 @@ public struct ConnectionConfig: Sendable {
             clientCertPath: clientCertPath, clientKeyPath: clientKeyPath, ssh: nil,
             awsAccessKeyID: awsAccessKeyID, awsSecretAccessKey: awsSecretAccessKey,
             awsSessionToken: awsSessionToken, awsRegion: awsRegion,
-            elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName
+            elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName,
+            throughSSHTunnel: true
         )
     }
 }
