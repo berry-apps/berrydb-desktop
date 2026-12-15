@@ -435,6 +435,28 @@ extension AIPanelControllerBalanceTests {
             #expect(line.showsLowBalance)
             #expect(line.indicator == .yellow)
             #expect(line.tooltip == WalletUsageBar.tooltip(of: paid, now: Self.now))
+            // The warning must not hide the figures it is about.
+            #expect(line.help == L("Your balance is running low — add more credit soon.") + "\n" + line.tooltip!)
+        }
+
+        @Test func theHelpIsTheTooltipWhenTheBalanceIsNotLow() {
+            let line = BalanceFooterLine(balance: Self.balance(wallets: [Self.paid()]), now: Self.now)
+            #expect(!line.showsLowBalance)
+            #expect(line.help == line.tooltip)
+        }
+
+        /// A trial granted as money, not tokens, must not read its
+        /// micro-dollars as a token count.
+        @Test func aTrialMeteredInMoneyShowsMoneyLeft() {
+            let trial = Wallet(
+                kind: .trial, unit: .microUSD, limit: 5_000_000, used: 1_250_000, level: .ok,
+                expiresAt: Self.now.addingTimeInterval(86_400), models: [], untracked: 0
+            )
+            let line = BalanceFooterLine(balance: Self.balance(plan: "trial", wallets: [trial]), now: Self.now)
+            #expect(line.text == [
+                L("Free trial"), L("\("$3.75") left"), WalletUsageBar.expiryText(trial.expiresAt!, now: Self.now),
+            ].joined(separator: " · "))
+            #expect(!line.text.contains(L("\(3_750_000.formatted(.number.notation(.compactName))) tokens left")))
         }
 
         /// A server that predates `wallets` still sends `plan`,
@@ -470,7 +492,7 @@ extension AIPanelControllerBalanceTests {
                 now: Self.now
             )
             #expect(line.text == L("Free trial"))
-            #expect(!WalletUsageBar.isOverdrawn(Self.trial(used: 10, limit: 0)))
+            #expect(!Self.trial(used: 10, limit: 0).isSpent)
         }
 
         @Test func anOverrideWithZeroBalanceIsNotRed() {
@@ -496,6 +518,17 @@ extension AIPanelControllerBalanceTests {
             #expect(BalanceFooterLine.detailWallets(of: Self.balance(wallets: [expired, paid]), now: Self.now) == [paid])
             let live = Self.trial(used: 10)
             #expect(BalanceFooterLine.detailWallets(of: Self.balance(wallets: [live, paid]), now: Self.now) == [live, paid])
+        }
+
+        /// A spent trial that has not expired yet no longer gates anything
+        /// beside a paid wallet, so it stays off the popover like an expired
+        /// one, unless it is the wallet the line names.
+        @Test func aSpentTrialIsListedOnlyWhenTheLineNamesIt() {
+            let paid = Self.paid()
+            for spent in [Self.trial(used: 1_000_000), Self.trial(used: 10, level: .exhausted)] {
+                #expect(BalanceFooterLine.detailWallets(of: Self.balance(wallets: [spent, paid]), now: Self.now) == [paid])
+                #expect(BalanceFooterLine.detailWallets(of: Self.balance(plan: "trial", wallets: [spent]), now: Self.now) == [spent])
+            }
         }
 
         @Test func aLegacyBalanceWithoutModelsHasNoDetails() {

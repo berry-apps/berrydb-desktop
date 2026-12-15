@@ -11,6 +11,11 @@ struct MermaidBlock: View {
  /// (tab, not a modal, matching the house
     /// convention every other former-sheet tool already follows).
     var onOpenInTab: (String) -> Void = { _ in }
+    /// Called when the reported height differs from the one the block was
+    /// laid out at, so a transcript pinned to its bottom can follow the
+    /// growth: nothing else the transcript watches changes when a diagram
+    /// finishes rendering.
+    var onHeightChange: () -> Void = {}
     @Environment(\.colorScheme) private var colorScheme
     /// Nil until the page reports its rendered height.
     @State private var measuredHeight: CGFloat?
@@ -23,12 +28,12 @@ struct MermaidBlock: View {
     }
 
     /// Last rendered height per diagram and theme. The height arrives from
-    /// the page only after mermaid.js has run, and `LazyVStack` recreates a
-    /// row (losing its `@State`) whenever it scrolls back into view, so
-    /// without this every such row first lays out at `defaultHeight` and
-    /// then jumps to its real size under the reader. Only the inline block
-    /// records here: the tab view's page fills its pane, so its reported
-    /// height is not the diagram's.
+    /// the page only after mermaid.js has run, and `measuredHeight` starts
+    /// nil each time SwiftUI creates this view, so without this a newly
+    /// created block for an already rendered diagram lays out at
+    /// `defaultHeight` and then jumps to its real size under the reader.
+    /// Only the inline block records here: the tab view's page fills its
+    /// pane, so its reported height is not the diagram's.
     @MainActor private static var heights = BoundedCache<HeightKey, CGFloat>(capacity: 64)
 
     @MainActor static func initialHeight(source: String, isDark: Bool) -> CGFloat {
@@ -47,9 +52,11 @@ struct MermaidBlock: View {
             height: Binding(get: { height }, set: { measuredHeight = $0 })
         )
             .frame(height: height)
-            .onChange(of: measuredHeight) { _, measured in
+            .onChange(of: measuredHeight) { previous, measured in
                 guard let measured else { return }
+                let laidOut = previous ?? Self.initialHeight(source: source, isDark: isDark)
                 Self.recordHeight(measured, source: source, isDark: isDark)
+                if measured != laidOut { onHeightChange() }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))

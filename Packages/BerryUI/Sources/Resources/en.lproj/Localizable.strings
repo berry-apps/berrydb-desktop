@@ -363,6 +363,7 @@
 "Default model" = "Default model";
 "$%@ credit" = "$%@ credit";
 "%@ tokens left" = "%@ tokens left";
+"%@ left" = "%@ left";
 "Estimated tokens left by model" = "Estimated tokens left by model";
 "Shows usage details" = "Shows usage details";
 "Loading usage…" = "Loading usage…";

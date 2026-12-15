@@ -20,16 +20,30 @@ struct BoundedCacheTests {
         #expect(cache["a"] == nil)
         #expect(cache["b"] == 2)
         #expect(cache["c"] == 3)
-        #expect(cache.count == 2)
     }
 
+    /// Counting a replaced key twice would evict "a" when "b" arrives.
     @Test func replacingAKeyDoesNotGrowTheCache() {
         var cache = BoundedCache<String, Int>(capacity: 2)
         cache.insert(1, for: "a")
         cache.insert(2, for: "a")
         cache.insert(3, for: "b")
         #expect(cache["a"] == 2)
-        #expect(cache.count == 2)
+        #expect(cache["b"] == 3)
+    }
+
+    @Test func removeAllEmptiesTheCacheAndItsEvictionOrder() {
+        var cache = BoundedCache<String, Int>(capacity: 2)
+        cache.insert(1, for: "a")
+        cache.insert(2, for: "b")
+        cache.removeAll()
+        #expect(cache["a"] == nil)
+        #expect(cache["b"] == nil)
+        // A stale eviction order would drop "c" or "d" here.
+        cache.insert(3, for: "c")
+        cache.insert(4, for: "d")
+        #expect(cache["c"] == 3)
+        #expect(cache["d"] == 4)
     }
 }
 
@@ -59,19 +73,45 @@ struct MarkdownRenderCacheTests {
         ])
     }
 
+    /// Counts the renders `MarkdownRenderCache.blocks` asks for, which
+    /// happen only on a cache miss.
+    private final class RenderCounter {
+        var count = 0
+
+        func render(_ text: String) -> [RenderedChatBlock] {
+            count += 1
+            return RenderedChatBlock.render(text)
+        }
+    }
+
     @Test func settledTextIsCachedForTheNextFirstRender() {
         let text = "Settled \(UUID().uuidString)"
-        let first = MarkdownRenderCache.blocks(for: text, cacheable: true)
-        #expect(MarkdownRenderCache.cached(text) == first)
-        #expect(MarkdownRenderCache.blocks(for: text, cacheable: true) == first)
+        let counter = RenderCounter()
+        let first = MarkdownRenderCache.blocks(for: text, cacheable: true, render: counter.render)
+        let second = MarkdownRenderCache.blocks(for: text, cacheable: true, render: counter.render)
+        #expect(counter.count == 1)
+        #expect(second == first)
+        #expect(first == RenderedChatBlock.render(text))
     }
 
     /// Every streamed prefix of a reply is a distinct string; caching them
     /// would evict the settled messages the cache exists for.
     @Test func streamingTextIsNotCached() {
         let text = "Streaming \(UUID().uuidString)"
-        #expect(!MarkdownRenderCache.blocks(for: text, cacheable: false).isEmpty)
-        #expect(MarkdownRenderCache.cached(text) == nil)
+        let counter = RenderCounter()
+        #expect(!MarkdownRenderCache.blocks(for: text, cacheable: false, render: counter.render).isEmpty)
+        _ = MarkdownRenderCache.blocks(for: text, cacheable: false, render: counter.render)
+        #expect(counter.count == 2)
+    }
+
+    /// The panel clears the cache when another conversation opens.
+    @Test func removeAllDropsSettledEntries() {
+        let text = "Cleared \(UUID().uuidString)"
+        let counter = RenderCounter()
+        _ = MarkdownRenderCache.blocks(for: text, cacheable: true, render: counter.render)
+        MarkdownRenderCache.removeAll()
+        _ = MarkdownRenderCache.blocks(for: text, cacheable: true, render: counter.render)
+        #expect(counter.count == 2)
     }
 
     @Test func mermaidHeightStartsAtTheDefaultAndThenUsesTheMeasuredOne() {

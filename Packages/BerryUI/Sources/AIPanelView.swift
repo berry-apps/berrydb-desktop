@@ -24,7 +24,6 @@ struct AIPanelView: View {
     @AppStorage("berry.ai.model") private var selectedModel = ""
  /// Past-conversations sidebar overlaid on the body, under the header.
     @State private var showHistory = false
-    @State private var showUsageDetails = false
  /// Restored when a stream finishes — otherwise the composer loses
     /// keyboard focus and the next message needs an extra click to type.
     @FocusState private var promptFieldFocused: Bool
@@ -430,9 +429,7 @@ struct AIPanelView: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     let currentTranscript = controller.aiSession?.transcript ?? []
                     let runningTool = controller.runningTool
-                    let siblingIDsByMessage = Self.hasEditableMessage(currentTranscript)
-                        ? controller.aiSession?.siblingIDsByMessage() ?? [:]
-                        : [:]
+                    let siblingIDsByMessage = controller.aiSession?.siblingIDsByMessage ?? [:]
                     if currentTranscript.isEmpty {
                         Text(L("Ask about your schema, or ask the assistant to write a query."))
                             .font(.callout).foregroundStyle(.secondary)
@@ -458,7 +455,15 @@ struct AIPanelView: View {
                 .padding(.vertical, 8)
                 .background(ScrollViewTracker(
                     isPinnedToBottom: $isPinnedToBottom,
-                    onCoordinatorReady: { scrollCoordinator = $0 }
+                    onCoordinatorReady: { coordinator in
+                        scrollCoordinator = coordinator
+                        // Streamed growth during the gesture was not
+                        // followed, so a gesture that ends near the bottom
+                        // closes the gap once.
+                        coordinator.onLiveScrollEndedNearBottom = {
+                            proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
+                        }
+                    }
                 ))
             }
             .onAppear {
@@ -482,16 +487,24 @@ struct AIPanelView: View {
             // space past the new content: blank until something else forced
             // a layout. A conversation always opens at its newest message,
             // whatever its turn count, without the animated scroll a send
-            // uses: animating across a whole other conversation is noise. The
-            // second scroll lands after the new rows' first layout pass.
-            .onChange(of: controller.aiSession?.threadSwitchID) {
+            // uses: animating across a whole other conversation is noise.
+            .onChange(of: controller.aiSession?.threadSwitchID) { _, switchID in
                 DiagnosticLog.default.event("scroll: thread switched resetting isPinnedToBottom", detail: "wasAlready=\(isPinnedToBottom)")
+                // Settled messages of the previous conversation would only
+                // take room from the one now shown.
+                MarkdownRenderCache.removeAll()
                 scrollCoordinator?.forceScrollToBottom()
                 isPinnedToBottom = true
                 proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
-                }
+                settleAtBottomAfterThreadSwitch(proxy, switchID: switchID)
+            }
+            // The reparse that ends a stream runs when `isStreaming` turns
+            // false, after the last throttled scroll may already have fired,
+            // and a closing mermaid fence turns a code block into a diagram
+            // then. One more scroll lands on that final layout.
+            .onChange(of: controller.aiSession?.isStreaming) { _, streaming in
+                guard streaming == false else { return }
+                scrollToBottomIfStillFollowing(proxy, after: .milliseconds(150))
             }
             // Submitting a prompt appends two turns at once (the user's and an
             // empty assistant placeholder), and the panel has to land on them.
@@ -516,11 +529,12 @@ struct AIPanelView: View {
                     proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
                 }
             }
-            // Expanding or collapsing a working block changes the content height
-            // without changing any text, so nothing in `scrollSignal` moves and
-            // the panel kept the old offset — leaving the newest content off
-            // screen after a manual toggle. `TurnWorkSummary` owns that state
-            // privately, so it reports the change up instead.
+            // Expanding or collapsing a working block, or a mermaid diagram
+            // reaching its rendered height, changes the content height without
+            // changing any text, so nothing in `scrollSignal` moves and the
+            // panel kept the old offset — leaving the newest content off
+            // screen. The views own that state privately, so they report the
+            // change up instead.
             .onChange(of: controller.workingBlockLayoutGeneration) {
                 guard canAutoScroll else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -528,7 +542,9 @@ struct AIPanelView: View {
                 }
             }
             // When user scrolls back down to the bottom, isPinnedToBottom flips
-            // to true -> immediately jump to bottom and resume auto-scrolling.
+            // to true -> jump to bottom and resume auto-scrolling. During a
+            // live gesture the jump waits for the gesture to end; see
+            // `onLiveScrollEndedNearBottom` above.
             .onChange(of: isPinnedToBottom) { _, pinned in
                 guard pinned, canAutoScroll else { return }
                 DispatchQueue.main.async {
@@ -552,6 +568,52 @@ struct AIPanelView: View {
             isPinnedToBottom: isPinnedToBottom,
             isUserScrolling: scrollCoordinator?.isUserScrolling == true
         )
+    }
+
+    /// Scrolls to the bottom once `delay` has passed, if the view is still
+    /// pinned and no scroll gesture is in progress by then.
+    private func scrollToBottomIfStillFollowing(_ proxy: ScrollViewProxy, after delay: Duration) {
+        let pinned = $isPinnedToBottom
+        let coordinator = scrollCoordinator
+        Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            guard TranscriptScrollThrottle.shouldAutoScroll(
+                isPinnedToBottom: pinned.wrappedValue,
+                isUserScrolling: coordinator?.isUserScrolling == true
+            ) else { return }
+            proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
+        }
+    }
+
+    /// Delays after a thread switch at which the bottom is scrolled to again.
+    /// One fixed 0.05 s retry can run before a long conversation's rows have
+    /// been laid out (the same race `scrollToBottomImmediately` describes),
+    /// so later attempts follow; each is a no-op once the view is at the
+    /// bottom.
+    private static let threadSwitchSettleDelays: [Duration] = [
+        .milliseconds(50), .milliseconds(150), .milliseconds(350),
+    ]
+
+    /// Stops early once another conversation is opened or the reader takes
+    /// over with a scroll gesture.
+    private func settleAtBottomAfterThreadSwitch(_ proxy: ScrollViewProxy, switchID: UUID?) {
+        let pinned = $isPinnedToBottom
+        let coordinator = scrollCoordinator
+        let session = controller.aiSession
+        Task { @MainActor in
+            var elapsed = Duration.zero
+            for delay in Self.threadSwitchSettleDelays {
+                try? await Task.sleep(for: delay - elapsed)
+                elapsed = delay
+                guard session?.threadSwitchID == switchID,
+                      TranscriptScrollThrottle.shouldAutoScroll(
+                          isPinnedToBottom: pinned.wrappedValue,
+                          isUserScrolling: coordinator?.isUserScrolling == true
+                      )
+                else { return }
+                proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
+            }
+        }
     }
 
     /// Follows streamed content to the bottom through `scrollThrottle`. The
@@ -1347,104 +1409,12 @@ struct AIPanelView: View {
 
     /// Always present while the panel is usable, so usage is never missing
     /// from the screen; `bind()` fetches the balance as soon as the session
-    /// is built. One line: the full wallet bars, a token estimate per model
-    /// and the model picker stacked under the prompt took several rows of a
-    /// panel that is often narrow, so the bars and estimates moved into a
-    /// popover behind the line.
+    /// is built.
     @ViewBuilder
     private var balanceFooter: some View {
         Divider()
-        let line = BalanceFooterLine(balance: controller.balance)
-        HStack(spacing: 6) {
-            Button { showUsageDetails.toggle() } label: {
-                HStack(spacing: 4) {
-                    Circle().fill(line.indicator).frame(width: 6, height: 6)
-                    Text(line.text)
-                        .font(.caption2).foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if line.showsLowBalance {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!(controller.balance.map { BalanceFooterLine.hasDetails($0) } ?? false))
-            .help(line.showsLowBalance
-                ? L("Your balance is running low — add more credit soon.")
-                : line.tooltip ?? "")
-            .accessibilityHint(L("Shows usage details"))
-            .popover(isPresented: $showUsageDetails, arrowEdge: .top) {
-                if let balance = controller.balance {
-                    usageDetails(balance)
-                }
-            }
-            Spacer(minLength: 4)
-            modelPicker
-        }
-        .padding(.horizontal, 10).padding(.vertical, 5)
-    }
-
-    /// Every selectable model, for every account type: a trial draws on the
-    /// same models as a paid account.
-    @ViewBuilder
-    private var modelPicker: some View {
-        if let models = controller.balance?.models, !models.isEmpty {
-            // The collapsed picker shows only the selected item's text, not
-            // its section, so each item carries the label that names the
-            // provider when another provider offers a model with the same name.
-            Picker("", selection: $selectedModel) {
-                Text(L("Default model")).tag("")
-                ForEach(AIPanelController.Balance.groupedByProvider(models)) { group in
-                    Section(group.name) {
-                        ForEach(group.models) { model in
-                            Text(AIPanelController.Balance.Model.label(for: model, in: models)).tag(model.id)
-                        }
-                    }
-                }
-            }
-            .labelsHidden()
-            .controlSize(.small)
-            .frame(maxWidth: 140)
-        }
-    }
-
-    /// Each wallet with its per-model legend, then every selectable model's
-    /// estimated tokens remaining, so models can be compared before picking
-    /// one.
-    private func usageDetails(_ balance: AIPanelController.Balance) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(BalanceFooterLine.detailWallets(of: balance)) { wallet in
-                WalletUsageBar(wallet: wallet, showsLegend: true, capsOverflow: true)
-            }
-            if !balance.models.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L("Estimated tokens left by model"))
-                        .font(.caption2).fontWeight(.medium)
-                    ForEach(balance.models) { model in
-                        HStack {
-                            Text(AIPanelController.Balance.Model.label(for: model, in: balance.models))
-                            Spacer()
-                            Text(verbatim: "~" + model.tokensRemaining.formatted(.number.notation(.compactName)))
-                                .monospacedDigit()
-                        }
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-        .padding(12)
-        .frame(width: 280)
-    }
-
-    /// Sibling lookups cost a store read, and only a persisted user message
-    /// can have siblings.
-    private static func hasEditableMessage(_ transcript: [AITurn]) -> Bool {
-        transcript.contains { $0.role == .user && $0.messageID != nil }
+        AIUsageFooter(balance: controller.balance, selectedModel: $selectedModel)
+            .equatable()
     }
 
  // plain methods (an explicitly-`TurnView`-typed builder, plus its
@@ -1601,7 +1571,9 @@ struct TurnView: View {
  /// opens a mermaid diagram in the answer bubble (or a step's
     /// narration) as its own zoomable tab.
     var onOpenMermaidInTab: (String) -> Void = { _ in }
-    /// Forwarded from the working block when it expands/collapses.
+    /// Called when the turn's height changes without its text changing: the
+    /// working block expanding or collapsing, or a mermaid diagram reporting
+    /// its rendered height.
     var onLayoutChange: () -> Void = {}
  /// false while anything in the session is streaming — editing
     /// truncates the transcript, which has no defined meaning mid-stream
@@ -1677,7 +1649,10 @@ struct TurnView: View {
  // turns them into real links (stays working); the
                 // openURL handler below is unchanged, just re-scoped to wrap
                 // this instead of a plain Text.
-                MarkdownMessageView(text: styledMessageMarkdown(turn.text), onOpenMermaidInTab: onOpenMermaidInTab)
+                MarkdownMessageView(
+                    text: styledMessageMarkdown(turn.text), onOpenMermaidInTab: onOpenMermaidInTab,
+                    onLayoutChange: onLayoutChange
+                )
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .foregroundStyle(.white) // Always white text on accent background for high contrast
@@ -1784,7 +1759,10 @@ struct TurnView: View {
                         // never an empty filled bubble.
                         if isStreaming { TypingIndicator() }
                     } else {
-                        MarkdownMessageView(text: turn.text, isStreaming: isStreaming, onOpenMermaidInTab: onOpenMermaidInTab)
+                        MarkdownMessageView(
+                            text: turn.text, isStreaming: isStreaming, onOpenMermaidInTab: onOpenMermaidInTab,
+                            onLayoutChange: onLayoutChange
+                        )
                             .padding(.horizontal, 4)
                             .padding(.vertical, 4)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1971,17 +1949,19 @@ struct TurnView: View {
     }
 }
 
-/// A streamed token rewrites only the last turn, but the transcript's
-/// `ForEach` rebuilds every visible `TurnView`, and the closures it passes are
-/// new each time and never compare equal, so every turn's body ran per token.
-/// The action closures only forward to the panel controller, so leaving them
-/// out of `==` loses nothing. `mentionCandidates` is called during `body`:
-/// the workspace's observable objects and active profile it reads invalidate
-/// this view directly, without going through `==`. Saved artifacts come from
-/// a store read instead, so an `@{Name}` that names an artifact saved after
-/// the message was rendered links on the turn's next change. A mention is
-/// picked from those same candidates in the composer, so it normally
-/// resolves already.
+/// A streamed token rewrites only the last turn, but the panel's `body`
+/// re-runs and builds a new `TurnView` for every visible turn, each with new
+/// closures. Swift cannot compare closures, so without `==` there is no way
+/// to tell an unchanged turn from a changed one; `.equatable()` in the
+/// transcript makes SwiftUI use this comparison. The action closures only
+/// forward to the panel controller, so leaving them out of `==` loses
+/// nothing. `mentionCandidates` is called during `body`, and Observation
+/// records the `@Observable` properties a `body` reads as that view's
+/// dependencies, so a change to the workspace state it reads updates this
+/// view without going through `==`. Saved artifacts come from a store read
+/// instead, so an `@{Name}` that names an artifact saved after the message
+/// was rendered links on the turn's next change. A mention is picked from
+/// those same candidates in the composer, so it normally resolves already.
 extension TurnView: Equatable {
     nonisolated static func == (lhs: TurnView, rhs: TurnView) -> Bool {
         lhs.turn == rhs.turn
@@ -2556,6 +2536,13 @@ struct ScrollViewTracker: NSViewRepresentable {
         /// headless run loop), so this defaults to the real API in
         /// production and lets a test substitute a fixed value instead.
         var currentEventType: () -> NSEvent.EventType? = { NSApp.currentEvent?.type }
+        /// Runs when a live scroll gesture ends within the pinned distance of
+        /// the bottom. The panel skips automatic scrolls while a gesture is in
+        /// progress, so content that streamed in meanwhile is still below the
+        /// view. Decided from the measured distance rather than
+        /// `isPinnedToBottom`, whose update from `checkBottomState` is only
+        /// queued at this point.
+        var onLiveScrollEndedNearBottom: () -> Void = {}
 
         func setup(scrollView: NSScrollView, tracker: ScrollViewTracker) {
             self.tracker = tracker
@@ -2610,6 +2597,9 @@ struct ScrollViewTracker: NSViewRepresentable {
         @objc private func onDidEndLiveScroll(_ notification: Notification) {
             isUserScrolling = false
             checkBottomState()
+            if let distance = distanceToBottom(), distance <= Self.pinnedDistance {
+                onLiveScrollEndedNearBottom()
+            }
         }
 
         @objc private func onScrollBoundsChanged(_ notification: Notification) {
@@ -2642,18 +2632,20 @@ struct ScrollViewTracker: NSViewRepresentable {
             checkBottomState()
         }
 
-        private func checkBottomState() {
-            guard let scrollView = scrollView,
-                  let documentView = scrollView.documentView,
-                  let tracker = tracker else { return }
+        private static let pinnedDistance: CGFloat = 45
 
+        private func distanceToBottom() -> CGFloat? {
+            guard let scrollView, let documentView = scrollView.documentView else { return nil }
             let visibleHeight = scrollView.contentView.bounds.height
             let contentHeight = documentView.bounds.height
             let currentY = scrollView.contentView.bounds.origin.y
+            return contentHeight - (currentY + visibleHeight)
+        }
 
-            let distanceToBottom = contentHeight - (currentY + visibleHeight)
+        private func checkBottomState() {
+            guard let tracker, let distanceToBottom = distanceToBottom() else { return }
 
-            if distanceToBottom <= 45 {
+            if distanceToBottom <= Self.pinnedDistance {
                 if !tracker.isPinnedToBottom {
                     // Diagnostic-only, chasing a live report that submitting
                     // a prompt doesn't scroll to the new turns — logged only

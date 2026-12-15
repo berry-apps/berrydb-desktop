@@ -45,30 +45,32 @@ enum RenderedChatBlock: Equatable {
 /// Rendered blocks of settled messages, keyed by the full text so two
 /// messages can never share an entry.
 ///
-/// `MarkdownMessageView` keeps its blocks in `@State`, which is empty the
-/// first time a row is laid out, including every time `LazyVStack` recreates
-/// a row scrolled back into view. A row laid out empty measures near zero and
-/// then grows, which moves everything under it while the transcript scrolls.
-/// Reading this cache in that first render gives the row its final height
-/// without parsing the same message again.
+/// `MarkdownMessageView` keeps its blocks in `@State`, which starts empty
+/// each time SwiftUI creates the view and is filled by `onChange(initial:)`
+/// only after the first `body`. A row laid out from empty blocks measures
+/// near zero and then grows, which moves everything under it while the
+/// transcript scrolls. Reading this cache in that first render gives the row
+/// its final height without parsing the same message again.
 @MainActor
 enum MarkdownRenderCache {
-    /// Enough for the messages of a long conversation plus the history
-    /// thread opened before it; each entry shares its key's string storage
-    /// with the transcript.
+    /// Enough for the messages of a long conversation; each entry shares its
+    /// key's string storage with the transcript.
     private static var settled = BoundedCache<String, [RenderedChatBlock]>(capacity: 256)
 
     /// `cacheable` is false while the text is still streaming: every
     /// streamed prefix is a distinct string, and caching them would evict the
-    /// settled messages this cache exists for.
-    static func blocks(for text: String, cacheable: Bool) -> [RenderedChatBlock] {
+    /// settled messages this cache exists for. `render` runs only on a miss.
+    static func blocks(
+        for text: String, cacheable: Bool,
+        render: (String) -> [RenderedChatBlock] = RenderedChatBlock.render
+    ) -> [RenderedChatBlock] {
         if let hit = settled[text] { return hit }
-        let rendered = RenderedChatBlock.render(text)
+        let rendered = render(text)
         if cacheable { settled.insert(rendered, for: text) }
         return rendered
     }
 
-    static func cached(_ text: String) -> [RenderedChatBlock]? {
-        settled[text]
+    static func removeAll() {
+        settled.removeAll()
     }
 }

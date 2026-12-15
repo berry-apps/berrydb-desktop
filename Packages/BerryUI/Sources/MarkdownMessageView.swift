@@ -11,6 +11,9 @@ struct MarkdownMessageView: View {
     var isStreaming: Bool = false
  /// opens a mermaid block's diagram as its own zoomable tab.
     var onOpenMermaidInTab: (String) -> Void = { _ in }
+    /// Forwarded to each mermaid block, whose height changes after layout
+    /// when its diagram finishes rendering.
+    var onLayoutChange: () -> Void = {}
     // Cached so `body` re-evaluating for reasons unrelated to THIS message's
     // text (e.g. another turn streaming in — @Observable invalidates the
     // whole transcript array on every token) doesn't re-run the full parse.
@@ -43,10 +46,10 @@ struct MarkdownMessageView: View {
     @State private var pendingParse: Task<Void, Never>?
     @State private var latestText: String = ""
 
-    /// `blocks` is still empty on a row's first layout, since it is only
-    /// filled by `onChange(initial:)` after that layout. Rendering from the
-    /// cache then gives the row its final height on the first pass instead of
-    /// a near-zero one that grows a frame later.
+    /// `blocks` is still empty in the first `body` of a newly created view,
+    /// since `onChange(initial:)` fills it only after that. Rendering from
+    /// the cache then gives the row its final height on the first pass
+    /// instead of a near-zero one that grows once the blocks arrive.
     private var shownBlocks: [RenderedChatBlock] {
         guard blocks.isEmpty, !text.isEmpty else { return blocks }
         return MarkdownRenderCache.blocks(for: text, cacheable: !isStreaming)
@@ -121,7 +124,7 @@ struct MarkdownMessageView: View {
         case let .code(language, code):
             CodeBlockView(language: language, code: code)
         case let .mermaid(source):
-            MermaidBlock(source: source, onOpenInTab: onOpenMermaidInTab)
+            MermaidBlock(source: source, onOpenInTab: onOpenMermaidInTab, onHeightChange: onLayoutChange)
         case let .bulletList(items):
             listView(items) { _ in Text("•").foregroundStyle(.secondary) }
         case let .orderedList(startIndex, items):

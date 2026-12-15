@@ -6204,26 +6204,74 @@ private func sessionWaitingForNetwork(_ transport: MockTransport) async throws -
 
 // MARK: - Sibling map
 
-/// The panel looks up every user turn's versions on each render; one store
-/// read must give the same answer as `siblings(of:)` per message.
+/// The panel reads every user turn's versions on each render, and a render
+/// happens per streamed token, so the session keeps the map instead of
+/// reading the store per lookup. It must still agree with `siblings(of:)`
+/// after every change to the thread's saved user messages.
 @MainActor
-@Test func siblingIDsByMessageMatchesSiblingsOfEachMessage() async throws {
+@Test func siblingIDsByMessageMatchesSiblingsOfAfterEachThreadChange() async throws {
     let transport = MockTransport(before: [.delta("Hi there!"), .complete(totalTokens: 3)], after: [])
     let session = AISession(
         transport: transport, executor: SchemaExecutor(outcome: .ok("{}")),
         dialect: "postgres", schemaDigest: "d", store: makeStore()
     )
-    #expect(session.siblingIDsByMessage().isEmpty)
+    func expectMatchesStore() {
+        for messageID in session.transcript.compactMap(\.messageID) {
+            #expect(session.siblingIDsByMessage[messageID] ?? [] == session.siblings(of: messageID))
+        }
+    }
+    #expect(session.siblingIDsByMessage.isEmpty)
+
     await session.send("first")
     let originalID = try #require(session.transcript[0].messageID)
+    #expect(session.siblingIDsByMessage[originalID] == [originalID])
+    expectMatchesStore()
+
     let admission = try #require(session.prepareEdit(messageID: originalID, newText: "first-edited"))
     await session.run(admission)
     let editedID = try #require(session.transcript[0].messageID)
+    #expect(Set(session.siblingIDsByMessage[editedID] ?? []) == Set([originalID, editedID]))
+    expectMatchesStore()
 
-    let byMessage = session.siblingIDsByMessage()
-    #expect(Set(byMessage[editedID] ?? []) == Set([originalID, editedID]))
-    #expect(byMessage[editedID] == session.siblings(of: editedID))
-    #expect(byMessage[originalID] == session.siblings(of: originalID))
+    await session.selectSibling(messageID: originalID)
+    #expect(session.transcript.first?.messageID == originalID)
+    expectMatchesStore()
+
+    let threadID = try #require(session.currentThreadID)
+    session.startNewThread()
+    #expect(session.siblingIDsByMessage.isEmpty)
+
+    await session.openThread(threadID)
+    #expect(Set(session.siblingIDsByMessage[originalID] ?? []) == Set([originalID, editedID]))
+    expectMatchesStore()
+}
+
+/// Reading the map does not touch the store: a version written behind the
+/// session's back shows up only once the session itself changes the
+/// thread's saved user messages.
+@MainActor
+@Test func siblingIDsByMessageIsNotReReadFromTheStoreOnAccess() async throws {
+    let transport = MockTransport(before: [.delta("Hi there!"), .complete(totalTokens: 3)], after: [])
+    let store = makeStore()
+    let session = AISession(
+        transport: transport, executor: SchemaExecutor(outcome: .ok("{}")),
+        dialect: "postgres", schemaDigest: "d", store: store
+    )
+    await session.send("first")
+    let originalID = try #require(session.transcript[0].messageID)
+    let threadID = try #require(session.currentThreadID.flatMap(UUID.init(uuidString:)))
+    let original = try #require(try store.aiMessage(id: originalID))
+    let outOfBand = AIMessageRecord(
+        threadID: threadID, seq: 100, role: "user", content: "written elsewhere",
+        createdAt: Date(), parentID: original.parentID
+    )
+    try store.appendAIMessage(outOfBand)
+
+    #expect(session.siblingIDsByMessage[originalID] == [originalID])
+    #expect(Set(session.siblings(of: originalID)) == Set([originalID, outOfBand.id]))
+
+    await session.openThread(threadID.uuidString)
+    #expect(Set(session.siblingIDsByMessage[originalID] ?? []) == Set([originalID, outOfBand.id]))
 }
 
 // MARK: - Thread switch identity

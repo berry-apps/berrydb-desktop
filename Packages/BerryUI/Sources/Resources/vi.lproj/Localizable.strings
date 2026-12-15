@@ -363,6 +363,7 @@
 "Default model" = "Model mặc định";
 "$%@ credit" = "%@$ số dư";
 "%@ tokens left" = "Còn %@ token";
+"%@ left" = "Còn %@";
 "Estimated tokens left by model" = "Số token ước tính còn lại theo model";
 "Shows usage details" = "Hiện chi tiết mức dùng";
 "Loading usage…" = "Đang tải mức dùng…";

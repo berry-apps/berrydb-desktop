@@ -10,8 +10,6 @@ struct BoundedCache<Key: Hashable, Value> {
         self.capacity = max(capacity, 1)
     }
 
-    var count: Int { values.count }
-
     subscript(key: Key) -> Value? { values[key] }
 
     mutating func insert(_ value: Value, for key: Key) {
@@ -21,5 +19,10 @@ struct BoundedCache<Key: Hashable, Value> {
                 values[insertionOrder.removeFirst()] = nil
             }
         }
+    }
+
+    mutating func removeAll() {
+        values.removeAll()
+        insertionOrder.removeAll()
     }
 }

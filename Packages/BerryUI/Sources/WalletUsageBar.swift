@@ -91,12 +91,8 @@ struct WalletUsageBar: View {
         }
     }
 
-    nonisolated static func isOverdrawn(_ wallet: Wallet) -> Bool {
-        wallet.limit > 0 && wallet.used >= wallet.limit
-    }
-
     nonisolated static func headerSummary(of wallet: Wallet, compact: Bool, capsOverflow: Bool) -> String {
-        capsOverflow && isOverdrawn(wallet) ? levelDescription(.exhausted) : usageSummary(of: wallet, compact: compact)
+        capsOverflow && wallet.isOverdrawn ? levelDescription(.exhausted) : usageSummary(of: wallet, compact: compact)
     }
 
     /// Full figures, the expiry if any, then the legend rows, so the
