@@ -143,7 +143,10 @@ public struct ConnectionConfig: Sendable {
         self.password = password
         self.database = database
         self.tlsMode = tlsMode
-        self.caCertPath = caCertPath
+        // An empty path is no CA file. The drivers would otherwise load
+        // trust roots from "" and fail, while the client tools would fall
+        // back to the system roots; one normalization keeps both the same.
+        self.caCertPath = caCertPath?.isEmpty == true ? nil : caCertPath
         self.clientCertPath = clientCertPath
         self.clientKeyPath = clientKeyPath
         self.ssh = ssh
