@@ -57,12 +57,12 @@ else
     fail "an app that exits during the wait fails" "status $status: $(cat "$TMP/out")"
 fi
 
-make_bundle 'mkdir -p "$HOME/Library/Logs/DiagnosticReports"; echo report > "$HOME/Library/Logs/DiagnosticReports/SmokeFixture-2026.ips"; exec sleep 30'
+make_bundle 'sleep 1; mkdir -p "$HOME/Library/Logs/DiagnosticReports"; echo report-body > "$HOME/Library/Logs/DiagnosticReports/SmokeFixture-2026.ips"; echo still-logging; exec sleep 30'
 status=$(run_status CI=1)
-if [ "$status" = 1 ] && grep -q "crash report was written" "$TMP/out"; then
-    pass "a new crash report fails the run"
+if [ "$status" = 1 ] && grep -q "crash report was written" "$TMP/out" && grep -q "report-body" "$TMP/out"; then
+    pass "a new crash report fails the run and is printed"
 else
-    fail "a new crash report fails the run" "status $status: $(cat "$TMP/out")"
+    fail "a new crash report fails the run and is printed" "status $status: $(cat "$TMP/out")"
 fi
 
 make_bundle 'echo should-not-start; exec sleep 30'

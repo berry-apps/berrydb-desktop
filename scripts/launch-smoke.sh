@@ -23,6 +23,9 @@ executable_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/C
 executable="$app/Contents/MacOS/$executable_name"
 reports="$HOME/Library/Logs/DiagnosticReports"
 log_file=$(mktemp -t berrydb-launch)
+# The app keeps writing to the log, so the log's own mtime cannot mark the
+# launch time for picking out new crash reports.
+launch_marker=$(mktemp -t berrydb-launch-marker)
 
 count_reports() {
     find "$reports" -maxdepth 1 -name "${executable_name}*" 2>/dev/null | wc -l | tr -d ' '
@@ -48,7 +51,7 @@ if [ "$failed" = 1 ]; then
 fi
 if [ "$(count_reports)" -gt "$reports_before" ]; then
     echo "error: a crash report was written:" >&2
-    find "$reports" -maxdepth 1 -name "${executable_name}*" -newer "$log_file" -exec sh -c 'echo "== $1"; head -c 20000 "$1"' _ {} \; >&2
+    find "$reports" -maxdepth 1 -name "${executable_name}*" -newer "$launch_marker" -exec sh -c 'echo "== $1"; head -c 20000 "$1"' _ {} \; >&2
     failed=1
 fi
 
@@ -62,5 +65,5 @@ fi
 
 echo "== app output (last 200 lines)"
 tail -n 200 "$log_file"
-rm -f "$log_file"
+rm -f "$log_file" "$launch_marker"
 exit "$failed"
