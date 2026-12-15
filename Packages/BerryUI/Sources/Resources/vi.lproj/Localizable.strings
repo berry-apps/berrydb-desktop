@@ -362,8 +362,10 @@
 "Your trial predates email-based usage tracking. Sign out and start a new trial to keep using AI." = "Bản dùng thử của bạn có trước khi hệ thống theo dõi qua email. Hãy đăng xuất và bắt đầu dùng thử mới để tiếp tục dùng AI.";
 "Default model" = "Model mặc định";
 "$%@ credit" = "%@$ số dư";
-"$%@ credit · %@" = "%1$@$ số dư · %2$@";
-"%@ · %lld/%lld tokens" = "%1$@ · %2$lld/%3$lld token";
+"%@ tokens left" = "Còn %@ token";
+"Estimated tokens left by model" = "Số token ước tính còn lại theo model";
+"Shows usage details" = "Hiện chi tiết mức dùng";
+"Loading usage…" = "Đang tải mức dùng…";
 "%lld/%lld tokens" = "%1$lld/%2$lld token";
 "%lld tokens (unlimited)" = "%lld token (không giới hạn)";
 "%@/%@ tokens" = "%1$@/%2$@ token";

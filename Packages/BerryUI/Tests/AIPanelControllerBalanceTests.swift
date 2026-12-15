@@ -340,3 +340,176 @@ extension AIPanelControllerBalanceTests {
         }
     }
 }
+
+extension AIPanelControllerBalanceTests {
+    /// The AI panel footer is one line naming the balance that gates the next
+    /// turn; the full wallets sit behind it in a popover.
+    @MainActor
+    @Suite("AI panel footer line")
+    struct FooterLine {
+        private typealias Balance = AIPanelController.Balance
+        private typealias Wallet = AIPanelController.Balance.Wallet
+
+        private static let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+        private static func trial(
+            used: Int, limit: Int = 1_000_000, level: Wallet.Level = .ok, expiresAt: Date? = now.addingTimeInterval(86_400 * 10)
+        ) -> Wallet {
+            Wallet(kind: .trial, unit: .tokens, limit: limit, used: used, level: level, expiresAt: expiresAt, models: [], untracked: 0)
+        }
+
+        private static func paid(used: Int = 2_500_000, limit: Int = 10_000_000, level: Wallet.Level = .ok) -> Wallet {
+            Wallet(kind: .paid, unit: .microUSD, limit: limit, used: used, level: level, expiresAt: nil, models: [], untracked: 0)
+        }
+
+        private static func balance(
+            plan: String = "topup", wallets: [Wallet], balanceMicros: Int = 7_500_000,
+            used: Int = 0, limit: Int = 0, lowBalance: Bool = false, quotaFallbackActive: Bool = false
+        ) -> Balance {
+            var balance = Balance(
+                plan: plan, tokenQuota: .init(used: used, limit: limit), balanceMicros: balanceMicros,
+                totalTokensUsed: nil, lowBalance: lowBalance, totalBudgetUsedPercent: nil, models: [],
+                quotaFallbackActive: quotaFallbackActive
+            )
+            balance.wallets = wallets
+            return balance
+        }
+
+        @Test func anActiveTrialGatesEvenWithAPaidWallet() {
+            let trial = Self.trial(used: 400_000)
+            #expect(Self.balance(wallets: [trial, Self.paid()]).primaryWallet(now: Self.now) == trial)
+        }
+
+        @Test func aPaidWalletTakesOverOnceTheTrialIsSpentOrExpired() {
+            let paid = Self.paid()
+            let spentByLevel = Self.trial(used: 900_000, level: .exhausted)
+            let spentByFigures = Self.trial(used: 1_000_000)
+            let expired = Self.trial(used: 10, expiresAt: Self.now.addingTimeInterval(-60))
+            for trial in [spentByLevel, spentByFigures, expired] {
+                #expect(Self.balance(wallets: [trial, paid]).primaryWallet(now: Self.now) == paid)
+            }
+        }
+
+        @Test func aSpentTrialStaysPrimaryWithoutAPaidWallet() {
+            let trial = Self.trial(used: 4_400, limit: 1_000, level: .exhausted)
+            #expect(Self.balance(wallets: [trial]).primaryWallet(now: Self.now) == trial)
+            #expect(Self.balance(wallets: []).primaryWallet(now: Self.now) == nil)
+        }
+
+        @Test func anActiveTrialShowsTokensLeftAndItsExpiry() {
+            let trial = Self.trial(used: 400_000)
+            let line = BalanceFooterLine(balance: Self.balance(wallets: [trial, Self.paid()]), now: Self.now)
+            let left = 600_000.formatted(.number.notation(.compactName))
+            #expect(line.text == [
+                L("Free trial"), L("\(left) tokens left"), WalletUsageBar.expiryText(trial.expiresAt!, now: Self.now),
+            ].joined(separator: " · "))
+            #expect(line.indicator == .green)
+        }
+
+        /// Reported from use: an overdrawn trial read "4,4K/1K used". The
+        /// server admits a turn while the trial has headroom and charges it
+        /// afterwards, so `used` can pass `limit`.
+        @Test func anOverdrawnTrialReadsUsedUpAndKeepsTheTrueFigureInTheTooltip() {
+            let trial = Self.trial(used: 4_400, limit: 1_000, level: .exhausted)
+            let line = BalanceFooterLine(balance: Self.balance(plan: "trial", wallets: [trial]), now: Self.now)
+            #expect(line.text == [L("Free trial"), L("Used up")].joined(separator: " · "))
+            #expect(!line.text.contains("/"))
+            #expect(line.tooltip?.contains(WalletUsageBar.usageSummary(of: trial)) == true)
+            #expect(line.indicator == .red)
+        }
+
+        @Test func anExpiredTrialWithoutAPaidWalletSaysSo() {
+            let expiresAt = Self.now.addingTimeInterval(-60)
+            let trial = Self.trial(used: 10, expiresAt: expiresAt)
+            let line = BalanceFooterLine(balance: Self.balance(plan: "trial", wallets: [trial]), now: Self.now)
+            #expect(line.text == [L("Free trial"), WalletUsageBar.expiryText(expiresAt, now: Self.now)].joined(separator: " · "))
+            #expect(line.indicator == .gray)
+        }
+
+        @Test func aPaidAccountShowsItsCredit() {
+            let paid = Self.paid(level: .warning)
+            let line = BalanceFooterLine(
+                balance: Self.balance(wallets: [Self.trial(used: 1_000_000), paid], lowBalance: true), now: Self.now
+            )
+            #expect(line.text == L("$\("7.50") credit"))
+            #expect(line.showsLowBalance)
+            #expect(line.indicator == .yellow)
+            #expect(line.tooltip == WalletUsageBar.tooltip(of: paid, now: Self.now))
+        }
+
+        /// A server that predates `wallets` still sends `plan`,
+        /// `tokenQuota` and the balance.
+        @Test func aLegacyTopupAccountShowsCreditByIsExhausted() {
+            let healthy = BalanceFooterLine(balance: Self.balance(wallets: []), now: Self.now)
+            #expect(healthy.text == L("$\("7.50") credit"))
+            #expect(healthy.indicator == .green)
+            let empty = BalanceFooterLine(balance: Self.balance(wallets: [], balanceMicros: 0), now: Self.now)
+            #expect(empty.indicator == .red)
+        }
+
+        @Test func aLegacyTrialShowsTokensLeftOrUsedUp() {
+            let left = BalanceFooterLine(
+                balance: Self.balance(plan: "trial", wallets: [], balanceMicros: 0, used: 20_000, limit: 50_000, quotaFallbackActive: true),
+                now: Self.now
+            )
+            #expect(left.text == [L("Free trial"), L("\(30_000.formatted(.number.notation(.compactName))) tokens left")]
+                .joined(separator: " · "))
+            #expect(left.indicator == .green)
+            let spent = BalanceFooterLine(
+                balance: Self.balance(plan: "trial", wallets: [], balanceMicros: 0, used: 60_000, limit: 50_000, quotaFallbackActive: true),
+                now: Self.now
+            )
+            #expect(spent.text == [L("Free trial"), L("Used up")].joined(separator: " · "))
+            #expect(spent.indicator == .red)
+        }
+
+        /// A zero limit is an unmetered grant, not a spent one.
+        @Test func aZeroLimitIsNotUsedUp() {
+            let line = BalanceFooterLine(
+                balance: Self.balance(plan: "trial", wallets: [], balanceMicros: 0, used: 10, limit: 0, quotaFallbackActive: true),
+                now: Self.now
+            )
+            #expect(line.text == L("Free trial"))
+            #expect(!WalletUsageBar.isOverdrawn(Self.trial(used: 10, limit: 0)))
+        }
+
+        @Test func anOverrideWithZeroBalanceIsNotRed() {
+            let line = BalanceFooterLine(
+                balance: Self.balance(plan: "pro", wallets: [], balanceMicros: 0, used: 67_430, limit: 1_000_000, quotaFallbackActive: true),
+                now: Self.now
+            )
+            #expect(line.indicator == .green)
+        }
+
+        @Test func noBalanceYetReadsLoading() {
+            let line = BalanceFooterLine(balance: nil, now: Self.now)
+            #expect(line.text == L("Loading usage…"))
+            #expect(line.tooltip == nil)
+        }
+
+        @Test func thePopoverAlwaysIncludesTheWalletTheLineNames() {
+            let expired = Self.trial(used: 10, expiresAt: Self.now.addingTimeInterval(-60))
+            let alone = Self.balance(plan: "trial", wallets: [expired])
+            #expect(BalanceFooterLine.detailWallets(of: alone, now: Self.now) == [expired])
+            // Beside a paid wallet the expired trial stays off the popover.
+            let paid = Self.paid()
+            #expect(BalanceFooterLine.detailWallets(of: Self.balance(wallets: [expired, paid]), now: Self.now) == [paid])
+            let live = Self.trial(used: 10)
+            #expect(BalanceFooterLine.detailWallets(of: Self.balance(wallets: [live, paid]), now: Self.now) == [live, paid])
+        }
+
+        @Test func aLegacyBalanceWithoutModelsHasNoDetails() {
+            #expect(!BalanceFooterLine.hasDetails(Self.balance(wallets: []), now: Self.now))
+            #expect(BalanceFooterLine.hasDetails(Self.balance(wallets: [Self.paid()]), now: Self.now))
+        }
+
+        /// The popover opts in; the License sheet keeps its figures unchanged.
+        @Test func theCappedHeaderReadsUsedUpOnlyWhenOverdrawn() {
+            let over = Self.trial(used: 4_400, limit: 1_000, level: .exhausted)
+            #expect(WalletUsageBar.headerSummary(of: over, compact: false, capsOverflow: true) == L("Used up"))
+            #expect(WalletUsageBar.headerSummary(of: over, compact: false, capsOverflow: false) == WalletUsageBar.usageSummary(of: over))
+            let under = Self.trial(used: 400, limit: 1_000)
+            #expect(WalletUsageBar.headerSummary(of: under, compact: false, capsOverflow: true) == WalletUsageBar.usageSummary(of: under))
+        }
+    }
+}

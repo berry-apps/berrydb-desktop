@@ -24,6 +24,7 @@ struct AIPanelView: View {
     @AppStorage("berry.ai.model") private var selectedModel = ""
  /// Past-conversations sidebar overlaid on the body, under the header.
     @State private var showHistory = false
+    @State private var showUsageDetails = false
  /// Restored when a stream finishes — otherwise the composer loses
     /// keyboard focus and the next message needs an extra click to type.
     @FocusState private var promptFieldFocused: Bool
@@ -1344,98 +1345,100 @@ struct AIPanelView: View {
         promptFieldFocused = true
     }
 
-    /// Always present while the panel is usable — a permanent fixture, not
-    /// something that comes and goes with `controller.balance`'s load state,
-    /// so usage is never just missing from the screen. `bind()` now kicks off
-    /// an eager `refreshBalance` as soon as the session is built, so the
-    /// "Loading…" row below is normally only visible for a moment right after
-    /// connecting, not after every send.
+    /// Always present while the panel is usable, so usage is never missing
+    /// from the screen; `bind()` fetches the balance as soon as the session
+    /// is built. One line: the full wallet bars, a token estimate per model
+    /// and the model picker stacked under the prompt took several rows of a
+    /// panel that is often narrow, so the bars and estimates moved into a
+    /// popover behind the line.
     @ViewBuilder
     private var balanceFooter: some View {
         Divider()
-        let wallets = AIPanelController.Balance.Wallet.footerWallets(controller.balance?.wallets ?? [])
-        if !wallets.isEmpty {
-            VStack(spacing: 4) {
-                ForEach(wallets) { wallet in
-                    WalletUsageBar(wallet: wallet)
+        let line = BalanceFooterLine(balance: controller.balance)
+        HStack(spacing: 6) {
+            Button { showUsageDetails.toggle() } label: {
+                HStack(spacing: 4) {
+                    Circle().fill(line.indicator).frame(width: 6, height: 6)
+                    Text(line.text)
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if line.showsLowBalance {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!(controller.balance.map { BalanceFooterLine.hasDetails($0) } ?? false))
+            .help(line.showsLowBalance
+                ? L("Your balance is running low — add more credit soon.")
+                : line.tooltip ?? "")
+            .accessibilityHint(L("Shows usage details"))
+            .popover(isPresented: $showUsageDetails, arrowEdge: .top) {
+                if let balance = controller.balance {
+                    usageDetails(balance)
                 }
             }
-            .padding(.horizontal, 10).padding(.top, 6)
+            Spacer(minLength: 4)
+            modelPicker
         }
-        // A trial account's row would only repeat the trial wallet bar.
-        if controller.balance?.plan == "trial", wallets.contains(where: { $0.kind == .trial }) {
-            EmptyView()
-        } else {
-            balanceRow
+        .padding(.horizontal, 10).padding(.vertical, 5)
+    }
+
+    /// Every selectable model, for every account type: a trial draws on the
+    /// same models as a paid account.
+    @ViewBuilder
+    private var modelPicker: some View {
+        if let models = controller.balance?.models, !models.isEmpty {
+            // The collapsed picker shows only the selected item's text, not
+            // its section, so each item carries the label that names the
+            // provider when another provider offers a model with the same name.
+            Picker("", selection: $selectedModel) {
+                Text(L("Default model")).tag("")
+                ForEach(AIPanelController.Balance.groupedByProvider(models)) { group in
+                    Section(group.name) {
+                        ForEach(group.models) { model in
+                            Text(AIPanelController.Balance.Model.label(for: model, in: models)).tag(model.id)
+                        }
+                    }
+                }
+            }
+            .labelsHidden()
+            .controlSize(.small)
+            .frame(maxWidth: 140)
         }
     }
 
-    private var balanceRow: some View {
-        HStack {
-            if let balance = controller.balance {
-                if balance.plan == "trial" {
- // Trial — same flat token-count display as the pre-
-                    // model. (Balance/models are always present now too, but
-                    // this compact footer only has room for the one bar
-                    // that's actually gating this account right now; the
-                    // License sheet shows all three together.)
-                    let tokenQuota = balance.tokenQuota
-                    Text(tokenQuota.limit > 0
-                        ? L("\(balance.plan) · \(tokenQuota.used)/\(tokenQuota.limit) tokens")
-                        : L("\(balance.plan) · Unlimited"))
-                        .font(.caption2).foregroundStyle(.secondary)
-                    Spacer()
-                    if tokenQuota.limit > 0 {
-                        ProgressView(value: Double(tokenQuota.used), total: Double(tokenQuota.limit))
-                            .frame(width: 80)
-                    }
-                } else {
-                    // Regular pay-as-you-go account — a dollar balance plus
-                    // every selectable model's estimated tokens remaining
-                    // (not just the one currently picked for the next
-                    // message), so a user can compare models before choosing.
-                    let dollars = String(format: "%.2f", Double(balance.balanceMicros) / 1_000_000)
-                    let perModel = balance.models
-                        .map { "\(AIPanelController.Balance.Model.label(for: $0, in: balance.models)): ~\($0.tokensRemaining.formatted(.number.notation(.compactName)))" }
-                        .joined(separator: " · ")
-                    HStack(spacing: 3) {
-                        if balance.lowBalance {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                                .help(L("Your balance is running low — add more credit soon."))
+    /// Each wallet with its per-model legend, then every selectable model's
+    /// estimated tokens remaining, so models can be compared before picking
+    /// one.
+    private func usageDetails(_ balance: AIPanelController.Balance) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(BalanceFooterLine.detailWallets(of: balance)) { wallet in
+                WalletUsageBar(wallet: wallet, showsLegend: true, capsOverflow: true)
+            }
+            if !balance.models.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("Estimated tokens left by model"))
+                        .font(.caption2).fontWeight(.medium)
+                    ForEach(balance.models) { model in
+                        HStack {
+                            Text(AIPanelController.Balance.Model.label(for: model, in: balance.models))
+                            Spacer()
+                            Text(verbatim: "~" + model.tokensRemaining.formatted(.number.notation(.compactName)))
+                                .monospacedDigit()
                         }
-                        Text(perModel.isEmpty ? L("$\(dollars) credit") : L("$\(dollars) credit · \(perModel)"))
-                            .font(.caption2).foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    Spacer()
-                    if !balance.models.isEmpty {
-                        // The collapsed picker shows only the selected item's
-                        // text, not its section, so each item carries the label
-                        // that names the provider when another provider offers
-                        // a model with the same name.
-                        Picker("", selection: $selectedModel) {
-                            Text(L("Default model")).tag("")
-                            ForEach(AIPanelController.Balance.groupedByProvider(balance.models)) { group in
-                                Section(group.name) {
-                                    ForEach(group.models) { model in
-                                        Text(AIPanelController.Balance.Model.label(for: model, in: balance.models)).tag(model.id)
-                                    }
-                                }
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 140)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                     }
                 }
-            } else {
-                Text(L("Loading usage…"))
-                    .font(.caption2).foregroundStyle(.secondary)
-                Spacer()
             }
         }
-        .padding(.horizontal, 10).padding(.vertical, 6)
+        .padding(12)
+        .frame(width: 280)
     }
 
     /// Sibling lookups cost a store read, and only a persisted user message

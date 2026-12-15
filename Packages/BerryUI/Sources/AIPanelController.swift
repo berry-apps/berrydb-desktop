@@ -287,12 +287,18 @@ public final class AIPanelController {
                 expiresAt.map { $0 <= now } ?? false
             }
 
-            /// The wallets the compact AI panel footer shows. An expired
+            /// The wallets the AI panel's usage popover shows. An expired
             /// trial no longer gates anything the account can do, and its
             /// red bar above a healthy credit row reads as AI being blocked,
             /// so only the License sheet keeps it.
             public static func footerWallets(_ wallets: [Wallet], now: Date = Date()) -> [Wallet] {
                 wallets.filter { !$0.isExpired(now: now) }
+            }
+
+            /// Spent by the server's verdict or by the figures. `used` can
+            /// pass `limit`, and a zero limit is an unmetered grant.
+            public var isSpent: Bool {
+                level == .exhausted || (limit > 0 && used >= limit)
             }
 
             /// One drawn segment of the bar and its legend row.
@@ -361,6 +367,18 @@ public final class AIPanelController {
         static func parseWallets(_ field: Any?) -> [Wallet] {
             var seen = Set<Wallet.Kind>()
             return (field as? [[String: Any]] ?? []).compactMap(Wallet.parse).filter { seen.insert($0.kind).inserted }
+        }
+
+        /// The wallet whose balance the next turn draws on, which the AI
+        /// panel footer names. The trial gates while it is neither expired
+        /// nor spent; after that the paid wallet does. A trial past either
+        /// point is still returned when there is no paid wallet, so the
+        /// footer can say why AI stopped.
+        public func primaryWallet(now: Date = Date()) -> Wallet? {
+            let trial = wallets.first { $0.kind == .trial }
+            let paid = wallets.first { $0.kind == .paid }
+            if let trial, !trial.isExpired(now: now), !trial.isSpent { return trial }
+            return paid ?? trial
         }
 
         /// Mirrors `check_ai_allowance`'s actual gate: when a quota fallback
