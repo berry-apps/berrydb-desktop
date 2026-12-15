@@ -6225,3 +6225,68 @@ private func sessionWaitingForNetwork(_ transport: MockTransport) async throws -
     #expect(byMessage[editedID] == session.siblings(of: editedID))
     #expect(byMessage[originalID] == session.siblings(of: originalID))
 }
+
+// MARK: - Thread switch identity
+
+/// The AI panel's scroll view keeps its offset when the transcript is
+/// replaced, which left a newly opened conversation showing blank space
+/// until the next send. The panel resets on `threadSwitchID`.
+@MainActor
+@Test func openingAnotherThreadOrStartingANewChatChangesTheThreadSwitchID() async throws {
+    let transport = MockTransport(before: [.delta("Hi there!"), .complete(totalTokens: 3)], after: [])
+    let session = AISession(
+        transport: transport, executor: SchemaExecutor(outcome: .ok("{}")),
+        dialect: "postgres", schemaDigest: "d", store: makeStore()
+    )
+
+    let initial = session.threadSwitchID
+    await session.send("hello")
+    // The first send of a new chat mints its thread id; nothing was switched.
+    #expect(session.threadSwitchID == initial)
+    let threadID = try #require(session.currentThreadID)
+
+    session.startNewThread()
+    let afterNewChat = session.threadSwitchID
+    #expect(afterNewChat != initial)
+
+    await session.openThread(threadID)
+    #expect(session.transcript.map(\.text) == ["hello", "Hi there!"])
+    let afterOpen = session.threadSwitchID
+    #expect(afterOpen != afterNewChat)
+
+    // Reopening the same thread still replaces the transcript.
+    await session.openThread(threadID)
+    #expect(session.threadSwitchID != afterOpen)
+}
+
+/// A rebuilt session that grafts the previous transcript is a fresh scroll
+/// context even though the thread id is unchanged.
+@MainActor
+@Test func loadingATranscriptChangesTheThreadSwitchID() {
+    let session = AISession(
+        transport: MockTransport(before: [], after: []), executor: SchemaExecutor(outcome: .ok("{}")),
+        dialect: "postgres", schemaDigest: "d", store: makeStore()
+    )
+    let before = session.threadSwitchID
+    session.loadThread(id: UUID().uuidString, turns: [AITurn(role: .user, text: "q")])
+    #expect(session.threadSwitchID != before)
+}
+
+/// Switching branches at a fork point keeps the reader where they were.
+@MainActor
+@Test func selectingASiblingKeepsTheThreadSwitchID() async throws {
+    let transport = MockTransport(before: [.delta("Hi there!"), .complete(totalTokens: 3)], after: [])
+    let session = AISession(
+        transport: transport, executor: SchemaExecutor(outcome: .ok("{}")),
+        dialect: "postgres", schemaDigest: "d", store: makeStore()
+    )
+    await session.send("first")
+    let originalID = try #require(session.transcript[0].messageID)
+    let admission = try #require(session.prepareEdit(messageID: originalID, newText: "first-edited"))
+    await session.run(admission)
+
+    let before = session.threadSwitchID
+    await session.selectSibling(messageID: originalID)
+    #expect(session.transcript.first?.text == "first")
+    #expect(session.threadSwitchID == before)
+}

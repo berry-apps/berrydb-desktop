@@ -257,6 +257,15 @@ public enum AISkillRankPolicy {
 @Observable
 public final class AISession {
     public private(set) var transcript: [AITurn] = []
+    /// Changes each time a different conversation replaces the transcript:
+    /// a saved thread opened, a new chat started, or a transcript carried
+    /// into a rebuilt session. The panel's scroll view keeps its offset
+    /// across such a swap, so it watches this to start the new conversation
+    /// at its newest message. `currentThreadID` cannot serve: reopening the
+    /// same thread and a rebuilt session both keep the id, and the first send
+    /// of a new chat changes it without switching anything. Switching
+    /// branches with `selectSibling` keeps this value on purpose.
+    public private(set) var threadSwitchID = UUID()
     public private(set) var isStreaming = false
     public private(set) var lastError: String?
     public private(set) var requiresClientUpdate = false
@@ -895,7 +904,9 @@ public final class AISession {
         thread.activeLeafMessageID = tip
         try? store.saveAIThread(thread)
         guard let turns = try? activeTurns(threadID: uuid) else { return }
-        loadThread(id: id, turns: turns)
+        // The same conversation along another branch: `threadSwitchID` stays,
+        // so the panel keeps the reader at the fork they navigated from.
+        replaceTranscript(id: id, turns: turns)
     }
 
     /// `siblings(of:)` for every message of the thread, from one store read.
@@ -2391,6 +2402,7 @@ public final class AISession {
     /// New chat: forget the current thread so the next send() opens a fresh one.
     public func startNewThread() {
         guard canChangeThread else { return }
+        threadSwitchID = UUID()
         threadID = nil
         transcript = []
         subThreads = [:]
@@ -2422,6 +2434,12 @@ public final class AISession {
 
  /// Open a saved conversation for display + continuation.
     public func loadThread(id: String, turns: [AITurn]) {
+        guard canChangeThread else { return }
+        threadSwitchID = UUID()
+        replaceTranscript(id: id, turns: turns)
+    }
+
+    private func replaceTranscript(id: String, turns: [AITurn]) {
         guard canChangeThread else { return }
         threadID = id
         transcript = turns

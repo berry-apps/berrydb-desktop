@@ -340,6 +340,7 @@ struct AIPanelView: View {
     /// in-progress/residual scroll tracking on an explicit submit — see
     /// `ScrollViewTracker.Coordinator.forceScrollToBottom()`.
     @State private var scrollCoordinator: ScrollViewTracker.Coordinator?
+    @State private var scrollThrottle = TranscriptScrollThrottleBox()
 
     /// Total streamed length — grows as the answer, plan, work steps, and any
     /// sub-agents stream, plus the turn count, so auto-scroll fires on every
@@ -472,8 +473,22 @@ struct AIPanelView: View {
             // Gated on `isPinnedToBottom`: once the user scrolls up to read
             // something earlier, streamed tokens must not yank them back down.
             .onChange(of: scrollSignal) {
-                guard isPinnedToBottom else { return }
-                DispatchQueue.main.async {
+                guard canAutoScroll else { return }
+                followStream(proxy)
+            }
+            // Opening another conversation replaces the transcript, but the
+            // scroll view keeps its old offset, which can sit in estimated
+            // space past the new content: blank until something else forced
+            // a layout. A conversation always opens at its newest message,
+            // whatever its turn count, without the animated scroll a send
+            // uses: animating across a whole other conversation is noise. The
+            // second scroll lands after the new rows' first layout pass.
+            .onChange(of: controller.aiSession?.threadSwitchID) {
+                DiagnosticLog.default.event("scroll: thread switched resetting isPinnedToBottom", detail: "wasAlready=\(isPinnedToBottom)")
+                scrollCoordinator?.forceScrollToBottom()
+                isPinnedToBottom = true
+                proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
                 }
             }
@@ -494,7 +509,7 @@ struct AIPanelView: View {
                     "scroll: transcript.count changed",
                     detail: "count=\(newCount ?? -1) isPinnedToBottom=\(isPinnedToBottom)"
                 )
-                guard isPinnedToBottom else { return }
+                guard canAutoScroll else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     DiagnosticLog.default.event("scroll: scrollTo(bottom) fired from transcript.count")
                     proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
@@ -506,7 +521,7 @@ struct AIPanelView: View {
             // screen after a manual toggle. `TurnWorkSummary` owns that state
             // privately, so it reports the change up instead.
             .onChange(of: controller.workingBlockLayoutGeneration) {
-                guard isPinnedToBottom else { return }
+                guard canAutoScroll else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
                 }
@@ -514,7 +529,7 @@ struct AIPanelView: View {
             // When user scrolls back down to the bottom, isPinnedToBottom flips
             // to true -> immediately jump to bottom and resume auto-scrolling.
             .onChange(of: isPinnedToBottom) { _, pinned in
-                guard pinned else { return }
+                guard pinned, canAutoScroll else { return }
                 DispatchQueue.main.async {
                     proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
                 }
@@ -522,13 +537,46 @@ struct AIPanelView: View {
             // When thinking stream completes and response text starts arriving,
             // TurnWorkSummary collapses. Scroll to bottom after the collapse layout pass.
             .onChange(of: controller.aiSession?.transcript.last?.text.isEmpty) {
-                guard isPinnedToBottom else { return }
+                guard canAutoScroll else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
                 }
             }
         }
         .frame(maxHeight: .infinity)
+    }
+
+    private var canAutoScroll: Bool {
+        TranscriptScrollThrottle.shouldAutoScroll(
+            isPinnedToBottom: isPinnedToBottom,
+            isUserScrolling: scrollCoordinator?.isUserScrolling == true
+        )
+    }
+
+    /// Follows streamed content to the bottom through `scrollThrottle`. The
+    /// trailing scroll re-checks the pin and the gesture when it fires,
+    /// since either can change during the wait.
+    private func followStream(_ proxy: ScrollViewProxy) {
+        let box = scrollThrottle
+        switch box.throttle.request(at: ProcessInfo.processInfo.systemUptime) {
+        case .now:
+            DispatchQueue.main.async {
+                proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
+            }
+        case let .after(delay):
+            let pinned = $isPinnedToBottom
+            let coordinator = scrollCoordinator
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                box.throttle.trailingScrollFired(at: ProcessInfo.processInfo.systemUptime)
+                guard TranscriptScrollThrottle.shouldAutoScroll(
+                    isPinnedToBottom: pinned.wrappedValue,
+                    isUserScrolling: coordinator?.isUserScrolling == true
+                ) else { return }
+                proxy.scrollTo(Self.scrollBottomID, anchor: .bottom)
+            }
+        case .alreadyScheduled:
+            break
+        }
     }
 
  // MARK: - Sub-agent
