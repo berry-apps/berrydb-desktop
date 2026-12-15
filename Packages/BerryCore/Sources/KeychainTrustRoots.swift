@@ -133,11 +133,23 @@ public enum KeychainTrustRoots {
 
     private static func settings(of certificate: SecCertificate, in domain: SecTrustSettingsDomain) -> [SettingsEntry]? {
         var raw: CFArray?
-        guard SecTrustSettingsCopyTrustSettings(certificate, domain, &raw) == errSecSuccess,
-              let dictionaries = raw as? [[String: Any]] else { return nil }
-        return dictionaries.map { dictionary in
+        guard SecTrustSettingsCopyTrustSettings(certificate, domain, &raw) == errSecSuccess else { return nil }
+        guard let array = raw as? [Any] else { return [unreadable] }
+        return entries(from: array)
+    }
+
+    /// Stands in for settings that exist but cannot be read.
+    private static let unreadable = SettingsEntry(policy: .any, isConditional: false, result: .deny)
+
+    /// Reads usage-constraints dictionaries. Anything not understood, such
+    /// as an unknown result or a policy that is not a SecPolicy, becomes a
+    /// deny, so a misread never adds trust.
+    static func entries(from raw: [Any]) -> [SettingsEntry] {
+        raw.map { element in
+            guard let dictionary = element as? [String: Any] else { return unreadable }
             let policy: Policy
             if let value = dictionary[kSecTrustSettingsPolicy as String] {
+                guard CFGetTypeID(value as CFTypeRef) == SecPolicyGetTypeID() else { return unreadable }
                 let properties = SecPolicyCopyProperties(value as! SecPolicy) as? [String: Any]
                 let oid = properties?[kSecPolicyOid as String] as? String
                 policy = oid == (kSecPolicyAppleSSL as String) ? .ssl : .other
@@ -146,8 +158,15 @@ public enum KeychainTrustRoots {
             }
             let isConditional = [kSecTrustSettingsApplication, kSecTrustSettingsPolicyString, kSecTrustSettingsKeyUsage]
                 .contains { dictionary[$0 as String] != nil }
-            let rawResult = (dictionary[kSecTrustSettingsResult as String] as? NSNumber)?.uint32Value
-            let result = rawResult.flatMap(SecTrustSettingsResult.init(rawValue:)) ?? .trustRoot
+            let result: SecTrustSettingsResult
+            if let value = dictionary[kSecTrustSettingsResult as String] {
+                guard let number = value as? NSNumber,
+                      let known = SecTrustSettingsResult(rawValue: number.uint32Value),
+                      [.trustRoot, .trustAsRoot, .deny, .unspecified].contains(known) else { return unreadable }
+                result = known
+            } else {
+                result = .trustRoot
+            }
             return SettingsEntry(policy: policy, isConditional: isConditional, result: result)
         }
     }

@@ -66,6 +66,48 @@ struct KeychainTrustRootsTests {
         #expect(!KeychainTrustRoots.isTrustedForSSL(isSystemAnchor: false, user: smimeOnly, admin: nil, system: nil))
     }
 
+    @Test("A deny for the SSL policy is read as an SSL deny")
+    func parsesSSLDeny() {
+        let entries = KeychainTrustRoots.entries(from: [[
+            kSecTrustSettingsPolicy as String: SecPolicyCreateSSL(true, nil),
+            kSecTrustSettingsResult as String: NSNumber(value: SecTrustSettingsResult.deny.rawValue),
+        ]])
+        #expect(entries == [Entry(policy: .ssl, isConditional: false, result: .deny)])
+    }
+
+    @Test("Another policy is read as not SSL")
+    func parsesOtherPolicy() {
+        let entries = KeychainTrustRoots.entries(from: [[
+            kSecTrustSettingsPolicy as String: SecPolicyCreateBasicX509(),
+        ]])
+        #expect(entries == [Entry(policy: .other, isConditional: false, result: .trustRoot)])
+    }
+
+    @Test("A missing result defaults to trust; a host name limits the entry")
+    func parsesDefaultsAndConditions() {
+        let entries = KeychainTrustRoots.entries(from: [
+            [:],
+            [
+                kSecTrustSettingsPolicy as String: SecPolicyCreateSSL(true, nil),
+                kSecTrustSettingsPolicyString as String: "db.example",
+            ],
+        ])
+        #expect(entries == [
+            Entry(policy: .any, isConditional: false, result: .trustRoot),
+            Entry(policy: .ssl, isConditional: true, result: .trustRoot),
+        ])
+    }
+
+    @Test("Settings that cannot be read deny the certificate instead of trusting it")
+    func unreadableSettingsDeny() {
+        let unknownResult = KeychainTrustRoots.entries(from: [[kSecTrustSettingsResult as String: NSNumber(value: 99)]])
+        #expect(KeychainTrustRoots.decision(for: unknownResult) == .denied)
+        let notAPolicy = KeychainTrustRoots.entries(from: [[kSecTrustSettingsPolicy as String: "ssl"]])
+        #expect(KeychainTrustRoots.decision(for: notAPolicy) == .denied)
+        let notADictionary = KeychainTrustRoots.entries(from: ["garbage"])
+        #expect(KeychainTrustRoots.decision(for: notADictionary) == .denied)
+    }
+
     @Test("The exported file holds only certificates and is readable by its owner alone")
     func exportedFile() throws {
         let directory = FileManager.default.temporaryDirectory

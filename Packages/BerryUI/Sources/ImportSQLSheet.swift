@@ -126,20 +126,20 @@ public struct ImportSQLSheet: View {
     }
 
     private func runCLIImport(fileURL: URL, executable: CLIExecutable, exeURL: URL) async throws {
-        let invocation = try session.cliInvocation(
-            for: executable,
-            fileURL: fileURL,
-            inheritedEnvironment: ProcessInfo.processInfo.environment
-        )
-        defer { invocation.removeTemporaryFiles() }
-        let args = invocation.arguments
-        let env = invocation.environment
-
+        let session = session
         try await Task.detached {
+            // Off the main actor: exporting the keychain's roots reads every
+            // trusted certificate.
+            let invocation = try session.cliInvocation(
+                for: executable,
+                fileURL: fileURL,
+                inheritedEnvironment: ProcessInfo.processInfo.environment
+            )
+            defer { invocation.removeTemporaryFiles() }
             let process = Process()
             process.executableURL = exeURL
-            process.arguments = args
-            process.environment = env
+            process.arguments = invocation.arguments
+            process.environment = invocation.environment
             process.standardOutput = FileHandle.nullDevice
 
             let errorPipe = Pipe()

@@ -183,22 +183,23 @@ public struct RestoreDumpSheet: View {
     }
 
     private func runPGRestore(fileURL: URL, exeURL: URL, session: Session) async throws -> (PGRestoreOutcome, String) {
-        let invocation = try session.cliInvocation(
-            for: .pg_restore,
-            fileURL: fileURL,
-            inheritedEnvironment: ProcessInfo.processInfo.environment,
-            clean: state.cleanBeforeRestore,
-            skipOwnershipAndPrivileges: state.skipOwnershipAndPrivileges
-        )
-        defer { invocation.removeTemporaryFiles() }
-        let args = invocation.arguments
-        let env = invocation.environment
-
+        let clean = state.cleanBeforeRestore
+        let skipOwnershipAndPrivileges = state.skipOwnershipAndPrivileges
         return try await Task.detached {
+            // Off the main actor: exporting the keychain's roots reads every
+            // trusted certificate.
+            let invocation = try session.cliInvocation(
+                for: .pg_restore,
+                fileURL: fileURL,
+                inheritedEnvironment: ProcessInfo.processInfo.environment,
+                clean: clean,
+                skipOwnershipAndPrivileges: skipOwnershipAndPrivileges
+            )
+            defer { invocation.removeTemporaryFiles() }
             let process = Process()
             process.executableURL = exeURL
-            process.arguments = args
-            process.environment = env
+            process.arguments = invocation.arguments
+            process.environment = invocation.environment
             process.standardOutput = FileHandle.nullDevice
             process.standardInput = FileHandle.nullDevice
 
