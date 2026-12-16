@@ -27,7 +27,8 @@ enum SigV4Signer {
     /// Adds `X-Amz-Date` (+ `X-Amz-Security-Token` when a session token is
     /// present) and a signed `Authorization` header to `request`. Every other
     /// header already set on `request` (e.g. `Content-Type`, `X-Amz-Target`)
-    /// is included in the signature — callers must set those BEFORE calling
+    /// is included in the signature, `Host` too, which then replaces the
+    /// URL's host — callers must set those BEFORE calling
     /// `sign`, since headers added afterward are not covered by it.
     static func sign(
         _ request: inout URLRequest,
@@ -50,7 +51,9 @@ enum SigV4Signer {
 
         // Non-default port (dynamodb-local runs on a custom port) — URLSession
         // sends "Host: host:port" on the wire in that case, so the signed
-        // value must match or the server-side signature check fails.
+        // value must match or the server-side signature check fails. A
+        // `Host` header already on the request replaces this value in the
+        // loop below and is signed as sent.
         let hostHeader = url.port.map { "\(host):\($0)" } ?? host
 
         var headers: [String: String] = ["host": hostHeader]
