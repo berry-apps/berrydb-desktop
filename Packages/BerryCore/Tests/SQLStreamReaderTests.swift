@@ -344,6 +344,10 @@ struct SQLStreamReaderTests {
         await #expect(throws: SQLStreamError.psqlCommand("connect", lineNumber: 2)) {
             _ = try await Self.split(Data(script.utf8), syntax: .postgres, chunkSize: 4)
         }
+        let connect = try #require(SQLStreamError.psqlCommand("connect", lineNumber: 2).errorDescription)
+        #expect(connect.contains("--create") && connect.contains("restore this file with psql"))
+        let other = try #require(SQLStreamError.psqlCommand("set", lineNumber: 2).errorDescription)
+        #expect(!other.contains("--create") && other.contains("Restore this file with psql"))
     }
 
     /// psql 18 tells COPY FROM STDIN from its first unquoted words outside

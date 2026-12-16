@@ -43,7 +43,13 @@ public enum SQLStreamError: Error, LocalizedError, Sendable, Equatable {
         case .delimiterWithBackslash(let lineNumber):
             return "Line \(lineNumber): a delimiter set with DELIMITER cannot hold a backslash."
         case .psqlCommand(let name, let lineNumber):
-            return "Line \(lineNumber): \\\(name) is a psql command, not SQL, and this import cannot run it."
+            let refusal = "Line \(lineNumber): \\\(name) is a psql command, not SQL, and this import cannot run it. "
+            // pg_dump --create and pg_dumpall switch databases with \connect
+            // (https://www.postgresql.org/docs/current/app-pgdump.html).
+            if name == "connect" || name == "c" {
+                return refusal + "Dump a single database without --create, or restore this file with psql."
+            }
+            return refusal + "Restore this file with psql."
         }
     }
 }
