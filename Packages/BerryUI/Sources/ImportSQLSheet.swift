@@ -30,6 +30,11 @@ public struct ImportSQLSheet: View {
     @State private var errorMessage: String?
     @State private var progressMessage: String?
     @State private var isFinished = false
+    /// The client found on this machine for the session's database, if any.
+    /// A sandboxed build cannot run the clients Homebrew installs, so it
+    /// finds no mysql client; the option is shown only for a client that was
+    /// found, instead of being shown and then silently ignored.
+    @State private var cliClient: (executable: CLIExecutable, url: URL)?
 
     public init(session: Session, initialFileURL: URL? = nil, onDismiss: @escaping () -> Void, onSuccess: (() -> Void)? = nil) {
         self.session = session
@@ -58,8 +63,8 @@ public struct ImportSQLSheet: View {
                 Toggle(L("Stop on first error"), isOn: $options.stopOnError)
                 Toggle(L("Wrap in single transaction"), isOn: $options.wrapInTransaction)
 
-                if let size = fileSize, size > 500 * 1024 * 1024 {
-                    Toggle(L("Use High-Performance CLI Engine (if installed)"), isOn: $options.useCLIIfAvailable)
+                if let client = cliClient, let size = fileSize, size > 500 * 1024 * 1024 {
+                    Toggle(String(format: L("Import with %@"), client.executable.binaryName), isOn: $options.useCLIIfAvailable)
                 }
             }
             .padding(16)
@@ -92,6 +97,12 @@ public struct ImportSQLSheet: View {
             .padding(12)
         }
         .frame(width: 520, height: 360)
+        .task {
+            let driver = session.config.driver
+            cliClient = await Task.detached {
+                Self.cliClient(for: driver, find: SQLCLIImporter.findExecutable)
+            }.value
+        }
     }
 
     private var fileSize: Int64? {
@@ -101,17 +112,26 @@ public struct ImportSQLSheet: View {
         return Int64(size)
     }
 
-    private var cliExecutableForSession: CLIExecutable? {
-        switch session.config.driver {
-        case .postgres:
-            return .psql
-        case .mysql:
-            return .mysql
-        case .sqlite:
-            return .sqlite3
-        default:
-            return nil
+    /// The message for a statement the server rejected, with the line of
+    /// the script it starts on.
+    nonisolated static func failureMessage(_ description: String, line: Int) -> String {
+        L("Import failed at line \(line): \(description)")
+    }
+
+    /// The command-line client that imports a script for `driver`, when
+    /// `find` locates it.
+    nonisolated static func cliClient(
+        for driver: DriverID,
+        find: (CLIExecutable) -> URL?
+    ) -> (executable: CLIExecutable, url: URL)? {
+        let executable: CLIExecutable
+        switch driver {
+        case .postgres: executable = .psql
+        case .mysql: executable = .mysql
+        case .sqlite: executable = .sqlite3
+        default: return nil
         }
+        return find(executable).map { (executable, $0) }
     }
 
     private func pickFile() {
@@ -200,9 +220,7 @@ public struct ImportSQLSheet: View {
                 return
             }
 
-            if options.useCLIIfAvailable,
-               let cliExe = cliExecutableForSession,
-               let exeURL = SQLCLIImporter.findExecutable(cliExe) {
+            if options.useCLIIfAvailable, let (cliExe, exeURL) = cliClient {
                 await MainActor.run {
                     progressMessage = String(format: L("Importing via %@…"), cliExe.binaryName)
                 }
@@ -238,7 +256,7 @@ public struct ImportSQLSheet: View {
                     transactionStarted = true
                 }
 
-                for try await stmt in SQLStreamReader.statements(from: fileURL) {
+                for try await stmt in SQLStreamReader.statements(from: fileURL, syntax: .init(driver: session.config.driver)) {
                     do {
                         for try await _ in QueryService.execute(stmt.sql, on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
                         localExecuted += 1
@@ -250,7 +268,7 @@ public struct ImportSQLSheet: View {
                         localFailed += 1
                         let count = localExecuted
                         let fails = localFailed
-                        let errDesc = error.localizedDescription
+                        let errDesc = Self.failureMessage(error.localizedDescription, line: stmt.lineNumber)
                         await MainActor.run {
                             executedCount = count
                             failureCount = fails

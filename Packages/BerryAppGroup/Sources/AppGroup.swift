@@ -25,9 +25,12 @@ public enum AppGroup {
     }
 
     /// Whether the running process is signed into the App Sandbox. Read
-    /// from the entitlement rather than from `APP_SANDBOX_CONTAINER_ID` in
-    /// the environment, which has not been observed in a sandboxed build of
-    /// this app.
+    /// from the entitlement, which the code signature fixes, rather than
+    /// from `APP_SANDBOX_CONTAINER_ID`. macOS does set that variable in a
+    /// sandboxed process: a sandboxed ad-hoc-signed build of this app on
+    /// macOS 27.2.1 had it set to its bundle identifier. An environment
+    /// variable, though, holds whatever the launching process passes, so an
+    /// unsandboxed process started with it set would be misread.
     public static func isSandboxed() -> Bool {
         entitlement("com.apple.security.app-sandbox") as? Bool == true
     }

@@ -22,6 +22,35 @@ struct RestoreAndSQLToolsIntegrationTests {
         return rows
     }
 
+    /// The script is what `.dump` of sqlite3 3.54.0 writes for these
+    /// tables, a value ending in a backslash, and a trigger.
+    @Test("A sqlite3 .dump with a trigger and a backslash value restores and the trigger fires")
+    func sqlite3DumpWithTriggerRestores() async throws {
+        let script = #"""
+        PRAGMA foreign_keys=OFF;
+        BEGIN TRANSACTION;
+        CREATE TABLE t(a);
+        INSERT INTO t VALUES('C:\');
+        CREATE TABLE log(m);
+        CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO log VALUES ('a; b'); UPDATE log SET m = CASE WHEN m IS NULL THEN 'x' ELSE m END; END;
+        COMMIT;
+
+        """#
+        let dumpURL = FileManager.default.temporaryDirectory.appendingPathComponent("sqlite3-dump-\(UUID().uuidString).sql")
+        try Data(script.utf8).write(to: dumpURL)
+        defer { try? FileManager.default.removeItem(at: dumpURL) }
+
+        let (session, path) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        for try await stmt in SQLStreamReader.statements(from: dumpURL, syntax: .sqlite, chunkSize: 5) {
+            _ = try await exec(stmt.sql, on: session)
+        }
+        _ = try await exec("INSERT INTO t VALUES ('y');", on: session)
+
+        #expect(try await exec("SELECT a FROM t ORDER BY rowid;", on: session) == [[.text(#"C:\"#)], [.text("y")]])
+        #expect(try await exec("SELECT m FROM log;", on: session) == [[.text("a; b")]])
+    }
+
     @Test("Round-trip: Dump database, inspect dump format, and stream restore into fresh DB")
     func testDumpInspectAndStreamRestore() async throws {
         let (sourceSession, sourcePath) = try await makeSession()
@@ -46,7 +75,7 @@ struct RestoreAndSQLToolsIntegrationTests {
         defer { try? FileManager.default.removeItem(atPath: targetPath) }
 
         var statementCount = 0
-        for try await stmt in SQLStreamReader.statements(from: dumpURL) {
+        for try await stmt in SQLStreamReader.statements(from: dumpURL, syntax: .sqlite) {
             for try await _ in QueryService.execute(stmt.sql, on: targetSession, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
             statementCount += 1
         }

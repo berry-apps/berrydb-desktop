@@ -299,6 +299,7 @@
 "Import" = "Import";
 "Imported %lld rows" = "Imported %lld rows";
 "Import failed at line %lld: %@" = "Import failed at line %lld: %@";
+"Import with %@" = "Import with %@";
 
 /* Process list */
 "Processes" = "Processes";

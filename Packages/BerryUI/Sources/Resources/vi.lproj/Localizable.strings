@@ -299,6 +299,7 @@
 "Import" = "Nhập";
 "Imported %lld rows" = "Đã nhập %lld dòng";
 "Import failed at line %lld: %@" = "Nhập thất bại tại dòng %lld: %@";
+"Import with %@" = "Nhập bằng %@";
 
 /* Process list */
 "Processes" = "Tiến trình";

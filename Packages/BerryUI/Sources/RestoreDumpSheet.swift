@@ -292,7 +292,7 @@ public struct RestoreDumpSheet: View {
                         }
                     } else {
                         var count = 0
-                        for try await stmt in SQLStreamReader.statements(from: url) {
+                        for try await stmt in SQLStreamReader.statements(from: url, syntax: .init(driver: session.config.driver)) {
                             for try await _ in QueryService.execute(stmt.sql, on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
                             count += 1
                         }
