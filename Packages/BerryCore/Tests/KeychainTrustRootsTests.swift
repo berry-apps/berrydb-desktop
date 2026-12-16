@@ -170,4 +170,21 @@ struct KeychainTrustRootsTests {
         let denied = Self.lookup([Self.anchor: [.admin: Self.settings(.deny)]])
         #expect(KeychainTrustRoots.trustedRoots(candidates, lookup: denied).isEmpty)
     }
+
+    @Test("Only errSecItemNotFound means a domain has no settings for the certificate")
+    func itemNotFoundMeansNoSettings() {
+        #expect(KeychainTrustRoots.settings(from: .init(status: errSecItemNotFound, settings: nil)) == nil)
+    }
+
+    @Test(
+        "Any other failure to read trust settings denies the certificate",
+        arguments: [errSecAuthFailed, errSecInternalComponent, errSecNoTrustSettings, errSecParam]
+    )
+    func readFailureDenies(status: OSStatus) {
+        let entries = KeychainTrustRoots.settings(from: .init(status: status, settings: nil))
+        #expect(entries.map(KeychainTrustRoots.decision(for:)) == .denied)
+        let candidates = [KeychainTrustRoots.Candidate(der: Self.anchor, isSystemAnchor: true)]
+        let failing = Self.lookup([Self.anchor: [.user: .init(status: status, settings: nil)]])
+        #expect(KeychainTrustRoots.trustedRoots(candidates, lookup: failing).isEmpty)
+    }
 }

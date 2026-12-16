@@ -167,8 +167,16 @@ public enum KeychainTrustRoots {
         return trusted
     }
 
+    /// nil only for errSecItemNotFound, the status SecTrustSettings.h
+    /// documents for "no Trust settings exist for the cert". A domain with no
+    /// settings at all returns it too: tsCopyTrustSettings in
+    /// OSX/libsecurity_keychain/lib/SecTrustSettings.cpp of
+    /// https://github.com/apple-oss-distributions/Security turns
+    /// errSecNoTrustSettings into errSecItemNotFound. Any other failure leaves the domain's settings unknown,
+    /// and they may hold a deny, so the certificate is treated as denied.
     static func settings(from lookup: DomainLookup) -> [SettingsEntry]? {
-        guard lookup.status == errSecSuccess else { return nil }
+        if lookup.status == errSecItemNotFound { return nil }
+        guard lookup.status == errSecSuccess else { return [unreadable] }
         guard let array = lookup.settings as? [Any] else { return [unreadable] }
         return entries(from: array)
     }
