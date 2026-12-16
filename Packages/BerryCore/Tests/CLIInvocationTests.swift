@@ -461,6 +461,46 @@ struct CLIInvocationTests {
         #expect(invocation.arguments.contains("--ssl-mode=VERIFY_IDENTITY"))
     }
 
+    @Test(
+        "libpq reads the database name only as a name, never as a connection string",
+        arguments: [CLIExecutable.psql, .pg_restore],
+        [
+            ("appdb", "dbname='appdb'"),
+            ("host=10.9.9.9 sslmode=disable", "dbname='host=10.9.9.9 sslmode=disable'"),
+            ("postgresql://10.9.9.9/x", "dbname='postgresql://10.9.9.9/x'"),
+            ("it's", #"dbname='it\'s'"#),
+            (#"back\slash"#, #"dbname='back\\slash'"#),
+        ]
+    )
+    func postgresDatabaseIsQuoted(executable: CLIExecutable, database: (name: String, expected: String)) throws {
+        let config = ConnectionConfig(
+            driver: .postgres, name: "pg", host: "db.internal.example", port: 5432,
+            username: "app", database: database.name, tlsMode: .disable
+        )
+        let invocation = try SQLCLIImporter.invocation(
+            for: executable, fileURL: file, config: config,
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        #expect(value(after: "-d", in: invocation.arguments) == database.expected)
+    }
+
+    @Test(
+        "Without a profile user the clients log in as the driver does, not as the OS user",
+        arguments: [(CLIExecutable.psql, "-U", "postgres"), (.pg_restore, "-U", "postgres"), (.mysql, "-u", "root")]
+    )
+    func defaultUserMatchesDriver(executable: CLIExecutable, flag: String, user: String) throws {
+        let config = ConnectionConfig(
+            driver: executable == .mysql ? .mysql : .postgres, name: "db",
+            host: "db.internal.example", port: 5432, database: "appdb", tlsMode: .disable
+        )
+        let invocation = try SQLCLIImporter.invocation(
+            for: executable, fileURL: file, config: config,
+            mysqlClient: executable == .mysql ? .oracle : nil,
+            tunnelLocalPort: nil, inheritedEnvironment: ["USER": "someone", "PGUSER": "someone"], systemTrustRoots: noRoots
+        )
+        #expect(value(after: flag, in: invocation.arguments) == user)
+    }
+
     @Test("sqlite3 opens the profile's file path")
     func sqlitePath() throws {
         let config = ConnectionConfig(driver: .sqlite, name: "lite", filePath: "/tmp/target.db")
@@ -557,17 +597,41 @@ struct CLIInvocationTests {
             for: .pg_restore, fileURL: file, config: postgres(password: nil),
             mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: inherited, systemTrustRoots: noRoots
         )
-        #expect(invocation.environment.keys.filter { $0.hasPrefix("PG") }.sorted() == ["PGSSLMODE"])
+        #expect(invocation.environment.keys.filter { $0.hasPrefix("PG") }.sorted() == [
+            "PGSSLCERT", "PGSSLCRL", "PGSSLKEY", "PGSSLMODE", "PGSSLROOTCERT",
+        ])
+        #expect(invocation.environment["PGSSLCRL"] == SQLCLIImporter.libpqAbsentFile)
         #expect(invocation.environment["PATH"] == "/usr/bin")
     }
 
-    @Test("Modes that do not verify leave no root certificate, even an inherited one", arguments: [TLSMode.prefer, .require])
+    @Test("Modes that do not verify load no root certificate, even an inherited one", arguments: [TLSMode.prefer, .require])
     func noRootCertWithoutVerification(mode: TLSMode) throws {
         let invocation = try SQLCLIImporter.invocation(
             for: .psql, fileURL: file, config: postgres(tlsMode: mode, caCertPath: "/certs/ca.pem"),
             mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["PGSSLROOTCERT": "/elsewhere/ca.pem"], systemTrustRoots: noRoots
         )
-        #expect(invocation.environment["PGSSLROOTCERT"] == nil)
+        #expect(invocation.environment["PGSSLROOTCERT"] == SQLCLIImporter.libpqAbsentFile)
+    }
+
+    @Test(
+        "libpq reads no file from ~/.postgresql in any mode that uses TLS",
+        arguments: [TLSMode.prefer, .require, .verifyCA, .verifyFull], [false, true]
+    )
+    func noImplicitHomeFiles(mode: TLSMode, withIdentity: Bool) throws {
+        let invocation = try SQLCLIImporter.invocation(
+            for: .psql, fileURL: file,
+            config: postgres(
+                tlsMode: mode, caCertPath: "/certs/ca.pem",
+                clientCertPath: withIdentity ? "/certs/client.pem" : nil,
+                clientKeyPath: withIdentity ? "/certs/client.key" : nil
+            ),
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        let environment = invocation.environment
+        #expect(environment["PGSSLROOTCERT"] == (mode.verifiesCertificate ? "/certs/ca.pem" : SQLCLIImporter.libpqAbsentFile))
+        #expect(environment["PGSSLCERT"] == (withIdentity ? "/certs/client.pem" : SQLCLIImporter.libpqAbsentFile))
+        #expect(environment["PGSSLKEY"] == (withIdentity ? "/certs/client.key" : SQLCLIImporter.libpqAbsentFile))
+        #expect(environment["PGSSLCRL"] == SQLCLIImporter.libpqAbsentFile)
     }
 
     @Test("A client certificate is passed only with both files and TLS enabled")
@@ -585,8 +649,8 @@ struct CLIInvocationTests {
             config: postgres(tlsMode: .require, clientCertPath: "/certs/client.pem"),
             mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["PGSSLCERT": "/elsewhere/c.pem", "PGSSLKEY": "/elsewhere/c.key"], systemTrustRoots: noRoots
         )
-        #expect(certOnly.environment["PGSSLCERT"] == nil)
-        #expect(certOnly.environment["PGSSLKEY"] == nil)
+        #expect(certOnly.environment["PGSSLCERT"] == SQLCLIImporter.libpqAbsentFile)
+        #expect(certOnly.environment["PGSSLKEY"] == SQLCLIImporter.libpqAbsentFile)
 
         let disabled = try SQLCLIImporter.invocation(
             for: .pg_restore, fileURL: file,

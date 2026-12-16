@@ -321,7 +321,7 @@ public enum SQLCLIImporter {
             if let host, !host.isEmpty { args.append(contentsOf: ["-h", host]) }
             if let port, port > 0 { args.append(contentsOf: ["-p", "\(port)"]) }
             if let user, !user.isEmpty { args.append(contentsOf: ["-U", user]) }
-            if let database, !database.isEmpty { args.append(contentsOf: ["-d", database]) }
+            if let database, !database.isEmpty { args.append(contentsOf: ["-d", libpqDatabaseConninfo(database)]) }
             args.append(contentsOf: ["-f", fileURL.path(percentEncoded: false)])
             if !scriptOptions.psqlStopsOnError {
                 // Running past failures, psql exits 0 whatever happened, so
@@ -359,7 +359,7 @@ public enum SQLCLIImporter {
             if let host, !host.isEmpty { args.append(contentsOf: ["-h", host]) }
             if let port, port > 0 { args.append(contentsOf: ["-p", "\(port)"]) }
             if let user, !user.isEmpty { args.append(contentsOf: ["-U", user]) }
-            if let database, !database.isEmpty { args.append(contentsOf: ["-d", database]) }
+            if let database, !database.isEmpty { args.append(contentsOf: ["-d", libpqDatabaseConninfo(database)]) }
             args.append(fileURL.path(percentEncoded: false))
 
         case .mysql:
@@ -454,6 +454,24 @@ public enum SQLCLIImporter {
         default:
             return nil
         }
+    }
+
+    /// `-d` value that libpq reads as this database name and nothing else.
+    /// psql and pg_restore hand -d to libpq as a connection string when it
+    /// contains "=" or starts with postgresql://, and its keywords then
+    /// override -h, -p and the PG environment: psql 16.16 given
+    /// `-h 127.0.0.1 -d postgresql://h/x` tried to resolve the host h. A
+    /// quoted dbname keyword holds the name as one value, with backslashes
+    /// and single quotes escaped by a backslash. Given -d "dbname='...'",
+    /// psql 16.16 reached databases named "we'ird\db host=127.0.0.2 x" and
+    /// "postgresql://h/x" on the -h host, and pg_restore 16.16 restored
+    /// into the first.
+    /// https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-KEYWORD-VALUE
+    static func libpqDatabaseConninfo(_ database: String) -> String {
+        let escaped = database
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+        return "dbname='\(escaped)'"
     }
 
     /// Arguments and environment that make a client tool reach the same
@@ -596,12 +614,25 @@ public enum SQLCLIImporter {
             host: host,
             port: effective.port,
             database: config.driver == .sqlite ? (config.filePath ?? config.database) : config.database,
-            user: config.username,
+            user: config.username ?? driverDefaultUser(for: executable),
             clean: clean,
             skipOwnershipAndPrivileges: skipOwnershipAndPrivileges,
             scriptOptions: scriptOptions
         )
         return CLIInvocation(arguments: leadingArguments + arguments, environment: environment, temporaryFiles: temporaryFiles)
+    }
+
+    /// The user the session's driver logs in as when the profile names
+    /// none (PostgresDriverConnection and MySQLDriverConnection). Without
+    /// -U or -u the clients use the OS user instead: run as the OS user
+    /// nobody, psql 16.16 asked for role "nobody" and mysql 8.4 tried to log in
+    /// as 'nobody'.
+    static func driverDefaultUser(for executable: CLIExecutable) -> String? {
+        switch executable {
+        case .psql, .pg_restore: "postgres"
+        case .mysql: "root"
+        case .sqlite3: nil
+        }
     }
 
     /// mysql options that select TLS and how the server is verified,
@@ -703,6 +734,10 @@ public enum SQLCLIImporter {
         return arguments
     }
 
+    /// A path that never exists: stat fails with ENOTDIR, since /dev/null
+    /// is not a directory.
+    static let libpqAbsentFile = "/dev/null/absent"
+
     /// libpq settings matching the driver's TLS handling for the profile.
     /// `systemTrustRoots` is the keychain's roots exported to a file, set
     /// when the profile verifies the server without a CA file of its own;
@@ -717,16 +752,32 @@ public enum SQLCLIImporter {
         case .verifyCA: environment["PGSSLMODE"] = "verify-ca"
         case .verifyFull: environment["PGSSLMODE"] = "verify-full"
         }
-        if config.tlsMode.verifiesCertificate {
-            environment["PGSSLROOTCERT"] = config.caCertPath ?? systemTrustRoots?.path
-        }
+        guard config.tlsMode != .disable else { return environment }
+        // Unset, each of these falls back to a file in ~/.postgresql, which
+        // the driver never reads: root.crt makes require verify the server,
+        // postgresql.crt and postgresql.key send a client certificate in
+        // every mode, and root.crl adds a revocation check. An empty value
+        // counts as unset, so an absent file stands in for each. With
+        // libpq 16.16 and such files in HOME, require failed against an
+        // unrelated root.crt, every mode failed on an unreadable
+        // postgresql.crt, and with these variables set to the absent file
+        // prefer and require connected without verifying, and verify-full
+        // still checked the chain against its own root file and rejected a
+        // server from another CA.
+        // https://www.postgresql.org/docs/current/libpq-ssl.html#LIBPQ-SSL-FILEUSAGE
+        environment["PGSSLROOTCERT"] = config.tlsMode.verifiesCertificate
+            ? config.caCertPath ?? systemTrustRoots?.path
+            : libpqAbsentFile
+        environment["PGSSLCRL"] = libpqAbsentFile
         // Same condition as the driver's client identity: both files set and
         // TLS not disabled.
-        if config.tlsMode != .disable,
-           let cert = config.clientCertPath, !cert.isEmpty,
+        if let cert = config.clientCertPath, !cert.isEmpty,
            let key = config.clientKeyPath, !key.isEmpty {
             environment["PGSSLCERT"] = cert
             environment["PGSSLKEY"] = key
+        } else {
+            environment["PGSSLCERT"] = libpqAbsentFile
+            environment["PGSSLKEY"] = libpqAbsentFile
         }
         return environment
     }

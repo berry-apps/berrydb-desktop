@@ -24,7 +24,7 @@ struct SQLCLIImporterTests {
         #expect(args.contains("postgres"))
         #expect(args.contains("-w"))
         #expect(args.contains("-d"))
-        #expect(args.contains("testdb"))
+        #expect(args.contains("dbname='testdb'"))
         #expect(args.contains("-f"))
         #expect(args.contains("/tmp/dump.sql"))
     }
@@ -64,7 +64,7 @@ struct SQLCLIImporterTests {
         #expect(args.contains("-U"))
         #expect(args.contains("pguser"))
         #expect(args.contains("-d"))
-        #expect(args.contains("testdb"))
+        #expect(args.contains("dbname='testdb'"))
         #expect(args.contains("/tmp/dump.pgdump"))
         #expect(!args.contains("-f"))
     }
