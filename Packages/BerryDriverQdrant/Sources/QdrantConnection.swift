@@ -22,14 +22,19 @@ public actor QdrantConnection: DataSourceConnection {
     private let client: QdrantHTTPClient
     private nonisolated let cancelBox = QdrantCancelBox()
     private var isClosed = false
+    private let ownedSession: Bool
 
     /// Batch/page size for scroll and for chunking search results — N3
  /// "Qdrant search top-K is usually small, but
     /// scroll must batch/paginate."
     static let batchSize = 1000
 
-    init(config: ConnectionConfig, session: URLSession = URLSession(configuration: .ephemeral)) throws {
-        self.client = try QdrantHTTPClient(config: config, session: session)
+    /// `session` is a test's stub; without one the connection makes its
+    /// own, which checks the profile's host through an SSH tunnel, and
+    /// invalidates it on close so its delegate is released.
+    init(config: ConnectionConfig, session: URLSession? = nil) throws {
+        self.ownedSession = session == nil
+        self.client = try QdrantHTTPClient(config: config, session: session ?? HTTPDriverSession.make(for: config))
     }
 
     public func listCollections() async throws -> [CollectionRef] {
@@ -235,6 +240,7 @@ public actor QdrantConnection: DataSourceConnection {
 
     public func close() async {
         isClosed = true
+        if ownedSession { client.session.finishTasksAndInvalidate() }
     }
 }
 
