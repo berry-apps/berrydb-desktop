@@ -987,10 +987,15 @@ struct PostgresStatementWords {
 
     /// Whether the words still to come could make `isCreateRoutine` true.
     private var couldBeCreateRoutine: Bool {
-        let matches: [Set<UInt8>] = initial(1) == UInt8(ascii: "o")
-            ? [[UInt8(ascii: "c")], [UInt8(ascii: "o")], [UInt8(ascii: "r")], [UInt8(ascii: "f"), UInt8(ascii: "p")]]
-            : [[UInt8(ascii: "c")], [UInt8(ascii: "f"), UInt8(ascii: "p"), UInt8(ascii: "o")]]
-        return zip(initials, matches).allSatisfy { $1.contains($0) }
+        let f = UInt8(ascii: "f"), p = UInt8(ascii: "p"), o = UInt8(ascii: "o")
+        let count = initials.count
+        guard count >= 1 else { return true }
+        guard initial(0) == UInt8(ascii: "c") else { return false }
+        guard count >= 2 else { return true }
+        guard initial(1) == o else { return initial(1) == f || initial(1) == p }
+        guard count >= 3 else { return true }
+        guard initial(2) == UInt8(ascii: "r") else { return false }
+        return count == 3 || initial(3) == f || initial(3) == p
     }
 
     /// `ident_start` of psqlscan.l: letters, `_` and every byte of a
