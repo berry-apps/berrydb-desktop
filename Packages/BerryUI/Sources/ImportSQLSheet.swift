@@ -69,10 +69,7 @@ public struct ImportSQLSheet: View {
                 Toggle(L("Stop on first error"), isOn: $options.stopOnError)
                 Toggle(L("Wrap in single transaction"), isOn: $options.wrapInTransaction)
 
-                // Shown while it is on, not only for large files: it still
-                // decides how a smaller file picked afterwards is imported,
-                // and a client error can tell the user to turn it off.
-                if let client = cliClient, options.useCLIIfAvailable || (fileSize ?? 0) > 500 * 1024 * 1024 {
+                if let client = cliClient, Self.showsCLIToggle(useCLIIfAvailable: options.useCLIIfAvailable, fileSize: fileSize) {
                     Toggle(String(format: L("Import with %@"), client.executable.binaryName), isOn: $options.useCLIIfAvailable)
                 }
             }
@@ -126,6 +123,14 @@ public struct ImportSQLSheet: View {
         guard let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
               let size = values.fileSize else { return nil }
         return Int64(size)
+    }
+
+    /// Whether the sheet offers the command-line client: for a file over
+    /// 500 MB, and while the option is on whatever the size, since it still
+    /// decides how a smaller file picked afterwards is imported and a
+    /// client error can say to turn it off.
+    nonisolated static func showsCLIToggle(useCLIIfAvailable: Bool, fileSize: Int64?) -> Bool {
+        useCLIIfAvailable || (fileSize ?? 0) > 500 * 1024 * 1024
     }
 
     /// The message for a statement the server rejected, with the line of

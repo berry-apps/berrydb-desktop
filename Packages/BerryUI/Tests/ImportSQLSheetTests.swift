@@ -50,6 +50,21 @@ struct ImportSQLSheetTests {
         #expect(found?.url.path == "/opt/homebrew/bin/mysql")
     }
 
+    @Test(
+        "The client toggle shows for a file over 500 MB, or while it is on",
+        arguments: [
+            (false, nil, false),
+            (false, Int64(1024), false),
+            (false, Int64(500 * 1024 * 1024), false),
+            (false, Int64(500 * 1024 * 1024 + 1), true),
+            (true, nil, true),
+            (true, Int64(1024), true),
+        ] as [(Bool, Int64?, Bool)]
+    )
+    func showsCLIToggle(useCLIIfAvailable: Bool, fileSize: Int64?, shown: Bool) {
+        #expect(ImportSQLSheet.showsCLIToggle(useCLIIfAvailable: useCLIIfAvailable, fileSize: fileSize) == shown)
+    }
+
     @Test("A failed statement's message names the line it starts on")
     func failureMessageNamesTheLine() {
         let message = ImportSQLSheet.failureMessage("syntax error near 'x'", line: 12)
