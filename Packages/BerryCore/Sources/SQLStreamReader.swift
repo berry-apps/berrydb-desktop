@@ -912,6 +912,11 @@ struct SQLiteStatementEnd {
 /// holding the same bytes, which both servers accept after the `_binary`
 /// introducer too (verified with `SELECT HEX(_binary X'00FF5C')` on MySQL
 /// 8.4.13 and MariaDB 11.8.10).
+///
+/// A hex literal takes two characters per byte, so a statement can grow to
+/// twice its size in the dump and exceed the server's max_allowed_packet,
+/// which the original did not: the default is 16 MiB on MariaDB 11.8.10 and
+/// 64 MiB on MySQL 8.4.13. A dump made with `--hex-blob` is not rewritten.
 enum MySQLBinaryLiterals {
     /// `statement` with every quoted literal that is not valid UTF-8 written
     /// as `X'…'`. Throws `invalidEncoding` with the statement-relative offset
