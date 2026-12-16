@@ -218,6 +218,18 @@ struct SQLStreamReaderTests {
         }
     }
 
+    /// PostgreSQL block comments nest
+    /// (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-COMMENTS).
+    @Test("A nested block comment ends at its outermost */")
+    func postgresNestedBlockComments() async throws {
+        let script = "/* x /* y */ ; */\nSELECT 1 /* a /* b */ ; */; SELECT 2 /*/ c */;"
+        for chunkSize in [1, 2, 3, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .postgres, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == ["SELECT 1 /* a /* b */ ; */", "SELECT 2 /*/ c */"])
+            #expect(statements.map(\.lineNumber) == [2, 2])
+        }
+    }
+
     /// pg_dump 18 writes `SET standard_conforming_strings = on;` and a value
     /// ending in a backslash as `'C:\'`.
     @Test("A backslash escapes only in E strings while standard_conforming_strings is on")

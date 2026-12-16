@@ -208,6 +208,10 @@ struct SQLScriptSplitter {
     /// A comment before a statement's first token, which MySQL syntax does
     /// not keep, so a `DELIMITER` command after it is still recognized.
     private var inLeadingComment = false
+    /// Block comments open inside the current one, which only PostgreSQL
+    /// syntax nests
+    /// (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-COMMENTS).
+    private var commentDepth = 0
     /// Whether the client character set last chosen with `SET NAMES` is
     /// UTF-8. Under any other, a literal that is not UTF-8 holds text in that
     /// character set rather than binary data, and as a hex literal it would
@@ -484,7 +488,15 @@ struct SQLScriptSplitter {
                     if bytes[index + 1] == Byte.slash {
                         if !inLeadingComment { statement.append(contentsOf: [Byte.star, Byte.slash]) }
                         index += 2
-                        endComment()
+                        if commentDepth > 0 { commentDepth -= 1 } else { endComment() }
+                        continue
+                    }
+                } else if byte == Byte.slash && syntax == .postgres {
+                    guard index + 1 < count || isFinal else { break scanning }
+                    if index + 1 < count && bytes[index + 1] == Byte.star {
+                        if !inLeadingComment { statement.append(contentsOf: [Byte.slash, Byte.star]) }
+                        index += 2
+                        commentDepth += 1
                         continue
                     }
                 }
@@ -655,6 +667,7 @@ struct SQLScriptSplitter {
             postgresWords = PostgresStatementWords()
             atStatementStart = true
             state = .normal
+            commentDepth = 0
             inLeadingComment = false
         }
         guard !atStatementStart else { return }
