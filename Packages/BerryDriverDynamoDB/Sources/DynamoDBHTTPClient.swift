@@ -17,7 +17,7 @@ struct DynamoDBHTTPClient: Sendable {
     /// SSH-tunnel setups. Otherwise the endpoint is derived from
     /// `awsRegion` — the normal shape for real AWS, where DynamoDB is always
     /// reached at `dynamodb.{region}.amazonaws.com`, not a user-chosen host.
-    init(config: ConnectionConfig, session: HTTPDriverSession) throws {
+    init(config: ConnectionConfig, session: HTTPDriverSession? = nil) throws {
         guard let accessKey = config.awsAccessKeyID, !accessKey.isEmpty,
               let secretKey = config.awsSecretAccessKey, !secretKey.isEmpty else {
             throw DriverError.connectionFailed("Missing AWS access key / secret access key")
@@ -43,7 +43,7 @@ struct DynamoDBHTTPClient: Sendable {
             }
             self.baseURL = url
         }
-        self.session = session
+        self.session = try session ?? HTTPDriverSession(config: config, endpoint: baseURL)
     }
 
     // MARK: - Request plumbing

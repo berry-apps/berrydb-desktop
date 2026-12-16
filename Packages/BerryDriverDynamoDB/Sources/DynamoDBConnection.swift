@@ -54,10 +54,9 @@ public actor DynamoDBConnection: DriverConnection {
     /// since DynamoDB stops evaluating once it hits `Limit`.
     static let batchSize = 1000
 
-    /// `session` is a test's stub; without one the connection makes its
-    /// own, which checks the profile's host through an SSH tunnel.
+    /// `session` is a test's stub; without one the client makes its own.
     init(config: ConnectionConfig, session: URLSession? = nil) async throws {
-        self.client = try DynamoDBHTTPClient(config: config, session: session.map(HTTPDriverSession.init(session:)) ?? HTTPDriverSession(config: config))
+        self.client = try DynamoDBHTTPClient(config: config, session: session.map(HTTPDriverSession.init(session:)))
         // Fail fast, as QdrantDriver.connect() does: an HTTP client has no
         // TCP-handshake-time failure the way Postgres/MySQL do.
         guard await client.ping() else {

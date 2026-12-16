@@ -24,7 +24,9 @@ struct QdrantHTTPClient: Sendable {
     let apiKey: String?
     let session: HTTPDriverSession
 
-    init(config: ConnectionConfig, session: HTTPDriverSession) throws {
+    /// `session` is a test's stub; without one the client makes its own for
+    /// the base URL, which checks the certificate the way the profile asks.
+    init(config: ConnectionConfig, session: HTTPDriverSession? = nil) throws {
         guard let host = config.host, !host.isEmpty else {
             throw DataSourceError.connectionFailed("Missing host")
         }
@@ -37,7 +39,7 @@ struct QdrantHTTPClient: Sendable {
         }
         self.baseURL = url
         self.apiKey = config.password
-        self.session = session
+        self.session = try session ?? HTTPDriverSession(config: config, endpoint: url)
     }
 
     // MARK: Request plumbing

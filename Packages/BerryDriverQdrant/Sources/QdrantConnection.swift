@@ -28,10 +28,9 @@ public actor QdrantConnection: DataSourceConnection {
     /// scroll must batch/paginate."
     static let batchSize = 1000
 
-    /// `session` is a test's stub; without one the connection makes its
-    /// own, which checks the profile's host through an SSH tunnel.
+    /// `session` is a test's stub; without one the client makes its own.
     init(config: ConnectionConfig, session: URLSession? = nil) throws {
-        self.client = try QdrantHTTPClient(config: config, session: session.map(HTTPDriverSession.init(session:)) ?? HTTPDriverSession(config: config))
+        self.client = try QdrantHTTPClient(config: config, session: session.map(HTTPDriverSession.init(session:)))
     }
 
     public func listCollections() async throws -> [CollectionRef] {

@@ -474,7 +474,7 @@ let package = Package(
         ),
         .testTarget(
             name: "BerryDriverKitTests",
-            dependencies: ["BerryDriverKit"],
+            dependencies: ["BerryDriverKit", "BerryDriverTestKit"],
             path: "Packages/BerryDriverKit/Tests"
         ),
         .testTarget(

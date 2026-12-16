@@ -3,13 +3,13 @@ import Security
 
 /// The URLSession an HTTP driver sends its requests through.
 ///
-/// Through an SSH tunnel the request URL's host is the tunnel's local
-/// address, so URLSession's default trust evaluation would check the
-/// certificate against 127.0.0.1 and reject every server whose certificate
-/// does not list that address. For a tunneled TLS config the session gets a
-/// delegate that evaluates the same system trust for the profile's host
-/// instead. Otherwise the session is the plain ephemeral one the drivers
-/// always used.
+/// URLSession's default trust evaluation checks the URL's host against the
+/// system roots. That is wrong in two cases, and for those the session gets
+/// a delegate that evaluates `ServerTrust` instead: through an SSH tunnel
+/// the URL's host is the tunnel's local address while the certificate
+/// names the profile's host, and a verifying profile with a CA file trusts
+/// that CA only. Otherwise the session is the plain ephemeral one the
+/// drivers always used.
 ///
 /// A session made here is invalidated when the last reference goes away,
 /// because URLSession holds its delegate until invalidated. It is not
@@ -22,8 +22,14 @@ public final class HTTPDriverSession: Sendable {
     let urlSession: URLSession
     private let owned: Bool
 
-    public init(config: ConnectionConfig) {
-        if let delegate = TunnelServerTrustDelegate(config: config) {
+    /// A session for requests to `endpoint`, the base URL the driver built
+    /// from `config`. Throws when the profile's CA file is unusable.
+    public init(config: ConnectionConfig, endpoint: URL) throws {
+        if let host = endpoint.host,
+           let trust = try ServerTrust.custom(for: config, dialedHost: host)
+        {
+            let port = endpoint.port ?? (endpoint.scheme == "http" ? 80 : 443)
+            let delegate = ServerTrustDelegate(trust: trust, host: host, port: port)
             urlSession = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         } else {
             urlSession = URLSession(configuration: .ephemeral)
@@ -47,23 +53,18 @@ public final class HTTPDriverSession: Sendable {
     }
 }
 
-/// Evaluates server trust for the profile's host on challenges from the
-/// tunnel's local endpoint, and leaves every other challenge, such as one
-/// from a redirect target, to the default handling.
-final class TunnelServerTrustDelegate: NSObject, URLSessionDelegate, Sendable {
-    let serverName: String
-    let tunnelHost: String
-    let tunnelPort: Int
+/// Evaluates `trust` on server-trust challenges from the driver's endpoint
+/// and leaves every other challenge, such as one from a redirect target, to
+/// the default handling.
+final class ServerTrustDelegate: NSObject, URLSessionDelegate, Sendable {
+    let trust: ServerTrust
+    let host: String
+    let port: Int
 
-    init?(config: ConnectionConfig) {
-        guard config.tlsMode != .disable,
-              let serverName = config.tlsServerName,
-              let host = config.host,
-              let port = config.port
-        else { return nil }
-        self.serverName = serverName
-        self.tunnelHost = host
-        self.tunnelPort = port
+    init(trust: ServerTrust, host: String, port: Int) {
+        self.trust = trust
+        self.host = host
+        self.port = port
     }
 
     func urlSession(
@@ -73,28 +74,16 @@ final class TunnelServerTrustDelegate: NSObject, URLSessionDelegate, Sendable {
     ) {
         let space = challenge.protectionSpace
         guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              space.host == tunnelHost, space.port == tunnelPort,
-              let trust = space.serverTrust
+              space.host == host, space.port == port,
+              let serverTrust = space.serverTrust
         else {
             completionHandler(.performDefaultHandling, nil)
             return
         }
-        if Self.evaluate(trust, serverName: serverName) {
-            completionHandler(.useCredential, URLCredential(trust: trust))
+        if trust.evaluate(serverTrust) {
+            completionHandler(.useCredential, URLCredential(trust: serverTrust))
         } else {
             completionHandler(.cancelAuthenticationChallenge, nil)
         }
-    }
-
-    /// The default evaluation with only the name changed: the SSL policy for
-    /// `serverName` replaces the one for the URL's host, and the anchors stay
-    /// as they are. An IP address as the name matches only a certificate
-    /// listing that address (observed on macOS 27.2 with SecTrust and a
-    /// certificate for IP address 10.0.0.5).
-    static func evaluate(_ trust: SecTrust, serverName: String) -> Bool {
-        guard SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, serverName as CFString)) == errSecSuccess else {
-            return false
-        }
-        return SecTrustEvaluateWithError(trust, nil)
     }
 }
