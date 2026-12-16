@@ -260,6 +260,7 @@ public enum SQLCLIImporter {
         let effective = config.throughTunnel(localPort: tunnelLocalPort)
         var environment = inheritedEnvironment
         var temporaryFiles: [URL] = []
+        var leadingArguments: [String] = []
         let host: String?
         switch executable {
         case .psql, .pg_restore:
@@ -306,12 +307,35 @@ public enum SQLCLIImporter {
                 environment["LC_ALL"] = "C"
             }
         case .mysql:
-            // 127.0.0.1 rather than localhost: the mysql client reads
-            // localhost as its Unix socket and would bypass the tunnel.
+            // The driver always dials TCP, and a tunnel listens on
+            // 127.0.0.1. Without --protocol=TCP the client reads the host
+            // localhost as its Unix socket.
             // https://dev.mysql.com/doc/refman/8.4/en/connecting.html
-            // The profile's TLS settings are not passed to mysql; it runs
-            // with the client's own defaults.
             host = effective.host
+            // Option files can set a protocol, a CA directory loaded next
+            // to --ssl-ca, or a TLS server name, so none is read: with a
+            // ~/.my.cnf [client] group setting host, mysql 8.4.13 dialed
+            // that host when no -h was given, and with --no-defaults it did
+            // not. --no-defaults must come first. The login path file is
+            // still read under --no-defaults: one created by
+            // mysql_config_editor with a host redirected mysql 8.4.13, and
+            // MYSQL_TEST_LOGIN_FILE=/dev/null stopped it. The variable is
+            // used instead of --no-login-paths, which MySQL 8.0 clients
+            // reject as an unknown option. MariaDB clients read no login
+            // path file and ignore the variable.
+            // https://dev.mysql.com/doc/refman/8.4/en/option-file-options.html
+            leadingArguments = ["--no-defaults", "--protocol=TCP"]
+            // Every inherited client variable is removed, as for libpq:
+            // MYSQL_HOST and MYSQL_TCP_PORT redirect the client,
+            // LIBMYSQL_ENABLE_CLEARTEXT_PLUGIN lets it send the password in
+            // clear, LIBMYSQL_PLUGINS loads plugins, and an inherited
+            // MYSQL_PWD would log in with a password the profile does not
+            // hold.
+            // https://dev.mysql.com/doc/refman/8.4/en/environment-variables.html
+            environment = environment.filter {
+                !$0.key.hasPrefix("MYSQL") && !$0.key.hasPrefix("LIBMYSQL") && !$0.key.hasPrefix("MARIADB")
+            }
+            environment["MYSQL_TEST_LOGIN_FILE"] = "/dev/null"
             if let password = config.password, !password.isEmpty {
                 environment["MYSQL_PWD"] = password
             }
@@ -328,7 +352,7 @@ public enum SQLCLIImporter {
             clean: clean,
             skipOwnershipAndPrivileges: skipOwnershipAndPrivileges
         )
-        return CLIInvocation(arguments: arguments, environment: environment, temporaryFiles: temporaryFiles)
+        return CLIInvocation(arguments: leadingArguments + arguments, environment: environment, temporaryFiles: temporaryFiles)
     }
 
     /// libpq settings matching the driver's TLS handling for the profile.

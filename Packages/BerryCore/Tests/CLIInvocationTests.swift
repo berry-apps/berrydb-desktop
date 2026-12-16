@@ -117,6 +117,59 @@ struct CLIInvocationTests {
         #expect(invocation.environment["MYSQL_PWD"] == nil)
     }
 
+    @Test("mysql reads no option file and no login path file, so only the profile decides the connection")
+    func mysqlIgnoresOptionFiles() throws {
+        let config = ConnectionConfig(
+            driver: .mysql, name: "my", host: "mysql.internal.example", port: 3306,
+            username: "root", database: "appdb"
+        )
+        let invocation = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file, config: config,
+            tunnelLocalPort: nil, inheritedEnvironment: ["MYSQL_TEST_LOGIN_FILE": "/elsewhere/.mylogin.cnf"],
+            systemTrustRoots: noRoots
+        )
+        #expect(invocation.arguments.first == "--no-defaults")
+        #expect(invocation.environment["MYSQL_TEST_LOGIN_FILE"] == "/dev/null")
+    }
+
+    @Test("mysql connects over TCP even when the profile host is localhost")
+    func mysqlForcesTCP() throws {
+        let config = ConnectionConfig(
+            driver: .mysql, name: "my", host: "localhost", port: 3306,
+            username: "root", database: "appdb"
+        )
+        let invocation = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file, config: config,
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        #expect(invocation.arguments.contains("--protocol=TCP"))
+        #expect(invocation.arguments.last == "appdb")
+    }
+
+    @Test("Inherited MySQL client variables are removed, an inherited password included")
+    func mysqlDropsInheritedVariables() throws {
+        let config = ConnectionConfig(
+            driver: .mysql, name: "my", host: "mysql.internal.example", port: 3306,
+            username: "root", database: "appdb"
+        )
+        let inherited = [
+            "MYSQL_HOST": "other.example", "MYSQL_TCP_PORT": "3310", "MYSQL_PWD": "inherited",
+            "MYSQL_UNIX_PORT": "/tmp/other.sock", "MYSQL_GROUP_SUFFIX": "_other",
+            "LIBMYSQL_ENABLE_CLEARTEXT_PLUGIN": "1", "LIBMYSQL_PLUGINS": "evil", "LIBMYSQL_PLUGIN_DIR": "/tmp/plugins",
+            "MARIADB_HOST": "other.example",
+            "PATH": "/usr/bin",
+        ]
+        let invocation = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file, config: config,
+            tunnelLocalPort: nil, inheritedEnvironment: inherited, systemTrustRoots: noRoots
+        )
+        let remaining = invocation.environment.keys.filter {
+            $0.hasPrefix("MYSQL") || $0.hasPrefix("LIBMYSQL") || $0.hasPrefix("MARIADB")
+        }
+        #expect(remaining.sorted() == ["MYSQL_TEST_LOGIN_FILE"])
+        #expect(invocation.environment["PATH"] == "/usr/bin")
+    }
+
     @Test("sqlite3 opens the profile's file path")
     func sqlitePath() throws {
         let config = ConnectionConfig(driver: .sqlite, name: "lite", filePath: "/tmp/target.db")
