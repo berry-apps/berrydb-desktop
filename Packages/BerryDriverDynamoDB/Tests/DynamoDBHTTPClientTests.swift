@@ -221,6 +221,8 @@ struct DynamoDBHTTPClientTests {
     @Test func tunneledIPv6HostIsBracketed() async throws {
         let request = try await tunneledRequest(profileHost: "fd00::5", profilePort: 8000, tlsMode: .disable)
         #expect(request.value(forHTTPHeaderField: "Host") == "[fd00::5]:8000")
+        let bracketed = try await tunneledRequest(profileHost: "[fd00::5]", profilePort: 8000, tlsMode: .disable)
+        #expect(bracketed.value(forHTTPHeaderField: "Host") == "[fd00::5]:8000")
     }
 
     @Test func directRequestSetsNoExplicitHostHeader() async throws {

@@ -85,8 +85,20 @@ private final class OneShotHTTPServer: @unchecked Sendable {
             guard count > 0 else { return }
             received.append(buffer, count: count)
         }
+        let separator = received.range(of: Data("\r\n\r\n".utf8))!
+        let requestHead = String(decoding: received[..<separator.lowerBound], as: UTF8.self)
+        // Reads the body before answering: closing with unread bytes can
+        // reset the connection and lose the response.
+        let bodyLength = requestHead.components(separatedBy: "\r\n")
+            .first { $0.lowercased().hasPrefix("content-length:") }
+            .flatMap { Int($0.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) } ?? 0
+        while received.count - separator.upperBound < bodyLength {
+            let count = read(connection, &buffer, buffer.count)
+            guard count > 0 else { return }
+            received.append(buffer, count: count)
+        }
         lock.lock()
-        head = String(decoding: received, as: UTF8.self).components(separatedBy: "\r\n\r\n")[0]
+        head = requestHead
         lock.unlock()
         let body = #"{"TableNames":[]}"#
         let response = "HTTP/1.1 200 OK\r\nContent-Type: application/x-amz-json-1.0\r\n"
