@@ -7,21 +7,92 @@ import Testing
 @Suite("SQLite related items")
 struct SQLiteRelatedItemsTests {
     /// Records every call a registrar receives, by the side file the
-    /// presenter stands for.
+    /// presenter stands for, and can hold a chosen call until the test
+    /// releases it.
     private final class Recorder: Sendable {
         let events = Mutex<[String]>([])
+        private let holds = Mutex<[String: Hold]>([:])
 
-        var registrar: SQLiteRelatedItems.Registrar {
+        var registrar: SQLiteRelatedItems.Registrar { registrar(deadline: .seconds(10)) }
+
+        func registrar(deadline: DispatchTimeInterval) -> SQLiteRelatedItems.Registrar {
             SQLiteRelatedItems.Registrar(
-                add: { [self] in record("add", $0) },
-                claim: { [self] in record("claim", $0) },
-                remove: { [self] in record("remove", $0) })
+                add: { [self] in perform("add", $0) },
+                claim: { [self] in perform("claim", $0) },
+                remove: { [self] in perform("remove", $0) },
+                deadline: deadline)
         }
 
-        private func record(_ call: String, _ presenter: NSFilePresenter) {
-            let name = presenter.presentedItemURL?.lastPathComponent ?? "?"
-            events.withLock { $0.append("\(call) \(name)") }
+        /// Makes the next `event` (for example "claim a.db-wal") signal
+        /// `entered` and then wait for `release`, at most 5 seconds so a
+        /// test that never releases it still ends.
+        func hold(_ event: String) -> Hold {
+            let hold = Hold()
+            holds.withLock { $0[event] = hold }
+            return hold
         }
+
+        func calls(for database: String) -> [String] {
+            events.withLock { $0 }.filter { $0.hasSuffix(" " + database + "-wal") || $0.hasSuffix(" " + database + "-shm") || $0.hasSuffix(" " + database + "-journal") }
+        }
+
+        private func perform(_ call: String, _ presenter: NSFilePresenter) {
+            let event = "\(call) \(presenter.presentedItemURL?.lastPathComponent ?? "?")"
+            if let hold = holds.withLock({ $0.removeValue(forKey: event) }) {
+                hold.entered.signal()
+                _ = hold.release.wait(timeout: .now() + 5)
+            }
+            events.withLock { $0.append(event) }
+        }
+    }
+
+    private final class Hold: Sendable {
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+    }
+
+    private final class Box<Value: Sendable>: Sendable {
+        let value = Mutex<Value?>(nil)
+    }
+
+    /// Runs `body` on a thread of its own and waits for it at most 5
+    /// seconds, so a registrar call that blocks fails the test instead of
+    /// hanging the test process.
+    private func onThread<Value: Sendable>(_ body: @escaping @Sendable () -> Value) -> Value? {
+        let box = Box<Value>()
+        let finished = DispatchSemaphore(value: 0)
+        Thread {
+            let value = body()
+            box.value.withLock { $0 = value }
+            finished.signal()
+        }.start()
+        guard finished.wait(timeout: .now() + 5) == .success else { return nil }
+        return box.value.withLock { $0 }
+    }
+
+    private func open(_ name: String, _ registrar: SQLiteRelatedItems.Registrar) throws -> SQLiteRelatedItems {
+        let path = NSTemporaryDirectory() + "related/" + name
+        let items = try #require(onThread { SQLiteRelatedItems(databasePath: path, registrar: registrar) }, "\(name) did not return")
+        return try #require(items)
+    }
+
+    private func remove(_ items: SQLiteRelatedItems) {
+        #expect(onThread { items.remove() } != nil, "remove did not return")
+    }
+
+    /// Polls for at most 5 seconds; work the registrar queued without
+    /// waiting finishes on its own queue.
+    private func eventually(_ condition: () -> Bool) -> Bool {
+        let end = ContinuousClock.now + .seconds(5)
+        while !condition() {
+            guard ContinuousClock.now < end else { return false }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        return true
+    }
+
+    private func sideFileEvents(_ call: String, _ database: String) -> [String] {
+        SQLiteRelatedItems.suffixes.map { "\(call) \(database)\($0)" }
     }
 
     @Test func eachSideFileIsPresentedWithTheDatabaseAsItsPrimaryItem() throws {
@@ -60,46 +131,119 @@ struct SQLiteRelatedItemsTests {
     }
 
     /// A file coordination call that never returns must not hold up the
-    /// open: the registration gives up at the deadline, later ones are
-    /// skipped, and removal does not wait. Once the stuck call returns,
-    /// registrations go through again.
+    /// open: the registration gives up at the deadline and later ones are
+    /// skipped. The stalled registration's removal is queued behind it, so
+    /// once the stuck call returns its presenters are removed after they
+    /// were added, and registrations go through again.
     @Test func aStalledRegistrationGivesUpAtTheDeadline() throws {
-        /// A class, so the escaping `claim` closure can share the count.
-        final class Claims: Sendable {
-            let count = Mutex(0)
+        let recorder = Recorder()
+        let registrar = recorder.registrar(deadline: .milliseconds(200))
+        let stuck = recorder.hold("claim stuck.db-wal")
+
+        let stalled = try open("stuck.db", registrar)
+        let skipped = try open("skipped.db", registrar)
+        remove(stalled)
+        remove(skipped)
+        #expect(recorder.calls(for: "stuck.db") == ["add stuck.db-wal"])
+
+        stuck.release.signal()
+        #expect(eventually { recorder.calls(for: "stuck.db").count == 9 })
+        #expect(recorder.calls(for: "stuck.db") == [
+            "add stuck.db-wal", "claim stuck.db-wal",
+            "add stuck.db-shm", "claim stuck.db-shm",
+            "add stuck.db-journal", "claim stuck.db-journal",
+            "remove stuck.db-wal", "remove stuck.db-shm", "remove stuck.db-journal",
+        ])
+        #expect(recorder.calls(for: "skipped.db").isEmpty)
+
+        _ = try open("after.db", registrar)
+        #expect(recorder.calls(for: "after.db").contains("claim after.db-journal"))
+    }
+
+    /// A registration that timed out may still be queued when the stall it
+    /// waited behind clears. Removing its presenters before they are added
+    /// would do nothing, and the add would then leave them registered, with
+    /// their side-file access, after the connection closed.
+    @Test func aTimedOutRegistrationIsRemovedOnlyAfterItsPresentersWereAdded() throws {
+        let recorder = Recorder()
+        let registrar = recorder.registrar(deadline: .milliseconds(200))
+        let slow = recorder.hold("claim slow.db-wal")
+        let queued = recorder.hold("add queued.db-wal")
+
+        let first = Box<SQLiteRelatedItems>()
+        Thread {
+            let items = SQLiteRelatedItems(databasePath: NSTemporaryDirectory() + "related/slow.db", registrar: registrar)
+            first.value.withLock { $0 = items }
+        }.start()
+        #expect(slow.entered.wait(timeout: .now() + 5) == .success)
+        let waiting = try open("queued.db", registrar)
+        #expect(eventually { first.value.withLock { $0 } != nil })
+
+        slow.release.signal()
+        #expect(queued.entered.wait(timeout: .now() + 5) == .success)
+        remove(waiting)
+        queued.release.signal()
+
+        #expect(eventually { recorder.calls(for: "queued.db").count == 9 })
+        let calls = recorder.calls(for: "queued.db")
+        let lastAdd = try #require(calls.lastIndex { $0.hasPrefix("add ") })
+        let firstRemove = try #require(calls.firstIndex { $0.hasPrefix("remove ") })
+        #expect(lastAdd < firstRemove, "\(calls)")
+    }
+
+    /// Each queue's stall is cleared only by work on that queue: a removal
+    /// that finishes late says nothing about a registration still stuck,
+    /// and an open after it must not wait out the deadline again.
+    @Test func aLateRemovalDoesNotClearAStalledRegistration() throws {
+        let recorder = Recorder()
+        let registrar = recorder.registrar(deadline: .milliseconds(200))
+        let opened = try open("open.db", registrar)
+        let removal = recorder.hold("remove open.db-wal")
+        let stuck = recorder.hold("claim stuck.db-wal")
+
+        remove(opened)
+        _ = try self.open("stuck.db", registrar)
+        removal.release.signal()
+        #expect(eventually { recorder.calls(for: "open.db").contains("remove open.db-journal") })
+        Thread.sleep(forTimeInterval: 0.05)
+
+        _ = try self.open("next.db", registrar)
+        stuck.release.signal()
+        #expect(eventually { (try? self.open("drain.db", registrar)).map { _ in recorder.calls(for: "drain.db").count == 6 } ?? false })
+        #expect(recorder.calls(for: "next.db").isEmpty)
+    }
+
+    /// The serial-queue contract: no two registrations reach file
+    /// coordination at the same time, however many threads open databases.
+    @Test func registrationsRunOneAtATime() throws {
+        final class Overlap: Sendable {
+            let state = Mutex((running: 0, most: 0))
+
+            func enter() {
+                state.withLock { $0.running += 1; $0.most = max($0.most, $0.running) }
+                Thread.sleep(forTimeInterval: 0.001)
+                state.withLock { $0.running -= 1 }
+            }
         }
-        let release = DispatchSemaphore(value: 0)
-        let claims = Claims()
+        let overlap = Overlap()
         let registrar = SQLiteRelatedItems.Registrar(
-            add: { _ in },
-            claim: { _ in
-                let first = claims.count.withLock { count in
-                    count += 1
-                    return count == 1
+            add: { _ in overlap.enter() }, claim: { _ in overlap.enter() }, remove: { _ in })
+        let workers = 8
+
+        let finished = DispatchSemaphore(value: 0)
+        for worker in 0..<workers {
+            Thread {
+                for _ in 0..<5 {
+                    SQLiteRelatedItems(databasePath: NSTemporaryDirectory() + "related/\(worker).db", registrar: registrar)?.remove()
                 }
-                if first { release.wait() }
-            },
-            remove: { _ in },
-            deadline: .milliseconds(200))
-        let clock = ContinuousClock()
-        let path = NSTemporaryDirectory() + "related/data.db"
-
-        let start = clock.now
-        let stalled = try #require(SQLiteRelatedItems(databasePath: path, registrar: registrar))
-        let skipped = try #require(SQLiteRelatedItems(databasePath: path, registrar: registrar))
-        stalled.remove()
-        skipped.remove()
-        #expect(clock.now - start < .seconds(5))
-        #expect(claims.count.withLock { $0 } == 1)
-
-        // The released registration finishes on the registrar's queue, so
-        // retry until a new one is claimed, bounded so a regression fails.
-        release.signal()
-        let recovered = clock.now + .seconds(5)
-        while claims.count.withLock({ $0 }) <= SQLiteRelatedItems.suffixes.count, clock.now < recovered {
-            SQLiteRelatedItems(databasePath: path, registrar: registrar)?.remove()
+                finished.signal()
+            }.start()
         }
-        #expect(claims.count.withLock { $0 } > SQLiteRelatedItems.suffixes.count)
+        var completed = 0
+        while completed < workers, finished.wait(timeout: .now() + 30) == .success { completed += 1 }
+
+        #expect(completed == workers)
+        #expect(overlap.state.withLock { $0.most } == 1)
     }
 
     @Test(arguments: ["", ":memory:"])
@@ -170,17 +314,16 @@ struct SQLiteRelatedItemsTests {
         #expect(names(calls, "add") == names(calls, "remove"))
     }
 
-    /// Several databases presented at once through the system file
-    /// coordinator must all finish, which also exercises the Foundation
-    /// calls the sandboxed app makes. When every thread registered and
-    /// claimed its presenters directly, this test failed in 5 of 5 runs on
-    /// macOS 27.2: all eight workers were still blocked in Foundation after
-    /// 30 seconds. The registrar's deadline is longer than that wait, so a
-    /// stall fails the test instead of being absorbed by the deadline. The
-    /// workers are plain threads, not tasks, so a hang blocks only them and
-    /// the bounded wait still fails the test instead of stalling the
-    /// cooperative pool.
-    @Test func concurrentRegistrationsAllFinish() throws {
+    /// Drives the system file coordinator from several threads, the
+    /// workload that reproduces the macOS hang this type contains: eight
+    /// workers each presenting their own database 20 times. Unbounded, it
+    /// hung in 5 of 5 runs on macOS 27.2; serialized, it still hangs now
+    /// and then, and a hang leaves the process's file coordination wedged.
+    /// So it runs only when BERRYDB_STRESS is set, to check whether a macOS
+    /// release still hangs. The registrar's deadline is longer than the
+    /// 30-second wait, so a hang fails the test instead of being absorbed.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["BERRYDB_STRESS"] != nil))
+    func concurrentRegistrationsAllFinish() throws {
         let workers = 8
         let iterations = 20
         let system = SQLiteRelatedItems.Registrar.system
