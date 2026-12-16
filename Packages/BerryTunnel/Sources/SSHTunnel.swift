@@ -161,9 +161,10 @@ public final class SSHTunnel: Sendable {
         try? await client.close()
     }
 
-    /// A new directory only this user can enter, for the tunnel's socket:
-    /// another local user could otherwise connect to it and reach the
-    /// target through this user's SSH session. The name is short because a
+    /// A new directory only this user can enter, for the tunnel's socket,
+    /// so the socket adds no route for another local user. It closes no
+    /// route either: the tunnel's TCP port on 127.0.0.1 accepts every local
+    /// user, as it did before the socket existed. The name is short because a
     /// socket path holds at most 104 bytes on macOS (`sun_path` in
     /// sys/un.h), and the sandboxed app's temporary directory already takes
     /// about 70 of them.
