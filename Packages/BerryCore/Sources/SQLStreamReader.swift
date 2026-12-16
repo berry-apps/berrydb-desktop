@@ -190,6 +190,9 @@ struct SQLScriptSplitter {
         case singleQuote
         case doubleQuote
         case backtick
+        /// A SQLite `[…]` identifier, which `sqlite3_complete` reads as one
+        /// token up to the first `]` (src/complete.c).
+        case bracket
         case lineComment
         case blockComment
         /// `bodyStart` is the offset in `statement` after the opening tag,
@@ -252,6 +255,8 @@ struct SQLScriptSplitter {
         static let singleQuote = UInt8(ascii: "'")
         static let doubleQuote = UInt8(ascii: "\"")
         static let backtick = UInt8(ascii: "`")
+        static let openBracket = UInt8(ascii: "[")
+        static let closeBracket = UInt8(ascii: "]")
         static let backslash = UInt8(ascii: "\\")
         static let dash = UInt8(ascii: "-")
         static let hash = UInt8(ascii: "#")
@@ -401,6 +406,8 @@ struct SQLScriptSplitter {
                     quoteTakesEscapes = syntax == .mysql && !sqlMode.noBackslashEscapes
                 case Byte.backtick:
                     state = .backtick
+                case Byte.openBracket where syntax == .sqlite:
+                    state = .bracket
                 case Byte.hash, Byte.dash, Byte.slash:
                     let length: Int
                     switch Self.commentOpening(in: bytes, at: index, syntax: syntax, isFinal: isFinal) {
@@ -469,6 +476,11 @@ struct SQLScriptSplitter {
                 append(byte)
                 index += 1
                 if byte == Byte.backtick { state = .normal }
+
+            case .bracket:
+                append(byte)
+                index += 1
+                if byte == Byte.closeBracket { state = .normal }
 
             case .lineComment:
                 if !inLeadingComment { append(byte) } else if byte == Byte.newline { lineNumber += 1 }
@@ -992,8 +1004,9 @@ struct PostgresStatementWords {
 /// and state table of `sqlite3_complete` in SQLite's src/complete.c: inside
 /// `CREATE [TEMP | TEMPORARY] TRIGGER` only a `;` after `; END` does, so a
 /// trigger body's own statements and a `CASE … END` stay in the trigger.
-/// Fed only the bytes the splitter reads outside strings and comments; an
-/// opening quote counts as an ordinary token, as it does there.
+/// Fed only the bytes the splitter reads outside strings, bracket
+/// identifiers and comments; an opening quote or `[` counts as an ordinary
+/// token, as it does there.
 struct SQLiteStatementEnd {
     enum Token: Int {
         case semicolon, whitespace, other, explain, create, temp, trigger, end

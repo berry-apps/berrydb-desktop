@@ -387,6 +387,20 @@ struct SQLStreamReaderTests {
         }
     }
 
+    /// `sqlite3_complete` reads `[…]` as one identifier (src/complete.c).
+    @Test("A SQLite bracket identifier holds its ; and END")
+    func sqliteBracketIdentifier() async throws {
+        let script = "SELECT [a;b] FROM t;\nCREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT [x; end;]; END;\nSELECT 3;"
+        for chunkSize in [1, 2, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .sqlite, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == [
+                "SELECT [a;b] FROM t",
+                "CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT [x; end;]; END",
+                "SELECT 3",
+            ])
+        }
+    }
+
     /// The trigger line is what `.dump` of sqlite3 3.54.0 writes; a `CASE …
     /// END;` inside the body does not end the trigger, only `; END;` does.
     @Test("A SQLite trigger body is one statement through its final END")
