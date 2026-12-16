@@ -107,7 +107,12 @@ private final class Messages: Sendable {
                 let deadline = DispatchTime.now() + 1
                 for _ in 0..<callers { if readsStarted.wait(timeout: deadline) == .timedOut { break } }
                 Task { probeRan.signal() }
-                let ran = probeRan.wait(timeout: .now() + 5) == .success
+                // Against a digester reading on the pool the probe never runs
+                // before the gate opens, so a long wait still fails it. The
+                // wait is long because CI runs every test in one process on a
+                // 3-core runner, where the probe queued behind other tests
+                // for more than 5 s.
+                let ran = probeRan.wait(timeout: .now() + 60) == .success
                 gate.signal()
                 done.resume(returning: ran)
             }
