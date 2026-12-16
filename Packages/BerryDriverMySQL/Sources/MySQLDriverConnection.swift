@@ -77,13 +77,33 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
         return tls
     }
 
- /// Mutual TLS: attach the client certificate chain + key when both
-    /// paths are set. Applies to every TLS mode except `disable`.
+    /// Mutual TLS: attach the client certificate chain + key when both
+    /// paths are set. Applies to every TLS mode except `disable`. A file
+    /// that cannot be read or parsed fails the connection with its path and
+    /// the reason, instead of connecting without the identity the profile
+    /// asks for.
     static func applyClientIdentity(_ tls: inout TLSConfiguration, config: ConnectionConfig) throws {
         guard let certPath = config.clientCertPath, !certPath.isEmpty,
               let keyPath = config.clientKeyPath, !keyPath.isEmpty else { return }
-        tls.certificateChain = try NIOSSLCertificate.fromPEMFile(certPath).map { .certificate($0) }
-        tls.privateKey = .privateKey(try NIOSSLPrivateKey(file: keyPath, format: .pem))
+        let certPEM = try ClientIdentityFile.read(certPath, role: .certificate)
+        let chain: [NIOSSLCertificate]
+        do {
+            chain = try NIOSSLCertificate.fromPEMBytes(certPEM)
+        } catch {
+            throw ClientIdentityFile.unparsable(certPath, role: .certificate, pem: certPEM, error: error)
+        }
+        guard !chain.isEmpty else {
+            throw ClientIdentityFile.unparsable(certPath, role: .certificate, pem: certPEM, error: nil)
+        }
+        let keyPEM = try ClientIdentityFile.read(keyPath, role: .key)
+        let key: NIOSSLPrivateKey
+        do {
+            key = try NIOSSLPrivateKey(bytes: keyPEM, format: .pem)
+        } catch {
+            throw ClientIdentityFile.unparsable(keyPath, role: .key, pem: keyPEM, error: error)
+        }
+        tls.certificateChain = chain.map { .certificate($0) }
+        tls.privateKey = .privateKey(key)
     }
 
     /// Where the driver dials and the name it sends and checks in TLS.
@@ -101,27 +121,31 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
         return (host, config.port ?? 3306, serverHostname)
     }
 
-    private static func makeRawConnection(_ config: ConnectionConfig) async throws -> MySQLConnection {
-        let endpoint = try endpoint(for: config)
-        // MySQLNIO negotiates TLS whenever a config is passed, so `prefer`
-        // and `require` behave the same here; MySQL 8's
-        // caching_sha2_password needs TLS.
-        let tls: TLSConfiguration?
+    /// The TLS configuration MySQLNIO gets for the profile, nil with TLS
+    /// off. MySQLNIO negotiates TLS whenever a config is passed, so `prefer`
+    /// and `require` behave the same here; MySQL 8's
+    /// caching_sha2_password needs TLS.
+    static func tlsConfiguration(for config: ConnectionConfig) throws -> TLSConfiguration? {
         switch config.tlsMode {
         case .disable:
-            tls = nil
+            return nil
         case .prefer, .require:
             var configTLS = TLSConfiguration.makeClientConfiguration()
             configTLS.certificateVerification = .none
-            try? Self.applyClientIdentity(&configTLS, config: config)
-            tls = configTLS
+            try Self.applyClientIdentity(&configTLS, config: config)
+            return configTLS
         case .verifyCA, .verifyFull:
             // Verify the chain against the system trust store or a custom CA;
             // verifyCA additionally skips the hostname check.
             var verifying = Self.verifyingTLS(mode: config.tlsMode, caCertPath: config.caCertPath)
-            try? Self.applyClientIdentity(&verifying, config: config)
-            tls = verifying
+            try Self.applyClientIdentity(&verifying, config: config)
+            return verifying
         }
+    }
+
+    private static func makeRawConnection(_ config: ConnectionConfig) async throws -> MySQLConnection {
+        let endpoint = try endpoint(for: config)
+        let tls = try tlsConfiguration(for: config)
 
         do {
             // Through an SSH tunnel the tunnel's Unix domain socket, not its
