@@ -51,6 +51,10 @@ let package = Package(
         // — BerryDriverRedis is @available(macOS 15, *) throughout; the app's own
  // minimum is macOS 15 as well.
         .package(url: "https://github.com/valkey-io/valkey-swift.git", from: "1.0.0"),
+        // Already in the graph through the database drivers; named here so
+        // BerryDriverTestKit can run a TLS stub server for their tests.
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
+        .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.30.0"),
         // Forked from orlandos-nl/Citadel at ae8562f (the tip when forked) with
         // upstream PR #135 (RFC 8332 rsa-sha2-256/512) cherry-picked on top —
         // needed because OpenSSH 8.8+ servers reject Citadel's SHA-1-only
@@ -464,7 +468,13 @@ let package = Package(
         // MARK: Tests
         .target(
             name: "BerryDriverTestKit",
-            dependencies: ["BerryDriverKit"],
+            dependencies: [
+                "BerryDriverKit",
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
+                .product(name: "NIOTLS", package: "swift-nio"),
+            ],
             path: "Packages/BerryDriverTestKit/Sources"
         ),
         .testTarget(
