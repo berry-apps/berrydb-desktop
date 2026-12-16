@@ -1157,6 +1157,9 @@ struct BerryMCPServerFactoryTests {
         let dir = try Self.makeTempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent(MCPAuditLog.fileName)
         let keyData = Self.auditKeyData
+        // The sleep stands in for a Keychain read that blocks its thread. The
+        // digester runs it on its own dispatch queue, so it holds no
+        // cooperative-pool thread.
         let audit = MCPAudit(
             writer: MCPAuditWriter(url: url, diagnostics: { _ in }),
             digester: MCPAuditDigester(
@@ -1166,11 +1169,13 @@ struct BerryMCPServerFactoryTests {
         )
         let live = LiveReadHarness(connection: ScriptedReadOnlyConnection(events: []))
         let billingID = billing.id
+        let sent = Locked(Date.distantFuture)
         try await withSession(
             store: liveStore(), roots: .declared(["file:///work/b"]), liveReads: live.liveReads, audit: audit
         ) { client in
             // The read policy refuses a write before any connection opens, and
             // the refusal still carries the query, so the digester runs.
+            sent.update { $0 = Date() }
             let refused = try await client.send(
                 Self.readCall(billingID, sql: "DELETE FROM vault_entries WHERE ledger_note = 'quartz'")
             ).value
@@ -1186,6 +1191,8 @@ struct BerryMCPServerFactoryTests {
         // that room, and a duration taken after the digest would be at least
         // 4 s, so it still fails by at least 2 s.
         #expect(record.durationMs < 2_000, "durationMs \(record.durationMs) includes the key read")
+        // The timestamp is taken with the duration, before the key read.
+        #expect(record.at.timeIntervalSince(sent.value) < 2, "timestamp \(record.at) was taken after the key read")
     }
 
     /// The status result of a session that selects project A, with `audit`.
