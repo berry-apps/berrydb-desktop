@@ -112,6 +112,25 @@ struct SessionCLIInvocationTests {
         #expect(invocation.environment["PGHOSTADDR"] == "127.0.0.1")
     }
 
+    @Test("The script options reach the client's arguments")
+    func forwardsScriptOptions() async throws {
+        let connection = try await SQLiteDriver().connect(.sqlite(path: ":memory:"))
+        defer { Task { await connection.close() } }
+        let config = ConnectionConfig(
+            driver: .postgres, name: "pg", host: "db.example", port: 5432,
+            username: "app", database: "appdb", tlsMode: .disable
+        )
+        let invocation = try session(config: config, connection: connection, tunnel: nil)
+            .cliInvocation(
+                for: .psql, fileURL: file, mysqlClient: nil, inheritedEnvironment: [:],
+                scriptOptions: CLIScriptOptions(stopOnError: false, singleTransaction: true)
+            )
+        #expect(invocation.arguments.contains("--single-transaction"))
+        #expect(invocation.arguments.contains("ON_ERROR_STOP=1"))
+        #expect(!invocation.arguments.contains("-c"))
+        #expect(invocation.temporaryFiles.isEmpty)
+    }
+
     /// Needs the sshd bastion and postgres16 from Tests/docker/compose.yml.
     /// The profile's host is the docker-network name, reachable only from
     /// the bastion, so psql connecting proves it went through the tunnel.

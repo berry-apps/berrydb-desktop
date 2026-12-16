@@ -15,6 +15,12 @@ public struct ImportSQLOptions: Sendable, Equatable {
         self.useCLIIfAvailable = useCLIIfAvailable
         self.wrapInTransaction = wrapInTransaction
     }
+
+    /// How a command-line client runs the script, so it stops and rolls
+    /// back as the in-process import does with the same options.
+    var cliScriptOptions: CLIScriptOptions {
+        CLIScriptOptions(stopOnError: stopOnError, singleTransaction: wrapInTransaction)
+    }
 }
 
 public struct ImportSQLSheet: View {
@@ -147,7 +153,7 @@ public struct ImportSQLSheet: View {
 
     private func runCLIImport(fileURL: URL, executable: CLIExecutable, exeURL: URL) async throws {
         let session = session
-        let scriptOptions = CLIScriptOptions(stopOnError: options.stopOnError, singleTransaction: options.wrapInTransaction)
+        let scriptOptions = options.cliScriptOptions
         try await Task.detached {
             // Off the main actor: exporting the keychain's roots reads every
             // trusted certificate, and identifying the mysql client runs it.

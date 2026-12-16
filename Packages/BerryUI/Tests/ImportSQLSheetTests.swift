@@ -32,6 +32,12 @@ struct ImportSQLSheetTests {
         #expect(opt1 != opt3)
     }
 
+    @Test("A command-line import runs the script the way the options ask", arguments: [true, false], [true, false])
+    func cliScriptOptions(stopOnError: Bool, wrapInTransaction: Bool) {
+        let options = ImportSQLOptions(stopOnError: stopOnError, useCLIIfAvailable: true, wrapInTransaction: wrapInTransaction)
+        #expect(options.cliScriptOptions == CLIScriptOptions(stopOnError: stopOnError, singleTransaction: wrapInTransaction))
+    }
+
     @Test("No client option without a client located for the driver")
     func cliClientRequiresALocatedClient() {
         #expect(ImportSQLSheet.cliClient(for: .mysql, find: { _ in nil }) == nil)
