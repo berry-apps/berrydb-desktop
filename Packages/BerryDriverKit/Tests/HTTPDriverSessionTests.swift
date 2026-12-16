@@ -58,10 +58,7 @@ struct HTTPDriverSessionTests {
 
     @Test("An endpoint without a port is matched on the scheme's port")
     func defaultPort() throws {
-        let delegate = try #require(
-            try HTTPDriverSession(config: tunneled(profile), endpoint: URL(string: "https://127.0.0.1")!).urlSession.delegate
-                as? ServerTrustDelegate
-        )
+        let delegate = try #require(try trustDelegate(tunneled(profile), URL(string: "https://127.0.0.1")!))
         #expect(delegate.port == 443)
     }
 
