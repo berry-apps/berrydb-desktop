@@ -15,17 +15,30 @@ struct HTTPDriverSessionTests {
         config.replacingEndpoint(host: "127.0.0.1", port: 6000)
     }
 
+    /// Reads the delegate while the session is still alive. A temporary
+    /// session can be released as soon as `urlSession` is read, and its
+    /// deinit invalidates the URLSession, which then drops its delegate:
+    /// on the CI runner that left `delegate` nil before it was read.
+    private func sessionDelegate(_ config: ConnectionConfig, _ endpoint: URL) throws -> URLSessionDelegate? {
+        let session = try HTTPDriverSession(config: config, endpoint: endpoint)
+        return withExtendedLifetime(session) { session.urlSession.delegate }
+    }
+
+    private func trustDelegate(_ config: ConnectionConfig, _ endpoint: URL) throws -> ServerTrustDelegate? {
+        try sessionDelegate(config, endpoint) as? ServerTrustDelegate
+    }
+
     @Test("A tunneled TLS config or a CA file gets a trust delegate, nothing else does")
     func delegateOnlyWhenNeeded() throws {
-        #expect(try HTTPDriverSession(config: profile, endpoint: directEndpoint).urlSession.delegate == nil)
+        #expect(try sessionDelegate(profile, directEndpoint) == nil)
         let delegate = try #require(
-            try HTTPDriverSession(config: tunneled(profile), endpoint: tunnelEndpoint).urlSession.delegate as? ServerTrustDelegate
+            try trustDelegate(tunneled(profile), tunnelEndpoint)
         )
         #expect(delegate.trust.serverName == "search.example.test")
         #expect(delegate.host == "127.0.0.1")
         #expect(delegate.port == 6000)
         let plain = ConnectionConfig(driver: .elasticsearch, name: "es", host: "search.example.test", port: 9200, tlsMode: .disable)
-        #expect(try HTTPDriverSession(config: tunneled(plain), endpoint: URL(string: "http://127.0.0.1:6000")!).urlSession.delegate == nil)
+        #expect(try sessionDelegate(tunneled(plain), URL(string: "http://127.0.0.1:6000")!) == nil)
     }
 
     @Test("A direct verifying config with a CA file gets a delegate for its endpoint")
@@ -36,7 +49,7 @@ struct HTTPDriverSessionTests {
             driver: .elasticsearch, name: "es", host: "search.example.test", port: 9200, tlsMode: .verifyFull, caCertPath: ca.caPath
         )
         let delegate = try #require(
-            try HTTPDriverSession(config: config, endpoint: directEndpoint).urlSession.delegate as? ServerTrustDelegate
+            try trustDelegate(config, directEndpoint)
         )
         #expect(delegate.host == "search.example.test")
         #expect(delegate.port == 9200)
@@ -90,7 +103,7 @@ struct HTTPDriverSessionTests {
     @Test("URLSession finds the delegate's server-trust method")
     func witnessesTheObjectiveCRequirement() throws {
         let delegate = try #require(
-            try HTTPDriverSession(config: tunneled(profile), endpoint: tunnelEndpoint).urlSession.delegate as? ServerTrustDelegate
+            try trustDelegate(tunneled(profile), tunnelEndpoint)
         )
         #expect(delegate.responds(to: #selector(URLSessionDelegate.urlSession(_:didReceive:completionHandler:))))
     }
@@ -120,7 +133,7 @@ struct HTTPDriverSessionTests {
     @Test("A challenge from anywhere but the endpoint gets the default handling")
     func otherHostsDefault() throws {
         let delegate = try #require(
-            try HTTPDriverSession(config: tunneled(profile), endpoint: tunnelEndpoint).urlSession.delegate as? ServerTrustDelegate
+            try trustDelegate(tunneled(profile), tunnelEndpoint)
         )
         #expect(answer(delegate, host: "elsewhere.example.test", port: 6000, trust: nil).disposition == .performDefaultHandling)
     }
@@ -135,7 +148,7 @@ struct HTTPDriverSessionTests {
                 driver: .elasticsearch, name: "es", host: profileHost, port: 9200, tlsMode: .verifyFull, caCertPath: ca.caPath
             )
             let delegate = try #require(
-                try HTTPDriverSession(config: tunneled(profile), endpoint: tunnelEndpoint).urlSession.delegate as? ServerTrustDelegate
+                try trustDelegate(tunneled(profile), tunnelEndpoint)
             )
             return answer(delegate, host: "127.0.0.1", port: 6000, trust: try TestCertificateAuthority.serverTrust(leafPath: leaf.certPath, dialedHost: "127.0.0.1"))
         }
@@ -158,7 +171,7 @@ struct HTTPDriverSessionTests {
             driver: .elasticsearch, name: "es", host: "search.example.test", port: 9200, tlsMode: .verifyFull, caCertPath: ca.caPath
         )
         let delegate = try #require(
-            try HTTPDriverSession(config: config, endpoint: directEndpoint).urlSession.delegate as? ServerTrustDelegate
+            try trustDelegate(config, directEndpoint)
         )
         let leaf = try ca.issue("leaf", subjectAltName: "DNS:search.example.test")
         let foreign = try other.issue("leaf", subjectAltName: "DNS:search.example.test")
@@ -223,7 +236,7 @@ struct HTTPDriverSessionTests {
         )
         let endpoint = try #require(URL(string: "https://Search.Example.Test:9200"))
         let delegate = try #require(
-            try HTTPDriverSession(config: config, endpoint: endpoint).urlSession.delegate as? ServerTrustDelegate
+            try trustDelegate(config, endpoint)
         )
         let leaf = try ca.issue("leaf", subjectAltName: "DNS:search.example.test")
         let trust = try TestCertificateAuthority.serverTrust(leafPath: leaf.certPath, dialedHost: "search.example.test")
