@@ -166,4 +166,175 @@ struct SQLStreamReaderTests {
         #expect(statements[0].sql == "INSERT INTO books (title) VALUES ('It\\'s a great book; really!')")
         #expect(statements[1].sql == "SELECT 2")
     }
+
+    // MARK: - Standard syntax pinned at tiny chunk sizes
+
+    @Test("Tagged dollar quotes and positional parameters split the same at every chunk size")
+    func dollarQuotesAndParametersAtTinyChunks() async throws {
+        let script = "CREATE FUNCTION f() RETURNS int AS $fn$ SELECT 1; $fn$ LANGUAGE sql;\nSELECT $1, $2;\n-- c;\nSELECT 3"
+        for chunkSize in [1, 2, 3, 5, 64] {
+            let statements = try await Self.split(Data(script.utf8), chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == [
+                "CREATE FUNCTION f() RETURNS int AS $fn$ SELECT 1; $fn$ LANGUAGE sql",
+                "SELECT $1, $2",
+                "-- c;\nSELECT 3",
+            ])
+        }
+    }
+
+    // MARK: - MySQL syntax
+
+    /// A trigger as mysqldump 8.4.13 writes it with --triggers: the client
+    /// command DELIMITER switches the terminator, and the body's own
+    /// semicolons sit inside a versioned comment.
+    @Test("mysqldump trigger: DELIMITER lines are not statements")
+    func mysqldumpTrigger() async throws {
+        let script = """
+        /*!50003 SET sql_mode              = 'NO_ENGINE_SUBSTITUTION' */ ;
+        DELIMITER ;;
+        /*!50003 CREATE*/ /*!50017 DEFINER=`root`@`localhost`*/ /*!50003 TRIGGER `trg` AFTER INSERT ON `parent` FOR EACH ROW BEGIN
+          INSERT INTO audit (msg) VALUES (CONCAT('inserted; ', NEW.id));
+        END */;;
+        DELIMITER ;
+        /*!50003 SET sql_mode              = @saved_sql_mode */ ;
+
+        """
+        for chunkSize in [1, 2, 3, 7, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .mysql, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == [
+                "/*!50003 SET sql_mode              = 'NO_ENGINE_SUBSTITUTION' */",
+                "/*!50003 CREATE*/ /*!50017 DEFINER=`root`@`localhost`*/ /*!50003 TRIGGER `trg` AFTER INSERT ON `parent` FOR EACH ROW BEGIN\n  INSERT INTO audit (msg) VALUES (CONCAT('inserted; ', NEW.id));\nEND */",
+                "/*!50003 SET sql_mode              = @saved_sql_mode */",
+            ])
+            #expect(statements.map(\.lineNumber) == [1, 3, 7])
+        }
+    }
+
+    /// A routine as mysqldump 8.4.13 writes it with --routines: the body is
+    /// plain SQL, so only the switched terminator keeps it in one piece.
+    @Test("mysqldump routine: semicolons inside the body do not end it")
+    func mysqldumpRoutine() async throws {
+        let script = """
+        DELIMITER ;;
+        CREATE DEFINER=`root`@`localhost` PROCEDURE `p_count`(IN lim INT, OUT n INT)
+        BEGIN
+          SELECT COUNT(*) INTO n FROM bulk WHERE id <= lim;
+          -- comment; with semicolon
+          SET n = n + 0;
+        END ;;
+        DELIMITER ;
+        SELECT 1;
+        """
+        for chunkSize in [1, 2, 3, 7, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .mysql, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == [
+                """
+                CREATE DEFINER=`root`@`localhost` PROCEDURE `p_count`(IN lim INT, OUT n INT)
+                BEGIN
+                  SELECT COUNT(*) INTO n FROM bulk WHERE id <= lim;
+                  -- comment; with semicolon
+                  SET n = n + 0;
+                END
+                """,
+                "SELECT 1",
+            ])
+        }
+    }
+
+    @Test("A multi-character delimiter such as $$ ends statements, in any letter case of DELIMITER")
+    func dollarDelimiter() async throws {
+        let script = "delimiter $$\nCREATE FUNCTION f() RETURNS INT DETERMINISTIC BEGIN RETURN 1; END$$\nSELECT 2$$\nDelimiter ;\nSELECT a$b$c FROM t;\nSELECT 3;"
+        for chunkSize in [1, 2, 3, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .mysql, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == [
+                "CREATE FUNCTION f() RETURNS INT DETERMINISTIC BEGIN RETURN 1; END",
+                "SELECT 2",
+                "SELECT a$b$c FROM t",
+                "SELECT 3",
+            ])
+        }
+    }
+
+    @Test("DELIMITER inside a string or after other text is data, not a command")
+    func delimiterInsideStatementIsData() async throws {
+        let script = "INSERT INTO t VALUES ('a\nDELIMITER ;;\n', 'DELIMITER //');\nSELECT 1 /* x */;"
+        for chunkSize in [1, 3, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .mysql, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == [
+                "INSERT INTO t VALUES ('a\nDELIMITER ;;\n', 'DELIMITER //')",
+                "SELECT 1 /* x */",
+            ])
+        }
+    }
+
+    @Test("Comments before a statement are dropped, and double quotes take backslash escapes")
+    func hashCommentsAndDoubleQuoteEscapes() async throws {
+        let script = "# don't stop; here\nSELECT \"a\\\";b\";\nSELECT 2;"
+        for chunkSize in [1, 2, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .mysql, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == [
+                "SELECT \"a\\\";b\"",
+                "SELECT 2",
+            ])
+        }
+    }
+
+    /// mysqldump without --hex-blob writes BINARY, VARBINARY, BLOB and BIT
+    /// values as raw bytes escaped only for \0 ' " \\ \n \r and \Z, so a
+    /// statement need not be valid UTF-8. Bytes taken from a mysqldump 8.4.13
+    /// dump of a VARBINARY value 0x00FF80C3 and a BIT(8) value b'10101010'.
+    @Test("A raw binary literal that is not UTF-8 is sent as a hex literal with the same bytes")
+    func rawBinaryLiteralBecomesHex() async throws {
+        var script = Data("INSERT INTO `child` VALUES (1,'plain; ok',_binary '".utf8)
+        script.append(contentsOf: [0x5C, 0x30, 0xFF, 0x80, 0xC3])
+        script.append(Data("',_binary '".utf8))
+        script.append(0xAA)
+        script.append(Data("',_binary '".utf8))
+        script.append(contentsOf: [0x5C, 0x5C, 0x5C, 0x27, 0x5C, 0x22, 0x5C, 0x5A, 0x5C, 0x72, 0x5C, 0x6E, 0x27, 0x27, 0x5C, 0x25, 0xFE])
+        script.append(Data("','Tiếng Việt');\nSELECT 2;".utf8))
+        for chunkSize in [1, 2, 3, 64] {
+            let statements = try await Self.split(script, syntax: .mysql, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == [
+                "INSERT INTO `child` VALUES (1,'plain; ok',_binary X'00FF80C3',_binary X'AA',_binary X'5C27221A0D0A275C25FE','Tiếng Việt')",
+                "SELECT 2",
+            ])
+        }
+    }
+
+    @Test("Bytes that are not UTF-8 outside a string literal still fail with their offset")
+    func invalidBytesOutsideLiteral() async throws {
+        var script = Data("SELECT 1;\nSELECT ".utf8)
+        script.append(0xFF)
+        script.append(Data(";".utf8))
+        for syntax in [SQLStreamReader.Syntax.standard, .mysql] {
+            await #expect(throws: SQLStreamError.invalidEncoding(byteOffset: 17)) {
+                _ = try await Self.split(script, syntax: syntax, chunkSize: 4)
+            }
+        }
+    }
+
+    @Test("Standard syntax keeps rejecting a raw binary literal")
+    func standardSyntaxRejectsRawBinary() async throws {
+        var script = Data("INSERT INTO t VALUES ('".utf8)
+        script.append(0xFF)
+        script.append(Data("');".utf8))
+        await #expect(throws: SQLStreamError.invalidEncoding(byteOffset: 23)) {
+            _ = try await Self.split(script, chunkSize: 64)
+        }
+    }
+
+    private static func split(
+        _ data: Data,
+        syntax: SQLStreamReader.Syntax = .standard,
+        chunkSize: Int
+    ) async throws -> [SQLStreamStatement] {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("split_\(UUID().uuidString).sql")
+        try data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var statements: [SQLStreamStatement] = []
+        for try await statement in SQLStreamReader.statements(from: url, syntax: syntax, chunkSize: chunkSize) {
+            statements.append(statement)
+        }
+        return statements
+    }
 }

@@ -236,7 +236,7 @@ public struct ImportSQLSheet: View {
                     transactionStarted = true
                 }
 
-                for try await stmt in SQLStreamReader.statements(from: fileURL) {
+                for try await stmt in SQLStreamReader.statements(from: fileURL, syntax: .init(driver: session.config.driver)) {
                     do {
                         for try await _ in QueryService.execute(stmt.sql, on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
                         localExecuted += 1

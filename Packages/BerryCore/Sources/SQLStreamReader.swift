@@ -1,3 +1,4 @@
+import BerryDriverKit
 import Foundation
 
 public struct SQLStreamStatement: Sendable, Equatable {
@@ -24,412 +25,623 @@ public enum SQLStreamError: Error, LocalizedError, Sendable, Equatable {
 }
 
 public enum SQLStreamReader {
+    /// Lexical rules of the script being split.
+    public enum Syntax: Sendable {
+        /// `;` ends every statement and `$tag$ … $tag$` quotes a function
+        /// body, as in Postgres and SQLite scripts.
+        case standard
+        /// The rules the mysql command-line client applies to a script, which
+        /// mysqldump and mariadb-dump output relies on: the client command
+        /// `DELIMITER` changes the terminator, `#` starts a comment, a
+        /// backslash escapes the next character in either kind of quoted
+        /// string, and `$` is an identifier character, not a quote
+        /// (https://dev.mysql.com/doc/refman/8.4/en/mysql-commands.html,
+        /// https://dev.mysql.com/doc/refman/8.4/en/comments.html,
+        /// https://dev.mysql.com/doc/refman/8.4/en/string-literals.html,
+        /// https://dev.mysql.com/doc/refman/8.4/en/identifiers.html).
+        case mysql
+
+        public init(driver: DriverID) {
+            self = driver == .mysql ? .mysql : .standard
+        }
+    }
+
+    /// The statements of the script at `fileURL`, read `chunkSize` bytes at a
+    /// time as the caller asks for the next statement. A statement is held in
+    /// memory only once its terminator has been read, so the file is never
+    /// read further ahead than the statement being executed.
     public static func statements(
         from fileURL: URL,
+        syntax: Syntax = .standard,
         chunkSize: Int = 65536
-    ) -> AsyncThrowingStream<SQLStreamStatement, any Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task.detached {
-                do {
-                    let handle = try FileHandle(forReadingFrom: fileURL)
-                    defer { try? handle.close() }
+    ) -> SQLStatementSequence {
+        SQLStatementSequence(fileURL: fileURL, syntax: syntax, chunkSize: chunkSize)
+    }
+}
 
-                    var buffer = Data()
-                    var lineNumber = 1
-                    var currentStatementStartLine = 1
-                    var globalByteOffset = 0
-                    var statementStartOffset = 0
-                    var isAtStatementStart = true
+public struct SQLStatementSequence: AsyncSequence, Sendable {
+    public typealias Element = SQLStreamStatement
 
-                    enum ScanState {
-                        case normal
-                        case singleQuote
-                        case doubleQuote
-                        case backtick
-                        case lineComment
-                        case blockComment
-                        case dollarQuote(tag: String)
+    let fileURL: URL
+    let syntax: SQLStreamReader.Syntax
+    let chunkSize: Int
+
+    public func makeAsyncIterator() -> Iterator {
+        Iterator(reader: SQLFileStatementReader(fileURL: fileURL, syntax: syntax, chunkSize: chunkSize))
+    }
+
+    public struct Iterator: AsyncIteratorProtocol {
+        let reader: SQLFileStatementReader
+
+        public mutating func next() async throws -> SQLStreamStatement? {
+            try await reader.next()
+        }
+    }
+}
+
+/// Owns the file handle so reading happens off the caller's actor, which is
+/// the main actor for the import sheets.
+actor SQLFileStatementReader {
+    private let fileURL: URL
+    private let chunkSize: Int
+    private var splitter: SQLScriptSplitter
+    private var handle: FileHandle?
+    private var ready: [SQLStreamStatement] = []
+    private var readyIndex = 0
+    private var reachedEnd = false
+    /// Thrown once the statements split before it have been handed out.
+    private var failure: (any Error)?
+
+    init(fileURL: URL, syntax: SQLStreamReader.Syntax, chunkSize: Int) {
+        self.fileURL = fileURL
+        self.chunkSize = max(1, chunkSize)
+        self.splitter = SQLScriptSplitter(syntax: syntax)
+    }
+
+    deinit {
+        try? handle?.close()
+    }
+
+    func next() throws -> SQLStreamStatement? {
+        while readyIndex == ready.count {
+            if let failure {
+                self.failure = nil
+                throw failure
+            }
+            if reachedEnd { return nil }
+            try Task.checkCancellation()
+            ready.removeAll(keepingCapacity: true)
+            readyIndex = 0
+            do {
+                if handle == nil {
+                    handle = try FileHandle(forReadingFrom: fileURL)
+                }
+                let chunk = try handle?.read(upToCount: chunkSize) ?? Data()
+                if chunk.isEmpty {
+                    reachedEnd = true
+                    try? handle?.close()
+                    handle = nil
+                    try splitter.finish(into: &ready)
+                } else {
+                    try splitter.feed(chunk, into: &ready)
+                }
+            } catch {
+                reachedEnd = true
+                failure = error
+            }
+        }
+        defer { readyIndex += 1 }
+        return ready[readyIndex]
+    }
+}
+
+/// Splits a script into statements as its bytes arrive. Works on bytes
+/// rather than decoded text: every character that ends a token is ASCII, and
+/// no byte of a multi-byte UTF-8 sequence is, so a chunk boundary inside a
+/// character needs no special handling and a statement is decoded only once
+/// it is complete.
+struct SQLScriptSplitter {
+    private enum State: Equatable {
+        case normal
+        case singleQuote
+        case doubleQuote
+        case backtick
+        case lineComment
+        case blockComment
+        case dollarQuote(tag: [UInt8])
+    }
+
+    let syntax: SQLStreamReader.Syntax
+    private var pending: [UInt8] = []
+    /// Absolute offset of `pending[0]` in the file.
+    private var pendingOffset = 0
+    private var statement: [UInt8] = []
+    private var state: State = .normal
+    private var delimiter: [UInt8] = [Byte.semicolon]
+    private var atStatementStart = true
+    /// A comment before a statement's first token, which MySQL syntax does
+    /// not keep, so a `DELIMITER` command after it is still recognized.
+    private var inLeadingComment = false
+    private var lineNumber = 1
+    private var statementLine = 1
+    private var statementOffset = 0
+
+    init(syntax: SQLStreamReader.Syntax) {
+        self.syntax = syntax
+    }
+
+    mutating func feed(_ data: Data, into output: inout [SQLStreamStatement]) throws {
+        pending.append(contentsOf: data)
+        try scan(isFinal: false, into: &output)
+    }
+
+    mutating func finish(into output: inout [SQLStreamStatement]) throws {
+        try scan(isFinal: true, into: &output)
+        try flush(into: &output)
+    }
+
+    private enum Byte {
+        static let semicolon = UInt8(ascii: ";")
+        static let singleQuote = UInt8(ascii: "'")
+        static let doubleQuote = UInt8(ascii: "\"")
+        static let backtick = UInt8(ascii: "`")
+        static let backslash = UInt8(ascii: "\\")
+        static let dash = UInt8(ascii: "-")
+        static let hash = UInt8(ascii: "#")
+        static let slash = UInt8(ascii: "/")
+        static let star = UInt8(ascii: "*")
+        static let bang = UInt8(ascii: "!")
+        static let dollar = UInt8(ascii: "$")
+        static let newline = UInt8(ascii: "\n")
+        static let space = UInt8(ascii: " ")
+        static let tab = UInt8(ascii: "\t")
+        static let underscore = UInt8(ascii: "_")
+
+        static func isWhitespace(_ byte: UInt8) -> Bool {
+            byte == space || byte == tab || byte == newline || (0x0B...0x0D).contains(byte)
+        }
+
+        /// Characters of a dollar-quote tag. Bytes of multi-byte UTF-8
+        /// sequences count as letters, as Postgres allows non-ASCII letters
+        /// in identifiers.
+        static func isTagCharacter(_ byte: UInt8) -> Bool {
+            byte == underscore || byte >= 0x80
+                || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+                || (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte)
+                || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
+        }
+    }
+
+    private static let delimiterCommand = Array("delimiter".utf8)
+
+    /// Consumes as much of `pending` as can be decided without the bytes
+    /// that have not arrived yet; the rest waits for the next chunk.
+    private mutating func scan(isFinal: Bool, into output: inout [SQLStreamStatement]) throws {
+        let bytes = pending
+        let count = bytes.count
+        var index = 0
+
+        /// Whether `bytes` from `index` start with `token`; nil when it cannot
+        /// be decided until more bytes arrive.
+        func hasPrefix(_ token: [UInt8], at index: Int) -> Bool? {
+            for (offset, byte) in token.enumerated() {
+                guard index + offset < count else { return isFinal ? false : nil }
+                if bytes[index + offset] != byte { return false }
+            }
+            return true
+        }
+
+        scanning: while index < count {
+            let byte = bytes[index]
+
+            if atStatementStart && state == .normal {
+                if Byte.isWhitespace(byte) {
+                    if byte == Byte.newline { lineNumber += 1 }
+                    index += 1
+                    continue
+                }
+                guard let isDelimiter = hasPrefix(delimiter, at: index) else { break scanning }
+                if isDelimiter {
+                    index += delimiter.count
+                    continue
+                }
+                if byte == Byte.semicolon {
+                    index += 1
+                    continue
+                }
+                if syntax == .mysql {
+                    switch leadingComment(in: bytes, at: index, isFinal: isFinal) {
+                    case .undecided:
+                        break scanning
+                    case .comment(let length, let newState):
+                        inLeadingComment = true
+                        state = newState
+                        index += length
+                        continue
+                    case .absent:
+                        break
                     }
-
-                    var state: ScanState = .normal
-                    var currentStatementScalars: [UnicodeScalar] = []
-
-                    func flushStatement() {
-                        let str = String(String.UnicodeScalarView(currentStatementScalars))
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !str.isEmpty {
-                            continuation.yield(SQLStreamStatement(
-                                sql: str,
-                                lineNumber: currentStatementStartLine,
-                                byteOffset: statementStartOffset
-                            ))
-                        }
-                        currentStatementScalars.removeAll(keepingCapacity: true)
-                        isAtStatementStart = true
+                    switch delimiterCommand(in: bytes, at: index, isFinal: isFinal) {
+                    case .undecided:
+                        break scanning
+                    case .command(let newDelimiter, let lineEnd):
+                        if let newDelimiter { delimiter = newDelimiter }
+                        index = lineEnd
+                        continue
+                    case .notACommand:
+                        break
                     }
+                }
+                atStatementStart = false
+                statementLine = lineNumber
+                statementOffset = pendingOffset + index
+            }
 
-                    var isEOF = false
-
-                    while true {
-                        try Task.checkCancellation()
-
-                        if !isEOF {
-                            let chunk = try handle.read(upToCount: chunkSize) ?? Data()
-                            if chunk.isEmpty {
-                                isEOF = true
-                            } else {
-                                buffer.append(chunk)
-                            }
-                        }
-
-                        if buffer.isEmpty && isEOF {
-                            break
-                        }
-
-                        var chunkString: String? = nil
-
-                        if let decoded = String(data: buffer, encoding: .utf8) {
-                            chunkString = decoded
-                        } else if !isEOF {
-                            // Check if trailing 1, 2, or 3 bytes are an incomplete UTF-8 sequence
-                            for trailing in 1...min(3, buffer.count) {
-                                let prefixData = buffer.prefix(buffer.count - trailing)
-                                if let decoded = String(data: prefixData, encoding: .utf8) {
-                                    chunkString = decoded
-                                    break
-                                }
-                            }
-                        }
-
-                        guard let validChunkString = chunkString else {
-                            throw SQLStreamError.invalidEncoding(byteOffset: globalByteOffset)
-                        }
-
-                        let scalars = Array(validChunkString.unicodeScalars)
-                        var i = 0
-                        var processedBytes = 0
-                        var shouldBreakForNextChunk = false
-
-                        while i < scalars.count {
-                            let c = scalars[i]
-
-                            // Track statement start position at first non-whitespace character
-                            if isAtStatementStart {
-                                if CharacterSet.whitespacesAndNewlines.contains(c) {
-                                    if c == "\n" { lineNumber += 1 }
-                                    let charBytes = c.utf8.count
-                                    globalByteOffset += charBytes
-                                    processedBytes += charBytes
-                                    i += 1
-                                    continue
-                                }
-                                if c == ";" {
-                                    // Stray / redundant semicolon between statements
-                                    let charBytes = c.utf8.count
-                                    globalByteOffset += charBytes
-                                    processedBytes += charBytes
-                                    i += 1
-                                    continue
-                                }
-                                currentStatementStartLine = lineNumber
-                                statementStartOffset = globalByteOffset
-                                isAtStatementStart = false
-                            }
-
-                            switch state {
-                            case .normal:
-                                if c == "'" {
-                                    state = .singleQuote
-                                    currentStatementScalars.append(c)
-                                    let charBytes = c.utf8.count
-                                    globalByteOffset += charBytes
-                                    processedBytes += charBytes
-                                    i += 1
-                                } else if c == "\"" {
-                                    state = .doubleQuote
-                                    currentStatementScalars.append(c)
-                                    let charBytes = c.utf8.count
-                                    globalByteOffset += charBytes
-                                    processedBytes += charBytes
-                                    i += 1
-                                } else if c == "`" {
-                                    state = .backtick
-                                    currentStatementScalars.append(c)
-                                    let charBytes = c.utf8.count
-                                    globalByteOffset += charBytes
-                                    processedBytes += charBytes
-                                    i += 1
-                                } else if c == "-" {
-                                    if i + 1 < scalars.count {
-                                        if scalars[i + 1] == "-" {
-                                            state = .lineComment
-                                            currentStatementScalars.append(c)
-                                            currentStatementScalars.append(scalars[i + 1])
-                                            let twoBytes = c.utf8.count + scalars[i + 1].utf8.count
-                                            globalByteOffset += twoBytes
-                                            processedBytes += twoBytes
-                                            i += 2
-                                        } else {
-                                            currentStatementScalars.append(c)
-                                            let charBytes = c.utf8.count
-                                            globalByteOffset += charBytes
-                                            processedBytes += charBytes
-                                            i += 1
-                                        }
-                                    } else {
-                                        if !isEOF {
-                                            shouldBreakForNextChunk = true
-                                            break
-                                        } else {
-                                            currentStatementScalars.append(c)
-                                            let charBytes = c.utf8.count
-                                            globalByteOffset += charBytes
-                                            processedBytes += charBytes
-                                            i += 1
-                                        }
-                                    }
-                                } else if c == "/" {
-                                    if i + 1 < scalars.count {
-                                        if scalars[i + 1] == "*" {
-                                            state = .blockComment
-                                            currentStatementScalars.append(c)
-                                            currentStatementScalars.append(scalars[i + 1])
-                                            let twoBytes = c.utf8.count + scalars[i + 1].utf8.count
-                                            globalByteOffset += twoBytes
-                                            processedBytes += twoBytes
-                                            i += 2
-                                        } else {
-                                            currentStatementScalars.append(c)
-                                            let charBytes = c.utf8.count
-                                            globalByteOffset += charBytes
-                                            processedBytes += charBytes
-                                            i += 1
-                                        }
-                                    } else {
-                                        if !isEOF {
-                                            shouldBreakForNextChunk = true
-                                            break
-                                        } else {
-                                            currentStatementScalars.append(c)
-                                            let charBytes = c.utf8.count
-                                            globalByteOffset += charBytes
-                                            processedBytes += charBytes
-                                            i += 1
-                                        }
-                                    }
-                                } else if c == "$" {
-                                    var j = i + 1
-                                    while j < scalars.count && (scalars[j] == "_" || CharacterSet.alphanumerics.contains(scalars[j])) {
-                                        j += 1
-                                    }
-                                    if j < scalars.count {
-                                        if scalars[j] == "$" {
-                                            let tag = String(String.UnicodeScalarView(scalars[i...j]))
-                                            state = .dollarQuote(tag: tag)
-                                            var tagBytes = 0
-                                            for k in i...j {
-                                                currentStatementScalars.append(scalars[k])
-                                                tagBytes += scalars[k].utf8.count
-                                            }
-                                            globalByteOffset += tagBytes
-                                            processedBytes += tagBytes
-                                            i = j + 1
-                                        } else {
-                                            currentStatementScalars.append(c)
-                                            let charBytes = c.utf8.count
-                                            globalByteOffset += charBytes
-                                            processedBytes += charBytes
-                                            i += 1
-                                        }
-                                    } else {
-                                        if !isEOF {
-                                            shouldBreakForNextChunk = true
-                                            break
-                                        } else {
-                                            currentStatementScalars.append(c)
-                                            let charBytes = c.utf8.count
-                                            globalByteOffset += charBytes
-                                            processedBytes += charBytes
-                                            i += 1
-                                        }
-                                    }
-                                } else if c == ";" {
-                                    let charBytes = c.utf8.count
-                                    globalByteOffset += charBytes
-                                    processedBytes += charBytes
-                                    i += 1
-                                    flushStatement()
-                                } else {
-                                    if c == "\n" { lineNumber += 1 }
-                                    currentStatementScalars.append(c)
-                                    let charBytes = c.utf8.count
-                                    globalByteOffset += charBytes
-                                    processedBytes += charBytes
-                                    i += 1
-                                }
-
-                            case .singleQuote:
-                                if c == "\\" {
-                                    if i + 1 < scalars.count {
-                                        currentStatementScalars.append(c)
-                                        currentStatementScalars.append(scalars[i + 1])
-                                        if scalars[i + 1] == "\n" { lineNumber += 1 }
-                                        let twoBytes = c.utf8.count + scalars[i + 1].utf8.count
-                                        globalByteOffset += twoBytes
-                                        processedBytes += twoBytes
-                                        i += 2
-                                    } else {
-                                        if !isEOF {
-                                            shouldBreakForNextChunk = true
-                                            break
-                                        } else {
-                                            currentStatementScalars.append(c)
-                                            let charBytes = c.utf8.count
-                                            globalByteOffset += charBytes
-                                            processedBytes += charBytes
-                                            i += 1
-                                        }
-                                    }
-                                } else if c == "'" {
-                                    if i + 1 < scalars.count {
-                                        if scalars[i + 1] == "'" {
-                                            currentStatementScalars.append(c)
-                                            currentStatementScalars.append(scalars[i + 1])
-                                            let twoBytes = c.utf8.count + scalars[i + 1].utf8.count
-                                            globalByteOffset += twoBytes
-                                            processedBytes += twoBytes
-                                            i += 2
-                                        } else {
-                                            currentStatementScalars.append(c)
-                                            let charBytes = c.utf8.count
-                                            globalByteOffset += charBytes
-                                            processedBytes += charBytes
-                                            i += 1
-                                            state = .normal
-                                        }
-                                    } else {
-                                        if !isEOF {
-                                            shouldBreakForNextChunk = true
-                                            break
-                                        } else {
-                                            currentStatementScalars.append(c)
-                                            let charBytes = c.utf8.count
-                                            globalByteOffset += charBytes
-                                            processedBytes += charBytes
-                                            i += 1
-                                            state = .normal
-                                        }
-                                    }
-                                } else {
-                                    if c == "\n" { lineNumber += 1 }
-                                    currentStatementScalars.append(c)
-                                    let charBytes = c.utf8.count
-                                    globalByteOffset += charBytes
-                                    processedBytes += charBytes
-                                    i += 1
-                                }
-
-                            case .doubleQuote:
-                                if c == "\n" { lineNumber += 1 }
-                                currentStatementScalars.append(c)
-                                let charBytes = c.utf8.count
-                                globalByteOffset += charBytes
-                                processedBytes += charBytes
-                                i += 1
-                                if c == "\"" { state = .normal }
-
-                            case .backtick:
-                                if c == "\n" { lineNumber += 1 }
-                                currentStatementScalars.append(c)
-                                let charBytes = c.utf8.count
-                                globalByteOffset += charBytes
-                                processedBytes += charBytes
-                                i += 1
-                                if c == "`" { state = .normal }
-
-                            case .lineComment:
-                                if c == "\n" { lineNumber += 1 }
-                                currentStatementScalars.append(c)
-                                let charBytes = c.utf8.count
-                                globalByteOffset += charBytes
-                                processedBytes += charBytes
-                                i += 1
-                                if c == "\n" { state = .normal }
-
-                            case .blockComment:
-                                if c == "*" {
-                                    if i + 1 < scalars.count {
-                                        if scalars[i + 1] == "/" {
-                                            currentStatementScalars.append(c)
-                                            currentStatementScalars.append(scalars[i + 1])
-                                            let twoBytes = c.utf8.count + scalars[i + 1].utf8.count
-                                            globalByteOffset += twoBytes
-                                            processedBytes += twoBytes
-                                            i += 2
-                                            state = .normal
-                                        } else {
-                                            currentStatementScalars.append(c)
-                                            let charBytes = c.utf8.count
-                                            globalByteOffset += charBytes
-                                            processedBytes += charBytes
-                                            i += 1
-                                        }
-                                    } else {
-                                        if !isEOF {
-                                            shouldBreakForNextChunk = true
-                                            break
-                                        } else {
-                                            currentStatementScalars.append(c)
-                                            let charBytes = c.utf8.count
-                                            globalByteOffset += charBytes
-                                            processedBytes += charBytes
-                                            i += 1
-                                        }
-                                    }
-                                } else {
-                                    if c == "\n" { lineNumber += 1 }
-                                    currentStatementScalars.append(c)
-                                    let charBytes = c.utf8.count
-                                    globalByteOffset += charBytes
-                                    processedBytes += charBytes
-                                    i += 1
-                                }
-
-                            case .dollarQuote(let tag):
-                                if c == "\n" { lineNumber += 1 }
-                                currentStatementScalars.append(c)
-                                let charBytes = c.utf8.count
-                                globalByteOffset += charBytes
-                                processedBytes += charBytes
-                                i += 1
-                                if c == "$" {
-                                    let tagScalars = Array(tag.unicodeScalars)
-                                    let tagLen = tagScalars.count
-                                    if currentStatementScalars.count >= tagLen {
-                                        let slice = Array(currentStatementScalars.suffix(tagLen))
-                                        if slice == tagScalars {
-                                            state = .normal
-                                        }
-                                    }
-                                }
-                            }
-
-                            if shouldBreakForNextChunk {
-                                break
-                            }
-                        }
-
-                        if processedBytes > 0 {
-                            buffer.removeSubrange(0..<processedBytes)
-                        }
+            switch state {
+            case .normal:
+                if syntax == .mysql && delimiter != [Byte.semicolon] {
+                    guard let isDelimiter = hasPrefix(delimiter, at: index) else { break scanning }
+                    if isDelimiter {
+                        index += delimiter.count
+                        try flush(into: &output)
+                        continue
                     }
-                    flushStatement()
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
+                } else if byte == Byte.semicolon {
+                    index += 1
+                    try flush(into: &output)
+                    continue
+                }
+                switch byte {
+                case Byte.singleQuote:
+                    state = .singleQuote
+                case Byte.doubleQuote:
+                    state = .doubleQuote
+                case Byte.backtick:
+                    state = .backtick
+                case Byte.hash where syntax == .mysql:
+                    state = .lineComment
+                case Byte.dash, Byte.slash:
+                    guard index + 1 < count else {
+                        if isFinal { break }
+                        break scanning
+                    }
+                    let follower = bytes[index + 1]
+                    if byte == Byte.dash && follower == Byte.dash {
+                        state = .lineComment
+                    } else if byte == Byte.slash && follower == Byte.star {
+                        state = .blockComment
+                    } else {
+                        break
+                    }
+                    statement.append(contentsOf: [byte, follower])
+                    index += 2
+                    continue
+                case Byte.dollar where syntax == .standard:
+                    var end = index + 1
+                    while end < count && Byte.isTagCharacter(bytes[end]) { end += 1 }
+                    if end == count && !isFinal { break scanning }
+                    if end < count && bytes[end] == Byte.dollar {
+                        let tag = Array(bytes[index...end])
+                        statement.append(contentsOf: tag)
+                        state = .dollarQuote(tag: tag)
+                        index = end + 1
+                        continue
+                    }
+                default:
+                    break
+                }
+                append(byte)
+                index += 1
+
+            case .singleQuote, .doubleQuote:
+                let quote = state == .singleQuote ? Byte.singleQuote : Byte.doubleQuote
+                // Standard syntax gives a backslash this meaning only in
+                // single quotes, as releases before MySQL syntax existed did.
+                let escapes = state == .singleQuote || syntax == .mysql
+                if escapes && byte == Byte.backslash {
+                    guard index + 1 < count else {
+                        if isFinal {
+                            append(byte)
+                            index += 1
+                            continue
+                        }
+                        break scanning
+                    }
+                    append(byte)
+                    append(bytes[index + 1])
+                    index += 2
+                    continue
+                }
+                append(byte)
+                index += 1
+                if byte == quote { state = .normal }
+
+            case .backtick:
+                append(byte)
+                index += 1
+                if byte == Byte.backtick { state = .normal }
+
+            case .lineComment:
+                if !inLeadingComment { append(byte) } else if byte == Byte.newline { lineNumber += 1 }
+                index += 1
+                if byte == Byte.newline { endComment() }
+
+            case .blockComment:
+                if byte == Byte.star {
+                    guard index + 1 < count else {
+                        if isFinal {
+                            if !inLeadingComment { append(byte) }
+                            index += 1
+                            continue
+                        }
+                        break scanning
+                    }
+                    if bytes[index + 1] == Byte.slash {
+                        if !inLeadingComment { statement.append(contentsOf: [Byte.star, Byte.slash]) }
+                        index += 2
+                        endComment()
+                        continue
+                    }
+                }
+                if !inLeadingComment { append(byte) } else if byte == Byte.newline { lineNumber += 1 }
+                index += 1
+
+            case .dollarQuote(let tag):
+                append(byte)
+                index += 1
+                if byte == Byte.dollar && statement.count >= tag.count && statement.suffix(tag.count).elementsEqual(tag) {
+                    state = .normal
                 }
             }
-            continuation.onTermination = { @Sendable _ in task.cancel() }
+        }
+
+        pendingOffset += index
+        pending.removeFirst(index)
+    }
+
+    private mutating func append(_ byte: UInt8) {
+        if byte == Byte.newline { lineNumber += 1 }
+        statement.append(byte)
+    }
+
+    private mutating func endComment() {
+        state = .normal
+        inLeadingComment = false
+    }
+
+    private enum LeadingComment {
+        case absent
+        case undecided
+        case comment(length: Int, state: State)
+    }
+
+    /// A comment that starts at `index` and would be dropped by the mysql
+    /// client. `/*!` and `/*M!` comments are kept: MySQL and MariaDB run
+    /// their contents.
+    private func leadingComment(in bytes: [UInt8], at index: Int, isFinal: Bool) -> LeadingComment {
+        let byte = bytes[index]
+        if byte == Byte.hash { return .comment(length: 1, state: .lineComment) }
+        guard byte == Byte.dash || byte == Byte.slash else { return .absent }
+        guard index + 2 < bytes.count else { return isFinal ? .absent : .undecided }
+        let follower = bytes[index + 1]
+        if byte == Byte.dash && follower == Byte.dash {
+            return .comment(length: 2, state: .lineComment)
+        }
+        if byte == Byte.slash && follower == Byte.star {
+            let third = bytes[index + 2]
+            if third == Byte.bang { return .absent }
+            if third == UInt8(ascii: "M") {
+                guard index + 3 < bytes.count else { return isFinal ? .absent : .undecided }
+                if bytes[index + 3] == Byte.bang { return .absent }
+            }
+            return .comment(length: 2, state: .blockComment)
+        }
+        return .absent
+    }
+
+    private enum DelimiterCommand {
+        case notACommand
+        case undecided
+        /// The new delimiter, nil when the line names none, and the index of
+        /// the line's end.
+        case command(delimiter: [UInt8]?, lineEnd: Int)
+    }
+
+    /// The mysql client command `DELIMITER <string>`, which is never sent to
+    /// the server. The client reads it only where a statement starts and
+    /// takes the rest of the line as its argument.
+    private func delimiterCommand(in bytes: [UInt8], at index: Int, isFinal: Bool) -> DelimiterCommand {
+        let keyword = Self.delimiterCommand
+        guard index + keyword.count < bytes.count else {
+            if isFinal { return .notACommand }
+            // Undecided only while what has arrived could still be the keyword.
+            for (offset, byte) in bytes[index...].enumerated() where byte | 0x20 != keyword[min(offset, keyword.count - 1)] {
+                return .notACommand
+            }
+            return .undecided
+        }
+        for (offset, letter) in keyword.enumerated() where bytes[index + offset] | 0x20 != letter {
+            return .notACommand
+        }
+        let separator = bytes[index + keyword.count]
+        guard separator == Byte.space || separator == Byte.tab else { return .notACommand }
+        guard let lineEnd = bytes[index...].firstIndex(of: Byte.newline) ?? (isFinal ? bytes.count : nil) else {
+            return .undecided
+        }
+        let argument = bytes[(index + keyword.count)..<lineEnd]
+        let token = argument
+            .drop(while: Byte.isWhitespace)
+            .prefix(while: { !Byte.isWhitespace($0) })
+        return .command(delimiter: token.isEmpty ? nil : Array(token), lineEnd: lineEnd)
+    }
+
+    private mutating func flush(into output: inout [SQLStreamStatement]) throws {
+        defer {
+            statement.removeAll(keepingCapacity: true)
+            atStatementStart = true
+            state = .normal
+            inLeadingComment = false
+        }
+        guard !atStatementStart else { return }
+        var end = statement.count
+        while end > 0 && Byte.isWhitespace(statement[end - 1]) { end -= 1 }
+        guard end > 0 else { return }
+        let bytes = statement[..<end]
+        let sql: String
+        if let decoded = String(validating: bytes, as: UTF8.self) {
+            sql = decoded
+        } else if syntax == .mysql {
+            do {
+                sql = try MySQLBinaryLiterals.hexEncodingInvalidLiterals(Array(bytes))
+            } catch SQLStreamError.invalidEncoding(let byteOffset) {
+                throw SQLStreamError.invalidEncoding(byteOffset: statementOffset + byteOffset)
+            }
+        } else {
+            throw SQLStreamError.invalidEncoding(byteOffset: statementOffset + (MySQLBinaryLiterals.firstInvalidUTF8Index(bytes) ?? 0))
+        }
+        output.append(SQLStreamStatement(sql: sql, lineNumber: statementLine, byteOffset: statementOffset))
+    }
+}
+
+/// mysqldump and mariadb-dump write BINARY, VARBINARY, BLOB and BIT values
+/// as raw bytes inside a quoted literal unless run with `--hex-blob`, so a
+/// statement need not be valid UTF-8. Observed with mysqldump 8.4.13 and
+/// mariadb-dump 11.8.10: a VARBINARY value 0x00FF80C3 is written as
+/// `_binary '\0` followed by the bytes FF 80 C3. A Swift string cannot carry
+/// those bytes, so each such literal is rewritten as a hexadecimal literal
+/// holding the same bytes, which both servers accept after the `_binary`
+/// introducer too (verified with `SELECT HEX(_binary X'00FF5C')` on MySQL
+/// 8.4.13 and MariaDB 11.8.10).
+enum MySQLBinaryLiterals {
+    /// `statement` with every quoted literal that is not valid UTF-8 written
+    /// as `X'…'`. Throws `invalidEncoding` with the statement-relative offset
+    /// when bytes outside a literal are not valid UTF-8.
+    static func hexEncodingInvalidLiterals(_ statement: [UInt8]) throws -> String {
+        var output: [UInt8] = []
+        output.reserveCapacity(statement.count * 2)
+        let count = statement.count
+        var index = 0
+        var runStart = 0
+
+        func appendRun(upTo end: Int) throws {
+            let run = statement[runStart..<end]
+            if let invalid = firstInvalidUTF8Index(run) {
+                throw SQLStreamError.invalidEncoding(byteOffset: runStart + invalid)
+            }
+            output.append(contentsOf: run)
+        }
+
+        while index < count {
+            let byte = statement[index]
+            switch byte {
+            case UInt8(ascii: "'"), UInt8(ascii: "\""):
+                let end = literalEnd(statement, openingAt: index)
+                let content = statement[(index + 1)..<min(end, count)]
+                if end < count, firstInvalidUTF8Index(content) != nil {
+                    try appendRun(upTo: index)
+                    output.append(contentsOf: Array("X'".utf8))
+                    for value in unescaped(content, quote: byte) {
+                        output.append(hexDigits[Int(value >> 4)])
+                        output.append(hexDigits[Int(value & 0x0F)])
+                    }
+                    output.append(UInt8(ascii: "'"))
+                    runStart = end + 1
+                }
+                index = end + 1
+            case UInt8(ascii: "`"):
+                index = (statement[(index + 1)...].firstIndex(of: byte) ?? count) + 1
+            case UInt8(ascii: "#"):
+                index = (statement[index...].firstIndex(of: UInt8(ascii: "\n")) ?? count) + 1
+            case UInt8(ascii: "-") where index + 1 < count && statement[index + 1] == UInt8(ascii: "-"):
+                index = (statement[index...].firstIndex(of: UInt8(ascii: "\n")) ?? count) + 1
+            case UInt8(ascii: "/") where index + 1 < count && statement[index + 1] == UInt8(ascii: "*"):
+                var end = index + 2
+                while end + 1 < count && !(statement[end] == UInt8(ascii: "*") && statement[end + 1] == UInt8(ascii: "/")) {
+                    end += 1
+                }
+                index = end + 2
+            default:
+                index += 1
+            }
+        }
+        try appendRun(upTo: count)
+        return String(decoding: output, as: UTF8.self)
+    }
+
+    private static let hexDigits = Array("0123456789ABCDEF".utf8)
+
+    /// Index of the quote that closes the literal opened at `start`, or
+    /// `statement.count` when it is never closed. A doubled quote and a
+    /// backslash-escaped character stay inside the literal.
+    private static func literalEnd(_ statement: [UInt8], openingAt start: Int) -> Int {
+        let quote = statement[start]
+        var index = start + 1
+        while index < statement.count {
+            let byte = statement[index]
+            if byte == UInt8(ascii: "\\") {
+                index += 2
+            } else if byte == quote {
+                if index + 1 < statement.count && statement[index + 1] == quote {
+                    index += 2
+                } else {
+                    return index
+                }
+            } else {
+                index += 1
+            }
+        }
+        return statement.count
+    }
+
+    /// The bytes a literal's content stands for, per the escape sequences
+    /// in https://dev.mysql.com/doc/refman/8.4/en/string-literals.html:
+    /// `\%` and `\_` keep their backslash, and any other escaped character
+    /// stands for itself.
+    private static func unescaped(_ content: ArraySlice<UInt8>, quote: UInt8) -> [UInt8] {
+        var result: [UInt8] = []
+        result.reserveCapacity(content.count)
+        var index = content.startIndex
+        while index < content.endIndex {
+            let byte = content[index]
+            if byte == UInt8(ascii: "\\") && index + 1 < content.endIndex {
+                let escaped = content[index + 1]
+                switch escaped {
+                case UInt8(ascii: "0"): result.append(0x00)
+                case UInt8(ascii: "b"): result.append(0x08)
+                case UInt8(ascii: "n"): result.append(0x0A)
+                case UInt8(ascii: "r"): result.append(0x0D)
+                case UInt8(ascii: "t"): result.append(0x09)
+                case UInt8(ascii: "Z"): result.append(0x1A)
+                case UInt8(ascii: "%"), UInt8(ascii: "_"): result.append(contentsOf: [byte, escaped])
+                default: result.append(escaped)
+                }
+                index += 2
+            } else if byte == quote && index + 1 < content.endIndex && content[index + 1] == quote {
+                result.append(quote)
+                index += 2
+            } else {
+                result.append(byte)
+                index += 1
+            }
+        }
+        return result
+    }
+
+    /// Offset, from the start of `bytes`, of the first byte that does not
+    /// begin a valid UTF-8 sequence; nil when all of `bytes` is valid.
+    static func firstInvalidUTF8Index(_ bytes: ArraySlice<UInt8>) -> Int? {
+        var iterator = bytes.makeIterator()
+        var parser = Unicode.UTF8.ForwardParser()
+        var offset = 0
+        while true {
+            switch parser.parseScalar(from: &iterator) {
+            case .valid(let scalar):
+                offset += scalar.count
+            case .emptyInput:
+                return nil
+            case .error:
+                return offset
+            }
         }
     }
 }
