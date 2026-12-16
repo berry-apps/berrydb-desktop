@@ -167,6 +167,29 @@ struct HTTPDriverSessionTests {
         #expect(answer(delegate, host: "search.example.test", port: 9200, trust: trusted).disposition == .useCredential)
         #expect(answer(delegate, host: "search.example.test", port: 9200, trust: untrusted).disposition == .cancelAuthenticationChallenge)
     }
+
+    /// A real handshake through URLSession, so the delegate is shown to be
+    /// asked for the endpoint it was made for.
+    @Test("A request succeeds only against a server with a certificate from the CA file")
+    func requestUsesCAFile() async throws {
+        let ca = try TestCertificateAuthority()
+        let other = try TestCertificateAuthority()
+        defer { ca.remove(); other.remove() }
+        func status(_ issuer: TestCertificateAuthority) async throws -> Int? {
+            let leaf = try issuer.issue("localhost", subjectAltName: "DNS:localhost")
+            let server = try TestTLSServer(certPath: leaf.certPath, keyPath: leaf.keyPath, http: true)
+            defer { server.stop() }
+            let endpoint = try #require(URL(string: "https://localhost:\(server.port)/"))
+            let config = ConnectionConfig(
+                driver: .elasticsearch, name: "es", host: "localhost", port: server.port, tlsMode: .verifyFull, caCertPath: ca.caPath
+            )
+            let session = try HTTPDriverSession(config: config, endpoint: endpoint)
+            let response = try? await session.data(for: URLRequest(url: endpoint)).1
+            return (response as? HTTPURLResponse)?.statusCode
+        }
+        #expect(try await status(ca) == 200)
+        #expect(try await status(other) == nil)
+    }
 }
 
 private final class Outcome: @unchecked Sendable {

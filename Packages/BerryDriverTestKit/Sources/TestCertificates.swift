@@ -75,16 +75,18 @@ public struct TestCertificateError: Error, CustomStringConvertible {
 
 /// `openssl s_server` presenting one certificate on a free port of
 /// 127.0.0.1, for tests that need a real TLS handshake. It answers every
-/// connection, one after another, until `stop()`.
+/// connection, one after another, until `stop()`; with `http` each one gets
+/// an HTTP 200 status page (`-www`).
 public final class TestTLSServer: @unchecked Sendable {
     public let port: Int
     private let process: Process
 
-    public init(certPath: String, keyPath: String) throws {
+    public init(certPath: String, keyPath: String, http: Bool = false) throws {
         port = try Self.freePort()
         process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
         process.arguments = ["s_server", "-accept", String(port), "-cert", certPath, "-key", keyPath, "-quiet"]
+            + (http ? ["-www"] : [])
         process.standardInput = Pipe()
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
