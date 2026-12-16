@@ -133,7 +133,7 @@ public struct MCPConnectionFactories: Sendable {
         guard let host = config.host else { throw DriverError.connectionFailed("Missing host") }
         let tunnel = try await SSHTunnel.open(ssh, targetHost: host, targetPort: config.port ?? defaultPort(config.driver))
         return MCPTunnelEndpoint(
-            config: config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort),
+            config: config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort, socketPath: tunnel.localSocketPath),
             close: { await tunnel.close() }
         )
     }

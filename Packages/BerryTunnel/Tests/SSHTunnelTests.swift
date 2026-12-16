@@ -49,6 +49,31 @@ struct SSHTunnelTests {
         await conn.close()
     }
 
+    @Test func forwardsPostgresThroughTunnelSocket() async throws {
+        let tunnel = try await SSHTunnel.open(
+            makeSSHConfig(),
+            targetHost: "postgres16",
+            targetPort: 5432,
+            knownHosts: makeIsolatedKnownHosts()
+        )
+        let pg = TestServer.postgres!
+        let conn = try await PostgresDriverConnection(config: ConnectionConfig(
+            driver: .postgres,
+            name: "via-tunnel",
+            host: "postgres16",
+            port: 5432,
+            username: pg.username,
+            password: pg.password,
+            database: pg.database
+        ).replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort, socketPath: tunnel.localSocketPath))
+        let harness = DriverConformance { conn }
+        let result = try await harness.drain(conn.execute("SELECT 1"))
+        #expect(result.rows == [[.int(1)]])
+        await conn.close()
+        await tunnel.close()
+        #expect(!FileManager.default.fileExists(atPath: tunnel.localSocketPath))
+    }
+
     @Test func streamsLargeResultThroughTunnel() async throws {
         // Bidirectional glue + backpressure under real load (10k rows).
         let tunnel = try await SSHTunnel.open(

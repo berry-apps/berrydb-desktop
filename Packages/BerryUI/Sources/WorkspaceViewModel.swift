@@ -3526,7 +3526,7 @@ public final class WorkspaceViewModel {
         }
         let targetPort = config.port ?? (config.driver == .qdrant ? 6333 : config.driver == .elasticsearch ? 9200 : 27017)
         let tunnel = try await SSHTunnel.open(ssh, targetHost: targetHost, targetPort: targetPort)
-        return (config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort), tunnel)
+        return (config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort, socketPath: tunnel.localSocketPath), tunnel)
     }
 
     /// Read-path failure when no key-value session is active — separate from
@@ -3623,7 +3623,7 @@ public final class WorkspaceViewModel {
         }
         let targetPort = config.port ?? 6379
         let tunnel = try await SSHTunnel.open(ssh, targetHost: targetHost, targetPort: targetPort)
-        return (config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort), tunnel)
+        return (config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort, socketPath: tunnel.localSocketPath), tunnel)
     }
 
  // MARK: - Key-value: browse & write

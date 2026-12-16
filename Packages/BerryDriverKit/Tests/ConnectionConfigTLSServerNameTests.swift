@@ -106,3 +106,16 @@ struct ConnectionConfigTLSServerNameTests {
         }
     }
 }
+
+@Suite("ConnectionConfig tunnel socket")
+struct ConnectionConfigTunnelSocketTests {
+    @Test("The tunnel's socket path travels with every copy of a tunneled config")
+    func socketPathIsKept() {
+        let profile = ConnectionConfig(driver: .postgres, name: "pg", host: "db.example.test", port: 5432, tlsMode: .verifyFull)
+        #expect(profile.tunnelSocketPath == nil)
+        let tunneled = profile.replacingEndpoint(host: "127.0.0.1", port: 6000, socketPath: "/tmp/bt/s")
+        #expect(tunneled.tunnelSocketPath == "/tmp/bt/s")
+        #expect(tunneled.withDatabase("other").tunnelSocketPath == "/tmp/bt/s")
+        #expect(tunneled.withApplicationName("BerryDB").tunnelSocketPath == "/tmp/bt/s")
+    }
+}

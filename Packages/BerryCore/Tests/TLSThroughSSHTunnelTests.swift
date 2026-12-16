@@ -111,7 +111,7 @@ struct TLSThroughSSHTunnelTests {
         let config = ConnectionConfig(
             driver: .redis, name: "valkey", host: host, port: 6379,
             tlsMode: .verifyFull, caCertPath: caCertPath, ssh: ssh
-        ).replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort)
+        ).replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort, socketPath: tunnel.localSocketPath)
         do {
             let connection = try await RedisDriver().connect(config)
             defer { Task { await connection.close() } }
