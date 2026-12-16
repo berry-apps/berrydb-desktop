@@ -123,4 +123,15 @@ struct MySQLClientIdentityTests {
         )
         #expect(tls == nil)
     }
+
+    @Test("Opening a connection with a missing client certificate fails before dialing")
+    func connectFailsBeforeDialing() async throws {
+        let missing = NSTemporaryDirectory() + "berry_missing_\(UUID().uuidString).pem"
+        do {
+            _ = try await MySQLDriverConnection(config: config(.require, cert: missing, key: missing))
+            Issue.record("the connection should fail")
+        } catch DriverError.connectionFailed(let detail) {
+            #expect(detail.hasPrefix("Could not read the client certificate file \(missing)"))
+        }
+    }
 }
