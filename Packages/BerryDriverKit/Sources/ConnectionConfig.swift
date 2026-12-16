@@ -191,7 +191,10 @@ public struct ConnectionConfig: Sendable {
     /// IdentityVerification.swift). Through an SSH tunnel that address is
     /// 127.0.0.1, so when the driver checks the host name of an IP host
     /// through a tunnel this throws: a certificate listing 127.0.0.1 would
-    /// pass for any server.
+    /// pass for any server. SwiftNIO SSL compares a certificate's IP
+    /// addresses with the socket address even when a name is set, so a
+    /// trusted certificate that lists 127.0.0.1 still passes through a
+    /// tunnel whatever the name.
     public func sniServerName(checksHostName: Bool) throws -> String? {
         guard let name = certificateHostName, !name.isEmpty else { return nil }
         guard Self.isIPAddress(name) else { return name }

@@ -50,11 +50,13 @@ final class MongoSocketTransport: MongoTransport, @unchecked Sendable {
     /// `sec_protocol_options_set_tls_server_name` replaces the name taken
     /// from the endpoint for both SNI and the certificate check
     /// (https://developer.apple.com/documentation/security/sec_protocol_options_set_tls_server_name(_:_:)).
-    /// Observed on macOS 27.2 against openssl s_server: with the endpoint
-    /// 127.0.0.1 and the name db.example.test, the client sent SNI
-    /// db.example.test and evaluated trust for that name; with the name
-    /// 10.0.0.5 it sent no SNI, as RFC 6066 requires for an address, and
-    /// accepted only a certificate listing IP address 10.0.0.5.
+    /// Observed on macOS 27.2 against openssl s_server on 127.0.0.1: with
+    /// the name db.example.test the client sent that name as SNI and
+    /// evaluated trust with the SSL policy for it; with the name 10.0.0.5
+    /// the server saw no SNI, which RFC 6066 rules out for an address, and
+    /// the policy was for 10.0.0.5. SecTrust with the SSL policy for
+    /// 10.0.0.5 accepted a certificate listing IP address 10.0.0.5 and
+    /// rejected it for 10.0.0.6 and 127.0.0.1.
     static func parameters(useTLS: Bool, serverName: String?) -> NWParameters {
         guard useTLS else { return .tcp }
         guard let serverName else { return .tls }

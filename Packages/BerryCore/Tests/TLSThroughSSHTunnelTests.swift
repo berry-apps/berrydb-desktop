@@ -87,7 +87,8 @@ struct TLSThroughSSHTunnelTests {
         let message = await failure(profile(driver, host: "\(driver.rawValue)-alias", port: port, caCertPath: caPath))
         print("TLSNAME \(driver.rawValue) wrong host: \(message ?? "connected")")
         let text = try #require(message)
-        #expect(text.contains("\(driver.rawValue)-alias"))
+        #expect(text.contains("failedToValidateHostname"))
+        #expect(text.contains("Couldn't find \(driver.rawValue)-alias in certificate"))
     }
 
     @Test("SQL drivers refuse a server whose CA is not trusted", arguments: [DriverID.postgres, .mysql])
