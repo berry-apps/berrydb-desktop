@@ -97,7 +97,7 @@ private final class PreludeHandler: ChannelInboundHandler, RemovableChannelHandl
 
     func channelActive(context: ChannelHandlerContext) {
         if case .mysql = prelude {
-            context.writeAndFlush(wrapOutboundOut(Self.mysqlGreeting(allocator: context.channel.allocator)), promise: nil)
+            context.writeAndFlush(wrapOutboundOut(mysqlGreeting(allocator: context.channel.allocator, offersTLS: true)), promise: nil)
         }
         context.fireChannelActive()
         if expected == 0 { startTLS(context: context) }
@@ -128,39 +128,6 @@ private final class PreludeHandler: ChannelInboundHandler, RemovableChannelHandl
             context.fireChannelRead(wrapInboundOut(buffered))
         }
         context.pipeline.syncOperations.removeHandler(self, promise: nil)
-    }
-
-    /// A protocol 10 handshake with CLIENT_PROTOCOL_41, CLIENT_SSL,
-    /// CLIENT_SECURE_CONNECTION, CLIENT_LONG_PASSWORD and CLIENT_PLUGIN_AUTH
-    /// for mysql_native_password, the fields MySQLNIO 1.9.1 reads before it
-    /// asks for TLS (MySQLProtocol+HandshakeV10.swift); without a plugin
-    /// name it stops with "Unsupported auth plugin name".
-    static func mysqlGreeting(allocator: ByteBufferAllocator) -> ByteBuffer {
-        var payload = allocator.buffer(capacity: 64)
-        payload.writeInteger(UInt8(10))
-        payload.writeString("8.0.0")
-        payload.writeInteger(UInt8(0))
-        payload.writeInteger(UInt32(1), endianness: .little)
-        payload.writeRepeatingByte(0x61, count: 8)
-        payload.writeInteger(UInt8(0))
-        payload.writeInteger(UInt16(0x8A01), endianness: .little)
-        payload.writeInteger(UInt8(0x21))
-        payload.writeInteger(UInt16(0x0002), endianness: .little)
-        payload.writeInteger(UInt16(0x0008), endianness: .little)
-        payload.writeInteger(UInt8(21))
-        payload.writeRepeatingByte(0, count: 10)
-        payload.writeRepeatingByte(0x62, count: 12)
-        payload.writeInteger(UInt8(0))
-        payload.writeString("mysql_native_password")
-        payload.writeInteger(UInt8(0))
-        var packet = allocator.buffer(capacity: payload.readableBytes + 4)
-        let length = UInt32(payload.readableBytes)
-        packet.writeInteger(UInt8(length & 0xFF))
-        packet.writeInteger(UInt8((length >> 8) & 0xFF))
-        packet.writeInteger(UInt8((length >> 16) & 0xFF))
-        packet.writeInteger(UInt8(0))
-        packet.writeBuffer(&payload)
-        return packet
     }
 }
 

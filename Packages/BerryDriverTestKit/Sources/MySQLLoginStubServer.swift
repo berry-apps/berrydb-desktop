@@ -1,0 +1,194 @@
+import Foundation
+import NIOCore
+import NIOPosix
+import NIOSSL
+
+/// A MySQL server that accepts any login with an OK packet and closes the
+/// connection at the first command. Given a certificate it offers TLS in
+/// its greeting and takes the login over TLS; without one its greeting
+/// lacks CLIENT_SSL. It records each login packet it receives, so a test
+/// can tell whether credentials reached it.
+public final class MySQLLoginStubServer: Sendable {
+    public let port: Int
+    private let channel: Channel
+    private let logins: AsyncStream<Void>
+
+    public init(certPath: String? = nil, keyPath: String? = nil) async throws {
+        let tls: NIOSSLContext? = if let certPath, let keyPath {
+            try NIOSSLContext(configuration: .makeServerConfiguration(
+                certificateChain: try NIOSSLCertificate.fromPEMFile(certPath).map { .certificate($0) },
+                privateKey: .privateKey(try NIOSSLPrivateKey(file: keyPath, format: .pem))
+            ))
+        } else {
+            nil
+        }
+        let (logins, continuation) = AsyncStream<Void>.makeStream()
+        self.logins = logins
+        channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    let login = LoginHandler(report: { continuation.yield(()) })
+                    let sync = channel.pipeline.syncOperations
+                    if let tls {
+                        try sync.addHandler(SSLRequestHandler(context: tls, login: login))
+                    } else {
+                        try sync.addHandler(GreetingHandler())
+                        try sync.addHandler(login)
+                    }
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        port = channel.localAddress?.port ?? 0
+    }
+
+    /// Waits for the next login packet. A client that never sends one
+    /// fails with `DeadlinePassed` instead of hanging the test.
+    public func nextLogin() async throws {
+        let logins = self.logins
+        _ = try await BerryDriverTestKit.within { await logins.first { _ in true } }
+    }
+
+    public func stop() async {
+        try? await channel.close()
+    }
+}
+
+/// Sends a greeting without CLIENT_SSL when the connection opens.
+private final class GreetingHandler: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+
+    func channelActive(context: ChannelHandlerContext) {
+        context.writeAndFlush(
+            wrapOutboundOut(mysqlGreeting(allocator: context.channel.allocator, offersTLS: false)), promise: nil
+        )
+        context.fireChannelActive()
+    }
+}
+
+/// Sends a greeting offering TLS, reads the client's 36-byte SSLRequest
+/// packet, then puts TLS and the login handler in its place. Bytes that
+/// arrived after the SSLRequest go to TLS.
+private final class SSLRequestHandler: ChannelInboundHandler, RemovableChannelHandler {
+    typealias InboundIn = ByteBuffer
+    typealias InboundOut = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+
+    private let context: NIOSSLContext
+    private let login: LoginHandler
+    private var buffered = ByteBuffer()
+
+    init(context: NIOSSLContext, login: LoginHandler) {
+        self.context = context
+        self.login = login
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        context.writeAndFlush(
+            wrapOutboundOut(mysqlGreeting(allocator: context.channel.allocator, offersTLS: true)), promise: nil
+        )
+        context.fireChannelActive()
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var bytes = unwrapInboundIn(data)
+        buffered.writeBuffer(&bytes)
+        guard buffered.readableBytes >= 36 else { return }
+        buffered.moveReaderIndex(forwardBy: 36)
+        do {
+            let sync = context.pipeline.syncOperations
+            try sync.addHandler(NIOSSLServerHandler(context: self.context), position: .after(self))
+            try sync.addHandler(login, position: .last)
+        } catch {
+            context.close(promise: nil)
+            return
+        }
+        if buffered.readableBytes > 0 {
+            context.fireChannelRead(wrapInboundOut(buffered))
+        }
+        context.pipeline.syncOperations.removeHandler(self, promise: nil)
+    }
+}
+
+/// Answers the client's first packet, its HandshakeResponse41, with OK,
+/// and closes the connection at the next one.
+private final class LoginHandler: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+
+    private let report: @Sendable () -> Void
+    private var buffered = ByteBuffer()
+    private var loggedIn = false
+
+    init(report: @escaping @Sendable () -> Void) {
+        self.report = report
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var bytes = unwrapInboundIn(data)
+        buffered.writeBuffer(&bytes)
+        // A packet is a 3-byte little-endian payload length, a sequence
+        // number, then the payload.
+        while buffered.readableBytes >= 4,
+              let b0 = buffered.getInteger(at: buffered.readerIndex, as: UInt8.self),
+              let b1 = buffered.getInteger(at: buffered.readerIndex + 1, as: UInt8.self),
+              let b2 = buffered.getInteger(at: buffered.readerIndex + 2, as: UInt8.self),
+              let sequence = buffered.getInteger(at: buffered.readerIndex + 3, as: UInt8.self) {
+            let length = Int(b0) | Int(b1) << 8 | Int(b2) << 16
+            guard buffered.readableBytes >= 4 + length else { return }
+            buffered.moveReaderIndex(forwardBy: 4 + length)
+            guard !loggedIn else {
+                context.close(promise: nil)
+                return
+            }
+            loggedIn = true
+            report()
+            context.writeAndFlush(
+                wrapOutboundOut(Self.ok(sequence: sequence &+ 1, allocator: context.channel.allocator)), promise: nil
+            )
+        }
+    }
+
+    /// An OK packet answering the login: header 0x00, no affected rows, no
+    /// insert id, SERVER_STATUS_AUTOCOMMIT and no warnings.
+    private static func ok(sequence: UInt8, allocator: ByteBufferAllocator) -> ByteBuffer {
+        var packet = allocator.buffer(capacity: 11)
+        packet.writeBytes([7, 0, 0, sequence, 0x00, 0, 0, 0x02, 0x00, 0x00, 0x00])
+        return packet
+    }
+}
+
+/// A protocol 10 handshake with CLIENT_PROTOCOL_41, CLIENT_SECURE_CONNECTION,
+/// CLIENT_LONG_PASSWORD and CLIENT_PLUGIN_AUTH for mysql_native_password,
+/// and CLIENT_SSL when `offersTLS`: the fields MySQLNIO 1.9.1 reads before
+/// it asks for TLS (MySQLProtocol+HandshakeV10.swift). Without a plugin
+/// name it stops with "Unsupported auth plugin name".
+func mysqlGreeting(allocator: ByteBufferAllocator, offersTLS: Bool) -> ByteBuffer {
+    // CLIENT_SSL is 0x0800 in the lower capability flags.
+    let lowerCapabilities: UInt16 = offersTLS ? 0x8A01 : 0x8201
+    var payload = allocator.buffer(capacity: 64)
+    payload.writeInteger(UInt8(10))
+    payload.writeString("8.0.0")
+    payload.writeInteger(UInt8(0))
+    payload.writeInteger(UInt32(1), endianness: .little)
+    payload.writeRepeatingByte(0x61, count: 8)
+    payload.writeInteger(UInt8(0))
+    payload.writeInteger(lowerCapabilities, endianness: .little)
+    payload.writeInteger(UInt8(0x21))
+    payload.writeInteger(UInt16(0x0002), endianness: .little)
+    payload.writeInteger(UInt16(0x0008), endianness: .little)
+    payload.writeInteger(UInt8(21))
+    payload.writeRepeatingByte(0, count: 10)
+    payload.writeRepeatingByte(0x62, count: 12)
+    payload.writeInteger(UInt8(0))
+    payload.writeString("mysql_native_password")
+    payload.writeInteger(UInt8(0))
+    var packet = allocator.buffer(capacity: payload.readableBytes + 4)
+    let length = UInt32(payload.readableBytes)
+    packet.writeInteger(UInt8(length & 0xFF))
+    packet.writeInteger(UInt8((length >> 8) & 0xFF))
+    packet.writeInteger(UInt8((length >> 16) & 0xFF))
+    packet.writeInteger(UInt8(0))
+    packet.writeBuffer(&payload)
+    return packet
+}

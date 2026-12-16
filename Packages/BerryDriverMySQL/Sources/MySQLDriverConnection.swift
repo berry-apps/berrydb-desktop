@@ -122,9 +122,10 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
     }
 
     /// The TLS configuration MySQLNIO gets for the profile, nil with TLS
-    /// off. MySQLNIO negotiates TLS whenever a config is passed, so `prefer`
-    /// and `require` behave the same here; MySQL 8's
-    /// caching_sha2_password needs TLS.
+    /// off. MySQLNIO asks for TLS only when the server's greeting offers it,
+    /// and logs in over plaintext otherwise, so `prefer` and `require` send
+    /// the same configuration. `requireTLS(on:config:)` refuses the
+    /// plaintext fallback in every mode that requires TLS.
     static func tlsConfiguration(for config: ConnectionConfig) throws -> TLSConfiguration? {
         switch config.tlsMode {
         case .disable:
@@ -152,7 +153,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
             // TCP port: `ConnectionConfig.tunnelSocketPath` says why.
             let address = try config.tunnelSocketPath.map { try SocketAddress(unixDomainSocketPath: $0) }
                 ?? SocketAddress.makeAddressResolvingHost(endpoint.host, port: endpoint.port)
-            return try await MySQLConnection.connect(
+            let connection = try await MySQLConnection.connect(
                 to: address,
                 username: config.username ?? "root",
                 database: config.database ?? "",
@@ -162,10 +163,45 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
                 logger: logger,
                 on: MultiThreadedEventLoopGroup.singleton.next()
             ).get()
+            try await requireTLS(on: connection, config: config)
+            return connection
         } catch let error as DriverError {
             throw error
         } catch {
             throw DriverError.connectionFailed(Self.describe(error))
+        }
+    }
+
+    /// Refuses a connection that logged in without TLS when the profile's
+    /// mode requires it. MySQLNIO 1.9.1 negotiates TLS only when the
+    /// server's greeting carries CLIENT_SSL and otherwise sends its login
+    /// over plaintext and succeeds (`handleHandshake` in
+    /// MySQLConnectionHandler.swift); it has no option to require TLS, and
+    /// the pull request that added one was closed unmerged
+    /// (https://github.com/vapor/mysql-nio/pull/134). The check reads the
+    /// local pipeline, where MySQLNIO adds `NIOSSLClientHandler` once TLS is
+    /// negotiated, rather than asking the server, whose answer to a query
+    /// such as `SHOW STATUS LIKE 'Ssl_cipher'` a hostile server can forge.
+    /// It runs after the login, so the user name and the authentication
+    /// response, and a caching_sha2_password password sent under an RSA
+    /// public key the server supplied unverified, may already have reached
+    /// the server; no query or result does. Remove it once MySQLNIO fails
+    /// before writing its handshake response when TLS is required.
+    static func requireTLS(on connection: MySQLConnection, config: ConnectionConfig) async throws {
+        switch config.tlsMode {
+        case .disable, .prefer:
+            return
+        case .require, .verifyCA, .verifyFull:
+            break
+        }
+        do {
+            try await connection.channel.pipeline.containsHandler(type: NIOSSLClientHandler.self).get()
+        } catch {
+            // MySQLConnection asserts on deinit that its channel is closed.
+            try? await connection.close().get()
+            throw DriverError.connectionFailed(
+                "The server did not offer TLS, and the connection profile requires it (\(config.tlsMode.rawValue))."
+            )
         }
     }
 
