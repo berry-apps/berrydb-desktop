@@ -32,6 +32,18 @@ struct ImportSQLSheetTests {
         #expect(opt1 != opt3)
     }
 
+    @Test("No client option without a client located for the driver")
+    func cliClientRequiresALocatedClient() {
+        #expect(ImportSQLSheet.cliClient(for: .mysql, find: { _ in nil }) == nil)
+        #expect(ImportSQLSheet.cliClient(for: .mongodb, find: { _ in URL(fileURLWithPath: "/usr/bin/true") }) == nil)
+
+        let found = ImportSQLSheet.cliClient(for: .mysql, find: { executable in
+            executable == .mysql ? URL(fileURLWithPath: "/opt/homebrew/bin/mysql") : nil
+        })
+        #expect(found?.executable == .mysql)
+        #expect(found?.url.path == "/opt/homebrew/bin/mysql")
+    }
+
     @Test("ImportSQLSheet initializes with initialFileURL and onSuccess callback")
     @MainActor
     func testSheetInitWithOptions() async throws {
