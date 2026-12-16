@@ -342,3 +342,29 @@ struct CLIInvocationTests {
         #expect(direct.port == 5433)
     }
 }
+
+@Suite("mysql client flavour")
+struct MySQLClientFlavorTests {
+    @Test(
+        "The --version line tells the Oracle MySQL client from MariaDB's",
+        arguments: [
+            ("/opt/homebrew/opt/mysql-client@8.4/bin/mysql  Ver 8.4.13 for macos27.2 on arm64 (Homebrew)", MySQLClientFlavor.oracle),
+            ("mysql  Ver 8.0.40 for macos14 on arm64 (Homebrew)", .oracle),
+            ("mysql  Ver 9.5.0 for macos15 on arm64 (Homebrew)", .oracle),
+            ("mysql  Ver 15.1 Distrib 10.11.20-MariaDB, for debian-linux-gnu (aarch64) using  EditLine wrapper", .mariaDB),
+            ("mariadb from 11.4.14-MariaDB, client 15.2 for debian-linux-gnu (aarch64) using  EditLine wrapper", .mariaDB),
+            ("/tmp/mysql from 11.4.14-MariaDB, client 15.2 for debian-linux-gnu (aarch64) using  EditLine wrapper", .mariaDB),
+        ]
+    )
+    func recognised(line: String, flavor: MySQLClientFlavor) {
+        #expect(MySQLClientFlavor(versionOutput: line) == flavor)
+    }
+
+    @Test(
+        "Output that names neither client, or a client older than MySQL 8.0, is not guessed",
+        arguments: ["", "mysql: command not found", "mysql  Ver 14.14 Distrib 5.7.44, for osx10.19 (x86_64) using  EditLine wrapper"]
+    )
+    func unrecognised(line: String) {
+        #expect(MySQLClientFlavor(versionOutput: line) == nil)
+    }
+}

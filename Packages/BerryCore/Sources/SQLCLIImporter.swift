@@ -17,6 +17,48 @@ public enum CLIExecutable: Sendable {
     }
 }
 
+/// Which client a `mysql` binary is. The app does not ship one, and
+/// Homebrew's mariadb formula links its client as `mysql` too, so either can
+/// be found. They take different TLS options: Oracle's has --ssl-mode,
+/// MariaDB's has --ssl and --ssl-verify-server-cert.
+/// https://dev.mysql.com/doc/refman/8.4/en/connection-options.html
+/// https://mariadb.com/docs/server/clients-and-utilities/mariadb-client/mariadb-command-line-client
+public enum MySQLClientFlavor: Sendable, Equatable {
+    case oracle
+    case mariaDB
+
+    /// Reads the line `mysql --version` prints. MariaDB clients name
+    /// themselves, as in "mysql  Ver 15.1 Distrib 10.11.20-MariaDB" and
+    /// "mariadb from 11.4.14-MariaDB, client 15.2". Oracle's 8.0 and later
+    /// print "Ver 8.4.13 for ..."; 5.7 printed "Ver 14.14 Distrib 5.7.44"
+    /// and is not recognised, since its options were not checked here.
+    public init?(versionOutput: String) {
+        if versionOutput.contains("-MariaDB") {
+            self = .mariaDB
+            return
+        }
+        guard let match = versionOutput.firstMatch(of: /\bVer (\d+)\.\d+\.\d+/),
+              let major = Int(match.1), major >= 8 else { return nil }
+        self = .oracle
+    }
+
+    /// Runs `executable --version` and reads its output; nil when the
+    /// output names neither client.
+    public static func detect(executable: URL) throws -> MySQLClientFlavor? {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["--no-defaults", "--version"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return MySQLClientFlavor(versionOutput: String(decoding: data, as: UTF8.self))
+    }
+}
+
 /// Arguments and environment for one run of a client tool.
 public struct CLIInvocation: Sendable, Equatable {
     public let arguments: [String]
