@@ -80,6 +80,9 @@ struct DynamoDBHTTPClient: Sendable {
         guard let http = response as? HTTPURLResponse else {
             throw DriverError.connectionFailed("Non-HTTP response from DynamoDB")
         }
+        if HTTPDriverSession.isRedirect(http) {
+            throw DriverError.connectionFailed("Refused HTTP \(http.statusCode) redirect from DynamoDB")
+        }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         guard (200..<300).contains(http.statusCode) else {
             throw Self.mapError(status: http.statusCode, json: json)

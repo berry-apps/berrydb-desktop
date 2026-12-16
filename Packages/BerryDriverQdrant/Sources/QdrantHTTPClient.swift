@@ -85,6 +85,9 @@ struct QdrantHTTPClient: Sendable {
         guard let http = response as? HTTPURLResponse else {
             throw DataSourceError.connectionFailed("Non-HTTP response from Qdrant")
         }
+        if HTTPDriverSession.isRedirect(http) {
+            throw DataSourceError.connectionFailed("Refused HTTP \(http.statusCode) redirect from Qdrant")
+        }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         guard (200..<300).contains(http.statusCode) else {
             throw DataSourceError.queryFailed(Self.errorMessage(status: http.statusCode, json: json))
