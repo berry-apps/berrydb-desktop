@@ -177,7 +177,7 @@ struct SQLStreamReaderTests {
             #expect(statements.map(\.sql) == [
                 "CREATE FUNCTION f() RETURNS int AS $fn$ SELECT 1; $fn$ LANGUAGE sql",
                 "SELECT $1, $2",
-                "-- c;\nSELECT 3",
+                "SELECT 3",
             ])
         }
     }
@@ -218,6 +218,74 @@ struct SQLStreamReaderTests {
                 "SELECT 3",
             ])
         }
+    }
+
+    /// The shape of a plain dump from pg_dump 18.7 with --inserts, which
+    /// brackets its output with the psql commands \restrict and \unrestrict.
+    @Test("pg_dump's restrict commands and comments before a statement are not sent")
+    func pgDumpRestrictCommandsAreSkipped() async throws {
+        let script = #"""
+        --
+        -- PostgreSQL database dump
+        --
+
+        \restrict WljKzLEpobZeO2aKH4hau07Okb7aDFd8gVka248PlmZ1jcslVQfiAvArqByKZ7x
+
+        -- Dumped by pg_dump version 18.7
+
+        SET standard_conforming_strings = on;
+
+        --
+        -- Data for Name: t; Type: TABLE DATA; Schema: public; Owner: postgres
+        --
+
+        INSERT INTO public.t VALUES (2, 'C:\');
+
+
+        --
+        -- PostgreSQL database dump complete
+        --
+
+        \unrestrict WljKzLEpobZeO2aKH4hau07Okb7aDFd8gVka248PlmZ1jcslVQfiAvArqByKZ7x
+
+        """#
+        for chunkSize in [1, 2, 3, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .postgres, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == [
+                "SET standard_conforming_strings = on",
+                #"INSERT INTO public.t VALUES (2, 'C:\')"#,
+            ])
+            #expect(statements.map(\.lineNumber) == [9, 15])
+        }
+    }
+
+    /// pg_dump 18.7 without --inserts writes table data this way.
+    @Test("COPY FROM stdin stops the import with its line, after the statements before it")
+    func copyFromStdinIsRefused() async throws {
+        let script = "SET client_encoding = 'UTF8';\n\n--\n-- Data\n--\n\nCOPY public.t (a, b) FROM stdin;\n1\tit's; here\n\\.\n\nSELECT 1;\n"
+        for chunkSize in [1, 3, 64] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("copy_\(UUID().uuidString).sql")
+            try Data(script.utf8).write(to: url)
+            defer { try? FileManager.default.removeItem(at: url) }
+            var received: [String] = []
+            await #expect(throws: SQLStreamError.copyFromStandardInput(lineNumber: 7)) {
+                for try await statement in SQLStreamReader.statements(from: url, syntax: .postgres, chunkSize: chunkSize) {
+                    received.append(statement.sql)
+                }
+            }
+            #expect(received == ["SET client_encoding = 'UTF8'"])
+        }
+    }
+
+    @Test("Other psql commands stop the import with their name and line")
+    func otherPsqlCommandsAreRefused() async throws {
+        let script = "SELECT 1;\n\\connect other\nSELECT 2;\n"
+        await #expect(throws: SQLStreamError.psqlCommand("connect", lineNumber: 2)) {
+            _ = try await Self.split(Data(script.utf8), syntax: .postgres, chunkSize: 4)
+        }
+        #expect(!SQLScriptSplitter.isCopyFromStandardInput("COPY t TO STDOUT"))
+        #expect(!SQLScriptSplitter.isCopyFromStandardInput("COPYRIGHT FROM stdin"))
+        #expect(SQLScriptSplitter.isCopyFromStandardInput("copy t from STDIN with (format csv)"))
     }
 
     // MARK: - SQLite syntax

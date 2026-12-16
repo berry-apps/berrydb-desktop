@@ -15,11 +15,23 @@ public struct SQLStreamStatement: Sendable, Equatable {
 
 public enum SQLStreamError: Error, LocalizedError, Sendable, Equatable {
     case invalidEncoding(byteOffset: Int)
+    /// `COPY … FROM stdin`, whose rows follow in the script for the client
+    /// to send through the COPY protocol rather than as SQL.
+    case copyFromStandardInput(lineNumber: Int)
+    /// A psql meta-command other than the ones a plain pg_dump brackets
+    /// its output with.
+    case psqlCommand(String, lineNumber: Int)
 
     public var errorDescription: String? {
         switch self {
         case .invalidEncoding(let byteOffset):
             return "Invalid UTF-8 encoding encountered at byte offset \(byteOffset)"
+        case .copyFromStandardInput(let lineNumber):
+            return "Line \(lineNumber): COPY … FROM stdin reads its rows from the client, which this import cannot send. "
+                + "Statements before this line have already run, or were rolled back if the import uses a single transaction. "
+                + "Dump with pg_dump --inserts, or restore this file with psql."
+        case .psqlCommand(let name, let lineNumber):
+            return "Line \(lineNumber): \\\(name) is a psql command, not SQL, and this import cannot run it."
         }
     }
 }
@@ -248,6 +260,13 @@ struct SQLScriptSplitter {
 
     private static let delimiterCommand = Array("delimiter".utf8)
 
+    /// psql meta-commands pg_dump writes at the start and end of a plain
+    /// dump (observed with pg_dump 18.7). They only stop psql from running
+    /// any other meta-command in between
+    /// (https://www.postgresql.org/docs/current/app-psql.html), and this
+    /// reader runs none, so they are skipped.
+    private static let pgDumpBrackets: Set<String> = ["restrict", "unrestrict"]
+
     /// Consumes as much of `pending` as can be decided without the bytes
     /// that have not arrived yet; the rest waits for the next chunk.
     private mutating func scan(isFinal: Bool, into output: inout [SQLStreamStatement]) throws {
@@ -283,7 +302,7 @@ struct SQLScriptSplitter {
                     index += 1
                     continue
                 }
-                if syntax == .mysql {
+                if syntax == .mysql || syntax == .postgres {
                     switch leadingComment(in: bytes, at: index, isFinal: isFinal) {
                     case .undecided:
                         break scanning
@@ -295,6 +314,19 @@ struct SQLScriptSplitter {
                     case .absent:
                         break
                     }
+                }
+                if syntax == .postgres && byte == Byte.backslash {
+                    guard let lineEnd = bytes[index...].firstIndex(of: Byte.newline) ?? (isFinal ? count : nil) else {
+                        break scanning
+                    }
+                    let name = String(decoding: bytes[(index + 1)..<lineEnd].prefix(while: { !Byte.isWhitespace($0) }), as: UTF8.self)
+                    guard Self.pgDumpBrackets.contains(name) else {
+                        throw SQLStreamError.psqlCommand(name, lineNumber: lineNumber)
+                    }
+                    index = lineEnd
+                    continue
+                }
+                if syntax == .mysql {
                     switch delimiterCommand(in: bytes, at: index, isFinal: isFinal) {
                     case .undecided:
                         break scanning
@@ -474,12 +506,14 @@ struct SQLScriptSplitter {
         case comment(length: Int, state: State)
     }
 
-    /// A comment that starts at `index` and would be dropped by the mysql
-    /// client. `/*!` and `/*M!` comments are kept: MySQL and MariaDB run
-    /// their contents.
+    /// A comment that starts at `index` before a statement's first token.
+    /// It is dropped so that a client command after it, `DELIMITER` for
+    /// mysql or a backslash command for psql, is still recognized where a
+    /// statement starts. `/*!` and `/*M!` comments are kept in MySQL
+    /// syntax: MySQL and MariaDB run their contents.
     private func leadingComment(in bytes: [UInt8], at index: Int, isFinal: Bool) -> LeadingComment {
         let byte = bytes[index]
-        if byte == Byte.hash { return .comment(length: 1, state: .lineComment) }
+        if byte == Byte.hash && syntax == .mysql { return .comment(length: 1, state: .lineComment) }
         guard byte == Byte.dash || byte == Byte.slash else { return .absent }
         guard index + 2 < bytes.count else { return isFinal ? .absent : .undecided }
         let follower = bytes[index + 1]
@@ -487,6 +521,7 @@ struct SQLScriptSplitter {
             return .comment(length: 2, state: .lineComment)
         }
         if byte == Byte.slash && follower == Byte.star {
+            guard syntax == .mysql else { return .comment(length: 2, state: .blockComment) }
             let third = bytes[index + 2]
             if third == Byte.bang { return .absent }
             if third == UInt8(ascii: "M") {
@@ -553,8 +588,13 @@ struct SQLScriptSplitter {
             if syntax == .mysql, let charset = Self.namesCharset(of: sql) {
                 namesAreUTF8 = charset.hasPrefix("utf8")
             }
-            if syntax == .postgres, let conforming = Self.standardConformingStringsSetting(of: sql) {
-                standardConformingStrings = conforming
+            if syntax == .postgres {
+                if let conforming = Self.standardConformingStringsSetting(of: sql) {
+                    standardConformingStrings = conforming
+                }
+                if Self.isCopyFromStandardInput(sql) {
+                    throw SQLStreamError.copyFromStandardInput(lineNumber: statementLine)
+                }
             }
         } else if syntax == .mysql && namesAreUTF8 {
             do {
@@ -566,6 +606,15 @@ struct SQLScriptSplitter {
             throw SQLStreamError.invalidEncoding(byteOffset: statementOffset + (MySQLBinaryLiterals.firstInvalidUTF8Index(bytes) ?? 0))
         }
         output.append(SQLStreamStatement(sql: sql, lineNumber: statementLine, byteOffset: statementOffset))
+    }
+
+    /// Whether `sql` is `COPY … FROM STDIN`, which pg_dump writes for table
+    /// data unless run with `--inserts` or `--column-inserts`
+    /// (https://www.postgresql.org/docs/current/app-pgdump.html).
+    static func isCopyFromStandardInput(_ sql: String) -> Bool {
+        guard sql.utf8.count > 4, sql.prefix(4).lowercased() == "copy",
+              sql.dropFirst(4).first?.isWhitespace == true else { return false }
+        return sql.range(of: #"\bfrom\s+stdin\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// The value a `SET standard_conforming_strings` statement chooses, in
