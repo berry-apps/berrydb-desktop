@@ -1,4 +1,7 @@
 import Foundation
+import NIOCore
+import NIOPosix
+import NIOSSL
 import Security
 
 /// A throwaway certificate authority for TLS tests, generated with the
@@ -73,71 +76,55 @@ public struct TestCertificateError: Error, CustomStringConvertible {
     init(_ description: String) { self.description = description }
 }
 
-/// `openssl s_server` presenting one certificate on a free port of
-/// 127.0.0.1, for tests that need a real TLS handshake. It answers every
-/// connection, one after another, until `stop()`; with `http` each one gets
-/// an HTTP 200 status page (`-www`).
-public final class TestTLSServer: @unchecked Sendable {
+/// A TLS server presenting one certificate on a free port of 127.0.0.1,
+/// for tests that need a real handshake. It accepts connections until
+/// `stop()`; with `http` each one gets an HTTP 200 response to its first
+/// request and is then closed. It is not `openssl s_server`, because the
+/// system LibreSSL 3.3.6 takes only a port for `-accept` (its usage text,
+/// `-accept port`), so it cannot be bound to 127.0.0.1.
+public final class TestTLSServer: Sendable {
     public let port: Int
-    private let process: Process
+    private let channel: Channel
 
-    public init(certPath: String, keyPath: String, http: Bool = false) throws {
-        port = try Self.freePort()
-        process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
-        process.arguments = ["s_server", "-accept", String(port), "-cert", certPath, "-key", keyPath, "-quiet"]
-            + (http ? ["-www"] : [])
-        process.standardInput = Pipe()
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let deadline = Date().addingTimeInterval(5)
-        while !Self.accepts(port) {
-            guard process.isRunning, Date() < deadline else {
-                stop()
-                throw TestCertificateError("openssl s_server did not listen on port \(port)")
+    public init(certPath: String, keyPath: String, http: Bool = false) async throws {
+        let context = try NIOSSLContext(configuration: .makeServerConfiguration(
+            certificateChain: try NIOSSLCertificate.fromPEMFile(certPath).map { .certificate($0) },
+            privateKey: .privateKey(try NIOSSLPrivateKey(file: keyPath, format: .pem))
+        ))
+        channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(NIOSSLServerHandler(context: context))
+                    if http { try channel.pipeline.syncOperations.addHandler(HTTPOKResponder()) }
+                }
             }
-            usleep(20_000)
-        }
+            .bind(host: "127.0.0.1", port: 0).get()
+        port = channel.localAddress?.port ?? 0
     }
 
     public func stop() {
-        if process.isRunning { process.terminate() }
-        process.waitUntilExit()
+        channel.close(promise: nil)
     }
+}
 
-    /// A port the kernel just handed out, released for the server to bind.
-    private static func freePort() throws -> Int {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        defer { close(fd) }
-        var address = loopback(port: 0)
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let bound = withUnsafeMutablePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                bind(fd, $0, length) == 0 && getsockname(fd, $0, &length) == 0
-            }
+/// Answers the first request on a connection, once its header has arrived,
+/// with an empty 200 response, then closes the connection.
+private final class HTTPOKResponder: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+
+    private var received = ByteBuffer()
+    private var answered = false
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var bytes = unwrapInboundIn(data)
+        received.writeBuffer(&bytes)
+        guard !answered, received.readableBytesView.firstRange(of: Array("\r\n\r\n".utf8)) != nil else { return }
+        answered = true
+        let response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        let channel = context.channel
+        context.writeAndFlush(wrapOutboundOut(channel.allocator.buffer(string: response))).whenComplete { _ in
+            channel.close(promise: nil)
         }
-        guard bound else { throw TestCertificateError("no free port") }
-        return Int(UInt16(bigEndian: address.sin_port))
-    }
-
-    private static func accepts(_ port: Int) -> Bool {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        defer { close(fd) }
-        var address = loopback(port: port)
-        return withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
-            }
-        }
-    }
-
-    private static func loopback(port: Int) -> sockaddr_in {
-        var address = sockaddr_in()
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = UInt16(port).bigEndian
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        return address
     }
 }

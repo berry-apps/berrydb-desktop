@@ -177,7 +177,7 @@ struct HTTPDriverSessionTests {
         defer { ca.remove(); other.remove() }
         func status(_ issuer: TestCertificateAuthority) async throws -> Int? {
             let leaf = try issuer.issue("localhost", subjectAltName: "DNS:localhost")
-            let server = try TestTLSServer(certPath: leaf.certPath, keyPath: leaf.keyPath, http: true)
+            let server = try await TestTLSServer(certPath: leaf.certPath, keyPath: leaf.keyPath, http: true)
             defer { server.stop() }
             let endpoint = try #require(URL(string: "https://localhost:\(server.port)/"))
             let config = ConnectionConfig(
@@ -200,7 +200,7 @@ struct HTTPDriverSessionTests {
         defer { ca.remove(); other.remove() }
         func status(_ issuer: TestCertificateAuthority) async throws -> Int? {
             let leaf = try issuer.issue("localhost", subjectAltName: "DNS:localhost")
-            let server = try TestTLSServer(certPath: leaf.certPath, keyPath: leaf.keyPath, http: true)
+            let server = try await TestTLSServer(certPath: leaf.certPath, keyPath: leaf.keyPath, http: true)
             defer { server.stop() }
             let endpoint = try #require(URL(string: "https://LOCALHOST:\(server.port)/"))
             let config = ConnectionConfig(

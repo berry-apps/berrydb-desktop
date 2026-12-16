@@ -651,13 +651,13 @@ struct MongoWireClientTLSServerNameTests {
         #expect(transport.serverName == nil)
     }
 
-    /// Connects the seed transport for `config` to an `openssl s_server`
+    /// Connects the seed transport for `config` to a `TestTLSServer`
     /// presenting `leaf`; true when the TLS handshake is accepted.
     private func handshake(
         leaf: (certPath: String, keyPath: String),
         config: (Int) -> ConnectionConfig
     ) async throws -> Bool {
-        let server = try TestTLSServer(certPath: leaf.certPath, keyPath: leaf.keyPath)
+        let server = try await TestTLSServer(certPath: leaf.certPath, keyPath: leaf.keyPath)
         defer { server.stop() }
         let profile = config(server.port)
         let transport = try MongoWireClient.seedTransport(
