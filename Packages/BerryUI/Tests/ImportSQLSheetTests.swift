@@ -44,6 +44,23 @@ struct ImportSQLSheetTests {
         #expect(found?.url.path == "/opt/homebrew/bin/mysql")
     }
 
+    @Test("A failed statement's message names the line it starts on")
+    func failureMessageNamesTheLine() {
+        let message = ImportSQLSheet.failureMessage("syntax error near 'x'", line: 12)
+        #expect(message.contains("12"))
+        #expect(message.contains("syntax error near 'x'"))
+    }
+
+    @Test("The sheet's strings have a Vietnamese entry")
+    func sheetStringsAreLocalized() throws {
+        let path = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj"))
+        let bundle = try #require(Bundle(path: path))
+        for key in ["Import with %@", "Import failed at line %lld: %@"] {
+            let missing = "\u{0}missing"
+            #expect(bundle.localizedString(forKey: key, value: missing, table: nil) != missing, "vi.lproj has no entry for \(key)")
+        }
+    }
+
     @Test("ImportSQLSheet initializes with initialFileURL and onSuccess callback")
     @MainActor
     func testSheetInitWithOptions() async throws {

@@ -112,6 +112,12 @@ public struct ImportSQLSheet: View {
         return Int64(size)
     }
 
+    /// The message for a statement the server rejected, with the line of
+    /// the script it starts on.
+    nonisolated static func failureMessage(_ description: String, line: Int) -> String {
+        L("Import failed at line \(line): \(description)")
+    }
+
     /// The command-line client that imports a script for `driver`, when
     /// `find` locates it.
     nonisolated static func cliClient(
@@ -260,7 +266,7 @@ public struct ImportSQLSheet: View {
                         localFailed += 1
                         let count = localExecuted
                         let fails = localFailed
-                        let errDesc = error.localizedDescription
+                        let errDesc = Self.failureMessage(error.localizedDescription, line: stmt.lineNumber)
                         await MainActor.run {
                             executedCount = count
                             failureCount = fails
