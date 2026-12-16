@@ -195,6 +195,7 @@ struct SQLScriptSplitter {
     /// The PostgreSQL setting last chosen with `SET
     /// standard_conforming_strings`, on by default since PostgreSQL 9.1.
     private var standardConformingStrings = true
+    private var sqliteStatement = SQLiteStatementEnd()
     private var lineNumber = 1
     private var statementLine = 1
     private var statementOffset = 0
@@ -321,6 +322,13 @@ struct SQLScriptSplitter {
                     }
                 } else if byte == Byte.semicolon {
                     index += 1
+                    if syntax == .sqlite {
+                        sqliteStatement.read(.semicolon)
+                        if !sqliteStatement.isComplete {
+                            statement.append(byte)
+                            continue
+                        }
+                    }
                     try flush(into: &output)
                     continue
                 }
@@ -348,6 +356,7 @@ struct SQLScriptSplitter {
                     } else {
                         break
                     }
+                    if syntax == .sqlite { sqliteStatement.read(.whitespace) }
                     statement.append(contentsOf: [byte, follower])
                     index += 2
                     continue
@@ -365,6 +374,7 @@ struct SQLScriptSplitter {
                 default:
                     break
                 }
+                if syntax == .sqlite { sqliteStatement.read(byte) }
                 append(byte)
                 index += 1
 
@@ -527,6 +537,7 @@ struct SQLScriptSplitter {
     private mutating func flush(into output: inout [SQLStreamStatement]) throws {
         defer {
             statement.removeAll(keepingCapacity: true)
+            sqliteStatement = SQLiteStatementEnd()
             atStatementStart = true
             state = .normal
             inLeadingComment = false
@@ -594,6 +605,82 @@ struct SQLScriptSplitter {
             .prefix(while: { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "'" || $0 == "\"" })
             .filter { $0 != "'" && $0 != "\"" }
         return charset.isEmpty ? nil : charset.lowercased()
+    }
+}
+
+/// Decides whether a `;` ends a SQLite statement, with the token classes
+/// and state table of `sqlite3_complete` in SQLite's src/complete.c: inside
+/// `CREATE [TEMP | TEMPORARY] TRIGGER` only a `;` after `; END` does, so a
+/// trigger body's own statements and a `CASE … END` stay in the trigger.
+/// Fed only the bytes the splitter reads outside strings and comments; an
+/// opening quote counts as an ordinary token, as it does there.
+struct SQLiteStatementEnd {
+    enum Token: Int {
+        case semicolon, whitespace, other, explain, create, temp, trigger, end
+    }
+
+    /// Rows are states: 1 start, 2 normal, 3 after EXPLAIN, 4 after CREATE,
+    /// 5 in a trigger, 6 after a `;` in a trigger, 7 after `; END`. State 0
+    /// of the original table differs from 1 only before any token, which
+    /// the splitter never feeds, so it is left out.
+    private static let transitions: [[Int]] = [
+        [],
+        [1, 1, 2, 3, 4, 2, 2, 2],
+        [1, 2, 2, 2, 2, 2, 2, 2],
+        [1, 3, 3, 2, 4, 2, 2, 2],
+        [1, 4, 2, 2, 2, 4, 5, 2],
+        [6, 5, 5, 5, 5, 5, 5, 5],
+        [6, 6, 5, 5, 5, 5, 5, 7],
+        [1, 7, 5, 5, 5, 5, 5, 5],
+    ]
+
+    private var state = 1
+    /// The identifier being read, kept only up to the longest keyword.
+    private var word: [UInt8] = []
+    private var wordLength = 0
+
+    /// Whether the last `;` read ends the statement.
+    var isComplete: Bool { state == 1 }
+
+    mutating func read(_ token: Token) {
+        finishWord()
+        state = Self.transitions[state][token.rawValue]
+    }
+
+    mutating func read(_ byte: UInt8) {
+        if Self.isIdentifierCharacter(byte) {
+            if word.count < 9 { word.append(byte | 0x20) }
+            wordLength += 1
+        } else if byte == 0x20 || (0x09...0x0D).contains(byte) {
+            read(.whitespace)
+        } else {
+            read(.other)
+        }
+    }
+
+    private mutating func finishWord() {
+        guard wordLength > 0 else { return }
+        let token: Token
+        switch wordLength == word.count ? String(decoding: word, as: UTF8.self) : "" {
+        case "create": token = .create
+        case "temp", "temporary": token = .temp
+        case "trigger": token = .trigger
+        case "end": token = .end
+        case "explain": token = .explain
+        default: token = .other
+        }
+        word.removeAll(keepingCapacity: true)
+        wordLength = 0
+        state = Self.transitions[state][token.rawValue]
+    }
+
+    /// `IdChar` of src/complete.c: letters, digits, `_`, `$` and every byte
+    /// of a multi-byte UTF-8 sequence.
+    private static func isIdentifierCharacter(_ byte: UInt8) -> Bool {
+        byte == UInt8(ascii: "_") || byte == UInt8(ascii: "$") || byte >= 0x80
+            || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+            || (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte)
+            || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
     }
 }
 

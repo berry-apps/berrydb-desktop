@@ -239,6 +239,29 @@ struct SQLStreamReaderTests {
         }
     }
 
+    /// The trigger line is what `.dump` of sqlite3 3.54.0 writes; a `CASE …
+    /// END;` inside the body does not end the trigger, only `; END;` does.
+    @Test("A SQLite trigger body is one statement through its final END")
+    func sqliteTriggerRunsToEnd() async throws {
+        let script = """
+        CREATE TABLE log(m);
+        CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO log VALUES ('a; b'); UPDATE log SET m = CASE WHEN m IS NULL THEN 'x' ELSE m END; END;
+        create temporary trigger "t2" before delete on t begin delete from log; end /* c */ ;
+        SELECT 'end';
+        COMMIT;
+        """
+        for chunkSize in [1, 2, 3, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .sqlite, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == [
+                "CREATE TABLE log(m)",
+                "CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO log VALUES ('a; b'); UPDATE log SET m = CASE WHEN m IS NULL THEN 'x' ELSE m END; END",
+                "create temporary trigger \"t2\" before delete on t begin delete from log; end /* c */",
+                "SELECT 'end'",
+                "COMMIT",
+            ])
+        }
+    }
+
     // MARK: - MySQL syntax
 
     /// A trigger as mysqldump 8.4.13 writes it with --triggers: the client
