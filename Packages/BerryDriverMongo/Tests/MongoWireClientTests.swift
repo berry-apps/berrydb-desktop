@@ -644,6 +644,87 @@ struct MongoWireClientTLSServerNameTests {
         return hello
     }
 
+    /// A listener that accepts and never answers stands in for a server
+    /// that leaves the TLS handshake unanswered.
+    @Test("Connecting gives up when the TLS handshake gets no answer")
+    func connectTimesOutWhenTheHandshakeIsUnanswered() async throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        defer { listener.cancel() }
+        let accepted = AcceptedConnections()
+        listener.newConnectionHandler = { connection in
+            accepted.keep(connection)
+            connection.start(queue: .global())
+        }
+        let ready = AsyncStream<Void>.makeStream()
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready: ready.continuation.yield()
+            case .failed, .cancelled: ready.continuation.finish()
+            default: break
+            }
+        }
+        listener.start(queue: .global())
+        let isReady = try await within { await ready.stream.first { _ in true } != nil }
+        try #require(isReady)
+        let port = try #require(listener.port?.rawValue)
+
+        let transport = MongoSocketTransport(
+            host: "127.0.0.1", port: Int(port), useTLS: true, connectTimeout: .milliseconds(300)
+        )
+        let outcome = try await within(.seconds(5)) {
+            do {
+                try await transport.connect()
+                return "connected"
+            } catch {
+                return error.localizedDescription
+            }
+        }
+        await transport.close()
+        accepted.cancelAll()
+        #expect(outcome.contains("timed out"))
+    }
+
+    /// The timeout bounds only the wait for `.ready`; a connection that got
+    /// there stays usable after the limit has passed.
+    @Test("A connection that is ready outlives the connect timeout")
+    func readyConnectionOutlivesTheTimeout() async throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        defer { listener.cancel() }
+        let accepted = AcceptedConnections()
+        let received = AsyncStream<Data>.makeStream()
+        listener.newConnectionHandler = { connection in
+            accepted.keep(connection)
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 16) { data, _, _, _ in
+                received.continuation.yield(data ?? Data())
+                received.continuation.finish()
+            }
+        }
+        let ready = AsyncStream<Void>.makeStream()
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready: ready.continuation.yield()
+            case .failed, .cancelled: ready.continuation.finish()
+            default: break
+            }
+        }
+        listener.start(queue: .global())
+        let isReady = try await within { await ready.stream.first { _ in true } != nil }
+        try #require(isReady)
+        let port = try #require(listener.port?.rawValue)
+
+        let transport = MongoSocketTransport(
+            host: "127.0.0.1", port: Int(port), useTLS: false, connectTimeout: .milliseconds(200)
+        )
+        try await within { try await transport.connect() }
+        try await Task.sleep(nanoseconds: 600_000_000)
+        try await within(.seconds(5)) { try await transport.send(Data([1])) }
+        let data = try await within(.seconds(5)) { await received.stream.first { _ in true } }
+        await transport.close()
+        accepted.cancelAll()
+        #expect(data == Data([1]))
+    }
+
     @Test("A direct seed checks its own host")
     func directSeedUsesItsHost() throws {
         let config = ConnectionConfig(driver: .mongodb, name: "m", host: "mongo.example.test", port: 27017, tlsMode: .require)
@@ -725,3 +806,20 @@ struct MongoWireClientTLSServerNameTests {
     }
 }
 
+/// Keeps the listener's connections alive until the test ends, so the
+/// client's handshake waits instead of seeing a reset.
+private final class AcceptedConnections: @unchecked Sendable {
+    private let lock = NSLock()
+    private var connections: [NWConnection] = []
+
+    func keep(_ connection: NWConnection) {
+        lock.lock(); defer { lock.unlock() }
+        connections.append(connection)
+    }
+
+    func cancelAll() {
+        lock.lock(); defer { lock.unlock() }
+        connections.forEach { $0.cancel() }
+        connections.removeAll()
+    }
+}

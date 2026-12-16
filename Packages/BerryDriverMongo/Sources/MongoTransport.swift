@@ -43,9 +43,22 @@ final class MongoSocketTransport: MongoTransport, @unchecked Sendable {
     /// nil keeps Network.framework's evaluation of the name sent.
     let trust: ServerTrust?
 
-    init(host: String, port: Int, useTLS: Bool, serverName: String? = nil, trust: ServerTrust? = nil) {
+    /// The longest `connect()` waits for the TCP connection and the TLS
+    /// handshake together. Network.framework sets no limit of its own on a
+    /// handshake the server never answers: against a listener that accepted
+    /// and stayed silent, `connect()` had not returned after 5 seconds
+    /// (observed on macOS 27.2). Ten seconds is the default
+    /// per-attempt connect timeout of SwiftNIO's `ClientBootstrap`
+    /// (swift-nio 2.101.3), the limit the Redis driver uses as well.
+    let connectTimeout: Duration
+
+    init(
+        host: String, port: Int, useTLS: Bool, serverName: String? = nil, trust: ServerTrust? = nil,
+        connectTimeout: Duration = .seconds(10)
+    ) {
         self.serverName = serverName
         self.trust = trust
+        self.connectTimeout = connectTimeout
         connection = NWConnection(
             host: NWEndpoint.Host(host),
             port: NWEndpoint.Port(rawValue: UInt16(clamping: port)) ?? 27017,
@@ -111,6 +124,20 @@ final class MongoSocketTransport: MongoTransport, @unchecked Sendable {
                 }
             }
             connection.start(queue: queue)
+            let (seconds, attoseconds) = connectTimeout.components
+            let limit = Double(seconds) + Double(attoseconds) / 1e18
+            let message = "No answer from the server within \(connectTimeout): "
+                + "the connection or TLS handshake timed out"
+            queue.asyncAfter(deadline: .now() + limit) { [connection] in
+                // Resumed before `cancel()`, whose `.cancelled` state would
+                // otherwise report a cancellation instead of the timeout.
+                // A connection that is already ready stays open: the timer
+                // and the state handler share `queue`, so a `false` here
+                // means a terminal state came first.
+                if box.resume(.failure(DataSourceError.connectionFailed(message))) {
+                    connection.cancel()
+                }
+            }
         }
     }
 
@@ -167,15 +194,19 @@ private final class ResumeOnce: @unchecked Sendable {
         self.continuation = continuation
     }
 
-    func resume(_ result: Result<Void, Error>) {
+    /// True when this call resumed the continuation, false when an earlier
+    /// call already had.
+    @discardableResult
+    func resume(_ result: Result<Void, Error>) -> Bool {
         lock.lock()
         let c = continuation
         continuation = nil
         lock.unlock()
-        guard let c else { return }
+        guard let c else { return false }
         switch result {
         case .success: c.resume()
         case .failure(let error): c.resume(throwing: error)
         }
+        return true
     }
 }
