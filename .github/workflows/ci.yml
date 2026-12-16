@@ -136,6 +136,17 @@ jobs:
         run: |
           : > test-output.log
           ( set +e; swift test 2>&1 | tee test-output.log; echo "${PIPESTATUS[0]}" > test-exit-code ) &
+          (
+            until grep -q "Test run started" test-output.log 2>/dev/null; do sleep 1; done
+            start=$SECONDS
+            for at in 4 10 18 28 40; do
+              while [ $((SECONDS - start)) -lt "$at" ]; do sleep 0.5; done
+              for pid in $(pgrep -f 'BerryDBPackageTests.xctest/Contents/MacOS/BerryDBPackageTests'); do
+                sample "$pid" 2 -file "backlog-sample-${at}s-$pid.txt" > /dev/null 2>&1
+                echo "sampled at ${at}s: pid $pid, load $(sysctl -n vm.loadavg)"
+              done
+            done
+          ) &
           last=-1
           quiet=0
           while [ ! -f test-exit-code ]; do
@@ -153,6 +164,14 @@ jobs:
             fi
           done
           exit "$(cat test-exit-code)"
+
+      - name: Upload backlog samples
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: backlog-samples
+          path: backlog-sample-*.txt
+          if-no-files-found: warn
 
       - name: Build the App Store variant (no Sparkle)
         # A separate scratch path: flipping BERRYDB_APP_STORE inside the
