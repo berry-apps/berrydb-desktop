@@ -48,6 +48,29 @@ public struct Session: Sendable, Identifiable {
         clean: Bool = false,
         skipOwnershipAndPrivileges: Bool = false
     ) throws -> CLIInvocation {
+        try cliInvocation(
+            for: executable,
+            fileURL: fileURL,
+            mysqlClient: mysqlClient,
+            inheritedEnvironment: inheritedEnvironment,
+            clean: clean,
+            skipOwnershipAndPrivileges: skipOwnershipAndPrivileges,
+            systemTrustRoots: { try KeychainTrustRoots.writePEMFile(in: FileManager.default.temporaryDirectory) }
+        )
+    }
+
+    /// `systemTrustRoots` writes the roots a verifying profile without a CA
+    /// file checks against. Tests pass a fixture so that they never read the
+    /// keychain or trust settings of the machine running them.
+    func cliInvocation(
+        for executable: CLIExecutable,
+        fileURL: URL,
+        mysqlClient: MySQLClientFlavor?,
+        inheritedEnvironment: [String: String],
+        clean: Bool = false,
+        skipOwnershipAndPrivileges: Bool = false,
+        systemTrustRoots: () throws -> URL
+    ) throws -> CLIInvocation {
         try SQLCLIImporter.invocation(
             for: executable,
             fileURL: fileURL,
@@ -57,7 +80,7 @@ public struct Session: Sendable, Identifiable {
             inheritedEnvironment: inheritedEnvironment,
             clean: clean,
             skipOwnershipAndPrivileges: skipOwnershipAndPrivileges,
-            systemTrustRoots: { try KeychainTrustRoots.writePEMFile(in: FileManager.default.temporaryDirectory) }
+            systemTrustRoots: systemTrustRoots
         )
     }
 }

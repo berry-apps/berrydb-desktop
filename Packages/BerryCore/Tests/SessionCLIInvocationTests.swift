@@ -26,8 +26,21 @@ struct SessionCLIInvocationTests {
         )
     }
 
-    @Test("A verifying profile without a CA file gets the keychain's roots in a file removed after the run")
-    func exportsKeychainRoots() async throws {
+    private struct UnexpectedExport: Error {}
+
+    /// For profiles that need no exported roots: an export would be a bug.
+    private func noRoots() throws -> URL {
+        throw UnexpectedExport()
+    }
+
+    @Test("A verifying profile without a CA file gets the exported roots in a file removed after the run")
+    func exportsSystemRoots() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("berry-roots-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let exported = directory.appendingPathComponent("roots.pem")
+        let fixture = "-----BEGIN CERTIFICATE-----\nZml4dHVyZQ==\n-----END CERTIFICATE-----\n"
+
         let connection = try await SQLiteDriver().connect(.sqlite(path: ":memory:"))
         defer { Task { await connection.close() } }
         let config = ConnectionConfig(
@@ -35,16 +48,22 @@ struct SessionCLIInvocationTests {
             username: "app", database: "appdb", tlsMode: .verifyFull
         )
         let invocation = try session(config: config, connection: connection, tunnel: nil)
-            .cliInvocation(for: .psql, fileURL: file, mysqlClient: nil, inheritedEnvironment: [:])
+            .cliInvocation(
+                for: .psql, fileURL: file, mysqlClient: nil, inheritedEnvironment: [:],
+                systemTrustRoots: {
+                    try fixture.write(to: exported, atomically: true, encoding: .utf8)
+                    return exported
+                }
+            )
+        defer { invocation.removeTemporaryFiles() }
 
-        let rootsPath = try #require(invocation.environment["PGSSLROOTCERT"])
-        #expect(invocation.temporaryFiles.map(\.path) == [rootsPath])
-        #expect(try String(contentsOfFile: rootsPath, encoding: .utf8).hasPrefix("-----BEGIN CERTIFICATE-----\n"))
+        #expect(invocation.environment["PGSSLROOTCERT"] == exported.path)
+        #expect(invocation.temporaryFiles == [exported])
         #expect(value(after: "-h", in: invocation.arguments) == "db.example")
         #expect(invocation.environment["PGHOSTADDR"] == nil)
 
         invocation.removeTemporaryFiles()
-        #expect(!FileManager.default.fileExists(atPath: rootsPath))
+        #expect(!FileManager.default.fileExists(atPath: exported.path))
     }
 
     /// Needs the sshd bastion and postgres16 from Tests/docker/compose.yml.
@@ -79,7 +98,10 @@ struct SessionCLIInvocationTests {
         defer { try? FileManager.default.removeItem(at: script) }
 
         let invocation = try session(config: config, connection: connection, tunnel: tunnel)
-            .cliInvocation(for: .psql, fileURL: script, mysqlClient: nil, inheritedEnvironment: ProcessInfo.processInfo.environment)
+            .cliInvocation(
+                for: .psql, fileURL: script, mysqlClient: nil,
+                inheritedEnvironment: ProcessInfo.processInfo.environment, systemTrustRoots: noRoots
+            )
         #expect(value(after: "-p", in: invocation.arguments) == String(tunnel.localPort))
         #expect(value(after: "-h", in: invocation.arguments) == "postgres16")
         #expect(invocation.environment["PGHOSTADDR"] == "127.0.0.1")
