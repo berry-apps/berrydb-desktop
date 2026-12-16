@@ -77,19 +77,24 @@ struct SchemaAnalyzerTests {
     /// scan, restored for comparison, 15 to 17×. A ratio is used instead
     /// of a wall-clock bound because a fixed bound failed under parallel
     /// test load in a debug build (8.6 s against a 2 s limit) while the same
-    /// test took 0.12 s alone; the best of three runs at each size filters
-    /// out a run slowed by other processes.
+    /// test took 0.12 s alone. The sizes alternate over five rounds and the
+    /// fastest run of each counts, so a burst of load from other processes
+    /// slows runs of both sizes instead of only the larger graph's.
     @Test func hiddenForeignKeysScalesLinearlyWithTheGraph() {
-        let small = fastestAnalysis(ofTables: 1000)
-        let large = fastestAnalysis(ofTables: 4000)
-        let ratio = large / small
+        let small = graph(ofTables: 1000)
+        let large = graph(ofTables: 4000)
+        var fastest = (small: Double.infinity, large: Double.infinity)
+        for _ in 0..<5 {
+            fastest.small = min(fastest.small, analysisTime(small))
+            fastest.large = min(fastest.large, analysisTime(large))
+        }
+        let ratio = fastest.large / fastest.small
         #expect(ratio < 8, "4× the tables took \(ratio)× as long")
     }
 
-    /// The best of three runs of the analyzer over a graph of `n` tables,
-    /// each with one unconstrained `_id` column and one unrelated reference,
-    /// so the edge count grows with the table count.
-    private func fastestAnalysis(ofTables n: Int) -> Double {
+    /// A graph of `n` tables, each with one unconstrained `_id` column and
+    /// one unrelated reference, so the edge count grows with the table count.
+    private func graph(ofTables n: Int) -> SchemaGraph {
         var g = SchemaGraph()
         for i in 0..<n {
             g.addNode(GraphNode(id: "tbl:t\(i)", kind: .table, name: "t\(i)"))
@@ -99,12 +104,12 @@ struct SchemaAnalyzerTests {
             g.addNode(GraphNode(id: "tbl:p\(i)", kind: .table, name: "p\(i)"))
             g.addEdge(GraphEdge(src: "tbl:t\(i)", dst: "tbl:p\(i)", kind: .references, attrs: ["column": "other_id"]))
         }
-        let clock = ContinuousClock()
-        let runs = (0..<3).map { _ in
-            let duration = clock.measure { _ = SchemaAnalyzer.analyze(g) }
-            return Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
-        }
-        return runs.min()!
+        return g
+    }
+
+    private func analysisTime(_ g: SchemaGraph) -> Double {
+        let duration = ContinuousClock().measure { _ = SchemaAnalyzer.analyze(g) }
+        return Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
     }
 
     @Test func flagsAllNullableTable() {
