@@ -7,11 +7,15 @@ import Security
 ///
 /// The database drivers verify servers against the keychain through the
 /// Security framework (swift-nio-ssl 2.37.2). libpq links OpenSSL instead,
-/// and sslrootcert=system loads OpenSSL's compiled-in CA location: in the
-/// bundled libcrypto that is /opt/homebrew/etc/openssl@4 (read with
-/// `strings`), which a Mac without Homebrew does not have, and which never
-/// holds a CA the user added to the keychain. Exporting the keychain's roots
-/// gives psql, pg_restore and mysql the same roots the driver uses.
+/// and sslrootcert=system calls SSL_CTX_set_default_verify_paths
+/// (src/interfaces/libpq/fe-secure-openssl.c in PostgreSQL 19.0), which
+/// reads CAs from the OPENSSLDIR compiled into libcrypto. The bundled
+/// libcrypto is whichever OpenSSL scripts/build-pg-tools.sh resolved, the
+/// one FreeTDS's libsybdb links or OPENSSL_PREFIX, so its OPENSSLDIR is that
+/// build's configure-time setting: a Homebrew keg points it at an etc
+/// directory under the build machine's Homebrew prefix, as `openssl version
+/// -d` of the keg prints. Another Mac need not have that directory, and it
+/// never holds a CA the user added to the keychain.
 public enum KeychainTrustRoots {
     public enum ExportError: Error, LocalizedError {
         case noTrustedRoots
