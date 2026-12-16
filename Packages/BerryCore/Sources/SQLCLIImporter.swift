@@ -503,6 +503,10 @@ public enum SQLCLIImporter {
     /// 11.8, which is verify-ca, and rejected everywhere else, so a
     /// verify-ca profile whose certificate does not name the host it dials
     /// fails with MariaDB's client, except 11.4 and later through a tunnel.
+    /// Against a MariaDB 11.4 server, whose self-signed certificate the
+    /// 11.4 and 11.8 clients accepted under --ssl-verify-server-cert alone,
+    /// both rejected it once --ssl-ca named another CA, on 127.0.0.1 and by
+    /// host name, so that fallback does not apply here.
     /// https://dev.mysql.com/doc/refman/8.4/en/connection-options.html#option_general_ssl-mode
     /// https://mariadb.com/docs/server/clients-and-utilities/mariadb-client/mariadb-command-line-client
     static func mysqlTLSModeArguments(_ config: ConnectionConfig, client: MySQLClientFlavor, dialedHost: String?) throws -> [String] {
