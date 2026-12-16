@@ -75,7 +75,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     public nonisolated let id = UUID()
 
     private var connection: PostgresConnection
-    private var config: ConnectionConfig
+    private(set) var config: ConnectionConfig
     private nonisolated let cancelBox: PostgresCancelBox
     private var isClosed = false
     /// Set by `boundEachStatement(by:)`.

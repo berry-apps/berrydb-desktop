@@ -1,6 +1,7 @@
 import BerryDataSourceKit
 import BerryDriverKit
 import Foundation
+import Network
 import Testing
 
 @testable import BerryDriverMongo
@@ -594,6 +595,48 @@ struct MongoWireClientTLSServerNameTests {
             .replacingEndpoint(host: "127.0.0.1", port: 6000)
         let transport = MongoWireClient.seedTransport(config: config, host: "127.0.0.1", port: 6000, useTLS: true)
         #expect(transport.serverName == "mongo.example.test")
+    }
+
+    /// A plain TCP listener stands in for the server and keeps the first
+    /// bytes the client sends: the TLS ClientHello, whose SNI extension
+    /// carries the server name in clear text (RFC 6066, section 3).
+    @Test("The tunneled seed sends the profile's host as the TLS server name")
+    func tunneledSeedSendsProfileHost() async throws {
+        let hello = try await clientHello { port in
+            let config = ConnectionConfig(driver: .mongodb, name: "m", host: "mongo.example.test", port: 27017, tlsMode: .require)
+                .replacingEndpoint(host: "127.0.0.1", port: port)
+            return MongoWireClient.seedTransport(config: config, host: "127.0.0.1", port: port, useTLS: true)
+        }
+        #expect(hello.range(of: Data("mongo.example.test".utf8)) != nil)
+    }
+
+    private func clientHello(_ transport: (Int) -> MongoSocketTransport) async throws -> Data {
+        let listener = try NWListener(using: .tcp, on: .any)
+        defer { listener.cancel() }
+        let received = AsyncStream<Data>.makeStream()
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { data, _, _, _ in
+                received.continuation.yield(data ?? Data())
+                received.continuation.finish()
+                connection.cancel()
+            }
+        }
+        let ready = AsyncStream<Void>.makeStream()
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { ready.continuation.yield() }
+        }
+        listener.start(queue: .global())
+        var readiness = ready.stream.makeAsyncIterator()
+        try #require(await readiness.next() != nil)
+        let port = try #require(listener.port?.rawValue)
+        let client = transport(Int(port))
+        let connecting = Task { try? await client.connect() }
+        defer { connecting.cancel() }
+        var hellos = received.stream.makeAsyncIterator()
+        let hello = try #require(await hellos.next())
+        await client.close()
+        return hello
     }
 
     @Test("A direct seed checks its own host")

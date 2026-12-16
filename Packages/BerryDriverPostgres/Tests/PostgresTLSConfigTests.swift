@@ -1,6 +1,7 @@
 import BerryDriverKit
 import Foundation
 import NIOSSL
+import BerryDriverTestKit
 import Testing
 
 @testable import BerryDriverPostgres
@@ -99,5 +100,32 @@ struct PostgresTLSServerNameTests {
         #expect(throws: DriverError.self) {
             try PostgresDriverConnection.connectionConfiguration(for: tunneled(host: "10.0.0.5", tls: .verifyFull))
         }
+    }
+}
+
+/// Switching the database opens a new connection from the stored config.
+/// Runs against a real PostgreSQL from `BERRYDB_TEST_POSTGRES`; skipped when
+/// it is unset.
+@Suite("Postgres database switch", .enabled(if: TestServer.postgres != nil))
+struct PostgresSetDatabaseTests {
+    @Test("Switching the database keeps the TLS settings and the tunnel's server name")
+    func keepsTLSSettings() async throws {
+        let server = try #require(TestServer.postgres)
+        // Disable instead of the default Prefer, and a CA file that only a
+        // verifying mode reads, so the test server needs no TLS.
+        let config = ConnectionConfig(
+            driver: .postgres, name: "pg", host: "db.example.test", port: 5432,
+            username: server.username, password: server.password, database: server.database,
+            tlsMode: .disable, caCertPath: "/nonexistent/ca.pem"
+        ).replacingEndpoint(host: server.host, port: server.port)
+        let connection = try await PostgresDriverConnection(config: config)
+        try await connection.setDatabase(server.database ?? "postgres")
+        let switched = await connection.config
+        await connection.close()
+        #expect(switched.tlsMode == .disable)
+        #expect(switched.caCertPath == "/nonexistent/ca.pem")
+        #expect(switched.tlsServerName == "db.example.test")
+        #expect(switched.host == server.host)
+        #expect(switched.port == server.port)
     }
 }
