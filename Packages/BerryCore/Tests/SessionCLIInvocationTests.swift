@@ -68,10 +68,16 @@ struct SessionCLIInvocationTests {
 
     @Test("psql dials the local port of the session's SSH tunnel, not the profile's port")
     func psqlDialsTunnelPort() async throws {
-        let connection = try await SQLiteDriver().connect(.sqlite(path: ":memory:"))
         let knownHostsFile = FileManager.default.temporaryDirectory.appendingPathComponent("berry-kh-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: knownHostsFile) }
         let ssh = try await LoopbackSSHServer.start()
+        let connection: any DriverConnection
+        do {
+            connection = try await SQLiteDriver().connect(.sqlite(path: ":memory:"))
+        } catch {
+            await ssh.close()
+            throw error
+        }
         let sshConfig = SSHConfig(
             host: "127.0.0.1", port: ssh.port,
             username: LoopbackSSHServer.username, password: LoopbackSSHServer.password
