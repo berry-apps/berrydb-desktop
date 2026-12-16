@@ -130,12 +130,16 @@ public struct ImportSQLSheet: View {
     /// The message for a command-line import that failed. An option the
     /// client cannot honour is described with the toggles' labels as the
     /// sheet shows them, which are translated, unlike BerryCore's text.
-    nonisolated static func cliFailureMessage(_ error: any Error) -> String {
+    /// `bundle` holds the translations; tests pass a single language's.
+    nonisolated static func cliFailureMessage(_ error: any Error, bundle: Bundle = berryModuleBundle) -> String {
         if case CLIScriptOptionError.singleTransactionUnsupported(let executable) = error {
             let name = executable.binaryName
-            let wrap = L("Wrap in single transaction")
-            let useCLI = String(format: L("Import with %@"), name)
-            return L("\(name) cannot run the import inside a single transaction. Turn off \"\(wrap)\", or turn off \"\(useCLI)\" to import without the command-line client.")
+            let wrap = String(localized: "Wrap in single transaction", bundle: bundle)
+            let useCLI = String(format: String(localized: "Import with %@", bundle: bundle), name)
+            return String(
+                localized: "\(name) cannot run the import inside a single transaction. Turn off \"\(wrap)\", or turn off \"\(useCLI)\" to import without the command-line client.",
+                bundle: bundle
+            )
         }
         return error.localizedDescription
     }

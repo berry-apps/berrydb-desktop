@@ -58,10 +58,22 @@ struct ImportSQLSheetTests {
     }
 
     @Test("A client that cannot wrap the import names the sheet's toggles as they are labelled")
-    func singleTransactionUnsupportedMessage() {
-        let message = ImportSQLSheet.cliFailureMessage(CLIScriptOptionError.singleTransactionUnsupported(.mysql))
-        #expect(message.contains("\"\(L("Wrap in single transaction"))\""))
-        #expect(message.contains("\"\(String(format: L("Import with %@"), "mysql"))\""))
+    func singleTransactionUnsupportedMessage() throws {
+        // Resolved against vi.lproj: in English the translated message and
+        // BerryCore's own description read the same, so only another
+        // language shows which of the two the sheet used.
+        let path = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj"))
+        let vi = try #require(Bundle(path: path))
+        let template = "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client."
+        let translated = vi.localizedString(forKey: template, value: nil, table: nil)
+        try #require(translated != template)
+        let wrap = vi.localizedString(forKey: "Wrap in single transaction", value: nil, table: nil)
+        let useCLI = String(format: vi.localizedString(forKey: "Import with %@", value: nil, table: nil), "mysql")
+
+        let error = CLIScriptOptionError.singleTransactionUnsupported(.mysql)
+        let message = ImportSQLSheet.cliFailureMessage(error, bundle: vi)
+        #expect(message == String(format: translated, "mysql", wrap, useCLI))
+        #expect(message != error.localizedDescription)
     }
 
     @Test("Other command-line import failures keep their own description")
