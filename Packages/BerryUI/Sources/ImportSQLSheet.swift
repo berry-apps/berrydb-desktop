@@ -87,7 +87,14 @@ public struct ImportSQLSheet: View {
                             .font(.callout)
                     }
                     if let errorMessage {
-                        Text(errorMessage).font(.caption).foregroundStyle(.red)
+                        // Up to cliErrorHeadLines + cliErrorTailLines + 1
+                        // lines of client output; the sheet's height is fixed.
+                        ScrollView {
+                            Text(errorMessage).font(.caption).foregroundStyle(.red)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 110)
                     }
                 }
                 .padding(12)
@@ -127,6 +134,14 @@ public struct ImportSQLSheet: View {
         L("Import failed at line \(line): \(description)")
     }
 
+    /// Lines kept from the start and the end of a client's error output.
+    /// A continue-on-error run prints one error per failed statement and
+    /// every notice, often thousands of lines; the first lines name the
+    /// first failure, and the last three hold the error that stopped a run
+    /// (psql's ERROR line, the statement's LINE and a caret under it).
+    nonisolated static let cliErrorHeadLines = 12
+    nonisolated static let cliErrorTailLines = 4
+
     /// The message for a command-line import that failed. An option the
     /// client cannot honour is described with the toggles' labels as the
     /// sheet shows them, which are translated, unlike BerryCore's text.
@@ -141,7 +156,17 @@ public struct ImportSQLSheet: View {
                 bundle: bundle
             )
         }
-        return error.localizedDescription
+        return cappedCLIError(error.localizedDescription, bundle: bundle)
+    }
+
+    /// `output` with the lines between its first `cliErrorHeadLines` and
+    /// last `cliErrorTailLines` replaced by a count of them.
+    nonisolated static func cappedCLIError(_ output: String, bundle: Bundle) -> String {
+        let lines = output.components(separatedBy: "\n")
+        let omitted = lines.count - cliErrorHeadLines - cliErrorTailLines
+        guard omitted > 1 else { return output }
+        let marker = String(localized: "[\(omitted) more lines not shown]", bundle: bundle)
+        return (lines.prefix(cliErrorHeadLines) + [marker] + lines.suffix(cliErrorTailLines)).joined(separator: "\n")
     }
 
     /// The command-line client that imports a script for `driver`, when

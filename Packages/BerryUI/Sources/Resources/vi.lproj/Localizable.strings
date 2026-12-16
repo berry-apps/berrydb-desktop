@@ -300,6 +300,7 @@
 "Imported %lld rows" = "Đã nhập %lld dòng";
 "Import failed at line %lld: %@" = "Nhập thất bại tại dòng %lld: %@";
 "Import with %@" = "Nhập bằng %@";
+"[%lld more lines not shown]" = "[còn %lld dòng không hiển thị]";
 "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client." = "%1$@ không chạy được lệnh nhập trong một giao dịch duy nhất. Tắt \"%2$@\", hoặc tắt \"%3$@\" để nhập không qua công cụ dòng lệnh.";
 
 /* Process list */

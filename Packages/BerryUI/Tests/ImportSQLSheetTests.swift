@@ -82,6 +82,38 @@ struct ImportSQLSheetTests {
         #expect(ImportSQLSheet.cliFailureMessage(error) == "psql: error: boom")
     }
 
+    @Test("A client's long error output is cut to its first and last lines")
+    func longCLIFailureMessageIsCapped() {
+        // A continue-on-error psql run prints one ERROR per failed
+        // statement and every NOTICE; the error that stopped a run takes
+        // its last three lines.
+        let notices = (1...5000).map { "psql:/dump.sql:\($0): NOTICE:  table \"t\($0)\" does not exist, skipping" }
+        let fatal = [
+            "psql:/dump.sql:5001: ERROR:  relation \"missing\" does not exist",
+            "LINE 1: SELECT * FROM missing;",
+            "                      ^",
+        ]
+        let stderr = (notices + fatal).joined(separator: "\n")
+        let error = NSError(domain: "SQLCLIImporter", code: 3, userInfo: [NSLocalizedDescriptionKey: stderr])
+
+        let lines = ImportSQLSheet.cliFailureMessage(error).components(separatedBy: "\n")
+        let head = ImportSQLSheet.cliErrorHeadLines
+        let tail = ImportSQLSheet.cliErrorTailLines
+        #expect(lines.count == head + 1 + tail)
+        #expect(Array(lines.prefix(head)) == Array(notices.prefix(head)))
+        let omitted = notices.count + fatal.count - head - tail
+        #expect(lines[head] == L("[\(omitted) more lines not shown]"))
+        #expect(Array(lines.suffix(3)) == fatal)
+    }
+
+    @Test("A client's error output that fits is shown whole")
+    func shortCLIFailureMessageIsWhole() {
+        let count = ImportSQLSheet.cliErrorHeadLines + 1 + ImportSQLSheet.cliErrorTailLines
+        let stderr = (1...count).map { "ERROR 1146 (42S02) at line \($0): Table 'app.t' doesn't exist" }.joined(separator: "\n")
+        let error = NSError(domain: "SQLCLIImporter", code: 1, userInfo: [NSLocalizedDescriptionKey: stderr])
+        #expect(ImportSQLSheet.cliFailureMessage(error) == stderr)
+    }
+
     @Test("The sheet's strings have a Vietnamese entry")
     func sheetStringsAreLocalized() throws {
         let path = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj"))
@@ -89,6 +121,7 @@ struct ImportSQLSheetTests {
         for key in [
             "Import with %@",
             "Import failed at line %lld: %@",
+            "[%lld more lines not shown]",
             "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client.",
         ] {
             let missing = "\u{0}missing"
