@@ -111,8 +111,8 @@ public enum KeychainTrustRoots {
     }
 
     /// Writes the trusted roots to a new file in `directory`, readable by
-    /// its owner only, and returns its URL. The caller removes the file once
-    /// the tool that reads it has exited.
+    /// its owner only, and returns its URL. The caller removes the file with
+    /// `removeFile(_:)` once the tool that reads it has exited.
     public static func writePEMFile(in directory: URL) throws -> URL {
         try writePEMFile(in: directory, certificates: trustedCertificates())
     }
@@ -120,15 +120,7 @@ public enum KeychainTrustRoots {
     static func writePEMFile(in directory: URL, certificates: [Data]) throws -> URL {
         guard !certificates.isEmpty else { throw ExportError.noTrustedRoots }
         let pem = certificates.map(pemBlock).joined()
-        let url = directory.appendingPathComponent("berrydb-trust-roots-\(UUID().uuidString).pem")
-        guard FileManager.default.createFile(
-            atPath: url.path,
-            contents: Data(pem.utf8),
-            attributes: [.posixPermissions: 0o600]
-        ) else {
-            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path])
-        }
-        return url
+        return try writeLockedFile(Data(pem.utf8), in: directory)
     }
 
     /// A certificate the export considers, as DER bytes.

@@ -134,7 +134,7 @@ public struct CLIInvocation: Sendable, Equatable {
 
     public func removeTemporaryFiles() {
         for file in temporaryFiles {
-            try? FileManager.default.removeItem(at: file)
+            KeychainTrustRoots.removeFile(file)
         }
     }
 }
