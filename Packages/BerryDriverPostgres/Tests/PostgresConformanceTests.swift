@@ -177,7 +177,7 @@ struct PostgresConformanceTests {
 
             let childDetail = try await introspector.tableDetail(TableRef(database: "public", name: child))
             #expect(childDetail.foreignKeys == [
-                ForeignKeyInfo(column: "parent_id", referencedTable: parent, referencedColumn: "id")
+                ForeignKeyInfo(column: "parent_id", referencedSchema: "public", referencedTable: parent, referencedColumn: "id")
             ])
 
             let ddl = try await introspector.ddl(of: SchemaObject(kind: .table, name: parent, database: "public"))
