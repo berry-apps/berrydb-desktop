@@ -141,6 +141,29 @@ struct KeychainTrustRootsTests {
         #expect(decoded == certificates)
     }
 
+    @Test("The live export holds the system roots as certificates that parse")
+    func liveExport() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KeychainTrustRootsTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        // Reads the anchors and trust settings of this Mac and changes neither.
+        let file = try KeychainTrustRoots.writePEMFile(in: directory)
+        let pem = try String(contentsOf: file, encoding: .utf8)
+        let blocks = pem.components(separatedBy: "-----END CERTIFICATE-----\n").filter { !$0.isEmpty }
+        // The macOS system root store holds over a hundred anchors, so far
+        // fewer means trust settings lookups are failing and denying them.
+        #expect(blocks.count > 100)
+        for block in blocks {
+            let body = block
+                .replacingOccurrences(of: "-----BEGIN CERTIFICATE-----\n", with: "")
+                .replacingOccurrences(of: "\n", with: "")
+            let der = try #require(Data(base64Encoded: body))
+            #expect(SecCertificateCreateWithData(nil, der as CFData) != nil)
+        }
+    }
+
     @Test("No certificates is an error, not an empty file")
     func emptyExportThrows() {
         #expect(throws: KeychainTrustRoots.ExportError.self) {
