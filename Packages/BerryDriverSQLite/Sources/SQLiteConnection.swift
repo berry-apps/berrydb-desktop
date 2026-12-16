@@ -23,7 +23,12 @@ public actor SQLiteConnection: DriverConnection {
     static let batchSize = 500
 
     public init(path: String) throws {
-        let relatedItems = SQLiteRelatedItems(databasePath: path)
+        try self.init(path: path, registrar: .sandboxed)
+    }
+
+    /// `registrar` nil skips the related-item presenters entirely.
+    init(path: String, registrar: SQLiteRelatedItems.Registrar?) throws {
+        let relatedItems = registrar.flatMap { SQLiteRelatedItems(databasePath: path, registrar: $0) }
         var db: OpaquePointer?
         // Open read-write (no CREATE — open an existing file); fall back to read-only.
         var rc = sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, nil)
