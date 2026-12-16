@@ -193,6 +193,19 @@ struct SQLStreamReaderTests {
 
     // MARK: - PostgreSQL syntax
 
+    /// `$` continues an identifier in PostgreSQL (`ident_cont` in
+    /// src/fe_utils/psqlscan.l), so `a$b$c` is a name, not a dollar quote.
+    @Test("A $ inside an identifier opens no dollar quote")
+    func dollarInsideIdentifier() async throws {
+        let script = "SELECT a$b$c FROM t; SELECT ';';\nSELECT $q$x;$q$;"
+        for syntax in [SQLStreamReader.Syntax.postgres, .standard] {
+            for chunkSize in [1, 2, 64] {
+                let statements = try await Self.split(Data(script.utf8), syntax: syntax, chunkSize: chunkSize)
+                #expect(statements.map(\.sql) == ["SELECT a$b$c FROM t", "SELECT ';'", "SELECT $q$x;$q$"])
+            }
+        }
+    }
+
     /// pg_dump 18 writes `SET standard_conforming_strings = on;` and a value
     /// ending in a backslash as `'C:\'`.
     @Test("A backslash escapes only in E strings while standard_conforming_strings is on")

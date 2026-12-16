@@ -415,7 +415,11 @@ struct SQLScriptSplitter {
                     statement.append(contentsOf: bytes[index..<(index + length)])
                     index += length
                     continue
-                case Byte.dollar where syntax == .standard || syntax == .postgres:
+                // `$` after a name continues it (`ident_cont` in psqlscan.l
+                // of PostgreSQL 18), so only a `$` that starts a token can
+                // open a dollar quote.
+                case Byte.dollar where (syntax == .standard || syntax == .postgres)
+                    && !(statement.last.map { Byte.isTagCharacter($0) || $0 == Byte.dollar } ?? false):
                     var end = index + 1
                     while end < count && Byte.isTagCharacter(bytes[end]) { end += 1 }
                     if end == count && !isFinal { break scanning }
