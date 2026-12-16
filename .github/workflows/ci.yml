@@ -52,7 +52,11 @@ jobs:
   build-and-test:
     name: Build & Test (macOS)
     runs-on: macos-15
-    timeout-minutes: 25
+    # A passing run on main took 21 minutes: about 7 to build, 5 to test and
+    # 6 to build the App Store variant. Pull request runs that started
+    # together were cancelled at 25 minutes before they wrote a log. The limit
+    # stays to stop a hung test, with room for a slow runner.
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
