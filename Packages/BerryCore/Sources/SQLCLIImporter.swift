@@ -721,6 +721,10 @@ public enum SQLCLIImporter {
         return arguments
     }
 
+    /// A path that never exists: stat fails with ENOTDIR, since /dev/null
+    /// is not a directory.
+    static let libpqAbsentFile = "/dev/null/absent"
+
     /// libpq settings matching the driver's TLS handling for the profile.
     /// `systemTrustRoots` is the keychain's roots exported to a file, set
     /// when the profile verifies the server without a CA file of its own;
@@ -735,16 +739,32 @@ public enum SQLCLIImporter {
         case .verifyCA: environment["PGSSLMODE"] = "verify-ca"
         case .verifyFull: environment["PGSSLMODE"] = "verify-full"
         }
-        if config.tlsMode.verifiesCertificate {
-            environment["PGSSLROOTCERT"] = config.caCertPath ?? systemTrustRoots?.path
-        }
+        guard config.tlsMode != .disable else { return environment }
+        // Unset, each of these falls back to a file in ~/.postgresql, which
+        // the driver never reads: root.crt makes require verify the server,
+        // postgresql.crt and postgresql.key send a client certificate in
+        // every mode, and root.crl adds a revocation check. An empty value
+        // counts as unset, so an absent file stands in for each. With
+        // libpq 16.16 and such files in HOME, require failed against an
+        // unrelated root.crt, every mode failed on an unreadable
+        // postgresql.crt, and with these variables set to the absent file
+        // prefer and require connected without verifying, and verify-full
+        // still checked the chain against its own root file and rejected a
+        // server from another CA.
+        // https://www.postgresql.org/docs/current/libpq-ssl.html#LIBPQ-SSL-FILEUSAGE
+        environment["PGSSLROOTCERT"] = config.tlsMode.verifiesCertificate
+            ? config.caCertPath ?? systemTrustRoots?.path
+            : libpqAbsentFile
+        environment["PGSSLCRL"] = libpqAbsentFile
         // Same condition as the driver's client identity: both files set and
         // TLS not disabled.
-        if config.tlsMode != .disable,
-           let cert = config.clientCertPath, !cert.isEmpty,
+        if let cert = config.clientCertPath, !cert.isEmpty,
            let key = config.clientKeyPath, !key.isEmpty {
             environment["PGSSLCERT"] = cert
             environment["PGSSLKEY"] = key
+        } else {
+            environment["PGSSLCERT"] = libpqAbsentFile
+            environment["PGSSLKEY"] = libpqAbsentFile
         }
         return environment
     }
