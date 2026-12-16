@@ -609,6 +609,16 @@ struct CLIInvocationTests {
         #expect(invocation.arguments.contains("--no-owner"))
     }
 
+    @Test("psql runs in the C locale so its own error lines stay untranslated")
+    func psqlRunsInCLocale() throws {
+        let invocation = try SQLCLIImporter.invocation(
+            for: .psql, fileURL: file, config: postgres(),
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["LC_ALL": "fr_FR.UTF-8"],
+            scriptOptions: CLIScriptOptions(stopOnError: false), systemTrustRoots: noRoots
+        )
+        #expect(invocation.environment["LC_ALL"] == "C")
+    }
+
     @Test("Unrelated inherited variables are kept")
     func keepsInheritedEnvironment() throws {
         let invocation = try SQLCLIImporter.invocation(

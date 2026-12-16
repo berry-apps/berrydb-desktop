@@ -143,6 +143,29 @@ struct CLIScriptOptionsTests {
         #expect(failure(.psql, options, status: 0, stdout: "", stderr: "") != nil)
     }
 
+    @Test(
+        "psql that continued past errors fails when psql itself reported an error, though no statement failed",
+        arguments: [
+            "psql: error: /tmp/dump.sql: No such file or directory",
+            "psql:<stdin>:2: error: missing.sql: No such file or directory",
+            "psql:/tmp/inc.sql:7: error: invalid command \\nosuchcmd",
+        ]
+    )
+    func psqlContinueModeClientError(stderr: String) {
+        let options = CLIScriptOptions(stopOnError: false)
+        let stdout = "\(SQLCLIImporter.psqlLastErrorMarker)00000\n"
+        let notice = "psql:<stdin>:1: NOTICE:  hello\n"
+        #expect(failure(.psql, options, status: 0, stdout: stdout, stderr: notice + stderr) == (notice + stderr).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    @Test("psql that continued past errors succeeds when stderr holds only server notices and warnings")
+    func psqlContinueModeNoticesOnly() {
+        let options = CLIScriptOptions(stopOnError: false)
+        let stdout = "\(SQLCLIImporter.psqlLastErrorMarker)00000\n"
+        let stderr = "psql:<stdin>:1: NOTICE:  table \"t\" does not exist, skipping\npsql:<stdin>:2: WARNING:  there is no transaction in progress\n"
+        #expect(failure(.psql, options, status: 0, stdout: stdout, stderr: stderr) == nil)
+    }
+
     @Test("mysql that continued past errors fails when it printed an error, even on exit status 0")
     func mysqlForceOutcome() {
         let options = CLIScriptOptions(stopOnError: false)

@@ -388,6 +388,13 @@ public enum SQLCLIImporter {
         return args
     }
 
+    /// Whether `line` is an error psql reports itself rather than relays
+    /// from the server: "psql: error: " before the script starts,
+    /// "psql:<file>:<line>: error: " while it runs.
+    private static func isPsqlClientError(_ line: Substring) -> Bool {
+        line.prefixMatch(of: #/psql:(?:.*:\d+:)? error: /#) != nil
+    }
+
     /// Start of the line psql prints after a script that runs past
     /// failures; LAST_ERROR_SQLSTATE follows it.
     static let psqlLastErrorMarker = "berrydb-last-error-sqlstate="
@@ -415,8 +422,24 @@ public enum SQLCLIImporter {
                 .split(whereSeparator: \.isNewline)
                 .last(where: { $0.hasPrefix(psqlLastErrorMarker) })?
                 .dropFirst(psqlLastErrorMarker.count)
-            if sqlState == "00000" { return nil }
-            return reported ?? "psql did not report whether the script's statements succeeded"
+            guard sqlState == "00000" else {
+                return reported ?? "psql did not report whether the script's statements succeeded"
+            }
+            // LAST_ERROR_SQLSTATE tracks only errors the server returned.
+            // psql's own failures leave it at 00000 and the exit status at 0
+            // when ON_ERROR_STOP is off: a script file it could not open
+            // ("psql: error: <file>: No such file or directory"), and inside
+            // the script an \i of a missing file, a \copy from a missing
+            // file or an unknown meta-command
+            // ("psql:<file>:<line>: error: ..."). Seen with the psql 19.0
+            // client against PostgreSQL 16. Server messages carry an
+            // uppercase severity ("ERROR:", "NOTICE:"), so the lowercase
+            // "error:" picks out psql's own. The run sets LC_ALL=C so the
+            // word is not translated.
+            let clientFailed = errors
+                .split(whereSeparator: \.isNewline)
+                .contains(where: isPsqlClientError)
+            return clientFailed ? errors : nil
         case .mysql where !scriptOptions.stopOnError:
             // The client starts each failure's line with an untranslated
             // "ERROR": "ERROR 1146 (42S02) at line 3: ..." for a statement
@@ -499,10 +522,18 @@ public enum SQLCLIImporter {
             if let password = config.password, !password.isEmpty {
                 environment["PGPASSWORD"] = password
             }
-            if executable == .pg_restore {
-                // PGRestoreOutcome matches pg_restore's untranslated summary line.
-                environment["LC_ALL"] = "C"
-            }
+            // PGRestoreOutcome matches pg_restore's untranslated summary
+            // line, and scriptFailure matches psql's untranslated "error:".
+            // A psql built with translations printed "psql: erreur :" given
+            // LANGUAGE=fr, and English again once LC_ALL=C was set (psql 16
+            // of the postgres:16 image). psql derives its client encoding
+            // from the locale only when standard input and output are both
+            // a terminal (psql(1), "Connecting to a Database"), and here they
+            // are pipes or files, so the C locale does not change how the
+            // script's text is sent: with LC_ALL=C, psql 19.0 reading a
+            // piped script reported client_encoding UTF8 and returned "é"
+            // intact.
+            environment["LC_ALL"] = "C"
         case .mysql:
             // The driver always dials TCP, and a tunnel listens on
             // 127.0.0.1. Without --protocol=TCP the client reads the host
