@@ -132,10 +132,25 @@ jobs:
         # A test process whose output stops for three minutes is sampled
         # (every thread's stack, printed) and the step fails, so a hang names
         # its cause instead of ending silently at the job timeout.
+        #
+        # BerryMCPStdioTests runs in a second process. Its relay answers the
+        # helper subprocess from a task on the test process's cooperative
+        # pool, and the helper gives up after its shipped 30 s reply timeout.
+        # In the full run on the 3-core runner, tasks waited 30-40 s for a
+        # pool thread, sampled with every thread busy in other tests'
+        # subprocess reads and SQLite migrations, so the helper fell back to
+        # "app did not answer" with nothing wrong in the relay.
         shell: bash
         run: |
           : > test-output.log
-          ( set +e; swift test 2>&1 | tee test-output.log; echo "${PIPESTATUS[0]}" > test-exit-code ) &
+          (
+            set +e
+            swift test --skip BerryMCPStdioTests 2>&1 | tee test-output.log
+            main=${PIPESTATUS[0]}
+            swift test --filter BerryMCPStdioTests 2>&1 | tee -a test-output.log
+            stdio=${PIPESTATUS[0]}
+            if [ "$main" -ne 0 ]; then echo "$main"; else echo "$stdio"; fi > test-exit-code
+          ) &
           last=-1
           quiet=0
           while [ ! -f test-exit-code ]; do
