@@ -113,7 +113,7 @@ struct PostgresClientErrorLiveTests {
         try await waitUntilRunning(statement, on: admin)
         relay.drop(drop)
         let error = await #expect(throws: DriverError.self) {
-            try await within(.seconds(10)) { try await running.value }
+            try await within { try await running.value }
         }
         // The backend learns of the drop only when it next writes, after its
         // sleep, so it is ended here.
@@ -171,20 +171,20 @@ struct PostgresClientErrorLiveTests {
         try await waitUntilClosed(unprepared)
 
         let executed = await #expect(throws: DriverError.self) {
-            try await within(.seconds(10)) { try await drain(connection.execute("SELECT '\(Self.probe)'")) }
+            try await within { try await drain(connection.execute("SELECT '\(Self.probe)'")) }
         }
         let listed = await #expect(throws: DriverError.self) {
-            try await within(.seconds(10)) { try await connection.queryAll("SELECT '\(Self.probe)'") }
+            try await within { try await connection.queryAll("SELECT '\(Self.probe)'") }
         }
         let read = await #expect(throws: DriverError.self) {
-            try await within(.seconds(10)) {
+            try await within {
                 try await drain(readOnly.executeReadOnly("SELECT '\(Self.probe)'", timeout: .seconds(5)))
             }
         }
         let prepared = await #expect(throws: DriverError.self) {
-            try await within(.seconds(10)) { try await unprepared.prepareReadOnly() }
+            try await within { try await unprepared.prepareReadOnly() }
         }
-        let answered = try await within(.seconds(10)) { await connection.ping() }
+        let answered = try await within { await connection.ping() }
 
         for (path, error) in [("execute", executed), ("queryAll", listed), ("read-only", read), ("read-only setup", prepared)] {
             let detail = lostConnection(error)

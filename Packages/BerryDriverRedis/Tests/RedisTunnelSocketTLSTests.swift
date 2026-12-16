@@ -46,7 +46,7 @@ struct RedisTunnelSocketTLSTests {
                 }
             }
             .connect(to: address).get()
-        let outcome = try await within(.seconds(10)) { try await result.outcome.futureResult.get() }
+        let outcome = try await within { try await result.outcome.futureResult.get() }
         try? await channel.close()
         await server.stop()
         return outcome

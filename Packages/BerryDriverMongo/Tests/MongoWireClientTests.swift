@@ -633,13 +633,13 @@ struct MongoWireClientTLSServerNameTests {
             }
         }
         listener.start(queue: .global())
-        let isReady = try await within(.seconds(5)) { await ready.stream.first { _ in true } != nil }
+        let isReady = try await within { await ready.stream.first { _ in true } != nil }
         try #require(isReady)
         let port = try #require(listener.port?.rawValue)
         let client = try transport(Int(port))
         let connecting = Task { try? await client.connect() }
         defer { connecting.cancel() }
-        let hello = try #require(try await within(.seconds(5)) { await received.stream.first { _ in true } })
+        let hello = try #require(try await within { await received.stream.first { _ in true } })
         await client.close()
         return hello
     }
@@ -663,7 +663,7 @@ struct MongoWireClientTLSServerNameTests {
         let transport = try MongoWireClient.seedTransport(
             config: profile, host: profile.host ?? "", port: server.port, useTLS: true
         )
-        let connected = try await within(.seconds(10)) {
+        let connected = try await within {
             do {
                 try await transport.connect()
                 return true

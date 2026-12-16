@@ -6,12 +6,27 @@ struct DeadlinePassed: Error, CustomStringConvertible {
     var description: String { "no answer within \(limit)" }
 }
 
+/// How long `within` waits by default. The limit tells a call that hangs
+/// from one that answers; it does not measure speed. The body and the timer
+/// both wait for threads of the shared cooperative pool, and Swift Testing
+/// starts every test of the run at once, so a test's own work can queue
+/// behind the start of every other test. On the 3-core macos-15 CI runner,
+/// tests that await nothing took about 34 seconds to finish and a full run
+/// took 58 seconds, so waits of 5 and 10 seconds expired before calls that
+/// answer in milliseconds were scheduled again. 120 seconds is about twice
+/// that run and stays under the 3-minute no-output watchdog in ci.yml, so a
+/// real hang still fails the test with its name. Revisit once the CI
+/// toolchain includes swift-testing's cap of twice the core count on test
+/// cases run in parallel (https://github.com/swiftlang/swift-testing/pull/1390,
+/// merged after the Swift 6.1 release that CI uses).
+public let hangLimit = Duration.seconds(120)
+
 /// `body`'s result, or `DeadlinePassed` once `limit` passes, so a driver
 /// call that never returns fails its test instead of stalling the suite.
 /// `body` runs in a task of its own: a call that is never answered need not
 /// end when its task is cancelled, and a task group would wait for it.
 public func within<T: Sendable>(
-    _ limit: Duration, _ body: @escaping @Sendable () async throws -> T
+    _ limit: Duration = hangLimit, _ body: @escaping @Sendable () async throws -> T
 ) async throws -> T {
     let answer = FirstAnswer<T>()
     return try await withCheckedThrowingContinuation { continuation in
