@@ -22,6 +22,12 @@ struct HTTPDriverSessionTests {
         #expect(HTTPDriverSession.make(for: profile).delegate == nil)
     }
 
+    @Test("URLSession finds the delegate's server-trust method")
+    func witnessesTheObjectiveCRequirement() throws {
+        let delegate = try #require(TunnelServerTrustDelegate(config: profile.replacingEndpoint(host: "127.0.0.1", port: 6000)))
+        #expect(delegate.responds(to: #selector(URLSessionDelegate.urlSession(_:didReceive:completionHandler:))))
+    }
+
     @Test("A challenge from anywhere but the tunnel gets the default handling")
     func otherHostsDefault() throws {
         let delegate = try #require(TunnelServerTrustDelegate(config: profile.replacingEndpoint(host: "127.0.0.1", port: 6000)))
