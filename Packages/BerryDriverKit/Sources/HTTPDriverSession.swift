@@ -88,8 +88,8 @@ final class RedirectRefusingDelegate: NSObject, URLSessionTaskDelegate, Sendable
 }
 
 /// Evaluates `trust` on server-trust challenges from the driver's endpoint
-/// and leaves every other challenge, such as one from a redirect target, to
-/// the default handling.
+/// and leaves every other challenge, such as a client-certificate request,
+/// to the default handling.
 ///
 /// Hosts are compared in lower case: URLSession reports a challenge for
 /// `https://LOCALHOST/` with the host `localhost` (observed on macOS 27.2),
