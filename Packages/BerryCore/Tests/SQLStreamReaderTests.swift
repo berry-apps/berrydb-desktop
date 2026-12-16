@@ -427,6 +427,43 @@ struct SQLStreamReaderTests {
         }
     }
 
+    /// The mysql 8.4.13 client reads `SELECT 1--1;` as one statement whose
+    /// `--1` is arithmetic, and `-- x` as a comment.
+    @Test("In MySQL syntax -- opens a comment only before whitespace")
+    func mysqlDoubleDashNeedsWhitespace() async throws {
+        let script = "UPDATE t SET x=x--1;\nSELECT 2 -- x;\n;\nSELECT 3;--\n#--\nSELECT 4;--"
+        for chunkSize in [1, 2, 3, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .mysql, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == ["UPDATE t SET x=x--1", "SELECT 2 -- x;", "SELECT 3", "SELECT 4"])
+        }
+    }
+
+    /// The trigger line is what mysqldump 8.4.13 writes for a trigger whose
+    /// body holds the string '*/'. The mysql 8.4.13 and mariadb 11.8.10
+    /// clients read executable comments as SQL: the quote keeps the `*/`
+    /// in the string, and a `;` inside one ends the statement.
+    @Test("Executable comments are read as SQL, not skipped as comments")
+    func executableCommentsAreSQL() async throws {
+        let script = """
+        DELIMITER ;;
+        /*!50003 CREATE*/ /*!50017 DEFINER=`root`@`localhost`*/ /*!50003 TRIGGER `tr` BEFORE INSERT ON `t` FOR EACH ROW SET NEW.a = CONCAT(NEW.a, '*/', ';') */;;
+        DELIMITER ;
+        /*!50003 SELECT 'a' ; SELECT 'b' */;
+        /*M!100000 SELECT "*/" */;
+        /*+ hint ' */ SELECT 1;
+        """
+        for chunkSize in [1, 2, 3, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .mysql, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == [
+                "/*!50003 CREATE*/ /*!50017 DEFINER=`root`@`localhost`*/ /*!50003 TRIGGER `tr` BEFORE INSERT ON `t` FOR EACH ROW SET NEW.a = CONCAT(NEW.a, '*/', ';') */",
+                "/*!50003 SELECT 'a'",
+                "SELECT 'b' */",
+                "/*M!100000 SELECT \"*/\" */",
+                "SELECT 1",
+            ])
+        }
+    }
+
     /// mysqldump without --hex-blob writes BINARY, VARBINARY, BLOB and BIT
     /// values as raw bytes escaped only for \0 ' " \\ \n \r and \Z, so a
     /// statement need not be valid UTF-8. Bytes taken from a mysqldump 8.4.13
@@ -447,6 +484,17 @@ struct SQLStreamReaderTests {
                 "SELECT 2",
             ])
         }
+    }
+
+    @Test("A raw binary literal after x--1 or inside an executable comment is rewritten too")
+    func rawBinaryLiteralAfterDashesAndInExecutableComment() async throws {
+        var script = Data("SELECT 1--1, _binary '".utf8)
+        script.append(0xFF)
+        script.append(Data("' /*!50003 , _binary '".utf8))
+        script.append(0xFE)
+        script.append(Data("' */;".utf8))
+        let statements = try await Self.split(script, syntax: .mysql, chunkSize: 3)
+        #expect(statements.map(\.sql) == ["SELECT 1--1, _binary X'FF' /*!50003 , _binary X'FE' */"])
     }
 
     /// A dump written with --default-character-set=latin1 sets NAMES latin1,

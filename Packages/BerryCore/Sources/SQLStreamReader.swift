@@ -373,24 +373,24 @@ struct SQLScriptSplitter {
                     quoteTakesEscapes = syntax == .mysql
                 case Byte.backtick:
                     state = .backtick
-                case Byte.hash where syntax == .mysql:
-                    state = .lineComment
-                case Byte.dash, Byte.slash:
-                    guard index + 1 < count else {
-                        if isFinal { break }
+                case Byte.hash, Byte.dash, Byte.slash:
+                    let length: Int
+                    switch Self.commentOpening(in: bytes, at: index, syntax: syntax, isFinal: isFinal) {
+                    case .undecided:
                         break scanning
-                    }
-                    let follower = bytes[index + 1]
-                    if byte == Byte.dash && follower == Byte.dash {
+                    case .none:
+                        length = 0
+                    case .line(let opener):
                         state = .lineComment
-                    } else if byte == Byte.slash && follower == Byte.star {
+                        length = opener
+                    case .block:
                         state = .blockComment
-                    } else {
-                        break
+                        length = 2
                     }
+                    guard length > 0 else { break }
                     if syntax == .sqlite { sqliteStatement.read(.whitespace) }
-                    statement.append(contentsOf: [byte, follower])
-                    index += 2
+                    statement.append(contentsOf: bytes[index..<(index + length)])
+                    index += length
                     continue
                 case Byte.dollar where syntax == .standard || syntax == .postgres:
                     var end = index + 1
@@ -509,28 +509,62 @@ struct SQLScriptSplitter {
     /// A comment that starts at `index` before a statement's first token.
     /// It is dropped so that a client command after it, `DELIMITER` for
     /// mysql or a backslash command for psql, is still recognized where a
-    /// statement starts. `/*!` and `/*M!` comments are kept in MySQL
-    /// syntax: MySQL and MariaDB run their contents.
+    /// statement starts.
     private func leadingComment(in bytes: [UInt8], at index: Int, isFinal: Bool) -> LeadingComment {
+        switch Self.commentOpening(in: bytes, at: index, syntax: syntax, isFinal: isFinal) {
+        case .undecided: return .undecided
+        case .none: return .absent
+        case .line(let length): return .comment(length: length, state: .lineComment)
+        case .block: return .comment(length: 2, state: .blockComment)
+        }
+    }
+
+    enum CommentOpening: Equatable {
+        case none
+        case undecided
+        /// A comment to the end of the line, opened by `length` bytes.
+        case line(length: Int)
+        case block
+    }
+
+    /// The comment that `bytes` open at `index`, if any. In MySQL syntax
+    /// these are the mysql client's rules, read from `add_line` in
+    /// client/mysql.cc of MySQL 8.4 and checked against the mysql 8.4.13
+    /// and mariadb 11.8.10 clients:
+    /// - `--` opens a comment only before whitespace or the end of the
+    ///   input, so `x--1` is arithmetic
+    ///   (https://dev.mysql.com/doc/refman/8.4/en/ansi-diff-comments.html);
+    /// - `/*!` and `/*M!` open no comment: MySQL and MariaDB run what they
+    ///   hold, and the client reads it as SQL, so a quote inside is a quote
+    ///   and the delimiter ends a statement there too.
+    static func commentOpening(
+        in bytes: [UInt8],
+        at index: Int,
+        syntax: SQLStreamReader.Syntax,
+        isFinal: Bool
+    ) -> CommentOpening {
+        let count = bytes.count
         let byte = bytes[index]
-        if byte == Byte.hash && syntax == .mysql { return .comment(length: 1, state: .lineComment) }
-        guard byte == Byte.dash || byte == Byte.slash else { return .absent }
-        guard index + 2 < bytes.count else { return isFinal ? .absent : .undecided }
+        if byte == Byte.hash { return syntax == .mysql ? .line(length: 1) : .none }
+        guard byte == Byte.dash || byte == Byte.slash else { return .none }
+        guard index + 1 < count else { return isFinal ? .none : .undecided }
         let follower = bytes[index + 1]
-        if byte == Byte.dash && follower == Byte.dash {
-            return .comment(length: 2, state: .lineComment)
+        if byte == Byte.dash {
+            guard follower == Byte.dash else { return .none }
+            guard syntax == .mysql else { return .line(length: 2) }
+            guard index + 2 < count else { return isFinal ? .line(length: 2) : .undecided }
+            return Byte.isWhitespace(bytes[index + 2]) ? .line(length: 2) : .none
         }
-        if byte == Byte.slash && follower == Byte.star {
-            guard syntax == .mysql else { return .comment(length: 2, state: .blockComment) }
-            let third = bytes[index + 2]
-            if third == Byte.bang { return .absent }
-            if third == UInt8(ascii: "M") {
-                guard index + 3 < bytes.count else { return isFinal ? .absent : .undecided }
-                if bytes[index + 3] == Byte.bang { return .absent }
-            }
-            return .comment(length: 2, state: .blockComment)
+        guard follower == Byte.star else { return .none }
+        guard syntax == .mysql else { return .block }
+        guard index + 2 < count else { return isFinal ? .block : .undecided }
+        let third = bytes[index + 2]
+        if third == Byte.bang { return .none }
+        if third == UInt8(ascii: "M") {
+            guard index + 3 < count else { return isFinal ? .block : .undecided }
+            if bytes[index + 3] == Byte.bang { return .none }
         }
-        return .absent
+        return .block
     }
 
     private enum DelimiterCommand {
@@ -780,16 +814,19 @@ enum MySQLBinaryLiterals {
                 index = end + 1
             case UInt8(ascii: "`"):
                 index = (statement[(index + 1)...].firstIndex(of: byte) ?? count) + 1
-            case UInt8(ascii: "#"):
-                index = (statement[index...].firstIndex(of: UInt8(ascii: "\n")) ?? count) + 1
-            case UInt8(ascii: "-") where index + 1 < count && statement[index + 1] == UInt8(ascii: "-"):
-                index = (statement[index...].firstIndex(of: UInt8(ascii: "\n")) ?? count) + 1
-            case UInt8(ascii: "/") where index + 1 < count && statement[index + 1] == UInt8(ascii: "*"):
-                var end = index + 2
-                while end + 1 < count && !(statement[end] == UInt8(ascii: "*") && statement[end + 1] == UInt8(ascii: "/")) {
-                    end += 1
+            case UInt8(ascii: "#"), UInt8(ascii: "-"), UInt8(ascii: "/"):
+                switch SQLScriptSplitter.commentOpening(in: statement, at: index, syntax: .mysql, isFinal: true) {
+                case .line:
+                    index = (statement[index...].firstIndex(of: UInt8(ascii: "\n")) ?? count) + 1
+                case .block:
+                    var end = index + 2
+                    while end + 1 < count && !(statement[end] == UInt8(ascii: "*") && statement[end + 1] == UInt8(ascii: "/")) {
+                        end += 1
+                    }
+                    index = end + 2
+                case .none, .undecided:
+                    index += 1
                 }
-                index = end + 2
             default:
                 index += 1
             }
