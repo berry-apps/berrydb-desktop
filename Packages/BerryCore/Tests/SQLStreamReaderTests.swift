@@ -301,6 +301,24 @@ struct SQLStreamReaderTests {
         }
     }
 
+    /// A dump written with --default-character-set=latin1 sets NAMES latin1,
+    /// so its text values are latin1 bytes, not binary data.
+    @Test("After SET NAMES with a charset other than UTF-8, a literal that is not UTF-8 fails")
+    func nonUTF8LiteralUnderLatin1Names() async throws {
+        var script = Data("/*!40101 SET NAMES latin1 */;\nINSERT INTO t VALUES ('caf".utf8)
+        script.append(0xE9)
+        script.append(Data("');\n/*!40101 SET NAMES utf8mb4 */;\nSELECT 1;".utf8))
+        await #expect(throws: SQLStreamError.invalidEncoding(byteOffset: 56)) {
+            _ = try await Self.split(script, syntax: .mysql, chunkSize: 5)
+        }
+
+        var utf8Names = Data("SET NAMES 'utf8mb4';\nINSERT INTO t VALUES ('".utf8)
+        utf8Names.append(0xE9)
+        utf8Names.append(Data("');".utf8))
+        let statements = try await Self.split(utf8Names, syntax: .mysql, chunkSize: 5)
+        #expect(statements.last?.sql == "INSERT INTO t VALUES (X'E9')")
+    }
+
     @Test("Bytes that are not UTF-8 outside a string literal still fail with their offset")
     func invalidBytesOutsideLiteral() async throws {
         var script = Data("SELECT 1;\nSELECT ".utf8)

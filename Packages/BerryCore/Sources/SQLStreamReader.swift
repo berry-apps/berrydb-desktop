@@ -162,6 +162,14 @@ struct SQLScriptSplitter {
     /// A comment before a statement's first token, which MySQL syntax does
     /// not keep, so a `DELIMITER` command after it is still recognized.
     private var inLeadingComment = false
+    /// Whether the client character set last chosen with `SET NAMES` is
+    /// UTF-8. Under any other, a literal that is not UTF-8 holds text in that
+    /// character set rather than binary data, and as a hex literal it would
+    /// be stored wrongly without an error: `INSERT INTO t VALUES
+    /// (X'636166E9')` after `SET NAMES latin1`, with the non-strict sql_mode
+    /// a dump sets, stored 'caf' into a utf8mb4 column on MySQL 8.4.13 and
+    /// 'caf?' on MariaDB 11.8.10.
+    private var namesAreUTF8 = true
     private var lineNumber = 1
     private var statementLine = 1
     private var statementOffset = 0
@@ -490,7 +498,10 @@ struct SQLScriptSplitter {
         let sql: String
         if let decoded = String(validating: bytes, as: UTF8.self) {
             sql = decoded
-        } else if syntax == .mysql {
+            if syntax == .mysql, let charset = Self.namesCharset(of: sql) {
+                namesAreUTF8 = charset.hasPrefix("utf8")
+            }
+        } else if syntax == .mysql && namesAreUTF8 {
             do {
                 sql = try MySQLBinaryLiterals.hexEncodingInvalidLiterals(Array(bytes))
             } catch SQLStreamError.invalidEncoding(let byteOffset) {
@@ -500,6 +511,25 @@ struct SQLScriptSplitter {
             throw SQLStreamError.invalidEncoding(byteOffset: statementOffset + (MySQLBinaryLiterals.firstInvalidUTF8Index(bytes) ?? 0))
         }
         output.append(SQLStreamStatement(sql: sql, lineNumber: statementLine, byteOffset: statementOffset))
+    }
+
+    /// The character set a `SET NAMES` statement chooses, lowercased, as
+    /// mysqldump writes it (`/*!50503 SET NAMES utf8mb4 */`) or by hand.
+    static func namesCharset(of sql: String) -> String? {
+        // Only the first words matter, and every statement passes through
+        // here, including multi-megabyte INSERTs.
+        var text = sql.prefix(80)
+        if text.hasPrefix("/*!") {
+            text = text.dropFirst(3).drop(while: \.isNumber)
+        }
+        let words = text.split(whereSeparator: { $0.isWhitespace }).prefix(3)
+        guard words.count == 3,
+              words[words.startIndex].lowercased() == "set",
+              words[words.startIndex + 1].lowercased() == "names" else { return nil }
+        let charset = words[words.startIndex + 2]
+            .prefix(while: { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "'" || $0 == "\"" })
+            .filter { $0 != "'" && $0 != "\"" }
+        return charset.isEmpty ? nil : charset.lowercased()
     }
 }
 
