@@ -200,7 +200,7 @@ public struct ConnectionConfig: Sendable {
         guard Self.isIPAddress(name) else { return name }
         if checksHostName && throughSSHTunnel {
             throw DriverError.connectionFailed(
-                "Verify certificate through an SSH tunnel needs the server's DNS name as the host, not the IP address "
+                "TLS through an SSH tunnel needs the server's DNS name as the host, not the IP address "
                     + "\(name): the certificate would be checked against the tunnel's local address 127.0.0.1 instead."
             )
         }

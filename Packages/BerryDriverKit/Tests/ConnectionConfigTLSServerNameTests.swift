@@ -91,5 +91,18 @@ struct ConnectionConfigTLSServerNameTests {
             let tunneled = config(host: "10.0.0.5", tls: .verifyFull, tunneled: true)
             #expect(throws: DriverError.self) { try tunneled.sniServerName(checksHostName: true) }
         }
+
+        /// Redis checks the host name in every TLS mode, so the message
+        /// must not name a mode the profile may not have chosen.
+        @Test("The failure names no TLS mode")
+        func failureNamesNoMode() throws {
+            let tunneled = config(host: "10.0.0.5", tls: .require, tunneled: true)
+            let error = try #require(throws: DriverError.self) { try tunneled.sniServerName(checksHostName: true) }
+            guard case .connectionFailed(let message) = error else {
+                Issue.record("unexpected error \(error)")
+                return
+            }
+            #expect(message.hasPrefix("TLS through an SSH tunnel needs the server's DNS name"))
+        }
     }
 }
