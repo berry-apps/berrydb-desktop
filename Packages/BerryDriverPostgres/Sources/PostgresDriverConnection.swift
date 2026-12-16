@@ -126,11 +126,15 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         tls.privateKey = .privateKey(try NIOSSLPrivateKey(file: keyPath, format: .pem))
     }
 
-    private static func makeRawConnection(_ config: ConnectionConfig) async throws -> PostgresConnection {
+    /// What PostgresNIO dials and how it secures the connection. It dials
+    /// `host`, the local end of the tunnel on an SSH profile, and sends and
+    /// checks `tlsServerName`, which PostgresNIO 1.33.0 documents as "the
+    /// server name to use for certificate validation and SNI"
+    /// (PostgresConnection+Configuration.swift, `Options.tlsServerName`).
+    static func connectionConfiguration(for config: ConnectionConfig) throws -> PostgresConnection.Configuration {
         guard let host = config.host else {
             throw DriverError.connectionFailed("Missing host")
         }
- // TLS; default is `prefer`.
         let tlsMode: PostgresConnection.Configuration.TLS
         switch config.tlsMode {
         case .disable:
@@ -147,7 +151,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             tlsMode = .require(try NIOSSLContext(configuration: tls))
         case .verifyCA, .verifyFull:
             // Verify the chain against the system trust store or a custom CA;
- // verifyCA additionally skips the hostname check.
+            // verifyCA additionally skips the hostname check.
             var tls = Self.verifyingTLS(mode: config.tlsMode, caCertPath: config.caCertPath)
             try Self.applyClientIdentity(&tls, config: config)
             tlsMode = .require(try NIOSSLContext(configuration: tls))
@@ -161,7 +165,15 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             database: config.database,
             tls: tlsMode
         )
+        if config.tlsMode != .disable {
+            pgConfig.options.tlsServerName = try config.sniServerName(checksHostName: config.tlsMode == .verifyFull)
+        }
         pgConfig.options.additionalStartupParameters = Self.startupParameters(for: config)
+        return pgConfig
+    }
+
+    private static func makeRawConnection(_ config: ConnectionConfig) async throws -> PostgresConnection {
+        let pgConfig = try connectionConfiguration(for: config)
         do {
             return try await PostgresConnection.connect(
                 configuration: pgConfig,

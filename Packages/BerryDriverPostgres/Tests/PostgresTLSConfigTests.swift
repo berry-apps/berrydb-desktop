@@ -56,3 +56,48 @@ struct PostgresTLSConfigTests {
         #expect(tls.privateKey != nil)
     }
 }
+
+/// The server name PostgresNIO sends and checks: through an SSH tunnel the
+/// driver dials 127.0.0.1, and the certificate names the profile's host.
+@Suite("Postgres TLS server name")
+struct PostgresTLSServerNameTests {
+    private func tunneled(host: String, tls: TLSMode) -> ConnectionConfig {
+        ConnectionConfig(driver: .postgres, name: "pg", host: host, port: 5432, tlsMode: tls)
+            .replacingEndpoint(host: "127.0.0.1", port: 6000)
+    }
+
+    @Test("Through a tunnel every TLS mode names the profile's host", arguments: [TLSMode.prefer, .require, .verifyCA, .verifyFull])
+    func tunneledUsesProfileHost(mode: TLSMode) throws {
+        let configuration = try PostgresDriverConnection.connectionConfiguration(for: tunneled(host: "db.example.test", tls: mode))
+        #expect(configuration.options.tlsServerName == "db.example.test")
+        #expect(configuration.host == "127.0.0.1")
+        #expect(configuration.port == 6000)
+    }
+
+    @Test("Without TLS no server name is set")
+    func disableHasNone() throws {
+        let configuration = try PostgresDriverConnection.connectionConfiguration(for: tunneled(host: "db.example.test", tls: .disable))
+        #expect(configuration.options.tlsServerName == nil)
+    }
+
+    @Test("A direct DNS host is its own server name")
+    func directHost() throws {
+        let config = ConnectionConfig(driver: .postgres, name: "pg", host: "db.example.test", tlsMode: .verifyFull)
+        #expect(try PostgresDriverConnection.connectionConfiguration(for: config).options.tlsServerName == "db.example.test")
+    }
+
+    @Test("An IP host sends no server name")
+    func ipHost() throws {
+        let direct = ConnectionConfig(driver: .postgres, name: "pg", host: "10.0.0.5", tlsMode: .verifyFull)
+        #expect(try PostgresDriverConnection.connectionConfiguration(for: direct).options.tlsServerName == nil)
+        let viaTunnel = tunneled(host: "10.0.0.5", tls: .verifyCA)
+        #expect(try PostgresDriverConnection.connectionConfiguration(for: viaTunnel).options.tlsServerName == nil)
+    }
+
+    @Test("Verify certificate for an IP host through a tunnel fails before dialing")
+    func tunneledIPVerifyFullFails() {
+        #expect(throws: DriverError.self) {
+            try PostgresDriverConnection.connectionConfiguration(for: tunneled(host: "10.0.0.5", tls: .verifyFull))
+        }
+    }
+}
