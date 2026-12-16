@@ -22,11 +22,16 @@ public struct ServerTrust: Sendable {
     /// The check for a connection that dials `dialedHost`, or nil when the
     /// default evaluation already is that check. Throws when the CA file
     /// cannot be read or holds no certificate: falling back to the system
-    /// roots would trust servers the profile does not.
+    /// roots would trust servers the profile does not. Also throws when a
+    /// tunneled config checks a name but has none of the profile's: the
+    /// dialed 127.0.0.1 would be checked instead.
     public static func custom(for config: ConnectionConfig, dialedHost: String) throws -> ServerTrust? {
         guard config.tlsMode != .disable else { return nil }
         let caCertPath = config.tlsMode.verifiesCertificate ? config.caCertPath : nil
         guard config.throughSSHTunnel || caCertPath != nil || config.tlsMode == .verifyCA else { return nil }
+        if config.throughSSHTunnel && config.tlsMode != .verifyCA && config.tlsServerName == nil {
+            throw DriverError.connectionFailed("TLS through an SSH tunnel needs the server's host name")
+        }
         return ServerTrust(
             serverName: config.tlsMode == .verifyCA ? nil : (config.tlsServerName ?? dialedHost),
             anchors: try caCertPath.map(Self.certificates(inPEMFile:))

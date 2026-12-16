@@ -53,6 +53,16 @@ struct ServerTrustTests {
         #expect(!trust.evaluate(try TestCertificateAuthority.serverTrust(leafPath: loopback.certPath, dialedHost: "127.0.0.1")))
     }
 
+    /// `replacingEndpoint` keeps no name for an empty profile host, and
+    /// the dialed 127.0.0.1 would then be the name a certificate must list.
+    @Test("Through an SSH tunnel without the profile's host the name check fails instead of checking 127.0.0.1")
+    func tunnelWithoutHostNameFails() throws {
+        let tunneled = config(host: "", tlsMode: .verifyFull).replacingEndpoint(host: "127.0.0.1", port: 6000)
+        #expect(throws: DriverError.self) { try ServerTrust.custom(for: tunneled, dialedHost: "127.0.0.1") }
+        let verifyCA = config(host: "", tlsMode: .verifyCA).replacingEndpoint(host: "127.0.0.1", port: 6000)
+        #expect(try ServerTrust.custom(for: verifyCA, dialedHost: "127.0.0.1")?.serverName == nil)
+    }
+
     @Test("The default evaluation stays where it already fits")
     func defaultWhereItFits() throws {
         #expect(try ServerTrust.custom(for: config(tlsMode: .verifyFull), dialedHost: "db.example.test") == nil)
