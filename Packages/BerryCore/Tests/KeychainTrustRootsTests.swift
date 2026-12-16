@@ -127,6 +127,7 @@ struct KeychainTrustRootsTests {
         // Any bytes do: the file only wraps them in PEM armour.
         let certificates = [Data(repeating: 0xA5, count: 100), Data([0x30, 0x03, 0x02, 0x01, 0x01])]
         let file = try KeychainTrustRoots.writePEMFile(in: directory, certificates: certificates)
+        defer { KeychainTrustRoots.removeFile(file) }
         let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
 
@@ -150,6 +151,7 @@ struct KeychainTrustRootsTests {
 
         // Reads the anchors and trust settings of this Mac and changes neither.
         let file = try KeychainTrustRoots.writePEMFile(in: directory)
+        defer { KeychainTrustRoots.removeFile(file) }
         let pem = try String(contentsOf: file, encoding: .utf8)
         let blocks = pem.components(separatedBy: "-----END CERTIFICATE-----\n").filter { !$0.isEmpty }
         // The macOS system root store holds over a hundred anchors, so far
