@@ -21,6 +21,12 @@ public enum SQLStreamError: Error, LocalizedError, Sendable, Equatable {
     /// A psql meta-command other than the ones a plain pg_dump brackets
     /// its output with.
     case psqlCommand(String, lineNumber: Int)
+    /// A mysql `DELIMITER` command without a string, or with one holding a
+    /// backslash. The mysql client reports the same errors and keeps the
+    /// previous delimiter; the import stops instead, as the statements after
+    /// it were written for the new one.
+    case delimiterWithoutString(lineNumber: Int)
+    case delimiterWithBackslash(lineNumber: Int)
 
     public var errorDescription: String? {
         switch self {
@@ -30,6 +36,10 @@ public enum SQLStreamError: Error, LocalizedError, Sendable, Equatable {
             return "Line \(lineNumber): COPY … FROM stdin reads its rows from the client, which this import cannot send. "
                 + "Statements before this line have already run, or were rolled back if the import uses a single transaction. "
                 + "Dump with pg_dump --inserts, or restore this file with psql."
+        case .delimiterWithoutString(let lineNumber):
+            return "Line \(lineNumber): DELIMITER needs the new delimiter after it."
+        case .delimiterWithBackslash(let lineNumber):
+            return "Line \(lineNumber): a delimiter set with DELIMITER cannot hold a backslash."
         case .psqlCommand(let name, let lineNumber):
             return "Line \(lineNumber): \\\(name) is a psql command, not SQL, and this import cannot run it."
         }
@@ -328,11 +338,11 @@ struct SQLScriptSplitter {
                     continue
                 }
                 if syntax == .mysql {
-                    switch delimiterCommand(in: bytes, at: index, isFinal: isFinal) {
+                    switch try delimiterCommand(in: bytes, at: index, isFinal: isFinal) {
                     case .undecided:
                         break scanning
                     case .command(let newDelimiter, let lineEnd):
-                        if let newDelimiter { delimiter = newDelimiter }
+                        delimiter = newDelimiter
                         index = lineEnd
                         continue
                     case .notACommand:
@@ -573,37 +583,49 @@ struct SQLScriptSplitter {
     private enum DelimiterCommand {
         case notACommand
         case undecided
-        /// The new delimiter, nil when the line names none, and the index of
-        /// the line's end.
-        case command(delimiter: [UInt8]?, lineEnd: Int)
+        /// The new delimiter and the index of the line's end.
+        case command(delimiter: [UInt8], lineEnd: Int)
     }
 
     /// The mysql client command `DELIMITER <string>`, which is never sent to
     /// the server. The client reads it only where a statement starts and
-    /// takes the rest of the line as its argument.
-    private func delimiterCommand(in bytes: [UInt8], at index: Int, isFinal: Bool) -> DelimiterCommand {
+    /// takes its argument from the rest of the line: a string in single,
+    /// double or back quotes, or else the text up to the next space
+    /// (https://dev.mysql.com/doc/refman/8.4/en/mysql-commands.html, and
+    /// `get_arg` and `com_delimiter` in client/mysql.cc of MySQL 8.4). The
+    /// client also drops a backslash that escapes the next character of an
+    /// unquoted argument before it refuses one that is left; any backslash
+    /// is refused here.
+    private func delimiterCommand(in bytes: [UInt8], at index: Int, isFinal: Bool) throws -> DelimiterCommand {
         let keyword = Self.delimiterCommand
-        guard index + keyword.count < bytes.count else {
-            if isFinal { return .notACommand }
-            // Undecided only while what has arrived could still be the keyword.
-            for (offset, byte) in bytes[index...].enumerated() where byte | 0x20 != keyword[min(offset, keyword.count - 1)] {
-                return .notACommand
-            }
-            return .undecided
-        }
-        for (offset, letter) in keyword.enumerated() where bytes[index + offset] | 0x20 != letter {
+        let available = bytes.count - index
+        for (offset, byte) in bytes[index...].prefix(keyword.count).enumerated() where byte | 0x20 != keyword[offset] {
             return .notACommand
         }
-        let separator = bytes[index + keyword.count]
-        guard separator == Byte.space || separator == Byte.tab else { return .notACommand }
+        guard available > keyword.count else {
+            guard isFinal else { return .undecided }
+            guard available == keyword.count else { return .notACommand }
+            throw SQLStreamError.delimiterWithoutString(lineNumber: lineNumber)
+        }
+        guard Byte.isWhitespace(bytes[index + keyword.count]) else { return .notACommand }
         guard let lineEnd = bytes[index...].firstIndex(of: Byte.newline) ?? (isFinal ? bytes.count : nil) else {
             return .undecided
         }
-        let argument = bytes[(index + keyword.count)..<lineEnd]
-        let token = argument
-            .drop(while: Byte.isWhitespace)
-            .prefix(while: { !Byte.isWhitespace($0) })
-        return .command(delimiter: token.isEmpty ? nil : Array(token), lineEnd: lineEnd)
+        let argument = bytes[(index + keyword.count)..<lineEnd].drop(while: Byte.isWhitespace)
+        let token: ArraySlice<UInt8>
+        if let quote = argument.first, quote == Byte.singleQuote || quote == Byte.doubleQuote || quote == Byte.backtick {
+            let quoted = argument.dropFirst()
+            if let close = quoted.firstIndex(of: quote) {
+                token = quoted[..<close]
+            } else {
+                token = quoted.last == UInt8(ascii: "\r") ? quoted.dropLast() : quoted
+            }
+        } else {
+            token = argument.prefix(while: { !Byte.isWhitespace($0) })
+        }
+        guard !token.isEmpty else { throw SQLStreamError.delimiterWithoutString(lineNumber: lineNumber) }
+        guard !token.contains(Byte.backslash) else { throw SQLStreamError.delimiterWithBackslash(lineNumber: lineNumber) }
+        return .command(delimiter: Array(token), lineEnd: lineEnd)
     }
 
     private mutating func flush(into output: inout [SQLStreamStatement]) throws {

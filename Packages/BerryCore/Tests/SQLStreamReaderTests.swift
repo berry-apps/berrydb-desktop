@@ -403,6 +403,36 @@ struct SQLStreamReaderTests {
         }
     }
 
+    /// The mysql 8.4.13 client reads this script as the three statements.
+    @Test("A quoted DELIMITER argument loses its quotes")
+    func quotedDelimiterArgument() async throws {
+        let script = "DELIMITER '$$'\nSELECT 1$$\ndelimiter \"//\" trailing\nSELECT 2//\nDELIMITER `;`\nSELECT 3;\n"
+        for chunkSize in [1, 2, 3, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .mysql, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == ["SELECT 1", "SELECT 2", "SELECT 3"])
+        }
+    }
+
+    /// The mysql 8.4.13 client reports these as errors, sends nothing for
+    /// the line and keeps the previous delimiter.
+    @Test("DELIMITER without a string, or with a backslash, stops with its line")
+    func invalidDelimiterArguments() async throws {
+        let cases: [(String, SQLStreamError)] = [
+            ("SELECT 1;\nDELIMITER\nSELECT 2;\n", .delimiterWithoutString(lineNumber: 2)),
+            ("SELECT 1;\nDELIMITER  \r\n", .delimiterWithoutString(lineNumber: 2)),
+            ("DELIMITER ''\n", .delimiterWithoutString(lineNumber: 1)),
+            ("SELECT 1;\n\nDELIMITER", .delimiterWithoutString(lineNumber: 3)),
+            ("DELIMITER \\\\\n", .delimiterWithBackslash(lineNumber: 1)),
+        ]
+        for (script, error) in cases {
+            for chunkSize in [1, 3, 64] {
+                await #expect(throws: error) {
+                    _ = try await Self.split(Data(script.utf8), syntax: .mysql, chunkSize: chunkSize)
+                }
+            }
+        }
+    }
+
     @Test("DELIMITER inside a string or after other text is data, not a command")
     func delimiterInsideStatementIsData() async throws {
         let script = "INSERT INTO t VALUES ('a\nDELIMITER ;;\n', 'DELIMITER //');\nSELECT 1 /* x */;"
