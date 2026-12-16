@@ -99,6 +99,9 @@ struct ElasticsearchHTTPClient: Sendable {
         guard let http = response as? HTTPURLResponse else {
             throw DataSourceError.connectionFailed("Non-HTTP response from Elasticsearch")
         }
+        if HTTPDriverSession.isRedirect(http) {
+            throw DataSourceError.connectionFailed("Refused HTTP \(http.statusCode) redirect from Elasticsearch")
+        }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         guard (200..<300).contains(http.statusCode) else {
             throw DataSourceError.queryFailed(Self.errorMessage(status: http.statusCode, json: json))

@@ -44,8 +44,24 @@ public final class HTTPDriverSession: Sendable {
         owned = false
     }
 
+    /// Sends `request` without following redirects: a 3xx comes back as the
+    /// response, and each driver turns it into an error. Without a delegate,
+    /// URLSession follows a 302 to an absolute URL on another host, which
+    /// takes the request out of an SSH tunnel. Observed on macOS 27.2 with
+    /// two loopback listeners: the redirected GET reached the other host
+    /// still carrying the `api-key` and `X-Amz-Security-Token` headers,
+    /// while `Authorization` was dropped. LibSQL refuses redirects the same
+    /// way. The delegate is the task's, not the session's, so a session
+    /// passed in by a test refuses redirects too; the session's own
+    /// delegate still answers server-trust challenges, observed on macOS
+    /// 27.2 with `requestUsesCAFile` in the tests.
     public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-        try await urlSession.data(for: request)
+        try await urlSession.data(for: request, delegate: RedirectRefusingDelegate.shared)
+    }
+
+    /// Whether `response` is a redirect that `data(for:)` did not follow.
+    public static func isRedirect(_ response: HTTPURLResponse) -> Bool {
+        (300...399).contains(response.statusCode)
     }
 
     deinit {
@@ -53,9 +69,27 @@ public final class HTTPDriverSession: Sendable {
     }
 }
 
+/// Answers every redirect with `nil`, which per Apple's documentation of
+/// `urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:)`
+/// delivers the redirect response itself as the task's response
+/// (https://developer.apple.com/documentation/foundation/urlsessiontaskdelegate/urlsession(_:task:willperformhttpredirection:newrequest:completionhandler:)).
+final class RedirectRefusingDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    static let shared = RedirectRefusingDelegate()
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
 /// Evaluates `trust` on server-trust challenges from the driver's endpoint
-/// and leaves every other challenge, such as one from a redirect target, to
-/// the default handling.
+/// and leaves every other challenge, such as a client-certificate request,
+/// to the default handling.
 ///
 /// Hosts are compared in lower case: URLSession reports a challenge for
 /// `https://LOCALHOST/` with the host `localhost` (observed on macOS 27.2),
