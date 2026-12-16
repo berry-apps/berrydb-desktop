@@ -64,15 +64,21 @@ struct PostgresTLSConfigTests {
 struct PostgresTLSServerNameTests {
     private func tunneled(host: String, tls: TLSMode) -> ConnectionConfig {
         ConnectionConfig(driver: .postgres, name: "pg", host: host, port: 5432, tlsMode: tls)
-            .replacingEndpoint(host: "127.0.0.1", port: 6000)
+            .replacingEndpoint(host: "127.0.0.1", port: 6000, socketPath: "/tmp/bt/s")
     }
 
-    @Test("Through a tunnel every TLS mode names the profile's host", arguments: [TLSMode.prefer, .require, .verifyCA, .verifyFull])
+    @Test("Through a tunnel every TLS mode dials its socket and names the profile's host", arguments: [TLSMode.prefer, .require, .verifyCA, .verifyFull])
     func tunneledUsesProfileHost(mode: TLSMode) throws {
         let configuration = try PostgresDriverConnection.connectionConfiguration(for: tunneled(host: "db.example.test", tls: mode))
         #expect(configuration.options.tlsServerName == "db.example.test")
-        #expect(configuration.host == "127.0.0.1")
-        #expect(configuration.port == 6000)
+        #expect(configuration.unixSocketPath == "/tmp/bt/s")
+    }
+
+    @Test("Verify full through a tunnel without its socket fails before dialing")
+    func tunneledWithoutSocketFails() {
+        let config = ConnectionConfig(driver: .postgres, name: "pg", host: "db.example.test", port: 5432, tlsMode: .verifyFull)
+            .replacingEndpoint(host: "127.0.0.1", port: 6000)
+        #expect(throws: DriverError.self) { try PostgresDriverConnection.connectionConfiguration(for: config) }
     }
 
     @Test("Without TLS no server name is set")

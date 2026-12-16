@@ -9,7 +9,7 @@ import Testing
 struct MySQLTLSServerNameTests {
     private func tunneled(host: String, tls: TLSMode) -> ConnectionConfig {
         ConnectionConfig(driver: .mysql, name: "my", host: host, port: 3306, tlsMode: tls)
-            .replacingEndpoint(host: "127.0.0.1", port: 6000)
+            .replacingEndpoint(host: "127.0.0.1", port: 6000, socketPath: "/tmp/bt/s")
     }
 
     @Test("Through a tunnel every TLS mode dials the tunnel and names the profile's host", arguments: [TLSMode.prefer, .require, .verifyCA, .verifyFull])

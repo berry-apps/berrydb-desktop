@@ -210,10 +210,20 @@ public struct ConnectionConfig: Sendable {
     /// IP host through a tunnel this throws a clear error instead.
     /// SwiftNIO SSL compares a certificate's IP addresses with the socket
     /// address even when a name is set, which is why the drivers dial
-    /// `tunnelSocketPath` through a tunnel.
+    /// `tunnelSocketPath` through a tunnel, and why checking a name through
+    /// a tunnel without that socket throws instead of falling back to the
+    /// TCP port.
     public func sniServerName(checksHostName: Bool) throws -> String? {
         guard let name = certificateHostName, !name.isEmpty else { return nil }
-        guard Self.isIPAddress(name) else { return name }
+        guard Self.isIPAddress(name) else {
+            if checksHostName && throughSSHTunnel && tunnelSocketPath == nil {
+                throw DriverError.connectionFailed(
+                    "TLS through an SSH tunnel needs the tunnel's Unix domain socket: over its TCP port "
+                        + "a certificate for 127.0.0.1 would pass for \(name)."
+                )
+            }
+            return name
+        }
         if checksHostName && throughSSHTunnel {
             throw DriverError.connectionFailed(
                 "TLS through an SSH tunnel needs the server's DNS name as the host, not the IP address "

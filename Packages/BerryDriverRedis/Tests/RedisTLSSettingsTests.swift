@@ -10,7 +10,7 @@ import Testing
 struct RedisTLSSettingsTests {
     private func tunneled(host: String, tls: TLSMode, caCertPath: String? = nil) -> ConnectionConfig {
         ConnectionConfig(driver: .redis, name: "redis", host: host, port: 6379, tlsMode: tls, caCertPath: caCertPath)
-            .replacingEndpoint(host: "127.0.0.1", port: 6000)
+            .replacingEndpoint(host: "127.0.0.1", port: 6000, socketPath: "/tmp/bt/s")
     }
 
     @Test("Without TLS there are no settings")

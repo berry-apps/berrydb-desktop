@@ -64,7 +64,18 @@ struct ConnectionConfigTLSServerNameTests {
     struct SNIName {
         private func config(host: String, tls: TLSMode, tunneled: Bool) -> ConnectionConfig {
             let direct = ConnectionConfig(driver: .postgres, name: "pg", host: host, port: 5432, tlsMode: tls)
-            return tunneled ? direct.replacingEndpoint(host: "127.0.0.1", port: 6000) : direct
+            return tunneled ? direct.replacingEndpoint(host: "127.0.0.1", port: 6000, socketPath: "/tmp/bt/s") : direct
+        }
+
+        /// Over the tunnel's TCP port SwiftNIO SSL would accept a certificate
+        /// for 127.0.0.1 whatever the name, so a config without the socket
+        /// must not reach a driver that checks the name.
+        @Test("Checking the name through a tunnel without its socket fails")
+        func tunneledWithoutSocketFails() throws {
+            let profile = ConnectionConfig(driver: .postgres, name: "pg", host: "db.example.test", port: 5432, tlsMode: .verifyFull)
+            let withoutSocket = profile.replacingEndpoint(host: "127.0.0.1", port: 6000)
+            #expect(throws: DriverError.self) { try withoutSocket.sniServerName(checksHostName: true) }
+            #expect(try withoutSocket.sniServerName(checksHostName: false) == "db.example.test")
         }
 
         @Test("Through a tunnel the profile's DNS name is sent and verified")
