@@ -271,11 +271,6 @@ public enum SQLCLIImporter {
             // certificate for one DNS name: host set to that name with
             // hostaddr 127.0.0.1 connected under verify-full, another
             // host name was rejected as not matching the certificate.
-            // The driver dials 127.0.0.1 itself, and with an IP host
-            // PostgresNIO sends no TLS server name, so NIOSSL accepts only
-            // a certificate listing 127.0.0.1 as an IP address (read from
-            // the source of postgres-nio 1.33.0 and swift-nio-ssl 2.37.2,
-            // not run); the check here is on the profile's name instead.
             // The profile alone decides where and how libpq connects, as it
             // does for the driver, so every inherited libpq variable is
             // removed rather than only the ones set below. A service named by
