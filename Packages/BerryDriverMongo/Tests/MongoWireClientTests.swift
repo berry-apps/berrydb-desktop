@@ -5,6 +5,7 @@ import Foundation
 import Network
 import Testing
 
+@testable import BerryDriverKit
 @testable import BerryDriverMongo
 
 @Suite("MongoWireClient — handshake, auth, command envelope")
@@ -591,10 +592,10 @@ private let helloHandler2WithPrimaryTrueNoSetName: MongoStubTransport.Handler = 
 @Suite("MongoWireClient TLS server name")
 struct MongoWireClientTLSServerNameTests {
     @Test("Through an SSH tunnel the first seed checks the certificate against the profile's host")
-    func tunneledSeedUsesProfileHost() {
+    func tunneledSeedUsesProfileHost() throws {
         let config = ConnectionConfig(driver: .mongodb, name: "m", host: "mongo.example.test", port: 27017, tlsMode: .require)
             .replacingEndpoint(host: "127.0.0.1", port: 6000)
-        let transport = MongoWireClient.seedTransport(config: config, host: "127.0.0.1", port: 6000, useTLS: true)
+        let transport = try MongoWireClient.seedTransport(config: config, host: "127.0.0.1", port: 6000, useTLS: true)
         #expect(transport.serverName == "mongo.example.test")
     }
 
@@ -606,12 +607,12 @@ struct MongoWireClientTLSServerNameTests {
         let hello = try await clientHello { port in
             let config = ConnectionConfig(driver: .mongodb, name: "m", host: "mongo.example.test", port: 27017, tlsMode: .require)
                 .replacingEndpoint(host: "127.0.0.1", port: port)
-            return MongoWireClient.seedTransport(config: config, host: "127.0.0.1", port: port, useTLS: true)
+            return try MongoWireClient.seedTransport(config: config, host: "127.0.0.1", port: port, useTLS: true)
         }
         #expect(hello.range(of: Data("mongo.example.test".utf8)) != nil)
     }
 
-    private func clientHello(_ transport: (Int) -> MongoSocketTransport) async throws -> Data {
+    private func clientHello(_ transport: (Int) throws -> MongoSocketTransport) async throws -> Data {
         let listener = try NWListener(using: .tcp, on: .any)
         defer { listener.cancel() }
         let received = AsyncStream<Data>.makeStream()
@@ -635,7 +636,7 @@ struct MongoWireClientTLSServerNameTests {
         let isReady = try await within(.seconds(5)) { await ready.stream.first { _ in true } != nil }
         try #require(isReady)
         let port = try #require(listener.port?.rawValue)
-        let client = transport(Int(port))
+        let client = try transport(Int(port))
         let connecting = Task { try? await client.connect() }
         defer { connecting.cancel() }
         let hello = try #require(try await within(.seconds(5)) { await received.stream.first { _ in true } })
@@ -644,9 +645,83 @@ struct MongoWireClientTLSServerNameTests {
     }
 
     @Test("A direct seed checks its own host")
-    func directSeedUsesItsHost() {
+    func directSeedUsesItsHost() throws {
         let config = ConnectionConfig(driver: .mongodb, name: "m", host: "mongo.example.test", port: 27017, tlsMode: .require)
-        let transport = MongoWireClient.seedTransport(config: config, host: "mongo.example.test", port: 27017, useTLS: true)
+        let transport = try MongoWireClient.seedTransport(config: config, host: "mongo.example.test", port: 27017, useTLS: true)
         #expect(transport.serverName == nil)
     }
+
+    /// Connects the seed transport for `config` to an `openssl s_server`
+    /// presenting `leaf`; true when the TLS handshake is accepted.
+    private func handshake(
+        leaf: (certPath: String, keyPath: String),
+        config: (Int) -> ConnectionConfig
+    ) async throws -> Bool {
+        let server = try TestTLSServer(certPath: leaf.certPath, keyPath: leaf.keyPath)
+        defer { server.stop() }
+        let profile = config(server.port)
+        let transport = try MongoWireClient.seedTransport(
+            config: profile, host: profile.host ?? "", port: server.port, useTLS: true
+        )
+        let connected = try await within(.seconds(10)) {
+            do {
+                try await transport.connect()
+                return true
+            } catch {
+                return false
+            }
+        }
+        await transport.close()
+        return connected
+    }
+
+    @Test("Through an SSH tunnel only a certificate from the profile's CA naming its host is accepted")
+    func tunneledSeedUsesCAFile() async throws {
+        let ca = try TestCertificateAuthority()
+        let other = try TestCertificateAuthority()
+        defer { ca.remove(); other.remove() }
+        func tunneled(_ mode: TLSMode) -> (Int) -> ConnectionConfig {
+            { port in
+                ConnectionConfig(driver: .mongodb, name: "m", host: "mongo.example.test", port: 27017, tlsMode: mode, caCertPath: ca.caPath)
+                    .replacingEndpoint(host: "127.0.0.1", port: port)
+            }
+        }
+        let leaf = try ca.issue("leaf", subjectAltName: "DNS:mongo.example.test")
+        let foreign = try other.issue("leaf", subjectAltName: "DNS:mongo.example.test")
+        let loopback = try ca.issue("loopback", subjectAltName: "IP:127.0.0.1")
+        let misnamed = try ca.issue("misnamed", subjectAltName: "DNS:other.example.test")
+        #expect(try await handshake(leaf: leaf, config: tunneled(.verifyFull)))
+        #expect(try await !handshake(leaf: foreign, config: tunneled(.verifyFull)))
+        #expect(try await !handshake(leaf: loopback, config: tunneled(.verifyFull)))
+        #expect(try await !handshake(leaf: misnamed, config: tunneled(.verifyFull)))
+        // verify-ca skips the name and nothing else.
+        #expect(try await handshake(leaf: misnamed, config: tunneled(.verifyCA)))
+        #expect(try await !handshake(leaf: foreign, config: tunneled(.verifyCA)))
+    }
+
+    @Test("A direct seed trusts the profile's CA file and only that")
+    func directSeedUsesCAFile() async throws {
+        let ca = try TestCertificateAuthority()
+        let other = try TestCertificateAuthority()
+        defer { ca.remove(); other.remove() }
+        let direct: (Int) -> ConnectionConfig = { port in
+            ConnectionConfig(driver: .mongodb, name: "m", host: "127.0.0.1", port: port, tlsMode: .verifyFull, caCertPath: ca.caPath)
+        }
+        #expect(try await handshake(leaf: try ca.issue("leaf", subjectAltName: "IP:127.0.0.1"), config: direct))
+        #expect(try await !handshake(leaf: try other.issue("leaf", subjectAltName: "IP:127.0.0.1"), config: direct))
+    }
+
+    @Test("Every seed and a reported primary use the CA file")
+    func otherSeedsUseCAFile() throws {
+        let ca = try TestCertificateAuthority()
+        defer { ca.remove() }
+        let config = ConnectionConfig(
+            driver: .mongodb, name: "m", host: "a.example.test", port: 27017, tlsMode: .verifyFull, caCertPath: ca.caPath
+        )
+        let transport = try MongoWireClient.memberTransport(config: config, host: "b.example.test", port: 27017, useTLS: true)
+        let trust = try #require(transport.trust)
+        #expect(trust.serverName == "b.example.test")
+        #expect(trust.anchors?.count == 1)
+    }
 }
+
