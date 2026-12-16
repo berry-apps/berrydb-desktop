@@ -19,9 +19,9 @@ struct ElasticsearchScrollPage: @unchecked Sendable {
 struct ElasticsearchHTTPClient: Sendable {
     let baseURL: URL
     private let authHeader: (name: String, value: String)?
-    let session: URLSession
+    let session: HTTPDriverSession
 
-    init(config: ConnectionConfig, session: URLSession) throws {
+    init(config: ConnectionConfig, session: HTTPDriverSession) throws {
         guard let host = config.host, !host.isEmpty else {
             throw DataSourceError.connectionFailed("Missing host")
         }

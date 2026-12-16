@@ -14,7 +14,7 @@ struct DynamoDBHTTPClientTests {
             driver: .dynamodb, name: "test", host: host, port: port, tlsMode: .disable,
             awsAccessKeyID: "fakeAccessKeyId", awsSecretAccessKey: "fakeSecretAccessKey", awsRegion: "us-east-1"
         )
-        return try DynamoDBHTTPClient(config: config, session: session)
+        return try DynamoDBHTTPClient(config: config, session: HTTPDriverSession(session: session))
     }
 
     // MARK: Request shape
@@ -158,14 +158,14 @@ struct DynamoDBHTTPClientTests {
             driver: .dynamodb, name: "test",
             awsAccessKeyID: "AKIDEXAMPLE", awsSecretAccessKey: "secret", awsRegion: "eu-west-1"
         )
-        let client = try DynamoDBHTTPClient(config: config, session: URLSession(configuration: .ephemeral))
+        let client = try DynamoDBHTTPClient(config: config, session: HTTPDriverSession(session: URLSession(configuration: .ephemeral)))
         #expect(client.baseURL.absoluteString == "https://dynamodb.eu-west-1.amazonaws.com")
     }
 
     @Test func missingCredentialsThrowsConnectionFailed() {
         let config = ConnectionConfig(driver: .dynamodb, name: "test", host: "127.0.0.1", port: 8000)
         #expect(throws: DriverError.self) {
-            _ = try DynamoDBHTTPClient(config: config, session: URLSession(configuration: .ephemeral))
+            _ = try DynamoDBHTTPClient(config: config, session: HTTPDriverSession(session: URLSession(configuration: .ephemeral)))
         }
     }
 

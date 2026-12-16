@@ -12,7 +12,7 @@ struct QdrantHTTPClientTests {
     ) throws -> QdrantHTTPClient {
         let session = QdrantStubURLProtocol.session(host: host, handler: handler)
         let config = ConnectionConfig(driver: .qdrant, name: "test", host: host, port: 6333, password: apiKey)
-        return try QdrantHTTPClient(config: config, session: session)
+        return try QdrantHTTPClient(config: config, session: HTTPDriverSession(session: session))
     }
 
     // MARK: Collections

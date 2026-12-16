@@ -18,21 +18,18 @@ private final class ElasticsearchCancelBox: @unchecked Sendable {
 public actor ElasticsearchConnection: DataSourceConnection {
     public nonisolated let id = UUID()
 
-    private let client: ElasticsearchHTTPClient
+    let client: ElasticsearchHTTPClient
     private nonisolated let cancelBox = ElasticsearchCancelBox()
     private var isClosed = false
-    private let ownedSession: Bool
 
     /// Batch/page size for `.esScroll` and for chunking `.esSearch` results —
  /// N3's 500-1000 floor.
     static let batchSize = 500
 
     /// `session` is a test's stub; without one the connection makes its
-    /// own, which checks the profile's host through an SSH tunnel, and
-    /// invalidates it on close so its delegate is released.
+    /// own, which checks the profile's host through an SSH tunnel.
     init(config: ConnectionConfig, session: URLSession? = nil) throws {
-        self.ownedSession = session == nil
-        self.client = try ElasticsearchHTTPClient(config: config, session: session ?? HTTPDriverSession.make(for: config))
+        self.client = try ElasticsearchHTTPClient(config: config, session: session.map(HTTPDriverSession.init(session:)) ?? HTTPDriverSession(config: config))
     }
 
     public func listCollections() async throws -> [CollectionRef] {
@@ -222,7 +219,6 @@ public actor ElasticsearchConnection: DataSourceConnection {
 
     public func close() async {
         isClosed = true
-        if ownedSession { client.session.finishTasksAndInvalidate() }
     }
 }
 

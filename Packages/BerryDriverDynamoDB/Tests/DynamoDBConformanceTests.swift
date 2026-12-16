@@ -145,7 +145,7 @@ struct DynamoDBConformanceTests {
         defer { Task { await deleteTable(name: table) } }
 
         let config = makeConfig()
-        let client = try DynamoDBHTTPClient(config: config, session: URLSession(configuration: .ephemeral))
+        let client = try DynamoDBHTTPClient(config: config, session: HTTPDriverSession(session: URLSession(configuration: .ephemeral)))
         for i in 0..<5 {
             _ = try await client.executeStatement(
                 "INSERT INTO \"\(table)\" VALUE {'ID': '\(i)'}", nextToken: nil, limit: nil
@@ -216,7 +216,7 @@ struct DynamoDBConformanceTests {
     // directly and compare each outcome with the PartiQL statement it replaces.
 
     private func makeClient() throws -> DynamoDBHTTPClient {
-        try DynamoDBHTTPClient(config: makeConfig(), session: URLSession(configuration: .ephemeral))
+        try DynamoDBHTTPClient(config: makeConfig(), session: HTTPDriverSession(session: URLSession(configuration: .ephemeral)))
     }
 
     /// nil on success; otherwise the DynamoDB exception type (the text before ":").

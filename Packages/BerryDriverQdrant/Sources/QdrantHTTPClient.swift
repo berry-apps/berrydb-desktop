@@ -22,9 +22,9 @@ struct QdrantHTTPClient: Sendable {
     /// secret shape yet. Growing it for one driver isn't worth it for v1 —
     /// revisit if a second header-only-auth driver shows up.
     let apiKey: String?
-    let session: URLSession
+    let session: HTTPDriverSession
 
-    init(config: ConnectionConfig, session: URLSession) throws {
+    init(config: ConnectionConfig, session: HTTPDriverSession) throws {
         guard let host = config.host, !host.isEmpty else {
             throw DataSourceError.connectionFailed("Missing host")
         }

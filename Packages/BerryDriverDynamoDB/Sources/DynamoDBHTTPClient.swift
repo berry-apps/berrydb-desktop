@@ -10,14 +10,14 @@ struct DynamoDBHTTPClient: Sendable {
     let baseURL: URL
     let region: String
     let credentials: SigV4Signer.Credentials
-    let session: URLSession
+    let session: HTTPDriverSession
 
     /// `config.host` set (non-empty) → explicit endpoint, the shape used for
  /// dynamodb-local and for self-hosted-behind-
     /// SSH-tunnel setups. Otherwise the endpoint is derived from
     /// `awsRegion` — the normal shape for real AWS, where DynamoDB is always
     /// reached at `dynamodb.{region}.amazonaws.com`, not a user-chosen host.
-    init(config: ConnectionConfig, session: URLSession) throws {
+    init(config: ConnectionConfig, session: HTTPDriverSession) throws {
         guard let accessKey = config.awsAccessKeyID, !accessKey.isEmpty,
               let secretKey = config.awsSecretAccessKey, !secretKey.isEmpty else {
             throw DriverError.connectionFailed("Missing AWS access key / secret access key")

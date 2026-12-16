@@ -17,10 +17,9 @@ private final class DynamoDBCancelBox: @unchecked Sendable {
 public actor DynamoDBConnection: DriverConnection {
     public nonisolated let id = UUID()
 
-    private let client: DynamoDBHTTPClient
+    let client: DynamoDBHTTPClient
     private nonisolated let cancelBox = DynamoDBCancelBox()
     private var isClosed = false
-    private let ownedSession: Bool
 
     private struct DeniedPartiQL: Hashable {
         let action: PartiQLAction
@@ -56,15 +55,12 @@ public actor DynamoDBConnection: DriverConnection {
     static let batchSize = 1000
 
     /// `session` is a test's stub; without one the connection makes its
-    /// own, which checks the profile's host through an SSH tunnel, and
-    /// invalidates it on close so its delegate is released.
+    /// own, which checks the profile's host through an SSH tunnel.
     init(config: ConnectionConfig, session: URLSession? = nil) async throws {
-        self.ownedSession = session == nil
-        self.client = try DynamoDBHTTPClient(config: config, session: session ?? HTTPDriverSession.make(for: config))
+        self.client = try DynamoDBHTTPClient(config: config, session: session.map(HTTPDriverSession.init(session:)) ?? HTTPDriverSession(config: config))
         // Fail fast, as QdrantDriver.connect() does: an HTTP client has no
         // TCP-handshake-time failure the way Postgres/MySQL do.
         guard await client.ping() else {
-            if ownedSession { client.session.finishTasksAndInvalidate() }
             throw DriverError.connectionFailed("Could not reach DynamoDB (check host/region/credentials)")
         }
     }
@@ -334,7 +330,6 @@ public actor DynamoDBConnection: DriverConnection {
     public func close() async {
         isClosed = true
         cancelBox.current?.cancel()
-        if ownedSession { client.session.finishTasksAndInvalidate() }
     }
 }
 

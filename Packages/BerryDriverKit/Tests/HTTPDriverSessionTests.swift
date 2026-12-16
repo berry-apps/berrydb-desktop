@@ -18,8 +18,34 @@ struct HTTPDriverSessionTests {
         #expect(delegate.tunnelPort == 6000)
         let plain = ConnectionConfig(driver: .elasticsearch, name: "es", host: "search.example.test", port: 9200, tlsMode: .disable)
         #expect(TunnelServerTrustDelegate(config: plain.replacingEndpoint(host: "127.0.0.1", port: 6000)) == nil)
-        #expect(HTTPDriverSession.make(for: tunneled).delegate is TunnelServerTrustDelegate)
-        #expect(HTTPDriverSession.make(for: profile).delegate == nil)
+        #expect(HTTPDriverSession(config: tunneled).urlSession.delegate is TunnelServerTrustDelegate)
+        #expect(HTTPDriverSession(config: profile).urlSession.delegate == nil)
+    }
+
+    /// URLSession holds its delegate until invalidated, so a session that
+    /// was never invalidated would keep the delegate alive forever.
+    @Test("Dropping the last reference releases the trust delegate")
+    func releasesDelegate() async throws {
+        weak var delegate: URLSessionDelegate?
+        do {
+            let session = HTTPDriverSession(config: profile.replacingEndpoint(host: "127.0.0.1", port: 6000))
+            delegate = session.urlSession.delegate
+            #expect(delegate != nil)
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while delegate != nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(delegate == nil)
+    }
+
+    @Test("A session passed in is left for its owner to invalidate")
+    func borrowedSessionStaysValid() async throws {
+        let urlSession = URLSession(configuration: .ephemeral)
+        defer { urlSession.invalidateAndCancel() }
+        do { _ = HTTPDriverSession(session: urlSession) }
+        // A task in an invalidated session would raise an exception here.
+        urlSession.dataTask(with: URL(string: "http://127.0.0.1:9/")!).cancel()
     }
 
     @Test("URLSession finds the delegate's server-trust method")
@@ -46,8 +72,23 @@ struct HTTPDriverSessionTests {
         #expect(outcome.disposition == .performDefaultHandling)
     }
 
-    @Test("Trust is evaluated for the given name, not the address dialed")
-    func evaluatesForName() throws {
+    /// A CA and a leaf certificate for search.example.test only.
+    private struct Chain {
+        let ca: SecCertificate
+        let leaf: SecCertificate
+
+        /// The trust a TLS handshake with 127.0.0.1 hands the delegate,
+        /// anchored at the test CA.
+        func trust() throws -> SecTrust {
+            var trust: SecTrust?
+            SecTrustCreateWithCertificates([leaf] as CFArray, SecPolicyCreateSSL(true, "127.0.0.1" as CFString), &trust)
+            let created = try #require(trust)
+            SecTrustSetAnchorCertificates(created, [ca] as CFArray)
+            return created
+        }
+    }
+
+    private func makeChain() throws -> Chain {
         let dir = NSTemporaryDirectory() + "berry_trust_\(UUID().uuidString)"
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: dir) }
@@ -59,19 +100,44 @@ struct HTTPDriverSessionTests {
             .write(toFile: dir + "/leaf.ext", atomically: true, encoding: .utf8)
         try openssl(["x509", "-req", "-in", dir + "/leaf.csr", "-CA", dir + "/ca.pem", "-CAkey", dir + "/ca.key",
                      "-CAcreateserial", "-days", "1", "-extfile", dir + "/leaf.ext", "-out", dir + "/leaf.pem"])
-        let ca = try certificate(dir + "/ca.pem")
-        let leaf = try certificate(dir + "/leaf.pem")
+        return Chain(ca: try certificate(dir + "/ca.pem"), leaf: try certificate(dir + "/leaf.pem"))
+    }
 
-        func trust() throws -> SecTrust {
-            var trust: SecTrust?
-            SecTrustCreateWithCertificates([leaf] as CFArray, SecPolicyCreateSSL(true, "127.0.0.1" as CFString), &trust)
-            let created = try #require(trust)
-            SecTrustSetAnchorCertificates(created, [ca] as CFArray)
-            return created
+    @Test("Trust is evaluated for the given name, not the address dialed")
+    func evaluatesForName() throws {
+        let chain = try makeChain()
+        #expect(TunnelServerTrustDelegate.evaluate(try chain.trust(), serverName: "search.example.test"))
+        #expect(!TunnelServerTrustDelegate.evaluate(try chain.trust(), serverName: "other.example.test"))
+        #expect(!TunnelServerTrustDelegate.evaluate(try chain.trust(), serverName: "127.0.0.1"))
+    }
+
+    @Test("A challenge from the tunnel is accepted only for a certificate naming the profile's host")
+    func tunnelChallenge() throws {
+        let chain = try makeChain()
+        func answer(profileHost: String) throws -> Outcome {
+            let profile = ConnectionConfig(driver: .elasticsearch, name: "es", host: profileHost, port: 9200, tlsMode: .verifyFull)
+            let delegate = try #require(TunnelServerTrustDelegate(config: profile.replacingEndpoint(host: "127.0.0.1", port: 6000)))
+            let space = TrustProtectionSpace(host: "127.0.0.1", port: 6000, trust: try chain.trust())
+            let challenge = URLAuthenticationChallenge(
+                protectionSpace: space, proposedCredential: nil, previousFailureCount: 0,
+                failureResponse: nil, error: nil, sender: NoSender()
+            )
+            let outcome = Outcome()
+            delegate.urlSession(URLSession(configuration: .ephemeral), didReceive: challenge) { disposition, credential in
+                outcome.disposition = disposition
+                outcome.credential = credential
+                outcome.calls += 1
+            }
+            return outcome
         }
-        #expect(TunnelServerTrustDelegate.evaluate(try trust(), serverName: "search.example.test"))
-        #expect(!TunnelServerTrustDelegate.evaluate(try trust(), serverName: "other.example.test"))
-        #expect(!TunnelServerTrustDelegate.evaluate(try trust(), serverName: "127.0.0.1"))
+        let accepted = try answer(profileHost: "search.example.test")
+        #expect(accepted.disposition == .useCredential)
+        #expect(accepted.credential != nil)
+        #expect(accepted.calls == 1)
+        let rejected = try answer(profileHost: "other.example.test")
+        #expect(rejected.disposition == .cancelAuthenticationChallenge)
+        #expect(rejected.credential == nil)
+        #expect(rejected.calls == 1)
     }
 
     private func openssl(_ arguments: [String]) throws {
@@ -95,6 +161,25 @@ struct HTTPDriverSessionTests {
 
 private final class Outcome: @unchecked Sendable {
     var disposition: URLSession.AuthChallengeDisposition?
+    var credential: URLCredential?
+    var calls = 0
+}
+
+/// URLSession fills in `serverTrust` from the handshake; a test supplies it.
+private final class TrustProtectionSpace: URLProtectionSpace, @unchecked Sendable {
+    private let trust: SecTrust
+
+    init(host: String, port: Int, trust: SecTrust) {
+        self.trust = trust
+        super.init(
+            host: host, port: port, protocol: "https", realm: nil,
+            authenticationMethod: NSURLAuthenticationMethodServerTrust
+        )
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var serverTrust: SecTrust? { trust }
 }
 
 private final class NoSender: NSObject, URLAuthenticationChallengeSender {

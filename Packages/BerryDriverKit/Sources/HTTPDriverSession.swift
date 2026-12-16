@@ -2,19 +2,48 @@ import Foundation
 import Security
 
 /// The URLSession an HTTP driver sends its requests through.
-public enum HTTPDriverSession {
-    /// Through an SSH tunnel the request URL's host is the tunnel's local
-    /// address, so URLSession's default trust evaluation would check the
-    /// certificate against 127.0.0.1 and reject every server whose
-    /// certificate does not list that address. For a tunneled TLS config
-    /// the session gets a delegate that evaluates the same system trust for
-    /// the profile's host instead. Otherwise the session is the plain
-    /// ephemeral one the drivers always used.
-    public static func make(for config: ConnectionConfig) -> URLSession {
-        guard let delegate = TunnelServerTrustDelegate(config: config) else {
-            return URLSession(configuration: .ephemeral)
+///
+/// Through an SSH tunnel the request URL's host is the tunnel's local
+/// address, so URLSession's default trust evaluation would check the
+/// certificate against 127.0.0.1 and reject every server whose certificate
+/// does not list that address. For a tunneled TLS config the session gets a
+/// delegate that evaluates the same system trust for the profile's host
+/// instead. Otherwise the session is the plain ephemeral one the drivers
+/// always used.
+///
+/// A session made here is invalidated when the last reference goes away,
+/// because URLSession holds its delegate until invalidated. It is not
+/// invalidated earlier, on close: creating a task in an invalidated session
+/// raises an Objective-C exception ("Task created in a session that has been
+/// invalidated") that Swift cannot catch, observed on macOS 27.2 with
+/// `data(for:)` after `finishTasksAndInvalidate()`, and an introspector or a
+/// request already past a connection's closed check still holds the session.
+public final class HTTPDriverSession: Sendable {
+    let urlSession: URLSession
+    private let owned: Bool
+
+    public init(config: ConnectionConfig) {
+        if let delegate = TunnelServerTrustDelegate(config: config) {
+            urlSession = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        } else {
+            urlSession = URLSession(configuration: .ephemeral)
         }
-        return URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        owned = true
+    }
+
+    /// Sends through `session`, which stays the caller's to invalidate. Tests
+    /// pass a session with a stub URLProtocol here.
+    public init(session: URLSession) {
+        urlSession = session
+        owned = false
+    }
+
+    public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try await urlSession.data(for: request)
+    }
+
+    deinit {
+        if owned { urlSession.finishTasksAndInvalidate() }
     }
 }
 
