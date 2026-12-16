@@ -46,21 +46,19 @@ final class SQLiteRelatedItems: Sendable {
     /// removal one at a time still stalled 14 of 50 sandboxed runs, and
     /// registrations one at a time with removals on a queue of their own
     /// stalled 1 of 48 unsandboxed runs and 3 of 90 and 1 of 50 sandboxed
-    /// runs. The same presenter churn without SQLite hung in 4 of 5 runs
-    /// with two threads calling file coordination at once and in none of 30
-    /// with the calls serialized, so something the full workload adds, such
-    /// as SQLite I/O on other threads, plays a part. Serializing the calls
-    /// does not prevent the hang.
+    /// runs. So serializing the calls does not prevent the hang.
     ///
     /// So the caller never calls file coordination itself and waits for it
     /// only until `deadline`. Past it, that queue counts as stalled and a
     /// fault is logged: SQLite opens without the claim, so a sandboxed write
     /// that needs a side file fails with SQLite's own error, as it did
-    /// before the claim was added, instead of the app freezing; later
-    /// registrations are skipped instead of joining the hang. No stalled
-    /// call returned within any measured run, so a stalled process keeps no
-    /// side-file access for databases it opens later until it is relaunched.
-    /// Work that does return clears its queue's stall.
+    /// before the claim was added, instead of the app freezing. While
+    /// registration is stalled, later registrations are skipped instead of
+    /// joining the hang; while removal is stalled, removals are queued
+    /// without waiting. No stalled call returned within any measured run, so
+    /// a stalled process keeps no side-file access for databases it opens
+    /// later until it is relaunched. Work that does return clears its
+    /// queue's stall.
     ///
     /// Remove the queues, the deadline and the stall handling once a macOS
     /// release no longer hangs in `sandboxExtensionForRelatedPath` under the

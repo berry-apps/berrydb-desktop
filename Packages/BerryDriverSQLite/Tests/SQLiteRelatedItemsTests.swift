@@ -166,7 +166,9 @@ struct SQLiteRelatedItemsTests {
     /// their side-file access, after the connection closed.
     @Test func aTimedOutRegistrationIsRemovedOnlyAfterItsPresentersWereAdded() throws {
         let recorder = Recorder()
-        let registrar = recorder.registrar(deadline: .milliseconds(200))
+        // Long enough for the second registration to be queued before the
+        // first one's caller gives up, even on a loaded machine.
+        let registrar = recorder.registrar(deadline: .seconds(1))
         let slow = recorder.hold("claim slow.db-wal")
         let queued = recorder.hold("add queued.db-wal")
 
