@@ -95,6 +95,22 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
         }
     }
 
+    /// Half-closes our channel's output: the peer reads end of input after
+    /// every byte forwarded before it. NIO shuts the socket down for writing
+    /// only once the writes already queued have gone out
+    /// (`PendingStreamWritesManager.closeOutbound` in swift-nio 2.101.3).
+    /// Queued with `execute` like `partnerWrite`, so it cannot overtake a
+    /// forwarded write still waiting for its hop.
+    private func partnerCloseOutput() {
+        guard let context = contextBox.withLockedValue({ $0 }) else { return }
+        if context.eventLoop.inEventLoop {
+            context.close(mode: .output, promise: nil)
+        } else {
+            let transfer = CrossLoopTransfer(context)
+            context.eventLoop.execute { transfer.value.close(mode: .output, promise: nil) }
+        }
+    }
+
     private func partnerBecameWritable() {
         guard let context = contextBox.withLockedValue({ $0 }) else { return }
         let transfer = CrossLoopTransfer(context)
@@ -142,6 +158,27 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
 
     func channelReadComplete(context: ChannelHandlerContext) {
         partner?.partnerFlush()
+    }
+
+    /// Citadel sets `allowRemoteHalfClosure` on its direct-tcpip channels
+    /// (`DataToBufferCodec.handlerAdded` at the pinned revision aef7eebf),
+    /// so swift-nio-ssh reports the bastion's CHANNEL_EOF as
+    /// `ChannelEvent.inputClosed` and keeps the channel open
+    /// (`SSHChildChannel.handleInboundChannelEOF` in swift-nio-ssh 0.3.6).
+    /// That matches the protocol: after an EOF "the channel remains open",
+    /// and data may still flow the other way
+    /// (https://www.rfc-editor.org/rfc/rfc4254#section-5.3). Observed with
+    /// OpenSSH 10.3p1 as the bastion and a mongod 7.0 without TLS as the
+    /// target: mongod dropped a TLS handshake, the SSH side saw
+    /// `inputClosed` and no `channelInactive`, and a local client waiting
+    /// for the server's reply waited until it gave up itself. Passing the
+    /// end of input on lets that client see the close; its own close then
+    /// ends the SSH channel through `channelInactive`.
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if case ChannelEvent.inputClosed = event {
+            partner?.partnerCloseOutput()
+        }
+        context.fireUserInboundEventTriggered(event)
     }
 
     func channelInactive(context: ChannelHandlerContext) {

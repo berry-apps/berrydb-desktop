@@ -89,4 +89,88 @@ struct GlueHandlerTests {
         try await localGroup.shutdownGracefully()
         try await remoteGroup.shutdownGracefully()
     }
+
+    /// Citadel's direct-tcpip channels set `allowRemoteHalfClosure`, so
+    /// swift-nio-ssh reports the bastion's CHANNEL_EOF as
+    /// `ChannelEvent.inputClosed` and keeps the channel active
+    /// (`SSHChildChannel.handleInboundChannelEOF`). OpenSSH sends that EOF
+    /// when the target closes its socket, and sends CHANNEL_CLOSE only once
+    /// this side has closed too. The remote child here sets the same option
+    /// and its peer shuts down only its output, which is that EOF and
+    /// nothing more.
+    @Test func remoteEndOfInputReachesTheLocalClientAfterTheBytesBeforeIt() async throws {
+        let localGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let remoteGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let (localGlue, remoteGlue) = GlueHandler.matchedPair()
+        let received = ReceivedBox()
+
+        let remoteServer = try await ServerBootstrap(group: remoteGroup)
+            .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(remoteGlue)
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let remotePeer = try await ClientBootstrap(group: remoteGroup)
+            .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .connect(host: "127.0.0.1", port: remoteServer.localAddress!.port!).get()
+
+        let localServer = try await ServerBootstrap(group: localGroup)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(localGlue)
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let localPeer = try await ClientBootstrap(group: localGroup)
+            .channelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(CaptureHandler(box: received))
+                }
+            }
+            .connect(host: "127.0.0.1", port: localServer.localAddress!.port!).get()
+
+        var buffer = remotePeer.allocator.buffer(capacity: 3)
+        buffer.writeString("bye")
+        try await remotePeer.writeAndFlush(buffer).get()
+        try await remotePeer.close(mode: .output).get()
+
+        // Without the end of input passed on, the local client waits for
+        // bytes that never come; a bound keeps that a failure, not a hang.
+        let closed = await closes(localPeer, within: .seconds(5))
+        #expect(closed)
+        #expect(received.received == "bye")
+
+        try? await localPeer.close()
+        try? await localServer.close()
+        try? await remotePeer.close()
+        try? await remoteServer.close()
+        try await localGroup.shutdownGracefully()
+        try await remoteGroup.shutdownGracefully()
+    }
+
+    /// Whether `channel` closes on its own within `limit`. Waiting on
+    /// `closeFuture` ignores task cancellation, so on timeout the channel is
+    /// closed here to end that wait.
+    private func closes(_ channel: Channel, within limit: Duration) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                try? await channel.closeFuture.get()
+                return true
+            }
+            group.addTask {
+                // Task.sleep(nanoseconds:), as in BerryDriverTestKit's
+                // `within`, which cites a release-build crash in
+                // Task.sleep(for:) (swiftlang/swift#86204, #84793).
+                let (seconds, attoseconds) = limit.components
+                try? await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000 + UInt64(attoseconds / 1_000_000_000))
+                return false
+            }
+            let first = await group.next() ?? false
+            if !first { try? await channel.close() }
+            group.cancelAll()
+            return first
+        }
+    }
 }
