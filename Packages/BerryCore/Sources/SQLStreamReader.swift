@@ -636,10 +636,13 @@ struct SQLScriptSplitter {
     /// takes its argument from the rest of the line: a string in single,
     /// double or back quotes, or else the text up to the next space
     /// (https://dev.mysql.com/doc/refman/8.4/en/mysql-commands.html, and
-    /// `get_arg` and `com_delimiter` in client/mysql.cc of MySQL 8.4). The
-    /// client also drops a backslash that escapes the next character of an
-    /// unquoted argument before it refuses one that is left; any backslash
-    /// is refused here.
+    /// `get_arg` and `com_delimiter` in client/mysql.cc of MySQL 8.4). Two
+    /// cases differ here on purpose. The client drops a backslash that
+    /// escapes the next character of an unquoted argument before it
+    /// refuses one that is left; any backslash is refused here. `get_arg`
+    /// ends an unquoted argument at a space only, so a tab after it stays in
+    /// the delimiter; any whitespace ends it here, which also keeps the
+    /// carriage return of a CRLF line out of the delimiter.
     private func delimiterCommand(in bytes: [UInt8], at index: Int, isFinal: Bool) throws -> DelimiterCommand {
         let keyword = Self.delimiterCommand
         let available = bytes.count - index
