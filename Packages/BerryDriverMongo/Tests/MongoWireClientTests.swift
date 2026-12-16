@@ -1,5 +1,6 @@
 import BerryDataSourceKit
 import BerryDriverKit
+import BerryDriverTestKit
 import Foundation
 import Network
 import Testing
@@ -624,17 +625,20 @@ struct MongoWireClientTLSServerNameTests {
         }
         let ready = AsyncStream<Void>.makeStream()
         listener.stateUpdateHandler = { state in
-            if case .ready = state { ready.continuation.yield() }
+            switch state {
+            case .ready: ready.continuation.yield()
+            case .failed, .cancelled: ready.continuation.finish()
+            default: break
+            }
         }
         listener.start(queue: .global())
-        var readiness = ready.stream.makeAsyncIterator()
-        try #require(await readiness.next() != nil)
+        let isReady = try await within(.seconds(5)) { await ready.stream.first { _ in true } != nil }
+        try #require(isReady)
         let port = try #require(listener.port?.rawValue)
         let client = transport(Int(port))
         let connecting = Task { try? await client.connect() }
         defer { connecting.cancel() }
-        var hellos = received.stream.makeAsyncIterator()
-        let hello = try #require(await hellos.next())
+        let hello = try #require(try await within(.seconds(5)) { await received.stream.first { _ in true } })
         await client.close()
         return hello
     }

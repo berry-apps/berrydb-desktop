@@ -129,7 +129,8 @@ struct TLSThroughSSHTunnelTests {
 
     /// valkey-swift 1.4.0 retries a failed handshake in the background and
     /// does not report its error, so a refusal shows only as the connect
-    /// timeout (observed against the valkey 8 server of the compose project). The tunnel is open by then, and the same server answers
+    /// timeout (observed against the valkey 8 server of the compose
+    /// project). The tunnel is open by then, and the same server answers
     /// through it under its own name with the test CA, so the certificate
     /// check is what differs.
     @Test("Redis refuses a profile host the certificate does not list, and an untrusted CA")

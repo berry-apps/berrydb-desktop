@@ -1,7 +1,7 @@
 import BerryDriverKit
+import BerryDriverTestKit
 import Foundation
 import NIOSSL
-import BerryDriverTestKit
 import Testing
 
 @testable import BerryDriverPostgres
