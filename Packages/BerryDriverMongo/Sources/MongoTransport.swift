@@ -33,14 +33,34 @@ protocol MongoTransport: Sendable {
 final class MongoSocketTransport: MongoTransport, @unchecked Sendable {
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "berrydb.mongo.transport")
+    /// The name the server certificate is checked against when it is not
+    /// `host`: the profile's host when `host` is the local end of an SSH
+    /// tunnel. Nil checks `host`.
+    let serverName: String?
 
-    init(host: String, port: Int, useTLS: Bool) {
-        let params: NWParameters = useTLS ? .tls : .tcp
+    init(host: String, port: Int, useTLS: Bool, serverName: String? = nil) {
+        self.serverName = serverName
         connection = NWConnection(
             host: NWEndpoint.Host(host),
             port: NWEndpoint.Port(rawValue: UInt16(clamping: port)) ?? 27017,
-            using: params
+            using: Self.parameters(useTLS: useTLS, serverName: serverName)
         )
+    }
+
+    /// `sec_protocol_options_set_tls_server_name` replaces the name taken
+    /// from the endpoint for both SNI and the certificate check
+    /// (https://developer.apple.com/documentation/security/sec_protocol_options_set_tls_server_name(_:_:)).
+    /// Observed on macOS 27.2 against openssl s_server: with the endpoint
+    /// 127.0.0.1 and the name db.example.test, the client sent SNI
+    /// db.example.test and evaluated trust for that name; with the name
+    /// 10.0.0.5 it sent no SNI, as RFC 6066 requires for an address, and
+    /// accepted only a certificate listing IP address 10.0.0.5.
+    static func parameters(useTLS: Bool, serverName: String?) -> NWParameters {
+        guard useTLS else { return .tcp }
+        guard let serverName else { return .tls }
+        let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, serverName)
+        return NWParameters(tls: tls)
     }
 
     func connect() async throws {

@@ -585,3 +585,21 @@ struct MongoWireClientTests {
 private let helloHandler2WithPrimaryTrueNoSetName: MongoStubTransport.Handler = { _ in
     okReply([("isWritablePrimary", .bool(true))])
 }
+
+@Suite("MongoWireClient TLS server name")
+struct MongoWireClientTLSServerNameTests {
+    @Test("Through an SSH tunnel the first seed checks the certificate against the profile's host")
+    func tunneledSeedUsesProfileHost() {
+        let config = ConnectionConfig(driver: .mongodb, name: "m", host: "mongo.example.test", port: 27017, tlsMode: .require)
+            .replacingEndpoint(host: "127.0.0.1", port: 6000)
+        let transport = MongoWireClient.seedTransport(config: config, host: "127.0.0.1", port: 6000, useTLS: true)
+        #expect(transport.serverName == "mongo.example.test")
+    }
+
+    @Test("A direct seed checks its own host")
+    func directSeedUsesItsHost() {
+        let config = ConnectionConfig(driver: .mongodb, name: "m", host: "mongo.example.test", port: 27017, tlsMode: .require)
+        let transport = MongoWireClient.seedTransport(config: config, host: "mongo.example.test", port: 27017, useTLS: true)
+        #expect(transport.serverName == nil)
+    }
+}

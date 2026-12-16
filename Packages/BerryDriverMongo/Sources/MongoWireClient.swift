@@ -55,7 +55,7 @@ actor MongoWireClient {
             seedList.append((extraHost, extraPort ?? 27017))
         }
         let resolvedUseTLS = config.tlsMode != .disable
-        self.transport = transport ?? MongoSocketTransport(host: host, port: port, useTLS: resolvedUseTLS)
+        self.transport = transport ?? Self.seedTransport(config: config, host: host, port: port, useTLS: resolvedUseTLS)
         self.seeds = seedList
         self.useTLS = resolvedUseTLS
         self.replicaSetName = config.mongoReplicaSet
@@ -192,6 +192,14 @@ actor MongoWireClient {
             "The server behind the SSH tunnel is not the replica-set primary; it reports \(reportedPrimary) as primary. "
                 + fix
         )
+    }
+
+    /// The first seed is the only address that can be the local end of an
+    /// SSH tunnel, so it alone checks the certificate against the profile's
+    /// host. Other seeds and a reported primary are dialed by their own
+    /// names, which their certificates list.
+    static func seedTransport(config: ConnectionConfig, host: String, port: Int, useTLS: Bool) -> MongoSocketTransport {
+        MongoSocketTransport(host: host, port: port, useTLS: useTLS, serverName: config.tlsServerName)
     }
 
     private func makeTransport(host: String, port: Int) -> MongoTransport {
