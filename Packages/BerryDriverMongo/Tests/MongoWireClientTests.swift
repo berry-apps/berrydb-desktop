@@ -612,13 +612,6 @@ struct MongoWireClientTLSServerNameTests {
         #expect(hello.range(of: Data("mongo.example.test".utf8)) != nil)
     }
 
-    /// Each wait is a guard against a hang, not a measure of speed: in a full
-    /// run every test starts at once, and on the 3-core macos-15 CI runner
-    /// tests that await nothing still took about 34 seconds to finish, so a
-    /// 5 s limit expired there before the ClientHello was read, twice in a
-    /// row. The ClientHello itself arrives within milliseconds.
-    private static let hangLimit = Duration.seconds(120)
-
     private func clientHello(_ transport: (Int) throws -> MongoSocketTransport) async throws -> Data {
         let listener = try NWListener(using: .tcp, on: .any)
         defer { listener.cancel() }
@@ -640,13 +633,13 @@ struct MongoWireClientTLSServerNameTests {
             }
         }
         listener.start(queue: .global())
-        let isReady = try await within(Self.hangLimit) { await ready.stream.first { _ in true } != nil }
+        let isReady = try await within { await ready.stream.first { _ in true } != nil }
         try #require(isReady)
         let port = try #require(listener.port?.rawValue)
         let client = try transport(Int(port))
         let connecting = Task { try? await client.connect() }
         defer { connecting.cancel() }
-        let hello = try #require(try await within(Self.hangLimit) { await received.stream.first { _ in true } })
+        let hello = try #require(try await within { await received.stream.first { _ in true } })
         await client.close()
         return hello
     }
@@ -670,7 +663,7 @@ struct MongoWireClientTLSServerNameTests {
         let transport = try MongoWireClient.seedTransport(
             config: profile, host: profile.host ?? "", port: server.port, useTLS: true
         )
-        let connected = try await within(.seconds(10)) {
+        let connected = try await within {
             do {
                 try await transport.connect()
                 return true

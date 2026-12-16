@@ -55,14 +55,12 @@ public final class TLSStubServer: Sendable {
         port = tcpChannel.localAddress?.port ?? 0
     }
 
-    /// Whether the next handshake completed; false once `limit` passes.
-    public func nextHandshakeCompleted(within limit: Duration = .seconds(10)) async throws -> Bool {
+    /// Whether the next handshake completed. A handshake that never ends
+    /// throws `DeadlinePassed` rather than reading as a refused one, so a
+    /// test that expects a refusal cannot pass on a hang.
+    public func nextHandshakeCompleted() async throws -> Bool {
         let outcomes = self.outcomes
-        do {
-            return try await BerryDriverTestKit.within(limit) { await outcomes.first { _ in true } ?? false }
-        } catch is DeadlinePassed {
-            return false
-        }
+        return try await BerryDriverTestKit.within { await outcomes.first { _ in true } ?? false }
     }
 
     public func stop() async {

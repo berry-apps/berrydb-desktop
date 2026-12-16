@@ -143,7 +143,7 @@ struct MySQLErrorMappingTests {
             try await waitUntilRunning(marker, on: watcher)
             connection.cancelCurrentQuery()
             let error = await #expect(throws: DriverError.self) {
-                try await within(.seconds(10)) { try await drain(stream) }
+                try await within { try await drain(stream) }
             }
             #expect(isCancel(error), "\(String(describing: error))")
         } catch {
@@ -205,18 +205,18 @@ struct MySQLErrorMappingTests {
         try await waitUntilClosed(unprepared)
 
         let executed = await #expect(throws: DriverError.self) {
-            try await within(.seconds(10)) { try await drain(connection.execute("SELECT 1")) }
+            try await within { try await drain(connection.execute("SELECT 1")) }
         }
         let listed = await #expect(throws: DriverError.self) {
-            try await within(.seconds(10)) { try await connection.queryAll("SELECT 1") }
+            try await within { try await connection.queryAll("SELECT 1") }
         }
         let read = await #expect(throws: DriverError.self) {
-            try await within(.seconds(10)) { try await drain(readOnly.executeReadOnly("SELECT 1", timeout: .seconds(5))) }
+            try await within { try await drain(readOnly.executeReadOnly("SELECT 1", timeout: .seconds(5))) }
         }
         let prepared = await #expect(throws: DriverError.self) {
-            try await within(.seconds(10)) { try await unprepared.prepareReadOnly() }
+            try await within { try await unprepared.prepareReadOnly() }
         }
-        let answered = try await within(.seconds(10)) { await connection.ping() }
+        let answered = try await within { await connection.ping() }
 
         for (path, error) in [("execute", executed), ("queryAll", listed), ("read-only", read), ("read-only setup", prepared)] {
             guard case .connectionLost? = error else {

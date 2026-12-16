@@ -36,7 +36,7 @@ struct MySQLTunnelSocketTLSTests {
             }
         }
         let completed = try await server.nextHandshakeCompleted()
-        let error = clientError ? try? await within(.seconds(10)) { await failure.value } : nil
+        let error = clientError ? try await within { await failure.value } : nil
         await server.stop()
         return (completed, error ?? nil)
     }
