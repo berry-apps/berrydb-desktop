@@ -321,7 +321,7 @@ public enum SQLCLIImporter {
             if let host, !host.isEmpty { args.append(contentsOf: ["-h", host]) }
             if let port, port > 0 { args.append(contentsOf: ["-p", "\(port)"]) }
             if let user, !user.isEmpty { args.append(contentsOf: ["-U", user]) }
-            if let database, !database.isEmpty { args.append(contentsOf: ["-d", database]) }
+            if let database, !database.isEmpty { args.append(contentsOf: ["-d", libpqDatabaseConninfo(database)]) }
             args.append(contentsOf: ["-f", fileURL.path(percentEncoded: false)])
             if !scriptOptions.psqlStopsOnError {
                 // Running past failures, psql exits 0 whatever happened, so
@@ -359,7 +359,7 @@ public enum SQLCLIImporter {
             if let host, !host.isEmpty { args.append(contentsOf: ["-h", host]) }
             if let port, port > 0 { args.append(contentsOf: ["-p", "\(port)"]) }
             if let user, !user.isEmpty { args.append(contentsOf: ["-U", user]) }
-            if let database, !database.isEmpty { args.append(contentsOf: ["-d", database]) }
+            if let database, !database.isEmpty { args.append(contentsOf: ["-d", libpqDatabaseConninfo(database)]) }
             args.append(fileURL.path(percentEncoded: false))
 
         case .mysql:
@@ -454,6 +454,24 @@ public enum SQLCLIImporter {
         default:
             return nil
         }
+    }
+
+    /// `-d` value that libpq reads as this database name and nothing else.
+    /// psql and pg_restore hand -d to libpq as a connection string when it
+    /// contains "=" or starts with postgresql://, and its keywords then
+    /// override -h, -p and the PG environment: psql 16.16 given
+    /// `-h 127.0.0.1 -d postgresql://h/x` tried to resolve the host h. A
+    /// quoted dbname keyword holds the name as one value, with backslashes
+    /// and single quotes escaped by a backslash. Given -d "dbname='...'",
+    /// psql 16.16 reached databases named "we'ird\db host=127.0.0.2 x" and
+    /// "postgresql://h/x" on the -h host, and pg_restore 16.16 restored
+    /// into the first.
+    /// https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-KEYWORD-VALUE
+    static func libpqDatabaseConninfo(_ database: String) -> String {
+        let escaped = database
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+        return "dbname='\(escaped)'"
     }
 
     /// Arguments and environment that make a client tool reach the same

@@ -461,6 +461,29 @@ struct CLIInvocationTests {
         #expect(invocation.arguments.contains("--ssl-mode=VERIFY_IDENTITY"))
     }
 
+    @Test(
+        "libpq reads the database name only as a name, never as a connection string",
+        arguments: [CLIExecutable.psql, .pg_restore],
+        [
+            ("appdb", "dbname='appdb'"),
+            ("host=10.9.9.9 sslmode=disable", "dbname='host=10.9.9.9 sslmode=disable'"),
+            ("postgresql://10.9.9.9/x", "dbname='postgresql://10.9.9.9/x'"),
+            ("it's", #"dbname='it\'s'"#),
+            (#"back\slash"#, #"dbname='back\\slash'"#),
+        ]
+    )
+    func postgresDatabaseIsQuoted(executable: CLIExecutable, database: (name: String, expected: String)) throws {
+        let config = ConnectionConfig(
+            driver: .postgres, name: "pg", host: "db.internal.example", port: 5432,
+            username: "app", database: database.name, tlsMode: .disable
+        )
+        let invocation = try SQLCLIImporter.invocation(
+            for: executable, fileURL: file, config: config,
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        #expect(value(after: "-d", in: invocation.arguments) == database.expected)
+    }
+
     @Test("sqlite3 opens the profile's file path")
     func sqlitePath() throws {
         let config = ConnectionConfig(driver: .sqlite, name: "lite", filePath: "/tmp/target.db")
