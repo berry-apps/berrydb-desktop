@@ -69,7 +69,10 @@ public struct ImportSQLSheet: View {
                 Toggle(L("Stop on first error"), isOn: $options.stopOnError)
                 Toggle(L("Wrap in single transaction"), isOn: $options.wrapInTransaction)
 
-                if let client = cliClient, let size = fileSize, size > 500 * 1024 * 1024 {
+                // Shown while it is on, not only for large files: it still
+                // decides how a smaller file picked afterwards is imported,
+                // and a client error can tell the user to turn it off.
+                if let client = cliClient, options.useCLIIfAvailable || (fileSize ?? 0) > 500 * 1024 * 1024 {
                     Toggle(String(format: L("Import with %@"), client.executable.binaryName), isOn: $options.useCLIIfAvailable)
                 }
             }
