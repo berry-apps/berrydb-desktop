@@ -85,7 +85,6 @@ struct TLSThroughSSHTunnelTests {
         defer { try? FileManager.default.removeItem(at: knownHostsFile) }
         let port = driver == .mysql ? 3306 : 5432
         let message = await failure(profile(driver, host: "\(driver.rawValue)-alias", port: port, caCertPath: caPath))
-        print("TLSNAME \(driver.rawValue) wrong host: \(message ?? "connected")")
         let text = try #require(message)
         #expect(text.contains("failedToValidateHostname"))
         #expect(text.contains("Couldn't find \(driver.rawValue)-alias in certificate"))
@@ -96,13 +95,15 @@ struct TLSThroughSSHTunnelTests {
         defer { try? FileManager.default.removeItem(at: knownHostsFile) }
         let port = driver == .mysql ? 3306 : 5432
         let message = await failure(profile(driver, host: driver.rawValue, port: port, caCertPath: nil))
-        print("TLSNAME \(driver.rawValue) no CA file: \(message ?? "connected")")
-        #expect(message != nil)
+        let text = try #require(message)
+        #expect(text.contains("CERTIFICATE_VERIFY_FAILED"))
     }
 
     /// Redis is a key-value driver with no ConnectionManager, so this opens
-    /// the tunnel and swaps the endpoint the way the workspace does.
-    private func redisPing(host: String, caCertPath: String?) async throws -> Bool {
+    /// the tunnel and swaps the endpoint the way the workspace does. A
+    /// failure to open the tunnel is thrown from here; the result is the
+    /// outcome of connecting through it.
+    private func redisPing(host: String, caCertPath: String?) async throws -> Result<Bool, any Error> {
         let tunnel = try await SSHTunnel.open(
             ssh, targetHost: host, targetPort: 6379, knownHosts: KnownHostsStore(fileURL: knownHostsFile)
         )
@@ -111,26 +112,36 @@ struct TLSThroughSSHTunnelTests {
             driver: .redis, name: "valkey", host: host, port: 6379,
             tlsMode: .verifyFull, caCertPath: caCertPath, ssh: ssh
         ).replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort)
-        let connection = try await RedisDriver().connect(config)
-        defer { Task { await connection.close() } }
-        return await connection.ping()
+        do {
+            let connection = try await RedisDriver().connect(config)
+            defer { Task { await connection.close() } }
+            return .success(await connection.ping())
+        } catch {
+            return .failure(error)
+        }
     }
 
     @Test("Redis connects when the certificate names the profile's host")
     func redisVerifiedByProfileHost() async throws {
         defer { try? FileManager.default.removeItem(at: knownHostsFile) }
-        #expect(try await redisPing(host: "valkey", caCertPath: caPath))
+        #expect(try await redisPing(host: "valkey", caCertPath: caPath).get())
     }
 
+    /// valkey-swift 1.4.0 retries a failed handshake in the background and
+    /// does not report its error, so a refusal shows only as the connect
+    /// timeout (observed against the valkey 8 server of the compose project). The tunnel is open by then, and the same server answers
+    /// through it under its own name with the test CA, so the certificate
+    /// check is what differs.
     @Test("Redis refuses a profile host the certificate does not list, and an untrusted CA")
     func redisRefusals() async throws {
         defer { try? FileManager.default.removeItem(at: knownHostsFile) }
+        #expect(try await redisPing(host: "valkey", caCertPath: caPath).get())
         for (host, ca) in [("valkey-alias", caPath), ("valkey", nil)] as [(String, String?)] {
-            do {
-                _ = try await redisPing(host: host, caCertPath: ca)
+            switch try await redisPing(host: host, caCertPath: ca) {
+            case .success:
                 Issue.record("\(host) with CA \(ca ?? "none") connected")
-            } catch {
-                print("TLSNAME redis \(host) CA \(ca == nil ? "none" : "test CA"): \(error.localizedDescription)")
+            case .failure(let error):
+                #expect(error.localizedDescription.contains("No response from the Redis server"))
             }
         }
     }
