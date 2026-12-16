@@ -129,10 +129,12 @@ public struct ImportSQLSheet: View {
         let session = session
         try await Task.detached {
             // Off the main actor: exporting the keychain's roots reads every
-            // trusted certificate.
+            // trusted certificate, and identifying the mysql client runs it.
+            let mysqlClient = executable == .mysql ? try MySQLClientFlavor.detect(executable: exeURL) : nil
             let invocation = try session.cliInvocation(
                 for: executable,
                 fileURL: fileURL,
+                mysqlClient: mysqlClient,
                 inheritedEnvironment: ProcessInfo.processInfo.environment
             )
             defer { invocation.removeTemporaryFiles() }

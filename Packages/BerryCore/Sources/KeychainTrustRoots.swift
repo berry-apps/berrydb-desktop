@@ -2,7 +2,8 @@ import Foundation
 import Security
 
 /// Root certificates the macOS keychain trusts for TLS, written as a PEM file
-/// that libpq can load through sslrootcert.
+/// that libpq can load through sslrootcert and the mysql client through
+/// --ssl-ca.
 ///
 /// The database drivers verify servers against the keychain through the
 /// Security framework (swift-nio-ssl 2.37.2). libpq links OpenSSL instead,
@@ -10,7 +11,7 @@ import Security
 /// bundled libcrypto that is /opt/homebrew/etc/openssl@4 (read with
 /// `strings`), which a Mac without Homebrew does not have, and which never
 /// holds a CA the user added to the keychain. Exporting the keychain's roots
-/// gives psql and pg_restore the same roots the driver uses.
+/// gives psql, pg_restore and mysql the same roots the driver uses.
 public enum KeychainTrustRoots {
     public enum ExportError: Error, LocalizedError {
         case noTrustedRoots

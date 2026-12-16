@@ -37,6 +37,33 @@ struct CLIInvocationTests {
         )
     }
 
+    private func mysql(
+        host: String = "mysql.internal.example",
+        password: String? = "s3cret",
+        tlsMode: TLSMode,
+        caCertPath: String? = nil,
+        clientCertPath: String? = nil,
+        clientKeyPath: String? = nil,
+        tunneled: Bool = false
+    ) -> ConnectionConfig {
+        ConnectionConfig(
+            driver: .mysql, name: "my",
+            host: host, port: 3306,
+            username: "app", password: password, database: "appdb",
+            tlsMode: tlsMode, caCertPath: caCertPath,
+            clientCertPath: clientCertPath, clientKeyPath: clientKeyPath,
+            ssh: tunneled
+                ? SSHConfig(host: "bastion.example", username: "ops", password: "ssh-pass", keyPassphrase: "key-pass")
+                : nil
+        )
+    }
+
+    /// TLS options of a mysql invocation: everything from --ssl or
+    /// --skip-ssl onwards that names TLS.
+    private func tlsArguments(_ args: [String]) -> [String] {
+        args.filter { $0.hasPrefix("--ssl") || $0.hasPrefix("--skip-ssl") }
+    }
+
     private func value(after flag: String, in args: [String]) -> String? {
         guard let index = args.firstIndex(of: flag), args.indices.contains(index + 1) else { return nil }
         return args[index + 1]
@@ -81,25 +108,12 @@ struct CLIInvocationTests {
             ssh: SSHConfig(host: "bastion.example", username: "ops")
         )
         let invocation = try SQLCLIImporter.invocation(
-            for: .mysql, fileURL: file, config: config,
+            for: .mysql, fileURL: file, config: config, mysqlClient: .oracle,
             tunnelLocalPort: 61_236, inheritedEnvironment: [:], systemTrustRoots: noRoots
         )
         #expect(value(after: "-h", in: invocation.arguments) == "127.0.0.1")
         #expect(value(after: "-P", in: invocation.arguments) == "61236")
         #expect(invocation.environment["MYSQL_PWD"] == "pw")
-    }
-
-    @Test("mysql never exports the keychain's roots, whatever the profile's TLS mode")
-    func mysqlExportsNoRoots() throws {
-        let config = ConnectionConfig(
-            driver: .mysql, name: "my", host: "mysql.internal.example", port: 3306,
-            username: "root", database: "appdb", tlsMode: .verifyFull
-        )
-        let invocation = try SQLCLIImporter.invocation(
-            for: .mysql, fileURL: file, config: config,
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
-        )
-        #expect(invocation.temporaryFiles.isEmpty)
     }
 
     @Test("mysql without a tunnel uses the profile's host and port")
@@ -109,7 +123,7 @@ struct CLIInvocationTests {
             username: "root", database: "appdb"
         )
         let invocation = try SQLCLIImporter.invocation(
-            for: .mysql, fileURL: file, config: config,
+            for: .mysql, fileURL: file, config: config, mysqlClient: .oracle,
             tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
         )
         #expect(value(after: "-h", in: invocation.arguments) == "mysql.internal.example")
@@ -124,7 +138,7 @@ struct CLIInvocationTests {
             username: "root", database: "appdb"
         )
         let invocation = try SQLCLIImporter.invocation(
-            for: .mysql, fileURL: file, config: config,
+            for: .mysql, fileURL: file, config: config, mysqlClient: .oracle,
             tunnelLocalPort: nil, inheritedEnvironment: ["MYSQL_TEST_LOGIN_FILE": "/elsewhere/.mylogin.cnf"],
             systemTrustRoots: noRoots
         )
@@ -139,7 +153,7 @@ struct CLIInvocationTests {
             username: "root", database: "appdb"
         )
         let invocation = try SQLCLIImporter.invocation(
-            for: .mysql, fileURL: file, config: config,
+            for: .mysql, fileURL: file, config: config, mysqlClient: .oracle,
             tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
         )
         #expect(invocation.arguments.contains("--protocol=TCP"))
@@ -160,7 +174,7 @@ struct CLIInvocationTests {
             "PATH": "/usr/bin",
         ]
         let invocation = try SQLCLIImporter.invocation(
-            for: .mysql, fileURL: file, config: config,
+            for: .mysql, fileURL: file, config: config, mysqlClient: .oracle,
             tunnelLocalPort: nil, inheritedEnvironment: inherited, systemTrustRoots: noRoots
         )
         let remaining = invocation.environment.keys.filter {
@@ -168,6 +182,225 @@ struct CLIInvocationTests {
         }
         #expect(remaining.sorted() == ["MYSQL_TEST_LOGIN_FILE"])
         #expect(invocation.environment["PATH"] == "/usr/bin")
+    }
+
+    // MARK: - mysql TLS, Oracle client
+
+    @Test(
+        "Oracle mysql gets the profile's TLS mode as --ssl-mode, with or without a tunnel or a CA file",
+        arguments: [
+            (TLSMode.disable, "--ssl-mode=DISABLED"),
+            (.prefer, "--ssl-mode=PREFERRED"),
+            (.require, "--ssl-mode=REQUIRED"),
+            (.verifyCA, "--ssl-mode=VERIFY_CA"),
+            (.verifyFull, "--ssl-mode=VERIFY_IDENTITY"),
+        ],
+        [(false, nil), (true, nil), (false, "/certs/ca.pem"), (true, "/certs/ca.pem")] as [(Bool, String?)]
+    )
+    func oracleSSLMode(mode: (TLSMode, String), endpoint: (tunneled: Bool, caCertPath: String?)) throws {
+        let tunneled = endpoint.tunneled
+        let invocation = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file, config: mysql(tlsMode: mode.0, caCertPath: endpoint.caCertPath, tunneled: tunneled),
+            mysqlClient: .oracle,
+            tunnelLocalPort: tunneled ? 61_240 : nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }
+        )
+        #expect(invocation.arguments.filter { $0.hasPrefix("--ssl-mode=") } == [mode.1])
+        #expect(value(after: "-h", in: invocation.arguments) == (tunneled ? "127.0.0.1" : "mysql.internal.example"))
+    }
+
+    @Test("Oracle mysql in a verifying mode checks against the profile's CA file", arguments: [TLSMode.verifyCA, .verifyFull], [false, true])
+    func oracleVerifyWithCustomCA(mode: TLSMode, tunneled: Bool) throws {
+        let invocation = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file, config: mysql(tlsMode: mode, caCertPath: "/certs/ca.pem", tunneled: tunneled),
+            mysqlClient: .oracle,
+            tunnelLocalPort: tunneled ? 61_241 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        #expect(invocation.arguments.contains("--ssl-ca=/certs/ca.pem"))
+        #expect(invocation.temporaryFiles.isEmpty)
+    }
+
+    @Test("Oracle mysql in a verifying mode without a CA file checks against the keychain's roots", arguments: [TLSMode.verifyCA, .verifyFull], [false, true])
+    func oracleVerifyWithSystemRoots(mode: TLSMode, tunneled: Bool) throws {
+        let invocation = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file, config: mysql(tlsMode: mode, tunneled: tunneled),
+            mysqlClient: .oracle,
+            tunnelLocalPort: tunneled ? 61_242 : nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }
+        )
+        #expect(invocation.arguments.contains("--ssl-ca=\(rootsFile.path)"))
+        #expect(invocation.temporaryFiles == [rootsFile])
+    }
+
+    @Test(
+        "Modes that do not verify pass no CA to mysql and export no roots, even with a CA file in the profile",
+        arguments: [TLSMode.disable, .prefer, .require], [MySQLClientFlavor.oracle, .mariaDB]
+    )
+    func mysqlNoCAWithoutVerification(mode: TLSMode, flavor: MySQLClientFlavor) throws {
+        if flavor == .mariaDB && mode == .require { return }
+        let invocation = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file, config: mysql(tlsMode: mode, caCertPath: "/certs/ca.pem"),
+            mysqlClient: flavor,
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        #expect(!invocation.arguments.contains { $0.hasPrefix("--ssl-ca") })
+        #expect(invocation.temporaryFiles.isEmpty)
+    }
+
+    @Test("A failed export of the roots stops a verifying mysql run", arguments: [MySQLClientFlavor.oracle, .mariaDB])
+    func mysqlFailedExportThrows(flavor: MySQLClientFlavor) {
+        #expect(throws: KeychainTrustRoots.ExportError.self) {
+            try SQLCLIImporter.invocation(
+                for: .mysql, fileURL: file, config: mysql(tlsMode: .verifyFull),
+                mysqlClient: flavor,
+                tunnelLocalPort: nil, inheritedEnvironment: [:],
+                systemTrustRoots: { throw KeychainTrustRoots.ExportError.noTrustedRoots }
+            )
+        }
+    }
+
+    @Test("mysql gets a client certificate only with both files and TLS enabled", arguments: [MySQLClientFlavor.oracle, .mariaDB])
+    func mysqlClientIdentity(flavor: MySQLClientFlavor) throws {
+        let withBoth = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file,
+            config: mysql(tlsMode: .verifyFull, caCertPath: "/certs/ca.pem", clientCertPath: "/certs/client.pem", clientKeyPath: "/certs/client.key"),
+            mysqlClient: flavor,
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        #expect(withBoth.arguments.contains("--ssl-cert=/certs/client.pem"))
+        #expect(withBoth.arguments.contains("--ssl-key=/certs/client.key"))
+
+        let certOnly = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file,
+            config: mysql(tlsMode: .verifyFull, caCertPath: "/certs/ca.pem", clientCertPath: "/certs/client.pem"),
+            mysqlClient: flavor,
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        #expect(!certOnly.arguments.contains { $0.hasPrefix("--ssl-cert") || $0.hasPrefix("--ssl-key") })
+
+        let disabled = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file,
+            config: mysql(tlsMode: .disable, clientCertPath: "/certs/client.pem", clientKeyPath: "/certs/client.key"),
+            mysqlClient: flavor,
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        #expect(!disabled.arguments.contains { $0.hasPrefix("--ssl-cert") || $0.hasPrefix("--ssl-key") })
+    }
+
+    @Test("mysql options come before the database name, and --no-defaults stays first", arguments: [MySQLClientFlavor.oracle, .mariaDB])
+    func mysqlArgumentOrder(flavor: MySQLClientFlavor) throws {
+        let invocation = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file, config: mysql(tlsMode: .verifyFull, caCertPath: "/certs/ca.pem"),
+            mysqlClient: flavor,
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        #expect(invocation.arguments.first == "--no-defaults")
+        #expect(invocation.arguments.last == "appdb")
+    }
+
+    @Test("mysql passwords, SSH secrets and the key passphrase travel in no argument", arguments: [MySQLClientFlavor.oracle, .mariaDB])
+    func mysqlNoSecretsInArguments(flavor: MySQLClientFlavor) throws {
+        let invocation = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file,
+            config: mysql(tlsMode: .prefer, clientCertPath: "/certs/client.pem", clientKeyPath: "/certs/client.key", tunneled: true),
+            mysqlClient: flavor,
+            tunnelLocalPort: 61_243, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        for secret in ["s3cret", "ssh-pass", "key-pass"] {
+            #expect(!invocation.arguments.contains { $0.contains(secret) })
+        }
+        #expect(invocation.environment["MYSQL_PWD"] == "s3cret")
+        #expect(!invocation.environment.values.contains("ssh-pass"))
+        #expect(!invocation.environment.values.contains("key-pass"))
+    }
+
+    @Test("A mysql client that could not be identified is not run")
+    func mysqlUnknownClientThrows() {
+        #expect(throws: MySQLClientTLSError.unrecognizedClient) {
+            try SQLCLIImporter.invocation(
+                for: .mysql, fileURL: file, config: mysql(tlsMode: .disable),
+                mysqlClient: nil,
+                tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            )
+        }
+    }
+
+    // MARK: - mysql TLS, MariaDB client
+
+    @Test("MariaDB's client with TLS disabled skips TLS", arguments: [false, true])
+    func mariaDBDisable(tunneled: Bool) throws {
+        let invocation = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file, config: mysql(tlsMode: .disable, tunneled: tunneled),
+            mysqlClient: .mariaDB,
+            tunnelLocalPort: tunneled ? 61_244 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        #expect(tlsArguments(invocation.arguments) == ["--skip-ssl"])
+    }
+
+    @Test("MariaDB's client under prefer tries TLS without verifying", arguments: [false, true])
+    func mariaDBPrefer(tunneled: Bool) throws {
+        let invocation = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file, config: mysql(tlsMode: .prefer, tunneled: tunneled),
+            mysqlClient: .mariaDB,
+            tunnelLocalPort: tunneled ? 61_245 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        #expect(tlsArguments(invocation.arguments) == ["--ssl", "--skip-ssl-verify-server-cert"])
+    }
+
+    @Test(
+        "MariaDB's client cannot honour require or verify-ca, so the run stops before any export",
+        arguments: [TLSMode.require, .verifyCA], [(false, nil), (true, nil), (false, "/certs/ca.pem"), (true, "/certs/ca.pem")] as [(Bool, String?)]
+    )
+    func mariaDBRefusesModes(mode: TLSMode, endpoint: (tunneled: Bool, caCertPath: String?)) {
+        let (tunneled, caCertPath) = endpoint
+        #expect(throws: MySQLClientTLSError.modeUnsupportedByMariaDB(mode)) {
+            try SQLCLIImporter.invocation(
+                for: .mysql, fileURL: file, config: mysql(tlsMode: mode, caCertPath: caCertPath, tunneled: tunneled),
+                mysqlClient: .mariaDB,
+                tunnelLocalPort: tunneled ? 61_246 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            )
+        }
+    }
+
+    @Test("MariaDB's client under verify-full checks the certificate and the host name")
+    func mariaDBVerifyFull() throws {
+        let custom = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file, config: mysql(tlsMode: .verifyFull, caCertPath: "/certs/ca.pem"),
+            mysqlClient: .mariaDB,
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        #expect(tlsArguments(custom.arguments) == ["--ssl", "--ssl-verify-server-cert", "--ssl-ca=/certs/ca.pem"])
+        #expect(value(after: "-h", in: custom.arguments) == "mysql.internal.example")
+
+        let system = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file, config: mysql(tlsMode: .verifyFull),
+            mysqlClient: .mariaDB,
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }
+        )
+        #expect(tlsArguments(system.arguments) == ["--ssl", "--ssl-verify-server-cert", "--ssl-ca=\(rootsFile.path)"])
+        #expect(system.temporaryFiles == [rootsFile])
+    }
+
+    @Test(
+        "MariaDB's client skips the host name check on 127.0.0.1 and ::1, so verify-full there stops before any export",
+        arguments: [("mysql.internal.example", true), ("127.0.0.1", false), ("::1", false)]
+    )
+    func mariaDBVerifyFullOnLoopback(host: String, tunneled: Bool) {
+        #expect(throws: MySQLClientTLSError.hostCheckSkippedByMariaDB) {
+            try SQLCLIImporter.invocation(
+                for: .mysql, fileURL: file, config: mysql(host: host, tlsMode: .verifyFull, tunneled: tunneled),
+                mysqlClient: .mariaDB,
+                tunnelLocalPort: tunneled ? 61_247 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            )
+        }
+    }
+
+    @Test("Oracle mysql keeps verify-full on 127.0.0.1, since it checks the certificate against that address")
+    func oracleVerifyFullOnLoopback() throws {
+        let invocation = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file, config: mysql(host: "127.0.0.1", tlsMode: .verifyFull, caCertPath: "/certs/ca.pem"),
+            mysqlClient: .oracle,
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        #expect(invocation.arguments.contains("--ssl-mode=VERIFY_IDENTITY"))
     }
 
     @Test("sqlite3 opens the profile's file path")
