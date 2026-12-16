@@ -115,6 +115,13 @@ public struct ConnectionConfig: Sendable {
     /// server, such as a Mongo secondary naming its primary, must not dial
     /// them: they resolve on the far side of the tunnel, not on this machine.
     public let throughSSHTunnel: Bool
+    /// The profile's own host when `host` is the local end of an SSH tunnel
+    /// (set by `replacingEndpoint`), nil on a direct connection. The server
+    /// certificate names that host, not 127.0.0.1, so a driver sends it as
+    /// the TLS server name and checks the certificate against it while still
+    /// dialing `host`. libpq does the same when given both PGHOST and
+    /// PGHOSTADDR (https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNECT-HOSTADDR).
+    public let tlsServerName: String?
 
     public init(
         driver: DriverID,
@@ -138,7 +145,8 @@ public struct ConnectionConfig: Sendable {
         mongoReplicaSet: String? = nil,
         elasticsearchAPIKey: String? = nil,
         applicationName: String? = nil,
-        throughSSHTunnel: Bool = false
+        throughSSHTunnel: Bool = false,
+        tlsServerName: String? = nil
     ) {
         self.driver = driver
         self.name = name
@@ -165,6 +173,44 @@ public struct ConnectionConfig: Sendable {
         self.elasticsearchAPIKey = elasticsearchAPIKey
         self.applicationName = applicationName
         self.throughSSHTunnel = throughSSHTunnel
+        self.tlsServerName = tlsServerName
+    }
+
+    /// The name the server certificate is checked against: the profile's own
+    /// host, also when the connection dials an SSH tunnel.
+    public var certificateHostName: String? {
+        tlsServerName ?? host
+    }
+
+    /// The server name a driver built on SwiftNIO SSL passes to
+    /// `NIOSSLClientHandler`, which sends it as SNI and checks the
+    /// certificate against it. An IP address gives nil: SwiftNIO SSL refuses
+    /// one as a server name (`cannotUseIPAddressInSNI`) and then matches the
+    /// certificate's IP addresses against the address the socket is
+    /// connected to (swift-nio-ssl 2.37.2, NIOSSLClientHandler.swift and
+    /// IdentityVerification.swift). Through an SSH tunnel that address is
+    /// 127.0.0.1, so when the driver checks the host name of an IP host
+    /// through a tunnel this throws: a certificate listing 127.0.0.1 would
+    /// pass for any server.
+    public func sniServerName(checksHostName: Bool) throws -> String? {
+        guard let name = certificateHostName, !name.isEmpty else { return nil }
+        guard Self.isIPAddress(name) else { return name }
+        if checksHostName && throughSSHTunnel {
+            throw DriverError.connectionFailed(
+                "Verify certificate through an SSH tunnel needs the server's DNS name as the host, not the IP address "
+                    + "\(name): the certificate would be checked against the tunnel's local address 127.0.0.1 instead."
+            )
+        }
+        return nil
+    }
+
+    /// Whether `name` is an IPv4 or IPv6 address literal.
+    public static func isIPAddress(_ name: String) -> Bool {
+        var ipv4 = in_addr()
+        var ipv6 = in6_addr()
+        return name.withCString { pointer in
+            inet_pton(AF_INET, pointer, &ipv4) == 1 || inet_pton(AF_INET6, pointer, &ipv6) == 1
+        }
     }
 
     /// Copy of this config whose connection the server lists under `name`.
@@ -179,7 +225,23 @@ public struct ConnectionConfig: Sendable {
             awsSessionToken: awsSessionToken, awsRegion: awsRegion,
             additionalHosts: additionalHosts, mongoReplicaSet: mongoReplicaSet,
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: name,
-            throughSSHTunnel: throughSSHTunnel
+            throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName
+        )
+    }
+
+    /// Copy of this config that opens `database`, every other setting kept.
+    public func withDatabase(_ database: String) -> ConnectionConfig {
+        ConnectionConfig(
+            driver: driver, name: name, filePath: filePath,
+            host: host, port: port,
+            username: username, password: password, database: database,
+            tlsMode: tlsMode, caCertPath: caCertPath,
+            clientCertPath: clientCertPath, clientKeyPath: clientKeyPath, ssh: ssh,
+            awsAccessKeyID: awsAccessKeyID, awsSecretAccessKey: awsSecretAccessKey,
+            awsSessionToken: awsSessionToken, awsRegion: awsRegion,
+            additionalHosts: additionalHosts, mongoReplicaSet: mongoReplicaSet,
+            elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName,
+            throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName
         )
     }
 
@@ -344,7 +406,7 @@ public struct ConnectionConfig: Sendable {
     /// SigV4 key, token and region included; `additionalHosts` and
     /// `mongoReplicaSet` do not, because the tunnel reaches exactly one host.
     /// Every caller swaps in a tunnel endpoint, so the copy is marked
-    /// `throughSSHTunnel`.
+    /// `throughSSHTunnel` and keeps the profile's host as `tlsServerName`.
     public func replacingEndpoint(host: String, port: Int) -> ConnectionConfig {
         ConnectionConfig(
             driver: driver, name: name, filePath: filePath,
@@ -355,7 +417,8 @@ public struct ConnectionConfig: Sendable {
             awsAccessKeyID: awsAccessKeyID, awsSecretAccessKey: awsSecretAccessKey,
             awsSessionToken: awsSessionToken, awsRegion: awsRegion,
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName,
-            throughSSHTunnel: true
+            throughSSHTunnel: true,
+            tlsServerName: tlsServerName ?? (self.host?.isEmpty == false ? self.host : nil)
         )
     }
 }

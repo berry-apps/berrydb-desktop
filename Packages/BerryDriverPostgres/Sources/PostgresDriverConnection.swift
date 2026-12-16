@@ -468,12 +468,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
 
  /// Postgres cannot switch databases on the same connection → reconnect.
     public func setDatabase(_ name: String) async throws {
-        let newConfig = ConnectionConfig(
-            driver: config.driver, name: config.name, filePath: nil,
-            host: config.host, port: config.port,
-            username: config.username, password: config.password,
-            database: name
-        )
+        let newConfig = config.withDatabase(name)
         let newConnection = try await Self.makeRawConnection(newConfig)
         try? await connection.close()
         connection = newConnection

@@ -1,0 +1,95 @@
+import Testing
+
+@testable import BerryDriverKit
+
+@Suite("ConnectionConfig TLS server name")
+struct ConnectionConfigTLSServerNameTests {
+    private let profile = ConnectionConfig(
+        driver: .postgres, name: "pg", host: "db.example.test", port: 5432,
+        username: "app", password: "secret", database: "appdb",
+        tlsMode: .verifyFull, caCertPath: "/certs/ca.pem"
+    )
+
+    @Test("A direct connection has no separate TLS server name")
+    func directHasNone() {
+        #expect(profile.tlsServerName == nil)
+        #expect(profile.certificateHostName == "db.example.test")
+    }
+
+    @Test("The endpoint swap of an SSH tunnel keeps the profile's host as the TLS server name")
+    func tunnelKeepsProfileHost() {
+        let tunneled = profile.replacingEndpoint(host: "127.0.0.1", port: 6000)
+        #expect(tunneled.host == "127.0.0.1")
+        #expect(tunneled.tlsServerName == "db.example.test")
+        #expect(tunneled.certificateHostName == "db.example.test")
+    }
+
+    @Test("A second endpoint swap keeps the first profile host, not the previous tunnel address")
+    func secondSwapKeepsProfileHost() {
+        let twice = profile.replacingEndpoint(host: "127.0.0.1", port: 6000)
+            .replacingEndpoint(host: "127.0.0.1", port: 6001)
+        #expect(twice.tlsServerName == "db.example.test")
+    }
+
+    @Test("A profile without a host gives the tunneled copy no TLS server name")
+    func emptyHostIsNoName() {
+        let noHost = ConnectionConfig(driver: .postgres, name: "pg", host: "")
+        #expect(noHost.replacingEndpoint(host: "127.0.0.1", port: 6000).tlsServerName == nil)
+    }
+
+    @Test("Setting the application name keeps the TLS server name")
+    func applicationNameKeepsIt() {
+        let named = profile.replacingEndpoint(host: "127.0.0.1", port: 6000).withApplicationName("BerryDB")
+        #expect(named.tlsServerName == "db.example.test")
+        #expect(named.throughSSHTunnel)
+    }
+
+    @Test("Switching the database keeps every other setting, TLS and tunnel included")
+    func databaseSwitchKeepsEverything() {
+        let tunneled = profile.replacingEndpoint(host: "127.0.0.1", port: 6000).withApplicationName("BerryDB")
+        let switched = tunneled.withDatabase("other")
+        #expect(switched.database == "other")
+        #expect(switched.host == "127.0.0.1")
+        #expect(switched.port == 6000)
+        #expect(switched.username == "app")
+        #expect(switched.password == "secret")
+        #expect(switched.tlsMode == .verifyFull)
+        #expect(switched.caCertPath == "/certs/ca.pem")
+        #expect(switched.applicationName == "BerryDB")
+        #expect(switched.throughSSHTunnel)
+        #expect(switched.tlsServerName == "db.example.test")
+    }
+
+    @Suite("Server name for NIOSSL-based drivers")
+    struct SNIName {
+        private func config(host: String, tls: TLSMode, tunneled: Bool) -> ConnectionConfig {
+            let direct = ConnectionConfig(driver: .postgres, name: "pg", host: host, port: 5432, tlsMode: tls)
+            return tunneled ? direct.replacingEndpoint(host: "127.0.0.1", port: 6000) : direct
+        }
+
+        @Test("Through a tunnel the profile's DNS name is sent and verified")
+        func tunneledDNSName() throws {
+            let tunneled = config(host: "db.example.test", tls: .verifyFull, tunneled: true)
+            #expect(try tunneled.sniServerName(checksHostName: true) == "db.example.test")
+        }
+
+        @Test("A direct DNS host is its own server name")
+        func directDNSName() throws {
+            let direct = config(host: "db.example.test", tls: .require, tunneled: false)
+            #expect(try direct.sniServerName(checksHostName: false) == "db.example.test")
+        }
+
+        @Test("An IP host sends no server name when nothing ties the name to the tunnel address")
+        func ipWithoutNameCheck() throws {
+            #expect(try config(host: "10.0.0.5", tls: .verifyFull, tunneled: false).sniServerName(checksHostName: true) == nil)
+            #expect(try config(host: "10.0.0.5", tls: .verifyCA, tunneled: true).sniServerName(checksHostName: false) == nil)
+            #expect(try config(host: "fd00::5", tls: .require, tunneled: true).sniServerName(checksHostName: false) == nil)
+        }
+
+        @Test("Checking the name of an IP host through a tunnel fails instead of checking 127.0.0.1")
+        func tunneledIPWithNameCheckFails() {
+            let tunneled = config(host: "10.0.0.5", tls: .verifyFull, tunneled: true)
+            #expect(throws: DriverError.self) { try tunneled.sniServerName(checksHostName: true) }
+        }
+    }
+}
