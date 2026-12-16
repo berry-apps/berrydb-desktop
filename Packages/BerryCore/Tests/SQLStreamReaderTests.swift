@@ -206,6 +206,18 @@ struct SQLStreamReaderTests {
         }
     }
 
+    /// psql looks for the closing tag only after the opening one
+    /// (`xdolq` in src/fe_utils/psqlscan.l), so in `$a$a$ ; $a$` the body
+    /// is `a$ ; ` and `$$$$` is an empty string.
+    @Test("A dollar quote closes only after its opening tag")
+    func dollarQuoteClosesAfterItsTag() async throws {
+        let script = "SELECT $a$a$ ; $a$; SELECT $$$$; SELECT 2;"
+        for chunkSize in [1, 2, 3, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .postgres, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == ["SELECT $a$a$ ; $a$", "SELECT $$$$", "SELECT 2"])
+        }
+    }
+
     /// pg_dump 18 writes `SET standard_conforming_strings = on;` and a value
     /// ending in a backslash as `'C:\'`.
     @Test("A backslash escapes only in E strings while standard_conforming_strings is on")

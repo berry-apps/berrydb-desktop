@@ -192,7 +192,9 @@ struct SQLScriptSplitter {
         case backtick
         case lineComment
         case blockComment
-        case dollarQuote(tag: [UInt8])
+        /// `bodyStart` is the offset in `statement` after the opening tag,
+        /// where the closing tag may begin at the earliest.
+        case dollarQuote(tag: [UInt8], bodyStart: Int)
     }
 
     let syntax: SQLStreamReader.Syntax
@@ -427,7 +429,7 @@ struct SQLScriptSplitter {
                         let tag = Array(bytes[index...end])
                         if syntax == .postgres { postgresWords.endWord() }
                         statement.append(contentsOf: tag)
-                        state = .dollarQuote(tag: tag)
+                        state = .dollarQuote(tag: tag, bodyStart: statement.count)
                         index = end + 1
                         continue
                     }
@@ -489,10 +491,10 @@ struct SQLScriptSplitter {
                 if !inLeadingComment { append(byte) } else if byte == Byte.newline { lineNumber += 1 }
                 index += 1
 
-            case .dollarQuote(let tag):
+            case .dollarQuote(let tag, let bodyStart):
                 append(byte)
                 index += 1
-                if byte == Byte.dollar && statement.count >= tag.count && statement.suffix(tag.count).elementsEqual(tag) {
+                if byte == Byte.dollar && statement.count - tag.count >= bodyStart && statement.suffix(tag.count).elementsEqual(tag) {
                     state = .normal
                 }
             }
