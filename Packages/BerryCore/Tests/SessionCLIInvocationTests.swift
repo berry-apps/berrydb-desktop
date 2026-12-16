@@ -66,6 +66,46 @@ struct SessionCLIInvocationTests {
         #expect(!FileManager.default.fileExists(atPath: exported.path))
     }
 
+    @Test("psql dials the local port of the session's SSH tunnel, not the profile's port")
+    func psqlDialsTunnelPort() async throws {
+        let connection = try await SQLiteDriver().connect(.sqlite(path: ":memory:"))
+        let knownHostsFile = FileManager.default.temporaryDirectory.appendingPathComponent("berry-kh-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: knownHostsFile) }
+        let ssh = try await LoopbackSSHServer.start()
+        let sshConfig = SSHConfig(
+            host: "127.0.0.1", port: ssh.port,
+            username: LoopbackSSHServer.username, password: LoopbackSSHServer.password
+        )
+        let tunnel: SSHTunnel
+        do {
+            tunnel = try await SSHTunnel.open(
+                sshConfig, targetHost: "db.internal.example", targetPort: 5432,
+                knownHosts: KnownHostsStore(fileURL: knownHostsFile)
+            )
+        } catch {
+            await ssh.close()
+            await connection.close()
+            throw error
+        }
+        let config = ConnectionConfig(
+            driver: .postgres, name: "pg", host: "db.internal.example", port: 5432,
+            username: "app", database: "appdb", tlsMode: .disable, ssh: sshConfig
+        )
+        let result = Result {
+            try session(config: config, connection: connection, tunnel: tunnel)
+                .cliInvocation(for: .psql, fileURL: file, mysqlClient: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots)
+        }
+        await tunnel.close()
+        await ssh.close()
+        await connection.close()
+
+        let invocation = try result.get()
+        #expect(tunnel.localPort != 5432)
+        #expect(value(after: "-p", in: invocation.arguments) == String(tunnel.localPort))
+        #expect(value(after: "-h", in: invocation.arguments) == "db.internal.example")
+        #expect(invocation.environment["PGHOSTADDR"] == "127.0.0.1")
+    }
+
     /// Needs the sshd bastion and postgres16 from Tests/docker/compose.yml.
     /// The profile's host is the docker-network name, reachable only from
     /// the bastion, so psql connecting proves it went through the tunnel.
