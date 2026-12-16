@@ -47,11 +47,11 @@ public enum SQLCLIImporter {
     /// Homebrew prefixes for Apple silicon and Intel.
     private static let homebrewOptDirectories = ["/opt/homebrew/opt", "/usr/local/opt"]
 
-    /// Environment variable that marks a sandboxed process. Not yet observed
-    /// inside a sandboxed build of this app; without it the lookup falls back
-    /// to the unsandboxed search, whose Homebrew probes simply find nothing
-    /// there. A sandboxed process cannot run anything outside its bundle, so
-    /// those probes must not be offered once it is set.
+    /// Environment variable that marks a sandboxed process. A sandboxed
+    /// ad-hoc-signed build of this app on macOS 27.2.1 had it set to its
+    /// bundle identifier, and this lookup then returned no mysql client.
+    /// A sandboxed process can neither see nor run the binaries Homebrew
+    /// installs, so those probes are not offered once it is set.
     static let sandboxContainerKey = "APP_SANDBOX_CONTAINER_ID"
 
     public static func findExecutable(_ executable: CLIExecutable) -> URL? {
