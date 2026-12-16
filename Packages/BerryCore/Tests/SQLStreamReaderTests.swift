@@ -497,6 +497,62 @@ struct SQLStreamReaderTests {
         #expect(statements.map(\.sql) == ["SELECT 1--1, _binary X'FF' /*!50003 , _binary X'FE' */"])
     }
 
+    /// Lines mysqldump 8.4.13 writes for a trigger and a routine created
+    /// under NO_BACKSLASH_ESCAPES whose bodies hold 'C:\'. The mysql 8.4.13
+    /// client imports this dump; a backslash read as an escape would open a
+    /// string that swallows the rest of the file.
+    @Test("Under NO_BACKSLASH_ESCAPES a backslash in a string is an ordinary character")
+    func noBackslashEscapesFollowsSQLMode() async throws {
+        let script = #"""
+        /*!40101 SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO' */;
+        INSERT INTO `t` VALUES ('x*/C:\\');
+        /*!50003 SET @saved_sql_mode       = @@sql_mode */ ;
+        /*!50003 SET sql_mode              = 'NO_BACKSLASH_ESCAPES' */ ;
+        DELIMITER ;;
+        /*!50003 CREATE*/ /*!50017 DEFINER=`root`@`localhost`*/ /*!50003 TRIGGER `tr` BEFORE INSERT ON `t` FOR EACH ROW SET NEW.a = CONCAT(NEW.a, '*/', 'C:\') */;;
+        DELIMITER ;
+        SELECT "C:\";
+        /*!50003 SET sql_mode              = @saved_sql_mode */ ;
+        SELECT 'it\'s; fine';
+        SET SESSION sql_mode = 'ANSI_QUOTES,NO_BACKSLASH_ESCAPES';
+        SET @m := @@session.sql_mode, sql_mode = DEFAULT;
+        SELECT 'a\'b';
+        SET sql_mode = @m;
+        SELECT 'D:\';
+        /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;
+        SELECT 'e\'f';
+        """#
+        for chunkSize in [1, 2, 3, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .mysql, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == [
+                "/*!40101 SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO' */",
+                #"INSERT INTO `t` VALUES ('x*/C:\\')"#,
+                "/*!50003 SET @saved_sql_mode       = @@sql_mode */",
+                "/*!50003 SET sql_mode              = 'NO_BACKSLASH_ESCAPES' */",
+                #"/*!50003 CREATE*/ /*!50017 DEFINER=`root`@`localhost`*/ /*!50003 TRIGGER `tr` BEFORE INSERT ON `t` FOR EACH ROW SET NEW.a = CONCAT(NEW.a, '*/', 'C:\') */"#,
+                #"SELECT "C:\""#,
+                "/*!50003 SET sql_mode              = @saved_sql_mode */",
+                #"SELECT 'it\'s; fine'"#,
+                "SET SESSION sql_mode = 'ANSI_QUOTES,NO_BACKSLASH_ESCAPES'",
+                "SET @m := @@session.sql_mode, sql_mode = DEFAULT",
+                #"SELECT 'a\'b'"#,
+                "SET sql_mode = @m",
+                #"SELECT 'D:\'"#,
+                "/*!40101 SET SQL_MODE=@OLD_SQL_MODE */",
+                #"SELECT 'e\'f'"#,
+            ])
+        }
+    }
+
+    @Test("Under NO_BACKSLASH_ESCAPES a raw binary literal keeps its backslash")
+    func rawBinaryLiteralWithoutBackslashEscapes() async throws {
+        var script = Data("SET sql_mode = 'NO_BACKSLASH_ESCAPES';\nINSERT INTO t VALUES (_binary 'a\\".utf8)
+        script.append(0xFF)
+        script.append(Data("''');".utf8))
+        let statements = try await Self.split(script, syntax: .mysql, chunkSize: 4)
+        #expect(statements.last?.sql == "INSERT INTO t VALUES (_binary X'615CFF27')")
+    }
+
     /// A dump written with --default-character-set=latin1 sets NAMES latin1,
     /// so its text values are latin1 bytes, not binary data.
     @Test("After SET NAMES with a charset other than UTF-8, a literal that is not UTF-8 fails")

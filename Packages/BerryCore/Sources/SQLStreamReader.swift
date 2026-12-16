@@ -208,6 +208,7 @@ struct SQLScriptSplitter {
     /// standard_conforming_strings`, on by default since PostgreSQL 9.1.
     private var standardConformingStrings = true
     private var sqliteStatement = SQLiteStatementEnd()
+    private var sqlMode = MySQLSQLMode()
     private var lineNumber = 1
     private var statementLine = 1
     private var statementOffset = 0
@@ -370,7 +371,7 @@ struct SQLScriptSplitter {
                     quoteTakesEscapes = singleQuoteTakesEscapes()
                 case Byte.doubleQuote:
                     state = .doubleQuote
-                    quoteTakesEscapes = syntax == .mysql
+                    quoteTakesEscapes = syntax == .mysql && !sqlMode.noBackslashEscapes
                 case Byte.backtick:
                     state = .backtick
                 case Byte.hash, Byte.dash, Byte.slash:
@@ -478,8 +479,10 @@ struct SQLScriptSplitter {
     /// prefix already in `statement`.
     private func singleQuoteTakesEscapes() -> Bool {
         switch syntax {
-        case .standard, .mysql:
+        case .standard:
             return true
+        case .mysql:
+            return !sqlMode.noBackslashEscapes
         case .sqlite:
             return false
         case .postgres:
@@ -619,8 +622,11 @@ struct SQLScriptSplitter {
         let sql: String
         if let decoded = String(validating: bytes, as: UTF8.self) {
             sql = decoded
-            if syntax == .mysql, let charset = Self.namesCharset(of: sql) {
-                namesAreUTF8 = charset.hasPrefix("utf8")
+            if syntax == .mysql {
+                if let charset = Self.namesCharset(of: sql) {
+                    namesAreUTF8 = charset.hasPrefix("utf8")
+                }
+                sqlMode.read(sql)
             }
             if syntax == .postgres {
                 if let conforming = Self.standardConformingStringsSetting(of: sql) {
@@ -632,7 +638,10 @@ struct SQLScriptSplitter {
             }
         } else if syntax == .mysql && namesAreUTF8 {
             do {
-                sql = try MySQLBinaryLiterals.hexEncodingInvalidLiterals(Array(bytes))
+                sql = try MySQLBinaryLiterals.hexEncodingInvalidLiterals(
+                    Array(bytes),
+                    backslashEscapes: !sqlMode.noBackslashEscapes
+                )
             } catch SQLStreamError.invalidEncoding(let byteOffset) {
                 throw SQLStreamError.invalidEncoding(byteOffset: statementOffset + byteOffset)
             }
@@ -688,6 +697,111 @@ struct SQLScriptSplitter {
             .prefix(while: { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "'" || $0 == "\"" })
             .filter { $0 != "'" && $0 != "\"" }
         return charset.isEmpty ? nil : charset.lowercased()
+    }
+}
+
+/// Whether the session's sql_mode holds NO_BACKSLASH_ESCAPES, followed
+/// through the `SET` statements of a script. The mysql client asks the
+/// server instead, through the SERVER_STATUS_NO_BACKSLASH_ESCAPES flag it
+/// checks in `add_line` of client/mysql.cc, and stops treating a backslash
+/// in a string as an escape; the server does the same
+/// (https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html#sqlmode_no_backslash_escapes).
+/// mysqldump 8.4.13 writes each routine and trigger between
+/// `SET @saved_sql_mode = @@sql_mode`, `SET sql_mode = '<its mode>'` and
+/// `SET sql_mode = @saved_sql_mode`, and the dump header saves the mode in
+/// `@OLD_SQL_MODE`, so a literal mode and a copy through a user variable
+/// are what need following. A value this cannot work out, such as an
+/// expression, leaves the mode as it was. The server's own default is
+/// taken to be without NO_BACKSLASH_ESCAPES, as it is in MySQL 8.4 and
+/// MariaDB 11.8.
+struct MySQLSQLMode {
+    private(set) var noBackslashEscapes = false
+    /// User variables, lowercased as MySQL compares them, that hold a copy
+    /// of the mode, and whether that copy has NO_BACKSLASH_ESCAPES.
+    private var savedModes: [String: Bool] = [:]
+
+    mutating func read(_ sql: String) {
+        // Every statement passes through here, including multi-megabyte
+        // INSERTs; a SET statement is short and starts with its keyword.
+        guard sql.utf8.count < 4096 else { return }
+        var head = Substring(sql.prefix(32))
+        if head.hasPrefix("/*!") { head = head.dropFirst(3).drop(while: \.isNumber) }
+        head = head.drop(while: \.isWhitespace)
+        guard head.prefix(3).lowercased() == "set", head.dropFirst(3).first?.isWhitespace == true else { return }
+        var tokens = Self.tokens(of: sql)[...]
+        guard tokens.first?.lowercased() == "set" else { return }
+        tokens = tokens.dropFirst()
+        while !tokens.isEmpty {
+            let assignment = tokens.prefix(while: { $0 != "," })
+            tokens = tokens.dropFirst(assignment.count + 1)
+            apply(Array(assignment))
+        }
+    }
+
+    private mutating func apply(_ assignment: [String]) {
+        guard let equals = assignment.firstIndex(where: { $0 == "=" || $0 == ":=" }),
+              equals + 2 == assignment.count else { return }
+        let target = assignment[..<equals].map { $0.lowercased() }
+        let value = value(of: assignment[equals + 1])
+        if target == ["sql_mode"] || target == ["session", "sql_mode"] || target == ["local", "sql_mode"]
+            || target == ["@@sql_mode"] || target == ["@@session.sql_mode"] || target == ["@@local.sql_mode"] {
+            if let value { noBackslashEscapes = value }
+        } else if target.count == 1, let name = target.first, name.hasPrefix("@"), !name.hasPrefix("@@") {
+            savedModes[name] = value
+        }
+    }
+
+    /// Whether `token`, assigned to sql_mode, holds NO_BACKSLASH_ESCAPES;
+    /// nil when that cannot be told from the script.
+    private func value(of token: String) -> Bool? {
+        if token.hasPrefix("'") || token.hasPrefix("\"") {
+            return token.uppercased().contains("NO_BACKSLASH_ESCAPES")
+        }
+        switch token.lowercased() {
+        case "@@sql_mode", "@@session.sql_mode", "@@local.sql_mode":
+            return noBackslashEscapes
+        case "default":
+            return false
+        case let name where name.hasPrefix("@") && !name.hasPrefix("@@"):
+            return savedModes[name]
+        default:
+            return nil
+        }
+    }
+
+    /// Words, quoted strings with their quotes, `=`, `:=` and other
+    /// punctuation of `sql`, without the `/*!NNNNN` and `*/` of an
+    /// executable comment around it.
+    private static func tokens(of sql: String) -> [String] {
+        var tokens: [String] = []
+        var characters = Substring(sql)
+        if characters.hasPrefix("/*!") {
+            characters = characters.dropFirst(3).drop(while: \.isNumber)
+        }
+        while let first = characters.first {
+            if first.isWhitespace {
+                characters = characters.dropFirst()
+            } else if characters.hasPrefix("*/") {
+                characters = characters.dropFirst(2)
+            } else if characters.hasPrefix(":=") {
+                tokens.append(":=")
+                characters = characters.dropFirst(2)
+            } else if first == "'" || first == "\"" {
+                var end = characters.index(after: characters.startIndex)
+                while end < characters.endIndex && characters[end] != first { end = characters.index(after: end) }
+                if end < characters.endIndex { end = characters.index(after: end) }
+                tokens.append(String(characters[..<end]))
+                characters = characters[end...]
+            } else if first.isLetter || first.isNumber || "_@.$".contains(first) {
+                let word = characters.prefix(while: { $0.isLetter || $0.isNumber || "_@.$".contains($0) })
+                tokens.append(String(word))
+                characters = characters.dropFirst(word.count)
+            } else {
+                tokens.append(String(first))
+                characters = characters.dropFirst()
+            }
+        }
+        return tokens
     }
 }
 
@@ -780,7 +894,7 @@ enum MySQLBinaryLiterals {
     /// `statement` with every quoted literal that is not valid UTF-8 written
     /// as `X'…'`. Throws `invalidEncoding` with the statement-relative offset
     /// when bytes outside a literal are not valid UTF-8.
-    static func hexEncodingInvalidLiterals(_ statement: [UInt8]) throws -> String {
+    static func hexEncodingInvalidLiterals(_ statement: [UInt8], backslashEscapes: Bool) throws -> String {
         var output: [UInt8] = []
         output.reserveCapacity(statement.count * 2)
         let count = statement.count
@@ -799,12 +913,12 @@ enum MySQLBinaryLiterals {
             let byte = statement[index]
             switch byte {
             case UInt8(ascii: "'"), UInt8(ascii: "\""):
-                let end = literalEnd(statement, openingAt: index)
+                let end = literalEnd(statement, openingAt: index, backslashEscapes: backslashEscapes)
                 let content = statement[(index + 1)..<min(end, count)]
                 if end < count, firstInvalidUTF8Index(content) != nil {
                     try appendRun(upTo: index)
                     output.append(contentsOf: Array("X'".utf8))
-                    for value in unescaped(content, quote: byte) {
+                    for value in unescaped(content, quote: byte, backslashEscapes: backslashEscapes) {
                         output.append(hexDigits[Int(value >> 4)])
                         output.append(hexDigits[Int(value & 0x0F)])
                     }
@@ -840,12 +954,12 @@ enum MySQLBinaryLiterals {
     /// Index of the quote that closes the literal opened at `start`, or
     /// `statement.count` when it is never closed. A doubled quote and a
     /// backslash-escaped character stay inside the literal.
-    private static func literalEnd(_ statement: [UInt8], openingAt start: Int) -> Int {
+    private static func literalEnd(_ statement: [UInt8], openingAt start: Int, backslashEscapes: Bool) -> Int {
         let quote = statement[start]
         var index = start + 1
         while index < statement.count {
             let byte = statement[index]
-            if byte == UInt8(ascii: "\\") {
+            if byte == UInt8(ascii: "\\") && backslashEscapes {
                 index += 2
             } else if byte == quote {
                 if index + 1 < statement.count && statement[index + 1] == quote {
@@ -864,13 +978,13 @@ enum MySQLBinaryLiterals {
     /// in https://dev.mysql.com/doc/refman/8.4/en/string-literals.html:
     /// `\%` and `\_` keep their backslash, and any other escaped character
     /// stands for itself.
-    private static func unescaped(_ content: ArraySlice<UInt8>, quote: UInt8) -> [UInt8] {
+    private static func unescaped(_ content: ArraySlice<UInt8>, quote: UInt8, backslashEscapes: Bool) -> [UInt8] {
         var result: [UInt8] = []
         result.reserveCapacity(content.count)
         var index = content.startIndex
         while index < content.endIndex {
             let byte = content[index]
-            if byte == UInt8(ascii: "\\") && index + 1 < content.endIndex {
+            if byte == UInt8(ascii: "\\") && backslashEscapes && index + 1 < content.endIndex {
                 let escaped = content[index + 1]
                 switch escaped {
                 case UInt8(ascii: "0"): result.append(0x00)
