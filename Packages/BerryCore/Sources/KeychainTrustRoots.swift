@@ -163,7 +163,7 @@ public enum KeychainTrustRoots {
             return Candidate(der: der, isSystemAnchor: isSystemAnchor)
         }
         return trustedRoots(candidates) { der, domain in
-            guard let certificate = byDER[der] else { return DomainLookup(status: errSecItemNotFound, settings: nil) }
+            guard let certificate = byDER[der] else { return DomainLookup(status: errSecParam, settings: nil) }
             var raw: CFArray?
             let status = SecTrustSettingsCopyTrustSettings(certificate, domain, &raw)
             return DomainLookup(status: status, settings: raw)
