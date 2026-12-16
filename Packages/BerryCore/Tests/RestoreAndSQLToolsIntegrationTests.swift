@@ -46,7 +46,7 @@ struct RestoreAndSQLToolsIntegrationTests {
         defer { try? FileManager.default.removeItem(atPath: targetPath) }
 
         var statementCount = 0
-        for try await stmt in SQLStreamReader.statements(from: dumpURL) {
+        for try await stmt in SQLStreamReader.statements(from: dumpURL, syntax: .sqlite) {
             for try await _ in QueryService.execute(stmt.sql, on: targetSession, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
             statementCount += 1
         }

@@ -27,9 +27,23 @@ public enum SQLStreamError: Error, LocalizedError, Sendable, Equatable {
 public enum SQLStreamReader {
     /// Lexical rules of the script being split.
     public enum Syntax: Sendable {
-        /// `;` ends every statement and `$tag$ … $tag$` quotes a function
-        /// body, as in Postgres and SQLite scripts.
+        /// `;` ends every statement, `$tag$ … $tag$` quotes a function body,
+        /// and a backslash escapes the next character in a single-quoted
+        /// string. Used for drivers without rules of their own.
         case standard
+        /// PostgreSQL scripts as psql reads them: `$tag$ … $tag$` quotes a
+        /// function body, and a backslash is an ordinary character in a
+        /// quoted string except in an `E'…'` string, or in any single-quoted
+        /// string after `SET standard_conforming_strings = off`, which
+        /// pg_dump writes when the source server has it off
+        /// (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-STRINGS-ESCAPE).
+        case postgres
+        /// SQLite scripts as the sqlite3 shell reads them: no backslash
+        /// escapes (https://www.sqlite.org/lang_expr.html#literal_values_constants_),
+        /// and a `CREATE TRIGGER` body runs on to `; END;`, the rule of
+        /// `sqlite3_complete` (https://www.sqlite.org/c3ref/complete.html),
+        /// which `.dump` output relies on.
+        case sqlite
         /// The rules the mysql command-line client applies to a script, which
         /// mysqldump and mariadb-dump output relies on: the client command
         /// `DELIMITER` changes the terminator, `#` starts a comment, a
@@ -42,7 +56,12 @@ public enum SQLStreamReader {
         case mysql
 
         public init(driver: DriverID) {
-            self = driver == .mysql ? .mysql : .standard
+            switch driver {
+            case .postgres: self = .postgres
+            case .sqlite, .libsql: self = .sqlite
+            case .mysql: self = .mysql
+            case .sqlserver, .redis, .dynamodb, .mongodb, .qdrant, .elasticsearch: self = .standard
+            }
         }
     }
 
@@ -52,7 +71,7 @@ public enum SQLStreamReader {
     /// read further ahead than the statement being executed.
     public static func statements(
         from fileURL: URL,
-        syntax: Syntax = .standard,
+        syntax: Syntax,
         chunkSize: Int = 65536
     ) -> SQLStatementSequence {
         SQLStatementSequence(fileURL: fileURL, syntax: syntax, chunkSize: chunkSize)
@@ -170,6 +189,12 @@ struct SQLScriptSplitter {
     /// a dump sets, stored 'caf' into a utf8mb4 column on MySQL 8.4.13 and
     /// 'caf?' on MariaDB 11.8.10.
     private var namesAreUTF8 = true
+    /// Whether a backslash escapes the next character in the quoted string
+    /// being read; decided when its opening quote is read.
+    private var quoteTakesEscapes = false
+    /// The PostgreSQL setting last chosen with `SET
+    /// standard_conforming_strings`, on by default since PostgreSQL 9.1.
+    private var standardConformingStrings = true
     private var lineNumber = 1
     private var statementLine = 1
     private var statementOffset = 0
@@ -302,8 +327,10 @@ struct SQLScriptSplitter {
                 switch byte {
                 case Byte.singleQuote:
                     state = .singleQuote
+                    quoteTakesEscapes = singleQuoteTakesEscapes()
                 case Byte.doubleQuote:
                     state = .doubleQuote
+                    quoteTakesEscapes = syntax == .mysql
                 case Byte.backtick:
                     state = .backtick
                 case Byte.hash where syntax == .mysql:
@@ -324,7 +351,7 @@ struct SQLScriptSplitter {
                     statement.append(contentsOf: [byte, follower])
                     index += 2
                     continue
-                case Byte.dollar where syntax == .standard:
+                case Byte.dollar where syntax == .standard || syntax == .postgres:
                     var end = index + 1
                     while end < count && Byte.isTagCharacter(bytes[end]) { end += 1 }
                     if end == count && !isFinal { break scanning }
@@ -343,10 +370,7 @@ struct SQLScriptSplitter {
 
             case .singleQuote, .doubleQuote:
                 let quote = state == .singleQuote ? Byte.singleQuote : Byte.doubleQuote
-                // Standard syntax gives a backslash this meaning only in
-                // single quotes, as releases before MySQL syntax existed did.
-                let escapes = state == .singleQuote || syntax == .mysql
-                if escapes && byte == Byte.backslash {
+                if quoteTakesEscapes && byte == Byte.backslash {
                     guard index + 1 < count else {
                         if isFinal {
                             append(byte)
@@ -405,6 +429,23 @@ struct SQLScriptSplitter {
 
         pendingOffset += index
         pending.removeFirst(index)
+    }
+
+    /// Whether a backslash escapes in the single-quoted string whose opening
+    /// quote is being read, which in PostgreSQL syntax depends on an `E`
+    /// prefix already in `statement`.
+    private func singleQuoteTakesEscapes() -> Bool {
+        switch syntax {
+        case .standard, .mysql:
+            return true
+        case .sqlite:
+            return false
+        case .postgres:
+            guard standardConformingStrings else { return true }
+            let count = statement.count
+            guard count >= 1, statement[count - 1] | 0x20 == UInt8(ascii: "e") else { return false }
+            return count == 1 || !Byte.isTagCharacter(statement[count - 2])
+        }
     }
 
     private mutating func append(_ byte: UInt8) {
@@ -501,6 +542,9 @@ struct SQLScriptSplitter {
             if syntax == .mysql, let charset = Self.namesCharset(of: sql) {
                 namesAreUTF8 = charset.hasPrefix("utf8")
             }
+            if syntax == .postgres, let conforming = Self.standardConformingStringsSetting(of: sql) {
+                standardConformingStrings = conforming
+            }
         } else if syntax == .mysql && namesAreUTF8 {
             do {
                 sql = try MySQLBinaryLiterals.hexEncodingInvalidLiterals(Array(bytes))
@@ -511,6 +555,26 @@ struct SQLScriptSplitter {
             throw SQLStreamError.invalidEncoding(byteOffset: statementOffset + (MySQLBinaryLiterals.firstInvalidUTF8Index(bytes) ?? 0))
         }
         output.append(SQLStreamStatement(sql: sql, lineNumber: statementLine, byteOffset: statementOffset))
+    }
+
+    /// The value a `SET standard_conforming_strings` statement chooses, in
+    /// any of the forms `SET [SESSION | LOCAL] name { TO | = } value` takes
+    /// (https://www.postgresql.org/docs/current/sql-set.html); `DEFAULT`
+    /// is on, the server default since PostgreSQL 9.1.
+    static func standardConformingStringsSetting(of sql: String) -> Bool? {
+        guard sql.utf8.count >= 3, sql.prefix(3).lowercased() == "set" else { return nil }
+        var words = sql.prefix(120).lowercased()
+            .split(whereSeparator: { $0.isWhitespace || $0 == "=" || $0 == "'" })
+            .dropFirst()
+        if let scope = words.first, scope == "session" || scope == "local" { words = words.dropFirst() }
+        guard words.first == "standard_conforming_strings" else { return nil }
+        words = words.dropFirst()
+        if words.first == "to" { words = words.dropFirst() }
+        switch words.first {
+        case "on", "true", "yes", "1", "default": return true
+        case "off", "false", "no", "0": return false
+        default: return nil
+        }
     }
 
     /// The character set a `SET NAMES` statement chooses, lowercased, as

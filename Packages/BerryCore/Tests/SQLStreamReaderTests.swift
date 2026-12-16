@@ -13,7 +13,7 @@ struct SQLStreamReaderTests {
         try script.write(to: tempURL, atomically: true, encoding: .utf8)
 
         var statements: [String] = []
-        for try await stmt in SQLStreamReader.statements(from: tempURL, chunkSize: 16) {
+        for try await stmt in SQLStreamReader.statements(from: tempURL, syntax: .postgres, chunkSize: 16) {
             statements.append(stmt.sql)
         }
 
@@ -39,7 +39,7 @@ struct SQLStreamReaderTests {
         try script.write(to: tempURL, atomically: true, encoding: .utf8)
 
         var statements: [String] = []
-        for try await stmt in SQLStreamReader.statements(from: tempURL, chunkSize: 32) {
+        for try await stmt in SQLStreamReader.statements(from: tempURL, syntax: .postgres, chunkSize: 32) {
             statements.append(stmt.sql)
         }
 
@@ -64,7 +64,7 @@ struct SQLStreamReaderTests {
 
         for chunkSize in [3, 4, 7, 8] {
             var statements: [String] = []
-            for try await stmt in SQLStreamReader.statements(from: tempURL, chunkSize: chunkSize) {
+            for try await stmt in SQLStreamReader.statements(from: tempURL, syntax: .postgres, chunkSize: chunkSize) {
                 statements.append(stmt.sql)
             }
             #expect(statements.count == 2)
@@ -84,7 +84,7 @@ struct SQLStreamReaderTests {
         try scriptData.write(to: tempURL)
 
         var statements: [SQLStreamStatement] = []
-        for try await stmt in SQLStreamReader.statements(from: tempURL, chunkSize: 16) {
+        for try await stmt in SQLStreamReader.statements(from: tempURL, syntax: .postgres, chunkSize: 16) {
             statements.append(stmt)
         }
 
@@ -114,7 +114,7 @@ struct SQLStreamReaderTests {
 
         for chunkSize in [3, 4, 5, 8, 32] {
             var statements: [SQLStreamStatement] = []
-            for try await stmt in SQLStreamReader.statements(from: tempURL, chunkSize: chunkSize) {
+            for try await stmt in SQLStreamReader.statements(from: tempURL, syntax: .postgres, chunkSize: chunkSize) {
                 statements.append(stmt)
             }
             #expect(statements.count == 2)
@@ -137,7 +137,7 @@ struct SQLStreamReaderTests {
 
         var didCatchInvalidEncoding = false
         do {
-            for try await _ in SQLStreamReader.statements(from: tempURL, chunkSize: 8) {}
+            for try await _ in SQLStreamReader.statements(from: tempURL, syntax: .postgres, chunkSize: 8) {}
         } catch let error as SQLStreamError {
             if case .invalidEncoding = error {
                 didCatchInvalidEncoding = true
@@ -158,7 +158,7 @@ struct SQLStreamReaderTests {
         try sql.write(to: tempURL, atomically: true, encoding: .utf8)
 
         var statements: [SQLStreamStatement] = []
-        for try await stmt in SQLStreamReader.statements(from: tempURL, chunkSize: 16) {
+        for try await stmt in SQLStreamReader.statements(from: tempURL, syntax: .mysql, chunkSize: 16) {
             statements.append(stmt)
         }
 
@@ -173,11 +173,68 @@ struct SQLStreamReaderTests {
     func dollarQuotesAndParametersAtTinyChunks() async throws {
         let script = "CREATE FUNCTION f() RETURNS int AS $fn$ SELECT 1; $fn$ LANGUAGE sql;\nSELECT $1, $2;\n-- c;\nSELECT 3"
         for chunkSize in [1, 2, 3, 5, 64] {
-            let statements = try await Self.split(Data(script.utf8), chunkSize: chunkSize)
+            let statements = try await Self.split(Data(script.utf8), syntax: .postgres, chunkSize: chunkSize)
             #expect(statements.map(\.sql) == [
                 "CREATE FUNCTION f() RETURNS int AS $fn$ SELECT 1; $fn$ LANGUAGE sql",
                 "SELECT $1, $2",
                 "-- c;\nSELECT 3",
+            ])
+        }
+    }
+
+    @Test("Each driver splits with its own syntax")
+    func syntaxPerDriver() {
+        #expect(SQLStreamReader.Syntax(driver: .postgres) == .postgres)
+        #expect(SQLStreamReader.Syntax(driver: .sqlite) == .sqlite)
+        #expect(SQLStreamReader.Syntax(driver: .libsql) == .sqlite)
+        #expect(SQLStreamReader.Syntax(driver: .mysql) == .mysql)
+        #expect(SQLStreamReader.Syntax(driver: .sqlserver) == .standard)
+    }
+
+    // MARK: - PostgreSQL syntax
+
+    /// pg_dump 18 writes `SET standard_conforming_strings = on;` and a value
+    /// ending in a backslash as `'C:\'`.
+    @Test("A backslash escapes only in E strings while standard_conforming_strings is on")
+    func postgresBackslashOnlyEscapesInEStrings() async throws {
+        let script = #"""
+        INSERT INTO t VALUES ('C:\');
+        SELECT E'it\'s; x', e'\\', "a\";
+        SET standard_conforming_strings = off;
+        SELECT 'it\'s; y';
+        SET SESSION standard_conforming_strings TO 'on';
+        SELECT 'D:\';
+        SELECT 3;
+        """#
+        for chunkSize in [1, 2, 3, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .postgres, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == [
+                #"INSERT INTO t VALUES ('C:\')"#,
+                #"SELECT E'it\'s; x', e'\\', "a\""#,
+                "SET standard_conforming_strings = off",
+                #"SELECT 'it\'s; y'"#,
+                "SET SESSION standard_conforming_strings TO 'on'",
+                #"SELECT 'D:\'"#,
+                "SELECT 3",
+            ])
+        }
+    }
+
+    // MARK: - SQLite syntax
+
+    @Test("SQLite strings take no backslash escapes and $ starts no quote")
+    func sqliteBackslashAndDollar() async throws {
+        let script = #"""
+        INSERT INTO t VALUES ('C:\');
+        SELECT "a\", :p, $x$y;
+        SELECT 3;
+        """#
+        for chunkSize in [1, 2, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .sqlite, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == [
+                #"INSERT INTO t VALUES ('C:\')"#,
+                #"SELECT "a\", :p, $x$y"#,
+                "SELECT 3",
             ])
         }
     }
@@ -324,26 +381,28 @@ struct SQLStreamReaderTests {
         var script = Data("SELECT 1;\nSELECT ".utf8)
         script.append(0xFF)
         script.append(Data(";".utf8))
-        for syntax in [SQLStreamReader.Syntax.standard, .mysql] {
+        for syntax in [SQLStreamReader.Syntax.standard, .postgres, .sqlite, .mysql] {
             await #expect(throws: SQLStreamError.invalidEncoding(byteOffset: 17)) {
                 _ = try await Self.split(script, syntax: syntax, chunkSize: 4)
             }
         }
     }
 
-    @Test("Standard syntax keeps rejecting a raw binary literal")
-    func standardSyntaxRejectsRawBinary() async throws {
+    @Test("Syntaxes other than MySQL keep rejecting a raw binary literal")
+    func otherSyntaxesRejectRawBinary() async throws {
         var script = Data("INSERT INTO t VALUES ('".utf8)
         script.append(0xFF)
         script.append(Data("');".utf8))
-        await #expect(throws: SQLStreamError.invalidEncoding(byteOffset: 23)) {
-            _ = try await Self.split(script, chunkSize: 64)
+        for syntax in [SQLStreamReader.Syntax.standard, .postgres, .sqlite] {
+            await #expect(throws: SQLStreamError.invalidEncoding(byteOffset: 23)) {
+                _ = try await Self.split(script, syntax: syntax, chunkSize: 64)
+            }
         }
     }
 
     private static func split(
         _ data: Data,
-        syntax: SQLStreamReader.Syntax = .standard,
+        syntax: SQLStreamReader.Syntax,
         chunkSize: Int
     ) async throws -> [SQLStreamStatement] {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("split_\(UUID().uuidString).sql")
