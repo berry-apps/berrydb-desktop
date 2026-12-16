@@ -23,6 +23,8 @@ actor MongoWireClient {
     /// `setName` — `nil` skips the check.
     private let replicaSetName: String?
     private let throughSSHTunnel: Bool
+    /// The profile, kept for the certificate check of every host dialed.
+    private let tlsConfig: ConnectionConfig
     /// Test-only hook for connecting to a *second* host during primary
     /// discovery (e.g. "seed reports it isn't primary, reconnect to the host
     /// it names") without a real socket — mirrors the `transport:` param's
@@ -55,11 +57,12 @@ actor MongoWireClient {
             seedList.append((extraHost, extraPort ?? 27017))
         }
         let resolvedUseTLS = config.tlsMode != .disable
-        self.transport = transport ?? MongoSocketTransport(host: host, port: port, useTLS: resolvedUseTLS)
+        self.transport = try transport ?? Self.seedTransport(config: config, host: host, port: port, useTLS: resolvedUseTLS)
         self.seeds = seedList
         self.useTLS = resolvedUseTLS
         self.replicaSetName = config.mongoReplicaSet
         self.throughSSHTunnel = config.throughSSHTunnel
+        self.tlsConfig = config
         self.transportFactory = transportFactory
         self.authDatabase = (config.database?.isEmpty == false) ? config.database! : "admin"
         self.username = config.username
@@ -96,7 +99,7 @@ actor MongoWireClient {
     private func connectToPrimary() async throws {
         var lastError: Error?
         for (index, seed) in seeds.enumerated() {
-            let candidate = index == 0 ? transport : makeTransport(host: seed.host, port: seed.port)
+            let candidate = index == 0 ? transport : try makeTransport(host: seed.host, port: seed.port)
             do {
                 try await candidate.connect()
             } catch {
@@ -140,7 +143,7 @@ actor MongoWireClient {
                 lastError = DataSourceError.connectionFailed("Malformed primary address \"\(primaryAddress)\" reported by \(seed.host):\(seed.port)")
                 continue
             }
-            let primaryTransport = makeTransport(host: primaryHost, port: primaryPort ?? 27017)
+            let primaryTransport = try makeTransport(host: primaryHost, port: primaryPort ?? 27017)
             do {
                 try await primaryTransport.connect()
             } catch {
@@ -194,9 +197,30 @@ actor MongoWireClient {
         )
     }
 
-    private func makeTransport(host: String, port: Int) -> MongoTransport {
+    /// The first seed is the only address that can be the local end of an
+    /// SSH tunnel, so it alone checks the certificate against the profile's
+    /// host. Other seeds and a reported primary are dialed by their own
+    /// names, which their certificates list. Every host is checked against
+    /// the profile's CA file in the verifying modes.
+    static func seedTransport(config: ConnectionConfig, host: String, port: Int, useTLS: Bool) throws -> MongoSocketTransport {
+        MongoSocketTransport(
+            host: host, port: port, useTLS: useTLS, serverName: config.tlsServerName,
+            trust: useTLS ? try ServerTrust.custom(for: config, dialedHost: host) : nil
+        )
+    }
+
+    /// A transport to another seed or a reported primary, dialed directly:
+    /// through a tunnel the client never dials one.
+    static func memberTransport(config: ConnectionConfig, host: String, port: Int, useTLS: Bool) throws -> MongoSocketTransport {
+        MongoSocketTransport(
+            host: host, port: port, useTLS: useTLS,
+            trust: useTLS ? try ServerTrust.custom(for: config, dialedHost: host) : nil
+        )
+    }
+
+    private func makeTransport(host: String, port: Int) throws -> MongoTransport {
         if let transportFactory { return transportFactory(host, port, useTLS) }
-        return MongoSocketTransport(host: host, port: port, useTLS: useTLS)
+        return try Self.memberTransport(config: tlsConfig, host: host, port: port, useTLS: useTLS)
     }
 
     private func checkReplicaSetName(_ info: MongoHelloResponse, reportedBy source: String) throws {

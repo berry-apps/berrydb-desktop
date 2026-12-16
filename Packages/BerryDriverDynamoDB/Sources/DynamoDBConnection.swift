@@ -17,7 +17,7 @@ private final class DynamoDBCancelBox: @unchecked Sendable {
 public actor DynamoDBConnection: DriverConnection {
     public nonisolated let id = UUID()
 
-    private let client: DynamoDBHTTPClient
+    let client: DynamoDBHTTPClient
     private nonisolated let cancelBox = DynamoDBCancelBox()
     private var isClosed = false
 
@@ -54,11 +54,11 @@ public actor DynamoDBConnection: DriverConnection {
     /// since DynamoDB stops evaluating once it hits `Limit`.
     static let batchSize = 1000
 
-    init(config: ConnectionConfig, session: URLSession = URLSession(configuration: .ephemeral)) async throws {
-        self.client = try DynamoDBHTTPClient(config: config, session: session)
- // Fail fast ("Test connection" expectation, same reasoning as
-        // QdrantDriver.connect()) — an HTTP client has no TCP-handshake-time
-        // failure the way Postgres/MySQL do.
+    /// `session` is a test's stub; without one the client makes its own.
+    init(config: ConnectionConfig, session: URLSession? = nil) async throws {
+        self.client = try DynamoDBHTTPClient(config: config, session: session.map(HTTPDriverSession.init(session:)))
+        // Fail fast, as QdrantDriver.connect() does: an HTTP client has no
+        // TCP-handshake-time failure the way Postgres/MySQL do.
         guard await client.ping() else {
             throw DriverError.connectionFailed("Could not reach DynamoDB (check host/region/credentials)")
         }

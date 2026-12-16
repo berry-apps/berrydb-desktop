@@ -24,19 +24,12 @@ public actor RedisConnection: KeyValueConnection {
         if let database = config.database, let index = Int(database) {
             configuration.databaseNumber = index
         }
-        // Binary on/off, not a spectrum: Redis's wire protocol has no
-        // Postgres-style "try TLS, fall back to plaintext on the same
-        // connection" byte — TLS (if used) must be the first byte of the
-        // socket, same limitation already documented for Mongo
- // (point 1). `.disable` → plaintext; every
-        // other `TLSMode` value enables TLS with default trust (no custom
-        // CA/client cert yet, same v1 scope as Qdrant/Mongo's own TLS gaps).
-        if config.tlsMode != .disable {
-            configuration.tls = try .enable(.makeClientConfiguration(), tlsServerName: config.host)
+        if let tls = try Self.tlsSettings(for: config) {
+            configuration.tls = try .enable(tls.configuration, tlsServerName: tls.serverName)
         }
 
         let client = ValkeyClient(
-            .hostname(config.host ?? "127.0.0.1", port: config.port ?? 6379),
+            Self.serverAddress(for: config),
             configuration: configuration,
             logger: logger
         )
@@ -57,6 +50,34 @@ public actor RedisConnection: KeyValueConnection {
             runTask.cancel()
             throw error
         }
+    }
+
+    /// Through an SSH tunnel the tunnel's Unix domain socket, not its TCP
+    /// port: `ConnectionConfig.tunnelSocketPath` says why.
+    static func serverAddress(for config: ConnectionConfig) -> ValkeyServerAddress {
+        if let socketPath = config.tunnelSocketPath { return .unixDomainSocket(path: socketPath) }
+        return .hostname(config.host ?? "127.0.0.1", port: config.port ?? 6379)
+    }
+
+    /// TLS is on or off, not a spectrum: the Redis protocol has no
+    /// Postgres-style "try TLS, fall back to plaintext on the same
+    /// connection" step, so every mode but `.disable` enables TLS with full
+    /// verification, against the system roots or, in a verifying mode, the
+    /// profile's CA file. Client certificates are not wired in. The server
+    /// name is the profile's host, also through an SSH tunnel where the
+    /// client dials the tunnel's socket; valkey-swift 1.4.0 passes it to
+    /// `NIOSSLClientHandler` for SNI and the certificate check
+    /// (ValkeyConnection.swift). Since the name is always checked, an IP
+    /// host through a tunnel fails here instead of in the background
+    /// retries of the connection pool, which would surface only as a
+    /// timeout.
+    static func tlsSettings(for config: ConnectionConfig) throws -> (configuration: TLSConfiguration, serverName: String?)? {
+        guard config.tlsMode != .disable else { return nil }
+        var tls = TLSConfiguration.makeClientConfiguration()
+        if config.tlsMode.verifiesCertificate, let caCertPath = config.caCertPath {
+            tls.trustRoots = .file(caCertPath)
+        }
+        return (tls, try config.sniServerName(checksHostName: true))
     }
 
     /// Matches the default per-attempt connect timeout of SwiftNIO's

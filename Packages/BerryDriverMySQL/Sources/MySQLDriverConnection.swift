@@ -86,14 +86,26 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
         tls.privateKey = .privateKey(try NIOSSLPrivateKey(file: keyPath, format: .pem))
     }
 
-    private static func makeRawConnection(_ config: ConnectionConfig) async throws -> MySQLConnection {
+    /// Where the driver dials and the name it sends and checks in TLS.
+    /// Through an SSH tunnel `host` is the tunnel's local end while the
+    /// certificate names the profile's host; MySQLNIO 1.9.1 takes the two
+    /// apart, a `SocketAddress` to dial and a `serverHostname` it hands to
+    /// `NIOSSLClientHandler` (MySQLConnection.swift, MySQLConnectionHandler.swift).
+    static func endpoint(for config: ConnectionConfig) throws -> (host: String, port: Int, serverHostname: String?) {
         guard let host = config.host else {
             throw DriverError.connectionFailed("Missing host")
         }
-        let port = config.port ?? 3306
- // TLS. MySQLNIO negotiates TLS whenever a config is
-        // passed, so `prefer` and `require` behave the same here (noted in
- // MySQL 8's caching_sha2_password needs TLS.
+        let serverHostname = config.tlsMode == .disable
+            ? nil
+            : try config.sniServerName(checksHostName: config.tlsMode == .verifyFull)
+        return (host, config.port ?? 3306, serverHostname)
+    }
+
+    private static func makeRawConnection(_ config: ConnectionConfig) async throws -> MySQLConnection {
+        let endpoint = try endpoint(for: config)
+        // MySQLNIO negotiates TLS whenever a config is passed, so `prefer`
+        // and `require` behave the same here; MySQL 8's
+        // caching_sha2_password needs TLS.
         let tls: TLSConfiguration?
         switch config.tlsMode {
         case .disable:
@@ -105,25 +117,24 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
             tls = configTLS
         case .verifyCA, .verifyFull:
             // Verify the chain against the system trust store or a custom CA;
- // verifyCA additionally skips the hostname check.
+            // verifyCA additionally skips the hostname check.
             var verifying = Self.verifyingTLS(mode: config.tlsMode, caCertPath: config.caCertPath)
             try? Self.applyClientIdentity(&verifying, config: config)
             tls = verifying
         }
 
-        // NIOSSL rejects IP literals as SNI hostname (cannotUseIPAddressInSNI) —
-        // only pass a server name when the host is an actual DNS name.
-        let sniHostname: String? = (try? SocketAddress(ipAddress: host, port: port)) == nil ? host : nil
-
         do {
-            let address = try SocketAddress.makeAddressResolvingHost(host, port: port)
+            // Through an SSH tunnel the tunnel's Unix domain socket, not its
+            // TCP port: `ConnectionConfig.tunnelSocketPath` says why.
+            let address = try config.tunnelSocketPath.map { try SocketAddress(unixDomainSocketPath: $0) }
+                ?? SocketAddress.makeAddressResolvingHost(endpoint.host, port: endpoint.port)
             return try await MySQLConnection.connect(
                 to: address,
                 username: config.username ?? "root",
                 database: config.database ?? "",
                 password: config.password,
                 tlsConfiguration: tls,
-                serverHostname: sniHostname,
+                serverHostname: endpoint.serverHostname,
                 logger: logger,
                 on: MultiThreadedEventLoopGroup.singleton.next()
             ).get()
@@ -399,6 +410,11 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
     private static func describe(_ error: Error) -> String {
         if let mysqlError = error as? MySQLError {
             return String(reflecting: mysqlError)
+        }
+        // Their localizedDescription is only "NIOSSLExtraError error 1";
+        // the description names the failure and the host name checked.
+        if error is NIOSSLExtraError || error is NIOSSLError {
+            return String(describing: error)
         }
         return error.localizedDescription
     }

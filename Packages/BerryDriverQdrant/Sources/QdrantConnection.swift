@@ -19,7 +19,7 @@ private final class QdrantCancelBox: @unchecked Sendable {
 public actor QdrantConnection: DataSourceConnection {
     public nonisolated let id = UUID()
 
-    private let client: QdrantHTTPClient
+    let client: QdrantHTTPClient
     private nonisolated let cancelBox = QdrantCancelBox()
     private var isClosed = false
 
@@ -28,8 +28,9 @@ public actor QdrantConnection: DataSourceConnection {
     /// scroll must batch/paginate."
     static let batchSize = 1000
 
-    init(config: ConnectionConfig, session: URLSession = URLSession(configuration: .ephemeral)) throws {
-        self.client = try QdrantHTTPClient(config: config, session: session)
+    /// `session` is a test's stub; without one the client makes its own.
+    init(config: ConnectionConfig, session: URLSession? = nil) throws {
+        self.client = try QdrantHTTPClient(config: config, session: session.map(HTTPDriverSession.init(session:)))
     }
 
     public func listCollections() async throws -> [CollectionRef] {

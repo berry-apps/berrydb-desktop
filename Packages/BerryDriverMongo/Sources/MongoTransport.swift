@@ -1,4 +1,5 @@
 import BerryDataSourceKit
+import BerryDriverKit
 import Foundation
 import Network
 
@@ -22,25 +23,63 @@ protocol MongoTransport: Sendable {
 /// transitively — keeping this driver's own dependency footprint independent
 /// of that.
 ///
-/// TLS is a plain on/off switch (`config.tlsMode != .disable`), not the full
-/// prefer/require/verify-CA/verify-full spectrum `TLSMode` models for the SQL
-/// drivers: MongoDB's wire protocol has no in-band "try TLS, fall back to
-/// plaintext on the same connection" negotiation the way Postgres's
-/// `SSLRequest` byte does, so "prefer" cannot be honored as designed —
-/// documented deviation.
-/// Custom CA / client cert are not wired in yet, same not-yet-done
-/// bucket as SRV DNS lookup and x.509 client-cert auth.
+/// TLS is on or off (`config.tlsMode != .disable`): MongoDB's wire protocol
+/// has no in-band "try TLS, fall back to plaintext on the same connection"
+/// negotiation the way Postgres's `SSLRequest` byte does, so "prefer"
+/// cannot be honored as designed — documented deviation. `prefer` and
+/// `require` verify the certificate fully against the system roots;
+/// verify-ca skips only the name check, and in the verifying modes the
+/// profile's CA file replaces the system roots (`ServerTrust`). Client
+/// certificates are not wired in yet, same not-yet-done bucket as SRV DNS
+/// lookup and x.509 client-cert auth.
 final class MongoSocketTransport: MongoTransport, @unchecked Sendable {
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "berrydb.mongo.transport")
+    /// The name the server certificate is checked against when it is not
+    /// `host`: the profile's host when `host` is the local end of an SSH
+    /// tunnel. Nil checks `host`.
+    let serverName: String?
+    /// The certificate check when the default one does not fit the profile;
+    /// nil keeps Network.framework's evaluation of the name sent.
+    let trust: ServerTrust?
 
-    init(host: String, port: Int, useTLS: Bool) {
-        let params: NWParameters = useTLS ? .tls : .tcp
+    init(host: String, port: Int, useTLS: Bool, serverName: String? = nil, trust: ServerTrust? = nil) {
+        self.serverName = serverName
+        self.trust = trust
         connection = NWConnection(
             host: NWEndpoint.Host(host),
             port: NWEndpoint.Port(rawValue: UInt16(clamping: port)) ?? 27017,
-            using: params
+            using: Self.parameters(useTLS: useTLS, serverName: serverName, trust: trust)
         )
+    }
+
+    /// `sec_protocol_options_set_tls_server_name` replaces the name taken
+    /// from the endpoint for both SNI and the certificate check
+    /// (https://developer.apple.com/documentation/security/sec_protocol_options_set_tls_server_name(_:_:)).
+    /// Observed on macOS 27.2 against openssl s_server on 127.0.0.1: with
+    /// the name db.example.test the client sent that name as SNI and
+    /// evaluated trust with the SSL policy for it; with the name 10.0.0.5
+    /// the server saw no SNI, which RFC 6066 rules out for an address, and
+    /// the policy was for 10.0.0.5. SecTrust with the SSL policy for
+    /// 10.0.0.5 accepted a certificate listing IP address 10.0.0.5 and
+    /// rejected it for 10.0.0.6 and 127.0.0.1.
+    ///
+    /// A verify block replaces the default evaluation
+    /// (https://developer.apple.com/documentation/security/sec_protocol_options_set_verify_block(_:_:_:)),
+    /// so `trust` sets the policy and the anchors itself.
+    static func parameters(useTLS: Bool, serverName: String?, trust: ServerTrust?) -> NWParameters {
+        guard useTLS else { return .tcp }
+        guard serverName != nil || trust != nil else { return .tls }
+        let tls = NWProtocolTLS.Options()
+        if let serverName {
+            sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, serverName)
+        }
+        if let trust {
+            sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, secTrust, complete in
+                complete(trust.evaluate(sec_trust_copy_ref(secTrust).takeRetainedValue()))
+            }, DispatchQueue(label: "berrydb.mongo.trust"))
+        }
+        return NWParameters(tls: tls)
     }
 
     func connect() async throws {

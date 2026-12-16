@@ -19,9 +19,11 @@ struct ElasticsearchScrollPage: @unchecked Sendable {
 struct ElasticsearchHTTPClient: Sendable {
     let baseURL: URL
     private let authHeader: (name: String, value: String)?
-    let session: URLSession
+    let session: HTTPDriverSession
 
-    init(config: ConnectionConfig, session: URLSession) throws {
+    /// `session` is a test's stub; without one the client makes its own for
+    /// the base URL, which checks the certificate the way the profile asks.
+    init(config: ConnectionConfig, session: HTTPDriverSession? = nil) throws {
         guard let host = config.host, !host.isEmpty else {
             throw DataSourceError.connectionFailed("Missing host")
         }
@@ -34,7 +36,7 @@ struct ElasticsearchHTTPClient: Sendable {
         }
         self.baseURL = url
         self.authHeader = Self.authHeader(config: config)
-        self.session = session
+        self.session = try session ?? HTTPDriverSession(config: config, endpoint: url)
     }
 
     /// API key wins over Basic auth when both are set — self-hosted clusters

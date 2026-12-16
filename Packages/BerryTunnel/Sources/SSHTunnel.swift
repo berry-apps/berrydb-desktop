@@ -17,8 +17,11 @@ func tunnelTrace(_ message: @autoclosure () -> String) {
 }
 
 /// SSH tunnel: connects to a bastion via
-/// Citadel and exposes a local 127.0.0.1 port; every accepted local socket is
-/// piped through an SSH direct-tcpip channel to the target host.
+/// Citadel and exposes a local 127.0.0.1 port and a Unix domain socket; every
+/// accepted local connection is piped through an SSH direct-tcpip channel to
+/// the target host. The socket is for the drivers on SwiftNIO SSL, which
+/// would match a certificate's IP addresses against 127.0.0.1
+/// (`ConnectionConfig.tunnelSocketPath`); the port is for everything else.
 ///
 /// Host keys are pinned trust-on-first-use: the first
 /// key seen for a bastion is recorded; a later mismatch hard-fails the connect
@@ -26,14 +29,21 @@ func tunnelTrace(_ message: @autoclosure () -> String) {
 public final class SSHTunnel: Sendable {
     private let client: SSHClient
     private let serverChannel: Channel
+    private let socketChannel: Channel
+    private let socketDirectory: String
 
     /// Local endpoint drivers should connect to.
     public let localPort: Int
+    /// The Unix domain socket that reaches the same target.
+    public let localSocketPath: String
 
-    private init(client: SSHClient, serverChannel: Channel, localPort: Int) {
+    private init(client: SSHClient, serverChannel: Channel, localPort: Int, socketChannel: Channel, socketDirectory: String) {
         self.client = client
         self.serverChannel = serverChannel
         self.localPort = localPort
+        self.socketChannel = socketChannel
+        self.socketDirectory = socketDirectory
+        self.localSocketPath = Self.socketPath(in: socketDirectory)
     }
 
     public static func open(
@@ -66,64 +76,109 @@ public final class SSHTunnel: Sendable {
             throw DriverError.connectionFailed("SSH: \(error)")
         }
 
-        // Local listener on an ephemeral port; each accepted connection gets
-        // its own direct-tcpip channel glued to it. The local glue attaches
-        // SYNCHRONOUSLY on accept (no autoRead games — early bytes are
-        // buffered by the SSH-side glue until its channel opens).
-        let bootstrap = ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-            .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-            .childChannelInitializer { localChannel in
-                tunnelTrace("accepted local connection, opening direct-tcpip…")
-                let (localGlue, remoteGlue) = GlueHandler.matchedPair()
-                localGlue.label = "local"
-                remoteGlue.label = "ssh"
-                do {
-                    try localChannel.pipeline.syncOperations.addHandler(localGlue)
-                } catch {
-                    return localChannel.eventLoop.makeFailedFuture(error)
-                }
-
-                Task {
-                    do {
-                        let originator = try SocketAddress(ipAddress: "127.0.0.1", port: 0)
-                        _ = try await client.createDirectTCPIPChannel(
-                            using: SSHChannelType.DirectTCPIP(
-                                targetHost: targetHost,
-                                targetPort: targetPort,
-                                originatorAddress: originator
-                            )
-                        ) { channel in
-                            // Citadel already installs its DataToBufferCodec on
-                            // direct-tcpip channels — the child speaks raw
-                            // ByteBuffer, so the glue attaches directly.
-                            channel.pipeline.addHandler(remoteGlue)
-                        }
-                        tunnelTrace("direct-tcpip open, glue complete")
-                    } catch {
-                        tunnelTrace("direct-tcpip FAILED: \(error)")
-                        localChannel.close(promise: nil)
-                    }
-                }
-                return localChannel.eventLoop.makeSucceededVoidFuture()
+        // Local listeners on an ephemeral port and a Unix domain socket;
+        // each accepted connection gets its own direct-tcpip channel glued
+        // to it. The local glue attaches SYNCHRONOUSLY on accept (no
+        // autoRead games — early bytes are buffered by the SSH-side glue
+        // until its channel opens).
+        let forward: @Sendable (Channel) -> EventLoopFuture<Void> = { localChannel in
+            tunnelTrace("accepted local connection, opening direct-tcpip…")
+            let (localGlue, remoteGlue) = GlueHandler.matchedPair()
+            localGlue.label = "local"
+            remoteGlue.label = "ssh"
+            do {
+                try localChannel.pipeline.syncOperations.addHandler(localGlue)
+            } catch {
+                return localChannel.eventLoop.makeFailedFuture(error)
             }
+
+            Task {
+                do {
+                    let originator = try SocketAddress(ipAddress: "127.0.0.1", port: 0)
+                    _ = try await client.createDirectTCPIPChannel(
+                        using: SSHChannelType.DirectTCPIP(
+                            targetHost: targetHost,
+                            targetPort: targetPort,
+                            originatorAddress: originator
+                        )
+                    ) { channel in
+                        // Citadel already installs its DataToBufferCodec on
+                        // direct-tcpip channels — the child speaks raw
+                        // ByteBuffer, so the glue attaches directly.
+                        channel.pipeline.addHandler(remoteGlue)
+                    }
+                    tunnelTrace("direct-tcpip open, glue complete")
+                } catch {
+                    tunnelTrace("direct-tcpip FAILED: \(error)")
+                    localChannel.close(promise: nil)
+                }
+            }
+            return localChannel.eventLoop.makeSucceededVoidFuture()
+        }
 
         let serverChannel: Channel
         do {
-            serverChannel = try await bootstrap.bind(host: "127.0.0.1", port: 0).get()
+            serverChannel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+                .childChannelInitializer(forward)
+                .bind(host: "127.0.0.1", port: 0).get()
         } catch {
             try? await client.close()
             throw DriverError.connectionFailed("SSH tunnel bind failed: \(error)")
         }
         guard let localPort = serverChannel.localAddress?.port else {
+            try? await serverChannel.close()
             try? await client.close()
             throw DriverError.connectionFailed("SSH tunnel has no local port")
         }
-        return SSHTunnel(client: client, serverChannel: serverChannel, localPort: localPort)
+        let socketDirectory: String
+        let socketChannel: Channel
+        do {
+            socketDirectory = try makeSocketDirectory()
+            do {
+                socketChannel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                    .childChannelInitializer(forward)
+                    .bind(unixDomainSocketPath: socketPath(in: socketDirectory)).get()
+            } catch {
+                try? FileManager.default.removeItem(atPath: socketDirectory)
+                throw error
+            }
+        } catch {
+            try? await serverChannel.close()
+            try? await client.close()
+            throw DriverError.connectionFailed("SSH tunnel socket bind failed: \(error)")
+        }
+        return SSHTunnel(
+            client: client, serverChannel: serverChannel, localPort: localPort,
+            socketChannel: socketChannel, socketDirectory: socketDirectory
+        )
     }
 
     public func close() async {
         try? await serverChannel.close()
+        try? await socketChannel.close()
+        try? FileManager.default.removeItem(atPath: socketDirectory)
         try? await client.close()
+    }
+
+    /// A new directory only this user can enter, for the tunnel's socket,
+    /// so the socket adds no route for another local user. It closes no
+    /// route either: the tunnel's TCP port on 127.0.0.1 accepts every local
+    /// user, as it did before the socket existed. The name is short because a
+    /// socket path holds at most 104 bytes on macOS (`sun_path` in
+    /// sys/un.h), and the sandboxed app's temporary directory already takes
+    /// about 70 of them.
+    static func makeSocketDirectory(in base: String = NSTemporaryDirectory()) throws -> String {
+        let name = "bt-" + UUID().uuidString.prefix(8).lowercased()
+        let directory = (base as NSString).appendingPathComponent(name)
+        guard mkdir(directory, 0o700) == 0 else {
+            throw DriverError.connectionFailed("Could not create \(directory): \(String(cString: strerror(errno)))")
+        }
+        return directory
+    }
+
+    static func socketPath(in directory: String) -> String {
+        (directory as NSString).appendingPathComponent("s")
     }
 
     // MARK: - Authentication

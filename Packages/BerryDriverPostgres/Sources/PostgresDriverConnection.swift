@@ -75,7 +75,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     public nonisolated let id = UUID()
 
     private var connection: PostgresConnection
-    private var config: ConnectionConfig
+    private(set) var config: ConnectionConfig
     private nonisolated let cancelBox: PostgresCancelBox
     private var isClosed = false
     /// Set by `boundEachStatement(by:)`.
@@ -126,11 +126,18 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         tls.privateKey = .privateKey(try NIOSSLPrivateKey(file: keyPath, format: .pem))
     }
 
-    private static func makeRawConnection(_ config: ConnectionConfig) async throws -> PostgresConnection {
+    /// What PostgresNIO dials and how it secures the connection. It dials
+    /// `host`, or on an SSH profile the tunnel's Unix domain socket
+    /// (`ConnectionConfig.tunnelSocketPath` says why not its TCP port), and
+    /// sends and checks `tlsServerName`, which PostgresNIO 1.33.0 documents
+    /// as "the server name to use for certificate validation and SNI"
+    /// (PostgresConnection+Configuration.swift, `Options.tlsServerName`).
+    /// Its Unix socket initializer turns TLS off; TLS set afterwards is
+    /// negotiated the same way as over TCP (PostgresConnection.swift).
+    static func connectionConfiguration(for config: ConnectionConfig) throws -> PostgresConnection.Configuration {
         guard let host = config.host else {
             throw DriverError.connectionFailed("Missing host")
         }
- // TLS; default is `prefer`.
         let tlsMode: PostgresConnection.Configuration.TLS
         switch config.tlsMode {
         case .disable:
@@ -147,21 +154,35 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             tlsMode = .require(try NIOSSLContext(configuration: tls))
         case .verifyCA, .verifyFull:
             // Verify the chain against the system trust store or a custom CA;
- // verifyCA additionally skips the hostname check.
+            // verifyCA additionally skips the hostname check.
             var tls = Self.verifyingTLS(mode: config.tlsMode, caCertPath: config.caCertPath)
             try Self.applyClientIdentity(&tls, config: config)
             tlsMode = .require(try NIOSSLContext(configuration: tls))
         }
 
-        var pgConfig = PostgresConnection.Configuration(
-            host: host,
-            port: config.port ?? 5432,
-            username: config.username ?? "postgres",
-            password: config.password,
-            database: config.database,
-            tls: tlsMode
-        )
+        let username = config.username ?? "postgres"
+        var pgConfig: PostgresConnection.Configuration
+        if let socketPath = config.tunnelSocketPath {
+            pgConfig = PostgresConnection.Configuration(
+                unixSocketPath: socketPath, username: username, password: config.password, database: config.database
+            )
+            pgConfig.tls = tlsMode
+        } else {
+            pgConfig = PostgresConnection.Configuration(
+                host: host, port: config.port ?? 5432,
+                username: username, password: config.password, database: config.database,
+                tls: tlsMode
+            )
+        }
+        if config.tlsMode != .disable {
+            pgConfig.options.tlsServerName = try config.sniServerName(checksHostName: config.tlsMode == .verifyFull)
+        }
         pgConfig.options.additionalStartupParameters = Self.startupParameters(for: config)
+        return pgConfig
+    }
+
+    private static func makeRawConnection(_ config: ConnectionConfig) async throws -> PostgresConnection {
+        let pgConfig = try connectionConfiguration(for: config)
         do {
             return try await PostgresConnection.connect(
                 configuration: pgConfig,
@@ -468,12 +489,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
 
  /// Postgres cannot switch databases on the same connection → reconnect.
     public func setDatabase(_ name: String) async throws {
-        let newConfig = ConnectionConfig(
-            driver: config.driver, name: config.name, filePath: nil,
-            host: config.host, port: config.port,
-            username: config.username, password: config.password,
-            database: name
-        )
+        let newConfig = config.withDatabase(name)
         let newConnection = try await Self.makeRawConnection(newConfig)
         try? await connection.close()
         connection = newConnection

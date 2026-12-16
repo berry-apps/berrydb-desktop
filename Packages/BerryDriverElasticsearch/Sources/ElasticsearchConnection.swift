@@ -18,7 +18,7 @@ private final class ElasticsearchCancelBox: @unchecked Sendable {
 public actor ElasticsearchConnection: DataSourceConnection {
     public nonisolated let id = UUID()
 
-    private let client: ElasticsearchHTTPClient
+    let client: ElasticsearchHTTPClient
     private nonisolated let cancelBox = ElasticsearchCancelBox()
     private var isClosed = false
 
@@ -26,8 +26,9 @@ public actor ElasticsearchConnection: DataSourceConnection {
  /// N3's 500-1000 floor.
     static let batchSize = 500
 
-    init(config: ConnectionConfig, session: URLSession = URLSession(configuration: .ephemeral)) throws {
-        self.client = try ElasticsearchHTTPClient(config: config, session: session)
+    /// `session` is a test's stub; without one the client makes its own.
+    init(config: ConnectionConfig, session: URLSession? = nil) throws {
+        self.client = try ElasticsearchHTTPClient(config: config, session: session.map(HTTPDriverSession.init(session:)))
     }
 
     public func listCollections() async throws -> [CollectionRef] {

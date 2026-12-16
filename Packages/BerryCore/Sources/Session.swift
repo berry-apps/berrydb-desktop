@@ -30,7 +30,7 @@ public struct Session: Sendable, Identifiable {
     /// from the bastion, so anything else that connects for this session
     /// starts from this value.
     public var effectiveConfig: ConnectionConfig {
-        config.throughTunnel(localPort: tunnel?.localPort)
+        config.throughTunnel(localPort: tunnel?.localPort, socketPath: tunnel?.localSocketPath)
     }
 
     /// Arguments and environment for a client tool that works on this
@@ -64,10 +64,11 @@ public struct Session: Sendable, Identifiable {
 
 extension ConnectionConfig {
     /// Copy of this config that dials the local end of an SSH tunnel, or this
-    /// config unchanged when there is no tunnel.
-    func throughTunnel(localPort: Int?) -> ConnectionConfig {
+    /// config unchanged when there is no tunnel. Client tools get no
+    /// `socketPath` and dial the port.
+    func throughTunnel(localPort: Int?, socketPath: String? = nil) -> ConnectionConfig {
         guard let localPort else { return self }
-        return replacingEndpoint(host: "127.0.0.1", port: localPort)
+        return replacingEndpoint(host: "127.0.0.1", port: localPort, socketPath: socketPath)
     }
 }
 
@@ -110,8 +111,13 @@ public actor ConnectionManager {
     public static let shared = ConnectionManager()
 
     private var sessions: [UUID: Session] = [:]
+    /// Where SSH host keys are trusted on first use; nil is the app's own
+    /// `known_hosts`, looked up when a tunnel opens.
+    private let knownHosts: KnownHostsStore?
 
-    public init() {}
+    public init(knownHosts: KnownHostsStore? = nil) {
+        self.knownHosts = knownHosts
+    }
 
  /// Test connection: tunnel (if any) → connect → ping → close;
     /// reports the first failing step through the thrown DriverError.
@@ -240,8 +246,10 @@ public actor ConnectionManager {
             throw DriverError.connectionFailed("Missing host")
         }
         let targetPort = config.port ?? defaultPort(for: config.driver)
-        let tunnel = try await SSHTunnel.open(ssh, targetHost: targetHost, targetPort: targetPort)
-        return (config.throughTunnel(localPort: tunnel.localPort), tunnel)
+        let tunnel = try await SSHTunnel.open(
+            ssh, targetHost: targetHost, targetPort: targetPort, knownHosts: knownHosts ?? .standard()
+        )
+        return (config.throughTunnel(localPort: tunnel.localPort, socketPath: tunnel.localSocketPath), tunnel)
     }
 
     private func defaultPort(for driver: DriverID) -> Int {
