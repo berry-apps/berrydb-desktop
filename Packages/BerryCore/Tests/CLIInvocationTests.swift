@@ -40,6 +40,7 @@ struct CLIInvocationTests {
     private func mysql(
         host: String = "mysql.internal.example",
         password: String? = "s3cret",
+        database: String = "appdb",
         tlsMode: TLSMode,
         caCertPath: String? = nil,
         clientCertPath: String? = nil,
@@ -49,7 +50,7 @@ struct CLIInvocationTests {
         ConnectionConfig(
             driver: .mysql, name: "my",
             host: host, port: 3306,
-            username: "app", password: password, database: "appdb",
+            username: "app", password: password, database: database,
             tlsMode: tlsMode, caCertPath: caCertPath,
             clientCertPath: clientCertPath, clientKeyPath: clientKeyPath,
             ssh: tunneled
@@ -73,7 +74,7 @@ struct CLIInvocationTests {
     func directEndpoint(executable: CLIExecutable) throws {
         let invocation = try SQLCLIImporter.invocation(
             for: executable, fileURL: file, config: postgres(),
-            tunnelLocalPort: nil, inheritedEnvironment: ["PGHOSTADDR": "10.9.9.9"], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["PGHOSTADDR": "10.9.9.9"], systemTrustRoots: noRoots
         )
         #expect(value(after: "-h", in: invocation.arguments) == "db.internal.example")
         #expect(value(after: "-p", in: invocation.arguments) == "5433")
@@ -84,7 +85,7 @@ struct CLIInvocationTests {
     func tunneledEndpoint(executable: CLIExecutable) throws {
         let invocation = try SQLCLIImporter.invocation(
             for: executable, fileURL: file, config: postgres(tunneled: true),
-            tunnelLocalPort: 61_234, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: 61_234, inheritedEnvironment: [:], systemTrustRoots: noRoots
         )
         #expect(value(after: "-h", in: invocation.arguments) == "db.internal.example")
         #expect(value(after: "-p", in: invocation.arguments) == "61234")
@@ -95,7 +96,7 @@ struct CLIInvocationTests {
     func tunneledEndpointWithoutPort() throws {
         let invocation = try SQLCLIImporter.invocation(
             for: .psql, fileURL: file, config: postgres(port: nil, tunneled: true),
-            tunnelLocalPort: 61_235, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: 61_235, inheritedEnvironment: [:], systemTrustRoots: noRoots
         )
         #expect(value(after: "-p", in: invocation.arguments) == "61235")
     }
@@ -157,7 +158,7 @@ struct CLIInvocationTests {
             tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
         )
         #expect(invocation.arguments.contains("--protocol=TCP"))
-        #expect(invocation.arguments.last == "appdb")
+        #expect(invocation.arguments.last == "--database=appdb")
     }
 
     @Test("Inherited MySQL client variables are removed, an inherited password included")
@@ -293,7 +294,7 @@ struct CLIInvocationTests {
             tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
         )
         #expect(invocation.arguments.first == "--no-defaults")
-        #expect(invocation.arguments.last == "appdb")
+        #expect(invocation.arguments.last == "--database=appdb")
     }
 
     @Test("mysql passwords, SSH secrets and the key passphrase travel in no argument", arguments: [MySQLClientFlavor.oracle, .mariaDB])
@@ -312,15 +313,54 @@ struct CLIInvocationTests {
         #expect(!invocation.environment.values.contains("key-pass"))
     }
 
-    @Test("A mysql client that could not be identified is not run")
-    func mysqlUnknownClientThrows() {
+    @Test(
+        "An unidentified mysql client runs with no TLS options when the profile does not require TLS",
+        arguments: [TLSMode.disable, .prefer]
+    )
+    func mysqlUnknownClientWithoutRequiredTLS(mode: TLSMode) throws {
+        let invocation = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file,
+            config: mysql(tlsMode: mode, caCertPath: "/certs/ca.pem", clientCertPath: "/certs/client.pem", clientKeyPath: "/certs/client.key"),
+            mysqlClient: nil,
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        #expect(Array(invocation.arguments.prefix(2)) == ["--no-defaults", "--protocol=TCP"])
+        #expect(tlsArguments(invocation.arguments).isEmpty)
+        #expect(invocation.environment["MYSQL_TEST_LOGIN_FILE"] == "/dev/null")
+        #expect(invocation.temporaryFiles.isEmpty)
+    }
+
+    @Test(
+        "An unidentified mysql client is not run when the profile requires TLS, and no roots are exported",
+        arguments: [TLSMode.require, .verifyCA, .verifyFull]
+    )
+    func mysqlUnknownClientThrows(mode: TLSMode) {
         #expect(throws: MySQLClientTLSError.unrecognizedClient) {
             try SQLCLIImporter.invocation(
-                for: .mysql, fileURL: file, config: mysql(tlsMode: .disable),
+                for: .mysql, fileURL: file, config: mysql(tlsMode: mode),
                 mysqlClient: nil,
                 tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
             )
         }
+    }
+
+    @Test(
+        "A database name that looks like an option stays the database name",
+        arguments: [(MySQLClientFlavor.oracle, "--ssl-mode=DISABLED"), (.mariaDB, "--skip-ssl")]
+    )
+    func mysqlDatabaseNameIsNotAnOption(flavor: MySQLClientFlavor, database: String) throws {
+        let invocation = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file,
+            config: mysql(database: database, tlsMode: .verifyFull, caCertPath: "/certs/ca.pem"),
+            mysqlClient: flavor,
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        #expect(!invocation.arguments.contains(database))
+        #expect(invocation.arguments.last == "--database=\(database)")
+        let expected = flavor == .oracle
+            ? ["--ssl-mode=VERIFY_IDENTITY", "--ssl-ca=/certs/ca.pem"]
+            : ["--ssl", "--ssl-verify-server-cert", "--ssl-ca=/certs/ca.pem"]
+        #expect(tlsArguments(invocation.arguments) == expected)
     }
 
     // MARK: - mysql TLS, MariaDB client
@@ -346,18 +386,36 @@ struct CLIInvocationTests {
     }
 
     @Test(
-        "MariaDB's client cannot honour require or verify-ca, so the run stops before any export",
-        arguments: [TLSMode.require, .verifyCA], [(false, nil), (true, nil), (false, "/certs/ca.pem"), (true, "/certs/ca.pem")] as [(Bool, String?)]
+        "MariaDB's client cannot honour require, so the run stops before any export",
+        arguments: [(false, nil), (true, nil), (false, "/certs/ca.pem"), (true, "/certs/ca.pem")] as [(Bool, String?)]
     )
-    func mariaDBRefusesModes(mode: TLSMode, endpoint: (tunneled: Bool, caCertPath: String?)) {
+    func mariaDBRefusesRequire(endpoint: (tunneled: Bool, caCertPath: String?)) {
         let (tunneled, caCertPath) = endpoint
-        #expect(throws: MySQLClientTLSError.modeUnsupportedByMariaDB(mode)) {
+        #expect(throws: MySQLClientTLSError.requireUnsupportedByMariaDB) {
             try SQLCLIImporter.invocation(
-                for: .mysql, fileURL: file, config: mysql(tlsMode: mode, caCertPath: caCertPath, tunneled: tunneled),
+                for: .mysql, fileURL: file, config: mysql(tlsMode: .require, caCertPath: caCertPath, tunneled: tunneled),
                 mysqlClient: .mariaDB,
                 tunnelLocalPort: tunneled ? 61_246 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
             )
         }
+    }
+
+    @Test("MariaDB's client under verify-ca checks the certificate, also through a tunnel", arguments: [false, true])
+    func mariaDBVerifyCA(tunneled: Bool) throws {
+        let custom = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file, config: mysql(tlsMode: .verifyCA, caCertPath: "/certs/ca.pem", tunneled: tunneled),
+            mysqlClient: .mariaDB,
+            tunnelLocalPort: tunneled ? 61_248 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+        )
+        #expect(tlsArguments(custom.arguments) == ["--ssl", "--ssl-verify-server-cert", "--ssl-ca=/certs/ca.pem"])
+
+        let system = try SQLCLIImporter.invocation(
+            for: .mysql, fileURL: file, config: mysql(tlsMode: .verifyCA, tunneled: tunneled),
+            mysqlClient: .mariaDB,
+            tunnelLocalPort: tunneled ? 61_249 : nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }
+        )
+        #expect(tlsArguments(system.arguments) == ["--ssl", "--ssl-verify-server-cert", "--ssl-ca=\(rootsFile.path)"])
+        #expect(system.temporaryFiles == [rootsFile])
     }
 
     @Test("MariaDB's client under verify-full checks the certificate and the host name")
@@ -408,7 +466,7 @@ struct CLIInvocationTests {
         let config = ConnectionConfig(driver: .sqlite, name: "lite", filePath: "/tmp/target.db")
         let invocation = try SQLCLIImporter.invocation(
             for: .sqlite3, fileURL: file, config: config,
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
         )
         #expect(invocation.arguments == ["/tmp/target.db"])
     }
@@ -417,7 +475,7 @@ struct CLIInvocationTests {
     func noSecretsInArguments(executable: CLIExecutable) throws {
         let invocation = try SQLCLIImporter.invocation(
             for: executable, fileURL: file, config: postgres(tunneled: true),
-            tunnelLocalPort: 61_237, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: 61_237, inheritedEnvironment: [:], systemTrustRoots: noRoots
         )
         for secret in ["s3cret", "ssh-pass", "key-pass"] {
             #expect(!invocation.arguments.contains { $0.contains(secret) })
@@ -439,7 +497,7 @@ struct CLIInvocationTests {
     func sslMode(mode: TLSMode, expected: String) throws {
         let invocation = try SQLCLIImporter.invocation(
             for: .psql, fileURL: file, config: postgres(tlsMode: mode),
-            tunnelLocalPort: nil, inheritedEnvironment: ["PGSSLMODE": "allow"], systemTrustRoots: { rootsFile }
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["PGSSLMODE": "allow"], systemTrustRoots: { rootsFile }
         )
         #expect(invocation.environment["PGSSLMODE"] == expected)
     }
@@ -448,7 +506,7 @@ struct CLIInvocationTests {
     func verifyCAWithCustomCA() throws {
         let invocation = try SQLCLIImporter.invocation(
             for: .psql, fileURL: file, config: postgres(tlsMode: .verifyCA, caCertPath: "/certs/ca.pem"),
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
         )
         #expect(invocation.environment["PGSSLMODE"] == "verify-ca")
         #expect(invocation.environment["PGSSLROOTCERT"] == "/certs/ca.pem")
@@ -458,7 +516,7 @@ struct CLIInvocationTests {
     func verifyCAWithSystemRoots() throws {
         let invocation = try SQLCLIImporter.invocation(
             for: .psql, fileURL: file, config: postgres(tlsMode: .verifyCA),
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }
         )
         #expect(invocation.environment["PGSSLMODE"] == "verify-ca")
         #expect(invocation.environment["PGSSLROOTCERT"] == rootsFile.path)
@@ -469,7 +527,7 @@ struct CLIInvocationTests {
     func verifyFullWithSystemRoots(executable: CLIExecutable) throws {
         let invocation = try SQLCLIImporter.invocation(
             for: executable, fileURL: file, config: postgres(tlsMode: .verifyFull),
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }
         )
         #expect(invocation.environment["PGSSLMODE"] == "verify-full")
         #expect(invocation.environment["PGSSLROOTCERT"] == rootsFile.path)
@@ -481,7 +539,7 @@ struct CLIInvocationTests {
         #expect(throws: KeychainTrustRoots.ExportError.self) {
             try SQLCLIImporter.invocation(
                 for: .psql, fileURL: file, config: postgres(tlsMode: .verifyFull),
-                tunnelLocalPort: nil, inheritedEnvironment: [:],
+                mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:],
                 systemTrustRoots: { throw KeychainTrustRoots.ExportError.noTrustedRoots }
             )
         }
@@ -497,7 +555,7 @@ struct CLIInvocationTests {
         ]
         let invocation = try SQLCLIImporter.invocation(
             for: .pg_restore, fileURL: file, config: postgres(password: nil),
-            tunnelLocalPort: nil, inheritedEnvironment: inherited, systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: inherited, systemTrustRoots: noRoots
         )
         #expect(invocation.environment.keys.filter { $0.hasPrefix("PG") }.sorted() == ["PGSSLMODE"])
         #expect(invocation.environment["PATH"] == "/usr/bin")
@@ -507,7 +565,7 @@ struct CLIInvocationTests {
     func noRootCertWithoutVerification(mode: TLSMode) throws {
         let invocation = try SQLCLIImporter.invocation(
             for: .psql, fileURL: file, config: postgres(tlsMode: mode, caCertPath: "/certs/ca.pem"),
-            tunnelLocalPort: nil, inheritedEnvironment: ["PGSSLROOTCERT": "/elsewhere/ca.pem"], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["PGSSLROOTCERT": "/elsewhere/ca.pem"], systemTrustRoots: noRoots
         )
         #expect(invocation.environment["PGSSLROOTCERT"] == nil)
     }
@@ -517,7 +575,7 @@ struct CLIInvocationTests {
         let withBoth = try SQLCLIImporter.invocation(
             for: .pg_restore, fileURL: file,
             config: postgres(tlsMode: .require, clientCertPath: "/certs/client.pem", clientKeyPath: "/certs/client.key"),
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
         )
         #expect(withBoth.environment["PGSSLCERT"] == "/certs/client.pem")
         #expect(withBoth.environment["PGSSLKEY"] == "/certs/client.key")
@@ -525,7 +583,7 @@ struct CLIInvocationTests {
         let certOnly = try SQLCLIImporter.invocation(
             for: .pg_restore, fileURL: file,
             config: postgres(tlsMode: .require, clientCertPath: "/certs/client.pem"),
-            tunnelLocalPort: nil, inheritedEnvironment: ["PGSSLCERT": "/elsewhere/c.pem", "PGSSLKEY": "/elsewhere/c.key"], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["PGSSLCERT": "/elsewhere/c.pem", "PGSSLKEY": "/elsewhere/c.key"], systemTrustRoots: noRoots
         )
         #expect(certOnly.environment["PGSSLCERT"] == nil)
         #expect(certOnly.environment["PGSSLKEY"] == nil)
@@ -533,7 +591,7 @@ struct CLIInvocationTests {
         let disabled = try SQLCLIImporter.invocation(
             for: .pg_restore, fileURL: file,
             config: postgres(tlsMode: .disable, clientCertPath: "/certs/client.pem", clientKeyPath: "/certs/client.key"),
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
         )
         #expect(disabled.environment["PGSSLCERT"] == nil)
         #expect(disabled.environment["PGSSLKEY"] == nil)
@@ -543,7 +601,7 @@ struct CLIInvocationTests {
     func pgRestoreOptions() throws {
         let invocation = try SQLCLIImporter.invocation(
             for: .pg_restore, fileURL: file, config: postgres(),
-            tunnelLocalPort: nil, inheritedEnvironment: ["LC_ALL": "de_DE.UTF-8"],
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["LC_ALL": "de_DE.UTF-8"],
             clean: true, skipOwnershipAndPrivileges: true, systemTrustRoots: noRoots
         )
         #expect(invocation.environment["LC_ALL"] == "C")
@@ -555,7 +613,7 @@ struct CLIInvocationTests {
     func keepsInheritedEnvironment() throws {
         let invocation = try SQLCLIImporter.invocation(
             for: .psql, fileURL: file, config: postgres(),
-            tunnelLocalPort: nil, inheritedEnvironment: ["PATH": "/usr/bin", "HOME": "/Users/test"], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["PATH": "/usr/bin", "HOME": "/Users/test"], systemTrustRoots: noRoots
         )
         #expect(invocation.environment["PATH"] == "/usr/bin")
         #expect(invocation.environment["HOME"] == "/Users/test")
@@ -599,5 +657,44 @@ struct MySQLClientFlavorTests {
     )
     func unrecognised(line: String) {
         #expect(MySQLClientFlavor(versionOutput: line) == nil)
+    }
+
+    /// Writes an executable script standing in for a mysql binary. It prints
+    /// `line` only when called with exactly `--no-defaults --version`, and
+    /// reads stdin to its end, so a detection that left stdin open would hang.
+    private func fakeClient(printing line: String) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let script = directory.appendingPathComponent("mysql")
+        try """
+        #!/bin/sh
+        cat > /dev/null
+        echo "noise on stderr" >&2
+        if [ "$#" -eq 2 ] && [ "$1" = "--no-defaults" ] && [ "$2" = "--version" ]; then
+          echo '\(line)'
+        fi
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        return script
+    }
+
+    @Test(
+        "detect runs the client with --no-defaults --version and reads its flavour",
+        arguments: [
+            ("mysql  Ver 8.4.13 for macos27.2 on arm64 (Homebrew)", MySQLClientFlavor.oracle),
+            ("mariadb from 11.4.14-MariaDB, client 15.2 for debian-linux-gnu (aarch64) using  EditLine wrapper", .mariaDB),
+        ]
+    )
+    func detect(line: String, flavor: MySQLClientFlavor) throws {
+        let script = try fakeClient(printing: line)
+        defer { try? FileManager.default.removeItem(at: script.deletingLastPathComponent()) }
+        #expect(try MySQLClientFlavor.detect(executable: script) == flavor)
+    }
+
+    @Test("detect returns nil for a client whose version line names neither flavour")
+    func detectUnknown() throws {
+        let script = try fakeClient(printing: "mysql  Ver 14.14 Distrib 5.7.44, for osx10.19 (x86_64) using  EditLine wrapper")
+        defer { try? FileManager.default.removeItem(at: script.deletingLastPathComponent()) }
+        #expect(try MySQLClientFlavor.detect(executable: script) == nil)
     }
 }

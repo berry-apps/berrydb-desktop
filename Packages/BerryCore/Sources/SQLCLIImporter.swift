@@ -61,11 +61,12 @@ public enum MySQLClientFlavor: Sendable, Equatable {
 
 /// Why a profile's TLS settings cannot be handed to the mysql client found.
 public enum MySQLClientTLSError: Error, Equatable, LocalizedError {
-    /// `mysql --version` named neither Oracle's MySQL 8.0 or later nor MariaDB's client.
+    /// `mysql --version` named neither Oracle's MySQL 8.0 or later nor
+    /// MariaDB's client, and the profile's mode requires TLS.
     case unrecognizedClient
     /// MariaDB's client cannot require TLS without verifying the server's
-    /// certificate and host name.
-    case modeUnsupportedByMariaDB(TLSMode)
+    /// certificate.
+    case requireUnsupportedByMariaDB
     /// MariaDB's client skips the host name check when it dials 127.0.0.1
     /// or ::1, as it does through an SSH tunnel.
     case hostCheckSkippedByMariaDB
@@ -73,15 +74,19 @@ public enum MySQLClientTLSError: Error, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unrecognizedClient:
-            "The mysql client found is not one whose TLS options are known (MySQL 8.0 or later, or MariaDB), so it cannot be made to follow the connection's TLS settings. Make a MySQL 8.0 or later client the first mysql found, or import without the command-line client."
-        case .modeUnsupportedByMariaDB(let mode):
-            "The mysql client found is MariaDB's, which cannot enforce the connection's \(mode == .verifyCA ? "verify-ca" : "require") TLS mode: it either falls back to an unencrypted connection or also checks the server's host name. \(Self.useOracleClient)"
+            "The mysql client found is not one whose TLS options are known (MySQL 8.0 or later, or MariaDB), so it cannot be made to enforce the connection's TLS mode, which requires TLS. Make a MySQL 8.0 or later client the first mysql found, or \(Self.withoutCLI)."
+        case .requireUnsupportedByMariaDB:
+            "The mysql client found is MariaDB's, which cannot enforce the connection's require TLS mode: it either falls back to an unencrypted connection or also verifies the server's certificate. \(Self.useOracleClient)"
         case .hostCheckSkippedByMariaDB:
             "The mysql client found is MariaDB's, which does not check the server's host name when it connects to 127.0.0.1 or ::1, as it does through an SSH tunnel, so it cannot enforce the connection's verify-full TLS mode. \(Self.useOracleClient)"
         }
     }
 
-    private static let useOracleClient = "Make the MySQL client the first mysql found (Homebrew's mysql-client formula is not linked, so a linked MariaDB is found first until `brew unlink mariadb`), or import without the command-line client."
+    private static let useOracleClient = "Make the MySQL client the first mysql found (Homebrew's mysql-client formula is not linked, so a linked MariaDB is found first until `brew unlink mariadb`), or \(withoutCLI)."
+
+    /// The Import SQL sheet's toggle for the command-line client. Its label
+    /// has no translation yet, so this is the text every user sees.
+    private static let withoutCLI = "turn off \"Use High-Performance CLI Engine (if installed)\" to import without the command-line client"
 }
 
 /// Arguments and environment for one run of a client tool.
@@ -298,7 +303,12 @@ public enum SQLCLIImporter {
             if let host, !host.isEmpty { args.append(contentsOf: ["-h", host]) }
             if let port, port > 0 { args.append(contentsOf: ["-P", "\(port)"]) }
             if let user, !user.isEmpty { args.append(contentsOf: ["-u", user]) }
-            if let database, !database.isEmpty { args.append(database) }
+            // Attached to its option, so a name starting with "--" cannot be
+            // read as another option: as a positional argument, a database
+            // named --ssl-mode=DISABLED turned TLS off in mysql 8.4.13 after
+            // --ssl-mode=VERIFY_CA, and --skip-ssl did so in the mariadb
+            // 11.8 client; as --database= both still verified.
+            if let database, !database.isEmpty { args.append("--database=\(database)") }
 
         case .sqlite3:
             if let database, !database.isEmpty { args.append(database) }
@@ -314,13 +324,14 @@ public enum SQLCLIImporter {
     /// `ps` shows to every local user. `systemTrustRoots` writes the
     /// keychain's trusted roots to a file; it runs only when the tool
     /// verifies the server without a CA file from the profile.
-    /// `mysqlClient` is the flavour of the mysql binary that will run, and
-    /// is required for `.mysql`.
+    /// `mysqlClient` is the flavour of the mysql binary that will run, nil
+    /// when it was not recognised; it has no default so that a `.mysql`
+    /// caller cannot leave it out by accident.
     static func invocation(
         for executable: CLIExecutable,
         fileURL: URL,
         config: ConnectionConfig,
-        mysqlClient: MySQLClientFlavor? = nil,
+        mysqlClient: MySQLClientFlavor?,
         tunnelLocalPort: Int?,
         inheritedEnvironment: [String: String],
         clean: Bool = false,
@@ -406,19 +417,26 @@ public enum SQLCLIImporter {
                 !$0.key.hasPrefix("MYSQL") && !$0.key.hasPrefix("LIBMYSQL") && !$0.key.hasPrefix("MARIADB")
             }
             environment["MYSQL_TEST_LOGIN_FILE"] = "/dev/null"
-            guard let mysqlClient else { throw MySQLClientTLSError.unrecognizedClient }
-            // Checked before the keychain's roots are exported, so a refused
-            // profile leaves no file behind.
-            leadingArguments += try mysqlTLSModeArguments(config, client: mysqlClient, dialedHost: effective.host)
-            let rootsFile: URL?
-            if config.tlsMode.verifiesCertificate, config.caCertPath == nil {
-                let file = try systemTrustRoots()
-                temporaryFiles.append(file)
-                rootsFile = file
-            } else {
-                rootsFile = nil
+            if let mysqlClient {
+                // Checked before the keychain's roots are exported, so a
+                // refused profile leaves no file behind.
+                leadingArguments += try mysqlTLSModeArguments(config, client: mysqlClient, dialedHost: effective.host)
+                let rootsFile: URL?
+                if config.tlsMode.verifiesCertificate, config.caCertPath == nil {
+                    let file = try systemTrustRoots()
+                    temporaryFiles.append(file)
+                    rootsFile = file
+                } else {
+                    rootsFile = nil
+                }
+                leadingArguments += mysqlTLSFileArguments(config, systemTrustRoots: rootsFile)
+            } else if config.tlsMode == .require || config.tlsMode.verifiesCertificate {
+                throw MySQLClientTLSError.unrecognizedClient
             }
-            leadingArguments += mysqlTLSFileArguments(config, systemTrustRoots: rootsFile)
+            // An unrecognised client, such as MySQL 5.7's, whose TLS options
+            // were not checked here, gets none. Under disable and prefer the
+            // profile promises no protection that the client's own defaults
+            // can take away, so it still runs; the other modes stop above.
             if let password = config.password, !password.isEmpty {
                 environment["MYSQL_PWD"] = password
             }
@@ -470,12 +488,21 @@ public enum SQLCLIImporter {
     /// --ssl-ca and the host name; --skip-ssl-verify-server-cert with
     /// --ssl-ca checked the chain in 10.11 but accepted a certificate from
     /// an untrusted CA in 11.4 and 11.8. So prefer and verify-full map
-    /// exactly, while require and verify-ca have no equivalent. One more
-    /// exception: Connector/C 3.4 skips the host name check when the host
-    /// is exactly 127.0.0.1 or ::1 (is_local_connection in
-    /// plugins/auth/my_auth.c at v3.4.5), and the 11.4 and 11.8 clients
-    /// dialing 127.0.0.1 accepted a certificate naming only another host.
-    /// Verify-full is refused for those hosts, which every tunnel dials.
+    /// exactly, while require has no equivalent. One more exception:
+    /// Connector/C 3.4 skips the host name check when the host is exactly
+    /// 127.0.0.1 or ::1 (is_local_connection in plugins/auth/my_auth.c at
+    /// v3.4.5), and the 11.4 and 11.8 clients dialing 127.0.0.1 accepted a
+    /// certificate naming only another host. Verify-full is refused for
+    /// those hosts, which every tunnel dials.
+    ///
+    /// Verify-ca uses the verify-full options, which are never weaker than
+    /// verify-ca and may be stricter. With --ssl-ca set, the 10.11, 11.4
+    /// and 11.8 clients rejected a certificate from another CA and a server
+    /// without TLS, on 127.0.0.1 and on another host. A certificate from the
+    /// trusted CA naming another host was accepted on 127.0.0.1 by 11.4 and
+    /// 11.8, which is verify-ca, and rejected everywhere else, so a
+    /// verify-ca profile whose certificate does not name the host it dials
+    /// fails with MariaDB's client, except 11.4 and later through a tunnel.
     /// https://dev.mysql.com/doc/refman/8.4/en/connection-options.html#option_general_ssl-mode
     /// https://mariadb.com/docs/server/clients-and-utilities/mariadb-client/mariadb-command-line-client
     static func mysqlTLSModeArguments(_ config: ConnectionConfig, client: MySQLClientFlavor, dialedHost: String?) throws -> [String] {
@@ -487,8 +514,10 @@ public enum SQLCLIImporter {
         case (.oracle, .verifyFull): return ["--ssl-mode=VERIFY_IDENTITY"]
         case (.mariaDB, .disable): return ["--skip-ssl"]
         case (.mariaDB, .prefer): return ["--ssl", "--skip-ssl-verify-server-cert"]
-        case (.mariaDB, .require), (.mariaDB, .verifyCA):
-            throw MySQLClientTLSError.modeUnsupportedByMariaDB(config.tlsMode)
+        case (.mariaDB, .require):
+            throw MySQLClientTLSError.requireUnsupportedByMariaDB
+        case (.mariaDB, .verifyCA):
+            return ["--ssl", "--ssl-verify-server-cert"]
         case (.mariaDB, .verifyFull):
             if dialedHost == "127.0.0.1" || dialedHost == "::1" {
                 throw MySQLClientTLSError.hostCheckSkippedByMariaDB
