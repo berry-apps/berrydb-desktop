@@ -41,6 +41,12 @@ final class MongoStubTransport: MongoTransport, @unchecked Sendable {
     }
 
     func send(_ data: Data) async throws {
+        // A real socket suspends on every round trip. Without a suspension
+        // point here, a cursor loop fed by this stub never gives up its
+        // pool thread: under LIBDISPATCH_COOPERATIVE_POOL_STRICT=1, which
+        // leaves one thread, cancelStopsAnInFlightGetMoreLoop never ended,
+        // and in a full CI run it keeps one of three threads until cancelled.
+        await Task.yield()
         let requestBody = try MongoOpMsg.decodeReply([UInt8](data))
         let handler = recordSent(requestBody)
         let replyBody = try handler(requestBody)
