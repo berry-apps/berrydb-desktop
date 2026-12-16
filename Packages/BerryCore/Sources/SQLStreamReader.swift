@@ -16,7 +16,9 @@ public struct SQLStreamStatement: Sendable, Equatable {
 public enum SQLStreamError: Error, LocalizedError, Sendable, Equatable {
     case invalidEncoding(byteOffset: Int)
     /// `COPY … FROM stdin`, whose rows follow in the script for the client
-    /// to send through the COPY protocol rather than as SQL.
+    /// to send through the COPY protocol rather than as SQL. pg_dump writes
+    /// table data this way unless run with `--inserts` or `--column-inserts`
+    /// (https://www.postgresql.org/docs/current/app-pgdump.html).
     case copyFromStandardInput(lineNumber: Int)
     /// A psql meta-command other than the ones a plain pg_dump brackets
     /// its output with.
@@ -667,7 +669,8 @@ struct SQLScriptSplitter {
                 if let conforming = Self.standardConformingStringsSetting(of: sql) {
                     standardConformingStrings = conforming
                 }
-                if Self.isCopyFromStandardInput(sql) {
+                postgresWords.endWord()
+                if postgresWords.isCopyFromStandardInput {
                     throw SQLStreamError.copyFromStandardInput(lineNumber: statementLine)
                 }
             }
@@ -684,15 +687,6 @@ struct SQLScriptSplitter {
             throw SQLStreamError.invalidEncoding(byteOffset: statementOffset + (MySQLBinaryLiterals.firstInvalidUTF8Index(bytes) ?? 0))
         }
         output.append(SQLStreamStatement(sql: sql, lineNumber: statementLine, byteOffset: statementOffset))
-    }
-
-    /// Whether `sql` is `COPY … FROM STDIN`, which pg_dump writes for table
-    /// data unless run with `--inserts` or `--column-inserts`
-    /// (https://www.postgresql.org/docs/current/app-pgdump.html).
-    static func isCopyFromStandardInput(_ sql: String) -> Bool {
-        guard sql.utf8.count > 4, sql.prefix(4).lowercased() == "copy",
-              sql.dropFirst(4).first?.isWhitespace == true else { return false }
-        return sql.range(of: #"\bfrom\s+stdin\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// The value a `SET standard_conforming_strings` statement chooses, in
@@ -847,11 +841,14 @@ struct MySQLSQLMode {
 /// counts up, END counts down and CASE counts up inside a BEGIN. psql ends
 /// a statement at `;` only at depth 0, which keeps a `BEGIN ATOMIC … END`
 /// body (https://www.postgresql.org/docs/current/sql-createfunction.html)
-/// in its CREATE statement. Fed only the bytes the splitter reads outside
-/// strings, comments and dollar quotes.
+/// in its CREATE statement. The same words tell psql whether a statement
+/// is `COPY … FROM STDIN` (`psqlscan_is_copy_from_stdin`), so a quoted file
+/// name or a query in parentheses cannot look like one. Fed only the bytes
+/// the splitter reads outside strings, comments and dollar quotes.
 struct PostgresStatementWords {
     /// For each of the statement's first identifiers, the first letter of
-    /// CREATE, OR, REPLACE, FUNCTION or PROCEDURE, and 0 for any other word.
+    /// CREATE, OR, REPLACE, FUNCTION or PROCEDURE in lower case, of COPY,
+    /// FROM, STDIN or STDOUT in upper case, and 0 for any other word.
     private var initials: [UInt8] = []
     private var parenDepth = 0
     private(set) var beginDepth = 0
@@ -860,8 +857,9 @@ struct PostgresStatementWords {
     private var word: [UInt8]? = nil
     private var wordLength = 0
     private var inToken = false
-    /// Set once the first words rule out a routine, after which nothing
-    /// read can change the outcome; it spares a long INSERT the per-byte work.
+    /// Set once the first words rule out both a routine and COPY, after
+    /// which nothing read can change either; it spares a long INSERT the
+    /// per-byte work.
     private var isSettled = false
 
     /// psql's lexer records this many identifiers (`init_idents` in
@@ -904,11 +902,12 @@ struct PostgresStatementWords {
         if initials.count < Self.recordedCount {
             switch text {
             case "create", "or", "replace", "function", "procedure": initials.append(word[0])
+            case "copy", "from", "stdin", "stdout": initials.append(word[0] & ~0x20)
             default: initials.append(0)
             }
         }
         guard isCreateRoutine else {
-            isSettled = !couldBeCreateRoutine
+            isSettled = !couldBeCreateRoutine && (initial(0) != UInt8(ascii: "C") || initials.count == Self.recordedCount)
             return
         }
         switch text {
@@ -930,6 +929,14 @@ struct PostgresStatementWords {
             && (initial(1) == f || initial(1) == p
                 || (initial(1) == UInt8(ascii: "o") && initial(2) == UInt8(ascii: "r")
                     && (initial(3) == f || initial(3) == p)))
+    }
+
+    /// `psqlscan_is_copy_from_stdin`: COPY, then FROM within the recorded
+    /// words, then STDIN or STDOUT right after it.
+    var isCopyFromStandardInput: Bool {
+        guard initial(0) == UInt8(ascii: "C") else { return false }
+        guard let from = (1..<(Self.recordedCount - 1)).first(where: { initial($0) == UInt8(ascii: "F") }) else { return false }
+        return initial(from + 1) == UInt8(ascii: "S")
     }
 
     /// Whether the words still to come could make `isCreateRoutine` true.

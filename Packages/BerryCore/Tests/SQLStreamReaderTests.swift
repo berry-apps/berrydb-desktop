@@ -307,9 +307,28 @@ struct SQLStreamReaderTests {
         await #expect(throws: SQLStreamError.psqlCommand("connect", lineNumber: 2)) {
             _ = try await Self.split(Data(script.utf8), syntax: .postgres, chunkSize: 4)
         }
-        #expect(!SQLScriptSplitter.isCopyFromStandardInput("COPY t TO STDOUT"))
-        #expect(!SQLScriptSplitter.isCopyFromStandardInput("COPYRIGHT FROM stdin"))
-        #expect(SQLScriptSplitter.isCopyFromStandardInput("copy t from STDIN with (format csv)"))
+    }
+
+    /// psql 18 tells COPY FROM STDIN from its first unquoted words outside
+    /// parentheses, and so does the reader; STDOUT after FROM is read as
+    /// STDIN, as the server's grammar does not tell them apart.
+    @Test("Only COPY … FROM stdin in the statement's own words is refused")
+    func copyFromStdinIsReadFromWords() async throws {
+        let script = "COPY t FROM '/x/from stdin.csv';\nCOPY (SELECT 'from stdin') TO STDOUT;\n"
+            + "COPY t TO STDOUT;\nCOPYRIGHT FROM stdin;\nCOPY \"from\" FROM 'f';\n"
+        for chunkSize in [1, 3, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .postgres, chunkSize: chunkSize)
+            #expect(statements.count == 5)
+        }
+        for (script, line) in [
+            ("SELECT 1;\ncopy t from STDIN with (format csv);\n", 2),
+            ("COPY BINARY s.t (a, b) FROM stdin;", 1),
+            ("COPY t FROM STDOUT", 1),
+        ] {
+            await #expect(throws: SQLStreamError.copyFromStandardInput(lineNumber: line)) {
+                _ = try await Self.split(Data(script.utf8), syntax: .postgres, chunkSize: 2)
+            }
+        }
     }
 
     // MARK: - SQLite syntax
