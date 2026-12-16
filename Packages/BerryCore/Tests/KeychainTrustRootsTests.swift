@@ -12,10 +12,19 @@ struct KeychainTrustRootsTests {
         #expect(KeychainTrustRoots.decision(for: []) == .trusted)
     }
 
-    @Test("A root trusted for SSL, or for every policy, is trusted", arguments: [SecTrustSettingsResult.trustRoot, .trustAsRoot])
-    func sslTrust(result: SecTrustSettingsResult) {
-        #expect(KeychainTrustRoots.decision(for: [Entry(policy: .ssl, isConditional: false, result: result)]) == .trusted)
-        #expect(KeychainTrustRoots.decision(for: [Entry(policy: .any, isConditional: false, result: result)]) == .trusted)
+    @Test("A root trusted for SSL, or for every policy, is trusted")
+    func sslTrust() {
+        #expect(KeychainTrustRoots.decision(for: [Entry(policy: .ssl, isConditional: false, result: .trustRoot)]) == .trusted)
+        #expect(KeychainTrustRoots.decision(for: [Entry(policy: .any, isConditional: false, result: .trustRoot)]) == .trusted)
+    }
+
+    @Test("Trust for a non-root certificate is not exported, since OpenSSL would not use it as an anchor")
+    func trustAsRootIgnored() {
+        #expect(KeychainTrustRoots.decision(for: [Entry(policy: .ssl, isConditional: false, result: .trustAsRoot)]) == .unspecified)
+        #expect(KeychainTrustRoots.decision(for: [Entry(policy: .any, isConditional: false, result: .trustAsRoot)]) == .unspecified)
+        let candidates = [KeychainTrustRoots.Candidate(der: Self.added, isSystemAnchor: false)]
+        let trustedAsRoot = Self.lookup([Self.added: [.user: Self.settings(.trustAsRoot)]])
+        #expect(KeychainTrustRoots.trustedRoots(candidates, lookup: trustedAsRoot).isEmpty)
     }
 
     @Test("Trust for another policy only, such as S/MIME, does not count for SSL")

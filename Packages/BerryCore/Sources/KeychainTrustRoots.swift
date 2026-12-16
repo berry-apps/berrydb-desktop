@@ -51,13 +51,20 @@ public enum KeychainTrustRoots {
     /// TLS in any form rejects the certificate, and only an unconditional
     /// trust accepts it, so the exported set is never wider than what the
     /// keychain trusts for every TLS connection.
+    ///
+    /// TrustAsRoot counts as no trust. SecTrustSettings.h allows it only on
+    /// non-root (not self-signed) certificates, and OpenSSL uses a
+    /// non-self-signed certificate from the CA file as an anchor only with
+    /// X509_V_FLAG_PARTIAL_CHAIN (X509_VERIFY_PARAM_set_flags(3)), which
+    /// libpq never sets: src/interfaces/libpq/fe-secure-openssl.c in
+    /// PostgreSQL 19.0 has no reference to it. psql and pg_restore would
+    /// therefore still reject a server whose chain ends at such a
+    /// certificate.
     static func decision(for entries: [SettingsEntry]) -> Decision {
         if entries.isEmpty { return .trusted }
         let tls = entries.filter { $0.policy != .other }
         if tls.contains(where: { $0.result == .deny }) { return .denied }
-        let trusts = tls.contains {
-            !$0.isConditional && ($0.result == .trustRoot || $0.result == .trustAsRoot)
-        }
+        let trusts = tls.contains { !$0.isConditional && $0.result == .trustRoot }
         return trusts ? .trusted : .unspecified
     }
 
