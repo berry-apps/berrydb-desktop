@@ -86,7 +86,10 @@ public enum KeychainTrustRoots {
     /// its owner only, and returns its URL. The caller removes the file once
     /// the tool that reads it has exited.
     public static func writePEMFile(in directory: URL) throws -> URL {
-        let certificates = trustedCertificates()
+        try writePEMFile(in: directory, certificates: trustedCertificates())
+    }
+
+    static func writePEMFile(in directory: URL, certificates: [Data]) throws -> URL {
         guard !certificates.isEmpty else { throw ExportError.noTrustedRoots }
         let pem = certificates.map(pemBlock).joined()
         let url = directory.appendingPathComponent("berrydb-trust-roots-\(UUID().uuidString).pem")
@@ -100,42 +103,73 @@ public enum KeychainTrustRoots {
         return url
     }
 
+    /// A certificate the export considers, as DER bytes.
+    struct Candidate: Equatable {
+        let der: Data
+        /// One of the roots SecTrustCopyAnchorCertificates returns.
+        let isSystemAnchor: Bool
+    }
+
+    /// What SecTrustSettingsCopyTrustSettings returned for one certificate
+    /// in one domain.
+    struct DomainLookup {
+        let status: OSStatus
+        let settings: CFArray?
+    }
+
     private static func trustedCertificates() -> [Data] {
         var anchors: CFArray?
         let systemAnchors = SecTrustCopyAnchorCertificates(&anchors) == errSecSuccess
             ? (anchors as? [SecCertificate]) ?? []
             : []
-        var candidates = systemAnchors.map { ($0, true) }
+        var found = systemAnchors.map { ($0, true) }
         for domain in [SecTrustSettingsDomain.admin, .user] {
             var certificates: CFArray?
             if SecTrustSettingsCopyCertificates(domain, &certificates) == errSecSuccess {
-                candidates += ((certificates as? [SecCertificate]) ?? []).map { ($0, false) }
+                found += ((certificates as? [SecCertificate]) ?? []).map { ($0, false) }
             }
         }
 
-        // System anchors come first, so a keychain copy of a system root is
-        // skipped and the root keeps its anchor default.
+        var byDER: [Data: SecCertificate] = [:]
+        let candidates = found.map { certificate, isSystemAnchor in
+            let der = SecCertificateCopyData(certificate) as Data
+            if byDER[der] == nil { byDER[der] = certificate }
+            return Candidate(der: der, isSystemAnchor: isSystemAnchor)
+        }
+        return trustedRoots(candidates) { der, domain in
+            guard let certificate = byDER[der] else { return DomainLookup(status: errSecItemNotFound, settings: nil) }
+            var raw: CFArray?
+            let status = SecTrustSettingsCopyTrustSettings(certificate, domain, &raw)
+            return DomainLookup(status: status, settings: raw)
+        }
+    }
+
+    /// The candidates whose trust settings accept them for TLS, in order.
+    /// System anchors come first, so a keychain copy of a system root is
+    /// skipped and the root keeps its anchor default.
+    static func trustedRoots(
+        _ candidates: [Candidate],
+        lookup: (Data, SecTrustSettingsDomain) -> DomainLookup
+    ) -> [Data] {
         var seen = Set<Data>()
         var trusted: [Data] = []
-        for (certificate, isSystemAnchor) in candidates {
-            let der = SecCertificateCopyData(certificate) as Data
-            guard seen.insert(der).inserted else { continue }
+        for candidate in candidates {
+            guard seen.insert(candidate.der).inserted else { continue }
             if isTrustedForSSL(
-                isSystemAnchor: isSystemAnchor,
-                user: settings(of: certificate, in: .user),
-                admin: settings(of: certificate, in: .admin),
-                system: settings(of: certificate, in: .system)
+                isSystemAnchor: candidate.isSystemAnchor,
+                user: settings(from: lookup(candidate.der, .user)),
+                admin: settings(from: lookup(candidate.der, .admin)),
+                system: settings(from: lookup(candidate.der, .system))
             ) {
-                trusted.append(der)
+                trusted.append(candidate.der)
             }
         }
         return trusted
     }
 
-    private static func settings(of certificate: SecCertificate, in domain: SecTrustSettingsDomain) -> [SettingsEntry]? {
-        var raw: CFArray?
-        guard SecTrustSettingsCopyTrustSettings(certificate, domain, &raw) == errSecSuccess else { return nil }
-        guard let array = raw as? [Any] else { return [unreadable] }
+    static func settings(from lookup: DomainLookup) -> [SettingsEntry]? {
+        guard lookup.status == errSecSuccess else { return nil }
+        guard let array = lookup.settings as? [Any] else { return [unreadable] }
         return entries(from: array)
     }
 

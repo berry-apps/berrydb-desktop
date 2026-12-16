@@ -108,27 +108,66 @@ struct KeychainTrustRootsTests {
         #expect(KeychainTrustRoots.decision(for: notADictionary) == .denied)
     }
 
-    @Test("The exported file holds only certificates and is readable by its owner alone")
+    @Test("The exported file holds the given certificates and is readable by its owner alone")
     func exportedFile() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("KeychainTrustRootsTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        let file = try KeychainTrustRoots.writePEMFile(in: directory)
+        // Any bytes do: the file only wraps them in PEM armour.
+        let certificates = [Data(repeating: 0xA5, count: 100), Data([0x30, 0x03, 0x02, 0x01, 0x01])]
+        let file = try KeychainTrustRoots.writePEMFile(in: directory, certificates: certificates)
         let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
 
         let pem = try String(contentsOf: file, encoding: .utf8)
         let blocks = pem.components(separatedBy: "-----END CERTIFICATE-----\n").filter { !$0.isEmpty }
-        // The macOS system root store holds over a hundred anchors.
-        #expect(blocks.count > 100)
-        for block in blocks {
+        let decoded = try blocks.map { block in
             let body = block
                 .replacingOccurrences(of: "-----BEGIN CERTIFICATE-----\n", with: "")
                 .replacingOccurrences(of: "\n", with: "")
-            let der = try #require(Data(base64Encoded: body))
-            #expect(SecCertificateCreateWithData(nil, der as CFData) != nil)
+            return try #require(Data(base64Encoded: body))
         }
+        #expect(decoded == certificates)
+    }
+
+    @Test("No certificates is an error, not an empty file")
+    func emptyExportThrows() {
+        #expect(throws: KeychainTrustRoots.ExportError.self) {
+            try KeychainTrustRoots.writePEMFile(in: FileManager.default.temporaryDirectory, certificates: [])
+        }
+    }
+
+    private static let anchor = Data([0x01])
+    private static let added = Data([0x02])
+
+    private static func lookup(
+        _ table: [Data: [SecTrustSettingsDomain: KeychainTrustRoots.DomainLookup]]
+    ) -> (Data, SecTrustSettingsDomain) -> KeychainTrustRoots.DomainLookup {
+        { der, domain in
+            table[der]?[domain] ?? KeychainTrustRoots.DomainLookup(status: errSecItemNotFound, settings: nil)
+        }
+    }
+
+    private static func settings(_ result: SecTrustSettingsResult) -> KeychainTrustRoots.DomainLookup {
+        KeychainTrustRoots.DomainLookup(
+            status: errSecSuccess,
+            settings: [[kSecTrustSettingsResult as String: NSNumber(value: result.rawValue)]] as CFArray
+        )
+    }
+
+    @Test("A system anchor without settings is exported once; an added certificate needs trust")
+    func exportsAnchorsAndTrustedAdditions() {
+        let candidates = [
+            KeychainTrustRoots.Candidate(der: Self.anchor, isSystemAnchor: true),
+            KeychainTrustRoots.Candidate(der: Self.anchor, isSystemAnchor: false),
+            KeychainTrustRoots.Candidate(der: Self.added, isSystemAnchor: false),
+        ]
+        #expect(KeychainTrustRoots.trustedRoots(candidates, lookup: Self.lookup([:])) == [Self.anchor])
+        let trusted = Self.lookup([Self.added: [.user: Self.settings(.trustRoot)]])
+        #expect(KeychainTrustRoots.trustedRoots(candidates, lookup: trusted) == [Self.anchor, Self.added])
+        let denied = Self.lookup([Self.anchor: [.admin: Self.settings(.deny)]])
+        #expect(KeychainTrustRoots.trustedRoots(candidates, lookup: denied).isEmpty)
     }
 }
