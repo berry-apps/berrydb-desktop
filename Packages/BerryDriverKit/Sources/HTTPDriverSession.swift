@@ -56,14 +56,21 @@ public final class HTTPDriverSession: Sendable {
 /// Evaluates `trust` on server-trust challenges from the driver's endpoint
 /// and leaves every other challenge, such as one from a redirect target, to
 /// the default handling.
+///
+/// Hosts are compared in lower case: URLSession reports a challenge for
+/// `https://LOCALHOST/` with the host `localhost` (observed on macOS 27.2),
+/// and an exact match would hand a profile host with an upper-case letter
+/// to the default handling, which trusts the system roots instead of the
+/// CA file.
 final class ServerTrustDelegate: NSObject, URLSessionDelegate, Sendable {
     let trust: ServerTrust
+    /// The endpoint's host, lower case.
     let host: String
     let port: Int
 
     init(trust: ServerTrust, host: String, port: Int) {
         self.trust = trust
-        self.host = host
+        self.host = host.lowercased()
         self.port = port
     }
 
@@ -74,7 +81,7 @@ final class ServerTrustDelegate: NSObject, URLSessionDelegate, Sendable {
     ) {
         let space = challenge.protectionSpace
         guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              space.host == host, space.port == port,
+              space.host.lowercased() == host, space.port == port,
               let serverTrust = space.serverTrust
         else {
             completionHandler(.performDefaultHandling, nil)

@@ -190,6 +190,45 @@ struct HTTPDriverSessionTests {
         #expect(try await status(ca) == 200)
         #expect(try await status(other) == nil)
     }
+
+    /// URLSession reports the challenge's host in lower case whatever case
+    /// the URL spells it in, so the delegate has to match it regardless.
+    @Test("A host spelled in upper case still trusts only the CA file")
+    func mixedCaseHostUsesCAFile() async throws {
+        let ca = try TestCertificateAuthority()
+        let other = try TestCertificateAuthority()
+        defer { ca.remove(); other.remove() }
+        func status(_ issuer: TestCertificateAuthority) async throws -> Int? {
+            let leaf = try issuer.issue("localhost", subjectAltName: "DNS:localhost")
+            let server = try TestTLSServer(certPath: leaf.certPath, keyPath: leaf.keyPath, http: true)
+            defer { server.stop() }
+            let endpoint = try #require(URL(string: "https://LOCALHOST:\(server.port)/"))
+            let config = ConnectionConfig(
+                driver: .elasticsearch, name: "es", host: "LOCALHOST", port: server.port, tlsMode: .verifyFull, caCertPath: ca.caPath
+            )
+            let session = try HTTPDriverSession(config: config, endpoint: endpoint)
+            let response = try? await session.data(for: URLRequest(url: endpoint)).1
+            return (response as? HTTPURLResponse)?.statusCode
+        }
+        #expect(try await status(ca) == 200)
+        #expect(try await status(other) == nil)
+    }
+
+    @Test("A challenge matches the endpoint's host in any case")
+    func challengeHostIgnoresCase() throws {
+        let ca = try TestCertificateAuthority()
+        defer { ca.remove() }
+        let config = ConnectionConfig(
+            driver: .elasticsearch, name: "es", host: "Search.Example.Test", port: 9200, tlsMode: .verifyFull, caCertPath: ca.caPath
+        )
+        let endpoint = try #require(URL(string: "https://Search.Example.Test:9200"))
+        let delegate = try #require(
+            try HTTPDriverSession(config: config, endpoint: endpoint).urlSession.delegate as? ServerTrustDelegate
+        )
+        let leaf = try ca.issue("leaf", subjectAltName: "DNS:search.example.test")
+        let trust = try TestCertificateAuthority.serverTrust(leafPath: leaf.certPath, dialedHost: "search.example.test")
+        #expect(answer(delegate, host: "search.example.test", port: 9200, trust: trust).disposition == .useCredential)
+    }
 }
 
 private final class Outcome: @unchecked Sendable {
