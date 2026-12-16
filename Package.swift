@@ -581,9 +581,11 @@ let package = Package(
             // metadata connection from a real server.
             // BerryTunnel: a session's client tool invocation is checked
             // against a real SSH tunnel.
+            // BerryDriverRedis: TLS through a real SSH tunnel is checked for
+            // the key-value driver too.
             dependencies: [
                 "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
-                "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverTestKit", "BerryTunnel",
+                "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverRedis", "BerryDriverTestKit", "BerryTunnel",
             ],
             path: "Packages/BerryCore/Tests"
         ),

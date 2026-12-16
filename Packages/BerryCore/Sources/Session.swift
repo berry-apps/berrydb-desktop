@@ -105,8 +105,13 @@ public actor ConnectionManager {
     public static let shared = ConnectionManager()
 
     private var sessions: [UUID: Session] = [:]
+    /// Where SSH host keys are trusted on first use; nil is the app's own
+    /// `known_hosts`, looked up when a tunnel opens.
+    private let knownHosts: KnownHostsStore?
 
-    public init() {}
+    public init(knownHosts: KnownHostsStore? = nil) {
+        self.knownHosts = knownHosts
+    }
 
  /// Test connection: tunnel (if any) → connect → ping → close;
     /// reports the first failing step through the thrown DriverError.
@@ -235,7 +240,9 @@ public actor ConnectionManager {
             throw DriverError.connectionFailed("Missing host")
         }
         let targetPort = config.port ?? defaultPort(for: config.driver)
-        let tunnel = try await SSHTunnel.open(ssh, targetHost: targetHost, targetPort: targetPort)
+        let tunnel = try await SSHTunnel.open(
+            ssh, targetHost: targetHost, targetPort: targetPort, knownHosts: knownHosts ?? .standard()
+        )
         return (config.throughTunnel(localPort: tunnel.localPort), tunnel)
     }
 

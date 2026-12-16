@@ -1,0 +1,104 @@
+# TLS servers behind an SSH bastion, for the suite that checks a profile
+# with SSH and Verify certificate verifies the server's own name
+# (TLSThroughSSHTunnelTests). Only the bastion is published.
+# Usage:
+#   sh Tests/docker/tls-tunnel/make-certs.sh <certs-directory>
+#   BERRYDB_TLS_CERTS=<certs-directory> docker compose -p berrydb-it-tlsname \
+#     -f Tests/docker/tls-tunnel/compose.yml up -d --wait
+#   BERRYDB_TEST_TLS_SSH=127.0.0.1:27341:berry:berrypass \
+#   BERRYDB_TEST_TLS_CA=<certs-directory>/ca.pem \
+#   swift test --filter TLSThroughSSHTunnelTests
+#   docker compose -p berrydb-it-tlsname -f Tests/docker/tls-tunnel/compose.yml down -v
+#
+# Each server is also reachable from the bastion as <service>-alias, a name
+# its certificate does not list.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: berry
+      POSTGRES_PASSWORD: berrypass
+      POSTGRES_DB: berrydb_test
+    volumes:
+      - ${BERRYDB_TLS_CERTS:?set BERRYDB_TLS_CERTS}:/certs:ro
+    # PostgreSQL refuses a key file readable by others, so the entrypoint
+    # copies it to a postgres-owned 0600 file first.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        install -o postgres -g postgres -m 0600 /certs/postgres.key /var/lib/postgresql/server.key &&
+        install -o postgres -g postgres -m 0644 /certs/postgres.pem /var/lib/postgresql/server.pem &&
+        exec docker-entrypoint.sh postgres -c ssl=on
+        -c ssl_cert_file=/var/lib/postgresql/server.pem
+        -c ssl_key_file=/var/lib/postgresql/server.key
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U berry -d berrydb_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      tls-net:
+        aliases: [postgres-alias]
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: berrypass
+      MYSQL_DATABASE: berrydb_test
+    volumes:
+      - ${BERRYDB_TLS_CERTS:?set BERRYDB_TLS_CERTS}:/certs:ro
+    command:
+      - --ssl-ca=/certs/ca.pem
+      - --ssl-cert=/certs/mysql.pem
+      - --ssl-key=/certs/mysql.key
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-pberrypass"]
+      interval: 2s
+      timeout: 3s
+      retries: 40
+    networks:
+      tls-net:
+        aliases: [mysql-alias]
+
+  valkey:
+    image: valkey/valkey:8
+    volumes:
+      - ${BERRYDB_TLS_CERTS:?set BERRYDB_TLS_CERTS}:/certs:ro
+    command:
+      - valkey-server
+      - --port
+      - "0"
+      - --tls-port
+      - "6379"
+      - --tls-cert-file
+      - /certs/valkey.pem
+      - --tls-key-file
+      - /certs/valkey.key
+      - --tls-ca-cert-file
+      - /certs/ca.pem
+      - --tls-auth-clients
+      - "no"
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli --tls --cacert /certs/ca.pem --sni valkey -h valkey ping | grep -q PONG"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks:
+      tls-net:
+        aliases: [valkey-alias]
+
+  sshd:
+    image: lscr.io/linuxserver/openssh-server:latest
+    ports: ["127.0.0.1:27341:2222"]
+    environment:
+      PASSWORD_ACCESS: "true"
+      USER_NAME: berry
+      USER_PASSWORD: berrypass
+      DOCKER_MODS: linuxserver/mods:openssh-server-ssh-tunnel
+    networks:
+      - tls-net
+
+networks:
+  tls-net:
+    driver: bridge
