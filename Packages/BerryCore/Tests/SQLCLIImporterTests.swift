@@ -41,7 +41,7 @@ struct SQLCLIImporterTests {
             user: nil
         )
         
-        #expect(args == ["/tmp/target.db"])
+        #expect(args == ["-bail", "/tmp/target.db"])
     }
 
     @Test("Builds correct pg_restore arguments")

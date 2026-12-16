@@ -46,7 +46,8 @@ public struct Session: Sendable, Identifiable {
         mysqlClient: MySQLClientFlavor?,
         inheritedEnvironment: [String: String],
         clean: Bool = false,
-        skipOwnershipAndPrivileges: Bool = false
+        skipOwnershipAndPrivileges: Bool = false,
+        scriptOptions: CLIScriptOptions = CLIScriptOptions()
     ) throws -> CLIInvocation {
         try cliInvocation(
             for: executable,
@@ -55,6 +56,7 @@ public struct Session: Sendable, Identifiable {
             inheritedEnvironment: inheritedEnvironment,
             clean: clean,
             skipOwnershipAndPrivileges: skipOwnershipAndPrivileges,
+            scriptOptions: scriptOptions,
             systemTrustRoots: { try KeychainTrustRoots.writePEMFile(in: FileManager.default.temporaryDirectory) }
         )
     }
@@ -69,6 +71,7 @@ public struct Session: Sendable, Identifiable {
         inheritedEnvironment: [String: String],
         clean: Bool = false,
         skipOwnershipAndPrivileges: Bool = false,
+        scriptOptions: CLIScriptOptions = CLIScriptOptions(),
         systemTrustRoots: () throws -> URL
     ) throws -> CLIInvocation {
         try SQLCLIImporter.invocation(
@@ -80,6 +83,7 @@ public struct Session: Sendable, Identifiable {
             inheritedEnvironment: inheritedEnvironment,
             clean: clean,
             skipOwnershipAndPrivileges: skipOwnershipAndPrivileges,
+            scriptOptions: scriptOptions,
             systemTrustRoots: systemTrustRoots
         )
     }

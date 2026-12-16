@@ -147,6 +147,7 @@ public struct ImportSQLSheet: View {
 
     private func runCLIImport(fileURL: URL, executable: CLIExecutable, exeURL: URL) async throws {
         let session = session
+        let scriptOptions = CLIScriptOptions(stopOnError: options.stopOnError, singleTransaction: options.wrapInTransaction)
         try await Task.detached {
             // Off the main actor: exporting the keychain's roots reads every
             // trusted certificate, and identifying the mysql client runs it.
@@ -155,14 +156,22 @@ public struct ImportSQLSheet: View {
                 for: executable,
                 fileURL: fileURL,
                 mysqlClient: mysqlClient,
-                inheritedEnvironment: ProcessInfo.processInfo.environment
+                inheritedEnvironment: ProcessInfo.processInfo.environment,
+                scriptOptions: scriptOptions
             )
             defer { invocation.removeTemporaryFiles() }
             let process = Process()
             process.executableURL = exeURL
             process.arguments = invocation.arguments
             process.environment = invocation.environment
-            process.standardOutput = FileHandle.nullDevice
+
+            // Only a psql run that continues past errors prints the line
+            // scriptFailure reads, and its query results go to /dev/null.
+            // Every other run prints query results the import does not
+            // read, which can be as large as the script.
+            let readsOutput = executable == .psql && !scriptOptions.psqlStopsOnError
+            let outputPipe = Pipe()
+            process.standardOutput = readsOutput ? outputPipe : FileHandle.nullDevice
 
             let errorPipe = Pipe()
             process.standardError = errorPipe
@@ -177,26 +186,31 @@ public struct ImportSQLSheet: View {
             }
             defer { try? stdinFileHandle?.close() }
 
-            // Concurrently drain stderr to prevent pipe buffer deadlock (>64KB output)
+            // Concurrently drain both pipes to prevent pipe buffer deadlock (>64KB output)
             let errorReadTask = Task.detached {
                 errorPipe.fileHandleForReading.readDataToEndOfFile()
+            }
+            let outputReadTask = Task.detached {
+                readsOutput ? outputPipe.fileHandleForReading.readDataToEndOfFile() : Data()
             }
 
             try process.run()
             process.waitUntilExit()
 
             let errorData = await errorReadTask.value
+            let outputData = await outputReadTask.value
 
-            if process.terminationStatus != 0 {
-                let errorText = String(data: errorData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let failure = SQLCLIImporter.scriptFailure(
+                for: executable,
+                scriptOptions: scriptOptions,
+                terminationStatus: process.terminationStatus,
+                standardOutput: String(decoding: outputData, as: UTF8.self),
+                standardError: String(decoding: errorData, as: UTF8.self)
+            ) {
                 throw NSError(
                     domain: "SQLCLIImporter",
                     code: Int(process.terminationStatus),
-                    userInfo: [
-                        NSLocalizedDescriptionKey: (errorText?.isEmpty == false)
-                            ? errorText!
-                            : "CLI exited with status code \(process.terminationStatus)"
-                    ]
+                    userInfo: [NSLocalizedDescriptionKey: failure]
                 )
             }
         }.value

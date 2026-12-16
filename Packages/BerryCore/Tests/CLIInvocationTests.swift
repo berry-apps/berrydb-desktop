@@ -468,7 +468,7 @@ struct CLIInvocationTests {
             for: .sqlite3, fileURL: file, config: config,
             mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
         )
-        #expect(invocation.arguments == ["/tmp/target.db"])
+        #expect(invocation.arguments == ["-bail", "/tmp/target.db"])
     }
 
     @Test("Passwords and SSH secrets travel in no argument", arguments: [CLIExecutable.psql, .pg_restore])
