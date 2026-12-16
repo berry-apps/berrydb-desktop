@@ -36,10 +36,14 @@ public struct Session: Sendable, Identifiable {
     /// Arguments and environment for a client tool that works on this
     /// session's database: it dials the session's tunnel when there is one
     /// and verifies the server as the driver does. The caller runs the tool
-    /// and then calls `removeTemporaryFiles()` on the result.
+    /// and then calls `removeTemporaryFiles()` on the result. `mysqlClient`
+    /// is the result of `MySQLClientFlavor.detect(executable:)` for `.mysql`
+    /// and nil for the other tools; it has no default so that a `.mysql`
+    /// caller cannot leave it out by accident.
     public func cliInvocation(
         for executable: CLIExecutable,
         fileURL: URL,
+        mysqlClient: MySQLClientFlavor?,
         inheritedEnvironment: [String: String],
         clean: Bool = false,
         skipOwnershipAndPrivileges: Bool = false
@@ -48,6 +52,7 @@ public struct Session: Sendable, Identifiable {
             for: executable,
             fileURL: fileURL,
             config: config,
+            mysqlClient: mysqlClient,
             tunnelLocalPort: tunnel?.localPort,
             inheritedEnvironment: inheritedEnvironment,
             clean: clean,

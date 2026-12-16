@@ -17,6 +17,78 @@ public enum CLIExecutable: Sendable {
     }
 }
 
+/// Which client a `mysql` binary is. The app does not ship one, and
+/// Homebrew's mariadb formula links its client as `mysql` too, so either can
+/// be found. They take different TLS options: Oracle's has --ssl-mode,
+/// MariaDB's has --ssl and --ssl-verify-server-cert.
+/// https://dev.mysql.com/doc/refman/8.4/en/connection-options.html
+/// https://mariadb.com/docs/server/clients-and-utilities/mariadb-client/mariadb-command-line-client
+public enum MySQLClientFlavor: Sendable, Equatable {
+    case oracle
+    case mariaDB
+
+    /// Reads the line `mysql --version` prints. MariaDB clients name
+    /// themselves, as in "mysql  Ver 15.1 Distrib 10.11.20-MariaDB" and
+    /// "mariadb from 11.4.14-MariaDB, client 15.2". Oracle's 8.0 and later
+    /// print "Ver 8.4.13 for ..."; 5.7 printed "Ver 14.14 Distrib 5.7.44"
+    /// and is not recognised, since its options were not checked here.
+    public init?(versionOutput: String) {
+        if versionOutput.contains("-MariaDB") {
+            self = .mariaDB
+            return
+        }
+        guard let match = versionOutput.firstMatch(of: /\bVer (\d+)\.\d+\.\d+/),
+              let major = Int(match.1), major >= 8 else { return nil }
+        self = .oracle
+    }
+
+    /// Runs `executable --version` and reads its output; nil when the
+    /// output names neither client.
+    public static func detect(executable: URL) throws -> MySQLClientFlavor? {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["--no-defaults", "--version"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return MySQLClientFlavor(versionOutput: String(decoding: data, as: UTF8.self))
+    }
+}
+
+/// Why a profile's TLS settings cannot be handed to the mysql client found.
+public enum MySQLClientTLSError: Error, Equatable, LocalizedError {
+    /// `mysql --version` named neither Oracle's MySQL 8.0 or later nor
+    /// MariaDB's client, and the profile's mode requires TLS.
+    case unrecognizedClient
+    /// MariaDB's client cannot require TLS without verifying the server's
+    /// certificate.
+    case requireUnsupportedByMariaDB
+    /// MariaDB's client skips the host name check when it dials 127.0.0.1
+    /// or ::1, as it does through an SSH tunnel.
+    case hostCheckSkippedByMariaDB
+
+    public var errorDescription: String? {
+        switch self {
+        case .unrecognizedClient:
+            "The mysql client found is not one whose TLS options are known (MySQL 8.0 or later, or MariaDB), so it cannot be made to enforce the connection's TLS mode, which requires TLS. Make a MySQL 8.0 or later client the first mysql found, or \(Self.withoutCLI)."
+        case .requireUnsupportedByMariaDB:
+            "The mysql client found is MariaDB's, which cannot enforce the connection's require TLS mode: it either falls back to an unencrypted connection or also verifies the server's certificate. \(Self.useOracleClient)"
+        case .hostCheckSkippedByMariaDB:
+            "The mysql client found is MariaDB's, which does not check the server's host name when it connects to 127.0.0.1 or ::1, as it does through an SSH tunnel, so it cannot enforce the connection's verify-full TLS mode. \(Self.useOracleClient)"
+        }
+    }
+
+    private static let useOracleClient = "Make the MySQL client the first mysql found (Homebrew's mysql-client formula is not linked, so a linked MariaDB is found first until `brew unlink mariadb`), or \(withoutCLI)."
+
+    /// The Import SQL sheet's toggle for the command-line client. Its label
+    /// has no translation yet, so this is the text every user sees.
+    private static let withoutCLI = "turn off \"Use High-Performance CLI Engine (if installed)\" to import without the command-line client"
+}
+
 /// Arguments and environment for one run of a client tool.
 public struct CLIInvocation: Sendable, Equatable {
     public let arguments: [String]
@@ -231,7 +303,12 @@ public enum SQLCLIImporter {
             if let host, !host.isEmpty { args.append(contentsOf: ["-h", host]) }
             if let port, port > 0 { args.append(contentsOf: ["-P", "\(port)"]) }
             if let user, !user.isEmpty { args.append(contentsOf: ["-u", user]) }
-            if let database, !database.isEmpty { args.append(database) }
+            // Attached to its option, so a name starting with "--" cannot be
+            // read as another option: as a positional argument, a database
+            // named --ssl-mode=DISABLED turned TLS off in mysql 8.4.13 after
+            // --ssl-mode=VERIFY_CA, and --skip-ssl did so in the mariadb
+            // 11.8 client; as --database= both still verified.
+            if let database, !database.isEmpty { args.append("--database=\(database)") }
 
         case .sqlite3:
             if let database, !database.isEmpty { args.append(database) }
@@ -245,12 +322,16 @@ public enum SQLCLIImporter {
     /// end of the session's SSH tunnel, nil when the session has none.
     /// Passwords go into the environment, never into an argument, which
     /// `ps` shows to every local user. `systemTrustRoots` writes the
-    /// keychain's trusted roots to a file; it runs only when libpq verifies
-    /// the server without a CA file from the profile.
+    /// keychain's trusted roots to a file; it runs only when the tool
+    /// verifies the server without a CA file from the profile.
+    /// `mysqlClient` is the flavour of the mysql binary that will run, nil
+    /// when it was not recognised; it has no default so that a `.mysql`
+    /// caller cannot leave it out by accident.
     static func invocation(
         for executable: CLIExecutable,
         fileURL: URL,
         config: ConnectionConfig,
+        mysqlClient: MySQLClientFlavor?,
         tunnelLocalPort: Int?,
         inheritedEnvironment: [String: String],
         clean: Bool = false,
@@ -260,6 +341,7 @@ public enum SQLCLIImporter {
         let effective = config.throughTunnel(localPort: tunnelLocalPort)
         var environment = inheritedEnvironment
         var temporaryFiles: [URL] = []
+        var leadingArguments: [String] = []
         let host: String?
         switch executable {
         case .psql, .pg_restore:
@@ -306,12 +388,55 @@ public enum SQLCLIImporter {
                 environment["LC_ALL"] = "C"
             }
         case .mysql:
-            // 127.0.0.1 rather than localhost: the mysql client reads
-            // localhost as its Unix socket and would bypass the tunnel.
+            // The driver always dials TCP, and a tunnel listens on
+            // 127.0.0.1. Without --protocol=TCP the client reads the host
+            // localhost as its Unix socket.
             // https://dev.mysql.com/doc/refman/8.4/en/connecting.html
-            // The profile's TLS settings are not passed to mysql; it runs
-            // with the client's own defaults.
             host = effective.host
+            // Option files can set a protocol, a CA directory loaded next
+            // to --ssl-ca, or a TLS server name, so none is read: with a
+            // ~/.my.cnf [client] group setting host, mysql 8.4.13 dialed
+            // that host when no -h was given, and with --no-defaults it did
+            // not. --no-defaults must come first. The login path file is
+            // still read under --no-defaults: one created by
+            // mysql_config_editor with a host redirected mysql 8.4.13, and
+            // MYSQL_TEST_LOGIN_FILE=/dev/null stopped it. The variable is
+            // used instead of --no-login-paths, which the MySQL 8.0 manual
+            // does not list among the option-file options.
+            // https://dev.mysql.com/doc/refman/8.4/en/option-file-options.html
+            // https://dev.mysql.com/doc/refman/8.0/en/option-file-options.html
+            leadingArguments = ["--no-defaults", "--protocol=TCP"]
+            // Every inherited client variable is removed, as for libpq:
+            // MYSQL_HOST and MYSQL_TCP_PORT redirect the client,
+            // LIBMYSQL_ENABLE_CLEARTEXT_PLUGIN lets it send the password in
+            // clear, LIBMYSQL_PLUGINS loads plugins, and an inherited
+            // MYSQL_PWD would log in with a password the profile does not
+            // hold.
+            // https://dev.mysql.com/doc/refman/8.4/en/environment-variables.html
+            environment = environment.filter {
+                !$0.key.hasPrefix("MYSQL") && !$0.key.hasPrefix("LIBMYSQL") && !$0.key.hasPrefix("MARIADB")
+            }
+            environment["MYSQL_TEST_LOGIN_FILE"] = "/dev/null"
+            if let mysqlClient {
+                // Checked before the keychain's roots are exported, so a
+                // refused profile leaves no file behind.
+                leadingArguments += try mysqlTLSModeArguments(config, client: mysqlClient, dialedHost: effective.host)
+                let rootsFile: URL?
+                if config.tlsMode.verifiesCertificate, config.caCertPath == nil {
+                    let file = try systemTrustRoots()
+                    temporaryFiles.append(file)
+                    rootsFile = file
+                } else {
+                    rootsFile = nil
+                }
+                leadingArguments += mysqlTLSFileArguments(config, systemTrustRoots: rootsFile)
+            } else if config.tlsMode == .require || config.tlsMode.verifiesCertificate {
+                throw MySQLClientTLSError.unrecognizedClient
+            }
+            // An unrecognised client, such as MySQL 5.7's, whose TLS options
+            // were not checked here, gets none. Under disable and prefer the
+            // profile promises no protection that the client's own defaults
+            // can take away, so it still runs; the other modes stop above.
             if let password = config.password, !password.isEmpty {
                 environment["MYSQL_PWD"] = password
             }
@@ -328,7 +453,106 @@ public enum SQLCLIImporter {
             clean: clean,
             skipOwnershipAndPrivileges: skipOwnershipAndPrivileges
         )
-        return CLIInvocation(arguments: arguments, environment: environment, temporaryFiles: temporaryFiles)
+        return CLIInvocation(arguments: leadingArguments + arguments, environment: environment, temporaryFiles: temporaryFiles)
+    }
+
+    /// mysql options that select TLS and how the server is verified,
+    /// matching the driver's TLS handling for the profile. Throws when
+    /// MariaDB's client cannot enforce the profile's mode.
+    ///
+    /// Through a tunnel the client dials 127.0.0.1. Oracle's client checks
+    /// the host name against the host it dials: it passes `-h` to
+    /// X509_VERIFY_PARAM_set1_ip_asc or set1_host, and --tls-sni-servername
+    /// only sets the TLS server name (sql-common/client.cc and
+    /// vio/viosslfactories.cc at mysql-8.4.7). With mysql 8.4.13,
+    /// VERIFY_IDENTITY against an IP host and a certificate for one DNS name
+    /// failed with --tls-sni-servername set to that name. The driver checks
+    /// the same address: with an IP host MySQLNIO 1.9.1 passes no server
+    /// name, and swift-nio-ssl 2.37.2 then matches the certificate against
+    /// the peer's IP address (NIOSSLHandler.validateHostname). So under
+    /// verify-full through a tunnel both accept only a certificate that
+    /// lists 127.0.0.1: through an SSH tunnel to MySQL 8.4.13, the driver
+    /// and mysql 8.4.13 both rejected a certificate naming only the
+    /// server's DNS name and both accepted one that also listed
+    /// IP:127.0.0.1.
+    ///
+    /// The driver negotiates TLS only when the server offers it, in every
+    /// mode (MySQLConnectionHandler in MySQLNIO 1.9.1). The client is held
+    /// to the profile instead: REQUIRED and the verifying modes fail against
+    /// a server without TLS.
+    ///
+    /// MariaDB's client has no mode option. Checked with the clients of the
+    /// mariadb 10.11.20, 11.4.14 and 11.8.10 images against MySQL 8.4.13:
+    /// --ssl falls back to plain text when the server has no TLS;
+    /// --ssl-verify-server-cert fails then, and checks the chain against
+    /// --ssl-ca and the host name; --skip-ssl-verify-server-cert with
+    /// --ssl-ca checked the chain in 10.11 but accepted a certificate from
+    /// an untrusted CA in 11.4 and 11.8. So prefer and verify-full map
+    /// exactly, while require has no equivalent. One more exception:
+    /// Connector/C 3.4 skips the host name check when the host is exactly
+    /// 127.0.0.1 or ::1 (is_local_connection in plugins/auth/my_auth.c at
+    /// v3.4.5), and the 11.4 and 11.8 clients dialing 127.0.0.1 accepted a
+    /// certificate naming only another host. Verify-full is refused for
+    /// those hosts, which every tunnel dials.
+    ///
+    /// Verify-ca uses the verify-full options, which are never weaker than
+    /// verify-ca and may be stricter. With --ssl-ca set, the 10.11, 11.4
+    /// and 11.8 clients rejected a certificate from another CA and a server
+    /// without TLS, on 127.0.0.1 and on another host. A certificate from the
+    /// trusted CA naming another host was accepted on 127.0.0.1 by 11.4 and
+    /// 11.8, which is verify-ca, and rejected everywhere else, so a
+    /// verify-ca profile whose certificate does not name the host it dials
+    /// fails with MariaDB's client, except 11.4 and later through a tunnel.
+    /// Against a MariaDB 11.4 server, whose self-signed certificate the
+    /// 11.4 and 11.8 clients accepted under --ssl-verify-server-cert alone,
+    /// both rejected it once --ssl-ca named another CA, on 127.0.0.1 and by
+    /// host name, so that fallback does not apply here.
+    /// https://dev.mysql.com/doc/refman/8.4/en/connection-options.html#option_general_ssl-mode
+    /// https://mariadb.com/docs/server/clients-and-utilities/mariadb-client/mariadb-command-line-client
+    static func mysqlTLSModeArguments(_ config: ConnectionConfig, client: MySQLClientFlavor, dialedHost: String?) throws -> [String] {
+        switch (client, config.tlsMode) {
+        case (.oracle, .disable): return ["--ssl-mode=DISABLED"]
+        case (.oracle, .prefer): return ["--ssl-mode=PREFERRED"]
+        case (.oracle, .require): return ["--ssl-mode=REQUIRED"]
+        case (.oracle, .verifyCA): return ["--ssl-mode=VERIFY_CA"]
+        case (.oracle, .verifyFull): return ["--ssl-mode=VERIFY_IDENTITY"]
+        case (.mariaDB, .disable): return ["--skip-ssl"]
+        case (.mariaDB, .prefer): return ["--ssl", "--skip-ssl-verify-server-cert"]
+        case (.mariaDB, .require):
+            throw MySQLClientTLSError.requireUnsupportedByMariaDB
+        case (.mariaDB, .verifyCA):
+            return ["--ssl", "--ssl-verify-server-cert"]
+        case (.mariaDB, .verifyFull):
+            if dialedHost == "127.0.0.1" || dialedHost == "::1" {
+                throw MySQLClientTLSError.hostCheckSkippedByMariaDB
+            }
+            return ["--ssl", "--ssl-verify-server-cert"]
+        }
+    }
+
+    /// The CA file and client identity for mysql, which both clients take
+    /// under the same option names. A CA file is passed only in the
+    /// verifying modes. Oracle's client then loads that file alone; without
+    /// one it would fall back to OpenSSL's compiled-in locations
+    /// (vio/viosslfactories.cc at mysql-8.4.7). `systemTrustRoots` is the
+    /// keychain's roots exported to a file, set when the profile verifies
+    /// the server without a CA file of its own.
+    static func mysqlTLSFileArguments(_ config: ConnectionConfig, systemTrustRoots: URL?) -> [String] {
+        var arguments: [String] = []
+        if config.tlsMode.verifiesCertificate, let caFile = config.caCertPath ?? systemTrustRoots?.path {
+            arguments.append("--ssl-ca=\(caFile)")
+        }
+        // Same condition as the driver's client identity: both files set and
+        // TLS not disabled. No key passphrase is passed: Oracle's client asks
+        // for one on a terminal, which the app does not have, and the driver
+        // loads the key without a passphrase too.
+        // https://dev.mysql.com/doc/refman/8.4/en/connection-options.html#option_general_ssl-key
+        if config.tlsMode != .disable,
+           let cert = config.clientCertPath, !cert.isEmpty,
+           let key = config.clientKeyPath, !key.isEmpty {
+            arguments += ["--ssl-cert=\(cert)", "--ssl-key=\(key)"]
+        }
+        return arguments
     }
 
     /// libpq settings matching the driver's TLS handling for the profile.

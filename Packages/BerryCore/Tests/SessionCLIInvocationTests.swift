@@ -35,7 +35,7 @@ struct SessionCLIInvocationTests {
             username: "app", database: "appdb", tlsMode: .verifyFull
         )
         let invocation = try session(config: config, connection: connection, tunnel: nil)
-            .cliInvocation(for: .psql, fileURL: file, inheritedEnvironment: [:])
+            .cliInvocation(for: .psql, fileURL: file, mysqlClient: nil, inheritedEnvironment: [:])
 
         let rootsPath = try #require(invocation.environment["PGSSLROOTCERT"])
         #expect(invocation.temporaryFiles.map(\.path) == [rootsPath])
@@ -79,7 +79,7 @@ struct SessionCLIInvocationTests {
         defer { try? FileManager.default.removeItem(at: script) }
 
         let invocation = try session(config: config, connection: connection, tunnel: tunnel)
-            .cliInvocation(for: .psql, fileURL: script, inheritedEnvironment: ProcessInfo.processInfo.environment)
+            .cliInvocation(for: .psql, fileURL: script, mysqlClient: nil, inheritedEnvironment: ProcessInfo.processInfo.environment)
         #expect(value(after: "-p", in: invocation.arguments) == String(tunnel.localPort))
         #expect(value(after: "-h", in: invocation.arguments) == "postgres16")
         #expect(invocation.environment["PGHOSTADDR"] == "127.0.0.1")

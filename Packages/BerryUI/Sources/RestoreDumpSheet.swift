@@ -191,6 +191,7 @@ public struct RestoreDumpSheet: View {
             let invocation = try session.cliInvocation(
                 for: .pg_restore,
                 fileURL: fileURL,
+                mysqlClient: nil,
                 inheritedEnvironment: ProcessInfo.processInfo.environment,
                 clean: clean,
                 skipOwnershipAndPrivileges: skipOwnershipAndPrivileges

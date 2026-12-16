@@ -87,7 +87,7 @@ struct SQLCLIImporterTests {
         #expect(args.contains("3306"))
         #expect(args.contains("-u"))
         #expect(args.contains("root"))
-        #expect(args.contains("mysqldb"))
+        #expect(args.last == "--database=mysqldb")
     }
 
     @Test("Finds local sqlite3 executable on system")
