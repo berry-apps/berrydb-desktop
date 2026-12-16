@@ -97,7 +97,7 @@ struct PostgresClientIdentityTests {
         #expect(detail.contains("passphrase"))
     }
 
-    @Test("A readable client certificate and key load into every TLS mode", arguments: tlsModes)
+    @Test("A readable client certificate and key attach, and every TLS mode builds a configuration", arguments: tlsModes)
     func validIdentityLoads(mode: TLSMode) throws {
         let ca = try TestCertificateAuthority()
         defer { ca.remove() }
@@ -110,7 +110,7 @@ struct PostgresClientIdentityTests {
         #expect(tls.privateKey != nil)
     }
 
-    @Test("Without a client identity TLS carries no certificate", arguments: tlsModes)
+    @Test("Without a client identity nothing attaches, and every TLS mode builds a configuration", arguments: tlsModes)
     func noIdentity(mode: TLSMode) throws {
         let config = config(mode, cert: nil, key: nil)
         _ = try PostgresDriverConnection.connectionConfiguration(for: config)
