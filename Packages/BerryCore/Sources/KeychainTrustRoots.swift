@@ -9,13 +9,14 @@ import Security
 /// Security framework (swift-nio-ssl 2.37.2). libpq links OpenSSL instead,
 /// and sslrootcert=system calls SSL_CTX_set_default_verify_paths
 /// (src/interfaces/libpq/fe-secure-openssl.c in PostgreSQL 19.0), which
-/// reads CAs from the OPENSSLDIR compiled into libcrypto. The bundled
-/// libcrypto is whichever OpenSSL scripts/build-pg-tools.sh resolved, the
-/// one FreeTDS's libsybdb links or OPENSSL_PREFIX, so its OPENSSLDIR is that
-/// build's configure-time setting: a Homebrew keg points it at an etc
-/// directory under the build machine's Homebrew prefix, as `openssl version
-/// -d` of the keg prints. Another Mac need not have that directory, and it
-/// never holds a CA the user added to the keychain.
+/// reads CAs from the OPENSSLDIR compiled into libcrypto. scripts/make_app.sh
+/// embeds an unmodified copy of a Homebrew libcrypto, the one FreeTDS's
+/// libsybdb links, which scripts/build-pg-tools.sh also builds libpq
+/// against unless OPENSSL_PREFIX overrides it. Its OPENSSLDIR is therefore
+/// whatever that OpenSSL was configured with on the build machine: a
+/// Homebrew keg points it at an etc directory under the Homebrew prefix, as
+/// the keg's `openssl version -d` prints. Another Mac need not have that
+/// directory, and it never holds a CA the user added to the keychain.
 ///
 /// The file carries the root certificates that the user, admin and system
 /// trust settings accept for every TLS connection at the time it is
@@ -23,14 +24,15 @@ import Security
 /// Security framework applies when it evaluates a chain: OpenSSL accepts
 /// any chain to a listed root that passes its own checks. Apple's
 /// Certificate Transparency requirement
-/// (https://support.apple.com/en-us/103214) and cut-off dates after which
-/// certificates under some system roots stop validating
+/// (https://support.apple.com/en-us/103214) and the rule that certificates
+/// issued after a cut-off date under some system roots no longer validate
 /// (https://support.apple.com/en-us/121668) are not enforced, and trust
 /// settings limited to one application, host name or key usage are left
 /// out rather than carried over. psql and pg_restore can therefore accept
-/// a server certificate the driver rejects. Running SecTrust on the
-/// server's chain first is not possible here: the chain is only known
-/// inside the tool's own TLS handshake.
+/// a server certificate the driver rejects. A SecTrust check of the
+/// server's chain before launching the tool is not done: it would need a
+/// separate connection, whose handshake is not the one psql verifies, and
+/// it could not be tested without real trust settings.
 public enum KeychainTrustRoots {
     public enum ExportError: Error, LocalizedError {
         case noTrustedRoots
@@ -198,8 +200,9 @@ public enum KeychainTrustRoots {
     /// settings at all returns it too: tsCopyTrustSettings in
     /// OSX/libsecurity_keychain/lib/SecTrustSettings.cpp of
     /// https://github.com/apple-oss-distributions/Security turns
-    /// errSecNoTrustSettings into errSecItemNotFound. Any other failure leaves the domain's settings unknown,
-    /// and they may hold a deny, so the certificate is treated as denied.
+    /// errSecNoTrustSettings into errSecItemNotFound. Any other failure
+    /// leaves the domain's settings unknown, and they may hold a deny, so
+    /// the certificate is treated as denied.
     static func settings(from lookup: DomainLookup) -> [SettingsEntry]? {
         if lookup.status == errSecItemNotFound { return nil }
         guard lookup.status == errSecSuccess else { return [unreadable] }
