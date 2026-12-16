@@ -117,13 +117,33 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         return tls
     }
 
- /// Mutual TLS: attach the client certificate chain + key when both
-    /// paths are set. Applies to every TLS mode except `disable`.
+    /// Mutual TLS: attach the client certificate chain + key when both
+    /// paths are set. Applies to every TLS mode except `disable`. A file
+    /// that cannot be read or parsed fails the connection with its path and
+    /// the reason, instead of connecting without the identity the profile
+    /// asks for.
     static func applyClientIdentity(_ tls: inout TLSConfiguration, config: ConnectionConfig) throws {
         guard let certPath = config.clientCertPath, !certPath.isEmpty,
               let keyPath = config.clientKeyPath, !keyPath.isEmpty else { return }
-        tls.certificateChain = try NIOSSLCertificate.fromPEMFile(certPath).map { .certificate($0) }
-        tls.privateKey = .privateKey(try NIOSSLPrivateKey(file: keyPath, format: .pem))
+        let certPEM = try ClientIdentityFile.read(certPath, role: .certificate)
+        let chain: [NIOSSLCertificate]
+        do {
+            chain = try NIOSSLCertificate.fromPEMBytes(certPEM)
+        } catch {
+            throw ClientIdentityFile.unparsable(certPath, role: .certificate, pem: certPEM, error: error)
+        }
+        guard !chain.isEmpty else {
+            throw ClientIdentityFile.unparsable(certPath, role: .certificate, pem: certPEM, error: nil)
+        }
+        let keyPEM = try ClientIdentityFile.read(keyPath, role: .key)
+        let key: NIOSSLPrivateKey
+        do {
+            key = try NIOSSLPrivateKey(bytes: keyPEM, format: .pem)
+        } catch {
+            throw ClientIdentityFile.unparsable(keyPath, role: .key, pem: keyPEM, error: error)
+        }
+        tls.certificateChain = chain.map { .certificate($0) }
+        tls.privateKey = .privateKey(key)
     }
 
     /// What PostgresNIO dials and how it secures the connection. It dials
