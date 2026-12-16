@@ -52,6 +52,22 @@ struct RedisTunnelSocketTLSTests {
         return outcome
     }
 
+    /// The driver itself, through valkey-swift, over the socket: the stub
+    /// completes the handshake and then closes, so the connect itself
+    /// fails later on its ping and is not awaited.
+    @Test("valkey-swift completes TLS with the profile's host over the tunnel's socket")
+    func driverHandshakesOverSocket() async throws {
+        let ca = try TestCertificateAuthority()
+        defer { ca.remove() }
+        let leaf = try ca.issue("server", subjectAltName: "DNS:cache.example.test")
+        let server = try await TLSStubServer(certPath: leaf.certPath, keyPath: leaf.keyPath, prelude: .none)
+        let config = tunneled(server, caCertPath: ca.caPath)
+        let connecting = Task { _ = try? await RedisConnection(config: config) }
+        defer { connecting.cancel() }
+        #expect(try await server.nextHandshakeCompleted())
+        await server.stop()
+    }
+
     @Test("Through a tunnel the driver dials the tunnel's socket")
     func dialsTunnelSocket() {
         let config = ConnectionConfig(driver: .redis, name: "redis", host: "cache.example.test", port: 6379, tlsMode: .verifyFull)
