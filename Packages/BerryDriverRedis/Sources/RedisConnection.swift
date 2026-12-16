@@ -29,7 +29,7 @@ public actor RedisConnection: KeyValueConnection {
         }
 
         let client = ValkeyClient(
-            .hostname(config.host ?? "127.0.0.1", port: config.port ?? 6379),
+            Self.serverAddress(for: config),
             configuration: configuration,
             logger: logger
         )
@@ -52,13 +52,20 @@ public actor RedisConnection: KeyValueConnection {
         }
     }
 
+    /// Through an SSH tunnel the tunnel's Unix domain socket, not its TCP
+    /// port: `ConnectionConfig.tunnelSocketPath` says why.
+    static func serverAddress(for config: ConnectionConfig) -> ValkeyServerAddress {
+        if let socketPath = config.tunnelSocketPath { return .unixDomainSocket(path: socketPath) }
+        return .hostname(config.host ?? "127.0.0.1", port: config.port ?? 6379)
+    }
+
     /// TLS is on or off, not a spectrum: the Redis protocol has no
     /// Postgres-style "try TLS, fall back to plaintext on the same
     /// connection" step, so every mode but `.disable` enables TLS with full
     /// verification, against the system roots or, in a verifying mode, the
     /// profile's CA file. Client certificates are not wired in. The server
     /// name is the profile's host, also through an SSH tunnel where the
-    /// client dials 127.0.0.1; valkey-swift 1.4.0 passes it to
+    /// client dials the tunnel's socket; valkey-swift 1.4.0 passes it to
     /// `NIOSSLClientHandler` for SNI and the certificate check
     /// (ValkeyConnection.swift). Since the name is always checked, an IP
     /// host through a tunnel fails here instead of in the background
