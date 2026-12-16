@@ -468,7 +468,7 @@ struct CLIInvocationTests {
             for: .sqlite3, fileURL: file, config: config,
             mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
         )
-        #expect(invocation.arguments == ["/tmp/target.db"])
+        #expect(invocation.arguments == ["-bail", "/tmp/target.db"])
     }
 
     @Test("Passwords and SSH secrets travel in no argument", arguments: [CLIExecutable.psql, .pg_restore])
@@ -607,6 +607,16 @@ struct CLIInvocationTests {
         #expect(invocation.environment["LC_ALL"] == "C")
         #expect(invocation.arguments.contains("--clean"))
         #expect(invocation.arguments.contains("--no-owner"))
+    }
+
+    @Test("psql runs in the C locale so its own error lines stay untranslated")
+    func psqlRunsInCLocale() throws {
+        let invocation = try SQLCLIImporter.invocation(
+            for: .psql, fileURL: file, config: postgres(),
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["LC_ALL": "fr_FR.UTF-8"],
+            scriptOptions: CLIScriptOptions(stopOnError: false), systemTrustRoots: noRoots
+        )
+        #expect(invocation.environment["LC_ALL"] == "C")
     }
 
     @Test("Unrelated inherited variables are kept")

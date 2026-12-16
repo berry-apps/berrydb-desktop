@@ -113,7 +113,7 @@ struct RestoreAndSQLToolsIntegrationTests {
             database: "/tmp/test.db",
             user: nil
         )
-        #expect(sqliteArgs == ["/tmp/test.db"])
+        #expect(sqliteArgs == ["-bail", "/tmp/test.db"])
 
         let pgRestoreArgs = SQLCLIImporter.buildArguments(
             for: .pg_restore,

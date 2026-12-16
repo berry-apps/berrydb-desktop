@@ -15,6 +15,12 @@ public struct ImportSQLOptions: Sendable, Equatable {
         self.useCLIIfAvailable = useCLIIfAvailable
         self.wrapInTransaction = wrapInTransaction
     }
+
+    /// How a command-line client runs the script, so it stops and rolls
+    /// back as the in-process import does with the same options.
+    var cliScriptOptions: CLIScriptOptions {
+        CLIScriptOptions(stopOnError: stopOnError, singleTransaction: wrapInTransaction)
+    }
 }
 
 public struct ImportSQLSheet: View {
@@ -63,7 +69,7 @@ public struct ImportSQLSheet: View {
                 Toggle(L("Stop on first error"), isOn: $options.stopOnError)
                 Toggle(L("Wrap in single transaction"), isOn: $options.wrapInTransaction)
 
-                if let client = cliClient, let size = fileSize, size > 500 * 1024 * 1024 {
+                if let client = cliClient, Self.showsCLIToggle(useCLIIfAvailable: options.useCLIIfAvailable, fileSize: fileSize) {
                     Toggle(String(format: L("Import with %@"), client.executable.binaryName), isOn: $options.useCLIIfAvailable)
                 }
             }
@@ -78,7 +84,14 @@ public struct ImportSQLSheet: View {
                             .font(.callout)
                     }
                     if let errorMessage {
-                        Text(errorMessage).font(.caption).foregroundStyle(.red)
+                        // Up to cliErrorHeadLines + cliErrorTailLines + 1
+                        // lines of client output; the sheet's height is fixed.
+                        ScrollView {
+                            Text(errorMessage).font(.caption).foregroundStyle(.red)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 110)
                     }
                 }
                 .padding(12)
@@ -112,10 +125,53 @@ public struct ImportSQLSheet: View {
         return Int64(size)
     }
 
+    /// Whether the sheet offers the command-line client: for a file over
+    /// 500 MB, and while the option is on whatever the size, since it still
+    /// decides how a smaller file picked afterwards is imported and a
+    /// client error can say to turn it off.
+    nonisolated static func showsCLIToggle(useCLIIfAvailable: Bool, fileSize: Int64?) -> Bool {
+        useCLIIfAvailable || (fileSize ?? 0) > 500 * 1024 * 1024
+    }
+
     /// The message for a statement the server rejected, with the line of
     /// the script it starts on.
     nonisolated static func failureMessage(_ description: String, line: Int) -> String {
         L("Import failed at line \(line): \(description)")
+    }
+
+    /// Lines kept from the start and the end of a client's error output.
+    /// A continue-on-error run prints one error per failed statement and
+    /// every notice, often thousands of lines; the first lines name the
+    /// first failure, and the last three hold the error that stopped a run
+    /// (psql's ERROR line, the statement's LINE and a caret under it).
+    nonisolated static let cliErrorHeadLines = 12
+    nonisolated static let cliErrorTailLines = 4
+
+    /// The message for a command-line import that failed. An option the
+    /// client cannot honour is described with the toggles' labels as the
+    /// sheet shows them, which are translated, unlike BerryCore's text.
+    /// `bundle` holds the translations; tests pass a single language's.
+    nonisolated static func cliFailureMessage(_ error: any Error, bundle: Bundle = berryModuleBundle) -> String {
+        if case CLIScriptOptionError.singleTransactionUnsupported(let executable) = error {
+            let name = executable.binaryName
+            let wrap = String(localized: "Wrap in single transaction", bundle: bundle)
+            let useCLI = String(format: String(localized: "Import with %@", bundle: bundle), name)
+            return String(
+                localized: "\(name) cannot run the import inside a single transaction. Turn off \"\(wrap)\", or turn off \"\(useCLI)\" to import without the command-line client.",
+                bundle: bundle
+            )
+        }
+        return cappedCLIError(error.localizedDescription, bundle: bundle)
+    }
+
+    /// `output` with the lines between its first `cliErrorHeadLines` and
+    /// last `cliErrorTailLines` replaced by a count of them.
+    nonisolated static func cappedCLIError(_ output: String, bundle: Bundle) -> String {
+        let lines = output.components(separatedBy: "\n")
+        let omitted = lines.count - cliErrorHeadLines - cliErrorTailLines
+        guard omitted > 1 else { return output }
+        let marker = String(localized: "[\(omitted) more lines not shown]", bundle: bundle)
+        return (lines.prefix(cliErrorHeadLines) + [marker] + lines.suffix(cliErrorTailLines)).joined(separator: "\n")
     }
 
     /// The command-line client that imports a script for `driver`, when
@@ -147,6 +203,7 @@ public struct ImportSQLSheet: View {
 
     private func runCLIImport(fileURL: URL, executable: CLIExecutable, exeURL: URL) async throws {
         let session = session
+        let scriptOptions = options.cliScriptOptions
         try await Task.detached {
             // Off the main actor: exporting the keychain's roots reads every
             // trusted certificate, and identifying the mysql client runs it.
@@ -155,14 +212,22 @@ public struct ImportSQLSheet: View {
                 for: executable,
                 fileURL: fileURL,
                 mysqlClient: mysqlClient,
-                inheritedEnvironment: ProcessInfo.processInfo.environment
+                inheritedEnvironment: ProcessInfo.processInfo.environment,
+                scriptOptions: scriptOptions
             )
             defer { invocation.removeTemporaryFiles() }
             let process = Process()
             process.executableURL = exeURL
             process.arguments = invocation.arguments
             process.environment = invocation.environment
-            process.standardOutput = FileHandle.nullDevice
+
+            // Only a psql run that continues past errors prints the line
+            // scriptFailure reads, and its query results go to /dev/null.
+            // Every other run prints query results the import does not
+            // read, which can be as large as the script.
+            let readsOutput = executable == .psql && !scriptOptions.psqlStopsOnError
+            let outputPipe = Pipe()
+            process.standardOutput = readsOutput ? outputPipe : FileHandle.nullDevice
 
             let errorPipe = Pipe()
             process.standardError = errorPipe
@@ -177,26 +242,31 @@ public struct ImportSQLSheet: View {
             }
             defer { try? stdinFileHandle?.close() }
 
-            // Concurrently drain stderr to prevent pipe buffer deadlock (>64KB output)
+            // Concurrently drain both pipes to prevent pipe buffer deadlock (>64KB output)
             let errorReadTask = Task.detached {
                 errorPipe.fileHandleForReading.readDataToEndOfFile()
+            }
+            let outputReadTask = Task.detached {
+                readsOutput ? outputPipe.fileHandleForReading.readDataToEndOfFile() : Data()
             }
 
             try process.run()
             process.waitUntilExit()
 
             let errorData = await errorReadTask.value
+            let outputData = await outputReadTask.value
 
-            if process.terminationStatus != 0 {
-                let errorText = String(data: errorData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let failure = SQLCLIImporter.scriptFailure(
+                for: executable,
+                scriptOptions: scriptOptions,
+                terminationStatus: process.terminationStatus,
+                standardOutput: String(decoding: outputData, as: UTF8.self),
+                standardError: String(decoding: errorData, as: UTF8.self)
+            ) {
                 throw NSError(
                     domain: "SQLCLIImporter",
                     code: Int(process.terminationStatus),
-                    userInfo: [
-                        NSLocalizedDescriptionKey: (errorText?.isEmpty == false)
-                            ? errorText!
-                            : "CLI exited with status code \(process.terminationStatus)"
-                    ]
+                    userInfo: [NSLocalizedDescriptionKey: failure]
                 )
             }
         }.value
@@ -236,7 +306,7 @@ public struct ImportSQLSheet: View {
                 } catch {
                     await MainActor.run {
                         failureCount = 1
-                        errorMessage = error.localizedDescription
+                        errorMessage = Self.cliFailureMessage(error)
                         progressMessage = nil
                         isRunning = false
                         isFinished = true

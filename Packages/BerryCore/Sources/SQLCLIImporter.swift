@@ -89,6 +89,40 @@ public enum MySQLClientTLSError: Error, Equatable, LocalizedError {
     private static let withoutCLI = "turn off \"Use High-Performance CLI Engine (if installed)\" to import without the command-line client"
 }
 
+/// How a client tool runs an imported script, matching the in-process
+/// import: stop at the first failed statement, and run every statement in
+/// one transaction that is rolled back when any of them fails.
+public struct CLIScriptOptions: Sendable, Equatable {
+    public var stopOnError: Bool
+    public var singleTransaction: Bool
+
+    public init(stopOnError: Bool = true, singleTransaction: Bool = false) {
+        self.stopOnError = stopOnError
+        self.singleTransaction = singleTransaction
+    }
+}
+
+extension CLIScriptOptions {
+    /// Whether psql is told to stop at the first failure: always inside a
+    /// single transaction, where Postgres rejects every statement after a
+    /// failed one anyway.
+    public var psqlStopsOnError: Bool { stopOnError || singleTransaction }
+}
+
+/// Why a client tool cannot run a script the way the import options ask.
+public enum CLIScriptOptionError: Error, Equatable, LocalizedError {
+    /// mysql and sqlite3 have no option that wraps a script in a single
+    /// transaction.
+    case singleTransactionUnsupported(CLIExecutable)
+
+    public var errorDescription: String? {
+        switch self {
+        case .singleTransactionUnsupported(let executable):
+            "\(executable.binaryName) cannot run the import inside a single transaction. Turn off \"Wrap in single transaction\", or turn off \"Import with \(executable.binaryName)\" to import without the command-line client."
+        }
+    }
+}
+
 /// Arguments and environment for one run of a client tool.
 public struct CLIInvocation: Sendable, Equatable {
     public let arguments: [String]
@@ -261,17 +295,43 @@ public enum SQLCLIImporter {
         database: String?,
         user: String?,
         clean: Bool = false,
-        skipOwnershipAndPrivileges: Bool = false
+        skipOwnershipAndPrivileges: Bool = false,
+        scriptOptions: CLIScriptOptions = CLIScriptOptions()
     ) -> [String] {
         var args: [String] = []
         switch executable {
         case .psql:
-            args.append("-w")
+            // -X skips ~/.psqlrc, which runs after the -v options and can
+            // undo them: with "\set ON_ERROR_STOP 0" in it, psql 16.16 given
+            // -v ON_ERROR_STOP=1 ran past a failed statement and exited 0.
+            args.append(contentsOf: ["-w", "-X"])
+            // psql exits 0 after failed statements unless ON_ERROR_STOP is
+            // set, and then exits 3 (EXIT STATUS in psql(1)). Under
+            // --single-transaction psql sends ROLLBACK instead of COMMIT
+            // only when ON_ERROR_STOP is set, so a wrapped import always
+            // sets it: after one failure Postgres rejects every later
+            // statement of the transaction, so continuing changes nothing.
+            // https://www.postgresql.org/docs/current/app-psql.html
+            if scriptOptions.psqlStopsOnError {
+                args.append(contentsOf: ["-v", "ON_ERROR_STOP=1"])
+            }
+            if scriptOptions.singleTransaction {
+                args.append("--single-transaction")
+            }
             if let host, !host.isEmpty { args.append(contentsOf: ["-h", host]) }
             if let port, port > 0 { args.append(contentsOf: ["-p", "\(port)"]) }
             if let user, !user.isEmpty { args.append(contentsOf: ["-U", user]) }
             if let database, !database.isEmpty { args.append(contentsOf: ["-d", database]) }
             args.append(contentsOf: ["-f", fileURL.path(percentEncoded: false)])
+            if !scriptOptions.psqlStopsOnError {
+                // Running past failures, psql exits 0 whatever happened, so
+                // it prints LAST_ERROR_SQLSTATE once the script is done:
+                // 00000 when no statement failed. Query results go to
+                // /dev/null so standard output carries only \echo lines.
+                // With psql 16.16, a script whose second statement failed
+                // printed 42P01 and one without failures printed 00000.
+                args.append(contentsOf: ["-o", "/dev/null", "-c", "\\echo \(psqlLastErrorMarker):LAST_ERROR_SQLSTATE"])
+            }
 
         case .pg_restore:
             args.append("-w")
@@ -303,6 +363,11 @@ public enum SQLCLIImporter {
             args.append(fileURL.path(percentEncoded: false))
 
         case .mysql:
+            // Reading a script from standard input, mysql stops at the first
+            // failed statement and exits 1; --force runs on and exits 0.
+            // Verified with the clients of the mysql 8.4 and mariadb 11.8
+            // images. scriptFailure reads the errors it printed instead.
+            if !scriptOptions.stopOnError { args.append("--force") }
             if let host, !host.isEmpty { args.append(contentsOf: ["-h", host]) }
             if let port, port > 0 { args.append(contentsOf: ["-P", "\(port)"]) }
             if let user, !user.isEmpty { args.append(contentsOf: ["-u", user]) }
@@ -314,9 +379,81 @@ public enum SQLCLIImporter {
             if let database, !database.isEmpty { args.append("--database=\(database)") }
 
         case .sqlite3:
+            // sqlite3 runs past a failed statement unless -bail is given,
+            // and exits 1 in both cases: verified with sqlite3 3.54.0.
+            // https://sqlite.org/cli.html
+            if scriptOptions.stopOnError { args.append("-bail") }
             if let database, !database.isEmpty { args.append(database) }
         }
         return args
+    }
+
+    /// Whether `line` is an error psql reports itself rather than relays
+    /// from the server: "psql: error: " before the script starts,
+    /// "psql:<file>:<line>: error: " while it runs.
+    private static func isPsqlClientError(_ line: Substring) -> Bool {
+        line.prefixMatch(of: #/psql:(?:.*:\d+:)? error: /#) != nil
+    }
+
+    /// Start of the line psql prints after a script that runs past
+    /// failures; LAST_ERROR_SQLSTATE follows it.
+    static let psqlLastErrorMarker = "berrydb-last-error-sqlstate="
+
+    /// Why an imported script failed, or nil when it succeeded, from what
+    /// the client tool run with `buildArguments(scriptOptions:)` reported.
+    public static func scriptFailure(
+        for executable: CLIExecutable,
+        scriptOptions: CLIScriptOptions,
+        terminationStatus: Int32,
+        standardOutput: String,
+        standardError: String
+    ) -> String? {
+        let errors = standardError.trimmingCharacters(in: .whitespacesAndNewlines)
+        let reported = errors.isEmpty ? nil : errors
+        if terminationStatus != 0 {
+            return reported ?? "\(executable.binaryName) exited with status \(terminationStatus)"
+        }
+        switch executable {
+        case .psql where !scriptOptions.psqlStopsOnError:
+            // The last marker line is psql's own; an earlier one can come
+            // from an \echo in the script. A missing marker, as from a psql
+            // without LAST_ERROR_SQLSTATE, is not taken as success.
+            let sqlState = standardOutput
+                .split(whereSeparator: \.isNewline)
+                .last(where: { $0.hasPrefix(psqlLastErrorMarker) })?
+                .dropFirst(psqlLastErrorMarker.count)
+            guard sqlState == "00000" else {
+                return reported ?? "psql did not report whether the script's statements succeeded"
+            }
+            // LAST_ERROR_SQLSTATE tracks only errors the server returned.
+            // psql's own failures leave it at 00000 and the exit status at 0
+            // when ON_ERROR_STOP is off: a script file it could not open
+            // ("psql: error: <file>: No such file or directory"), and inside
+            // the script an \i of a missing file, a \copy from a missing
+            // file or an unknown meta-command
+            // ("psql:<file>:<line>: error: ..."). Seen with the psql 19.0
+            // client against PostgreSQL 16. Server messages carry an
+            // uppercase severity ("ERROR:", "NOTICE:"), so the lowercase
+            // "error:" picks out psql's own. The run sets LC_ALL=C so the
+            // word is not translated.
+            let clientFailed = errors
+                .split(whereSeparator: \.isNewline)
+                .contains(where: isPsqlClientError)
+            return clientFailed ? errors : nil
+        case .mysql where !scriptOptions.stopOnError:
+            // The client starts each failure's line with an untranslated
+            // "ERROR": "ERROR 1146 (42S02) at line 3: ..." for a statement
+            // the server rejected, and "ERROR at line 2: ..." for one it
+            // rejected itself, such as a bare DELIMITER. Seen with the
+            // mysql 8.4 and mariadb 11.8 clients under --force, which
+            // exited 0 in both cases.
+            let failed = errors
+                .split(whereSeparator: \.isNewline)
+                .contains { $0.hasPrefix("ERROR") }
+            return failed ? errors : nil
+        default:
+            return nil
+        }
     }
 
     /// Arguments and environment that make a client tool reach the same
@@ -339,8 +476,12 @@ public enum SQLCLIImporter {
         inheritedEnvironment: [String: String],
         clean: Bool = false,
         skipOwnershipAndPrivileges: Bool = false,
+        scriptOptions: CLIScriptOptions = CLIScriptOptions(),
         systemTrustRoots: () throws -> URL
     ) throws -> CLIInvocation {
+        if scriptOptions.singleTransaction, executable == .mysql || executable == .sqlite3 {
+            throw CLIScriptOptionError.singleTransactionUnsupported(executable)
+        }
         let effective = config.throughTunnel(localPort: tunnelLocalPort)
         var environment = inheritedEnvironment
         var temporaryFiles: [URL] = []
@@ -381,10 +522,18 @@ public enum SQLCLIImporter {
             if let password = config.password, !password.isEmpty {
                 environment["PGPASSWORD"] = password
             }
-            if executable == .pg_restore {
-                // PGRestoreOutcome matches pg_restore's untranslated summary line.
-                environment["LC_ALL"] = "C"
-            }
+            // PGRestoreOutcome matches pg_restore's untranslated summary
+            // line, and scriptFailure matches psql's untranslated "error:".
+            // A psql built with translations printed "psql: erreur :" given
+            // LANGUAGE=fr, and English again once LC_ALL=C was set (psql 16
+            // of the postgres:16 image). psql derives its client encoding
+            // from the locale only when standard input and output are both
+            // a terminal (psql(1), "Connecting to a Database"), and here they
+            // are pipes or files, so the C locale does not change how the
+            // script's text is sent: with LC_ALL=C, psql 19.0 reading a
+            // piped script reported client_encoding UTF8 and returned "é"
+            // intact.
+            environment["LC_ALL"] = "C"
         case .mysql:
             // The driver always dials TCP, and a tunnel listens on
             // 127.0.0.1. Without --protocol=TCP the client reads the host
@@ -449,7 +598,8 @@ public enum SQLCLIImporter {
             database: config.driver == .sqlite ? (config.filePath ?? config.database) : config.database,
             user: config.username,
             clean: clean,
-            skipOwnershipAndPrivileges: skipOwnershipAndPrivileges
+            skipOwnershipAndPrivileges: skipOwnershipAndPrivileges,
+            scriptOptions: scriptOptions
         )
         return CLIInvocation(arguments: leadingArguments + arguments, environment: environment, temporaryFiles: temporaryFiles)
     }

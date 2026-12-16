@@ -32,6 +32,12 @@ struct ImportSQLSheetTests {
         #expect(opt1 != opt3)
     }
 
+    @Test("A command-line import runs the script the way the options ask", arguments: [true, false], [true, false])
+    func cliScriptOptions(stopOnError: Bool, wrapInTransaction: Bool) {
+        let options = ImportSQLOptions(stopOnError: stopOnError, useCLIIfAvailable: true, wrapInTransaction: wrapInTransaction)
+        #expect(options.cliScriptOptions == CLIScriptOptions(stopOnError: stopOnError, singleTransaction: wrapInTransaction))
+    }
+
     @Test("No client option without a client located for the driver")
     func cliClientRequiresALocatedClient() {
         #expect(ImportSQLSheet.cliClient(for: .mysql, find: { _ in nil }) == nil)
@@ -44,6 +50,21 @@ struct ImportSQLSheetTests {
         #expect(found?.url.path == "/opt/homebrew/bin/mysql")
     }
 
+    @Test(
+        "The client toggle shows for a file over 500 MB, or while it is on",
+        arguments: [
+            (false, nil, false),
+            (false, Int64(1024), false),
+            (false, Int64(500 * 1024 * 1024), false),
+            (false, Int64(500 * 1024 * 1024 + 1), true),
+            (true, nil, true),
+            (true, Int64(1024), true),
+        ] as [(Bool, Int64?, Bool)]
+    )
+    func showsCLIToggle(useCLIIfAvailable: Bool, fileSize: Int64?, shown: Bool) {
+        #expect(ImportSQLSheet.showsCLIToggle(useCLIIfAvailable: useCLIIfAvailable, fileSize: fileSize) == shown)
+    }
+
     @Test("A failed statement's message names the line it starts on")
     func failureMessageNamesTheLine() {
         let message = ImportSQLSheet.failureMessage("syntax error near 'x'", line: 12)
@@ -51,11 +72,73 @@ struct ImportSQLSheetTests {
         #expect(message.contains("syntax error near 'x'"))
     }
 
+    @Test("A client that cannot wrap the import names the sheet's toggles as they are labelled")
+    func singleTransactionUnsupportedMessage() throws {
+        // Resolved against vi.lproj: in English the translated message and
+        // BerryCore's own description read the same, so only another
+        // language shows which of the two the sheet used.
+        let path = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj"))
+        let vi = try #require(Bundle(path: path))
+        let template = "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client."
+        let translated = vi.localizedString(forKey: template, value: nil, table: nil)
+        try #require(translated != template)
+        let wrap = vi.localizedString(forKey: "Wrap in single transaction", value: nil, table: nil)
+        let useCLI = String(format: vi.localizedString(forKey: "Import with %@", value: nil, table: nil), "mysql")
+
+        let error = CLIScriptOptionError.singleTransactionUnsupported(.mysql)
+        let message = ImportSQLSheet.cliFailureMessage(error, bundle: vi)
+        #expect(message == String(format: translated, "mysql", wrap, useCLI))
+        #expect(message != error.localizedDescription)
+    }
+
+    @Test("Other command-line import failures keep their own description")
+    func otherCLIFailureMessage() {
+        let error = NSError(domain: "SQLCLIImporter", code: 1, userInfo: [NSLocalizedDescriptionKey: "psql: error: boom"])
+        #expect(ImportSQLSheet.cliFailureMessage(error) == "psql: error: boom")
+    }
+
+    @Test("A client's long error output is cut to its first and last lines")
+    func longCLIFailureMessageIsCapped() {
+        // A continue-on-error psql run prints one ERROR per failed
+        // statement and every NOTICE; the error that stopped a run takes
+        // its last three lines.
+        let notices = (1...5000).map { "psql:/dump.sql:\($0): NOTICE:  table \"t\($0)\" does not exist, skipping" }
+        let fatal = [
+            "psql:/dump.sql:5001: ERROR:  relation \"missing\" does not exist",
+            "LINE 1: SELECT * FROM missing;",
+            "                      ^",
+        ]
+        let stderr = (notices + fatal).joined(separator: "\n")
+        let error = NSError(domain: "SQLCLIImporter", code: 3, userInfo: [NSLocalizedDescriptionKey: stderr])
+
+        let lines = ImportSQLSheet.cliFailureMessage(error).components(separatedBy: "\n")
+        let head = ImportSQLSheet.cliErrorHeadLines
+        let tail = ImportSQLSheet.cliErrorTailLines
+        #expect(lines.count == head + 1 + tail)
+        #expect(Array(lines.prefix(head)) == Array(notices.prefix(head)))
+        let omitted = notices.count + fatal.count - head - tail
+        #expect(lines[head] == L("[\(omitted) more lines not shown]"))
+        #expect(Array(lines.suffix(3)) == fatal)
+    }
+
+    @Test("A client's error output that fits is shown whole")
+    func shortCLIFailureMessageIsWhole() {
+        let count = ImportSQLSheet.cliErrorHeadLines + 1 + ImportSQLSheet.cliErrorTailLines
+        let stderr = (1...count).map { "ERROR 1146 (42S02) at line \($0): Table 'app.t' doesn't exist" }.joined(separator: "\n")
+        let error = NSError(domain: "SQLCLIImporter", code: 1, userInfo: [NSLocalizedDescriptionKey: stderr])
+        #expect(ImportSQLSheet.cliFailureMessage(error) == stderr)
+    }
+
     @Test("The sheet's strings have a Vietnamese entry")
     func sheetStringsAreLocalized() throws {
         let path = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj"))
         let bundle = try #require(Bundle(path: path))
-        for key in ["Import with %@", "Import failed at line %lld: %@"] {
+        for key in [
+            "Import with %@",
+            "Import failed at line %lld: %@",
+            "[%lld more lines not shown]",
+            "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client.",
+        ] {
             let missing = "\u{0}missing"
             #expect(bundle.localizedString(forKey: key, value: missing, table: nil) != missing, "vi.lproj has no entry for \(key)")
         }
