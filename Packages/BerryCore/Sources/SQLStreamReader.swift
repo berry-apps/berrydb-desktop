@@ -819,7 +819,8 @@ struct MySQLSQLMode {
 
     /// Words, quoted strings with their quotes, `=`, `:=` and other
     /// punctuation of `sql`, without the `/*!NNNNN` and `*/` of an
-    /// executable comment around it.
+    /// executable comment around it, and without comments, so that
+    /// `SET /* note */ sql_mode = …` still names its setting.
     private static func tokens(of sql: String) -> [String] {
         var tokens: [String] = []
         var characters = Substring(sql)
@@ -829,6 +830,11 @@ struct MySQLSQLMode {
         while let first = characters.first {
             if first.isWhitespace {
                 characters = characters.dropFirst()
+            } else if characters.hasPrefix("/*") && !characters.hasPrefix("/*!") {
+                let rest = characters.dropFirst(2)
+                characters = rest.range(of: "*/").map { rest[$0.upperBound...] } ?? ""
+            } else if first == "#" || (characters.hasPrefix("--") && characters.dropFirst(2).first?.isWhitespace != false) {
+                characters = characters.drop(while: { !$0.isNewline })
             } else if characters.hasPrefix("*/") {
                 characters = characters.dropFirst(2)
             } else if characters.hasPrefix(":=") {

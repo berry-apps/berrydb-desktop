@@ -654,6 +654,21 @@ struct SQLStreamReaderTests {
         }
     }
 
+    @Test("Comments inside a SET statement do not hide the sql_mode it sets")
+    func sqlModeSetWithComments() async throws {
+        let script = "SET /* keep */ sql_mode = # mode\r\n'NO_BACKSLASH_ESCAPES';\nSELECT 'C:\\'; SELECT 2;\n"
+            + "SET -- back\n@@session.sql_mode = DEFAULT; SELECT 'it\\'s; x';"
+        for chunkSize in [1, 3, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .mysql, chunkSize: chunkSize)
+            #expect(statements.map(\.sql).dropFirst() == [
+                #"SELECT 'C:\'"#,
+                "SELECT 2",
+                "SET -- back\n@@session.sql_mode = DEFAULT",
+                #"SELECT 'it\'s; x'"#,
+            ])
+        }
+    }
+
     @Test("Under NO_BACKSLASH_ESCAPES a raw binary literal keeps its backslash")
     func rawBinaryLiteralWithoutBackslashEscapes() async throws {
         var script = Data("SET sql_mode = 'NO_BACKSLASH_ESCAPES';\nINSERT INTO t VALUES (_binary 'a\\".utf8)
