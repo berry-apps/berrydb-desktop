@@ -277,6 +277,30 @@ struct SQLStreamReaderTests {
         }
     }
 
+    /// A routine with an SQL-standard body, PostgreSQL 14 and later
+    /// (https://www.postgresql.org/docs/current/sql-createfunction.html),
+    /// whose body statements end in `;` before the routine's own END.
+    @Test("A BEGIN ATOMIC routine body stays in its CREATE statement")
+    func postgresBeginAtomicBody() async throws {
+        let script = "CREATE FUNCTION public.f() RETURNS integer\n    LANGUAGE sql\n    BEGIN ATOMIC\n SELECT 1;\n"
+            + " SELECT CASE WHEN true THEN 2 ELSE 3 END;\nEND;\n"
+            + "create or replace procedure p(a int default (1)) begin atomic insert into t values (a); end;\n"
+            + "CREATE FUNCTION g() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql;\n"
+            + "BEGIN;\nSELECT 4;\nEND;\n"
+        for chunkSize in [1, 2, 3, 64] {
+            let statements = try await Self.split(Data(script.utf8), syntax: .postgres, chunkSize: chunkSize)
+            #expect(statements.map(\.sql) == [
+                "CREATE FUNCTION public.f() RETURNS integer\n    LANGUAGE sql\n    BEGIN ATOMIC\n SELECT 1;\n"
+                    + " SELECT CASE WHEN true THEN 2 ELSE 3 END;\nEND",
+                "create or replace procedure p(a int default (1)) begin atomic insert into t values (a); end",
+                "CREATE FUNCTION g() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql",
+                "BEGIN",
+                "SELECT 4",
+                "END",
+            ])
+        }
+    }
+
     @Test("Other psql commands stop the import with their name and line")
     func otherPsqlCommandsAreRefused() async throws {
         let script = "SELECT 1;\n\\connect other\nSELECT 2;\n"

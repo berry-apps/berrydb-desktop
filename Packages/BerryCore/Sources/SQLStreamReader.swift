@@ -54,7 +54,8 @@ public enum SQLStreamReader {
         /// string. Used for drivers without rules of their own.
         case standard
         /// PostgreSQL scripts as psql reads them: `$tag$ … $tag$` quotes a
-        /// function body, and a backslash is an ordinary character in a
+        /// function body, a `;` inside the `BEGIN … END` body of `CREATE
+        /// FUNCTION` or `CREATE PROCEDURE` does not end it, and a backslash is an ordinary character in a
         /// quoted string except in an `E'…'` string, or in any single-quoted
         /// string after `SET standard_conforming_strings = off`, which
         /// pg_dump writes when the source server has it off
@@ -218,6 +219,7 @@ struct SQLScriptSplitter {
     /// standard_conforming_strings`, on by default since PostgreSQL 9.1.
     private var standardConformingStrings = true
     private var sqliteStatement = SQLiteStatementEnd()
+    private var postgresWords = PostgresStatementWords()
     private var sqlMode = MySQLSQLMode()
     private var lineNumber = 1
     private var statementLine = 1
@@ -372,6 +374,13 @@ struct SQLScriptSplitter {
                             continue
                         }
                     }
+                    if syntax == .postgres {
+                        postgresWords.endWord()
+                        if postgresWords.isInsideRoutineBody {
+                            statement.append(byte)
+                            continue
+                        }
+                    }
                     try flush(into: &output)
                     continue
                 }
@@ -400,6 +409,7 @@ struct SQLScriptSplitter {
                     }
                     guard length > 0 else { break }
                     if syntax == .sqlite { sqliteStatement.read(.whitespace) }
+                    if syntax == .postgres { postgresWords.endWord() }
                     statement.append(contentsOf: bytes[index..<(index + length)])
                     index += length
                     continue
@@ -409,6 +419,7 @@ struct SQLScriptSplitter {
                     if end == count && !isFinal { break scanning }
                     if end < count && bytes[end] == Byte.dollar {
                         let tag = Array(bytes[index...end])
+                        if syntax == .postgres { postgresWords.endWord() }
                         statement.append(contentsOf: tag)
                         state = .dollarQuote(tag: tag)
                         index = end + 1
@@ -418,6 +429,7 @@ struct SQLScriptSplitter {
                     break
                 }
                 if syntax == .sqlite { sqliteStatement.read(byte) }
+                if syntax == .postgres { postgresWords.read(byte) }
                 append(byte)
                 index += 1
 
@@ -632,6 +644,7 @@ struct SQLScriptSplitter {
         defer {
             statement.removeAll(keepingCapacity: true)
             sqliteStatement = SQLiteStatementEnd()
+            postgresWords = PostgresStatementWords()
             atStatementStart = true
             state = .normal
             inLeadingComment = false
@@ -824,6 +837,122 @@ struct MySQLSQLMode {
             }
         }
         return tokens
+    }
+}
+
+/// The first words of a PostgreSQL statement, followed the way psql's
+/// lexer does in `psqlscan_track_identifier` of src/fe_utils/psqlscan.l
+/// (PostgreSQL 18): only unquoted identifiers outside parentheses count, and
+/// once a statement starts `CREATE [OR REPLACE] FUNCTION | PROCEDURE`, BEGIN
+/// counts up, END counts down and CASE counts up inside a BEGIN. psql ends
+/// a statement at `;` only at depth 0, which keeps a `BEGIN ATOMIC … END`
+/// body (https://www.postgresql.org/docs/current/sql-createfunction.html)
+/// in its CREATE statement. Fed only the bytes the splitter reads outside
+/// strings, comments and dollar quotes.
+struct PostgresStatementWords {
+    /// For each of the statement's first identifiers, the first letter of
+    /// CREATE, OR, REPLACE, FUNCTION or PROCEDURE, and 0 for any other word.
+    private var initials: [UInt8] = []
+    private var parenDepth = 0
+    private(set) var beginDepth = 0
+    /// The identifier being read, lowercased and kept only up to the longest
+    /// keyword; nil while reading a number.
+    private var word: [UInt8]? = nil
+    private var wordLength = 0
+    private var inToken = false
+    /// Set once the first words rule out a routine, after which nothing
+    /// read can change the outcome; it spares a long INSERT the per-byte work.
+    private var isSettled = false
+
+    /// psql's lexer records this many identifiers (`init_idents` in
+    /// src/include/fe_utils/psqlscan_int.h).
+    private static let recordedCount = 8
+
+    var isInsideRoutineBody: Bool { beginDepth > 0 }
+
+    mutating func read(_ byte: UInt8) {
+        guard !isSettled else { return }
+        if inToken && Self.continuesIdentifier(byte) {
+            if word != nil, wordLength < 9 { word?.append(byte | 0x20) }
+            wordLength += 1
+            return
+        }
+        endWord()
+        if Self.startsIdentifier(byte) {
+            inToken = true
+            word = [byte | 0x20]
+            wordLength = 1
+        } else if (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) {
+            inToken = true
+            word = nil
+        } else if byte == UInt8(ascii: "(") {
+            parenDepth += 1
+        } else if byte == UInt8(ascii: ")") {
+            if parenDepth > 0 { parenDepth -= 1 }
+        }
+    }
+
+    /// Ends the identifier being read, before a byte that is not passed to
+    /// `read`, such as the `;` or the opening of a comment.
+    mutating func endWord() {
+        guard inToken else { return }
+        inToken = false
+        guard let word else { return }
+        self.word = nil
+        guard parenDepth == 0 else { return }
+        let text = wordLength == word.count ? String(decoding: word, as: UTF8.self) : ""
+        if initials.count < Self.recordedCount {
+            switch text {
+            case "create", "or", "replace", "function", "procedure": initials.append(word[0])
+            default: initials.append(0)
+            }
+        }
+        guard isCreateRoutine else {
+            isSettled = !couldBeCreateRoutine
+            return
+        }
+        switch text {
+        case "begin": beginDepth += 1
+        case "case": if beginDepth >= 1 { beginDepth += 1 }
+        case "end": if beginDepth > 0 { beginDepth -= 1 }
+        default: break
+        }
+    }
+
+    private func initial(_ position: Int) -> UInt8 {
+        position < initials.count ? initials[position] : 0
+    }
+
+    /// `psqlscan_is_create_routine`.
+    private var isCreateRoutine: Bool {
+        let f = UInt8(ascii: "f"), p = UInt8(ascii: "p")
+        return initial(0) == UInt8(ascii: "c")
+            && (initial(1) == f || initial(1) == p
+                || (initial(1) == UInt8(ascii: "o") && initial(2) == UInt8(ascii: "r")
+                    && (initial(3) == f || initial(3) == p)))
+    }
+
+    /// Whether the words still to come could make `isCreateRoutine` true.
+    private var couldBeCreateRoutine: Bool {
+        let matches: [Set<UInt8>] = initial(1) == UInt8(ascii: "o")
+            ? [[UInt8(ascii: "c")], [UInt8(ascii: "o")], [UInt8(ascii: "r")], [UInt8(ascii: "f"), UInt8(ascii: "p")]]
+            : [[UInt8(ascii: "c")], [UInt8(ascii: "f"), UInt8(ascii: "p"), UInt8(ascii: "o")]]
+        return zip(initials, matches).allSatisfy { $1.contains($0) }
+    }
+
+    /// `ident_start` of psqlscan.l: letters, `_` and every byte of a
+    /// multi-byte UTF-8 sequence.
+    private static func startsIdentifier(_ byte: UInt8) -> Bool {
+        byte == UInt8(ascii: "_") || byte >= 0x80
+            || (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte)
+            || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
+    }
+
+    /// `ident_cont` of psqlscan.l, which adds digits and `$`. A number
+    /// followed by letters is one token there too (`integer_junk`).
+    private static func continuesIdentifier(_ byte: UInt8) -> Bool {
+        startsIdentifier(byte) || byte == UInt8(ascii: "$")
+            || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
     }
 }
 
