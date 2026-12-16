@@ -57,11 +57,28 @@ struct ImportSQLSheetTests {
         #expect(message.contains("syntax error near 'x'"))
     }
 
+    @Test("A client that cannot wrap the import names the sheet's toggles as they are labelled")
+    func singleTransactionUnsupportedMessage() {
+        let message = ImportSQLSheet.cliFailureMessage(CLIScriptOptionError.singleTransactionUnsupported(.mysql))
+        #expect(message.contains("\"\(L("Wrap in single transaction"))\""))
+        #expect(message.contains("\"\(String(format: L("Import with %@"), "mysql"))\""))
+    }
+
+    @Test("Other command-line import failures keep their own description")
+    func otherCLIFailureMessage() {
+        let error = NSError(domain: "SQLCLIImporter", code: 1, userInfo: [NSLocalizedDescriptionKey: "psql: error: boom"])
+        #expect(ImportSQLSheet.cliFailureMessage(error) == "psql: error: boom")
+    }
+
     @Test("The sheet's strings have a Vietnamese entry")
     func sheetStringsAreLocalized() throws {
         let path = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj"))
         let bundle = try #require(Bundle(path: path))
-        for key in ["Import with %@", "Import failed at line %lld: %@"] {
+        for key in [
+            "Import with %@",
+            "Import failed at line %lld: %@",
+            "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client.",
+        ] {
             let missing = "\u{0}missing"
             #expect(bundle.localizedString(forKey: key, value: missing, table: nil) != missing, "vi.lproj has no entry for \(key)")
         }

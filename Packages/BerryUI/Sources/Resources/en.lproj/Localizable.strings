@@ -300,6 +300,7 @@
 "Imported %lld rows" = "Imported %lld rows";
 "Import failed at line %lld: %@" = "Import failed at line %lld: %@";
 "Import with %@" = "Import with %@";
+"%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client." = "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client.";
 
 /* Process list */
 "Processes" = "Processes";

@@ -124,6 +124,19 @@ public struct ImportSQLSheet: View {
         L("Import failed at line \(line): \(description)")
     }
 
+    /// The message for a command-line import that failed. An option the
+    /// client cannot honour is described with the toggles' labels as the
+    /// sheet shows them, which are translated, unlike BerryCore's text.
+    nonisolated static func cliFailureMessage(_ error: any Error) -> String {
+        if case CLIScriptOptionError.singleTransactionUnsupported(let executable) = error {
+            let name = executable.binaryName
+            let wrap = L("Wrap in single transaction")
+            let useCLI = String(format: L("Import with %@"), name)
+            return L("\(name) cannot run the import inside a single transaction. Turn off \"\(wrap)\", or turn off \"\(useCLI)\" to import without the command-line client.")
+        }
+        return error.localizedDescription
+    }
+
     /// The command-line client that imports a script for `driver`, when
     /// `find` locates it.
     nonisolated static func cliClient(
@@ -256,7 +269,7 @@ public struct ImportSQLSheet: View {
                 } catch {
                     await MainActor.run {
                         failureCount = 1
-                        errorMessage = error.localizedDescription
+                        errorMessage = Self.cliFailureMessage(error)
                         progressMessage = nil
                         isRunning = false
                         isFinished = true
