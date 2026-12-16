@@ -7,11 +7,32 @@ import Security
 ///
 /// The database drivers verify servers against the keychain through the
 /// Security framework (swift-nio-ssl 2.37.2). libpq links OpenSSL instead,
-/// and sslrootcert=system loads OpenSSL's compiled-in CA location: in the
-/// bundled libcrypto that is /opt/homebrew/etc/openssl@4 (read with
-/// `strings`), which a Mac without Homebrew does not have, and which never
-/// holds a CA the user added to the keychain. Exporting the keychain's roots
-/// gives psql, pg_restore and mysql the same roots the driver uses.
+/// and sslrootcert=system calls SSL_CTX_set_default_verify_paths
+/// (src/interfaces/libpq/fe-secure-openssl.c in PostgreSQL 19.0), which
+/// reads CAs from the OPENSSLDIR compiled into libcrypto. scripts/make_app.sh
+/// embeds an unmodified copy of a Homebrew libcrypto, the one FreeTDS's
+/// libsybdb links, which scripts/build-pg-tools.sh also builds libpq
+/// against unless OPENSSL_PREFIX overrides it. Its OPENSSLDIR is therefore
+/// whatever that OpenSSL was configured with on the build machine: a
+/// Homebrew keg points it at an etc directory under the Homebrew prefix, as
+/// the keg's `openssl version -d` prints. Another Mac need not have that
+/// directory, and it never holds a CA the user added to the keychain.
+///
+/// The file carries the root certificates that the user, admin and system
+/// trust settings accept for every TLS connection at the time it is
+/// written, with denies applied. It does not carry anything else the
+/// Security framework applies when it evaluates a chain: OpenSSL accepts
+/// any chain to a listed root that passes its own checks. Apple's
+/// Certificate Transparency requirement
+/// (https://support.apple.com/en-us/103214) and the rule that certificates
+/// issued after a cut-off date under some system roots no longer validate
+/// (https://support.apple.com/en-us/121668) are not enforced, and trust
+/// settings limited to one application, host name or key usage are left
+/// out rather than carried over. psql and pg_restore can therefore accept
+/// a server certificate the driver rejects. A SecTrust check of the
+/// server's chain before launching the tool is not done: it would need a
+/// separate connection, whose handshake is not the one psql verifies, and
+/// it could not be tested without real trust settings.
 public enum KeychainTrustRoots {
     public enum ExportError: Error, LocalizedError {
         case noTrustedRoots
@@ -51,13 +72,20 @@ public enum KeychainTrustRoots {
     /// TLS in any form rejects the certificate, and only an unconditional
     /// trust accepts it, so the exported set is never wider than what the
     /// keychain trusts for every TLS connection.
+    ///
+    /// TrustAsRoot counts as no trust. SecTrustSettings.h allows it only on
+    /// non-root (not self-signed) certificates, and OpenSSL uses a
+    /// non-self-signed certificate from the CA file as an anchor only with
+    /// X509_V_FLAG_PARTIAL_CHAIN (X509_VERIFY_PARAM_set_flags(3)), which
+    /// libpq never sets: src/interfaces/libpq/fe-secure-openssl.c in
+    /// PostgreSQL 19.0 has no reference to it. psql and pg_restore would
+    /// therefore still reject a server whose chain ends at such a
+    /// certificate.
     static func decision(for entries: [SettingsEntry]) -> Decision {
         if entries.isEmpty { return .trusted }
         let tls = entries.filter { $0.policy != .other }
         if tls.contains(where: { $0.result == .deny }) { return .denied }
-        let trusts = tls.contains {
-            !$0.isConditional && ($0.result == .trustRoot || $0.result == .trustAsRoot)
-        }
+        let trusts = tls.contains { !$0.isConditional && $0.result == .trustRoot }
         return trusts ? .trusted : .unspecified
     }
 
@@ -86,7 +114,10 @@ public enum KeychainTrustRoots {
     /// its owner only, and returns its URL. The caller removes the file once
     /// the tool that reads it has exited.
     public static func writePEMFile(in directory: URL) throws -> URL {
-        let certificates = trustedCertificates()
+        try writePEMFile(in: directory, certificates: trustedCertificates())
+    }
+
+    static func writePEMFile(in directory: URL, certificates: [Data]) throws -> URL {
         guard !certificates.isEmpty else { throw ExportError.noTrustedRoots }
         let pem = certificates.map(pemBlock).joined()
         let url = directory.appendingPathComponent("berrydb-trust-roots-\(UUID().uuidString).pem")
@@ -100,42 +131,82 @@ public enum KeychainTrustRoots {
         return url
     }
 
+    /// A certificate the export considers, as DER bytes.
+    struct Candidate: Equatable {
+        let der: Data
+        /// One of the roots SecTrustCopyAnchorCertificates returns.
+        let isSystemAnchor: Bool
+    }
+
+    /// What SecTrustSettingsCopyTrustSettings returned for one certificate
+    /// in one domain.
+    struct DomainLookup {
+        let status: OSStatus
+        let settings: CFArray?
+    }
+
     private static func trustedCertificates() -> [Data] {
         var anchors: CFArray?
         let systemAnchors = SecTrustCopyAnchorCertificates(&anchors) == errSecSuccess
             ? (anchors as? [SecCertificate]) ?? []
             : []
-        var candidates = systemAnchors.map { ($0, true) }
+        var found = systemAnchors.map { ($0, true) }
         for domain in [SecTrustSettingsDomain.admin, .user] {
             var certificates: CFArray?
             if SecTrustSettingsCopyCertificates(domain, &certificates) == errSecSuccess {
-                candidates += ((certificates as? [SecCertificate]) ?? []).map { ($0, false) }
+                found += ((certificates as? [SecCertificate]) ?? []).map { ($0, false) }
             }
         }
 
-        // System anchors come first, so a keychain copy of a system root is
-        // skipped and the root keeps its anchor default.
+        var byDER: [Data: SecCertificate] = [:]
+        let candidates = found.map { certificate, isSystemAnchor in
+            let der = SecCertificateCopyData(certificate) as Data
+            if byDER[der] == nil { byDER[der] = certificate }
+            return Candidate(der: der, isSystemAnchor: isSystemAnchor)
+        }
+        return trustedRoots(candidates) { der, domain in
+            guard let certificate = byDER[der] else { return DomainLookup(status: errSecParam, settings: nil) }
+            var raw: CFArray?
+            let status = SecTrustSettingsCopyTrustSettings(certificate, domain, &raw)
+            return DomainLookup(status: status, settings: raw)
+        }
+    }
+
+    /// The candidates whose trust settings accept them for TLS, in order.
+    /// System anchors come first, so a keychain copy of a system root is
+    /// skipped and the root keeps its anchor default.
+    static func trustedRoots(
+        _ candidates: [Candidate],
+        lookup: (Data, SecTrustSettingsDomain) -> DomainLookup
+    ) -> [Data] {
         var seen = Set<Data>()
         var trusted: [Data] = []
-        for (certificate, isSystemAnchor) in candidates {
-            let der = SecCertificateCopyData(certificate) as Data
-            guard seen.insert(der).inserted else { continue }
+        for candidate in candidates {
+            guard seen.insert(candidate.der).inserted else { continue }
             if isTrustedForSSL(
-                isSystemAnchor: isSystemAnchor,
-                user: settings(of: certificate, in: .user),
-                admin: settings(of: certificate, in: .admin),
-                system: settings(of: certificate, in: .system)
+                isSystemAnchor: candidate.isSystemAnchor,
+                user: settings(from: lookup(candidate.der, .user)),
+                admin: settings(from: lookup(candidate.der, .admin)),
+                system: settings(from: lookup(candidate.der, .system))
             ) {
-                trusted.append(der)
+                trusted.append(candidate.der)
             }
         }
         return trusted
     }
 
-    private static func settings(of certificate: SecCertificate, in domain: SecTrustSettingsDomain) -> [SettingsEntry]? {
-        var raw: CFArray?
-        guard SecTrustSettingsCopyTrustSettings(certificate, domain, &raw) == errSecSuccess else { return nil }
-        guard let array = raw as? [Any] else { return [unreadable] }
+    /// nil only for errSecItemNotFound, the status SecTrustSettings.h
+    /// documents for "no Trust settings exist for the cert". A domain with no
+    /// settings at all returns it too: tsCopyTrustSettings in
+    /// OSX/libsecurity_keychain/lib/SecTrustSettings.cpp of
+    /// https://github.com/apple-oss-distributions/Security turns
+    /// errSecNoTrustSettings into errSecItemNotFound. Any other failure
+    /// leaves the domain's settings unknown, and they may hold a deny, so
+    /// the certificate is treated as denied.
+    static func settings(from lookup: DomainLookup) -> [SettingsEntry]? {
+        if lookup.status == errSecItemNotFound { return nil }
+        guard lookup.status == errSecSuccess else { return [unreadable] }
+        guard let array = lookup.settings as? [Any] else { return [unreadable] }
         return entries(from: array)
     }
 
