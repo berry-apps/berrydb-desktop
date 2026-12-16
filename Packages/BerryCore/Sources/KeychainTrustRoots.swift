@@ -16,6 +16,21 @@ import Security
 /// directory under the build machine's Homebrew prefix, as `openssl version
 /// -d` of the keg prints. Another Mac need not have that directory, and it
 /// never holds a CA the user added to the keychain.
+///
+/// The file carries the root certificates that the user, admin and system
+/// trust settings accept for every TLS connection at the time it is
+/// written, with denies applied. It does not carry anything else the
+/// Security framework applies when it evaluates a chain: OpenSSL accepts
+/// any chain to a listed root that passes its own checks. Apple's
+/// Certificate Transparency requirement
+/// (https://support.apple.com/en-us/103214) and cut-off dates after which
+/// certificates under some system roots stop validating
+/// (https://support.apple.com/en-us/121668) are not enforced, and trust
+/// settings limited to one application, host name or key usage are left
+/// out rather than carried over. psql and pg_restore can therefore accept
+/// a server certificate the driver rejects. Running SecTrust on the
+/// server's chain first is not possible here: the chain is only known
+/// inside the tool's own TLS handshake.
 public enum KeychainTrustRoots {
     public enum ExportError: Error, LocalizedError {
         case noTrustedRoots
