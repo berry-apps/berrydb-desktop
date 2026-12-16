@@ -36,7 +36,8 @@ struct MySQLScriptImportTests {
 
     private static func importAndCheck(into database: String, on session: Session) async throws {
         // The shapes mysqldump 8.4.13 writes for a trigger (--triggers), a
-        // routine (--routines) and a VARBINARY value without --hex-blob.
+        // routine (--routines), a VARBINARY value without --hex-blob, and a
+        // trigger created under NO_BACKSLASH_ESCAPES whose body holds '*/'.
         var script = Data("""
         /*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
         /*!50503 SET NAMES utf8mb4 */;
@@ -66,8 +67,15 @@ struct MySQLScriptImportTests {
           SET n = n + 0;
         END ;;
         DELIMITER ;
+        /*!50003 SET @saved_sql_mode       = @@sql_mode */ ;
+        /*!50003 SET sql_mode              = 'NO_BACKSLASH_ESCAPES' */ ;
+        DELIMITER ;;
+        /*!50003 CREATE*/ /*!50017 DEFINER=CURRENT_USER*/ /*!50003 TRIGGER `item_bi` BEFORE INSERT ON `item` FOR EACH ROW SET NEW.name = IF(NEW.id = 4, CONCAT(NEW.name, '*/', 'C:\\'), NEW.name) */;;
+        DELIMITER ;
+        /*!50003 SET sql_mode              = @saved_sql_mode */ ;
         /*!40014 SET FOREIGN_KEY_CHECKS=@OLD_FOREIGN_KEY_CHECKS */;
         INSERT INTO `item` VALUES (3,'after',NULL);
+        INSERT INTO `item` VALUES (4,'x',NULL);
         -- Dump completed
 
         """.utf8))
@@ -83,10 +91,13 @@ struct MySQLScriptImportTests {
             [.int(1), .text("Tiếng Việt; 'q'"), .text("00FF80C3")],
             [.int(2), .null, .null],
             [.int(3), .text("after"), .null],
+            [.int(4), .text("x*/C:\\"), .null],
         ])
-        #expect(try await rows("SELECT msg FROM `\(database)`.audit", on: session) == [[.text("inserted; 3")]])
+        #expect(try await rows("SELECT msg FROM `\(database)`.audit ORDER BY msg", on: session) == [
+            [.text("inserted; 3")], [.text("inserted; 4")],
+        ])
         _ = try await rows("CALL `\(database)`.item_count(@n)", on: session)
-        #expect(try await rows("SELECT @n", on: session) == [[.int(3)]])
+        #expect(try await rows("SELECT @n", on: session) == [[.int(4)]])
     }
 
     private static func rows(_ sql: String, on session: Session) async throws -> [[BerryValue]] {
