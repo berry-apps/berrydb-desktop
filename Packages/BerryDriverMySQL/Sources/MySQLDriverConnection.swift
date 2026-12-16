@@ -124,7 +124,10 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
         }
 
         do {
-            let address = try SocketAddress.makeAddressResolvingHost(endpoint.host, port: endpoint.port)
+            // Through an SSH tunnel the tunnel's Unix domain socket, not its
+            // TCP port: `ConnectionConfig.tunnelSocketPath` says why.
+            let address = try config.tunnelSocketPath.map { try SocketAddress(unixDomainSocketPath: $0) }
+                ?? SocketAddress.makeAddressResolvingHost(endpoint.host, port: endpoint.port)
             return try await MySQLConnection.connect(
                 to: address,
                 username: config.username ?? "root",

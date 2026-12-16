@@ -6,8 +6,10 @@ import NIOTLS
 
 /// A server that speaks a database protocol only up to its TLS handshake,
 /// listening on 127.0.0.1 and on a Unix domain socket at once. It records
-/// whether each handshake completed, so a test learns on the server side
-/// whether the client accepted the certificate, before any credentials.
+/// whether each handshake completed. A client that refuses the chain never
+/// completes it; one that refuses only the name may, because SwiftNIO SSL
+/// checks the name after BoringSSL's handshake (NIOSSLHandler.swift,
+/// `doHandshakeStep`), so tests read that refusal from the client.
 public final class TLSStubServer: Sendable {
     /// What the server sends and reads before the TLS handshake.
     public enum Prelude: Sendable {
@@ -131,8 +133,10 @@ private final class PreludeHandler: ChannelInboundHandler, RemovableChannelHandl
     }
 
     /// A protocol 10 handshake with CLIENT_PROTOCOL_41, CLIENT_SSL,
-    /// CLIENT_SECURE_CONNECTION and CLIENT_LONG_PASSWORD, the fields
-    /// MySQLNIO 1.9.1 reads (MySQLProtocol+HandshakeV10.swift).
+    /// CLIENT_SECURE_CONNECTION, CLIENT_LONG_PASSWORD and CLIENT_PLUGIN_AUTH
+    /// for mysql_native_password, the fields MySQLNIO 1.9.1 reads before it
+    /// asks for TLS (MySQLProtocol+HandshakeV10.swift); without a plugin
+    /// name it stops with "Unsupported auth plugin name".
     static func mysqlGreeting(allocator: ByteBufferAllocator) -> ByteBuffer {
         var payload = allocator.buffer(capacity: 64)
         payload.writeInteger(UInt8(10))
@@ -144,10 +148,12 @@ private final class PreludeHandler: ChannelInboundHandler, RemovableChannelHandl
         payload.writeInteger(UInt16(0x8A01), endianness: .little)
         payload.writeInteger(UInt8(0x21))
         payload.writeInteger(UInt16(0x0002), endianness: .little)
-        payload.writeInteger(UInt16(0), endianness: .little)
-        payload.writeInteger(UInt8(0))
+        payload.writeInteger(UInt16(0x0008), endianness: .little)
+        payload.writeInteger(UInt8(21))
         payload.writeRepeatingByte(0, count: 10)
         payload.writeRepeatingByte(0x62, count: 12)
+        payload.writeInteger(UInt8(0))
+        payload.writeString("mysql_native_password")
         payload.writeInteger(UInt8(0))
         var packet = allocator.buffer(capacity: payload.readableBytes + 4)
         let length = UInt32(payload.readableBytes)
