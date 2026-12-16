@@ -20,14 +20,21 @@ struct MySQLScriptImportTests {
             driver: .mysql, name: "import", host: server.host, port: server.port,
             username: server.username, password: server.password, database: server.database
         ))
-        defer {
-            Task {
-                _ = try? await Self.rows("DROP DATABASE IF EXISTS `\(database)`", on: session)
-                await manager.close(session.id)
-            }
-        }
         _ = try await Self.rows("CREATE DATABASE `\(database)`", on: session)
+        // Dropped before returning: a deferred Task would not run before the
+        // test process exits.
+        var failure: (any Error)?
+        do {
+            try await Self.importAndCheck(into: database, on: session)
+        } catch {
+            failure = error
+        }
+        _ = try? await Self.rows("DROP DATABASE IF EXISTS `\(database)`", on: session)
+        await manager.close(session.id)
+        if let failure { throw failure }
+    }
 
+    private static func importAndCheck(into database: String, on session: Session) async throws {
         // The shapes mysqldump 8.4.13 writes for a trigger (--triggers), a
         // routine (--routines) and a VARBINARY value without --hex-blob.
         var script = Data("""
@@ -69,17 +76,17 @@ struct MySQLScriptImportTests {
         defer { try? FileManager.default.removeItem(at: url) }
 
         for try await statement in SQLStreamReader.statements(from: url, syntax: .mysql, chunkSize: 7) {
-            _ = try await Self.rows(statement.sql, on: session)
+            _ = try await rows(statement.sql, on: session)
         }
 
-        #expect(try await Self.rows("SELECT id, name, HEX(bin) FROM `\(database)`.item ORDER BY id", on: session) == [
+        #expect(try await rows("SELECT id, name, HEX(bin) FROM `\(database)`.item ORDER BY id", on: session) == [
             [.int(1), .text("Tiếng Việt; 'q'"), .text("00FF80C3")],
             [.int(2), .null, .null],
             [.int(3), .text("after"), .null],
         ])
-        #expect(try await Self.rows("SELECT msg FROM `\(database)`.audit", on: session) == [[.text("inserted; 3")]])
-        _ = try await Self.rows("CALL `\(database)`.item_count(@n)", on: session)
-        #expect(try await Self.rows("SELECT @n", on: session) == [[.int(3)]])
+        #expect(try await rows("SELECT msg FROM `\(database)`.audit", on: session) == [[.text("inserted; 3")]])
+        _ = try await rows("CALL `\(database)`.item_count(@n)", on: session)
+        #expect(try await rows("SELECT @n", on: session) == [[.int(3)]])
     }
 
     private static func rows(_ sql: String, on session: Session) async throws -> [[BerryValue]] {
