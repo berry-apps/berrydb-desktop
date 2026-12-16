@@ -1044,6 +1044,11 @@ struct SQLiteStatementEnd {
     }
 
     mutating func read(_ byte: UInt8) {
+        // In states 2 and 5 every token but `;` leads back to the same
+        // state, and `;` arrives through `read(_: Token)`, so the bytes of a
+        // long INSERT need no word tracking. A word is never half read on
+        // entering either state: the state changes only once a word ends.
+        guard state != 2 && state != 5 else { return }
         if Self.isIdentifierCharacter(byte) {
             if word.count < 9 { word.append(byte | 0x20) }
             wordLength += 1
