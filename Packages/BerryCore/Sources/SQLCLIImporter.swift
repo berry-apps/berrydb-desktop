@@ -614,12 +614,25 @@ public enum SQLCLIImporter {
             host: host,
             port: effective.port,
             database: config.driver == .sqlite ? (config.filePath ?? config.database) : config.database,
-            user: config.username,
+            user: config.username ?? driverDefaultUser(for: executable),
             clean: clean,
             skipOwnershipAndPrivileges: skipOwnershipAndPrivileges,
             scriptOptions: scriptOptions
         )
         return CLIInvocation(arguments: leadingArguments + arguments, environment: environment, temporaryFiles: temporaryFiles)
+    }
+
+    /// The user the session's driver logs in as when the profile names
+    /// none (PostgresDriverConnection and MySQLDriverConnection). Without
+    /// -U or -u the clients use the OS user instead: run as the OS user
+    /// nobody, psql 16.16 asked for role "nobody" and mysql 8.4 tried to log in
+    /// as 'nobody'.
+    static func driverDefaultUser(for executable: CLIExecutable) -> String? {
+        switch executable {
+        case .psql, .pg_restore: "postgres"
+        case .mysql: "root"
+        case .sqlite3: nil
+        }
     }
 
     /// mysql options that select TLS and how the server is verified,

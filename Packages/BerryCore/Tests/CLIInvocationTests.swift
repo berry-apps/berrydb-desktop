@@ -484,6 +484,23 @@ struct CLIInvocationTests {
         #expect(value(after: "-d", in: invocation.arguments) == database.expected)
     }
 
+    @Test(
+        "Without a profile user the clients log in as the driver does, not as the OS user",
+        arguments: [(CLIExecutable.psql, "-U", "postgres"), (.pg_restore, "-U", "postgres"), (.mysql, "-u", "root")]
+    )
+    func defaultUserMatchesDriver(executable: CLIExecutable, flag: String, user: String) throws {
+        let config = ConnectionConfig(
+            driver: executable == .mysql ? .mysql : .postgres, name: "db",
+            host: "db.internal.example", port: 5432, database: "appdb", tlsMode: .disable
+        )
+        let invocation = try SQLCLIImporter.invocation(
+            for: executable, fileURL: file, config: config,
+            mysqlClient: executable == .mysql ? .oracle : nil,
+            tunnelLocalPort: nil, inheritedEnvironment: ["USER": "someone", "PGUSER": "someone"], systemTrustRoots: noRoots
+        )
+        #expect(value(after: flag, in: invocation.arguments) == user)
+    }
+
     @Test("sqlite3 opens the profile's file path")
     func sqlitePath() throws {
         let config = ConnectionConfig(driver: .sqlite, name: "lite", filePath: "/tmp/target.db")
