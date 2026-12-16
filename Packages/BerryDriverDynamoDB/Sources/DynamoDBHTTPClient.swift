@@ -11,6 +11,10 @@ struct DynamoDBHTTPClient: Sendable {
     let region: String
     let credentials: SigV4Signer.Credentials
     let session: HTTPDriverSession
+    /// The `Host` header to send and sign instead of the one URLSession
+    /// derives from `baseURL`; nil on a direct connection. See
+    /// `tunneledHostHeader(for:scheme:)`.
+    let hostHeader: String?
 
     /// `config.host` set (non-empty) → explicit endpoint, the shape used for
  /// dynamodb-local and for self-hosted-behind-
@@ -43,7 +47,39 @@ struct DynamoDBHTTPClient: Sendable {
             }
             self.baseURL = url
         }
+        self.hostHeader = Self.tunneledHostHeader(for: config, scheme: baseURL.scheme ?? "https")
         self.session = try session ?? HTTPDriverSession(config: config, endpoint: baseURL)
+    }
+
+    /// Through an SSH tunnel `baseURL` dials 127.0.0.1 at the tunnel's local
+    /// port, so the `Host` URLSession would send, and `SigV4Signer` would
+    /// sign, names the tunnel instead of the server. SigV4 requires the
+    /// `host` header in the signed headers
+    /// (https://docs.aws.amazon.com/IAM/latest/UserGuide/create-signed-request.html,
+    /// "Create a canonical request"), and a server that checks the signature
+    /// computes it over the `Host` it receives, so both must name the
+    /// profile's endpoint. The value follows botocore 1.45.1's
+    /// `_host_from_url` (botocore/auth.py): lower case, an IPv6 address in
+    /// brackets, and the port left out when it is the scheme's default.
+    /// Without a profile port the tunnel forwards to 443, the DynamoDB
+    /// default in `Session.prepareEndpoint` and
+    /// `MCPConnectionCoordinator.openTunnel`.
+    ///
+    /// Only the header changes: the connection and the certificate check
+    /// still use `baseURL`, whose trust delegate checks the profile's host
+    /// (`HTTPDriverSession`). Apple lists `Host` among the headers URLSession
+    /// may ignore or overwrite
+    /// (https://developer.apple.com/documentation/foundation/nsurlrequest#Reserved-HTTP-headers);
+    /// on macOS 27.2.1 (CFNetwork 3896.200.61) a `Host` set on the request
+    /// reached the server unchanged over HTTP/1.1, with and without TLS,
+    /// checked by reading the raw request on a local socket.
+    static func tunneledHostHeader(for config: ConnectionConfig, scheme: String) -> String? {
+        guard config.throughSSHTunnel, let name = config.tlsServerName, !name.isEmpty else { return nil }
+        var host = name.lowercased()
+        if host.contains(":"), !host.hasPrefix("[") { host = "[\(host)]" }
+        let port = config.tunnelTargetPort ?? 443
+        let defaultPort = scheme == "http" ? 80 : 443
+        return port == defaultPort ? host : "\(host):\(port)"
     }
 
     // MARK: - Request plumbing
@@ -53,6 +89,7 @@ struct DynamoDBHTTPClient: Sendable {
         request.httpMethod = "POST"
         request.setValue("application/x-amz-json-1.0", forHTTPHeaderField: "Content-Type")
         request.setValue(target, forHTTPHeaderField: "X-Amz-Target")
+        if let hostHeader { request.setValue(hostHeader, forHTTPHeaderField: "Host") }
 
         let bodyData: Data
         do {

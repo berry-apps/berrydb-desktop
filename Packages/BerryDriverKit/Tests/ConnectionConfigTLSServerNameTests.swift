@@ -37,6 +37,24 @@ struct ConnectionConfigTLSServerNameTests {
         #expect(noHost.replacingEndpoint(host: "127.0.0.1", port: 6000).tlsServerName == nil)
     }
 
+    @Test("The endpoint swap of an SSH tunnel keeps the profile's port as the tunnel target port")
+    func tunnelKeepsProfilePort() {
+        #expect(profile.tunnelTargetPort == nil)
+        let tunneled = profile.replacingEndpoint(host: "127.0.0.1", port: 6000)
+        #expect(tunneled.port == 6000)
+        #expect(tunneled.tunnelTargetPort == 5432)
+        let twice = tunneled.replacingEndpoint(host: "127.0.0.1", port: 6001)
+        #expect(twice.tunnelTargetPort == 5432)
+        #expect(tunneled.withApplicationName("BerryDB").tunnelTargetPort == 5432)
+        #expect(tunneled.withDatabase("other").tunnelTargetPort == 5432)
+    }
+
+    @Test("A profile without a port gives the tunneled copy no tunnel target port")
+    func noPortIsNoTargetPort() {
+        let noPort = ConnectionConfig(driver: .dynamodb, name: "ddb", host: "db.example.test")
+        #expect(noPort.replacingEndpoint(host: "127.0.0.1", port: 6000).tunnelTargetPort == nil)
+    }
+
     @Test("Setting the application name keeps the TLS server name")
     func applicationNameKeepsIt() {
         let named = profile.replacingEndpoint(host: "127.0.0.1", port: 6000).withApplicationName("BerryDB")

@@ -169,6 +169,72 @@ struct DynamoDBHTTPClientTests {
         }
     }
 
+    // MARK: Host header through an SSH tunnel
+
+    /// Sends one ListTables through a config swapped to a tunnel and returns
+    /// the request the stub saw. The dialed host is unique per call because
+    /// the stub routes by URL host and tests run in parallel.
+    private func tunneledRequest(
+        profileHost: String, profilePort: Int?, tlsMode: TLSMode
+    ) async throws -> URLRequest {
+        let dialed = "tunnel-\(UUID().uuidString)".lowercased()
+        let profile = ConnectionConfig(
+            driver: .dynamodb, name: "test", host: profileHost, port: profilePort, tlsMode: tlsMode,
+            awsAccessKeyID: "fakeAccessKeyId", awsSecretAccessKey: "fakeSecretAccessKey", awsRegion: "us-east-1"
+        )
+        let session = DynamoDBStubURLProtocol.session(host: dialed) { request, _ in
+            (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON(["TableNames": []]))
+        }
+        let client = try DynamoDBHTTPClient(
+            config: profile.replacingEndpoint(host: dialed, port: 6000),
+            session: HTTPDriverSession(session: session)
+        )
+        _ = try await client.listTables()
+        return try #require(DynamoDBStubURLProtocol.requests(for: dialed).first)
+    }
+
+    @Test func tunneledRequestDialsTheTunnelButSignsAndSendsTheProfileHost() async throws {
+        let request = try await tunneledRequest(profileHost: "db.example.test", profilePort: 8000, tlsMode: .disable)
+        #expect(request.url?.port == 6000)
+        #expect(request.url?.host?.hasPrefix("tunnel-") == true)
+        #expect(request.value(forHTTPHeaderField: "Host") == "db.example.test:8000")
+        let authorization = try #require(request.value(forHTTPHeaderField: "Authorization"))
+        #expect(authorization.contains("SignedHeaders=content-type;host;"))
+    }
+
+    @Test func tunneledHostLeavesOutTheDefaultPortOfTheScheme() async throws {
+        let https = try await tunneledRequest(profileHost: "DB.Example.Test", profilePort: 443, tlsMode: .require)
+        #expect(https.value(forHTTPHeaderField: "Host") == "db.example.test")
+        let http = try await tunneledRequest(profileHost: "db.example.test", profilePort: 80, tlsMode: .disable)
+        #expect(http.value(forHTTPHeaderField: "Host") == "db.example.test")
+        let httpOn443 = try await tunneledRequest(profileHost: "db.example.test", profilePort: 443, tlsMode: .disable)
+        #expect(httpOn443.value(forHTTPHeaderField: "Host") == "db.example.test:443")
+    }
+
+    @Test func tunneledHostWithoutAProfilePortUsesThePortTheTunnelForwardsTo() async throws {
+        let https = try await tunneledRequest(profileHost: "db.example.test", profilePort: nil, tlsMode: .require)
+        #expect(https.value(forHTTPHeaderField: "Host") == "db.example.test")
+        let http = try await tunneledRequest(profileHost: "db.example.test", profilePort: nil, tlsMode: .disable)
+        #expect(http.value(forHTTPHeaderField: "Host") == "db.example.test:443")
+    }
+
+    @Test func tunneledIPv6HostIsBracketed() async throws {
+        let request = try await tunneledRequest(profileHost: "fd00::5", profilePort: 8000, tlsMode: .disable)
+        #expect(request.value(forHTTPHeaderField: "Host") == "[fd00::5]:8000")
+        let bracketed = try await tunneledRequest(profileHost: "[fd00::5]", profilePort: 8000, tlsMode: .disable)
+        #expect(bracketed.value(forHTTPHeaderField: "Host") == "[fd00::5]:8000")
+    }
+
+    @Test func directRequestSetsNoExplicitHostHeader() async throws {
+        let host = "dynamo-\(UUID().uuidString)".lowercased()
+        let client = try makeClient(host: host) { request, _ in
+            (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON(["TableNames": []]))
+        }
+        _ = try await client.listTables()
+        let request = try #require(DynamoDBStubURLProtocol.requests(for: host).first)
+        #expect(request.value(forHTTPHeaderField: "Host") == nil)
+    }
+
     // MARK: ping
 
     @Test func pingTrueOnSuccessFalseOnFailure() async throws {

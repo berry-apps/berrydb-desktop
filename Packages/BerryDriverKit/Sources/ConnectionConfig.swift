@@ -122,6 +122,12 @@ public struct ConnectionConfig: Sendable {
     /// dialing the tunnel. libpq does the same when given both PGHOST and
     /// PGHOSTADDR (https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNECT-HOSTADDR).
     public let tlsServerName: String?
+    /// The profile's own port when `port` is the local end of an SSH tunnel
+    /// (set by `replacingEndpoint`), nil on a direct connection or when the
+    /// profile has no port. A driver that names the server in the request
+    /// itself, as DynamoDB does in its signed `Host` header, needs the port
+    /// the tunnel forwards to, not the local one.
+    public let tunnelTargetPort: Int?
     /// The Unix domain socket the SSH tunnel listens on beside its TCP port
     /// (set by `replacingEndpoint`), nil on a direct connection. The drivers
     /// on SwiftNIO SSL dial it instead of `host`/`port`: SwiftNIO SSL
@@ -159,6 +165,7 @@ public struct ConnectionConfig: Sendable {
         applicationName: String? = nil,
         throughSSHTunnel: Bool = false,
         tlsServerName: String? = nil,
+        tunnelTargetPort: Int? = nil,
         tunnelSocketPath: String? = nil
     ) {
         self.driver = driver
@@ -187,6 +194,7 @@ public struct ConnectionConfig: Sendable {
         self.applicationName = applicationName
         self.throughSSHTunnel = throughSSHTunnel
         self.tlsServerName = tlsServerName
+        self.tunnelTargetPort = tunnelTargetPort
         self.tunnelSocketPath = tunnelSocketPath
     }
 
@@ -255,7 +263,7 @@ public struct ConnectionConfig: Sendable {
             additionalHosts: additionalHosts, mongoReplicaSet: mongoReplicaSet,
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: name,
             throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName,
-            tunnelSocketPath: tunnelSocketPath
+            tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath
         )
     }
 
@@ -272,7 +280,7 @@ public struct ConnectionConfig: Sendable {
             additionalHosts: additionalHosts, mongoReplicaSet: mongoReplicaSet,
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName,
             throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName,
-            tunnelSocketPath: tunnelSocketPath
+            tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath
         )
     }
 
@@ -437,7 +445,8 @@ public struct ConnectionConfig: Sendable {
     /// SigV4 key, token and region included; `additionalHosts` and
     /// `mongoReplicaSet` do not, because the tunnel reaches exactly one host.
     /// Every caller swaps in a tunnel endpoint, so the copy is marked
-    /// `throughSSHTunnel` and keeps the profile's host as `tlsServerName`.
+    /// `throughSSHTunnel` and keeps the profile's host as `tlsServerName`
+    /// and its port as `tunnelTargetPort`.
     /// `socketPath` is the tunnel's Unix domain socket, which the drivers on
     /// SwiftNIO SSL dial instead of `host`/`port`.
     public func replacingEndpoint(host: String, port: Int, socketPath: String? = nil) -> ConnectionConfig {
@@ -452,6 +461,7 @@ public struct ConnectionConfig: Sendable {
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName,
             throughSSHTunnel: true,
             tlsServerName: tlsServerName ?? (self.host?.isEmpty == false ? self.host : nil),
+            tunnelTargetPort: throughSSHTunnel ? tunnelTargetPort : self.port,
             tunnelSocketPath: socketPath
         )
     }
