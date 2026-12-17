@@ -60,6 +60,11 @@ if [ "$1" = compose ]; then
         ps)
             [ -f "$state/started" ] && sed 's/^/id-/' "$state/started" ;;
         down)
+            if [ -f "$state/started" ] && [ "${FAKE_SLOW_DOWN:-0}" = 1 ]; then
+                : > "$state/down.started"
+                sleep 1
+                : > "$state/down.finished"
+            fi
             rm -f "$state/started" ;;
         exec)
             echo "fake-version 1.0" ;;
@@ -140,12 +145,30 @@ done
 FAKE
 chmod +x "$BIN"/*
 
-# A log in which every suite of the source tree started, and MySQL family
-# smoke ran on MySQL and MariaDB.
+# Tests gated one by one on a test server, as Swift Testing prints them: the
+# display name in quotes when the trait has one, else `name()`.
+gated_tests() {
+    find "$REAL_ROOT/Packages" "$REAL_ROOT/App" -name '*.swift' -print0 |
+        xargs -0 perl -0777 -ne '
+            while (/\@Test\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)\s*(?:\@\w+\s*)*func\s+(\w+)\(/g) {
+                my ($traits, $name) = ($1, $2);
+                next unless $traits =~ /\.enabled\(if:[^)]*(?:TestServer|tlsTunnel)/;
+                if ($traits =~ /^\s*("[^"]+")/) { print "$1\n" } else { print "$name()\n" }
+            }' | sort -u
+}
+
+# The value of a multi-line variable of the script under test.
+script_list() {
+    bash -c 'eval "$(sed -n "/^$1=\"/,/\"\$/p" "$2")"; printf "%s\n" "${!1}"' _ "$1" "$REAL_ROOT/scripts/test-docker.sh"
+}
+
+# A log in which every suite and gated test of the source tree started, and
+# MySQL family smoke ran on MySQL and MariaDB.
 GOOD_LOG="$TMP/good.log"
 {
     find "$REAL_ROOT/Packages" "$REAL_ROOT/App" -name '*.swift' -print0 |
         xargs -0 perl -0777 -ne 'print "◇ Suite \"$1\" started.\n" while /\@Suite\(\s*"([^"]+)"/g' | sort -u
+    gated_tests | sed 's/^/◇ Test /; s/$/ started./'
     for v in BERRYDB_TEST_MYSQL BERRYDB_TEST_MARIADB; do
         echo "◇ Test case passing 1 argument server → $v to reportsServerVersion(server:) started."
     done
@@ -193,7 +216,7 @@ downs_after_up() {
 
 # Every suite whose @Suite trait reads a test server must be in the
 # script's list of suites a full run requires.
-required="$(sed -n '/^REQUIRED_SUITES="/,/"$/p' "$REAL_ROOT/scripts/test-docker.sh" | sed 's/^REQUIRED_SUITES="//; s/"$//')"
+required="$(script_list REQUIRED_SUITES)"
 missing=""
 while IFS= read -r name; do
     printf '%s\n' "$required" | grep -qxF "$name" || missing="$missing [$name]"
@@ -201,6 +224,16 @@ done < <(find "$REAL_ROOT/Packages" "$REAL_ROOT/App" -name '*.swift' -print0 |
     xargs -0 perl -0777 -ne 'while (/\@Suite\(\s*"([^"]+)"([^)]*(?:\([^)]*\)[^)]*)*)\)/g) { my ($n, $t) = ($1, $2); print "$n\n" if $t =~ /TestServer|tlsTunnel/ }')
 check "every suite that reads a test server is required by a full run" \
     "$([ -z "$missing" ]; echo $?)" "not in the list:$missing"
+
+required="$(script_list REQUIRED_TESTS)"
+missing=""
+found=0
+while IFS= read -r name; do
+    found=$((found + 1))
+    printf '%s\n' "$required" | grep -qxF "$name" || missing="$missing [$name]"
+done < <(gated_tests)
+check "every test gated on a test server is required by a full run" \
+    "$([ -z "$missing" ] && [ "$found" -gt 0 ]; echo $?)" "found $found, not in the list:$missing"
 
 # --- Full run ---------------------------------------------------------------
 
@@ -258,6 +291,14 @@ for suite in "Redis driver conformance" "libSQL driver conformance" "MySQL famil
     FAKE_SWIFT_LOG="$TMP/skipped.log" run
     check "a skipped \"$suite\" fails the run" \
         "$([ "$STATUS" -ne 0 ] && grep -qF "skipped: $suite" "$OUT"; echo $?)" "exit $STATUS"
+done
+
+for test in 'pgDumpInsertsOutputImports()' "\"Through a real SSH tunnel psql dials the tunnel's local port and reaches the server\""; do
+    setup
+    { grep -vF "Test $test started" "$GOOD_LOG"; echo "➜ Test $test skipped."; } > "$TMP/skipped.log"
+    FAKE_SWIFT_LOG="$TMP/skipped.log" run
+    check "a skipped test $test fails the run" \
+        "$([ "$STATUS" -ne 0 ] && grep -qF "skipped: $test" "$OUT"; echo $?)" "exit $STATUS"
 done
 
 setup
@@ -364,6 +405,28 @@ term_case() { # name, script arguments...
 }
 term_case "full run"
 term_case "--service mssql" --service mssql -- fake-cmd
+
+# A second TERM while `down` runs, as when a supervisor signals both `make`
+# and the script, must not cut `down` short.
+setup
+PATH="$BIN:$PATH" FAKE_STATE="$STATE" TMPDIR="$SANDBOX" FAKE_SWIFT_HANG=1 FAKE_SLOW_DOWN=1 \
+    BERRYDB_DOCKER_TEST_LOG="$SANDBOX/test-docker.log" \
+    bash "$SANDBOX/scripts/test-docker.sh" > "$OUT" 2>&1 &
+pid=$!
+waited=0
+while [ ! -s "$STATE/hang.pid" ] && [ "$waited" -lt 100 ]; do sleep 0.1; waited=$((waited + 1)); done
+kill -TERM "$pid"
+waited=0
+while [ ! -f "$STATE/down.started" ] && [ "$waited" -lt 100 ]; do sleep 0.1; waited=$((waited + 1)); done
+kill -TERM "$pid" 2>/dev/null
+STATUS=0
+wait "$pid" || STATUS=$?
+check "a second TERM during down lets down finish" "$([ -f "$STATE/down.finished" ]; echo $?)" "down was cut short, exit $STATUS"
+check "a second TERM during down still stops the project once" "$([ "$(downs_after_up)" -eq 1 ]; echo $?)" "$(downs_after_up) downs"
+check "a second TERM during down still removes the certificates" \
+    "$(ls -d "$SANDBOX"/berrydb-test-certs.* >/dev/null 2>&1; [ $? -ne 0 ]; echo $?)" "$(ls -d "$SANDBOX"/berrydb-test-certs.* 2>/dev/null)"
+sleeper="$(cat "$STATE/hang.pid" 2>/dev/null)"
+[ -n "$sleeper" ] && kill "$sleeper" 2>/dev/null
 
 echo
 if [ "$FAILURES" -eq 0 ]; then

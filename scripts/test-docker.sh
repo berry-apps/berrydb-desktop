@@ -112,6 +112,15 @@ Workspace Mongo data source
 Workspace Qdrant data source
 Workspace Redis key-value"
 
+# Tests that need a server inside suites that do not, as Swift Testing
+# prints them: a function name, or a display name in quotes.
+REQUIRED_TESTS="aPostgresSessionGetsANamedReadOnlyConnection()
+mysqlMetadataStatementsLeaveTheSessionUnbounded()
+pgDumpInsertsOutputImports()
+postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn()
+routinesTriggersAndRawBinaryValuesImport()
+\"Through a real SSH tunnel psql dials the tunnel's local port and reaches the server\""
+
 usage() {
     echo "usage: $0" >&2
     echo "       $0 --service <name> [--service <name>...] [--expect-label] -- <command...>" >&2
@@ -187,10 +196,14 @@ CERTS=""
 # place that calls `down`: a supervisor that sends TERM and then KILL after a
 # grace period leaves only those seconds, and a second `down` would spend
 # them twice. `-t 2` instead of Docker's 10-second default for the same
-# reason. No `-v`: every VOLUME is a tmpfs.
+# reason. No `-v`: every VOLUME is a tmpfs. Further signals are ignored from
+# here on: a supervisor may signal both `make` and this script, and a Ctrl-C
+# can be followed by the supervisor's own TERM; either would otherwise end
+# the script halfway through `down` and leave the certificates behind.
 cleanup() {
     local status=$?
-    trap - EXIT INT TERM HUP
+    trap - EXIT
+    trap '' INT TERM HUP
     stop_running_command
     if [ "$UP_ATTEMPTED" = 1 ]; then
         say "stopping project $PROJECT"
@@ -262,9 +275,9 @@ check_memory() {
     fi
 }
 
-# Compose merges two services of the same name into one, mixing
-# their ports, networks and commands, so a name used in both files is
-# refused before anything starts.
+# Compose merges two services of the same name into one, with the ports and
+# networks of both (see the header of Tests/docker/compose.yml), so a name
+# used in both files is refused before anything starts.
 check_service_names() {
     local main tls both duplicates
     main="$(docker compose -p "$PROJECT" -f "$MAIN_FILE" config --services | sort)" || exit 1
@@ -278,8 +291,9 @@ check_service_names() {
     ALL_SERVICES="$both"
 }
 
-# A VOLUME without a tmpfs becomes an anonymous volume that
-# `down` keeps, one more per run.
+# A VOLUME without a tmpfs becomes an anonymous volume that `down` keeps
+# (https://docs.docker.com/reference/cli/docker/compose/down/), one more
+# per run.
 check_tmpfs() {
     local id service image tmpfs volume missing=""
     for id in $(compose ps -q); do
@@ -379,7 +393,7 @@ log_versions() {
     done
 }
 
-# Full run only: the log is the only evidence that a suite ran.
+# Full run only: the log is the only evidence that a suite or test ran.
 check_full_log() {
     local failures="" name variable count
     while read -r name; do
@@ -392,6 +406,17 @@ check_full_log() {
         fi
     done <<EOF
 $REQUIRED_SUITES
+EOF
+    while read -r name; do
+        if grep -qF "Test $name skipped" "$LOG"; then
+            failures="$failures
+  skipped: $name"
+        elif ! grep -qF "Test $name started" "$LOG"; then
+            failures="$failures
+  did not run: $name"
+        fi
+    done <<EOF
+$REQUIRED_TESTS
 EOF
 
     # A parameterized suite whose argument list shrinks still passes, so the
