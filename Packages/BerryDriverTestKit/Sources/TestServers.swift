@@ -5,15 +5,28 @@ import Foundation
 ///
 ///
 /// Format: `HOST:PORT:USER:PASSWORD[:DATABASE]`
-public struct TestServer: Sendable {
+public struct TestServer: Sendable, CustomStringConvertible {
     public let host: String
     public let port: Int
     public let username: String
     public let password: String
     public let database: String?
+    /// The environment variable the coordinates were read from, e.g.
+    /// `BERRYDB_TEST_MARIADB`. A suite that runs on several servers of one
+    /// driver tells them apart by it, and `withKnownIssue(when:)` can match
+    /// the one server a known issue belongs to.
+    public let label: String
 
-    public static func fromEnv(_ variable: String) -> TestServer? {
-        guard let raw = ProcessInfo.processInfo.environment[variable] else { return nil }
+    /// Swift Testing names each case of a parameterized test after its
+    /// argument's description, so a log line carries the variable, and with
+    /// it the engine, instead of the coordinates and their password.
+    public var description: String { label }
+
+    public static func fromEnv(
+        _ variable: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> TestServer? {
+        guard let raw = environment[variable] else { return nil }
         let parts = raw.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
         guard parts.count >= 4, let port = Int(parts[1]) else { return nil }
         return TestServer(
@@ -21,12 +34,27 @@ public struct TestServer: Sendable {
             port: port,
             username: parts[2],
             password: parts[3],
-            database: parts.count >= 5 ? parts[4] : nil
+            database: parts.count >= 5 ? parts[4] : nil,
+            label: variable
         )
+    }
+
+    /// The servers of `variables` that are set, in the order given, for
+    /// `@Test(arguments:)`. An unset variable leaves its server out instead of
+    /// skipping the whole suite, so the suite still runs on the others.
+    public static func family(
+        _ variables: [String],
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [TestServer] {
+        variables.compactMap { fromEnv($0, environment: environment) }
     }
 
     public static let postgres = fromEnv("BERRYDB_TEST_POSTGRES")
     public static let mysql = fromEnv("BERRYDB_TEST_MYSQL")
+    public static let mariadb = fromEnv("BERRYDB_TEST_MARIADB")
+    /// Every server the MySQL driver is tested against: MySQL and MariaDB
+    /// speak the same protocol and differ in SQL and system variables.
+    public static let mysqlFamily = family(["BERRYDB_TEST_MYSQL", "BERRYDB_TEST_MARIADB"])
     public static let sqlServer = fromEnv("BERRYDB_TEST_SQLSERVER")
     public static let ssh = fromEnv("BERRYDB_TEST_SSH")
     /// Mongo has real user/password SCRAM auth (unlike Qdrant's API-key-only
