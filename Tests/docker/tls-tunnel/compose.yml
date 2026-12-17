@@ -16,7 +16,8 @@
 # server named exactly `postgres`, `mysql` and `valkey`, so those three keep
 # their names. A service name is never used in ../compose.yml as well:
 # Compose merges two services of the same name into one when the files are
-# loaded together, which is why the bastion is `tls-bastion`, not `sshd`.
+# loaded together (see ../compose.yml), which is why the bastion is
+# `tls-bastion`, not `sshd`.
 # A service whose image declares a VOLUME mounts a tmpfs at that path, so
 # `down` leaves no anonymous volume behind.
 services:

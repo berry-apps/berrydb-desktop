@@ -24,12 +24,15 @@
 #
 # Conventions for both compose files:
 # - A service name is never used in both files. Compose merges two services
-#   of the same name into one when the files are loaded together, mixing
-#   their ports, networks and commands; the script refuses to start then.
+#   of the same name into one when the files are loaded together: with
+#   Docker Compose 5.5.0, the two `sshd` services these files used to have
+#   became one with both files' ports and both networks. The script refuses
+#   to start when a name repeats.
 # - A service whose image declares a VOLUME mounts a tmpfs at that path.
-#   `docker compose down` keeps anonymous volumes, so each run would leave
-#   one more volume per such service; the script checks every image after
-#   starting. The paths come from `docker image inspect --format
+#   `docker compose down` keeps anonymous volumes
+#   (https://docs.docker.com/reference/cli/docker/compose/down/), so each
+#   run would leave one more volume per such service; the script checks
+#   every image after starting. The paths come from `docker image inspect --format
 #   '{{json .Config.Volumes}}'`; images that declare none (mssql, qdrant,
 #   elasticsearch, dynamodb-local, valkey) need no tmpfs.
 # - Services newer than the original matrix sit in a profile, so a plain

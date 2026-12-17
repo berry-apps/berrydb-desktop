@@ -40,9 +40,10 @@ struct MySQLFamilySmokeTests {
         #expect(!version.isEmpty)
     }
 
-    /// The column types both engines send the same way over the text
-    /// protocol. JSON is left out: MariaDB stores it as LONGTEXT and returns
-    /// text, which `MySQLConformanceTests` does not expect.
+    /// Column types both engines define alike. JSON is left out: MariaDB's
+    /// JSON is an alias for `LONGTEXT COLLATE utf8mb4_bin`
+    /// (https://mariadb.com/docs/server/reference/data-types/string-data-types/json),
+    /// not the JSON column type of MySQL that `MySQLConformanceTests` reads.
     @Test(arguments: TestServer.mysqlFamily)
     func roundTripsBasicTypes(server: TestServer) async throws {
         let harness = DriverConformance { try await connect(server) }
