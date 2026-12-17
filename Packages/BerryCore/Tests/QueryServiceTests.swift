@@ -1,17 +1,13 @@
 import BerryDriverKit
+import BerryDriverTestKit
 import Testing
 
 @testable import BerryCore
 
-private struct TestDialect: SQLDialect {
-    func quoteIdentifier(_ identifier: String) -> String { "\"\(identifier)\"" }
-    func limitClause(_ limit: Int) -> String { "LIMIT \(limit)" }
-}
-
 /// Auto-LIMIT
 @Suite("QueryService auto-LIMIT")
 struct QueryServiceAutoLimitTests {
-    private let dialect = TestDialect()
+    private let dialect = TestSQLDialect()
 
     private func apply(_ sql: String, limit: Int? = 1000) -> String {
         QueryService.applyAutoLimitIfNeeded(sql, dialect: dialect, limit: limit)

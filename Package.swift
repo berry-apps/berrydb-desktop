@@ -604,9 +604,14 @@ let package = Package(
             // the test process, so a tunnel opens without the docker bastion.
             // BerryDriverRedis: TLS through a real SSH tunnel is checked for
             // the key-value driver too.
+            // BerryDriverSQLServer, BerryDriverLibSQL: let tests open a session
+            // on a real SQL Server or libSQL server, whose SQL differs most
+            // from Postgres and MySQL. They are dependencies of this target
+            // rather than a new test target, so CI builds no extra target.
             dependencies: [
                 "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverRedis", "BerryDriverTestKit", "BerryTunnel",
+                "BerryDriverSQLServer", "BerryDriverLibSQL",
                 .product(name: "Citadel", package: "Citadel"),
             ],
             path: "Packages/BerryCore/Tests"
@@ -636,10 +641,12 @@ let package = Package(
  // BerryDriverSQLite: the Query Analyzer plans EXPLAIN output
             // against an in-process SQLite database — deterministic, no Docker.
             // GRDB: the reader tests record the statements the store runs.
+            // BerryDriverSQLServer: lets the Docker matrix tests read a real
+            // SQL Server schema and plan, as they do on Postgres and MySQL.
             dependencies: [
                 "BerryGraph", "BerryDriverKit", "BerryStore", "BerryCore",
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverSQLite",
-                "BerryDriverTestKit",
+                "BerryDriverSQLServer", "BerryDriverTestKit",
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Packages/BerryGraph/Tests"
@@ -657,9 +664,11 @@ let package = Package(
             // conformance suite here too, same pattern as Mongo/Qdrant above.
             // BerryLicense: the schema embedding consent rule takes a licence
             // status.
+            // BerryDriverPostgres: lets workspace tests run a session's SQL on
+            // a real Postgres server.
             dependencies: [
                 "BerryUI", "BerryCore", "BerryCredentials", "BerryStore", "BerryGraph", "BerryAI", "BerryLicense",
-                "BerryDriverKit", "BerryDriverSQLite", "BerryAppGroup",
+                "BerryDriverKit", "BerryDriverSQLite", "BerryDriverPostgres", "BerryAppGroup",
                 "BerryDataSourceKit", "BerryDriverMongo", "BerryDriverQdrant", "BerryDriverTestKit",
                 "BerryKeyValueKit", "BerryDriverRedis",
             ],
@@ -672,10 +681,12 @@ let package = Package(
             name: "BerryAITests",
             // BerryDriverSQLite: the tool executor runs SQL against a real
             // in-process database through QueryService. BerryStore/BerryGraph:
-            // the graph_query tool reads a persisted DSG.
+            // the graph_query tool reads a persisted DSG. BerryDriverTestKit:
+            // lets tool executor tests use the shared test dialect and test
+            // server coordinates.
             dependencies: [
                 "BerryAI", "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
-                "BerryStore", "BerryGraph",
+                "BerryDriverTestKit", "BerryStore", "BerryGraph",
             ],
             path: "Packages/BerryAI/Tests"
         ),

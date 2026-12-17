@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDriverKit
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -62,11 +63,6 @@ struct EditorDocumentTests {
         #expect(document.tableDetails[refB]?.columns.map(\.name) == ["sku"])
     }
 
-    private struct TestDialect: SQLDialect {
-        func quoteIdentifier(_ identifier: String) -> String { "\"\(identifier)\"" }
-        func limitClause(_ limit: Int) -> String { "LIMIT \(limit)" }
-    }
-
     @Test func editorCompletionIsolatesMultiSchemaColumnsAndQuotesComponents() {
         let objects = [
             SchemaObject(kind: .table, name: "items", database: "schema_a"),
@@ -91,7 +87,7 @@ struct EditorDocumentTests {
         document.tableDetails[refA] = detailA
         document.tableDetails[refB] = detailB
 
-        let dialect = TestDialect()
+        let dialect = TestSQLDialect()
 
         // 1. Alias in schema_a: only price, never sku
         let scriptA = "SELECT * FROM schema_a.items i WHERE i."
