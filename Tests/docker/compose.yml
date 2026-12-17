@@ -1,22 +1,42 @@
-# Conformance test matrix.
-# Usage:
-#   docker compose -f Tests/docker/compose.yml up -d --wait
-#   BERRYDB_TEST_POSTGRES=127.0.0.1:54329:berry:berrypass:berrydb_test \
-#   BERRYDB_TEST_MYSQL=127.0.0.1:33069:root:berrypass:berrydb_test \
-#   BERRYDB_TEST_QDRANT=127.0.0.1:63339 \
-#   BERRYDB_TEST_DYNAMODB=127.0.0.1:48000 \
-#   BERRYDB_TEST_MONGO=127.0.0.1:27117:berry:berrypass:admin \
-#   BERRYDB_TEST_MONGO_RS=127.0.0.1:27127 \
-#   BERRYDB_TEST_SQLSERVER=127.0.0.1:14339:sa:BerryDB_Test_2026!:master \
-#   BERRYDB_TEST_ELASTICSEARCH=127.0.0.1:19200 \
-#   BERRYDB_TEST_SSH=127.0.0.1:22229:berry:berrypass \
-#   swift test
+# Conformance test servers. scripts/test-docker.sh (`make test-docker`)
+# starts this file and tls-tunnel/compose.yml as one compose project,
+# exports the variables below, runs the whole suite and stops the project:
 #
-# To run part of the matrix, name the services instead of commenting the
-# others out, e.g. `docker compose -f Tests/docker/compose.yml up -d --wait
-# postgres16 mysql84`, and set only the matching variables. Suites whose
-# variable is unset are skipped. The SSH tunnel suite needs `sshd` and
-# `postgres16` together.
+#   BERRYDB_TEST_POSTGRES=127.0.0.1:54329:berry:berrypass:berrydb_test
+#   BERRYDB_TEST_MYSQL=127.0.0.1:33069:root:berrypass:berrydb_test
+#   BERRYDB_TEST_MARIADB=127.0.0.1:33079:root:berrypass:berrydb_test
+#   BERRYDB_TEST_SQLSERVER=127.0.0.1:14339:sa:BerryDB_Test_2026!:master
+#   BERRYDB_TEST_QDRANT=127.0.0.1:63339
+#   BERRYDB_TEST_ELASTICSEARCH=127.0.0.1:19200
+#   BERRYDB_TEST_MONGO=127.0.0.1:27117:berry:berrypass:admin
+#   BERRYDB_TEST_MONGO_RS=127.0.0.1:27127
+#   BERRYDB_TEST_DYNAMODB=127.0.0.1:48000
+#   BERRYDB_TEST_SSH=127.0.0.1:22229:berry:berrypass
+#   BERRYDB_TEST_REDIS=127.0.0.1:63799
+#   BERRYDB_TEST_LIBSQL=127.0.0.1:18080
+#   BERRYDB_TEST_TLS_SSH and BERRYDB_TEST_TLS_CA, see tls-tunnel/compose.yml
+#
+# A suite whose variable is unset is skipped, not failed, which is why the
+# script exports every variable itself and fails when a suite it requires
+# reports "skipped". To run tests against a few services only, use
+# `scripts/test-docker.sh --service <name> [--service <name>...] -- <command>`:
+# it starts only those services and exports only their variables.
+#
+# Conventions for both compose files:
+# - A service name is never used in both files. Compose merges two services
+#   of the same name into one when the files are loaded together, mixing
+#   their ports, networks and commands; the script refuses to start then.
+# - A service whose image declares a VOLUME mounts a tmpfs at that path.
+#   `docker compose down` keeps anonymous volumes, so each run would leave
+#   one more volume per such service; the script checks every image after
+#   starting. The paths come from `docker image inspect --format
+#   '{{json .Config.Volumes}}'`; images that declare none (mssql, qdrant,
+#   elasticsearch, dynamodb-local, valkey) need no tmpfs.
+# - Services newer than the original matrix sit in a profile, so a plain
+#   `docker compose up` starts what it always did. The script enables the
+#   profiles through COMPOSE_PROFILES on every command, `down` included:
+#   `down` without the profile leaves that profile's containers running
+#   (https://docs.docker.com/compose/how-tos/profiles/).
 services:
   postgres16:
     image: postgres:16-alpine
@@ -25,6 +45,8 @@ services:
       POSTGRES_USER: berry
       POSTGRES_PASSWORD: berrypass
       POSTGRES_DB: berrydb_test
+    tmpfs:
+      - /var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U berry -d berrydb_test"]
       interval: 2s
@@ -41,6 +63,8 @@ services:
     environment:
       MYSQL_ROOT_PASSWORD: berrypass
       MYSQL_DATABASE: berrydb_test
+    tmpfs:
+      - /var/lib/mysql
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-pberrypass"]
       interval: 2s
@@ -113,6 +137,9 @@ services:
     environment:
       MONGO_INITDB_ROOT_USERNAME: berry
       MONGO_INITDB_ROOT_PASSWORD: berrypass
+    tmpfs:
+      - /data/db
+      - /data/configdb
     healthcheck:
       test:
         [
@@ -157,6 +184,9 @@ services:
     image: mongo:7
     command: ["--replSet", "berryrs", "--bind_ip_all"]
     ports: ["27127:27017"]
+    tmpfs:
+      - /data/db
+      - /data/configdb
     healthcheck:
       # Lazily self-initiates on the first healthcheck attempt (`rs.status()`
       # throws until `rs.initiate()` has run) instead of a separate one-shot
@@ -197,6 +227,63 @@ services:
       USER_NAME: berry
       USER_PASSWORD: berrypass
       DOCKER_MODS: linuxserver/mods:openssh-server-ssh-tunnel
+    tmpfs:
+      - /config
+    networks:
+      - berry-test-net
+
+  mariadb118:
+    # The MySQL driver also serves MariaDB, which speaks the same protocol
+    # with its own SQL and system variables. 11.8 is the release the driver's
+    # MariaDB behaviour was verified against. The healthcheck script ships in
+    # the image:
+    # https://mariadb.com/docs/server/server-management/automated-mariadb-deployment-and-administration/docker-and-mariadb/using-healthcheck-sh
+    image: mariadb:11.8.10
+    profiles: [mariadb]
+    ports: ["33079:3306"]
+    environment:
+      MARIADB_ROOT_PASSWORD: berrypass
+      MARIADB_DATABASE: berrydb_test
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - berry-test-net
+
+  valkey92:
+    # Redis-protocol server for the Redis driver and the key-value workspace.
+    # Named after its version so it never meets the `valkey` service of
+    # tls-tunnel/compose.yml. The image runs without protected mode, so the
+    # host reaches it through the published port (verified against 9.2.2).
+    image: valkey/valkey:9.2.2
+    profiles: [kv]
+    ports: ["63799:6379"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks:
+      - berry-test-net
+
+  sqld:
+    # libSQL server over plain HTTP without auth: no SQLD_AUTH_JWT_KEY, so
+    # BERRYDB_TEST_LIBSQL carries no token. The libSQL Docker notes
+    # (https://github.com/tursodatabase/libsql/blob/main/docs/DOCKER.md)
+    # send arm64 users to `latest-arm`, a February 2024 build; the release
+    # tags since then are multi-platform. Pinned to the index of v0.24.33
+    # (amd64 and arm64, built 2025-12-19), digest resolved on 2026-12-18.
+    # The image has no healthcheck command, so scripts/test-docker.sh waits
+    # for POST /v3/pipeline, the endpoint the driver uses, to answer 200.
+    image: ghcr.io/tursodatabase/libsql-server:v0.24.33@sha256:f8ca0134cdded747793888e48591aece07647d9d598d3ac229aabfa93159ca88
+    profiles: [libsql]
+    ports: ["18080:8080"]
+    tmpfs:
+      - /var/lib/sqld
     networks:
       - berry-test-net
 
