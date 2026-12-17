@@ -36,7 +36,7 @@ BerryDB incorporates or links to open-source software packages under various lic
 ### 6. MySQLNIO
 - **License:** MIT License
 - **Copyright:** (c) 2023 Qutheory, LLC
-- **Project URL:** [https://github.com/vapor/mysql-nio](https://github.com/vapor/mysql-nio)
+- **Project URL:** [https://github.com/quangtaned/mysql-nio](https://github.com/quangtaned/mysql-nio), a fork of [https://github.com/vapor/mysql-nio](https://github.com/vapor/mysql-nio)
 
 ### 7. Valkey-Swift
 - **License:** Apache License 2.0

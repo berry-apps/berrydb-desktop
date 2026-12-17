@@ -12,6 +12,7 @@ public final class MySQLLoginStubServer: Sendable {
     public let port: Int
     private let channel: Channel
     private let logins: AsyncStream<Void>
+    private let loginTally = LoginTally()
 
     public init(certPath: String? = nil, keyPath: String? = nil) async throws {
         let tls: NIOSSLContext? = if let certPath, let keyPath {
@@ -24,10 +25,14 @@ public final class MySQLLoginStubServer: Sendable {
         }
         let (logins, continuation) = AsyncStream<Void>.makeStream()
         self.logins = logins
+        let tally = loginTally
         channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
-                    let login = LoginHandler(report: { continuation.yield(()) })
+                    let login = LoginHandler(report: {
+                        tally.add()
+                        continuation.yield(())
+                    })
                     let sync = channel.pipeline.syncOperations
                     if let tls {
                         try sync.addHandler(SSLRequestHandler(context: tls, login: login))
@@ -48,9 +53,25 @@ public final class MySQLLoginStubServer: Sendable {
         _ = try await BerryDriverTestKit.within { await logins.first { _ in true } }
     }
 
+    /// How many login packets the server has received so far. The stub
+    /// counts a login before it answers it, so once a client's connect has
+    /// returned, a login that client sent is already counted.
+    public var loginsReceived: Int { loginTally.count }
+
     public func stop() async {
         try? await channel.close()
     }
+}
+
+/// A count of login packets that a test can read at any time, unlike the
+/// `logins` stream, which a reader consumes.
+private final class LoginTally: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    var count: Int { lock.withLock { value } }
+
+    func add() { lock.withLock { value += 1 } }
 }
 
 /// Sends a greeting without CLIENT_SSL when the connection opens.

@@ -7,8 +7,9 @@ import Testing
 
 /// A server whose greeting does not offer TLS. MySQLNIO 1.9.1 then logs in
 /// over plaintext and reports success (MySQLConnectionHandler.swift,
-/// `handleHandshake`), so the driver must refuse the connection in every
-/// mode that requires TLS.
+/// `handleHandshake`). With `requireTLS` set, the MySQLNIO revision this
+/// package pins closes the connection before it writes anything, so in every
+/// mode that requires TLS the server must never see a login packet.
 @Suite("MySQL modes that require TLS refuse a server without it")
 struct MySQLRequiredTLSTests {
     private func connect(_ server: MySQLLoginStubServer, mode: TLSMode, caPath: String? = nil) async throws -> Result<Void, Error> {
@@ -27,12 +28,14 @@ struct MySQLRequiredTLSTests {
         }
     }
 
-    @Test("Require, verify-ca and verify-full fail when the server does not offer TLS",
+    @Test("Require, verify-ca and verify-full fail before the login when the server does not offer TLS",
           arguments: [TLSMode.require, .verifyCA, .verifyFull])
     func requiredModesFail(mode: TLSMode) async throws {
         let server = try await MySQLLoginStubServer()
         let outcome = try await connect(server, mode: mode)
+        let logins = server.loginsReceived
         await server.stop()
+        #expect(logins == 0, "\(mode) sent a login packet over plaintext")
         guard case .failure(let error) = outcome else {
             Issue.record("\(mode) connected to a server without TLS")
             return
@@ -48,10 +51,12 @@ struct MySQLRequiredTLSTests {
     func preferFallsBack() async throws {
         let server = try await MySQLLoginStubServer()
         let outcome = try await connect(server, mode: .prefer)
+        let logins = server.loginsReceived
         await server.stop()
         if case .failure(let error) = outcome {
             Issue.record("prefer failed: \(error)")
         }
+        #expect(logins == 1)
     }
 
     @Test("Require and verify-ca connect when the login went over TLS", arguments: [TLSMode.require, .verifyCA])
