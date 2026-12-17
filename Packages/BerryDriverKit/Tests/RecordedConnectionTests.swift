@@ -124,15 +124,21 @@ struct RecordedConnectionTests {
     /// `hold` runs after the statement is recorded and before it is
     /// answered, so a test can see a statement that is still running.
     @Test func holdKeepsAStatementRunningAfterItIsRecorded() async throws {
+        let entered = AsyncStream<String>.makeStream()
         let release = AsyncStream<Void>.makeStream()
-        let connection = RecordedConnection(matching: .contains, hold: { _ in
+        let connection = RecordedConnection(matching: .contains, hold: { sql in
+            entered.continuation.yield(sql)
             for await _ in release.stream { return }
         })
 
         let running = Task { try await rows(of: connection.execute("SELECT 'held'")) }
-        try await within { while connection.statements.isEmpty { try await Task.sleep(nanoseconds: 1_000_000) } }
+        let held = try await within { () -> String? in
+            for await sql in entered.stream { return sql }
+            return nil
+        }
+        #expect(held == "SELECT 'held'")
+        #expect(connection.statements == ["SELECT 'held'"])
         release.continuation.yield()
         _ = try await running.value
-        #expect(connection.statements == ["SELECT 'held'"])
     }
 }

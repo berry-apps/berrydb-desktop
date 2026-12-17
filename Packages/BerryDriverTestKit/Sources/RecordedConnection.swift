@@ -9,8 +9,10 @@ import Foundation
 /// database server, which CI does not run.
 ///
 /// It conforms to every connection contract a caller looks for with `as?`,
-/// and each capability is off until the test scripts it, so the default
-/// answers what a server without the capability answers.
+/// so it cannot stand in for a connection without the read-only contract.
+/// The read-only path works unless a test scripts a failure for it; the
+/// per-statement bound and the catalog read scope are off until a test
+/// scripts them, so by default they answer what a server without them does.
 public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting, CatalogReadScoping {
     /// How a statement is matched against a reply's text.
     public enum Matching: Sendable {
