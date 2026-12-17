@@ -8,8 +8,11 @@ import Foundation
 /// that a statement went to one connection and never to another without a
 /// database server, which CI does not run.
 ///
-/// It conforms to every connection contract a caller looks for with `as?`,
-/// so it cannot stand in for a connection without the read-only contract.
+/// It conforms to the read-only, statement-bounding and catalog-read-scope
+/// contracts that callers look for with `as?`, so it cannot stand in for a
+/// connection without the read-only contract. It does not conform to
+/// `PartitionQuerying`, so a caller that requires partition queries treats
+/// it as a connection without them.
 /// The read-only path works unless a test scripts a failure for it; the
 /// per-statement bound and the catalog read scope are off until a test
 /// scripts them, so by default they answer what a server without them does.
