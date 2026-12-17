@@ -49,8 +49,8 @@ BerryDB incorporates or links to open-source software packages under various lic
 - **Project URL:** [https://github.com/orlandos-nl/Citadel](https://github.com/orlandos-nl/Citadel)
 
 ### 9. Sparkle Framework
-- **License:** MIT / BSD Licenses
-- **Copyright:** (c) 2006-2024 Andy Matuschak, Kornel Lesiński, and Sparkle Project Contributors
+- **License:** MIT License; the bundled bsdiff and `SUSignatureVerifier.m` are under 2-clause BSD licenses, sais-lite under the MIT License, and the portable Ed25519 implementation under the zlib License, as listed in the project's `LICENSE` file
+- **Copyright:** (c) 2006-2013 Andy Matuschak, (c) 2009-2013 Elgato Systems GmbH, (c) 2011-2014 Kornel Lesiński, (c) 2015-2017 Mayur Pawashe, (c) 2014 C.W. Betts, (c) 2014 Petroules Corporation, (c) 2014 Big Nerd Ranch; bundled code (c) 2003-2005 Colin Percival (bsdiff), (c) 2008-2010 Yuta Mori (sais-lite), (c) 2015 Orson Peters (Ed25519), (c) 2011 Mark Hamlin (`SUSignatureVerifier.m`)
 - **Project URL:** [https://github.com/sparkle-project/Sparkle](https://github.com/sparkle-project/Sparkle)
 
 ### 10. Lucide Icons

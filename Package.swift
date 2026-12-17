@@ -90,6 +90,20 @@ let package = Package(
         // deploy/release.sh embeds and signs it. Only the App Store variant
         // (BERRYDB_APP_STORE=1) leaves it out. See deploy/README.md.
         // It is appended after this list, conditionally.
+        //
+        // The floor is 2.11.0 because an update is installed by the Sparkle
+        // inside the copy already on the user's machine, not by the one in
+        // the new release (the installer launcher takes the installer tool
+        // from its own bundle, SUInstallerLauncher.m in Sparkle 2.11.0), so
+        // every release has to carry the fixes the next update relies on.
+        // 2.11.0 is the first stable release that fixes GHSA-rw5q-p75w-q253,
+        // a sandboxed app directing the installer to launch a bundle
+        // validated only against a key it supplies
+        // (https://github.com/sparkle-project/Sparkle/security/advisories/GHSA-rw5q-p75w-q253),
+        // and it includes the earlier fixes for GHSA-gmj2-gq3j-vqmj (2.9.5),
+        // GHSA-3x7w-j75x-ppq5 and GHSA-4v99-qgq9-6pxp (2.9.6). The direct
+        // download build is sandboxed and enables the installer launcher
+        // service, the configuration GHSA-rw5q-p75w-q253 concerns.
         // Official Model Context Protocol Swift SDK. Pre-1.0 releases are
         // pinned exactly so a protocol or API change cannot enter implicitly.
         .package(
@@ -97,7 +111,7 @@ let package = Package(
             exact: "0.12.1"
         ),
     ] + (appStore ? [] : [
-        .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.6.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.11.0"),
     ]),
     targets: [
         // MARK: Credential storage — Security.framework only, no UI dependencies
