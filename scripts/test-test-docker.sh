@@ -94,7 +94,7 @@ state="$FAKE_STATE"
 if [ "${1:-}" = --version ]; then echo "Apple Swift version 0.0 (fake)"; exit 0; fi
 {
     printf 'ARGS=%s\n' "$*"
-    env | grep -E '^BERRYDB_TEST_' | sort | sed 's/^/ENV /'
+    env | grep -E '^BERRYDB_TEST_' | LC_ALL=C sort | sed 's/^/ENV /'
 } >> "$state/swift.calls"
 if [ -n "${FAKE_SWIFT_LOG:-}" ] && [ ! -f "$state/swift.printed" ]; then
     cat "$FAKE_SWIFT_LOG"
@@ -113,7 +113,7 @@ cat > "$BIN/fake-cmd" <<'FAKE'
 state="$FAKE_STATE"
 {
     printf 'ARGS=%s\n' "$*"
-    env | grep -E '^BERRYDB_TEST_' | sort | sed 's/^/ENV /'
+    env | grep -E '^BERRYDB_TEST_' | LC_ALL=C sort | sed 's/^/ENV /'
 } >> "$state/cmd.calls"
 [ -n "${FAKE_CMD_LOG:-}" ] && cat "$FAKE_CMD_LOG"
 if [ "${FAKE_SWIFT_HANG:-0}" = 1 ]; then
