@@ -73,7 +73,7 @@ Full text: [https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/
 | :--- | :--- | :--- |
 | SwiftNIO | (c) 2017, 2018 The SwiftNIO Project | [apple/swift-nio](https://github.com/apple/swift-nio) |
 | SwiftNIO SSL | (c) 2017, 2018 The SwiftNIO Project | [apple/swift-nio-ssl](https://github.com/apple/swift-nio-ssl) |
-| SwiftNIO SSH | (c) The SwiftNIO Project authors | [apple/swift-nio-ssh](https://github.com/apple/swift-nio-ssh) |
+| SwiftNIO SSH | (c) The SwiftNIO Project authors | [Wellz26/swift-nio-ssh](https://github.com/Wellz26/swift-nio-ssh), a fork of [apple/swift-nio-ssh](https://github.com/apple/swift-nio-ssh) |
 | SwiftNIO Transport Services | (c) The SwiftNIO Project authors | [apple/swift-nio-transport-services](https://github.com/apple/swift-nio-transport-services) |
 | Swift Crypto | (c) 2019 The SwiftCrypto Project | [apple/swift-crypto](https://github.com/apple/swift-crypto) |
 | SwiftASN1 | (c) 2022 The SwiftASN1 Project | [apple/swift-asn1](https://github.com/apple/swift-asn1) |

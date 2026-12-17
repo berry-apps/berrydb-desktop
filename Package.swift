@@ -64,11 +64,23 @@ let package = Package(
         // BerryDriverTestKit can run a TLS stub server for their tests.
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
         .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.30.0"),
-        // Forked from orlandos-nl/Citadel at ae8562f (the tip when forked) with
-        // upstream PR #135 (RFC 8332 rsa-sha2-256/512) cherry-picked on top —
-        // needed because OpenSSH 8.8+ servers reject Citadel's SHA-1-only
- // `ssh-rsa` by default. Re-point at upstream once that PR
-        // merges and a release including it ships.
+        // Forked from orlandos-nl/Citadel at ae8562f (the tip when forked)
+        // with upstream PR #135 (RFC 8332 rsa-sha2-256/512) cherry-picked on
+        // top, because OpenSSH 8.8+ servers reject Citadel's SHA-1-only
+        // `ssh-rsa` by default. Re-point at upstream once that PR merges and
+        // a release including it ships.
+        //
+        // This revision resolves its SSH transport, Wellz26/swift-nio-ssh,
+        // in "0.3.4" ..< "0.4.0". No manifest forbids an older 0.3.x, so the
+        // pin in Package.resolved is what keeps 0.3.8, the first release in
+        // that range with the fix for GHSA-998x-vgvp-xwpc (CVE-2026-43798):
+        // an out-of-bounds stack write through an oversized ECDSA signature,
+        // which a malicious or intercepting server can send before its host
+        // key is verified
+        // (https://github.com/apple/swift-nio-ssh/security/advisories/GHSA-998x-vgvp-xwpc,
+        // backported in https://github.com/Wellz26/swift-nio-ssh/releases/tag/0.3.8).
+        // Do not widen that range to 0.4.x: the fork's 0.4.0 tag is older
+        // than 0.3.8 and still carries the vulnerable code.
         .package(url: "https://github.com/quangtaned/Citadel.git", revision: "aef7eebf90860a6abca4580c31e85b88ab9ce832"),
         // Sparkle auto-update — present in every ordinary build
         // (`swift build`/`swift test`/`swift run`), so `canImport(Sparkle)` in

@@ -1,7 +1,7 @@
 import Crypto
 import NIOCore
 import NIOPosix
-// Citadel pins the Wellz26/swift-nio-ssh fork (0.3.6, revision a05e6bb),
+// Citadel pins the Wellz26/swift-nio-ssh fork (0.3.8, revision 053c2aa),
 // which declares NIOSSHUserAuthenticationOutcome without Sendable, so the
 // compiler flags completing the delegate's EventLoopPromise with it. The
 // delegate protocol offers no other way to answer. Upstream made the type
