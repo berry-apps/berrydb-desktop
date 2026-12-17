@@ -13,6 +13,11 @@ on:
       - "Package.swift"
       - ".github/workflows/ci.yml"
       - ".github/workflows/release.yml"
+      - "Makefile"
+      - "scripts/test-docker.sh"
+      - "scripts/test-test-docker.sh"
+      - "deploy/upload-release.py"
+      - "deploy/test_upload_release.py"
   pull_request:
     branches:
       - main
@@ -43,6 +48,11 @@ on:
       - "scripts/launch-smoke.sh"
       - "scripts/test-launch-smoke.sh"
       - "deploy/*.entitlements"
+      - "Makefile"
+      - "scripts/test-docker.sh"
+      - "scripts/test-test-docker.sh"
+      - "deploy/upload-release.py"
+      - "deploy/test_upload_release.py"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -77,6 +87,8 @@ jobs:
         # Mach-O fixtures with clang and need no FreeTDS or signing identity.
         # The signing test signs its fixture ad hoc; the App Store test runs
         # deploy/app-store.sh against stubs of the build and Apple tools.
+        # The Docker test runner and the release upload run against stubs
+        # of docker, swift and S3, with no server and no credentials.
         run: |
           scripts/test-check-size.sh
           scripts/test-check-minos.sh
@@ -85,6 +97,8 @@ jobs:
           deploy/test-app-store.sh
           scripts/test-stamp-helper-info-plist.sh
           scripts/test-launch-smoke.sh
+          scripts/test-test-docker.sh
+          python3 deploy/test_upload_release.py
 
       - name: Install FreeTDS dependency
         # Same FreeTDS as the release build, whatever runner image the job
