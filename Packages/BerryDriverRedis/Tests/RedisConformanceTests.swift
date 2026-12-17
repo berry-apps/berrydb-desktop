@@ -2,7 +2,9 @@ import BerryDriverKit
 import BerryDriverTestKit
 import BerryKeyValueKit
 import Foundation
+import Logging
 import Testing
+import Valkey
 
 @testable import BerryDriverRedis
 
@@ -32,6 +34,39 @@ struct RedisConformanceTests {
  // Mongo, point 1).
             tlsMode: .disable
         ))
+    }
+
+    /// Writes fixtures through a bare valkey-swift connection, one command
+    /// per argument list, so a test that checks how the driver reads a type
+    /// does not also depend on the driver's own write path. Spawning
+    /// `redis-cli` instead needed a binary that a machine running the Docker
+    /// servers does not necessarily have. A server error reply throws
+    /// (valkey-swift 1.4.0 fails the command with `.commandError`), and any
+    /// failure is rethrown naming the command, so a missing fixture fails the
+    /// test at the seed instead of surfacing later as a confusing read.
+    @available(macOS 15, *)
+    private func seed(_ commands: [String]...) async throws {
+        let server = RedisTestServer.redis!
+        let address = "\(server.host):\(server.port)"
+        let logger = Logger(label: "berrydb.test.redis-seed", factory: { _ in SwiftLogNoOpLogHandler() })
+        do {
+            try await ValkeyConnection.withConnection(
+                address: .hostname(server.host, port: server.port),
+                logger: logger
+            ) { connection in
+                for arguments in commands {
+                    do {
+                        _ = try await connection.execute(RawSeedCommand(arguments: arguments))
+                    } catch {
+                        throw SeedFailure(step: arguments.first ?? "(empty command)", server: address, underlying: error)
+                    }
+                }
+            }
+        } catch let failure as SeedFailure {
+            throw failure
+        } catch {
+            throw SeedFailure(step: "connect", server: address, underlying: error)
+        }
     }
 
     @Test func pingSucceeds() async throws {
@@ -96,36 +131,19 @@ struct RedisConformanceTests {
 
     /// Every non-string type get() must decode — the riskiest, least-obvious
     /// part of the driver (ZRANGE WITHSCORES pair-splitting especially).
-    /// Values are seeded directly with `redis-cli` rather than through this
-    /// driver (which has no per-type write path yet, v1 scope: string
- /// SET/DEL/EXPIRE only) — a real server's own
-    /// commands populate the fixtures, this test only exercises reads.
+    /// The fixtures come from `seed`, not from the driver's `write()`, so this
+    /// test checks only the read path.
     @Test func getDecodesEveryNonStringType() async throws {
         guard #available(macOS 15, *) else { return }
-        let server = try #require(RedisTestServer.redis)
         let conn = try await makeConnection()
         defer { Task { await conn.close() } }
         let suffix = UUID().uuidString
-
-        func redisCLI(_ args: String...) throws {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            process.arguments = ["redis-cli", "-h", server.host, "-p", String(server.port)] + args
-            try process.run()
-            process.waitUntilExit()
-        }
 
         let hashKey = "berry:conformance:hash:\(suffix)"
         let listKey = "berry:conformance:list:\(suffix)"
         let setKey = "berry:conformance:set:\(suffix)"
         let zsetKey = "berry:conformance:zset:\(suffix)"
         let streamKey = "berry:conformance:stream:\(suffix)"
-
-        try redisCLI("HSET", hashKey, "field1", "value1", "field2", "value2")
-        try redisCLI("RPUSH", listKey, "a", "b", "c")
-        try redisCLI("SADD", setKey, "x", "y", "z")
-        try redisCLI("ZADD", zsetKey, "1", "one", "2", "two")
-        try redisCLI("XADD", streamKey, "*", "field", "streamvalue")
 
         defer {
             Task {
@@ -134,6 +152,14 @@ struct RedisConformanceTests {
                 }
             }
         }
+
+        try await seed(
+            ["HSET", hashKey, "field1", "value1", "field2", "value2"],
+            ["RPUSH", listKey, "a", "b", "c"],
+            ["SADD", setKey, "x", "y", "z"],
+            ["ZADD", zsetKey, "1", "one", "2", "two"],
+            ["XADD", streamKey, "*", "field", "streamvalue"]
+        )
 
         guard case .hash(let hash) = try await conn.get(hashKey) else {
             Issue.record("expected .hash"); return
@@ -169,19 +195,14 @@ struct RedisConformanceTests {
     /// (return 1500) against the pre-fix implementation.
     @Test func getBoundsAHashLargerThanOneBatch() async throws {
         guard #available(macOS 15, *) else { return }
-        let server = try #require(RedisTestServer.redis)
         let conn = try await makeConnection()
         defer { Task { await conn.close() } }
         let key = "berry:conformance:hash:oversized:\(UUID().uuidString)"
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        var args = ["redis-cli", "-h", server.host, "-p", String(server.port), "HSET", key]
-        for i in 0..<1500 { args += ["field\(i)", "value\(i)"] }
-        process.arguments = args
-        try process.run()
-        process.waitUntilExit()
         defer { Task { try? await conn.write(.delete(key: key)) } }
+
+        var hset = ["HSET", key]
+        for i in 0..<1500 { hset += ["field\(i)", "value\(i)"] }
+        try await seed(hset)
 
         guard case .hash(let hash) = try await conn.get(key) else {
             Issue.record("expected .hash"); return
@@ -198,7 +219,6 @@ struct RedisConformanceTests {
     /// concurrent implementation would introduce).
     @Test func scanLabelsConcurrentlyFetchedTypesCorrectly() async throws {
         guard #available(macOS 15, *) else { return }
-        let server = try #require(RedisTestServer.redis)
         let conn = try await makeConnection()
         defer { Task { await conn.close() } }
         let suffix = UUID().uuidString
@@ -209,19 +229,6 @@ struct RedisConformanceTests {
         let setKey = "berry:conformance:concurrent:\(suffix):set"
         let zsetKey = "berry:conformance:concurrent:\(suffix):zset"
 
-        try await conn.write(.set(key: stringKey, value: "v", ttl: nil))
-        func redisCLI(_ args: String...) throws {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            process.arguments = ["redis-cli", "-h", server.host, "-p", String(server.port)] + args
-            try process.run()
-            process.waitUntilExit()
-        }
-        try redisCLI("HSET", hashKey, "f", "v")
-        try redisCLI("RPUSH", listKey, "a")
-        try redisCLI("SADD", setKey, "a")
-        try redisCLI("ZADD", zsetKey, "1", "a")
-
         defer {
             Task {
                 for key in [stringKey, hashKey, listKey, setKey, zsetKey] {
@@ -229,6 +236,14 @@ struct RedisConformanceTests {
                 }
             }
         }
+
+        try await conn.write(.set(key: stringKey, value: "v", ttl: nil))
+        try await seed(
+            ["HSET", hashKey, "f", "v"],
+            ["RPUSH", listKey, "a"],
+            ["SADD", setKey, "a"],
+            ["ZADD", zsetKey, "1", "a"]
+        )
 
         var typeByKey: [String: KeyValueType] = [:]
         var cursor: String?
@@ -319,5 +334,30 @@ struct RedisConformanceTests {
         #expect(streamAfterAdd.count == 1)
         #expect(streamAfterAdd.first?.fields == ["field": "streamvalue"])
         try await conn.write(.delete(key: streamKey))
+    }
+}
+
+/// One command sent as given, each argument a bulk string. The typed
+/// valkey-swift commands are the ones `RedisConnection.write()` uses, so a
+/// fixture written through them would share that encoding with the code
+/// under test.
+@available(macOS 15, *)
+private struct RawSeedCommand: ValkeyCommand {
+    static var name: String { "SEED" }
+    let arguments: [String]
+    var keysAffected: [ValkeyKey] { [] }
+
+    func encode(into commandEncoder: inout ValkeyCommandEncoder) {
+        commandEncoder.encodeArray(arguments)
+    }
+}
+
+private struct SeedFailure: Error, CustomStringConvertible {
+    let step: String
+    let server: String
+    let underlying: any Error
+
+    var description: String {
+        "Seeding test data on \(server) failed at \(step): \(String(reflecting: underlying))"
     }
 }
