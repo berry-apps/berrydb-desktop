@@ -1,0 +1,477 @@
+#!/usr/bin/env bash
+# Runs the whole test suite against the Docker test servers of
+# Tests/docker/compose.yml and Tests/docker/tls-tunnel/compose.yml, started
+# as one compose project, and stops them again however the run ends.
+#
+#   scripts/test-docker.sh
+#       Starts every service, exports every BERRYDB_TEST_* variable, runs
+#       `swift test` in three steps and fails when a suite that needs a server
+#       was skipped instead of run.
+#
+#   scripts/test-docker.sh --service <name> [--service <name>...] [--expect-label] -- <command...>
+#       Starts only the named services, exports only their variables (and
+#       unsets the other variables of the table below, inherited ones
+#       included), then runs <command> instead of the suite. A suite that runs
+#       on several servers of one engine reads every variable that is set, so
+#       a variable left over from the caller's shell would point it at a server
+#       that is not running. --expect-label fails the run when no test case
+#       named after one of those variables ran, which is what a wrong filter
+#       or a suite that only reads another variable looks like.
+#
+# The run takes several GB of memory and the fixed host ports of the compose
+# files, so only one may run on a machine at a time; the project name is
+# fixed for the same reason, and a run first removes what a killed run left.
+#
+# Environment:
+#   BERRYDB_DOCKER_TEST_LOG           log file, default .build/test-docker.log
+#   BERRYDB_DOCKER_TEST_MIN_FREE_MIB  memory Docker must have free before a
+#                                     full run starts, default 6144
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PROJECT=berrydb-desktop-test
+MAIN_FILE="$ROOT/Tests/docker/compose.yml"
+TLS_FILE="$ROOT/Tests/docker/tls-tunnel/compose.yml"
+LOG="${BERRYDB_DOCKER_TEST_LOG:-$ROOT/.build/test-docker.log}"
+# Estimated from the services rather than measured on a full run: SQL Server
+# needs at least 2 GB (https://learn.microsoft.com/en-us/sql/linux/sql-server-linux-setup#system-requirements),
+# Elasticsearch has a 512 MB heap, two MySQL servers, MariaDB, two MongoDB
+# servers, dynamodb-local's JVM and the rest share what is left, and the
+# tmpfs data directories count against the same memory. Every full run logs
+# the project's own usage after start and after the tests to check it by.
+MIN_FREE_MIB="${BERRYDB_DOCKER_TEST_MIN_FREE_MIB:-6144}"
+
+# Profiles hold the services added after the original matrix. Exported once,
+# so `down` sees them too: without the profile it would leave those
+# containers running (https://docs.docker.com/compose/how-tos/profiles/).
+export COMPOSE_PROFILES=mariadb,kv,libsql
+
+# Service, variable, value. A service may export more than one variable; a
+# service with none (the TLS servers behind the bastion) is absent.
+SERVICE_TABLE="postgres16 BERRYDB_TEST_POSTGRES 127.0.0.1:54329:berry:berrypass:berrydb_test
+mysql84 BERRYDB_TEST_MYSQL 127.0.0.1:33069:root:berrypass:berrydb_test
+mariadb118 BERRYDB_TEST_MARIADB 127.0.0.1:33079:root:berrypass:berrydb_test
+mssql BERRYDB_TEST_SQLSERVER 127.0.0.1:14339:sa:BerryDB_Test_2026!:master
+qdrant BERRYDB_TEST_QDRANT 127.0.0.1:63339
+elasticsearch BERRYDB_TEST_ELASTICSEARCH 127.0.0.1:19200
+mongo BERRYDB_TEST_MONGO 127.0.0.1:27117:berry:berrypass:admin
+mongo-rs BERRYDB_TEST_MONGO_RS 127.0.0.1:27127
+dynamodb-local BERRYDB_TEST_DYNAMODB 127.0.0.1:48000
+sshd BERRYDB_TEST_SSH 127.0.0.1:22229:berry:berrypass
+valkey92 BERRYDB_TEST_REDIS 127.0.0.1:63799
+sqld BERRYDB_TEST_LIBSQL 127.0.0.1:18080
+tls-bastion BERRYDB_TEST_TLS_SSH 127.0.0.1:27341:berry:berrypass
+tls-bastion BERRYDB_TEST_TLS_CA @CERTS@/ca.pem"
+
+# The variables TestServer.mysqlFamily reads, in its order.
+MYSQL_FAMILY_VARIABLES="BERRYDB_TEST_MYSQL BERRYDB_TEST_MARIADB"
+
+# Suites that need a server. A full run fails when one of them reports
+# "skipped" or never starts: a suite whose variable is missing is skipped
+# without failing, so a green run says nothing about it otherwise. Names are
+# the display names Swift Testing prints; renaming a suite means renaming it
+# here, and the run fails until that is done.
+REQUIRED_SUITES="DynamoDB driver conformance
+DynamoDB partition query conformance
+Elasticsearch driver conformance
+Harvest on Postgres
+libSQL driver conformance
+MCP live reads on MySQL and MariaDB
+MCP live reads on PostgreSQL
+MCP partition queries on dynamodb-local
+MCP privilege check on MySQL and MariaDB
+MCP privilege check on PostgreSQL
+Mongo driver conformance
+Mongo replica-set conformance (v1)
+MySQL bulk introspection
+MySQL driver conformance
+MySQL errors told apart by number
+MySQL family smoke
+MySQL read-only connection
+MySQL rows read by position
+MySQL statements bounded one by one
+Postgres bulk introspection
+Postgres cancel target
+Postgres catalog read scopes
+Postgres client-side errors
+Postgres database switch
+Postgres driver conformance
+Postgres read-only connection
+Qdrant driver conformance
+Redis driver conformance
+RuntimeHealthHarvester on MySQL
+RuntimeHealthHarvester on Postgres
+SQL Server bulk introspection
+SQL Server driver conformance
+SSH tunnel
+SSH tunnel byte probe
+Statistics on MySQL
+Statistics on Postgres
+TLS through an SSH tunnel
+Workspace Mongo data source
+Workspace Qdrant data source
+Workspace Redis key-value"
+
+usage() {
+    echo "usage: $0" >&2
+    echo "       $0 --service <name> [--service <name>...] [--expect-label] -- <command...>" >&2
+    exit 2
+}
+
+SERVICES=""
+EXPECT_LABEL=0
+COMMAND_GIVEN=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --service)
+            [ "$#" -ge 2 ] || usage
+            SERVICES="$SERVICES $2"
+            shift 2
+            ;;
+        --expect-label)
+            EXPECT_LABEL=1
+            shift
+            ;;
+        --)
+            shift
+            COMMAND_GIVEN=1
+            break
+            ;;
+        *)
+            usage
+            ;;
+    esac
+done
+SERVICES="${SERVICES# }"
+if [ -n "$SERVICES" ]; then
+    [ "$COMMAND_GIVEN" = 1 ] && [ "$#" -gt 0 ] || usage
+else
+    [ "$COMMAND_GIVEN" = 0 ] && [ "$EXPECT_LABEL" = 0 ] || usage
+fi
+
+mkdir -p "$(dirname "$LOG")"
+: > "$LOG"
+
+say() {
+    printf '%s\n' "test-docker: $*" | tee -a "$LOG"
+}
+
+compose() {
+    docker compose -p "$PROJECT" -f "$MAIN_FILE" -f "$TLS_FILE" "$@"
+}
+
+# A command runs in the background and the script waits for it, so a TERM
+# sent to the script, as a supervisor's timeout sends one, runs the cleanup
+# at once instead of after the command ends on its own: bash defers a trap
+# until a foreground child exits.
+RUN_PID=""
+run_logged() {
+    ( "$@" 2>&1 | tee -a "$LOG"; exit "${PIPESTATUS[0]}" ) &
+    RUN_PID=$!
+    wait "$RUN_PID"
+    local status=$?
+    RUN_PID=""
+    return "$status"
+}
+
+stop_running_command() {
+    [ -n "$RUN_PID" ] || return 0
+    pkill -TERM -P "$RUN_PID" 2>/dev/null
+    kill -TERM "$RUN_PID" 2>/dev/null
+    RUN_PID=""
+}
+
+UP_ATTEMPTED=0
+CERTS=""
+# Runs once, on every exit path. INT and TERM only exit, so this is the one
+# place that calls `down`: a supervisor that sends TERM and then KILL after a
+# grace period leaves only those seconds, and a second `down` would spend
+# them twice. `-t 2` instead of Docker's 10-second default for the same
+# reason. No `-v`: every VOLUME is a tmpfs.
+cleanup() {
+    local status=$?
+    trap - EXIT INT TERM HUP
+    stop_running_command
+    if [ "$UP_ATTEMPTED" = 1 ]; then
+        say "stopping project $PROJECT"
+        compose down -t 2 --remove-orphans 2>&1 | tee -a "$LOG"
+    fi
+    [ -n "$CERTS" ] && rm -rf "$CERTS"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# The TLS compose file cannot be read without BERRYDB_TLS_CERTS, `down`
+# included, so the certificates exist before the first compose command and
+# are removed only after the last.
+CERTS="$(mktemp -d "${TMPDIR:-/tmp}/berrydb-test-certs.XXXXXX")"
+CERTS="$(cd "$CERTS" && pwd -P)"
+sh "$ROOT/Tests/docker/tls-tunnel/make-certs.sh" "$CERTS" || { say "make-certs.sh failed"; exit 1; }
+export BERRYDB_TLS_CERTS="$CERTS"
+
+table_rows() {
+    printf '%s\n' "$SERVICE_TABLE" | sed "s|@CERTS@|$CERTS|"
+}
+
+# A run ended by KILL never reached its cleanup.
+say "removing what an earlier run left in project $PROJECT"
+compose down -t 2 --remove-orphans 2>&1 | tee -a "$LOG"
+
+# Free memory, checked before a full run only. Containers of other projects share the
+# memory Docker has; this script never stops them, it only names them.
+mib_of() {
+    # "1.5GiB" or "512MiB" or "300kB" to whole MiB.
+    awk -v v="$1" 'BEGIN {
+        n = v; sub(/[A-Za-z]+$/, "", n); u = substr(v, length(n) + 1)
+        f["B"] = 1; f["kB"] = 1000; f["KiB"] = 1024; f["MB"] = 1000000; f["MiB"] = 1048576
+        f["GB"] = 1000000000; f["GiB"] = 1073741824; f["TB"] = 1e12; f["TiB"] = 1099511627776
+        printf "%d\n", n * (u in f ? f[u] : 1) / 1048576
+    }'
+}
+
+container_usage() {
+    # One "<MiB> <name>" line per running container, largest first.
+    docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' "$@" 2>/dev/null |
+        while read -r name used _; do
+            printf '%s %s\n' "$(mib_of "$used")" "$name"
+        done | sort -rn
+}
+
+project_usage() {
+    local ids
+    ids="$(compose ps -q 2>/dev/null)"
+    [ -n "$ids" ] || return 0
+    # shellcheck disable=SC2086
+    say "memory used by project $PROJECT after $1: $(container_usage $ids | awk '{ s += $1 } END { print s + 0 }') MiB"
+}
+
+check_memory() {
+    local total_bytes total used free
+    total_bytes="$(docker info --format '{{.MemTotal}}')" || { say "docker info failed"; exit 1; }
+    total=$((total_bytes / 1048576))
+    used="$(container_usage | awk '{ s += $1 } END { print s + 0 }')"
+    free=$((total - used))
+    say "Docker memory: ${total} MiB total, ${used} MiB used by running containers, ~${free} MiB free (needs ${MIN_FREE_MIB})"
+    if [ "$free" -lt "$MIN_FREE_MIB" ]; then
+        say "not enough free memory for a full run; largest containers:"
+        container_usage | head -5 | sed 's/^/  /' | tee -a "$LOG"
+        exit 1
+    fi
+}
+
+# Compose merges two services of the same name into one, mixing
+# their ports, networks and commands, so a name used in both files is
+# refused before anything starts.
+check_service_names() {
+    local main tls both duplicates
+    main="$(docker compose -p "$PROJECT" -f "$MAIN_FILE" config --services | sort)" || exit 1
+    tls="$(docker compose -p "$PROJECT" -f "$TLS_FILE" config --services | sort)" || exit 1
+    both="$(compose config --services | sort)" || exit 1
+    duplicates="$(comm -12 <(printf '%s\n' "$main") <(printf '%s\n' "$tls"))"
+    if [ -n "$duplicates" ] || [ "$(printf '%s\n' "$both" | wc -l)" -ne "$(printf '%s\n%s\n' "$main" "$tls" | wc -l)" ]; then
+        say "service names used in both compose files: $(echo $duplicates)"
+        exit 1
+    fi
+    ALL_SERVICES="$both"
+}
+
+# A VOLUME without a tmpfs becomes an anonymous volume that
+# `down` keeps, one more per run.
+check_tmpfs() {
+    local id service image tmpfs volume missing=""
+    for id in $(compose ps -q); do
+        read -r service image tmpfs <<EOF
+$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}} {{.Image}} {{range $p, $o := .HostConfig.Tmpfs}}{{$p}} {{end}}' "$id")
+EOF
+        for volume in $(docker image inspect --format '{{range $p, $v := .Config.Volumes}}{{$p}} {{end}}' "$image"); do
+            case " $tmpfs " in
+                *" $volume "*) ;;
+                *) missing="$missing $service:$volume" ;;
+            esac
+        done
+    done
+    if [ -n "$missing" ]; then
+        say "image VOLUME without a tmpfs in the compose file:$missing"
+        exit 1
+    fi
+}
+
+# sqld has no healthcheck command in its image; the driver's own
+# endpoint answering 200 is the readiness signal.
+wait_for_sqld() {
+    local tries=0 code
+    while [ "$tries" -lt 60 ]; do
+        code="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+            --data '{"requests":[{"type":"execute","stmt":{"sql":"SELECT 1"}},{"type":"close"}]}' \
+            http://127.0.0.1:18080/v3/pipeline)"
+        [ "$code" = 200 ] && return 0
+        tries=$((tries + 1))
+        sleep 1
+    done
+    say "sqld did not answer POST /v3/pipeline with 200 within 60 seconds"
+    exit 1
+}
+
+# Exports the variables of the started services and unset every other
+# variable of the table.
+export_variables() {
+    local service variable value
+    while read -r service variable value; do
+        unset "$variable"
+    done <<EOF
+$(table_rows)
+EOF
+    EXPORTED=""
+    while read -r service variable value; do
+        case " $STARTED " in
+            *" $service "*)
+                export "$variable=$value"
+                EXPORTED="$EXPORTED $variable"
+                ;;
+        esac
+    done <<EOF
+$(table_rows)
+EOF
+    EXPORTED="${EXPORTED# }"
+    say "exported: $EXPORTED"
+}
+
+# What each started engine reports about itself, so a failure can
+# be read against the exact server and FreeTDS versions it ran on.
+version_of() {
+    case "$1" in
+        postgres16|postgres)
+            compose exec -T "$1" psql -U berry -d berrydb_test -tAc 'SELECT version()' ;;
+        mysql84|mysql)
+            compose exec -T -e MYSQL_PWD=berrypass "$1" mysql -uroot -N -e 'SELECT VERSION()' ;;
+        mariadb118)
+            compose exec -T -e MYSQL_PWD=berrypass mariadb118 mariadb -uroot -N -e 'SELECT VERSION()' ;;
+        mssql)
+            compose exec -T mssql sh -c '/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -h -1 -Q "SET NOCOUNT ON; SELECT @@VERSION"' ;;
+        mongo)
+            compose exec -T mongo mongosh --quiet -u berry -p berrypass --authenticationDatabase admin --eval 'db.version()' ;;
+        mongo-rs)
+            compose exec -T mongo-rs mongosh --quiet --eval 'db.version()' ;;
+        qdrant)
+            curl -s http://127.0.0.1:63339/ | grep -oE '"version" *: *"[^"]*"' ;;
+        elasticsearch)
+            curl -s http://127.0.0.1:19200/ | grep -oE '"number" *: *"[^"]*"' ;;
+        valkey92|valkey)
+            compose exec -T "$1" sh -c 'valkey-cli --tls --cacert /certs/ca.pem --sni valkey -h valkey INFO server 2>/dev/null || valkey-cli INFO server' | grep '^valkey_version' ;;
+        sqld)
+            compose exec -T sqld /bin/sqld --version ;;
+        *)
+            return 1 ;;
+    esac
+}
+
+log_versions() {
+    local service version
+    say "freetds: $(brew list --versions freetds 2>/dev/null || echo 'not installed with Homebrew')"
+    say "swift: $(swift --version 2>&1 | grep -m1 'Swift version')"
+    compose images 2>&1 | tee -a "$LOG"
+    for service in $STARTED; do
+        version="$(version_of "$service" 2>&1 | tr -d '\r' | grep -v '^[[:space:]]*$' | head -3 | tr '\n' ' ')"
+        [ -n "$version" ] && say "$service version: $version"
+    done
+}
+
+# Full run only: the log is the only evidence that a suite ran.
+check_full_log() {
+    local failures="" name variable count
+    while read -r name; do
+        if grep -qF "Suite \"$name\" skipped" "$LOG"; then
+            failures="$failures
+  skipped: $name"
+        elif ! grep -qF "Suite \"$name\" started" "$LOG"; then
+            failures="$failures
+  did not run: $name"
+        fi
+    done <<EOF
+$REQUIRED_SUITES
+EOF
+
+    # A parameterized suite whose argument list shrinks still passes, so the
+    # number of cases and the MariaDB version line are checked as well.
+    count=0
+    for variable in $MYSQL_FAMILY_VARIABLES; do
+        grep -qE "Test case passing .*→ $variable[ ,].*to reportsServerVersion\(server:\) started" "$LOG" &&
+            count=$((count + 1))
+    done
+    [ "$count" -eq 2 ] || failures="$failures
+  MySQL family smoke ran on $count servers, expected 2"
+    grep -E '^MySQLFamilySmokeTests VERSION\(\) BERRYDB_TEST_MARIADB: .*MariaDB' "$LOG" >/dev/null ||
+        failures="$failures
+  no MariaDB VERSION() line from MySQL family smoke"
+
+    if [ -n "$failures" ]; then
+        say "required suites did not run:$failures"
+        return 1
+    fi
+    return 0
+}
+
+check_expected_labels() {
+    local variable
+    for variable in $EXPORTED; do
+        grep -qE "Test case passing .*→ $variable[ ,].* started" "$LOG" && return 0
+    done
+    say "no test case named after $EXPORTED ran; the filter matched nothing, or the suite reads another variable"
+    return 1
+}
+
+check_service_names
+if [ -n "$SERVICES" ]; then
+    for service in $SERVICES; do
+        printf '%s\n' "$ALL_SERVICES" | grep -qxF "$service" || { say "no service named $service"; exit 2; }
+    done
+    STARTED="$SERVICES"
+else
+    check_memory
+    STARTED="$(echo $ALL_SERVICES)"
+    # A full run never sets the switch that enables the suites written to
+    # hang a SQL Server connection on purpose.
+    unset BERRYDB_TEST_SQLSERVER_HANG_PROBE
+fi
+
+say "starting: $STARTED"
+UP_ATTEMPTED=1
+if [ -n "$SERVICES" ]; then
+    # shellcheck disable=SC2086
+    run_logged compose up -d --wait $SERVICES || { say "compose up failed"; exit 1; }
+else
+    run_logged compose up -d --wait || { say "compose up failed"; exit 1; }
+fi
+check_tmpfs
+case " $STARTED " in *" sqld "*) wait_for_sqld ;; esac
+export_variables
+log_versions
+project_usage "start"
+
+if [ -n "$SERVICES" ]; then
+    run_logged "$@"
+    status=$?
+    if [ "$EXPECT_LABEL" = 1 ] && ! check_expected_labels; then
+        [ "$status" -eq 0 ] && status=3
+    fi
+    exit "$status"
+fi
+
+# BerryMCPStdioTests runs in a process of its own, as in CI. The
+# SQL Server suites run without parallelism: `.serialized` orders tests only
+# within one suite and its children
+# (https://github.com/swiftlang/swift-testing/blob/main/Sources/Testing/Testing.docc/Parallelization.md),
+# and DB-Library ended the test process when several connections were open
+# at once (see SQLServerConformanceTests). A suite that needs SQL Server has
+# `SQLServer` in its name to be picked up here.
+status=0
+run_logged swift test --skip BerryMCPStdioTests --skip SQLServer || status=$?
+run_logged swift test --filter SQLServer --no-parallel || { s=$?; [ "$status" -eq 0 ] && status=$s; }
+run_logged swift test --filter BerryMCPStdioTests || { s=$?; [ "$status" -eq 0 ] && status=$s; }
+project_usage "the tests"
+
+check_full_log || { [ "$status" -eq 0 ] && status=1; }
+exit "$status"

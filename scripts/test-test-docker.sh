@@ -1,0 +1,374 @@
+#!/usr/bin/env bash
+# Tests for scripts/test-docker.sh. Each case runs the real script, next to
+# copies of the real compose files and make-certs.sh, with fake `docker`,
+# `swift`, `curl`, `brew` and `openssl` first in PATH. The fakes record every
+# call with the environment it saw, so the cases can check the order of the
+# compose commands, what each one carried, and what the tests were given,
+# without Docker, a Swift build or a server.
+set -u
+
+REAL_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+FAILURES=0
+OUT=""
+
+pass() { echo "ok   - $1"; }
+fail() {
+    echo "FAIL - $1"
+    echo "       $2"
+    [ -f "$OUT" ] && sed 's/^/       | /' "$OUT" | tail -15
+    FAILURES=$((FAILURES + 1))
+}
+check() { # name, condition result (0 = holds), detail
+    if [ "$2" -eq 0 ]; then pass "$1"; else fail "$1" "$3"; fi
+}
+
+BIN="$TMP/bin"
+mkdir -p "$BIN"
+
+# docker: compose subcommands are recognised by the word after the -f files.
+cat > "$BIN/docker" <<'FAKE'
+#!/usr/bin/env bash
+state="$FAKE_STATE"
+printf 'COMPOSE_PROFILES=%s CERTS=%s ARGS=%s\n' "${COMPOSE_PROFILES:-}" "${BERRYDB_TLS_CERTS:+set}" "$*" >> "$state/docker.calls"
+services_of() { # top-level service names of a compose file
+    awk '/^services:/ { in_s = 1; next } /^[a-z]/ { in_s = 0 } in_s && /^  [a-z0-9-]+:$/ { sub(/:$/, ""); print $1 }' "$1"
+}
+if [ "$1" = compose ]; then
+    shift
+    files=()
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            -p) shift 2 ;;
+            -f) files+=("$2"); shift 2 ;;
+            *) break ;;
+        esac
+    done
+    sub="$1"; shift
+    case "$sub" in
+        config)
+            for f in "${files[@]}"; do services_of "$f"; done ;;
+        up)
+            names=()
+            for a in "$@"; do case "$a" in -*) ;; *) names+=("$a") ;; esac; done
+            if [ "${#names[@]}" -eq 0 ]; then
+                for f in "${files[@]}"; do services_of "$f"; done > "$state/started"
+            else
+                printf '%s\n' "${names[@]}" > "$state/started"
+            fi ;;
+        ps)
+            [ -f "$state/started" ] && sed 's/^/id-/' "$state/started" ;;
+        down)
+            rm -f "$state/started" ;;
+        exec)
+            echo "fake-version 1.0" ;;
+    esac
+    exit 0
+fi
+case "$1" in
+    info) echo "${FAKE_MEM_TOTAL:-17179869184}" ;;
+    stats) [ -n "${FAKE_STATS:-}" ] && printf '%s\n' "$FAKE_STATS" ;;
+    inspect)
+        id="${!#}"; service="${id#id-}"
+        if [ "$service" = "${FAKE_MISSING_TMPFS:-}" ]; then
+            echo "$service img-$service "
+        else
+            echo "$service img-$service /data "
+        fi ;;
+    image) echo "/data " ;;
+esac
+exit 0
+FAKE
+
+# swift: test runs print the log given in FAKE_SWIFT_LOG once, on the first
+# run, and record their arguments and every BERRYDB_TEST_* they saw.
+cat > "$BIN/swift" <<'FAKE'
+#!/usr/bin/env bash
+state="$FAKE_STATE"
+if [ "${1:-}" = --version ]; then echo "Apple Swift version 0.0 (fake)"; exit 0; fi
+{
+    printf 'ARGS=%s\n' "$*"
+    env | grep -E '^BERRYDB_TEST_' | sort | sed 's/^/ENV /'
+} >> "$state/swift.calls"
+if [ -n "${FAKE_SWIFT_LOG:-}" ] && [ ! -f "$state/swift.printed" ]; then
+    cat "$FAKE_SWIFT_LOG"
+    : > "$state/swift.printed"
+fi
+if [ "${FAKE_SWIFT_HANG:-0}" = 1 ]; then
+    echo $$ > "$state/hang.pid"
+    exec sleep 30
+fi
+exit "${FAKE_SWIFT_STATUS:-0}"
+FAKE
+
+# The command of --service mode.
+cat > "$BIN/fake-cmd" <<'FAKE'
+#!/usr/bin/env bash
+state="$FAKE_STATE"
+{
+    printf 'ARGS=%s\n' "$*"
+    env | grep -E '^BERRYDB_TEST_' | sort | sed 's/^/ENV /'
+} >> "$state/cmd.calls"
+[ -n "${FAKE_CMD_LOG:-}" ] && cat "$FAKE_CMD_LOG"
+if [ "${FAKE_SWIFT_HANG:-0}" = 1 ]; then
+    echo $$ > "$state/hang.pid"
+    exec sleep 30
+fi
+exit 0
+FAKE
+
+cat > "$BIN/curl" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+    */v3/pipeline*) printf 200 ;;
+    *) echo '{"version":"fake","number":"fake"}' ;;
+esac
+FAKE
+
+cat > "$BIN/brew" <<'FAKE'
+#!/usr/bin/env bash
+echo "freetds 0.0"
+FAKE
+
+# openssl: creates every file named after -keyout or -out.
+cat > "$BIN/openssl" <<'FAKE'
+#!/usr/bin/env bash
+while [ "$#" -gt 0 ]; do
+    case "$1" in -keyout|-out) : > "$2"; shift 2 ;; *) shift ;; esac
+done
+FAKE
+chmod +x "$BIN"/*
+
+# A log in which every suite of the source tree started, and MySQL family
+# smoke ran on MySQL and MariaDB.
+GOOD_LOG="$TMP/good.log"
+{
+    find "$REAL_ROOT/Packages" "$REAL_ROOT/App" -name '*.swift' -print0 |
+        xargs -0 perl -0777 -ne 'print "◇ Suite \"$1\" started.\n" while /\@Suite\(\s*"([^"]+)"/g' | sort -u
+    for v in BERRYDB_TEST_MYSQL BERRYDB_TEST_MARIADB; do
+        echo "◇ Test case passing 1 argument server → $v to reportsServerVersion(server:) started."
+    done
+    echo "MySQLFamilySmokeTests VERSION() BERRYDB_TEST_MYSQL: 8.4.0"
+    echo "MySQLFamilySmokeTests VERSION() BERRYDB_TEST_MARIADB: 11.8.10-MariaDB-ubu2404"
+} > "$GOOD_LOG"
+
+# Fresh copies of the script, the compose files and make-certs.sh.
+setup() {
+    SANDBOX="$TMP/case"
+    rm -rf "$SANDBOX"
+    mkdir -p "$SANDBOX/scripts" "$SANDBOX/Tests/docker/tls-tunnel" "$SANDBOX/state"
+    cp "$REAL_ROOT/scripts/test-docker.sh" "$SANDBOX/scripts/"
+    cp "$REAL_ROOT/Tests/docker/compose.yml" "$SANDBOX/Tests/docker/"
+    cp "$REAL_ROOT/Tests/docker/tls-tunnel/compose.yml" "$REAL_ROOT/Tests/docker/tls-tunnel/make-certs.sh" \
+        "$SANDBOX/Tests/docker/tls-tunnel/"
+    STATE="$SANDBOX/state"
+    OUT="$SANDBOX/out"
+    : > "$STATE/docker.calls"
+    : > "$STATE/swift.calls"
+    : > "$STATE/cmd.calls"
+}
+
+# Runs the script with $@ as its arguments; extra environment comes from the
+# caller's `VAR=value run ...` prefix. Sets STATUS.
+run() {
+    STATUS=0
+    PATH="$BIN:$PATH" FAKE_STATE="$STATE" TMPDIR="$SANDBOX" \
+        BERRYDB_DOCKER_TEST_LOG="$SANDBOX/test-docker.log" \
+        bash "$SANDBOX/scripts/test-docker.sh" "$@" > "$OUT" 2>&1 || STATUS=$?
+}
+
+line_of() { # first line number in docker.calls matching the pattern, or 0
+    local n
+    n="$(grep -nE "$1" "$STATE/docker.calls" | head -1 | cut -d: -f1)"
+    echo "${n:-0}"
+}
+
+downs_after_up() {
+    local up
+    up="$(line_of 'ARGS=compose .* up ')"
+    [ "$up" -gt 0 ] || { echo 0; return; }
+    tail -n "+$up" "$STATE/docker.calls" | grep -cE 'ARGS=compose .* down -t 2 --remove-orphans$'
+}
+
+# Every suite whose @Suite trait reads a test server must be in the
+# script's list of suites a full run requires.
+required="$(sed -n '/^REQUIRED_SUITES="/,/"$/p' "$REAL_ROOT/scripts/test-docker.sh" | sed 's/^REQUIRED_SUITES="//; s/"$//')"
+missing=""
+while IFS= read -r name; do
+    printf '%s\n' "$required" | grep -qxF "$name" || missing="$missing [$name]"
+done < <(find "$REAL_ROOT/Packages" "$REAL_ROOT/App" -name '*.swift' -print0 |
+    xargs -0 perl -0777 -ne 'while (/\@Suite\(\s*"([^"]+)"([^)]*(?:\([^)]*\)[^)]*)*)\)/g) { my ($n, $t) = ($1, $2); print "$n\n" if $t =~ /TestServer|tlsTunnel/ }')
+check "every suite that reads a test server is required by a full run" \
+    "$([ -z "$missing" ]; echo $?)" "not in the list:$missing"
+
+# --- Full run ---------------------------------------------------------------
+
+setup
+BERRYDB_TEST_SQLSERVER_HANG_PROBE=1 FAKE_SWIFT_LOG="$GOOD_LOG" run
+check "full run passes on a log where every required suite ran" "$STATUS" "exit $STATUS"
+down1="$(line_of 'ARGS=compose .* down ')"
+up="$(line_of 'ARGS=compose .* up ')"
+check "down runs before up" "$([ "$down1" -gt 0 ] && [ "$down1" -lt "$up" ]; echo $?)" "down at $down1, up at $up"
+check "no down removes volumes" "$(grep -E 'ARGS=compose .* down' "$STATE/docker.calls" | grep -qE ' -v( |$)|--volumes'; [ $? -ne 0 ]; echo $?)" \
+    "$(grep -E ' down' "$STATE/docker.calls")"
+check "up and down carry the same COMPOSE_PROFILES" \
+    "$(grep -E 'ARGS=compose .* (up|down) ' "$STATE/docker.calls" | grep -vc '^COMPOSE_PROFILES=mariadb,kv,libsql ' | grep -qx 0; echo $?)" \
+    "$(grep -E ' (up|down) ' "$STATE/docker.calls")"
+check "up and down carry BERRYDB_TLS_CERTS" \
+    "$(grep -E 'ARGS=compose .* (up|down) ' "$STATE/docker.calls" | grep -vc ' CERTS=set ' | grep -qx 0; echo $?)" \
+    "$(grep -E ' (up|down) ' "$STATE/docker.calls")"
+names="$(line_of 'ARGS=compose .*-f .*tls-tunnel/compose.yml config --services')"
+check "service names are checked before up" "$([ "$names" -gt 0 ] && [ "$names" -lt "$up" ]; echo $?)" "config at $names, up at $up"
+tmpfs="$(line_of 'ARGS=image inspect')"
+check "tmpfs is checked after up" "$([ "$tmpfs" -gt "$up" ]; echo $?)" "image inspect at $tmpfs, up at $up"
+check "the full run starts every service, both files loaded" \
+    "$(grep 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q 'tls-tunnel/compose.yml up -d --wait$'; echo $?)" \
+    "$(grep ' up ' "$STATE/docker.calls")"
+check "exactly one final down after up" "$([ "$(downs_after_up)" -eq 1 ]; echo $?)" "$(downs_after_up) downs"
+check "the SQL Server step runs without parallelism" \
+    "$(grep -qx 'ARGS=test --filter SQLServer --no-parallel' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
+check "the main step skips SQL Server and the stdio suite" \
+    "$(grep -qx 'ARGS=test --skip BerryMCPStdioTests --skip SQLServer' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
+check "the stdio suite runs on its own" \
+    "$(grep -qx 'ARGS=test --filter BerryMCPStdioTests' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
+check "a full run never sets the SQL Server hang switch" \
+    "$(grep -q 'BERRYDB_TEST_SQLSERVER_HANG_PROBE' "$STATE/swift.calls"; [ $? -ne 0 ]; echo $?)" "$(grep HANG "$STATE/swift.calls")"
+expected="BERRYDB_TEST_DYNAMODB BERRYDB_TEST_ELASTICSEARCH BERRYDB_TEST_LIBSQL BERRYDB_TEST_MARIADB BERRYDB_TEST_MONGO BERRYDB_TEST_MONGO_RS BERRYDB_TEST_MYSQL BERRYDB_TEST_POSTGRES BERRYDB_TEST_QDRANT BERRYDB_TEST_REDIS BERRYDB_TEST_SQLSERVER BERRYDB_TEST_SSH BERRYDB_TEST_TLS_CA BERRYDB_TEST_TLS_SSH"
+seen="$(awk '/^ARGS=/ { n++ } n == 1 && /^ENV / { sub(/^ENV /, ""); sub(/=.*/, ""); print }' "$STATE/swift.calls" | tr '\n' ' ' | sed 's/ $//')"
+check "a full run exports every BERRYDB_TEST_* variable" "$([ "$seen" = "$expected" ]; echo $?)" "saw: $seen"
+check "BERRYDB_TEST_TLS_CA points at the generated CA" \
+    "$(grep -qE '^ENV BERRYDB_TEST_TLS_CA=/.*/berrydb-test-certs\.[^/]+/ca\.pem$' "$STATE/swift.calls"; echo $?)" "$(grep TLS_CA "$STATE/swift.calls" | head -1)"
+check "the log names FreeTDS, Docker memory and the engine versions" \
+    "$(grep -q 'freetds: freetds 0.0' "$SANDBOX/test-docker.log" && grep -q 'Docker memory: 16384 MiB total' "$SANDBOX/test-docker.log" &&
+        grep -q 'mariadb118 version: fake-version 1.0' "$SANDBOX/test-docker.log"; echo $?)" "$(grep 'test-docker:' "$SANDBOX/test-docker.log" | head -20)"
+check "the certificates are removed after the run" \
+    "$(ls -d "$SANDBOX"/berrydb-test-certs.* >/dev/null 2>&1; [ $? -ne 0 ]; echo $?)" "$(ls -d "$SANDBOX"/berrydb-test-certs.* 2>/dev/null)"
+
+setup
+FAKE_SWIFT_LOG="$GOOD_LOG" FAKE_SWIFT_STATUS=1 run
+check "a failing swift test fails the run" "$([ "$STATUS" -eq 1 ]; echo $?)" "exit $STATUS"
+check "a failing swift test still stops the project" "$([ "$(downs_after_up)" -eq 1 ]; echo $?)" "$(downs_after_up) downs"
+check "a failing first step does not stop the other two" "$([ "$(grep -c '^ARGS=test' "$STATE/swift.calls")" -eq 3 ]; echo $?)" \
+    "$(grep ARGS "$STATE/swift.calls")"
+
+for suite in "Redis driver conformance" "libSQL driver conformance" "MySQL family smoke" "TLS through an SSH tunnel" "Postgres driver conformance"; do
+    setup
+    { grep -vF "Suite \"$suite\" started" "$GOOD_LOG"; echo "➜ Suite \"$suite\" skipped."; } > "$TMP/skipped.log"
+    FAKE_SWIFT_LOG="$TMP/skipped.log" run
+    check "a skipped \"$suite\" fails the run" \
+        "$([ "$STATUS" -ne 0 ] && grep -qF "skipped: $suite" "$OUT"; echo $?)" "exit $STATUS"
+done
+
+setup
+grep -vF 'Suite "Workspace Redis key-value" started' "$GOOD_LOG" > "$TMP/absent.log"
+FAKE_SWIFT_LOG="$TMP/absent.log" run
+check "a required suite that never started fails the run" \
+    "$([ "$STATUS" -ne 0 ] && grep -qF "did not run: Workspace Redis key-value" "$OUT"; echo $?)" "exit $STATUS"
+
+setup
+grep -v 'BERRYDB_TEST_MARIADB to reportsServerVersion' "$GOOD_LOG" > "$TMP/one-case.log"
+FAKE_SWIFT_LOG="$TMP/one-case.log" run
+check "MySQL family smoke with one case fails the run" \
+    "$([ "$STATUS" -ne 0 ] && grep -qF "MySQL family smoke ran on 1 servers, expected 2" "$OUT"; echo $?)" "exit $STATUS"
+
+setup
+grep -v 'VERSION() BERRYDB_TEST_MARIADB' "$GOOD_LOG" > "$TMP/no-mariadb.log"
+FAKE_SWIFT_LOG="$TMP/no-mariadb.log" run
+check "a log without the MariaDB VERSION() line fails the run" \
+    "$([ "$STATUS" -ne 0 ] && grep -qF "no MariaDB VERSION() line" "$OUT"; echo $?)" "exit $STATUS"
+
+setup
+sed -i.bak 's/^  tls-bastion:$/  sshd:/' "$SANDBOX/Tests/docker/tls-tunnel/compose.yml"
+FAKE_SWIFT_LOG="$GOOD_LOG" run
+check "a service name used in both files stops the run before up" \
+    "$([ "$STATUS" -ne 0 ] && [ "$(line_of 'ARGS=compose .* up ')" -eq 0 ] && grep -q 'used in both compose files: sshd' "$OUT"; echo $?)" "exit $STATUS"
+
+setup
+FAKE_MISSING_TMPFS=mariadb118 FAKE_SWIFT_LOG="$GOOD_LOG" run
+check "an image VOLUME without a tmpfs fails the run and names the service" \
+    "$([ "$STATUS" -ne 0 ] && grep -qF 'without a tmpfs in the compose file: mariadb118:/data' "$OUT" &&
+        [ ! -s "$STATE/swift.calls" ]; echo $?)" "exit $STATUS"
+check "the missing tmpfs still stops the project" "$([ "$(downs_after_up)" -eq 1 ]; echo $?)" "$(downs_after_up) downs"
+
+setup
+FAKE_STATS="$(printf 'other-db 10.5GiB / 15.6GiB\nother-cache 512MiB / 15.6GiB')" FAKE_SWIFT_LOG="$GOOD_LOG" run
+check "too little free memory stops the run before up and names the largest container" \
+    "$([ "$STATUS" -ne 0 ] && [ "$(line_of 'ARGS=compose .* up ')" -eq 0 ] && grep -q '10752 other-db' "$OUT"; echo $?)" "exit $STATUS"
+
+# --- One service --------------------------------------------------------------
+
+setup
+BERRYDB_TEST_MYSQL=127.0.0.1:1:u:p BERRYDB_TEST_SQLSERVER_HANG_PROBE=1 run --service mssql -- fake-cmd one "two words"
+check "--service mssql passes" "$STATUS" "exit $STATUS"
+check "--service mssql starts only mssql" \
+    "$(grep 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q 'up -d --wait mssql$'; echo $?)" "$(grep ' up ' "$STATE/docker.calls")"
+check "--service runs the command it was given, arguments intact" \
+    "$(grep -qx 'ARGS=one two words' "$STATE/cmd.calls"; echo $?)" "$(grep ARGS "$STATE/cmd.calls")"
+check "--service runs no swift test" "$(grep -q '^ARGS=test' "$STATE/swift.calls"; [ $? -ne 0 ]; echo $?)" "$(cat "$STATE/swift.calls")"
+seen="$(grep -E '^ENV BERRYDB_TEST_' "$STATE/cmd.calls" | sed 's/^ENV //; s/=.*//' | tr '\n' ' ' | sed 's/ $//')"
+check "--service mssql exports only its variable and keeps the hang switch" \
+    "$([ "$seen" = "BERRYDB_TEST_SQLSERVER BERRYDB_TEST_SQLSERVER_HANG_PROBE" ]; echo $?)" "saw: $seen"
+check "--service mssql stops the project once" "$([ "$(downs_after_up)" -eq 1 ]; echo $?)" "$(downs_after_up) downs"
+
+setup
+BERRYDB_TEST_MARIADB=127.0.0.1:1:u:p run --service sshd --service mysql84 -- fake-cmd
+check "two --service flags start both services" \
+    "$(grep 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q 'up -d --wait sshd mysql84$'; echo $?)" "$(grep ' up ' "$STATE/docker.calls")"
+seen="$(grep -E '^ENV BERRYDB_TEST_' "$STATE/cmd.calls" | sed 's/^ENV //; s/=.*//' | tr '\n' ' ' | sed 's/ $//')"
+check "two --service flags export exactly their two variables" \
+    "$([ "$seen" = "BERRYDB_TEST_MYSQL BERRYDB_TEST_SSH" ]; echo $?)" "saw: $seen"
+
+setup
+run --service nosuch -- fake-cmd
+check "an unknown service is refused before up" \
+    "$([ "$STATUS" -eq 2 ] && [ "$(line_of 'ARGS=compose .* up ')" -eq 0 ]; echo $?)" "exit $STATUS"
+
+setup
+printf '%s\n' '➜ Suite "MySQL family smoke" skipped.' '➜ Test reportsServerVersion(server:) skipped.' > "$TMP/label-skipped.log"
+FAKE_CMD_LOG="$TMP/label-skipped.log" run --service mariadb118 --expect-label -- fake-cmd
+check "--expect-label fails when the suite was skipped" \
+    "$([ "$STATUS" -ne 0 ] && grep -q 'no test case named after BERRYDB_TEST_MARIADB ran' "$OUT"; echo $?)" "exit $STATUS"
+
+setup
+echo '◇ Test case passing 1 argument server → BERRYDB_TEST_MYSQL to reportsServerVersion(server:) started.' > "$TMP/label-other.log"
+FAKE_CMD_LOG="$TMP/label-other.log" run --service mariadb118 --expect-label -- fake-cmd
+check "--expect-label fails when only another server's cases ran" "$([ "$STATUS" -ne 0 ]; echo $?)" "exit $STATUS"
+
+setup
+echo '◇ Test case passing 1 argument server → BERRYDB_TEST_MARIADB to reportsServerVersion(server:) started.' > "$TMP/label-ran.log"
+FAKE_CMD_LOG="$TMP/label-ran.log" run --service mariadb118 --expect-label -- fake-cmd
+check "--expect-label passes when a case of the started server ran" "$STATUS" "exit $STATUS"
+
+# --- TERM while the tests run, as a supervisor's timeout sends it -------------
+
+term_case() { # name, script arguments...
+    local name="$1" pid waited=0 sleeper
+    shift
+    setup
+    PATH="$BIN:$PATH" FAKE_STATE="$STATE" TMPDIR="$SANDBOX" FAKE_SWIFT_HANG=1 \
+        BERRYDB_DOCKER_TEST_LOG="$SANDBOX/test-docker.log" \
+        bash "$SANDBOX/scripts/test-docker.sh" "$@" > "$OUT" 2>&1 &
+    pid=$!
+    while [ ! -s "$STATE/hang.pid" ] && [ "$waited" -lt 100 ]; do sleep 0.1; waited=$((waited + 1)); done
+    sleeper="$(cat "$STATE/hang.pid" 2>/dev/null)"
+    kill -TERM "$pid"
+    STATUS=0
+    wait "$pid" || STATUS=$?
+    check "$name: TERM ends the run with a failure" "$([ "$STATUS" -eq 143 ]; echo $?)" "exit $STATUS"
+    check "$name: TERM stops the project exactly once" "$([ "$(downs_after_up)" -eq 1 ]; echo $?)" "$(downs_after_up) downs"
+    sleep 0.2
+    check "$name: TERM stops the running command" \
+        "$([ -n "$sleeper" ] && ! kill -0 "$sleeper" 2>/dev/null; echo $?)" "pid ${sleeper:-none} still running"
+    [ -n "$sleeper" ] && kill "$sleeper" 2>/dev/null
+}
+term_case "full run"
+term_case "--service mssql" --service mssql -- fake-cmd
+
+echo
+if [ "$FAILURES" -eq 0 ]; then
+    echo "All test-docker tests passed."
+else
+    echo "$FAILURES test-docker test(s) failed."
+    exit 1
+fi
