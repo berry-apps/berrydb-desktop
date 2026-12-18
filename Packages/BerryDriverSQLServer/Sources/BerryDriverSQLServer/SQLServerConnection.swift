@@ -342,9 +342,12 @@ public actor SQLServerConnection: DriverConnection {
     /// `src/dblib/dblib.c`:
     /// - `dbresults` on a dead DBPROCESS returns FAIL every time (its
     ///   CHECK_CONN guard), never NO_MORE_RESULTS, so `dbdead` ends the drain.
-    /// - A statement that failed inside the batch also makes `dbresults`
-    ///   return FAIL, but after reading that statement's tokens, so the next
-    ///   call moves on. The server sends that statement's ERROR token ahead
+    /// - A statement that failed inside the batch before sending column
+    ///   metadata also makes `dbresults` return FAIL, but after reading that
+    ///   statement's tokens, so the next call moves on. `_dbresults` checks
+    ///   the DONE token's error bit only outside a result set: a statement
+    ///   that sent column metadata first ends with SUCCEED, and its error is
+    ///   not seen here. The server sends that statement's ERROR token ahead
     ///   of the DONE token that carries the error bit
     ///   (https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/9805e9fa-1f8b-4cf8-8f78-8d2602228635),
     ///   and `dbresults` hands message tokens to the message handler while it
