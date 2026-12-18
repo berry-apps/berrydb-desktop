@@ -384,6 +384,10 @@ struct WorkspaceGraphTests {
         #expect(vm.probeDecision(for: session) == .run)
 
         #expect(await vm.transaction.begin(session: session))
+        // The toolbar's BEGIN also reaches the tracker. Forgetting it leaves
+        // the toolbar's own flag as the only signal, as after a BEGIN the
+        // tracker did not see, so the skip below comes from that flag.
+        SessionStateTracker.shared.forget(sessionID: session.id)
         #expect(vm.probeDecision(for: session) == .skip(.sessionHoldsHiddenState))
         #expect(await vm.transaction.commit(session: session))
         #expect(vm.probeDecision(for: session) == .run)
@@ -395,6 +399,23 @@ struct WorkspaceGraphTests {
             driverDisplayName: session.driverDisplayName, tunnel: nil, recordHistory: false
         )
         #expect(vm.probeDecision(for: other) == .skip(.sessionHoldsHiddenState))
+
+        vm.disconnect()
+    }
+
+    /// The workspace's session reporting no EXPLAIN: same id, so the check
+    /// that the workspace still shows it passes and the capability decides.
+    @Test func probeDecisionSkipsWithoutExplainCapability() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, session) = try await connectedWorkspace(profile)
+        #expect(vm.probeDecision(for: session) == .run)
+
+        let withoutExplain = Session(
+            id: session.id, profileID: profile.id, isProduction: false, config: session.config,
+            connection: session.connection, capabilities: Capabilities(explain: false), dialect: session.dialect,
+            driverDisplayName: session.driverDisplayName, tunnel: nil, recordHistory: false
+        )
+        #expect(vm.probeDecision(for: withoutExplain) == .skip(.planUnsupported))
 
         vm.disconnect()
     }
