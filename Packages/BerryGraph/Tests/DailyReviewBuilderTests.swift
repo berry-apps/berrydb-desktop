@@ -63,4 +63,19 @@ struct DailyReviewBuilderTests {
 
         #expect(decoded == summary)
     }
+
+    /// A digest stored before the skip reason existed has no such key.
+    @Test func decodesSummaryWithoutSkipReason() throws {
+        let stored = #"{"criticalCount":1,"warningCount":0,"infoCount":2,"topInsightTitles":["Missing primary key"]}"#
+        let summary = try #require(DailyReviewBuilder.decode(stored))
+        #expect(summary.criticalCount == 1)
+        #expect(summary.topInsightTitles == ["Missing primary key"])
+        #expect(summary.workloadSkipped == nil)
+    }
+
+    @Test func roundTripsTheSkipReason() throws {
+        let summary = DailyReviewBuilder.summarize([], workloadSkipped: .production)
+        let decoded = try #require(DailyReviewBuilder.decode(DailyReviewBuilder.encode(summary)))
+        #expect(decoded.workloadSkipped == .production)
+    }
 }

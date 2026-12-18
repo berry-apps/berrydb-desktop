@@ -33,7 +33,13 @@ public struct SQLServerDriver: DatabaseDriver {
         cancelQuery: false,
         multipleDatabases: true,    // USE <db> on the same connection
         schemas: true,
-        explain: true,              // SET SHOWPLAN_XML ON — see SQLServerDialect.explainPrefix
+        // Off until plans are requested with a SET ... ON / statement /
+        // SET ... OFF sequence. The text prefix below puts SET SHOWPLAN_XML
+        // in the same batch as the statement, which the documentation does
+        // not allow, and a connection left with it on returns a plan for
+        // every later statement instead of running it
+        // (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-showplan-xml-transact-sql).
+        explain: false,
         processList: true,
         serverSideCursor: true,
         keyValueBrowser: false,
@@ -81,9 +87,8 @@ public struct SQLServerDialect: SQLDialect {
     /// results). This doesn't fit `explainPrefix(analyze:) -> String`'s
     /// single-string-prefix shape at all; returning a prefix here would
     /// silently produce a broken/no-op EXPLAIN rather than a real plan.
-    /// `capabilities.explain` stays `true` per the architecture doc's matrix,
- /// but the UI-level EXPLAIN feature needs its own SQL-Server-aware
-    /// multi-statement path — tracked as a known v1 gap, not implemented here.
+    /// So `capabilities.explain` is false for this driver, and every caller
+    /// checks it before building a statement from this prefix.
     public func explainPrefix(analyze: Bool) -> String {
         "SET SHOWPLAN_XML ON;\n-- BerryDB: SQL Server's plan output needs a multi-statement SET/run/SET sequence, not a text prefix — see SQLServerDialect.explainPrefix's doc comment. This EXPLAIN is a known v1 gap."
     }

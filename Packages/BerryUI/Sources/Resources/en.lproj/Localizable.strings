@@ -431,6 +431,11 @@
 "Schema" = "Schema";
 "Index" = "Index";
 "Performance" = "Performance";
+"Workload not analyzed: %@" = "Workload not analyzed: %@";
+"the connection is not a saved profile" = "the connection is not a saved profile";
+"the connection is labelled production" = "the connection is labelled production";
+"EXPLAIN is not available for this connection" = "EXPLAIN is not available for this connection";
+"a transaction or session setting is open on the connection" = "a transaction or session setting is open on the connection";
 
 /* Graph Explorer */
 "Graph Explorer" = "Graph Explorer";

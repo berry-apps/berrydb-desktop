@@ -1,6 +1,7 @@
-import BerryCore
+@testable import BerryCore
 import BerryDriverKit
 import BerryDriverSQLite
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -32,14 +33,14 @@ struct PlanHarvesterTests {
         let query = "SELECT * FROM users WHERE email = 'a'"
 
         // No index on email → EXPLAIN QUERY PLAN reports a full scan.
-        let before = await PlanHarvester.analyze(statements: [query], session: session)
+        let before = await PlanHarvester.analyze(statements: [query], session: session) { .run }.insights
         let scan = before.first { $0.id == "query.full_scan.users" }
         #expect(scan?.severity == .warning)
         #expect(scan?.category == .query)
 
         // Add the index → the same query now rides it, so no finding.
         try await drain("CREATE INDEX idx_users_email ON users (email)", on: session)
-        let after = await PlanHarvester.analyze(statements: [query], session: session)
+        let after = await PlanHarvester.analyze(statements: [query], session: session) { .run }.insights
         #expect(after.first { $0.id == "query.full_scan.users" } == nil)
     }
 
@@ -47,9 +48,64 @@ struct PlanHarvesterTests {
         let session = try await makeSession()
         defer { Task { await session.connection.close() } }
 
-        let insights = await PlanHarvester.analyze(
+        let result = await PlanHarvester.analyze(
             statements: ["INSERT INTO users (id, email) VALUES (3, 'c')"], session: session
+        ) { .run }
+        #expect(result.insights.isEmpty)
+    }
+
+    /// A session whose statements a `RecordedConnection` answers with no
+    /// rows, so a test sees every probe the harvester sends.
+    private func recordedSession(explain: Bool) -> (Session, RecordedConnection) {
+        let connection = RecordedConnection(matching: .contains)
+        let session = Session(
+            id: UUID(), profileID: UUID(), isProduction: false,
+            config: ConnectionConfig(driver: .postgres, name: "recorded"),
+            connection: connection, capabilities: Capabilities(explain: explain), dialect: TestSQLDialect(),
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
         )
-        #expect(insights.isEmpty)
+        return (session, connection)
+    }
+
+    @Test func rechecksPolicyBeforeEachProbe() async throws {
+        let (session, connection) = recordedSession(explain: true)
+        let asked = Counter()
+
+        // The user opens a transaction after the first probe.
+        let result = await PlanHarvester.analyze(
+            statements: ["SELECT * FROM a", "SELECT * FROM b", "SELECT * FROM c"], session: session
+        ) {
+            asked.increment() == 1 ? .run : .skip(.sessionHoldsHiddenState)
+        }
+
+        #expect(asked.value == 2)
+        #expect(connection.statements == ["EXPLAIN SELECT * FROM a"])
+        #expect(result.skipped == .sessionHoldsHiddenState)
+    }
+
+    @Test func skipsSessionWithoutExplainCapability() async throws {
+        let (session, connection) = recordedSession(explain: false)
+
+        let result = await PlanHarvester.analyze(statements: ["SELECT * FROM a"], session: session) { .run }
+
+        #expect(connection.statements.isEmpty)
+        #expect(result.skipped == .planUnsupported)
+        #expect(result.insights.isEmpty)
+    }
+}
+
+/// Counts calls from the harvester's `@Sendable` policy closure.
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var value: Int { lock.withLock { count } }
+
+    /// The count after this call.
+    func increment() -> Int {
+        lock.withLock {
+            count += 1
+            return count
+        }
     }
 }

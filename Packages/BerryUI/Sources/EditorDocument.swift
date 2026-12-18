@@ -105,11 +105,13 @@ public final class EditorDocument: Identifiable {
         runStatements(statements(for: mode), on: session, autoLimit: autoLimit, onCompleted: onCompleted)
     }
 
- /// EXPLAIN for the statement at the cursor — plan rows land in a
-    /// normal result tab; the tree renderer arrives with the V1.5 Query
- /// Analyzer.
+    /// EXPLAIN for the statement at the cursor; plan rows land in a normal
+    /// result tab. Does nothing on a session whose driver has no EXPLAIN,
+    /// whatever the caller checked: the dialect's prefix there is not a plan
+    /// request the server understands.
     public func explain(on session: Session, analyze: Bool = false) {
-        guard let statement = statements(for: .current(selection: nil)).first else { return }
+        guard session.capabilities.explain,
+              let statement = statements(for: .current(selection: nil)).first else { return }
         let prefix = session.dialect.explainPrefix(analyze: analyze)
         runStatements(["\(prefix) \(statement)"], on: session, autoLimit: nil)
     }

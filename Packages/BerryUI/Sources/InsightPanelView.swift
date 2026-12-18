@@ -7,7 +7,7 @@ import SwiftUI
 /// editor tab, where it still goes through preview + DangerGuard (N1). Nothing
 /// runs automatically.
 struct InsightPanelView: View {
-    let load: () async -> [Insight]
+    let load: () async -> InsightsReport
  /// Yesterday's-to-today digest — a stale snapshot (up to
     /// ~20h old) computed once per day from the same analyzers as `load`,
     /// nil until the first one has been generated for this profile.
@@ -21,6 +21,7 @@ struct InsightPanelView: View {
     let onClose: () -> Void
 
     @State private var insights: [Insight] = []
+    @State private var workloadSkipped: ProbeSkipReason?
     @State private var summary: DailyReviewSummary?
     @State private var isLoading = false
 
@@ -43,6 +44,13 @@ struct InsightPanelView: View {
             if let summary {
                 Divider()
                 dailyReviewSection(summary)
+            }
+            if let workloadSkipped {
+                Divider()
+                Text(workloadNotAnalyzed(workloadSkipped))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal)
+                    .padding(.vertical, 8)
             }
             Divider()
             content
@@ -78,7 +86,9 @@ struct InsightPanelView: View {
 
     private func refresh() async {
         isLoading = true
-        insights = await load()
+        let report = await load()
+        insights = report.insights
+        workloadSkipped = report.workloadSkipped
         summary = dailyReview()
         isLoading = false
     }
@@ -96,9 +106,22 @@ struct InsightPanelView: View {
             ForEach(summary.topInsightTitles, id: \.self) { title in
                 Text("• \(title)").font(.caption).foregroundStyle(.secondary)
             }
+            if let reason = summary.workloadSkipped {
+                Text(workloadNotAnalyzed(reason)).font(.caption).foregroundStyle(.secondary)
+            }
         }
         .padding(.horizontal)
         .padding(.vertical, 8)
+    }
+
+    private func workloadNotAnalyzed(_ reason: ProbeSkipReason) -> String {
+        let why = switch reason {
+        case .noProfile: L("the connection is not a saved profile")
+        case .production: L("the connection is labelled production")
+        case .planUnsupported: L("EXPLAIN is not available for this connection")
+        case .sessionHoldsHiddenState: L("a transaction or session setting is open on the connection")
+        }
+        return L("Workload not analyzed: \(why)")
     }
 
     private func countBadge(_ count: Int, severity: Insight.Severity) -> some View {

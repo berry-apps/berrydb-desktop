@@ -431,6 +431,11 @@
 "Schema" = "Schema";
 "Index" = "Index";
 "Performance" = "Hiệu năng";
+"Workload not analyzed: %@" = "Chưa phân tích các truy vấn gần đây: %@";
+"the connection is not a saved profile" = "kết nối không phải là hồ sơ đã lưu";
+"the connection is labelled production" = "kết nối được gắn nhãn production";
+"EXPLAIN is not available for this connection" = "kết nối này không hỗ trợ EXPLAIN";
+"a transaction or session setting is open on the connection" = "kết nối đang có transaction hoặc thiết lập phiên chưa đóng";
 
 /* Graph Explorer */
 "Graph Explorer" = "Bản đồ quan hệ";
