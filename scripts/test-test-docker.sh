@@ -395,6 +395,14 @@ FAKE_SWIFT_LOG="$TMP/no-mariadb.log" run
 check "a log without the MariaDB VERSION() line fails the run" \
     "$([ "$STATUS" -ne 0 ] && grep -qF "no MariaDB VERSION() line" "$OUT"; echo $?)" "exit $STATUS"
 
+# A MySQL version behind BERRYDB_TEST_MARIADB131 still prints its line, so
+# only the MariaDB check can catch it.
+setup
+sed 's/BERRYDB_TEST_MARIADB131: .*/BERRYDB_TEST_MARIADB131: 9.7.4/' "$GOOD_LOG" > "$TMP/mysql-as-mariadb131.log"
+FAKE_SWIFT_LOG="$TMP/mysql-as-mariadb131.log" run
+check "a MariaDB 13.1 line without MariaDB in it fails the run" \
+    "$([ "$STATUS" -ne 0 ] && grep -qF "no MariaDB VERSION() line for BERRYDB_TEST_MARIADB131" "$OUT"; echo $?)" "exit $STATUS"
+
 setup
 sed -i.bak 's/^  tls-bastion:$/  sshd:/' "$SANDBOX/Tests/docker/tls-tunnel/compose.yml"
 FAKE_SWIFT_LOG="$GOOD_LOG" run

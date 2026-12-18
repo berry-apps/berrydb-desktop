@@ -25,7 +25,7 @@
 # Environment:
 #   BERRYDB_DOCKER_TEST_LOG           log file, default .build/test-docker.log
 #   BERRYDB_DOCKER_TEST_MIN_FREE_MIB  memory Docker must have free before a
-#                                     full run starts, default 6144
+#                                     full run starts, default 10240
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -36,7 +36,7 @@ LOG="${BERRYDB_DOCKER_TEST_LOG:-$ROOT/.build/test-docker.log}"
 # Estimated from the services rather than measured on a full run: two SQL
 # Servers need at least 2 GB each (https://learn.microsoft.com/en-us/sql/linux/sql-server-linux-setup#system-requirements),
 # two Elasticsearch servers have a 512 MB heap each, four MySQL servers, two
-# MariaDB, three MongoDB, two PostgreSQL, two Qdrant, dynamodb-local's JVM
+# MariaDB, three MongoDB, three PostgreSQL, two Qdrant, dynamodb-local's JVM
 # and the rest share what is left, and the tmpfs data directories count
 # against the same memory. Every full run logs the project's own usage after
 # start and after the tests to check it by.

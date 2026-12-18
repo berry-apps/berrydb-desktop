@@ -51,17 +51,16 @@
 #   profiles through COMPOSE_PROFILES on every command, `down` included:
 #   `down` without the profile leaves that profile's containers running
 #   (https://docs.docker.com/compose/how-tos/profiles/).
-# - The services without a profile, plus mariadb118, are the baseline
-#   release of each engine, the one every driver suite runs on, and stay on
-#   that release line. The
-#   `latest` profile runs the newest release of each engine next to them, so
-#   a change in a new server shows up in the same run. A test that runs on
-#   both reads the engine's family list in TestServers.swift.
+# - Every service outside the `latest` profile runs the baseline release of
+#   its engine, the one every driver suite runs on, and stays on that
+#   release line. The `latest` profile runs the newest release of each
+#   engine next to them, so a change in a new server shows up in the same
+#   run. A test that runs on both reads the engine's family list in
+#   TestServers.swift.
 # - Every image is pinned as tag@digest, resolved on 2026-12-18 with
-#   `docker buildx imagetools inspect` unless a service says otherwise, so
-#   two runs use the same server build even after a tag such as
-#   `2022-latest` moves. Updating an image means resolving the new digest
-#   and changing tag and digest together.
+#   `docker buildx imagetools inspect`, so two runs use the same server
+#   build even after a tag such as `2022-latest` moves. Updating an image
+#   means resolving the new digest and changing tag and digest together.
 services:
   postgres16:
     image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
