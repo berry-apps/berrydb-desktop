@@ -573,7 +573,10 @@ let package = Package(
         ),
         .testTarget(
             name: "BerryDriverRedisTests",
-            dependencies: ["BerryDriverRedis", "BerryKeyValueKit", "BerryDriverKit", "BerryDriverTestKit"],
+            dependencies: [
+                "BerryDriverRedis", "BerryKeyValueKit", "BerryDriverKit", "BerryDriverTestKit",
+                .product(name: "Valkey", package: "valkey-swift"),
+            ],
             path: "Packages/BerryDriverRedis/Tests"
         ),
         .testTarget(

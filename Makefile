@@ -1,10 +1,18 @@
-.PHONY: build test run app clean watch bench size release upload dev-sign-setup
+.PHONY: build test test-docker run app clean watch bench size release upload dev-sign-setup
 
 build:
 	swift build
 
 test:
 	swift test
+
+# The whole suite against the Docker test servers (Tests/docker/compose.yml
+# and Tests/docker/tls-tunnel/compose.yml): starts them, exports every
+# BERRYDB_TEST_* variable, runs the tests, fails when a suite that needs a
+# server was skipped, and stops the servers however the run ends. Needs
+# Docker with several GB of memory free; see scripts/test-docker.sh.
+test-docker:
+	scripts/test-docker.sh
 
 # Performance benchmarks against the Docker matrix.
 # Reports throughput / connect latency / memory; needs the test containers up
