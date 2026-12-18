@@ -1,5 +1,4 @@
 import BerryCore
-import BerryDriverKit
 import Foundation
 
 /// Why the workload's plan probes were not sent to the database.
@@ -14,9 +13,6 @@ public enum ProbeSkipReason: String, Codable, Sendable, CaseIterable {
     case production
     /// The driver has no EXPLAIN this app can send.
     case planUnsupported
-    /// The engine can produce a plan, but not one the analyzer can read yet.
-    /// SQL Server's plan is XML, which the analyzer does not parse.
-    case engineDeferred
     /// The session's connection holds an open transaction or other state.
     /// A probe runs on that connection, so it would run inside the user's
     /// transaction. On PostgreSQL an error inside a transaction block puts
@@ -32,7 +28,7 @@ public enum ProbeSkipReason: String, Codable, Sendable, CaseIterable {
     public var isTransient: Bool {
         switch self {
         case .sessionHoldsHiddenState: true
-        case .noProfile, .production, .planUnsupported, .engineDeferred: false
+        case .noProfile, .production, .planUnsupported: false
         }
     }
 }
@@ -48,7 +44,6 @@ public struct ProbeInput: Sendable, Equatable {
     public var profileID: UUID?
     public var isProduction: Bool
     public var explainSupported: Bool
-    public var driver: DriverID
     public var sessionState: SessionStateTracker.State
     /// The workspace's transaction toolbar holds a transaction open.
     public var manualTransactionActive: Bool
@@ -57,14 +52,12 @@ public struct ProbeInput: Sendable, Equatable {
         profileID: UUID?,
         isProduction: Bool,
         explainSupported: Bool,
-        driver: DriverID,
         sessionState: SessionStateTracker.State,
         manualTransactionActive: Bool
     ) {
         self.profileID = profileID
         self.isProduction = isProduction
         self.explainSupported = explainSupported
-        self.driver = driver
         self.sessionState = sessionState
         self.manualTransactionActive = manualTransactionActive
     }
@@ -90,7 +83,6 @@ public enum PlanProbePolicy {
         if input.profileID == nil { return .skip(.noProfile) }
         if input.isProduction { return .skip(.production) }
         if !input.explainSupported { return .skip(.planUnsupported) }
-        if input.driver == .sqlserver { return .skip(.engineDeferred) }
         if input.manualTransactionActive || input.sessionState.isHiddenFromOtherConnections {
             return .skip(.sessionHoldsHiddenState)
         }

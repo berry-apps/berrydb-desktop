@@ -1,5 +1,4 @@
 import BerryCore
-import BerryDriverKit
 import Foundation
 import Testing
 
@@ -7,19 +6,18 @@ import Testing
 
 @Suite("Plan probe policy")
 struct PlanProbePolicyTests {
-    /// A saved, non-production PostgreSQL profile with nothing held on its
+    /// A saved, non-production profile with nothing held on its
     /// connection: the one case where a probe runs.
     private func input(
         profileID: UUID? = UUID(),
         isProduction: Bool = false,
         explainSupported: Bool = true,
-        driver: DriverID = .postgres,
         sessionState: SessionStateTracker.State = SessionStateTracker.State(),
         manualTransactionActive: Bool = false
     ) -> ProbeInput {
         ProbeInput(
             profileID: profileID, isProduction: isProduction, explainSupported: explainSupported,
-            driver: driver, sessionState: sessionState, manualTransactionActive: manualTransactionActive
+            sessionState: sessionState, manualTransactionActive: manualTransactionActive
         )
     }
 
@@ -42,7 +40,7 @@ struct PlanProbePolicyTests {
 
     @Test func skipsWhenAutocommitIsOff() {
         let state = SessionStateTracker.State(isAutocommitOff: true)
-        #expect(PlanProbePolicy.decide(input(driver: .mysql, sessionState: state)) == .skip(.sessionHoldsHiddenState))
+        #expect(PlanProbePolicy.decide(input(sessionState: state)) == .skip(.sessionHoldsHiddenState))
     }
 
     @Test func skipsWhenSessionHoldsLocalState() {
@@ -55,13 +53,7 @@ struct PlanProbePolicyTests {
     }
 
     @Test func skipsWhenExplainUnsupported() {
-        #expect(PlanProbePolicy.decide(input(explainSupported: false, driver: .dynamodb)) == .skip(.planUnsupported))
-    }
-
-    /// With EXPLAIN reported as supported, so the test still holds once SQL
-    /// Server can produce plans: the analyzer cannot read its XML yet.
-    @Test func skipsSQLServerUntilPlanParserExists() {
-        #expect(PlanProbePolicy.decide(input(driver: .sqlserver)) == .skip(.engineDeferred))
+        #expect(PlanProbePolicy.decide(input(explainSupported: false)) == .skip(.planUnsupported))
     }
 
     /// A Daily Review stores a partial digest for a lasting reason and

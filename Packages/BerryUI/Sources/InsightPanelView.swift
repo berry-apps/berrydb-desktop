@@ -119,7 +119,6 @@ struct InsightPanelView: View {
         case .noProfile: L("the connection is not a saved profile")
         case .production: L("the connection is labelled production")
         case .planUnsupported: L("EXPLAIN is not available for this connection")
-        case .engineDeferred: L("plans from this database engine are not analyzed yet")
         case .sessionHoldsHiddenState: L("a transaction or session setting is open on the connection")
         }
         return L("Workload not analyzed: \(why)")

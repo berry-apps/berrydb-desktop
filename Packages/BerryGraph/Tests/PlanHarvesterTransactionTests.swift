@@ -54,7 +54,6 @@ struct PlanHarvesterTransactionTests {
                 profileID: session.profileID,
                 isProduction: session.isProduction,
                 explainSupported: session.capabilities.explain,
-                driver: session.config.driver,
                 sessionState: SessionStateTracker.shared.state(for: session.id),
                 manualTransactionActive: false
             ))
