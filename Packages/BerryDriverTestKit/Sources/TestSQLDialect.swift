@@ -4,11 +4,11 @@ import BerryDriverKit
 ///
 /// `quoteIdentifier` wraps a name in double quotes as it is, without doubling
 /// a quote inside it, so the SQL a test expects reads exactly as written.
-/// Escaping belongs to each real dialect and is checked in its driver's own
-/// tests. `limitClause` renders `LIMIT n`. Every other requirement keeps the
-/// protocol's default unless a test sets it through `init`, so a requirement
-/// added to `SQLDialect` is added here once instead of in every suite that
-/// needs a dialect.
+/// Escaping belongs to each real dialect. `limitClause` renders `LIMIT n`.
+/// `createUserSQL` and `grantSQL` can be set through `init`; every other
+/// requirement keeps the protocol's default, so a requirement added to
+/// `SQLDialect` is added here once instead of in every suite that needs a
+/// dialect.
 public struct TestSQLDialect: SQLDialect {
     public typealias CreateUser = @Sendable (
         _ username: String, _ password: String, _ host: String?
