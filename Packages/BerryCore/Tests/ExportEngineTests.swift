@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -102,17 +103,12 @@ struct ExportEngineTests {
 
  // MARK: copy-as
 
-    private struct TestDialect: SQLDialect {
-        func quoteIdentifier(_ identifier: String) -> String { "\"\(identifier)\"" }
-        func limitClause(_ limit: Int) -> String { "LIMIT \(limit)" }
-    }
-
     @Test func sqlInsertsUseDialectLiterals() {
         let sql = ClipboardFormatter.sqlInserts(
             table: TableRef(name: "users"),
             columns: columns,
             rows: [[.int(1), .text("O'Brien"), .null]],
-            dialect: TestDialect()
+            dialect: TestSQLDialect()
         )
         #expect(sql == #"INSERT INTO "users" ("id", "name", "note") VALUES"#
             + "\n(1, 'O''Brien', NULL);")
@@ -125,7 +121,7 @@ struct ExportEngineTests {
         defer { try? FileManager.default.removeItem(at: url) }
         let count = try await ExportEngine.export(
             columns: columns, rows: rows, to: url,
-            format: .sqlInsert(table: TableRef(name: "t"), dialect: TestDialect(), batchSize: 2)
+            format: .sqlInsert(table: TableRef(name: "t"), dialect: TestSQLDialect(), batchSize: 2)
         )
         #expect(count == 3)
 
@@ -145,7 +141,7 @@ struct ExportEngineTests {
         _ = try await ExportEngine.export(
             columns: columns, rows: [[.int(1), .text("a"), .null]], to: url,
             format: .sqlInsert(
-                table: TableRef(name: "t"), dialect: TestDialect(),
+                table: TableRef(name: "t"), dialect: TestSQLDialect(),
                 batchSize: 100, ddlHeader: "CREATE TABLE \"t\" (\"id\" INTEGER);"
             )
         )
@@ -164,7 +160,7 @@ struct ExportEngineTests {
             indexes: [IndexInfo(name: "idx_name", isUnique: false, columns: ["name"])],
             foreignKeys: []
         )
-        let sql = TableDesign(detail: detail).statements(dialect: TestDialect())
+        let sql = TableDesign(detail: detail).statements(dialect: TestSQLDialect())
         #expect(sql[0].contains(#"CREATE TABLE "users""#))
         #expect(sql[0].contains(#""id" INTEGER NOT NULL"#))
         #expect(sql[0].contains(#"PRIMARY KEY ("id")"#))

@@ -1,13 +1,9 @@
 import BerryDriverKit
+import BerryDriverTestKit
 import Foundation
 import Testing
 
 @testable import BerryCore
-
-private struct TestQuoteDialect: SQLDialect {
-    func quoteIdentifier(_ identifier: String) -> String { "\"\(identifier)\"" }
-    func limitClause(_ limit: Int) -> String { "LIMIT \(limit)" }
-}
 
 @Suite("CompletionProvider")
 struct CompletionProviderTests {
@@ -294,7 +290,7 @@ struct CompletionProviderTests {
     }
 
     @Test func insertTextWithDialectQualifiesAndQuotesTableComponents() {
-        let dialect = TestQuoteDialect()
+        let dialect = TestSQLDialect()
         let qualifiedTable = CompletionProvider.Suggestion.table(name: "items", schema: "schema_b")
         #expect(qualifiedTable.insertText(dialect: dialect) == "\"schema_b\".\"items\"")
         #expect(qualifiedTable.insertText(dialect: nil) == "schema_b.items")

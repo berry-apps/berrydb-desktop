@@ -1,31 +1,21 @@
 import BerryDriverKit
+import BerryDriverTestKit
 import Foundation
 import Testing
 
 @testable import BerryCore
 
-private struct TestDialect: SQLDialect {
-    func quoteIdentifier(_ identifier: String) -> String { "\"\(identifier)\"" }
-    func limitClause(_ limit: Int) -> String { "LIMIT \(limit)" }
-
-    func createUserSQL(username: String, password: String, host: String?) -> String? {
-        "CREATE USER \(quoteIdentifier(username)) [\(host ?? "-")] PW=\(stringLiteral(password))"
-    }
-
-    func grantSQL(privilege: String, on target: String, to username: String, host: String?) -> String? {
-        "GRANT \(privilege) ON \(target) TO \(quoteIdentifier(username)) [\(host ?? "-")]"
-    }
-}
-
-private struct UnsupportedDialect: SQLDialect {
-    func quoteIdentifier(_ identifier: String) -> String { "\"\(identifier)\"" }
-    func limitClause(_ limit: Int) -> String { "LIMIT \(limit)" }
-    // No overrides — inherits the protocol's `nil` defaults, matching SQLite.
-}
-
 @Suite("User designer DDL")
 struct UserDesignTests {
-    private let dialect = TestDialect()
+    private let dialect = TestSQLDialect(
+        createUser: { username, password, host in
+            let plain = TestSQLDialect()
+            return "CREATE USER \(plain.quoteIdentifier(username)) [\(host ?? "-")] PW=\(plain.stringLiteral(password))"
+        },
+        grant: { privilege, target, username, host in
+            "GRANT \(privilege) ON \(target) TO \(TestSQLDialect().quoteIdentifier(username)) [\(host ?? "-")]"
+        }
+    )
 
     @Test func createUserWithNoGrantsProducesOnlyTheCreateStatement() {
         let design = UserDesign(username: "alice", password: "s3cret", host: "")
@@ -56,9 +46,11 @@ struct UserDesignTests {
         #expect(design.statements(dialect: dialect)[0].contains("'o''brien'"))
     }
 
+    /// A dialect without user-management overrides keeps the protocol's nil
+    /// defaults, as SQLite does.
     @Test func unsupportedDialectProducesNoStatements() {
         let design = UserDesign(username: "alice", password: "s3cret")
-        #expect(design.statements(dialect: UnsupportedDialect()).isEmpty)
+        #expect(design.statements(dialect: TestSQLDialect()).isEmpty)
     }
 
     @Test func validityRequiresUsernamePasswordAndCompleteGrants() {

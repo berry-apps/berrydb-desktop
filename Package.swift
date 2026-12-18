@@ -607,9 +607,13 @@ let package = Package(
             // the test process, so a tunnel opens without the docker bastion.
             // BerryDriverRedis: TLS through a real SSH tunnel is checked for
             // the key-value driver too.
+            // BerryDriverSQLServer: the SQL Server session smoke test opens a
+            // BerryCore session on a real server. A dependency of this target
+            // rather than a new test target, so CI builds no extra target.
             dependencies: [
                 "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverRedis", "BerryDriverTestKit", "BerryTunnel",
+                "BerryDriverSQLServer",
                 .product(name: "Citadel", package: "Citadel"),
             ],
             path: "Packages/BerryCore/Tests"

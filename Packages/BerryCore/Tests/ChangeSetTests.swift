@@ -1,18 +1,14 @@
 import BerryDriverKit
 import BerryDriverSQLite
+import BerryDriverTestKit
 import Foundation
 import Testing
 
 @testable import BerryCore
 
-private struct TestDialect: SQLDialect {
-    func quoteIdentifier(_ identifier: String) -> String { "\"\(identifier)\"" }
-    func limitClause(_ limit: Int) -> String { "LIMIT \(limit)" }
-}
-
 @Suite("ChangeSet")
 struct ChangeSetTests {
-    private let dialect = TestDialect()
+    private let dialect = TestSQLDialect()
     private let table = TableRef(name: "users")
 
     @Test func generatesUpdateWithEscaping() {

@@ -1,17 +1,13 @@
 import BerryDriverKit
+import BerryDriverTestKit
 import Testing
 
 @testable import BerryCore
 
-private struct QuoteDialect: SQLDialect {
-    func quoteIdentifier(_ identifier: String) -> String { "\"\(identifier)\"" }
-    func limitClause(_ limit: Int) -> String { "LIMIT \(limit)" }
-}
-
 /// ALTER TABLE diffing.
 @Suite("TableAlteration")
 struct TableAlterationTests {
-    private let dialect = QuoteDialect()
+    private let dialect = TestSQLDialect()
 
     private func base() -> TableDesign {
         TableDesign(

@@ -1,18 +1,14 @@
 import BerryDriverKit
+import BerryDriverTestKit
 import Foundation
 import Testing
 
 @testable import BerryCore
 
-private struct DoubleQuoteDialect: SQLDialect {
-    func quoteIdentifier(_ identifier: String) -> String { "\"\(identifier)\"" }
-    func limitClause(_ limit: Int) -> String { "LIMIT \(limit)" }
-}
-
 /// Visual filter builder.
 @Suite("FilterBuilder")
 struct FilterBuilderTests {
-    private let dialect = DoubleQuoteDialect()
+    private let dialect = TestSQLDialect()
 
     private func condition(_ column: String, _ op: FilterBuilder.Operator, _ value: String = "")
         -> FilterBuilder.Condition {
