@@ -16,6 +16,17 @@
 #   BERRYDB_TEST_LIBSQL=127.0.0.1:18080
 #   BERRYDB_TEST_TLS_SSH and BERRYDB_TEST_TLS_CA, see tls-tunnel/compose.yml
 #
+# and, for the newest release of each engine (profile `latest`):
+#
+#   BERRYDB_TEST_POSTGRES19=127.0.0.1:54339:berry:berrypass:berrydb_test
+#   BERRYDB_TEST_MYSQL97=127.0.0.1:33089:root:berrypass:berrydb_test
+#   BERRYDB_TEST_MYSQL2610=127.0.0.1:33099:root:berrypass:berrydb_test
+#   BERRYDB_TEST_MARIADB131=127.0.0.1:33109:root:berrypass:berrydb_test
+#   BERRYDB_TEST_MSSQL2025=127.0.0.1:14349:sa:BerryDB_Test_2026!:master
+#   BERRYDB_TEST_MONGO9=127.0.0.1:27137:berry:berrypass:admin
+#   BERRYDB_TEST_QDRANT120=127.0.0.1:63349
+#   BERRYDB_TEST_ELASTICSEARCH96=127.0.0.1:19210
+#
 # A suite whose variable is unset is skipped, not failed, which is why the
 # script exports every variable itself and fails when a suite it requires
 # reports "skipped". To run tests against a few services only, use
@@ -40,9 +51,19 @@
 #   profiles through COMPOSE_PROFILES on every command, `down` included:
 #   `down` without the profile leaves that profile's containers running
 #   (https://docs.docker.com/compose/how-tos/profiles/).
+# - Every service outside the `latest` profile runs the baseline release of
+#   its engine, the one every driver suite runs on, and stays on that
+#   release line. The `latest` profile runs the newest release of each
+#   engine next to them, so a change in a new server shows up in the same
+#   run. A test that runs on both reads the engine's family list in
+#   TestServers.swift.
+# - Every image is pinned as tag@digest, resolved on 2026-12-18 with
+#   `docker buildx imagetools inspect`, so two runs use the same server
+#   build even after a tag such as `2022-latest` moves. Updating an image
+#   means resolving the new digest and changing tag and digest together.
 services:
   postgres16:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     ports: ["54329:5432"]
     environment:
       POSTGRES_USER: berry
@@ -61,7 +82,7 @@ services:
   mysql84:
     # MySQL 8.4 defaults to caching_sha2_password, so this service exercises
     # the driver's caching_sha2_password authentication.
-    image: mysql:8.4
+    image: mysql:8.4.13@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
     ports: ["33069:3306"]
     environment:
       MYSQL_ROOT_PASSWORD: berrypass
@@ -84,7 +105,7 @@ services:
     # to encrypted connections — the healthcheck needs `-C` to trust the
     # container's self-signed cert, otherwise it fails on a TLS trust error
     # rather than a real unreadiness signal.
-    image: mcr.microsoft.com/mssql/server:2022-latest
+    image: mcr.microsoft.com/mssql/server:2022-latest@sha256:aa8b3d8c1fcfbc2613c30c9f47df4cdb83cca7d1af3793809be23d9268dc8aff
     ports: ["14339:1433"]
     environment:
       ACCEPT_EULA: "Y"
@@ -100,7 +121,7 @@ services:
   qdrant:
     # No auth configured — good enough for a local conformance container;
     # BERRYDB_TEST_QDRANT carries no API key.
-    image: qdrant/qdrant:v1.10.1
+    image: qdrant/qdrant:v1.10.1@sha256:6a34a799bed69c7c25c4e87ab04092005e4579062a9bf0e82a75d0b21f030006
     ports: ["63339:6333"]
     healthcheck:
       test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
@@ -114,7 +135,7 @@ services:
     # Security disabled (no auth) — good enough for a local conformance
     # container, same call as `qdrant` above; BERRYDB_TEST_ELASTICSEARCH
     # carries no credentials.
-    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.0
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.8@sha256:93f94fb7db8dbf3f42d709e94570a6e46485ded56d01aa8d3d3b6bea24175943
     ports: ["19200:9200"]
     environment:
       discovery.type: single-node
@@ -135,7 +156,7 @@ services:
     # BERRYDB_TEST_MONGO's database field is "admin" for exactly that reason:
     # `ConnectionConfig.database` doubles as both the SCRAM authSource and the
     # working database for find/collections when no separate authSource is specified.
-    image: mongo:7
+    image: mongo:7.0.50@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208
     ports: ["27117:27017"]
     environment:
       MONGO_INITDB_ROOT_USERNAME: berry
@@ -184,7 +205,7 @@ services:
     # No auth (same call as `qdrant` above): this container's only job is
     # primary discovery — SCRAM auth is already covered by the standalone
     # `mongo` service + unit tests, no need to re-cover it here.
-    image: mongo:7
+    image: mongo:7.0.50@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208
     command: ["--replSet", "berryrs", "--bind_ip_all"]
     ports: ["27127:27017"]
     tmpfs:
@@ -209,7 +230,7 @@ services:
   dynamodb-local:
     # Test double straight from AWS — accepts any non-empty SigV4 credentials,
     # no real AWS account needed.
-    image: amazon/dynamodb-local:3.3.0
+    image: amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
     command: ["-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb"]
     ports: ["48000:8000"]
     healthcheck:
@@ -223,7 +244,7 @@ services:
   sshd:
     # Bastion for SSH-tunnel conformance tests. The mod enables
     # AllowTcpForwarding; the tunnel targets service DNS names (postgres16).
-    image: lscr.io/linuxserver/openssh-server:latest
+    image: lscr.io/linuxserver/openssh-server:latest@sha256:8cdd15198d23b44b2d5f2c229927f02f02a4cdce2e11cb430d0ef406160fb210
     ports: ["22229:2222"]
     environment:
       PASSWORD_ACCESS: "true"
@@ -241,7 +262,7 @@ services:
     # MariaDB behaviour was verified against. The healthcheck script ships in
     # the image:
     # https://mariadb.com/docs/server/server-management/automated-mariadb-deployment-and-administration/docker-and-mariadb/using-healthcheck-sh
-    image: mariadb:11.8.10
+    image: mariadb:11.8.10@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8
     profiles: [mariadb]
     ports: ["127.0.0.1:33079:3306"]
     environment:
@@ -263,7 +284,7 @@ services:
     # tls-tunnel/compose.yml. The image runs without protected mode and
     # without a password, so the host reaches it through the published port
     # (verified against 9.2.2), and the port is published on loopback only.
-    image: valkey/valkey:9.2.2
+    image: valkey/valkey:9.2.2@sha256:1789cb9924bde095461d6d1f4543deefa5929aaff7808a86f4b8f0f275a60b91
     profiles: [kv]
     ports: ["127.0.0.1:63799:6379"]
     healthcheck:
@@ -289,6 +310,167 @@ services:
     ports: ["127.0.0.1:18080:8080"]
     tmpfs:
       - /var/lib/sqld
+    networks:
+      - berry-test-net
+
+  # The newest release of each engine. Same settings as the service of the
+  # baseline release above it unless a comment says otherwise; every port is
+  # published on loopback only.
+
+  postgres19:
+    # The 19.0 image declares its VOLUME at /var/lib/postgresql and keeps
+    # PGDATA in /var/lib/postgresql/19/docker below it, per the image's layers
+    # on Docker Hub, so the tmpfs covers /var/lib/postgresql instead of the
+    # /var/lib/postgresql/data of `postgres16`.
+    image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
+    profiles: [latest]
+    ports: ["127.0.0.1:54339:5432"]
+    environment:
+      POSTGRES_USER: berry
+      POSTGRES_PASSWORD: berrypass
+      POSTGRES_DB: berrydb_test
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U berry -d berrydb_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks:
+      - berry-test-net
+
+  mysql97:
+    # The newest long-term support release of MySQL, the line after 8.4
+    # (https://dev.mysql.com/doc/refman/9.7/en/mysql-releases.html).
+    image: mysql:9.7.4@sha256:2649e23cc0ddb47550b1d4159662390e43a2326a190ae40365479ef94bded9c0
+    profiles: [latest]
+    ports: ["127.0.0.1:33089:3306"]
+    environment:
+      MYSQL_ROOT_PASSWORD: berrypass
+      MYSQL_DATABASE: berrydb_test
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-pberrypass"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - berry-test-net
+
+  mysql2610:
+    # The newest MySQL innovation release, ahead of the long-term support
+    # line; an innovation release may remove deprecated behaviour (same page).
+    image: mysql:26.10.0@sha256:b2d806b60b499a55279a781a292f057263190c4a769e81cd18af013b31ebee92
+    profiles: [latest]
+    ports: ["127.0.0.1:33099:3306"]
+    environment:
+      MYSQL_ROOT_PASSWORD: berrypass
+      MYSQL_DATABASE: berrydb_test
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-pberrypass"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - berry-test-net
+
+  mariadb131:
+    image: mariadb:13.1.2@sha256:396c449ce655b679f6abca2ecbcf7c2dfe1df233b3f22d83f2db17d5fcd1006c
+    profiles: [latest]
+    ports: ["127.0.0.1:33109:3306"]
+    environment:
+      MARIADB_ROOT_PASSWORD: berrypass
+      MARIADB_DATABASE: berrydb_test
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - berry-test-net
+
+  mssql2025:
+    # amd64 only, like `mssql`. The SQL Server 2025 quickstart runs sqlcmd
+    # from the same /opt/mssql-tools18/bin
+    # (https://learn.microsoft.com/en-us/sql/linux/quickstart-install-connect-docker?view=sql-server-ver17).
+    image: mcr.microsoft.com/mssql/server:2025-latest@sha256:8b39805405ae65bd6342cc9e848ee8fe33f7af819b85899654610c368ebfb901
+    profiles: [latest]
+    ports: ["127.0.0.1:14349:1433"]
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "BerryDB_Test_2026!"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || exit 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    networks:
+      - berry-test-net
+
+  mongo9:
+    image: mongo:9.0.9@sha256:798193aa1672bb8afd04afd2d1cca5db88e9f2f4a269215e984fbb9ecebcdee5
+    profiles: [latest]
+    ports: ["127.0.0.1:27137:27017"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: berry
+      MONGO_INITDB_ROOT_PASSWORD: berrypass
+    tmpfs:
+      - /data/db
+      - /data/configdb
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "mongosh",
+          "--quiet",
+          "--eval",
+          "db.adminCommand('ping')",
+          "-u",
+          "berry",
+          "-p",
+          "berrypass",
+          "--authenticationDatabase",
+          "admin",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - berry-test-net
+
+  qdrant120:
+    image: qdrant/qdrant:v1.20.4@sha256:82ffd84c4e2fff9634e7d2ef1e48c17f397585e0f96e6d90362b95c89d8e6439
+    profiles: [latest]
+    ports: ["127.0.0.1:63349:6333"]
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks:
+      - berry-test-net
+
+  elasticsearch96:
+    # Elastic's own registry, the one `elasticsearch` pulls from, so both
+    # releases come from the same publisher.
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.6.0@sha256:af6b869f3145a0f58406a780a6a212e50f54ab52f7eee94b402790d45858cb17
+    profiles: [latest]
+    ports: ["127.0.0.1:19210:9200"]
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    healthcheck:
+      test:
+        ["CMD-SHELL", "curl -s http://127.0.0.1:9200/_cluster/health || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     networks:
       - berry-test-net
 

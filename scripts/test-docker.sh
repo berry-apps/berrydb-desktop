@@ -25,7 +25,7 @@
 # Environment:
 #   BERRYDB_DOCKER_TEST_LOG           log file, default .build/test-docker.log
 #   BERRYDB_DOCKER_TEST_MIN_FREE_MIB  memory Docker must have free before a
-#                                     full run starts, default 6144
+#                                     full run starts, default 10240
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -33,18 +33,20 @@ PROJECT=berrydb-desktop-test
 MAIN_FILE="$ROOT/Tests/docker/compose.yml"
 TLS_FILE="$ROOT/Tests/docker/tls-tunnel/compose.yml"
 LOG="${BERRYDB_DOCKER_TEST_LOG:-$ROOT/.build/test-docker.log}"
-# Estimated from the services rather than measured on a full run: SQL Server
-# needs at least 2 GB (https://learn.microsoft.com/en-us/sql/linux/sql-server-linux-setup#system-requirements),
-# Elasticsearch has a 512 MB heap, two MySQL servers, MariaDB, two MongoDB
-# servers, dynamodb-local's JVM and the rest share what is left, and the
-# tmpfs data directories count against the same memory. Every full run logs
-# the project's own usage after start and after the tests to check it by.
-MIN_FREE_MIB="${BERRYDB_DOCKER_TEST_MIN_FREE_MIB:-6144}"
+# Estimated from the services rather than measured on a full run: two SQL
+# Servers need at least 2 GB each (https://learn.microsoft.com/en-us/sql/linux/sql-server-linux-setup#system-requirements),
+# two Elasticsearch servers have a 512 MB heap each, four MySQL servers, two
+# MariaDB, three MongoDB, three PostgreSQL, two Qdrant, dynamodb-local's JVM
+# and the rest share what is left, and the tmpfs data directories count
+# against the same memory. Every full run logs the project's own usage after
+# start and after the tests to check it by.
+MIN_FREE_MIB="${BERRYDB_DOCKER_TEST_MIN_FREE_MIB:-10240}"
 
-# Profiles hold the services added after the original matrix. Exported once,
-# so `down` sees them too: without the profile it would leave those
-# containers running (https://docs.docker.com/compose/how-tos/profiles/).
-export COMPOSE_PROFILES=mariadb,kv,libsql
+# Profiles hold the services added after the original matrix, `latest` the
+# newest release of each engine. Exported once, so `down` sees them too:
+# without the profile it would leave those containers running
+# (https://docs.docker.com/compose/how-tos/profiles/).
+export COMPOSE_PROFILES=mariadb,kv,libsql,latest
 
 # Service, variable, value. A service may export more than one variable; a
 # service with none (the TLS servers behind the bastion) is absent.
@@ -61,10 +63,26 @@ sshd BERRYDB_TEST_SSH 127.0.0.1:22229:berry:berrypass
 valkey92 BERRYDB_TEST_REDIS 127.0.0.1:63799
 sqld BERRYDB_TEST_LIBSQL 127.0.0.1:18080
 tls-bastion BERRYDB_TEST_TLS_SSH 127.0.0.1:27341:berry:berrypass
-tls-bastion BERRYDB_TEST_TLS_CA @CERTS@/ca.pem"
+tls-bastion BERRYDB_TEST_TLS_CA @CERTS@/ca.pem
+postgres19 BERRYDB_TEST_POSTGRES19 127.0.0.1:54339:berry:berrypass:berrydb_test
+mysql97 BERRYDB_TEST_MYSQL97 127.0.0.1:33089:root:berrypass:berrydb_test
+mysql2610 BERRYDB_TEST_MYSQL2610 127.0.0.1:33099:root:berrypass:berrydb_test
+mariadb131 BERRYDB_TEST_MARIADB131 127.0.0.1:33109:root:berrypass:berrydb_test
+mssql2025 BERRYDB_TEST_MSSQL2025 127.0.0.1:14349:sa:BerryDB_Test_2026!:master
+mongo9 BERRYDB_TEST_MONGO9 127.0.0.1:27137:berry:berrypass:admin
+qdrant120 BERRYDB_TEST_QDRANT120 127.0.0.1:63349
+elasticsearch96 BERRYDB_TEST_ELASTICSEARCH96 127.0.0.1:19210"
 
-# The variables TestServer.mysqlFamily reads, in its order.
-MYSQL_FAMILY_VARIABLES="BERRYDB_TEST_MYSQL BERRYDB_TEST_MARIADB"
+# The family smoke suites, one per engine: suite, the line each case prints
+# with the server's version, and the variables of the family list in
+# TestServers.swift, in its order. Each runs reportsServerVersion(server:)
+# once per server whose variable is set.
+FAMILY_SMOKE="MySQL family smoke|MySQLFamilySmokeTests VERSION()|BERRYDB_TEST_MYSQL BERRYDB_TEST_MARIADB BERRYDB_TEST_MYSQL97 BERRYDB_TEST_MYSQL2610 BERRYDB_TEST_MARIADB131
+Postgres family smoke|PostgresFamilySmokeTests version()|BERRYDB_TEST_POSTGRES BERRYDB_TEST_POSTGRES19
+SQL Server family smoke|SQLServerFamilySmokeTests @@VERSION|BERRYDB_TEST_SQLSERVER BERRYDB_TEST_MSSQL2025
+Mongo family smoke|MongoFamilySmokeTests buildInfo|BERRYDB_TEST_MONGO BERRYDB_TEST_MONGO9
+Qdrant family smoke|QdrantFamilySmokeTests GET /|BERRYDB_TEST_QDRANT BERRYDB_TEST_QDRANT120
+Elasticsearch family smoke|ElasticsearchFamilySmokeTests GET /|BERRYDB_TEST_ELASTICSEARCH BERRYDB_TEST_ELASTICSEARCH96"
 
 # Suites that need a server. A full run fails when one of them reports
 # "skipped" or never starts: a suite whose variable is missing is skipped
@@ -74,6 +92,7 @@ MYSQL_FAMILY_VARIABLES="BERRYDB_TEST_MYSQL BERRYDB_TEST_MARIADB"
 REQUIRED_SUITES="DynamoDB driver conformance
 DynamoDB partition query conformance
 Elasticsearch driver conformance
+Elasticsearch family smoke
 Harvest on Postgres
 libSQL driver conformance
 MCP live reads on MySQL and MariaDB
@@ -82,6 +101,7 @@ MCP partition queries on dynamodb-local
 MCP privilege check on MySQL and MariaDB
 MCP privilege check on PostgreSQL
 Mongo driver conformance
+Mongo family smoke
 Mongo replica-set conformance (v1)
 MySQL bulk introspection
 MySQL driver conformance
@@ -96,14 +116,17 @@ Postgres catalog read scopes
 Postgres client-side errors
 Postgres database switch
 Postgres driver conformance
+Postgres family smoke
 Postgres read-only connection
 Qdrant driver conformance
+Qdrant family smoke
 Redis driver conformance
 RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
 SQL Server bulk introspection
 SQL Server connection turn
 SQL Server driver conformance
+SQL Server family smoke
 SQL Server session smoke
 SSH tunnel
 SSH tunnel byte probe
@@ -377,22 +400,26 @@ EOF
 # be read against the exact server and FreeTDS versions it ran on.
 version_of() {
     case "$1" in
-        postgres16|postgres)
+        postgres16|postgres19|postgres)
             compose exec -T "$1" psql -U berry -d berrydb_test -tAc 'SELECT version()' ;;
-        mysql84|mysql)
+        mysql84|mysql97|mysql2610|mysql)
             compose exec -T -e MYSQL_PWD=berrypass "$1" mysql -uroot -N -e 'SELECT VERSION()' ;;
-        mariadb118)
-            compose exec -T -e MYSQL_PWD=berrypass mariadb118 mariadb -uroot -N -e 'SELECT VERSION()' ;;
-        mssql)
-            compose exec -T mssql sh -c '/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -h -1 -Q "SET NOCOUNT ON; SELECT @@VERSION"' ;;
-        mongo)
-            compose exec -T mongo mongosh --quiet -u berry -p berrypass --authenticationDatabase admin --eval 'db.version()' ;;
+        mariadb118|mariadb131)
+            compose exec -T -e MYSQL_PWD=berrypass "$1" mariadb -uroot -N -e 'SELECT VERSION()' ;;
+        mssql|mssql2025)
+            compose exec -T "$1" sh -c '/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -h -1 -Q "SET NOCOUNT ON; SELECT @@VERSION"' ;;
+        mongo|mongo9)
+            compose exec -T "$1" mongosh --quiet -u berry -p berrypass --authenticationDatabase admin --eval 'db.version()' ;;
         mongo-rs)
             compose exec -T mongo-rs mongosh --quiet --eval 'db.version()' ;;
         qdrant)
             curl -s --connect-timeout 2 --max-time 5 http://127.0.0.1:63339/ | grep -oE '"version" *: *"[^"]*"' ;;
+        qdrant120)
+            curl -s --connect-timeout 2 --max-time 5 http://127.0.0.1:63349/ | grep -oE '"version" *: *"[^"]*"' ;;
         elasticsearch)
             curl -s --connect-timeout 2 --max-time 5 http://127.0.0.1:19200/ | grep -oE '"number" *: *"[^"]*"' ;;
+        elasticsearch96)
+            curl -s --connect-timeout 2 --max-time 5 http://127.0.0.1:19210/ | grep -oE '"number" *: *"[^"]*"' ;;
         valkey92|valkey)
             compose exec -T "$1" sh -c 'valkey-cli --tls --cacert /certs/ca.pem --sni valkey -h valkey INFO server 2>/dev/null || valkey-cli INFO server' | grep '^valkey_version' ;;
         sqld)
@@ -415,7 +442,7 @@ log_versions() {
 
 # Full run only: the log is the only evidence that a suite or test ran.
 check_full_log() {
-    local failures="" name variable count
+    local failures="" name variable count suite line variables expected
     while read -r name; do
         if grep -qF "Suite \"$name\" skipped" "$LOG"; then
             failures="$failures
@@ -439,18 +466,35 @@ EOF
 $REQUIRED_TESTS
 EOF
 
-    # A parameterized suite whose argument list shrinks still passes, so the
-    # number of cases and the MariaDB version line are checked as well.
-    count=0
-    for variable in $MYSQL_FAMILY_VARIABLES; do
-        grep -qE "Test case passing .*→ $variable[ ,].*to reportsServerVersion\(server:\) started" "$LOG" &&
-            count=$((count + 1))
+    # A parameterized suite whose argument list shrinks still passes, so each
+    # family smoke suite must have run one case, and printed one version
+    # line, for every server of its family this run exported. A variable is
+    # matched together with the character after it, so that
+    # BERRYDB_TEST_MYSQL does not also match BERRYDB_TEST_MYSQL97.
+    while IFS='|' read -r suite line variables; do
+        count=0
+        expected=0
+        for variable in $variables; do
+            case " $EXPORTED " in *" $variable "*) ;; *) continue ;; esac
+            expected=$((expected + 1))
+            grep -qE "Test case passing .*→ $variable[ ,].*to reportsServerVersion\(server:\) started" "$LOG" &&
+                count=$((count + 1))
+            grep -qF -- "$line $variable: " "$LOG" || failures="$failures
+  no $line line for $variable from $suite"
+        done
+        [ "$count" -eq "$expected" ] || failures="$failures
+  $suite ran on $count servers, expected $expected"
+    done <<EOF
+$FAMILY_SMOKE
+EOF
+    # MariaDB answers the MySQL protocol under its own name; a MySQL server
+    # behind a MariaDB variable would pass every check above.
+    for variable in BERRYDB_TEST_MARIADB BERRYDB_TEST_MARIADB131; do
+        case " $EXPORTED " in *" $variable "*) ;; *) continue ;; esac
+        grep -E "^MySQLFamilySmokeTests VERSION\(\) $variable: .*MariaDB" "$LOG" >/dev/null ||
+            failures="$failures
+  no MariaDB VERSION() line for $variable from MySQL family smoke"
     done
-    [ "$count" -eq 2 ] || failures="$failures
-  MySQL family smoke ran on $count servers, expected 2"
-    grep -E '^MySQLFamilySmokeTests VERSION\(\) BERRYDB_TEST_MARIADB: .*MariaDB' "$LOG" >/dev/null ||
-        failures="$failures
-  no MariaDB VERSION() line from MySQL family smoke"
 
     if [ -n "$failures" ]; then
         say "required suites did not run:$failures"

@@ -167,17 +167,22 @@ script_list() {
 }
 
 # A log in which every suite and gated test of the source tree started, and
-# MySQL family smoke ran on MySQL and MariaDB.
+# every family smoke suite ran on every server of its family and printed its
+# version line.
 GOOD_LOG="$TMP/good.log"
 {
     find "$REAL_ROOT/Packages" "$REAL_ROOT/App" -name '*.swift' -print0 |
         xargs -0 perl -0777 -ne 'print "◇ Suite \"$1\" started.\n" while /\@Suite\(\s*"([^"]+)"/g' | sort -u
     gated_tests | sed 's/^/◇ Test /; s/$/ started./'
-    for v in BERRYDB_TEST_MYSQL BERRYDB_TEST_MARIADB; do
-        echo "◇ Test case passing 1 argument server → $v to reportsServerVersion(server:) started."
-    done
-    echo "MySQLFamilySmokeTests VERSION() BERRYDB_TEST_MYSQL: 8.4.0"
-    echo "MySQLFamilySmokeTests VERSION() BERRYDB_TEST_MARIADB: 11.8.10-MariaDB-ubu2404"
+    while IFS='|' read -r suite line variables; do
+        for v in $variables; do
+            echo "◇ Test case passing 1 argument server → $v to reportsServerVersion(server:) started."
+            case "$v" in
+                *MARIADB*) echo "$line $v: 11.8.10-MariaDB-ubu2404" ;;
+                *) echo "$line $v: 1.0" ;;
+            esac
+        done
+    done < <(script_list FAMILY_SMOKE)
 } > "$GOOD_LOG"
 
 # Fresh copies of the script, the compose files and make-certs.sh.
@@ -239,6 +244,33 @@ done < <(gated_tests)
 check "every test gated on a test server is required by a full run" \
     "$([ -z "$missing" ] && [ "$found" -gt 0 ]; echo $?)" "found $found, not in the list:$missing"
 
+# The script checks each family smoke suite against its own copy of the
+# family lists of TestServers.swift; the two must name the same variables in
+# the same order, or a server added to a list would never be checked.
+swift_families="$(perl -0777 -ne '
+    while (/static let \w+Family = family\(\s*\[(.*?)\]\s*\)/sg) {
+        my @v = ($1 =~ /"([A-Z0-9_]+)"/g); print join(" ", @v), "\n";
+    }' "$REAL_ROOT/Packages/BerryDriverTestKit/Sources/TestServers.swift" | LC_ALL=C sort)"
+script_families="$(script_list FAMILY_SMOKE | cut -d'|' -f3 | LC_ALL=C sort)"
+check "the script's family lists match TestServers.swift" \
+    "$([ -n "$swift_families" ] && [ "$swift_families" = "$script_families" ]; echo $?)" \
+    "TestServers.swift: $(echo $swift_families | tr '\n' ';') script: $(echo $script_families | tr '\n' ';')"
+
+# Every variable of a family is exported by a service, and every service of
+# the `latest` profile exports a variable some family reads: a newest-release
+# server no test reads would cost memory on every run and test nothing.
+table="$(script_list SERVICE_TABLE)"
+missing=""
+for v in $(script_list FAMILY_SMOKE | cut -d'|' -f3); do
+    printf '%s\n' "$table" | awk -v v="$v" '$2 == v { found = 1 } END { exit !found }' || missing="$missing $v"
+done
+for service in $(awk '/^  [a-z0-9-]+:$/ { name = $1; sub(/:$/, "", name) } /profiles: \[latest\]/ { print name }' "$REAL_ROOT/Tests/docker/compose.yml"); do
+    v="$(printf '%s\n' "$table" | awk -v s="$service" '$1 == s { print $2; exit }')"
+    { [ -n "$v" ] && script_list FAMILY_SMOKE | cut -d'|' -f3 | tr ' ' '\n' | grep -qxF "$v"; } || missing="$missing $service"
+done
+check "every family variable has a service and every latest service is in a family" \
+    "$([ -z "$missing" ]; echo $?)" "unmatched:$missing"
+
 # --- Full run ---------------------------------------------------------------
 
 setup
@@ -250,7 +282,7 @@ check "down runs before up" "$([ "$down1" -gt 0 ] && [ "$down1" -lt "$up" ]; ech
 check "no down removes volumes" "$(grep -E 'ARGS=compose .* down' "$STATE/docker.calls" | grep -qE ' -v( |$)|--volumes'; [ $? -ne 0 ]; echo $?)" \
     "$(grep -E ' down' "$STATE/docker.calls")"
 check "up and down carry the same COMPOSE_PROFILES" \
-    "$(grep -E 'ARGS=compose .* (up|down) ' "$STATE/docker.calls" | grep -vc '^COMPOSE_PROFILES=mariadb,kv,libsql ' | grep -qx 0; echo $?)" \
+    "$(grep -E 'ARGS=compose .* (up|down) ' "$STATE/docker.calls" | grep -vc '^COMPOSE_PROFILES=mariadb,kv,libsql,latest ' | grep -qx 0; echo $?)" \
     "$(grep -E ' (up|down) ' "$STATE/docker.calls")"
 check "up and down carry BERRYDB_TLS_CERTS" \
     "$(grep -E 'ARGS=compose .* (up|down) ' "$STATE/docker.calls" | grep -vc ' CERTS=set ' | grep -qx 0; echo $?)" \
@@ -271,8 +303,14 @@ check "the stdio suite runs on its own" \
     "$(grep -qx 'ARGS=test --filter BerryMCPStdioTests' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
 check "a full run never sets the SQL Server hang switch" \
     "$(grep -q 'BERRYDB_TEST_SQLSERVER_HANG_PROBE' "$STATE/swift.calls"; [ $? -ne 0 ]; echo $?)" "$(grep HANG "$STATE/swift.calls")"
-expected="BERRYDB_TEST_DYNAMODB BERRYDB_TEST_ELASTICSEARCH BERRYDB_TEST_LIBSQL BERRYDB_TEST_MARIADB BERRYDB_TEST_MONGO BERRYDB_TEST_MONGO_RS BERRYDB_TEST_MYSQL BERRYDB_TEST_POSTGRES BERRYDB_TEST_QDRANT BERRYDB_TEST_REDIS BERRYDB_TEST_SQLSERVER BERRYDB_TEST_SSH BERRYDB_TEST_TLS_CA BERRYDB_TEST_TLS_SSH"
-seen="$(awk '/^ARGS=/ { n++ } n == 1 && /^ENV / { sub(/^ENV /, ""); sub(/=.*/, ""); print }' "$STATE/swift.calls" | tr '\n' ' ' | sed 's/ $//')"
+expected="$(printf '%s\n' BERRYDB_TEST_DYNAMODB BERRYDB_TEST_ELASTICSEARCH BERRYDB_TEST_LIBSQL BERRYDB_TEST_MARIADB \
+    BERRYDB_TEST_MONGO BERRYDB_TEST_MONGO_RS BERRYDB_TEST_MYSQL BERRYDB_TEST_POSTGRES BERRYDB_TEST_QDRANT \
+    BERRYDB_TEST_REDIS BERRYDB_TEST_SQLSERVER BERRYDB_TEST_SSH BERRYDB_TEST_TLS_CA BERRYDB_TEST_TLS_SSH \
+    BERRYDB_TEST_POSTGRES19 BERRYDB_TEST_MYSQL97 BERRYDB_TEST_MYSQL2610 BERRYDB_TEST_MARIADB131 \
+    BERRYDB_TEST_MSSQL2025 BERRYDB_TEST_MONGO9 BERRYDB_TEST_QDRANT120 BERRYDB_TEST_ELASTICSEARCH96 |
+    LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+seen="$(awk '/^ARGS=/ { n++ } n == 1 && /^ENV / { sub(/^ENV /, ""); sub(/=.*/, ""); print }' "$STATE/swift.calls" |
+    LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 check "a full run exports every BERRYDB_TEST_* variable" "$([ "$seen" = "$expected" ]; echo $?)" "saw: $seen"
 check "BERRYDB_TEST_TLS_CA points at the generated CA" \
     "$(grep -qE '^ENV BERRYDB_TEST_TLS_CA=/.*/berrydb-test-certs\.[^/]+/ca\.pem$' "$STATE/swift.calls"; echo $?)" "$(grep TLS_CA "$STATE/swift.calls" | head -1)"
@@ -314,14 +352,56 @@ check "a required suite that never started fails the run" \
 setup
 grep -v 'BERRYDB_TEST_MARIADB to reportsServerVersion' "$GOOD_LOG" > "$TMP/one-case.log"
 FAKE_SWIFT_LOG="$TMP/one-case.log" run
-check "MySQL family smoke with one case fails the run" \
-    "$([ "$STATUS" -ne 0 ] && grep -qF "MySQL family smoke ran on 1 servers, expected 2" "$OUT"; echo $?)" "exit $STATUS"
+check "MySQL family smoke without its MariaDB case fails the run" \
+    "$([ "$STATUS" -ne 0 ] && grep -qF "MySQL family smoke ran on 4 servers, expected 5" "$OUT"; echo $?)" "exit $STATUS"
+
+# The newest release of each engine is checked like the baseline. Taking out
+# BERRYDB_TEST_MYSQL's case also checks that BERRYDB_TEST_MYSQL97 and
+# BERRYDB_TEST_MYSQL2610, which start with the same name, are not counted
+# in its place.
+for pair in "MySQL family smoke|BERRYDB_TEST_MYSQL|4 servers, expected 5" \
+    "MySQL family smoke|BERRYDB_TEST_MYSQL2610|4 servers, expected 5" \
+    "Postgres family smoke|BERRYDB_TEST_POSTGRES19|1 servers, expected 2" \
+    "SQL Server family smoke|BERRYDB_TEST_MSSQL2025|1 servers, expected 2" \
+    "Mongo family smoke|BERRYDB_TEST_MONGO9|1 servers, expected 2" \
+    "Qdrant family smoke|BERRYDB_TEST_QDRANT120|1 servers, expected 2" \
+    "Elasticsearch family smoke|BERRYDB_TEST_ELASTICSEARCH96|1 servers, expected 2"; do
+    IFS='|' read -r suite variable counts <<< "$pair"
+    setup
+    grep -vF "→ $variable to reportsServerVersion" "$GOOD_LOG" > "$TMP/missing-case.log"
+    FAKE_SWIFT_LOG="$TMP/missing-case.log" run
+    check "$suite without its $variable case fails the run" \
+        "$([ "$STATUS" -ne 0 ] && grep -qF "$suite ran on $counts" "$OUT"; echo $?)" "exit $STATUS"
+done
+
+for pair in "MySQL family smoke|MySQLFamilySmokeTests VERSION()|BERRYDB_TEST_MYSQL97" \
+    "MySQL family smoke|MySQLFamilySmokeTests VERSION()|BERRYDB_TEST_MYSQL" \
+    "Postgres family smoke|PostgresFamilySmokeTests version()|BERRYDB_TEST_POSTGRES19" \
+    "SQL Server family smoke|SQLServerFamilySmokeTests @@VERSION|BERRYDB_TEST_MSSQL2025" \
+    "Mongo family smoke|MongoFamilySmokeTests buildInfo|BERRYDB_TEST_MONGO9" \
+    "Qdrant family smoke|QdrantFamilySmokeTests GET /|BERRYDB_TEST_QDRANT120" \
+    "Elasticsearch family smoke|ElasticsearchFamilySmokeTests GET /|BERRYDB_TEST_ELASTICSEARCH96"; do
+    IFS='|' read -r suite line variable <<< "$pair"
+    setup
+    grep -vF "$line $variable: " "$GOOD_LOG" > "$TMP/missing-version.log"
+    FAKE_SWIFT_LOG="$TMP/missing-version.log" run
+    check "a log without the version line of $variable fails the run" \
+        "$([ "$STATUS" -ne 0 ] && grep -qF "no $line line for $variable from $suite" "$OUT"; echo $?)" "exit $STATUS"
+done
 
 setup
-grep -v 'VERSION() BERRYDB_TEST_MARIADB' "$GOOD_LOG" > "$TMP/no-mariadb.log"
+grep -v 'VERSION() BERRYDB_TEST_MARIADB: ' "$GOOD_LOG" > "$TMP/no-mariadb.log"
 FAKE_SWIFT_LOG="$TMP/no-mariadb.log" run
 check "a log without the MariaDB VERSION() line fails the run" \
     "$([ "$STATUS" -ne 0 ] && grep -qF "no MariaDB VERSION() line" "$OUT"; echo $?)" "exit $STATUS"
+
+# A MySQL version behind BERRYDB_TEST_MARIADB131 still prints its line, so
+# only the MariaDB check can catch it.
+setup
+sed 's/BERRYDB_TEST_MARIADB131: .*/BERRYDB_TEST_MARIADB131: 9.7.4/' "$GOOD_LOG" > "$TMP/mysql-as-mariadb131.log"
+FAKE_SWIFT_LOG="$TMP/mysql-as-mariadb131.log" run
+check "a MariaDB 13.1 line without MariaDB in it fails the run" \
+    "$([ "$STATUS" -ne 0 ] && grep -qF "no MariaDB VERSION() line for BERRYDB_TEST_MARIADB131" "$OUT"; echo $?)" "exit $STATUS"
 
 setup
 sed -i.bak 's/^  tls-bastion:$/  sshd:/' "$SANDBOX/Tests/docker/tls-tunnel/compose.yml"
@@ -365,6 +445,18 @@ check "two --service flags export exactly their two variables" \
     "$([ "$seen" = "BERRYDB_TEST_MYSQL BERRYDB_TEST_SSH" ]; echo $?)" "saw: $seen"
 
 setup
+BERRYDB_TEST_MYSQL=127.0.0.1:1:u:p BERRYDB_TEST_MYSQL2610=127.0.0.1:2:u:p BERRYDB_TEST_MARIADB=127.0.0.1:3:u:p \
+    BERRYDB_TEST_MARIADB131=127.0.0.1:4:u:p run --service mysql97 -- fake-cmd
+check "--service mysql97 starts only mysql97" \
+    "$(grep 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q 'up -d --wait mysql97$'; echo $?)" "$(grep ' up ' "$STATE/docker.calls")"
+seen="$(grep -E '^ENV BERRYDB_TEST_' "$STATE/cmd.calls" | sed 's/^ENV //; s/=.*//' | tr '\n' ' ' | sed 's/ $//')"
+check "--service mysql97 exports only BERRYDB_TEST_MYSQL97, none of the other MySQL family variables" \
+    "$([ "$seen" = "BERRYDB_TEST_MYSQL97" ]; echo $?)" "saw: $seen"
+check "--service mysql97 runs with the latest profile enabled" \
+    "$(grep -E 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q '^COMPOSE_PROFILES=mariadb,kv,libsql,latest '; echo $?)" \
+    "$(grep ' up ' "$STATE/docker.calls")"
+
+setup
 run --service nosuch -- fake-cmd
 check "an unknown service is refused before up" \
     "$([ "$STATUS" -eq 2 ] && [ "$(line_of 'ARGS=compose .* up ')" -eq 0 ]; echo $?)" "exit $STATUS"
@@ -384,6 +476,17 @@ setup
 echo '◇ Test case passing 1 argument server → BERRYDB_TEST_MARIADB to reportsServerVersion(server:) started.' > "$TMP/label-ran.log"
 FAKE_CMD_LOG="$TMP/label-ran.log" run --service mariadb118 --expect-label -- fake-cmd
 check "--expect-label passes when a case of the started server ran" "$STATUS" "exit $STATUS"
+
+setup
+echo '◇ Test case passing 1 argument server → BERRYDB_TEST_MONGO9 to reportsServerVersion(server:) started.' > "$TMP/label-prefix.log"
+FAKE_CMD_LOG="$TMP/label-prefix.log" run --service mongo --expect-label -- fake-cmd
+check "--expect-label does not take a case of BERRYDB_TEST_MONGO9 for one of BERRYDB_TEST_MONGO" \
+    "$([ "$STATUS" -ne 0 ]; echo $?)" "exit $STATUS"
+
+setup
+echo '◇ Test case passing 1 argument server → BERRYDB_TEST_MSSQL2025 to reportsServerVersion(server:) started.' > "$TMP/label-latest.log"
+FAKE_CMD_LOG="$TMP/label-latest.log" run --service mssql2025 --expect-label -- fake-cmd
+check "--expect-label passes when a case of a latest-profile server ran" "$STATUS" "exit $STATUS"
 
 # --- TERM while the tests run, as a supervisor's timeout sends it -------------
 

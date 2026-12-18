@@ -113,7 +113,7 @@ Connect to SQL, NoSQL, Key-Value, and Vector databases all in a unified native w
 | **Elasticsearch** | REST Client | ✅ | ✅ | ✅ (JSON Edit) | ✅ (Indices) |
 | **Qdrant** | REST Client | ✅ | ✅ | ✅ (JSON Edit) | ✅ (Collections) |
 
-Integration tests target PostgreSQL 16, MySQL 8.4, MariaDB 11.8, SQL Server 2022, MongoDB 7, Valkey 9.2, Elasticsearch 9.5, Qdrant 1.10, dynamodb-local 3.3, and libSQL server (`sqld`) 0.24 (see `Tests/docker/compose.yml`). Other versions may work but are not tested.
+Integration tests target PostgreSQL 16, MySQL 8.4, MariaDB 11.8, SQL Server 2022, MongoDB 7, Valkey 9.2, Elasticsearch 9.5, Qdrant 1.10, dynamodb-local 3.3, and libSQL server (`sqld`) 0.24 (see `Tests/docker/compose.yml`). A smoke test (connect, version, read and write) also runs against the newest release of each line: PostgreSQL 19, MySQL 9.7 and 26.10, MariaDB 13.1, SQL Server 2025, MongoDB 9.0, Elasticsearch 9.6 and Qdrant 1.20. Other versions may work but are not tested.
 
 ---
 
