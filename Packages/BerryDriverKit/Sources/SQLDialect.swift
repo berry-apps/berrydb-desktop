@@ -119,14 +119,22 @@ extension SQLDialect {
         case .int(let i):
             return String(i)
         case .double(let d):
+            guard d.isFinite else {
+                // `String(d)` spells these `inf`, `-inf` and `nan`, which SQL
+                // reads as identifiers, so `nan` could silently name a column.
+                // Quoted in the spelling PostgreSQL documents for float and
+                // numeric input
+                // (https://www.postgresql.org/docs/current/datatype-numeric.html).
+                if d.isNaN { return stringLiteral("NaN") }
+                return stringLiteral(d < 0 ? "-Infinity" : "Infinity")
+            }
             return String(d)
         case .decimal(let s):
-            // DECIMAL arrives verbatim from the DBMS; only pass it back raw
-            // when it still looks like a number, otherwise quote defensively.
-            let numeric = CharacterSet(charactersIn: "0123456789.+-eE")
-            return s.unicodeScalars.allSatisfy { numeric.contains($0) } && !s.isEmpty
-                ? s
-                : stringLiteral(s)
+            // `.decimal` carries text, not a parsed number, and grid edits
+            // produce it from typed text, so raw output is limited to a
+            // well-formed number; anything else is quoted for the server to
+            // convert or reject.
+            return SQLNumericLiteral.isValid(s) ? s : stringLiteral(s)
         case .text(let s), .json(let s):
             return stringLiteral(s)
         case .bytes(let data):

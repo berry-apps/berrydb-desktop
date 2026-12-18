@@ -29,7 +29,7 @@ struct TableTabView: View {
                 showsProductionBadge: isProduction,
                 pendingCount: state.pendingCount,
                 isApplying: state.isApplying,
-                applyError: state.applyError,
+                applyError: state.editError ?? state.applyError,
                 readOnlyReason: (state.detailLoaded && !state.canInsert) ? L("Read-only: table has no primary key") : nil,
                 canEdit: state.canEdit,
                 onDiscard: {
