@@ -103,6 +103,7 @@ RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
 SQL Server bulk introspection
 SQL Server driver conformance
+SQL Server session smoke
 SSH tunnel
 SSH tunnel byte probe
 Statistics on MySQL
