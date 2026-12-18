@@ -193,6 +193,20 @@ struct SQLLexerTests {
         #expect(Self.marks("ALTER TABLE t ALTER COLUMN c DROP NOT NULL", driver: .postgres).isEmpty)
     }
 
+    /// Where `[` and `]` lex as punctuation, the table name and the column
+    /// name before `DROP` are found through the bracket that pairs with
+    /// each end; a `]` with no `[` before it names nothing.
+    @Test func bracketedNamesAsPunctuationKeepAlterTableActions() {
+        for driver in [nil, .postgres, .mysql] as [DriverID?] {
+            #expect(Self.marks("ALTER TABLE [s].[t] DROP COLUMN c", driver: driver).isEmpty,
+                    "\(String(describing: driver))")
+            #expect(Self.marks("ALTER TABLE t ALTER COLUMN [c] DROP NOT NULL", driver: driver).isEmpty,
+                    "\(String(describing: driver))")
+            #expect(Self.marks("ALTER TABLE t ] DROP NOT NULL", driver: driver) == ["DROP"],
+                    "\(String(describing: driver))")
+        }
+    }
+
     // MARK: Other engines
 
     @Test func starterBeforeParenthesisIsNotBoundaryWithoutDriver() {

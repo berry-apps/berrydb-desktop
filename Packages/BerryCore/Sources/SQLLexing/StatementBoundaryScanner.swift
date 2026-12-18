@@ -250,14 +250,14 @@ struct StatementBoundaryScanner {
             guard let word = words[position], !followsQualifier(position) else { continue }
             if open.withMainStatementPending, Self.withMainStatementWords.contains(word),
                !namesCommonTableExpression(at: position) {
-                open = openStatement(at: position, continuing: open)
+                open = openStatement(at: position)
                 continue
             }
             if open.explainTargetPending {
                 if Self.explainOptions.contains(word) || punctuation(position - 1) == "=" { continue }
                 open.explainTargetPending = false
                 if Self.explainableWords.contains(word) {
-                    open = openStatement(at: position, continuing: open)
+                    open = openStatement(at: position)
                     continue
                 }
             }
@@ -273,7 +273,7 @@ struct StatementBoundaryScanner {
             case .continuation:
                 continue
             case .leadsOpenStatement:
-                open = openStatement(at: position, continuing: open)
+                open = openStatement(at: position)
             case .boundary:
                 marks.append(significant[position])
                 open = openStatement(at: position)
@@ -465,9 +465,9 @@ struct StatementBoundaryScanner {
 
     // MARK: Opening a statement
 
-    /// The statement whose lead keyword is at `position`. `continuing` is
-    /// the statement it belongs to when no boundary precedes it.
-    private func openStatement(at position: Int, continuing enclosing: OpenStatement? = nil) -> OpenStatement {
+    /// The statement whose lead keyword is at `position`, with the
+    /// continuations that keyword allows.
+    private func openStatement(at position: Int) -> OpenStatement {
         var open = OpenStatement(lead: word(position))
         switch open.lead {
         case "WITH":
