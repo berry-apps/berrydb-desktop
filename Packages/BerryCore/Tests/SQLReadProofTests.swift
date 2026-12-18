@@ -298,7 +298,7 @@ struct SQLReadProofTests {
         #expect(SQLReadProof.isPortablyReadOnly(entry.sql, driver: .sqlserver) == entry.sqlServer)
     }
 
-    /// Statement boundaries are markers for the danger classifier; the
+    /// Statement boundaries only mark where a statement may start; the
     /// strict proof keeps its own rules, so a function named like a
     /// statement keyword and an `EXPLAIN` with no engine known stay reads.
     @Test func strictPredicateIgnoresBoundaryMarkers() {

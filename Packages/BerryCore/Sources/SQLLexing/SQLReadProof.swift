@@ -1,7 +1,7 @@
 import BerryDriverKit
 
-/// Proves that SQL text is a read, for every path that runs a statement
-/// again without the user reviewing it.
+/// Proves that SQL text is a read, for the assistant's statements that run
+/// without an approval card.
 ///
 /// Only text proven read-only from its first token to its last qualifies.
 /// Anything else needs approval, including every form the classifier cannot
@@ -324,10 +324,8 @@ package enum SQLReadProof {
         return false
     }
 
-    /// True when `sql` is one read on every engine. Used wherever a
-    /// statement runs again with no review: the assistant's reads that skip
-    /// the approval card, re-running an exported query, refreshing after
-    /// an edit is applied.
+    /// True when `sql` is one read on every engine. Decides which of the
+    /// assistant's reads skip the approval card.
     package static func isPortablyReadOnly(_ sql: String, driver: DriverID?) -> Bool {
         guard let tokens = sqlTokens(sql), case .word(let lead)? = tokens.first,
               readLeads(for: driver).contains(lead)

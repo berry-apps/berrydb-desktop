@@ -114,6 +114,19 @@ struct StatementBoundaryScanner {
 
     private static let anyEngineStarters = transactSQLStatementStarters.union(unknownEngineStarters)
 
+    /// Statement keywords that are also functions elsewhere than SQL
+    /// Server, read as a call before `(`: MySQL's `IF`, `INSERT`,
+    /// `REPLACE` and `TRUNCATE`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/flow-control-functions.html,
+    /// https://dev.mysql.com/doc/refman/8.4/en/string-functions.html,
+    /// https://dev.mysql.com/doc/refman/8.4/en/mathematical-functions.html),
+    /// and `REPLACE` on PostgreSQL and SQLite too. T-SQL has no `IF`
+    /// function; its conditional function is `IIF`
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/logical-functions-iif-transact-sql).
+    /// Any other starter before `(` still marks a boundary: SQL Server
+    /// runs `EXEC('...')` as dynamic SQL.
+    private static let functionNamedLikeStarter: Set<String> = ["IF", "INSERT", "REPLACE", "TRUNCATE"]
+
     /// The statement a `WITH` list leads into.
     private static let withMainStatementWords: Set<String> = [
         "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "VALUES", "TABLE",
@@ -264,11 +277,10 @@ struct StatementBoundaryScanner {
             noteClauseWord(word, in: &open)
             guard starters.contains(word) else { continue }
             if word == "WITH", !opensCommonTableExpression(at: position) { continue }
-            // Elsewhere than SQL Server, `IF(`, `INSERT(` and `REPLACE(` are
-            // MySQL functions. T-SQL has no `IF` function; its conditional
-            // function is `IIF`
-            // (https://learn.microsoft.com/en-us/sql/t-sql/functions/logical-functions-iif-transact-sql).
-            if driver != .sqlserver, punctuation(position + 1) == "(" { continue }
+            if driver != .sqlserver, Self.functionNamedLikeStarter.contains(word),
+               punctuation(position + 1) == "(" {
+                continue
+            }
             switch decide(word, at: position, in: &open) {
             case .continuation:
                 continue

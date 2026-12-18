@@ -2,9 +2,9 @@ import BerryCore
 import BerryDriverKit
 
 /// Decides whether a statement the assistant proposes may run without an
-/// approval card. SQL is proven by `SQLReadProof`, shared with every other
-/// path that runs a statement again without review; the Mongo shell check
-/// stays here because only the assistant runs shell scripts.
+/// approval card. SQL is proven by `SQLReadProof` in BerryCore, next to the
+/// lexer it reads with; the Mongo shell check stays here because only the
+/// assistant runs shell scripts.
 enum ReadOnlyStatement {
     // MARK: - SQL
 

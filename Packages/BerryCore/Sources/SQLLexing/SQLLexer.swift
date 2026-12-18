@@ -126,7 +126,7 @@ package struct SQLLexResult: Sendable {
     package let hazards: Set<PortabilityHazard>
 }
 
-/// One SQL lexer for every classifier in the app. With a driver it reads
+/// Splits SQL text into statements and tokens. With a driver it reads
 /// that engine's quoting and comment rules; with none it reads the rules
 /// the engines share and records every form they do not share.
 package enum SQLLexer {
@@ -403,12 +403,11 @@ private struct Scanner {
     }
 
     private mutating func scanBlockCommentOrExecutable() {
-        let marker = at(index + 2)
-        let mariaDB = marker == "M" || marker == "m"
-        if marker == "!" || (mariaDB && at(index + 3) == "!") {
+        let mariaDB = at(index + 2) == "M"
+        if at(index + 2) == "!" || (mariaDB && at(index + 3) == "!") {
             hazards.insert(.executableComment)
-            if rules.executableComments, !insideExecutableComment,
-               scanExecutableCommentOpener(bang: index + (mariaDB ? 3 : 2)) {
+            if rules.executableComments, !insideExecutableComment {
+                scanExecutableCommentOpener(bang: index + (mariaDB ? 3 : 2))
                 return
             }
         }
@@ -438,28 +437,39 @@ private struct Scanner {
         }
     }
 
-    /// Emits the opener of an executable comment when MySQL runs its text.
-    /// A version is six digits before whitespace or the end of the
-    /// comment, or else the first five digits; one to four digits make an
-    /// ordinary comment (https://dev.mysql.com/doc/refman/8.4/en/comments.html).
-    /// MariaDB runs `/*M!` the same way
-    /// (https://mariadb.com/kb/en/comment-syntax/).
-    private mutating func scanExecutableCommentOpener(bang: Int) -> Bool {
+    /// Emits the opener of an executable comment, with its version when it
+    /// has one, and leaves the text after it to be lexed as code.
+    ///
+    /// The rule is MySQL's, from state `MY_LEX_LONG_COMMENT` in
+    /// `sql/sql_lex.cc` of `mysql/mysql-server`, branch 8.4. Five digits
+    /// after `/*!` are a version, and a sixth digit joins it only when a
+    /// whitespace character follows that digit: `my_isspace`, which in the
+    /// `ctype_utf8mb4` table of `strings/ctype-utf8.cc` accepts space, tab,
+    /// line feed, vertical tab, form feed and carriage return. Without five
+    /// digits the comment has no version, and the server lexes everything
+    /// after `/*!`, digits included, as code: `/*!1 OR */` adds `1 OR` to
+    /// the statement.
+    ///
+    /// `/*M!` is MariaDB's alone, with a capital `M`: MySQL reads it, and
+    /// both servers read `/*m!`, as a plain comment. The same state in
+    /// `sql/sql_lex.cc` of `MariaDB/server`, branch 11.8, takes a sixth
+    /// digit whatever follows it, so the server reads `/*M!123456*/` as
+    /// version 123456, and that rule applies after `/*M!`. One driver
+    /// serves both servers, so after `/*!` the MySQL rule applies to both:
+    /// `/*!123456*/` reads as version 12345 followed by the number 6, where
+    /// MariaDB reads one six-digit version. Either server skips the text of
+    /// a comment whose version is above its own, and MariaDB also skips
+    /// `/*!` versions 50700 to 99999. Which server runs the text is unknown
+    /// here, so it is always lexed as code and the comment is a hazard.
+    private mutating func scanExecutableCommentOpener(bang: Int) {
         let start = index
+        let mariaDB = bang == start + 3
         let first = bang + 1
         var digits = 0
-        while digits < 7, let scalar = at(first + digits), isASCIIDigit(scalar) { digits += 1 }
-        if digits >= 1, digits < 5 { return false }
+        while digits < 6, let scalar = at(first + digits), isASCIIDigit(scalar) { digits += 1 }
         var versionDigits = 0
-        if digits == 6 {
-            let follower = at(first + 6)
-            let endsComment = follower == "*" && at(first + 7) == "/"
-            if follower == nil || follower == " " || follower == "\t" || follower == "\n" || follower == "\r"
-                || endsComment {
-                versionDigits = 6
-            } else {
-                versionDigits = 5
-            }
+        if digits == 6, mariaDB || at(first + 6).map(isSpace) == true {
+            versionDigits = 6
         } else if digits >= 5 {
             versionDigits = 5
         }
@@ -474,7 +484,6 @@ private struct Scanner {
         index = first + versionDigits
         emit(.executableComment(version: version), from: start)
         insideExecutableComment = true
-        return true
     }
 
     /// A string or quoted name. A doubled quote stands for one quote in

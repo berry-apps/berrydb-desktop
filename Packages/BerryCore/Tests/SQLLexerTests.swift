@@ -213,6 +213,24 @@ struct SQLLexerTests {
         #expect(Self.marks("SELECT IF(a, 1, 2)", driver: nil).isEmpty)
         #expect(Self.marks("SELECT REPLACE(a, 'x', 'y'), INSERT(s, 1, 2, 'x') FROM t", driver: nil).isEmpty)
         #expect(Self.marks("SELECT 1 IF (1 = 1) SELECT 2", driver: .sqlserver) == ["IF", "SELECT"])
+        for driver in [nil, .mysql] as [DriverID?] {
+            #expect(Self.marks("SELECT TRUNCATE(price, 2) FROM t", driver: driver).isEmpty)
+        }
+    }
+
+    /// Only words that are functions on some engine are let through before
+    /// a `(`; `EXEC(` and `EXECUTE(` run dynamic SQL on SQL Server. A
+    /// privilege with a column list stays part of its `GRANT` or `REVOKE`.
+    @Test func dynamicSQLCallBeforeParenthesisIsBoundaryWithoutDriver() {
+        #expect(Self.marks("SELECT 1 EXEC('DROP TABLE t')", driver: nil) == ["EXEC"])
+        #expect(Self.marks("SELECT 1 EXECUTE('DROP TABLE t')", driver: nil) == ["EXECUTE"])
+        #expect(Self.marks("SELECT 1 EXEC('DROP TABLE t')", driver: .sqlserver) == ["EXEC"])
+        for driver in [nil, .mysql, .postgres] as [DriverID?] {
+            #expect(Self.marks("GRANT SELECT (a), UPDATE (b) ON t TO u", driver: driver).isEmpty,
+                    "\(String(describing: driver))")
+            #expect(Self.marks("REVOKE UPDATE (a), INSERT (b) ON t FROM u", driver: driver).isEmpty,
+                    "\(String(describing: driver))")
+        }
     }
 
     @Test(arguments: [
@@ -283,13 +301,62 @@ struct SQLLexerTests {
         #expect(mysql.statements[0].tokens.dropFirst().map { $0.text(in: sql) } == ["SET", "NAMES", "utf8", ";"])
         #expect(mysql.hazards == [.executableComment])
         #expect(SQLLexer.lex(sql, driver: .postgres).statements[0].tokens.map { $0.text(in: sql) } == [";"])
-        // Fewer than five digits make an ordinary comment.
-        #expect(SQLLexer.lex("SELECT 1 /*!123 DROP TABLE t */", driver: .mysql).statements[0].tokens.count == 2)
         #expect(SQLLexer.lex("/*!80413 SELECT 1 */", driver: .mysql).statements[0].tokens.first?.kind
             == .executableComment(version: 80413))
         #expect(SQLLexer.lex("/*!100101 SELECT 1 */", driver: .mysql).statements[0].tokens.first?.kind
             == .executableComment(version: 100101))
         #expect(Self.marks("SELECT 1 /*!50100 DELETE FROM t */", driver: .mysql) == ["DELETE"])
+    }
+
+    /// Fewer than five digits after `/*!` carry no version, and the server
+    /// runs the digits and everything after them as code.
+    @Test func executableCommentWithoutVersionRunsItsDigits() {
+        let sql = "SELECT 1 /*!123 DROP TABLE t */"
+        #expect(Self.texts(sql, driver: .mysql) == [["SELECT", "1", "/*!", "123", "DROP", "TABLE", "t"]])
+        #expect(SQLLexer.lex(sql, driver: .mysql).statements[0].tokens[2].kind == .executableComment(version: nil))
+        #expect(Self.marks(sql, driver: .mysql) == ["DROP"])
+
+        let delete = "DELETE FROM t WHERE id = 1 /*!1 OR */ 1 = 1"
+        #expect(Self.texts(delete, driver: .mysql) == [
+            ["DELETE", "FROM", "t", "WHERE", "id", "=", "1", "/*!", "1", "OR", "1", "=", "1"],
+        ])
+        #expect(Self.texts("SELECT /*!a */ 1", driver: .mysql) == [["SELECT", "/*!", "a", "1"]])
+    }
+
+    /// A sixth digit belongs to the version only when whitespace follows
+    /// it; otherwise the version is five digits and the sixth runs as code.
+    @Test func executableCommentVersionTakesSixthDigitBeforeWhitespaceOnly() {
+        for separator in [" ", "\t", "\n", "\u{0B}", "\u{0C}", "\r"] {
+            let sql = "/*!123456" + separator + "SELECT 1 */"
+            let tokens = SQLLexer.lex(sql, driver: .mysql).statements[0].tokens
+            #expect(tokens.first?.kind == .executableComment(version: 123456))
+            #expect(tokens.first?.text(in: sql) == "/*!123456")
+        }
+        let closed = "/*!123456*/ SELECT 1"
+        #expect(Self.texts(closed, driver: .mysql) == [["/*!12345", "6", "SELECT", "1"]])
+        #expect(SQLLexer.lex(closed, driver: .mysql).statements[0].tokens.first?.kind
+            == .executableComment(version: 12345))
+        let operand = "/*!123456+1 */"
+        #expect(Self.texts(operand, driver: .mysql) == [["/*!12345", "6", "+", "1"]])
+        let atEnd = "/*!123456"
+        #expect(Self.texts(atEnd, driver: .mysql) == [["/*!12345", "6"]])
+        let sevenDigits = "/*!1234567 SELECT 1 */"
+        #expect(Self.texts(sevenDigits, driver: .mysql) == [["/*!12345", "67", "SELECT", "1"]])
+    }
+
+    /// MariaDB runs `/*M!` with a capital `M` only, and takes a sixth
+    /// version digit whatever follows it; `/*m!` is a plain comment to both
+    /// servers.
+    @Test func mariaDBExecutableCommentFollowsMariaDBRule() {
+        #expect(Self.texts("SELECT 1 /*M!100000 DROP TABLE t */", driver: .mysql) == [
+            ["SELECT", "1", "/*M!100000", "DROP", "TABLE", "t"],
+        ])
+        #expect(Self.texts("SELECT 1 /*m!100000 DROP TABLE t */", driver: .mysql) == [["SELECT", "1"]])
+        let sixDigits = "/*M!123456*/ SELECT 1"
+        #expect(Self.texts(sixDigits, driver: .mysql) == [["/*M!123456", "SELECT", "1"]])
+        #expect(SQLLexer.lex(sixDigits, driver: .mysql).statements[0].tokens.first?.kind
+            == .executableComment(version: 123456))
+        #expect(Self.texts("/*M!12 DROP TABLE t */", driver: .mysql) == [["/*M!", "12", "DROP", "TABLE", "t"]])
     }
 
     @Test func stringTokenRangeReturnsLiteralContent() {
