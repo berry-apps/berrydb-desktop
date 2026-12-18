@@ -184,8 +184,9 @@ final class ResultEditState {
         guard let newValue = TableTabState.parse(text: text, like: original) else {
             // Leaving a cell without typing re-submits the text it shows,
             // which can be a stored value parse refuses, such as a NaN float
-            // shown as `nan`; that is not an edit and gets no message.
-            let shown = (displayValue(row: row, column: column) ?? original).displayString
+            // shown as `nan`, or a staged NULL, which the grid draws as
+            // `NULL`; that is not an edit and gets no message.
+            let shown = (displayValue(row: row, column: column) ?? original).displayString ?? "NULL"
             if text != shown { editError = TableTabState.rejectedEditMessage(text) }
             return
         }
