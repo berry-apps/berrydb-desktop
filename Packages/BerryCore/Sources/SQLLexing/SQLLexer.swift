@@ -218,8 +218,10 @@ private struct LexRules {
         switch driver {
         case .mysql:
             // https://dev.mysql.com/doc/refman/8.4/en/string-literals.html,
-            // https://dev.mysql.com/doc/refman/8.4/en/comments.html,
-            // https://dev.mysql.com/doc/refman/8.4/en/user-variables.html.
+            // https://dev.mysql.com/doc/refman/8.4/en/comments.html; `@` opens
+            // a user variable and `$` may open a name
+            // (https://dev.mysql.com/doc/refman/8.4/en/user-variables.html,
+            // https://dev.mysql.com/doc/refman/8.4/en/identifiers.html).
             backslashEscapesInStrings = true
             hashComments = true
             dashDashNeedsWhitespace = true
@@ -227,12 +229,16 @@ private struct LexRules {
             doubleQuotedStrings = true
             namePrefixes = ["@", "$"]
         case .postgres:
-            // https://www.postgresql.org/docs/current/sql-syntax-lexical.html
+            // https://www.postgresql.org/docs/current/sql-syntax-lexical.html;
+            // the server's scanner ends a `--` comment at `\r` as well as
+            // `\n` (`non_newline` in src/backend/parser/scan.l).
             escapeStringPrefix = true
             nestedBlockComments = true
             dollarQuotes = true
             lineCommentEndsAtCarriageReturn = true
         case .sqlserver:
+            // `@` opens a variable and `#` a temporary object
+            // (https://learn.microsoft.com/en-us/sql/relational-databases/databases/database-identifiers).
             nestedBlockComments = true
             brackets = .transactSQL
             namePrefixes = ["@", "#"]

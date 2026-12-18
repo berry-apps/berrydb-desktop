@@ -285,7 +285,7 @@ struct StatementBoundaryScanner {
         }
         // `ON DELETE SET NULL` and `ON UPDATE SET DEFAULT`.
         if word == "SET", leadsDefinition, previous == "DELETE" || previous == "UPDATE",
-           self.word(position - 2) == "ON", next == "NULL" || next == "DEFAULT" {
+           beforePrevious == "ON", next == "NULL" || next == "DEFAULT" {
             return .continuation
         }
         // `CREATE TEMP TABLE … ON COMMIT DROP` and `ON COMMIT DELETE ROWS`
@@ -301,7 +301,7 @@ struct StatementBoundaryScanner {
             // `DECLARE c CURSOR FOR SELECT … FOR UPDATE`
             // (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/declare-cursor-transact-sql).
             if word == "UPDATE", previous == "FOR" { return .continuation }
-        } else if let decision = otherEngineContinuation(word, at: position, in: &open) {
+        } else if let decision = otherEngineContinuation(word, at: position, in: open) {
             return decision
         }
         return leadContinuation(word, at: position, in: &open)
@@ -333,7 +333,7 @@ struct StatementBoundaryScanner {
     /// reserved and can alias a column, so `SELECT x show` followed by
     /// `DROP TABLE t` is two statements.
     private func otherEngineContinuation(_ word: String, at position: Int,
-                                         in open: inout OpenStatement) -> Decision? {
+                                         in open: OpenStatement) -> Decision? {
         let previous = self.word(position - 1)
         let beforePrevious = self.word(position - 2)
         // `FOR UPDATE` and `CREATE POLICY … FOR DELETE`
