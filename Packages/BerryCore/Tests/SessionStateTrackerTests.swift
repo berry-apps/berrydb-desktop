@@ -240,20 +240,17 @@ struct SessionStateTrackerTests {
         let session = UUID()
 
         tracker.recordSucceeded("SET autocommit = 0", sessionID: session)
-        tracker.recordServerTransactionState(.open(depth: 2), sessionID: session)
+        tracker.recordServerTransactionState(.open, sessionID: session)
         tracker.recordServerTransactionState(.none, sessionID: session)
 
         #expect(tracker.state(for: session) == State(isAutocommitOff: true))
     }
 
-    @Test func serverOpenRecordsTheTransactionAndItsDepth() {
+    @Test func serverOpenRecordsTheTransaction() {
         let tracker = SessionStateTracker()
         let session = UUID()
 
-        tracker.recordServerTransactionState(.open(depth: 2), sessionID: session)
-        #expect(tracker.state(for: session) == State(hasOpenTransaction: true, transactionDepth: 2))
-
-        tracker.recordServerTransactionState(.open(depth: nil), sessionID: session)
+        tracker.recordServerTransactionState(.open, sessionID: session)
         #expect(tracker.state(for: session) == State(hasOpenTransaction: true))
     }
 

@@ -80,7 +80,7 @@ struct QueryServiceServerTransactionStateTests {
         let session = session(on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
-        await connection.reportServerTransactionState(.open(depth: nil))
+        await connection.reportServerTransactionState(.open)
         await #expect(throws: DriverError.self) {
             for try await _ in QueryService.execute(script, on: session, recordHistory: false) {}
         }
@@ -95,7 +95,7 @@ struct QueryServiceServerTransactionStateTests {
         let connection = RecordedConnection(replies: [.completes("BEGIN")])
         let session = session(on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
-        await connection.reportServerTransactionState(.open(depth: nil))
+        await connection.reportServerTransactionState(.open)
 
         let elsewhere: QueryService.StatementRunner = { _ in
             AsyncThrowingStream { continuation in

@@ -426,7 +426,7 @@ extension LibSQLScriptRollbackTests {
         let message = try #require(failure)
         #expect(message.contains("no such table"))
         #expect(!message.localizedCaseInsensitiveContains("rolled back"))
-        #expect(await conn.serverTransactionState() == .open(depth: nil))
+        #expect(await conn.serverTransactionState() == .open)
 
         _ = try await collect(conn.execute("INSERT INTO t VALUES (2)"))
         #expect(server.pipelines[2].baton == "b2")
@@ -530,7 +530,7 @@ extension LibSQLScriptRollbackTests {
 
         _ = try await collect(conn.execute("BEGIN"))
         _ = try await collect(conn.execute("INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)"))
-        #expect(await conn.serverTransactionState() == .open(depth: nil))
+        #expect(await conn.serverTransactionState() == .open)
         _ = try await collect(conn.execute("INSERT INTO t VALUES (3)"))
 
         let pipelines = server.pipelines
@@ -553,7 +553,7 @@ extension LibSQLScriptRollbackTests {
         let (events, failure) = await collectFailure(conn.execute("COMMIT; INSERT INTO t VALUES (2)"))
         #expect(events.filter { if case .complete = $0 { true } else { false } }.count == 2)
         #expect(failure?.localizedCaseInsensitiveContains("rolled back") == true)
-        #expect(await conn.serverTransactionState() == .open(depth: nil))
+        #expect(await conn.serverTransactionState() == .open)
 
         let (_, refusal) = await collectFailure(conn.execute("INSERT INTO t VALUES (3)"))
         #expect(refusal?.localizedCaseInsensitiveContains("ROLLBACK") == true)
@@ -610,7 +610,7 @@ extension LibSQLScriptRollbackTests {
         let message = try #require(failure)
         #expect(message.contains(uniqueFailure))
         #expect(message.localizedCaseInsensitiveContains("rolled back"))
-        #expect(await conn.serverTransactionState() == .open(depth: nil))
+        #expect(await conn.serverTransactionState() == .open)
 
         let sentBeforeRefusal = server.pipelines.count
         let (_, refusal) = await collectFailure(conn.execute("INSERT INTO t VALUES (2)"))
@@ -635,9 +635,9 @@ extension LibSQLScriptRollbackTests {
 
         _ = try await collect(conn.execute("BEGIN"))
         _ = await collectFailure(conn.execute("INSERT INTO t VALUES (1); INSERT OR ROLLBACK INTO t VALUES (1)"))
-        #expect(await conn.serverTransactionState() == .open(depth: nil))
+        #expect(await conn.serverTransactionState() == .open)
         _ = await collectFailure(conn.execute("INSERT INTO t VALUES (2)"))
-        #expect(await conn.serverTransactionState() == .open(depth: nil))
+        #expect(await conn.serverTransactionState() == .open)
     }
 
     @Test func stateIsNoneAfterRollbackUnlocksConnection() async throws {
@@ -671,7 +671,7 @@ extension LibSQLScriptRollbackTests {
         _ = try await collect(conn.execute("INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)"))
         #expect(await conn.serverTransactionState() == ServerTransactionState.none)
         _ = try await collect(conn.execute("BEGIN"))
-        #expect(await conn.serverTransactionState() == .open(depth: nil))
+        #expect(await conn.serverTransactionState() == .open)
         _ = try await collect(conn.execute("COMMIT"))
         #expect(await conn.serverTransactionState() == ServerTransactionState.none)
     }

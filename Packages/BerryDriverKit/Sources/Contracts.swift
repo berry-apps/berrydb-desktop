@@ -107,9 +107,8 @@ extension ReadOnlyExecuting {
 public enum ServerTransactionState: Sendable, Equatable {
     /// No transaction is open.
     case none
-    /// A transaction is open. `depth` is its nesting level where the server
-    /// reports one, and nil where it does not.
-    case open(depth: Int?)
+    /// A transaction is open.
+    case open
     /// The connection cannot tell, so whatever the caller has read from the
     /// statements stands.
     case unknown

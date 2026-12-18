@@ -25,20 +25,15 @@ public final class SessionStateTracker: @unchecked Sendable {
         /// as soon as one ends, so this holds from `SET autocommit = 0` until
         /// `SET autocommit = 1`, whatever COMMIT or ROLLBACK do in between.
         public var isAutocommitOff: Bool
-        /// The open transaction's nesting level, where the server reported
-        /// one; nil when no transaction is open or the server gave no level.
-        public var transactionDepth: Int?
 
         public init(
             hasSessionLocalState: Bool = false,
             hasOpenTransaction: Bool = false,
-            isAutocommitOff: Bool = false,
-            transactionDepth: Int? = nil
+            isAutocommitOff: Bool = false
         ) {
             self.hasSessionLocalState = hasSessionLocalState
             self.hasOpenTransaction = hasOpenTransaction
             self.isAutocommitOff = isAutocommitOff
-            self.transactionDepth = transactionDepth
         }
 
         /// Whether another connection would read the database differently
@@ -109,10 +104,8 @@ public final class SessionStateTracker: @unchecked Sendable {
         switch serverState {
         case .none:
             state.hasOpenTransaction = false
-            state.transactionDepth = nil
-        case .open(let depth):
+        case .open:
             state.hasOpenTransaction = true
-            state.transactionDepth = depth
         case .unknown:
             return
         }

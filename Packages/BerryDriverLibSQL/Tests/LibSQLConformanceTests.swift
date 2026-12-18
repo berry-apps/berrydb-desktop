@@ -393,7 +393,7 @@ struct LibSQLConformanceTests {
 
         try await harness.exec(observer, ["CREATE TABLE \(table) (v INTEGER PRIMARY KEY)"])
         try await harness.exec(conn, ["BEGIN", "INSERT INTO \(table) VALUES (1)"])
-        #expect(await conn.serverTransactionState() == .open(depth: nil))
+        #expect(await conn.serverTransactionState() == .open)
 
         do {
             _ = try await harness.drain(conn.execute("INSERT OR ROLLBACK INTO \(table) VALUES (1); SELECT 1"))
@@ -402,7 +402,7 @@ struct LibSQLConformanceTests {
             #expect(error.detail.contains("UNIQUE"))
             #expect(error.detail.localizedCaseInsensitiveContains("rolled back"))
         }
-        #expect(await conn.serverTransactionState() == .open(depth: nil))
+        #expect(await conn.serverTransactionState() == .open)
 
         do {
             _ = try await harness.drain(conn.execute("INSERT INTO \(table) VALUES (2)"))

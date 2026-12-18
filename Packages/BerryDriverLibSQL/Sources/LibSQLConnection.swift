@@ -139,7 +139,7 @@ public actor LibSQLConnection: TransactionStateReporting {
     /// transaction in both. Read from what the last run stored, without a
     /// round trip and without waiting for a running statement.
     public func serverTransactionState() -> ServerTransactionState {
-        activeBaton != nil || hasLostTransaction ? .open(depth: nil) : .none
+        activeBaton != nil || hasLostTransaction ? .open : .none
     }
 
     // MARK: - Internal query helpers for introspection
