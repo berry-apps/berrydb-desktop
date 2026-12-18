@@ -25,7 +25,25 @@ struct StatementBoundaryScanner {
     /// Whether each significant token sits between a `[` and `]` read as
     /// punctuation, where words are a name, never a keyword.
     private let bracketed: [Bool]
+    /// For each significant position, the nearest `[` read as punctuation
+    /// at or before it, and the nearest `]` at or after it. Looking a
+    /// bracketed name's other end up here keeps every lookup constant; a
+    /// scan to it from every `DROP` after a stray `]` made the whole pass
+    /// quadratic in the number of tokens.
+    private let openingBracketAtOrBefore: [Int?]
+    private let closingBracketAtOrAfter: [Int?]
     private let starters: Set<String>
+    /// Token lookups made by `boundaries()`. Statements are classified on
+    /// the main actor before any query timeout applies, so tests hold this
+    /// linear in the number of tokens, as `SQLLexer.scalarReads` holds the
+    /// lexer linear in the length of the text.
+    private let lookups = LookupCounter()
+
+    private final class LookupCounter {
+        var count = 0
+    }
+
+    var tokenLookups: Int { lookups.count }
 
     init(tokens: [SQLToken], source: String, driver: DriverID?) {
         self.tokens = tokens
@@ -48,6 +66,20 @@ struct StatementBoundaryScanner {
         self.significant = significant
         self.words = words
         self.bracketed = bracketed
+        var opening = [Int?](repeating: nil, count: significant.count)
+        var closing = [Int?](repeating: nil, count: significant.count)
+        var lastOpening: Int?
+        for position in significant.indices {
+            if tokens[significant[position]].kind == .punctuation("[") { lastOpening = position }
+            opening[position] = lastOpening
+        }
+        var nextClosing: Int?
+        for position in significant.indices.reversed() {
+            if tokens[significant[position]].kind == .punctuation("]") { nextClosing = position }
+            closing[position] = nextClosing
+        }
+        openingBracketAtOrBefore = opening
+        closingBracketAtOrAfter = closing
         starters = Self.starters(for: driver)
     }
 
@@ -185,7 +217,6 @@ struct StatementBoundaryScanner {
     /// opened at the start or at the last boundary.
     private struct OpenStatement {
         var lead: String?
-        var start: Int
         var routineBody = false
         var updateSetSeen = false
         var updateStatistics = false
@@ -215,8 +246,7 @@ struct StatementBoundaryScanner {
         var open = openStatement(at: 0)
         var marks: [Int] = []
         for position in 1..<significant.count {
-            let token = tokens[significant[position]]
-            guard !open.routineBody, token.depth == 0, !bracketed[position] else { continue }
+            guard !open.routineBody, depth(position) == 0, !bracketed[position] else { continue }
             guard let word = words[position], !followsQualifier(position) else { continue }
             if open.withMainStatementPending, Self.withMainStatementWords.contains(word),
                !namesCommonTableExpression(at: position) {
@@ -438,7 +468,7 @@ struct StatementBoundaryScanner {
     /// The statement whose lead keyword is at `position`. `continuing` is
     /// the statement it belongs to when no boundary precedes it.
     private func openStatement(at position: Int, continuing enclosing: OpenStatement? = nil) -> OpenStatement {
-        var open = OpenStatement(lead: word(position), start: enclosing?.start ?? position)
+        var open = OpenStatement(lead: word(position))
         switch open.lead {
         case "WITH":
             open.withMainStatementPending = true
@@ -525,32 +555,40 @@ struct StatementBoundaryScanner {
 
     // MARK: Token helpers
 
+    /// Every lookup of a token goes through `token(_:)` or `word(_:)`,
+    /// which count it, so a helper that rescans tokens raises
+    /// `tokenLookups` however it is written.
+    private func token(_ position: Int) -> SQLToken? {
+        lookups.count += 1
+        return significant.indices.contains(position) ? tokens[significant[position]] : nil
+    }
+
     private func word(_ position: Int) -> String? {
-        words.indices.contains(position) ? words[position] : nil
+        lookups.count += 1
+        return words.indices.contains(position) ? words[position] : nil
+    }
+
+    private func depth(_ position: Int) -> Int? {
+        token(position)?.depth
     }
 
     private func punctuation(_ position: Int) -> Unicode.Scalar? {
-        guard significant.indices.contains(position),
-              case .punctuation(let scalar) = tokens[significant[position]].kind
-        else { return nil }
+        guard case .punctuation(let scalar)? = token(position)?.kind else { return nil }
         return scalar
     }
 
     private func isQuotedIdentifier(_ position: Int) -> Bool {
-        significant.indices.contains(position) && tokens[significant[position]].kind == .quotedIdentifier
+        token(position)?.kind == .quotedIdentifier
     }
 
     /// The position after one part of a name: a word, a quoted name, or a
     /// bracketed name read as punctuation.
     private func afterNamePart(_ position: Int) -> Int? {
         if word(position) != nil || isQuotedIdentifier(position) { return position + 1 }
-        guard punctuation(position) == "[" else { return nil }
-        var cursor = position + 1
-        while cursor < significant.count {
-            if punctuation(cursor) == "]" { return cursor + 1 }
-            cursor += 1
-        }
-        return nil
+        guard punctuation(position) == "[", position + 1 < significant.count,
+              let close = closingBracketAtOrAfter[position + 1]
+        else { return nil }
+        return close + 1
     }
 
     /// The position after a possibly qualified name starting at `position`.
@@ -560,12 +598,11 @@ struct StatementBoundaryScanner {
         return cursor
     }
 
-    /// The start of the name part that ends at `position`.
-    private func namePartStart(endingAt position: Int) -> Int {
+    /// The start of the name part that ends at `position`, or nil for a
+    /// `]` with no `[` before it.
+    private func namePartStart(endingAt position: Int) -> Int? {
         guard punctuation(position) == "]" else { return position }
-        var cursor = position - 1
-        while cursor >= 0, punctuation(cursor) != "[" { cursor -= 1 }
-        return max(cursor, 0)
+        return position > 0 ? openingBracketAtOrBefore[position - 1] : nil
     }
 
     /// A word right after `name.` is part of a qualified name, never a
@@ -595,7 +632,7 @@ struct StatementBoundaryScanner {
         let nameEnd = position - 1
         guard nameEnd > 0, word(nameEnd) != nil || isQuotedIdentifier(nameEnd) || punctuation(nameEnd) == "]"
         else { return false }
-        let nameStart = namePartStart(endingAt: nameEnd)
+        guard let nameStart = namePartStart(endingAt: nameEnd) else { return false }
         if word(nameStart - 1) == "COLUMN", word(nameStart - 2) == "ALTER" { return true }
         return word(nameStart - 1) == "ALTER" && driver != .sqlserver
     }
@@ -617,10 +654,9 @@ struct StatementBoundaryScanner {
         guard let afterNamePosition = afterNamePart(cursor) else { return false }
         cursor = afterNamePosition
         if punctuation(cursor) == "(" {
-            let depth = tokens[significant[cursor]].depth
+            let listDepth = depth(cursor)
             cursor += 1
-            while cursor < significant.count,
-                  !(punctuation(cursor) == ")" && tokens[significant[cursor]].depth == depth) {
+            while cursor < significant.count, !(punctuation(cursor) == ")" && depth(cursor) == listDepth) {
                 guard word(cursor) != nil || isQuotedIdentifier(cursor) || punctuation(cursor) == ","
                 else { return false }
                 cursor += 1

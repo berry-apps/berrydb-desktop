@@ -334,4 +334,29 @@ struct SQLLexerTests {
                     "\(String(describing: driver))")
         }
     }
+
+    /// Long text of the shape each boundary lookup walks: a bracketed
+    /// name's other end, a common table expression's column list, and the
+    /// name before `DROP` in `ALTER TABLE`. A `DROP` after a `]` with no
+    /// `[` before it once walked back to the start of the statement.
+    static let longBoundaryTexts: [String] = {
+        var texts: [String] = longTexts
+        texts.append(String(repeating: "ALTER TABLE t ] DROP x ", count: 1_000))
+        texts.append(String(repeating: "ALTER TABLE t ALTER COLUMN [c] DROP MASKED ", count: 1_000))
+        texts.append(String(repeating: "ALTER TABLE [s].[t] ADD c int ", count: 1_000))
+        texts.append(String(repeating: "WITH c (a, b) AS (SELECT 1, 2) SELECT * FROM c ", count: 1_000))
+        texts.append("WITH c (" + String(repeating: "a, ", count: 3_000) + "b) AS (SELECT 1) SELECT 1")
+        return texts
+    }()
+
+    @Test(arguments: longBoundaryTexts)
+    func linearBoundaryScanForEveryDriver(_ text: String) {
+        for driver in [nil, .postgres, .mysql, .sqlite, .sqlserver] as [DriverID?] {
+            for statement in SQLLexer.lex(text, driver: driver).statements {
+                let scanner = StatementBoundaryScanner(tokens: statement.tokens, source: text, driver: driver)
+                #expect(scanner.boundaries() == statement.transactSQLBoundaries)
+                #expect(scanner.tokenLookups <= 40 * statement.tokens.count, "\(String(describing: driver))")
+            }
+        }
+    }
 }
