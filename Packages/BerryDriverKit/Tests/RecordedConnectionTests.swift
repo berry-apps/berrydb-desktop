@@ -30,9 +30,9 @@ struct RecordedConnectionTests {
         #expect(connection.statements == ["  SELECT\n  1 ", "SELECT 1 FROM t"])
     }
 
-    /// The contains mode keeps what the earlier per-suite fakes did: the
-    /// first reply whose text the statement contains answers it, and a
-    /// statement no reply matches completes without rows.
+    /// In the contains mode the first reply whose text the statement contains
+    /// answers it, and a statement no reply matches completes without rows,
+    /// so a test scripts only the statements it asserts on.
     @Test func containsModeAnswersByTheFirstMatchingReply() async throws {
         let connection = RecordedConnection(matching: .contains, replies: [
             .fails("pg_stat_user_indexes"),
