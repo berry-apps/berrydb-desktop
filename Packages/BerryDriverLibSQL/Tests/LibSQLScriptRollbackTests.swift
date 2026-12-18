@@ -330,7 +330,10 @@ extension LibSQLScriptRollbackTests {
         let server = ScriptedHranaServer(responses: [
             begun,
             insertedInTransaction,
-            Hrana.pipeline(baton: nil, [Hrana.batch([.failed(uniqueFailure), .skipped, .skipped]), Hrana.autocommit(true)]),
+            // sqld keeps the stream after `get_autocommit`, so the answer
+            // carries a baton even though the transaction is gone.
+            Hrana.pipeline(baton: "b3", [Hrana.batch([.failed(uniqueFailure), .skipped, .skipped]), Hrana.autocommit(true)]),
+            Hrana.pipeline(baton: nil, [Hrana.close()]),
             Hrana.pipeline(baton: nil, [Hrana.execute(affected: 1), Hrana.close()]),
         ])
         server.register()
@@ -354,10 +357,13 @@ extension LibSQLScriptRollbackTests {
         #expect(server.pipelines.count == sentBeforeRefusal)
         _ = try await collect(conn.execute("INSERT INTO t VALUES (2)"))
 
-        let script = server.pipelines[2]
-        #expect(script.baton == "b2")
-        #expect(script.types == ["batch", "get_autocommit"])
-        #expect(server.pipelines[3].baton == nil)
+        let pipelines = server.pipelines
+        #expect(pipelines.count == 5)
+        #expect(pipelines[2].baton == "b2")
+        #expect(pipelines[2].types == ["batch", "get_autocommit"])
+        #expect(pipelines[3].baton == "b3")
+        #expect(pipelines[3].types == ["close"])
+        #expect(pipelines[4].baton == nil)
     }
 
     @Test func batchThatCommitsBeforeFailingStepDoesNotFlagLostTransaction() async throws {
@@ -581,6 +587,40 @@ extension LibSQLScriptRollbackTests {
         #expect(steps.count == 4)
         let conditionTypes = steps.compactMap { ($0["condition"] as? [String: Any])?["type"] as? String }
         #expect(conditionTypes == ["ok", "ok", "ok"])
+    }
+
+    @Test func serverWithoutAutocommitConditionStillBlocksLostTransaction() async throws {
+        let server = ScriptedHranaServer(responses: [
+            Hrana.pipeline(baton: nil, [Hrana.requestError("unknown variant `is_autocommit`"), Hrana.close()]),
+            begun,
+            Hrana.pipeline(baton: "b2", [
+                Hrana.batch([.ok(affected: 1), .failed(uniqueFailure)]), Hrana.autocommit(true),
+            ]),
+            Hrana.pipeline(baton: nil, [Hrana.close()]),
+        ])
+        server.register(answersAutocommitConditionProbe: false)
+        defer { server.unregister() }
+        let conn = try await server.connect()
+        defer { Task { await conn.close() } }
+
+        _ = try await collect(conn.execute("BEGIN"))
+        let (_, failure) = await collectFailure(conn.execute(
+            "INSERT INTO t VALUES (1); INSERT OR ROLLBACK INTO t VALUES (1)"
+        ))
+        let message = try #require(failure)
+        #expect(message.contains(uniqueFailure))
+        #expect(message.localizedCaseInsensitiveContains("rolled back"))
+        #expect(await conn.serverTransactionState() == .open(depth: nil))
+
+        let sentBeforeRefusal = server.pipelines.count
+        let (_, refusal) = await collectFailure(conn.execute("INSERT INTO t VALUES (2)"))
+        #expect(refusal?.localizedCaseInsensitiveContains("ROLLBACK") == true)
+        #expect(server.pipelines.count == sentBeforeRefusal)
+
+        let pipelines = server.pipelines
+        #expect(pipelines[2].batchSteps.count == 2)
+        #expect(pipelines[3].baton == "b2")
+        #expect(pipelines[3].types == ["close"])
     }
 
     @Test func lostTransactionReportsOpenStateUntilRollback() async throws {
