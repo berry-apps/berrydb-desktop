@@ -83,7 +83,12 @@ jobs:
       && github.event.workflow_run.event == 'push'
       && github.event.workflow_run.path == '.github/workflows/release.yml'
       && startsWith(github.event.workflow_run.head_branch, 'v')))
-    runs-on: ubuntu-latest
+    # A fixed Ubuntu release rather than ubuntu-latest, which GitHub moves to
+    # each new release. The python3 that runs deploy/announce-release.py comes
+    # from the image, so its minor version changes only when this label does.
+    # The Ubuntu 26.04 image carries Python 3.14 (3.14.4 in image 20261129.15.1):
+    # https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2604-Readme.md
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -132,7 +137,9 @@ jobs:
     # this workflow from another branch still renders the preview, and this job
     # is then refused by that rule.
     environment: release-announcement
-    runs-on: ubuntu-latest
+    # The same image as the preview job, so both jobs run the script under the
+    # same Python.
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
