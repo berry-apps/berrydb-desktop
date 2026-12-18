@@ -28,6 +28,9 @@ public final class TableTabState: @preconcurrency Identifiable {
     public private(set) var insertedRows: [[BerryValue]] = []
     public private(set) var isApplying = false
     public var applyError: String?
+    /// Set when typed text does not fit the cell's type and was not staged;
+    /// cleared by the next accepted edit or by a discard.
+    public private(set) var editError: String?
 
  /// Server-side sort & filter.
     public private(set) var sortColumn: String?
@@ -216,12 +219,26 @@ public final class TableTabState: @preconcurrency Identifiable {
         if isInsertedRow(row) {
             let insertIndex = row - buffer.rowCount
             guard insertIndex < insertedRows.count else { return }
-            insertedRows[insertIndex][column] = Self.parse(text: text, like: .null)
+            guard let value = Self.parse(text: text, like: .null) else {
+                editError = Self.rejectedEditMessage(text)
+                return
+            }
+            editError = nil
+            insertedRows[insertIndex][column] = value
             return
         }
         guard let pk = pkValues(forRow: row), row < buffer.rowCount else { return }
         let original = buffer.rows[row][column]
-        let newValue = Self.parse(text: text, like: original)
+        guard let newValue = Self.parse(text: text, like: original) else {
+            // Leaving a cell without typing re-submits the text it shows,
+            // which can be a stored value parse refuses, such as a NaN float
+            // shown as `nan`, or a staged NULL, which the grid draws as
+            // `NULL`; that is not an edit and gets no message.
+            let shown = (displayValue(row: row, column: column) ?? original).displayString ?? "NULL"
+            if text != shown { editError = Self.rejectedEditMessage(text) }
+            return
+        }
+        editError = nil
         guard newValue != original else { return }
         changeSet.stageUpdate(pk: pk, column: buffer.columns[column].name, value: newValue)
         pendingDisplay[row, default: [:]][column] = newValue
@@ -230,6 +247,7 @@ public final class TableTabState: @preconcurrency Identifiable {
  /// Explicit NULL — distinct from an empty string.
     public func stageNull(row: Int, column: Int) {
         guard canInsert, column < buffer.columns.count else { return }
+        editError = nil
         if isInsertedRow(row) {
             let insertIndex = row - buffer.rowCount
             guard insertIndex < insertedRows.count else { return }
@@ -265,6 +283,7 @@ public final class TableTabState: @preconcurrency Identifiable {
         deletedRowIndexes = []
         insertedRows = []
         applyError = nil
+        editError = nil
     }
 
     /// ChangeSet + staged inserts combined — the exact statements previewed
@@ -303,6 +322,7 @@ public final class TableTabState: @preconcurrency Identifiable {
         guard !combinedChangeSet().isEmpty, !isApplying else { return false }
         isApplying = true
         applyError = nil
+        editError = nil
         return true
     }
 
@@ -320,26 +340,38 @@ public final class TableTabState: @preconcurrency Identifiable {
 
     // MARK: - Text → BerryValue
 
-    static func parse(text: String, like original: BerryValue) -> BerryValue {
+    /// Parses typed text against the ORIGINAL value's type. Returns nil when
+    /// the text is refused while editing instead of failing, or silently
+    /// storing something else, at apply time: a decimal that is not a
+    /// well-formed number, such as `1--`, or a float that parses only to
+    /// infinity or NaN, such as a mistyped `1e999`.
+    static func parse(text: String, like original: BerryValue) -> BerryValue? {
         switch original {
         case .int:
             return Int64(text).map(BerryValue.int) ?? .text(text)
         case .double:
-            return Double(text).map(BerryValue.double) ?? .text(text)
+            guard let double = Double(text) else { return .text(text) }
+            return double.isFinite ? .double(double) : nil
         case .decimal:
-            return .decimal(text)
+            return SQLNumericLiteral.isValid(text) ? .decimal(text) : nil
         case .bool:
             let lowered = text.lowercased()
             if ["1", "true", "t", "yes"].contains(lowered) { return .bool(true) }
             if ["0", "false", "f", "no"].contains(lowered) { return .bool(false) }
             return .text(text)
         case .null:
-            // Typing into a NULL cell: numbers stay numeric, rest is text.
+            // Typing into a NULL cell: finite numbers stay numeric, the rest
+            // is text. `Double` also accepts words such as "nan" and
+            // "Infinity", which stay text here.
             if let int = Int64(text) { return .int(int) }
-            if let double = Double(text) { return .double(double) }
+            if let double = Double(text), double.isFinite { return .double(double) }
             return .text(text)
         default:
             return .text(text)
         }
+    }
+
+    static func rejectedEditMessage(_ text: String) -> String {
+        L("“\(text)” is not a valid number for this column")
     }
 }

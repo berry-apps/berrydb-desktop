@@ -127,6 +127,7 @@
 "Discard" = "Discard";
 "Review & Apply…" = "Review & Apply…";
 "Read-only: table has no primary key" = "Read-only: table has no primary key";
+"“%@” is not a valid number for this column" = "“%@” is not a valid number for this column";
 "SQL Preview" = "SQL Preview";
 "Runs in a transaction — any failure rolls back" = "Runs in a transaction — any failure rolls back";
 "Apply" = "Apply";

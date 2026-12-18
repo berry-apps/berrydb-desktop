@@ -550,7 +550,7 @@ struct EditorTabView: View {
                     showsProductionBadge: isProduction,
                     pendingCount: result.editing.pendingCount,
                     isApplying: result.editing.isApplying,
-                    applyError: result.editing.applyError,
+                    applyError: result.editing.editError ?? result.editing.applyError,
                     readOnlyReason: result.editing.readOnlyReason,
                     canEdit: result.editing.canEdit,
                     onDiscard: { result.editing.discard() },

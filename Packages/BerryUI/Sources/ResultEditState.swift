@@ -17,6 +17,8 @@ final class ResultEditState {
     private(set) var insertedRows: [[BerryValue]] = []
     private(set) var isApplying = false
     var applyError: String?
+    /// Same meaning as `TableTabState.editError`.
+    private(set) var editError: String?
     /// One-shot resolution guard — a result's editability never changes.
     private var resolved = false
     private weak var buffer: ResultBuffer?
@@ -169,12 +171,26 @@ final class ResultEditState {
         if isInsertedRow(row) {
             let insertIndex = row - buffer.rowCount
             guard insertIndex < insertedRows.count else { return }
-            insertedRows[insertIndex][column] = TableTabState.parse(text: text, like: .null)
+            guard let value = TableTabState.parse(text: text, like: .null) else {
+                editError = TableTabState.rejectedEditMessage(text)
+                return
+            }
+            editError = nil
+            insertedRows[insertIndex][column] = value
             return
         }
         guard let pk = pkValues(forRow: row), row < buffer.rowCount else { return }
         let original = buffer.rows[row][column]
-        let newValue = TableTabState.parse(text: text, like: original)
+        guard let newValue = TableTabState.parse(text: text, like: original) else {
+            // Leaving a cell without typing re-submits the text it shows,
+            // which can be a stored value parse refuses, such as a NaN float
+            // shown as `nan`, or a staged NULL, which the grid draws as
+            // `NULL`; that is not an edit and gets no message.
+            let shown = (displayValue(row: row, column: column) ?? original).displayString ?? "NULL"
+            if text != shown { editError = TableTabState.rejectedEditMessage(text) }
+            return
+        }
+        editError = nil
         guard newValue != original else { return }
         changeSet?.stageUpdate(pk: pk, column: buffer.columns[column].name, value: newValue)
         pendingDisplay[row, default: [:]][column] = newValue
@@ -182,6 +198,7 @@ final class ResultEditState {
 
     func stageNull(row: Int, column: Int) {
         guard canInsert, let buffer, column < buffer.columns.count else { return }
+        editError = nil
         if isInsertedRow(row) {
             let insertIndex = row - buffer.rowCount
             guard insertIndex < insertedRows.count else { return }
@@ -215,6 +232,7 @@ final class ResultEditState {
         deletedRowIndexes = []
         insertedRows = []
         applyError = nil
+        editError = nil
     }
 
     /// ChangeSet + staged inserts — exactly what the preview shows and apply
@@ -244,6 +262,7 @@ final class ResultEditState {
         guard let combined = combinedChangeSet(), !combined.isEmpty, !isApplying else { return false }
         isApplying = true
         applyError = nil
+        editError = nil
         var succeeded = false
         do {
             try await combined.apply(on: session)

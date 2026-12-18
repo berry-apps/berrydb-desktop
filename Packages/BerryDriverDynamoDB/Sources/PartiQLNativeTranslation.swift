@@ -2,9 +2,10 @@ import BerryDriverKit
 import Foundation
 
 /// The four `AttributeValue` scalars `PartiQLDialect.literal(_:)` can render
-/// for a ChangeSet edit. A literal outside this set (`X'…'` binary, `inf`)
-/// has no faithful native encoding here, so translation returns nil and the
-/// original PartiQL error reaches the user instead of a guess.
+/// for a ChangeSet edit. A literal outside this set (`X'…'` binary, a bare
+/// word such as `inf`) has no faithful native encoding here, so translation
+/// returns nil and the original PartiQL error reaches the user instead of a
+/// guess.
 enum DynamoDBScalar: Equatable, Sendable {
     case string(String)
     /// Verbatim text — DynamoDB `N` is arbitrary precision, never round-tripped through `Double`.

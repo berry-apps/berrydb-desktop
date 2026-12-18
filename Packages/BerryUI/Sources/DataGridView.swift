@@ -286,9 +286,25 @@ public struct DataGridView: NSViewRepresentable {
             let row = field.row
             let col = field.columnIndex
             let val = field.stringValue
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 parent.onEdit?(row, col, val)
+                self?.reloadCell(row: row, column: col)
             }
+        }
+
+        /// Redraws one cell from the overlay and buffer. An edit the state
+        /// refuses, such as `1--` in a decimal cell, stages nothing, and a
+        /// refusal that repeats the previous error message changes no
+        /// observed property, so SwiftUI does not call `updateNSView` and
+        /// the cell would keep showing the refused text.
+        private func reloadCell(row: Int, column: Int) {
+            guard let tableView, row < tableView.numberOfRows else { return }
+            let tableColumn = tableView.column(withIdentifier: .init("col\(column)"))
+            guard tableColumn >= 0 else { return }
+            tableView.reloadData(
+                forRowIndexes: IndexSet(integer: row),
+                columnIndexes: IndexSet(integer: tableColumn)
+            )
         }
     }
 }
