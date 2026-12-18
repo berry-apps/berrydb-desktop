@@ -64,12 +64,27 @@ let package = Package(
         // BerryDriverTestKit can run a TLS stub server for their tests.
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
         .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.30.0"),
-        // Forked from orlandos-nl/Citadel at ae8562f (the tip when forked) with
-        // upstream PR #135 (RFC 8332 rsa-sha2-256/512) cherry-picked on top —
-        // needed because OpenSSH 8.8+ servers reject Citadel's SHA-1-only
- // `ssh-rsa` by default. Re-point at upstream once that PR
-        // merges and a release including it ships.
+        // Forked from orlandos-nl/Citadel at ae8562f (the tip when forked)
+        // with upstream PR #135 (RFC 8332 rsa-sha2-256/512) cherry-picked on
+        // top, because OpenSSH 8.8+ servers reject Citadel's SHA-1-only
+        // `ssh-rsa` by default. Re-point at upstream once that PR merges and
+        // a release including it ships.
+        //
+        // This revision resolves its SSH transport, Wellz26/swift-nio-ssh,
+        // in "0.3.4" ..< "0.4.0". The swift-nio-ssh entry below raises that
+        // floor to 0.3.8, the first release in the range with the fix for
+        // GHSA-998x-vgvp-xwpc (CVE-2026-43798):
+        // an out-of-bounds stack write through an oversized ECDSA signature,
+        // which a malicious or intercepting server can send before its host
+        // key is verified
+        // (https://github.com/apple/swift-nio-ssh/security/advisories/GHSA-998x-vgvp-xwpc,
+        // backported in https://github.com/Wellz26/swift-nio-ssh/releases/tag/0.3.8).
+        // Do not widen that range to 0.4.x: the fork's 0.4.0 tag is older
+        // than 0.3.8 and still carries the vulnerable code.
         .package(url: "https://github.com/quangtaned/Citadel.git", revision: "aef7eebf90860a6abca4580c31e85b88ab9ce832"),
+        // Same URL as Citadel's own requirement, so both name one package and
+        // no resolution can select a release without that fix.
+        .package(url: "https://github.com/Wellz26/swift-nio-ssh.git", "0.3.8" ..< "0.4.0"),
         // Sparkle auto-update — present in every ordinary build
         // (`swift build`/`swift test`/`swift run`), so `canImport(Sparkle)` in
         // AppUpdater.swift is true there, not only in a packaged release.
@@ -78,6 +93,20 @@ let package = Package(
         // deploy/release.sh embeds and signs it. Only the App Store variant
         // (BERRYDB_APP_STORE=1) leaves it out. See deploy/README.md.
         // It is appended after this list, conditionally.
+        //
+        // The floor is 2.11.0 because an update is installed by the Sparkle
+        // inside the copy already on the user's machine, not by the one in
+        // the new release (the installer launcher takes the installer tool
+        // from its own bundle, SUInstallerLauncher.m in Sparkle 2.11.0), so
+        // every release has to carry the fixes the next update relies on.
+        // 2.11.0 is the first stable release that fixes GHSA-rw5q-p75w-q253,
+        // a sandboxed app directing the installer to launch a bundle
+        // validated only against a key it supplies
+        // (https://github.com/sparkle-project/Sparkle/security/advisories/GHSA-rw5q-p75w-q253),
+        // and it includes the earlier fixes for GHSA-gmj2-gq3j-vqmj (2.9.5),
+        // GHSA-3x7w-j75x-ppq5 and GHSA-4v99-qgq9-6pxp (2.9.6). The direct
+        // download build is sandboxed and enables the installer launcher
+        // service, the configuration GHSA-rw5q-p75w-q253 concerns.
         // Official Model Context Protocol Swift SDK. Pre-1.0 releases are
         // pinned exactly so a protocol or API change cannot enter implicitly.
         .package(
@@ -85,7 +114,7 @@ let package = Package(
             exact: "0.12.1"
         ),
     ] + (appStore ? [] : [
-        .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.6.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.11.0"),
     ]),
     targets: [
         // MARK: Credential storage — Security.framework only, no UI dependencies
@@ -273,6 +302,8 @@ let package = Package(
                 "BerryAppGroup",
                 "BerryDriverKit",
                 .product(name: "Citadel", package: "Citadel"),
+                // KnownHosts and SSHTunnel import NIOSSH directly.
+                .product(name: "NIOSSH", package: "swift-nio-ssh"),
             ],
             path: "Packages/BerryTunnel/Sources"
         ),
@@ -603,8 +634,8 @@ let package = Package(
             // metadata connection from a real server.
             // BerryTunnel: a session's client tool invocation is checked
             // against a real SSH tunnel.
-            // Citadel: its swift-nio-ssh dependency runs an SSH server inside
-            // the test process, so a tunnel opens without the docker bastion.
+            // NIOSSH: runs an SSH server inside the test process, so a tunnel
+            // opens without the docker bastion.
             // BerryDriverRedis: TLS through a real SSH tunnel is checked for
             // the key-value driver too.
             // BerryDriverSQLServer: the SQL Server session smoke test opens a
@@ -614,7 +645,7 @@ let package = Package(
                 "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverRedis", "BerryDriverTestKit", "BerryTunnel",
                 "BerryDriverSQLServer",
-                .product(name: "Citadel", package: "Citadel"),
+                .product(name: "NIOSSH", package: "swift-nio-ssh"),
             ],
             path: "Packages/BerryCore/Tests"
         ),

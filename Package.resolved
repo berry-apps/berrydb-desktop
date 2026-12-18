@@ -1,5 +1,5 @@
 {
-  "originHash" : "7d86fb58d4b862e2ba94e86843673f8cf5e80c7d1b84f5157566db1920160be1",
+  "originHash" : "1c1fb8a7e20b85724b0c757d44f7905313744fe603b03a0e06ae1110a837c9ad",
   "pins" : [
     {
       "identity" : "bigint",
@@ -58,8 +58,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/sparkle-project/Sparkle.git",
       "state" : {
-        "revision" : "b6496a74a087257ef5e6da1c5b29a447a60f5bd7",
-        "version" : "2.9.4"
+        "revision" : "bef2743ccad93e1c04e70c44cd80252d90d2637f",
+        "version" : "2.11.0"
       }
     },
     {
@@ -166,8 +166,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Wellz26/swift-nio-ssh.git",
       "state" : {
-        "revision" : "a05e6bbe6b141ee68da3030e00275504c0595d4d",
-        "version" : "0.3.6"
+        "revision" : "053c2aaa300c8c5bca0f3ed39b2eacfa6de07615",
+        "version" : "0.3.8"
       }
     },
     {

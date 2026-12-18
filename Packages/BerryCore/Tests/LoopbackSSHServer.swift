@@ -1,12 +1,13 @@
 import Crypto
 import NIOCore
 import NIOPosix
-// Citadel pins the Wellz26/swift-nio-ssh fork (0.3.6, revision a05e6bb),
-// which declares NIOSSHUserAuthenticationOutcome without Sendable, so the
-// compiler flags completing the delegate's EventLoopPromise with it. The
-// delegate protocol offers no other way to answer. Upstream made the type
-// Sendable in https://github.com/apple/swift-nio-ssh/pull/151. Remove the
-// @preconcurrency once the swift-nio-ssh that Citadel resolves includes it.
+// Package.resolved pins the Wellz26/swift-nio-ssh fork at 0.3.8 (revision
+// 053c2aa), which declares NIOSSHUserAuthenticationOutcome without Sendable,
+// so the compiler flags completing the delegate's EventLoopPromise with it.
+// The delegate protocol offers no other way to answer. Upstream made the
+// type Sendable in https://github.com/apple/swift-nio-ssh/pull/151. Remove
+// the @preconcurrency once the swift-nio-ssh this package resolves includes
+// it.
 @preconcurrency import NIOSSH
 
 /// An SSH server on an ephemeral 127.0.0.1 port that accepts one username

@@ -315,11 +315,20 @@ if [ "${BERRYDB_APP_STORE:-}" = 1 ]; then
 fi
 
 # Sparkle keys only when a public key is provided (a real release build).
+# SUAllowsPackageUpdates is false because releases ship only an .app inside a
+# DMG, never a .pkg. Sparkle defaults it to true, and its package installer
+# runs as root with no downgrade check, only an EdDSA check over the file
+# bytes (GHSA-gcjm-h3jh-p2vc,
+# https://github.com/sparkle-project/Sparkle/security/advisories/GHSA-gcjm-h3jh-p2vc).
+# With the key false, Sparkle 2.11.0 rejects a package item in the feed and its
+# installer refuses one (SUAppcastDriver.m and AppInstaller.m at that tag;
+# https://sparkle-project.org/documentation/customization/).
 SPARKLE_KEYS=""
 if [ -n "$SU_PUBLIC_ED_KEY" ]; then
     SPARKLE_KEYS="    <key>SUFeedURL</key><string>${SU_FEED_URL}</string>
     <key>SUPublicEDKey</key><string>${SU_PUBLIC_ED_KEY}</string>
-    <key>SUEnableInstallerLauncherService</key><true/>"
+    <key>SUEnableInstallerLauncherService</key><true/>
+    <key>SUAllowsPackageUpdates</key><false/>"
 fi
 
 # Load local dev env if available (.env.prod as a base, .env wins for
