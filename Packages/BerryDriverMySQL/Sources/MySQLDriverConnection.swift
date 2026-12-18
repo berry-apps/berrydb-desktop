@@ -165,17 +165,38 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
             // TCP port: `ConnectionConfig.tunnelSocketPath` says why.
             let address = try config.tunnelSocketPath.map { try SocketAddress(unixDomainSocketPath: $0) }
                 ?? SocketAddress.makeAddressResolvingHost(endpoint.host, port: endpoint.port)
-            let connection = try await MySQLConnection.connect(
-                to: address,
-                username: config.username ?? "root",
-                database: config.database ?? "",
-                password: config.password,
-                tlsConfiguration: tls,
-                requireTLS: requiresTLS(config.tlsMode),
-                serverHostname: endpoint.serverHostname,
-                logger: logger,
-                on: MultiThreadedEventLoopGroup.singleton.next()
-            ).get()
+            // `MySQLConnection.connect` must start on the event loop it is
+            // given. It calls `ClientBootstrap.connect(to:)` and adds the
+            // MySQL handlers in a `flatMap` on the result (mysql-nio 1.9.1,
+            // and the revision this package pins). Called from another
+            // thread, swift-nio 2.101.3 runs the channel setup and attaches
+            // that `flatMap` callback as two separate event-loop tasks. When
+            // the caller is preempted between them, the loop finishes the
+            // connect and reads the server's greeting into a pipeline that
+            // has no MySQL handlers yet, which discards it; the handlers then
+            // wait for a greeting that already came while the server waits
+            // for a login, and the connect never completes. Observed on
+            // GitHub's macOS runner and, under CPU load, in about 1 of 100
+            // processes running the TLS stub-server tests. On the loop, the setup
+            // runs inline and the callback is attached before the task ends,
+            // and activation only registers interest in reading, so no read
+            // can happen first. Remove this once a mysql-nio release, or the
+            // pinned revision, adds its handlers in the bootstrap's
+            // `channelInitializer`, as https://github.com/vapor/mysql-nio/pull/121 does.
+            let loop = MultiThreadedEventLoopGroup.singleton.next()
+            let connection = try await loop.flatSubmit {
+                MySQLConnection.connect(
+                    to: address,
+                    username: config.username ?? "root",
+                    database: config.database ?? "",
+                    password: config.password,
+                    tlsConfiguration: tls,
+                    requireTLS: requiresTLS(config.tlsMode),
+                    serverHostname: endpoint.serverHostname,
+                    logger: logger,
+                    on: loop
+                )
+            }.get()
             try await requireTLS(on: connection, config: config)
             return connection
         } catch let error as DriverError {
