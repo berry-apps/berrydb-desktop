@@ -200,9 +200,9 @@ stop_running_command() {
 UP_ATTEMPTED=0
 CERTS=""
 # Runs once, on every exit path. INT and TERM only exit, so once `up` has
-# been attempted this is the one place that calls `down`: a supervisor that sends TERM and then KILL after a
-# grace period leaves only those seconds, and a second `down` would spend
-# them twice. `-t 2` instead of Docker's 10-second default for the same
+# been attempted this is the one place that calls `down`: a supervisor that
+# sends TERM and then KILL after a grace period leaves only those seconds,
+# and a second `down` would spend them twice. `-t 2` instead of Docker's 10-second default for the same
 # reason. No `-v`: every VOLUME is a tmpfs. Further signals are ignored from
 # here on: a supervisor may signal both `make` and this script, and a Ctrl-C
 # can be followed by the supervisor's own TERM; either would otherwise end
@@ -230,9 +230,11 @@ trap 'exit 129' HUP
 # The TLS compose file cannot be read without BERRYDB_TLS_CERTS, `down`
 # included, so the certificates exist before the first compose command and
 # are removed only after the last.
-# `cd ""` succeeds and stays in the current directory, so an unchecked
-# empty result from mktemp would make CERTS the directory the run was
-# started from, and the cleanup would remove it.
+# Before bash 5.3, macOS's bash 3.2 included, `cd ""` succeeds and stays in
+# the current directory (bash 5.3 CHANGES: "a null pathname argument to `cd'
+# is now an error"), so an unchecked empty result from mktemp would make
+# CERTS the directory the run was started from, and the cleanup would
+# remove it.
 certs_dir="$(mktemp -d "${TMPDIR:-/tmp}/berrydb-test-certs.XXXXXX")" || certs_dir=""
 [ -n "$certs_dir" ] && [ -d "$certs_dir" ] || { say "mktemp could not create a certificate directory"; exit 1; }
 CERTS="$(cd "$certs_dir" && pwd -P)" || { say "cannot resolve $certs_dir"; exit 1; }
@@ -505,8 +507,8 @@ fi
 # (https://github.com/swiftlang/swift-testing/blob/main/Sources/Testing/Testing.docc/Parallelization.md),
 # and the test process once exited abruptly, with no summary, while SQL
 # Server tests ran concurrently, which points at DB-Library's process-global
-# error and message handlers (see SQLServerConformanceTests). A suite that needs SQL Server has
-# `SQLServer` in its name to be picked up here.
+# error and message handlers (see SQLServerConformanceTests). A suite that
+# needs SQL Server has `SQLServer` in its name to be picked up here.
 status=0
 run_logged swift test --skip BerryMCPStdioTests --skip SQLServer || status=$?
 run_logged swift test --filter SQLServer --no-parallel || { s=$?; [ "$status" -eq 0 ] && status=$s; }
