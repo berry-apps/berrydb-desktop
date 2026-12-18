@@ -171,12 +171,20 @@ compose() {
 
 # A command runs in the background and the script waits for it, so a TERM
 # sent to the script, as a supervisor's timeout sends one, runs the cleanup
-# at once instead of after the command ends on its own: bash defers a trap
-# until a foreground child exits.
+# at once instead of after the command ends on its own: bash runs a trap only
+# after the foreground command it is waiting for completes
+# (https://www.gnu.org/software/bash/manual/html_node/Signals.html).
+# The command gets its own process group, so the cleanup can stop everything
+# it started: `swift test` runs the test binary as a child process of its own.
+# Outside the terminal's foreground group a read from the terminal would stop
+# the command, so its input is /dev/null, as bash gives a background command
+# when job control is off.
 RUN_PID=""
 run_logged() {
-    ( "$@" 2>&1 | tee -a "$LOG"; exit "${PIPESTATUS[0]}" ) &
+    set -m
+    ( "$@" 2>&1 </dev/null | tee -a "$LOG"; exit "${PIPESTATUS[0]}" ) &
     RUN_PID=$!
+    set +m
     wait "$RUN_PID"
     local status=$?
     RUN_PID=""
@@ -185,15 +193,14 @@ run_logged() {
 
 stop_running_command() {
     [ -n "$RUN_PID" ] || return 0
-    pkill -TERM -P "$RUN_PID" 2>/dev/null
-    kill -TERM "$RUN_PID" 2>/dev/null
+    kill -TERM -- "-$RUN_PID" 2>/dev/null || kill -TERM "$RUN_PID" 2>/dev/null
     RUN_PID=""
 }
 
 UP_ATTEMPTED=0
 CERTS=""
-# Runs once, on every exit path. INT and TERM only exit, so this is the one
-# place that calls `down`: a supervisor that sends TERM and then KILL after a
+# Runs once, on every exit path. INT and TERM only exit, so once `up` has
+# been attempted this is the one place that calls `down`: a supervisor that sends TERM and then KILL after a
 # grace period leaves only those seconds, and a second `down` would spend
 # them twice. `-t 2` instead of Docker's 10-second default for the same
 # reason. No `-v`: every VOLUME is a tmpfs. Further signals are ignored from
@@ -209,7 +216,10 @@ cleanup() {
         say "stopping project $PROJECT"
         compose down -t 2 --remove-orphans 2>&1 | tee -a "$LOG"
     fi
-    [ -n "$CERTS" ] && rm -rf "$CERTS"
+    # Only a directory this run created is removed, whatever CERTS holds.
+    case "$CERTS" in
+        */berrydb-test-certs.?*) rm -rf "$CERTS" ;;
+    esac
     exit "$status"
 }
 trap cleanup EXIT
@@ -220,8 +230,12 @@ trap 'exit 129' HUP
 # The TLS compose file cannot be read without BERRYDB_TLS_CERTS, `down`
 # included, so the certificates exist before the first compose command and
 # are removed only after the last.
-CERTS="$(mktemp -d "${TMPDIR:-/tmp}/berrydb-test-certs.XXXXXX")"
-CERTS="$(cd "$CERTS" && pwd -P)"
+# `cd ""` succeeds and stays in the current directory, so an unchecked
+# empty result from mktemp would make CERTS the directory the run was
+# started from, and the cleanup would remove it.
+certs_dir="$(mktemp -d "${TMPDIR:-/tmp}/berrydb-test-certs.XXXXXX")" || certs_dir=""
+[ -n "$certs_dir" ] && [ -d "$certs_dir" ] || { say "mktemp could not create a certificate directory"; exit 1; }
+CERTS="$(cd "$certs_dir" && pwd -P)" || { say "cannot resolve $certs_dir"; exit 1; }
 sh "$ROOT/Tests/docker/tls-tunnel/make-certs.sh" "$CERTS" || { say "make-certs.sh failed"; exit 1; }
 export BERRYDB_TLS_CERTS="$CERTS"
 
@@ -318,7 +332,7 @@ EOF
 wait_for_sqld() {
     local tries=0 code
     while [ "$tries" -lt 60 ]; do
-        code="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+        code="$(curl -s --connect-timeout 2 --max-time 5 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
             --data '{"requests":[{"type":"execute","stmt":{"sql":"SELECT 1"}},{"type":"close"}]}' \
             http://127.0.0.1:18080/v3/pipeline)"
         [ "$code" = 200 ] && return 0
@@ -329,7 +343,7 @@ wait_for_sqld() {
     exit 1
 }
 
-# Exports the variables of the started services and unset every other
+# Exports the variables of the started services and unsets every other
 # variable of the table.
 export_variables() {
     local service variable value
@@ -370,9 +384,9 @@ version_of() {
         mongo-rs)
             compose exec -T mongo-rs mongosh --quiet --eval 'db.version()' ;;
         qdrant)
-            curl -s http://127.0.0.1:63339/ | grep -oE '"version" *: *"[^"]*"' ;;
+            curl -s --connect-timeout 2 --max-time 5 http://127.0.0.1:63339/ | grep -oE '"version" *: *"[^"]*"' ;;
         elasticsearch)
-            curl -s http://127.0.0.1:19200/ | grep -oE '"number" *: *"[^"]*"' ;;
+            curl -s --connect-timeout 2 --max-time 5 http://127.0.0.1:19200/ | grep -oE '"number" *: *"[^"]*"' ;;
         valkey92|valkey)
             compose exec -T "$1" sh -c 'valkey-cli --tls --cacert /certs/ca.pem --sni valkey -h valkey INFO server 2>/dev/null || valkey-cli INFO server' | grep '^valkey_version' ;;
         sqld)
@@ -489,8 +503,9 @@ fi
 # SQL Server suites run without parallelism: `.serialized` orders tests only
 # within one suite and its children
 # (https://github.com/swiftlang/swift-testing/blob/main/Sources/Testing/Testing.docc/Parallelization.md),
-# and DB-Library ended the test process when several connections were open
-# at once (see SQLServerConformanceTests). A suite that needs SQL Server has
+# and the test process once exited abruptly, with no summary, while SQL
+# Server tests ran concurrently, which points at DB-Library's process-global
+# error and message handlers (see SQLServerConformanceTests). A suite that needs SQL Server has
 # `SQLServer` in its name to be picked up here.
 status=0
 run_logged swift test --skip BerryMCPStdioTests --skip SQLServer || status=$?

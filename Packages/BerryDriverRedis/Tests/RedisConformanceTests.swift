@@ -214,8 +214,10 @@ struct RedisConformanceTests {
         // fields. The full hash is still not loaded. The overshoot depends on
         // the server's hash layout for that run, hence intermittent.
         withKnownIssue("get() returns every field of one HSCAN reply, which can exceed COUNT", isIntermittent: true) {
-            #expect(hash.count <= 1000, "get() must not buffer the full 1500-member hash")
+            #expect(hash.count <= 1000, "get() must not return more than one batch")
         }
+        // Outside the known issue, so loading the whole hash still fails.
+        #expect(hash.count < 1500, "get() must not buffer the full 1500-member hash")
         #expect(!hash.isEmpty)
     }
 

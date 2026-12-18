@@ -243,7 +243,7 @@ services:
     # https://mariadb.com/docs/server/server-management/automated-mariadb-deployment-and-administration/docker-and-mariadb/using-healthcheck-sh
     image: mariadb:11.8.10
     profiles: [mariadb]
-    ports: ["33079:3306"]
+    ports: ["127.0.0.1:33079:3306"]
     environment:
       MARIADB_ROOT_PASSWORD: berrypass
       MARIADB_DATABASE: berrydb_test
@@ -260,11 +260,12 @@ services:
   valkey92:
     # Redis-protocol server for the Redis driver and the key-value workspace.
     # Named after its version so it never meets the `valkey` service of
-    # tls-tunnel/compose.yml. The image runs without protected mode, so the
-    # host reaches it through the published port (verified against 9.2.2).
+    # tls-tunnel/compose.yml. The image runs without protected mode and
+    # without a password, so the host reaches it through the published port
+    # (verified against 9.2.2), and the port is published on loopback only.
     image: valkey/valkey:9.2.2
     profiles: [kv]
-    ports: ["63799:6379"]
+    ports: ["127.0.0.1:63799:6379"]
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
       interval: 2s
@@ -275,7 +276,8 @@ services:
 
   sqld:
     # libSQL server over plain HTTP without auth: no SQLD_AUTH_JWT_KEY, so
-    # BERRYDB_TEST_LIBSQL carries no token. The libSQL Docker notes
+    # BERRYDB_TEST_LIBSQL carries no token, and the port is published on
+    # loopback only. The libSQL Docker notes
     # (https://github.com/tursodatabase/libsql/blob/main/docs/DOCKER.md)
     # send arm64 users to `latest-arm`, a February 2024 build; the release
     # tags since then are multi-platform. Pinned to the index of v0.24.33
@@ -284,7 +286,7 @@ services:
     # for POST /v3/pipeline, the endpoint the driver uses, to answer 200.
     image: ghcr.io/tursodatabase/libsql-server:v0.24.33@sha256:f8ca0134cdded747793888e48591aece07647d9d598d3ac229aabfa93159ca88
     profiles: [libsql]
-    ports: ["18080:8080"]
+    ports: ["127.0.0.1:18080:8080"]
     tmpfs:
       - /var/lib/sqld
     networks:

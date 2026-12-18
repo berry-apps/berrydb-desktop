@@ -19,7 +19,9 @@ public struct TestServer: Sendable, CustomStringConvertible {
 
     /// Swift Testing names each case of a parameterized test after its
     /// argument's description, so a log line carries the variable, and with
-    /// it the engine, instead of the coordinates and their password.
+    /// it the engine, instead of the coordinates and their password, as in
+    /// `Test case passing 1 argument server → BERRYDB_TEST_MARIADB`, observed
+    /// in `swift test` output.
     public var description: String { label }
 
     public static func fromEnv(

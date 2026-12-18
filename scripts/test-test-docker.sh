@@ -101,8 +101,10 @@ if [ -n "${FAKE_SWIFT_LOG:-}" ] && [ ! -f "$state/swift.printed" ]; then
     : > "$state/swift.printed"
 fi
 if [ "${FAKE_SWIFT_HANG:-0}" = 1 ]; then
+    sleep 30 &
+    echo $! > "$state/grandchild.pid"
     echo $$ > "$state/hang.pid"
-    exec sleep 30
+    wait
 fi
 exit "${FAKE_SWIFT_STATUS:-0}"
 FAKE
@@ -117,8 +119,10 @@ state="$FAKE_STATE"
 } >> "$state/cmd.calls"
 [ -n "${FAKE_CMD_LOG:-}" ] && cat "$FAKE_CMD_LOG"
 if [ "${FAKE_SWIFT_HANG:-0}" = 1 ]; then
+    sleep 30 &
+    echo $! > "$state/grandchild.pid"
     echo $$ > "$state/hang.pid"
-    exec sleep 30
+    wait
 fi
 exit 0
 FAKE
@@ -401,7 +405,11 @@ term_case() { # name, script arguments...
     sleep 0.2
     check "$name: TERM stops the running command" \
         "$([ -n "$sleeper" ] && ! kill -0 "$sleeper" 2>/dev/null; echo $?)" "pid ${sleeper:-none} still running"
+    grandchild="$(cat "$STATE/grandchild.pid" 2>/dev/null)"
+    check "$name: TERM stops the processes the command started" \
+        "$([ -n "$grandchild" ] && ! kill -0 "$grandchild" 2>/dev/null; echo $?)" "pid ${grandchild:-none} still running"
     [ -n "$sleeper" ] && kill "$sleeper" 2>/dev/null
+    [ -n "$grandchild" ] && kill "$grandchild" 2>/dev/null
 }
 term_case "full run"
 term_case "--service mssql" --service mssql -- fake-cmd
@@ -427,6 +435,23 @@ check "a second TERM during down still removes the certificates" \
     "$(ls -d "$SANDBOX"/berrydb-test-certs.* >/dev/null 2>&1; [ $? -ne 0 ]; echo $?)" "$(ls -d "$SANDBOX"/berrydb-test-certs.* 2>/dev/null)"
 sleeper="$(cat "$STATE/hang.pid" 2>/dev/null)"
 [ -n "$sleeper" ] && kill "$sleeper" 2>/dev/null
+grandchild="$(cat "$STATE/grandchild.pid" 2>/dev/null)"
+[ -n "$grandchild" ] && kill "$grandchild" 2>/dev/null
+
+# --- No certificate directory ------------------------------------------------
+
+# mktemp fails when TMPDIR does not exist. The run must stop before any
+# compose command and must not remove the directory it was started from.
+setup
+mkdir -p "$SANDBOX/cwd"
+touch "$SANDBOX/cwd/keep"
+STATUS=0
+(cd "$SANDBOX/cwd" && PATH="$BIN:$PATH" FAKE_STATE="$STATE" TMPDIR="$SANDBOX/missing" \
+    BERRYDB_DOCKER_TEST_LOG="$SANDBOX/test-docker.log" \
+    bash "$SANDBOX/scripts/test-docker.sh") > "$OUT" 2>&1 || STATUS=$?
+check "a failed mktemp ends the run with a failure" "$([ "$STATUS" -ne 0 ]; echo $?)" "exit $STATUS"
+check "a failed mktemp leaves the working directory in place" "$([ -f "$SANDBOX/cwd/keep" ]; echo $?)" "$SANDBOX/cwd was removed"
+check "a failed mktemp runs no compose command" "$([ ! -s "$STATE/docker.calls" ]; echo $?)" "$(cat "$STATE/docker.calls")"
 
 echo
 if [ "$FAILURES" -eq 0 ]; then
