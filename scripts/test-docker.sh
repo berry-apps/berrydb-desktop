@@ -202,11 +202,12 @@ CERTS=""
 # Runs once, on every exit path. INT and TERM only exit, so once `up` has
 # been attempted this is the one place that calls `down`: a supervisor that
 # sends TERM and then KILL after a grace period leaves only those seconds,
-# and a second `down` would spend them twice. `-t 2` instead of Docker's 10-second default for the same
-# reason. No `-v`: every VOLUME is a tmpfs. Further signals are ignored from
-# here on: a supervisor may signal both `make` and this script, and a Ctrl-C
-# can be followed by the supervisor's own TERM; either would otherwise end
-# the script halfway through `down` and leave the certificates behind.
+# and a second `down` would spend them twice. `-t 2` instead of Docker's
+# 10-second default for the same reason. No `-v`: every VOLUME is a tmpfs.
+# Further signals are ignored from here on: a supervisor may signal both
+# `make` and this script, and a Ctrl-C can be followed by the supervisor's
+# own TERM; either would otherwise end the script halfway through `down`
+# and leave the certificates behind.
 cleanup() {
     local status=$?
     trap - EXIT
@@ -249,8 +250,9 @@ table_rows() {
 say "removing what an earlier run left in project $PROJECT"
 compose down -t 2 --remove-orphans 2>&1 | tee -a "$LOG"
 
-# Free memory, checked before a full run only. Containers of other projects share the
-# memory Docker has; this script never stops them, it only names them.
+# Free memory, checked before a full run only. Containers of other projects
+# share the memory Docker has; this script never stops them, it only names
+# them.
 mib_of() {
     # "1.5GiB" or "512MiB" or "300kB" to whole MiB.
     awk -v v="$1" 'BEGIN {
