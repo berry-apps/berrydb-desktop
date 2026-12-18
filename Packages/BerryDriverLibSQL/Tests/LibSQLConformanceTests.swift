@@ -374,4 +374,46 @@ struct LibSQLConformanceTests {
         let countAfterCancel = try await harness.drain(observer.execute("SELECT COUNT(*) FROM \(table)"))
         #expect(countAfterCancel.rows == [[.int(0)]])
     }
+
+    /// A script step whose `ROLLBACK` conflict clause rolls back the open
+    /// transaction (https://www.sqlite.org/lang_conflict.html) reports the
+    /// rollback, refuses the next write until `ROLLBACK`, and leaves no row
+    /// committed behind the user's back.
+    @Test func scriptStepRollbackInsideTransactionBlocksUntilRollback() async throws {
+        let table = "berry_script_rb_\(String(UUID().uuidString.prefix(8)).lowercased())"
+        let observer = try await harness.makeConnection()
+        let conn = try await LibSQLDriver.connect(makeConfig())
+        defer {
+            Task {
+                await conn.close()
+                _ = try? await harness.exec(observer, ["DROP TABLE IF EXISTS \(table)"])
+                await observer.close()
+            }
+        }
+
+        try await harness.exec(observer, ["CREATE TABLE \(table) (v INTEGER PRIMARY KEY)"])
+        try await harness.exec(conn, ["BEGIN", "INSERT INTO \(table) VALUES (1)"])
+        #expect(await conn.serverTransactionState() == .open(depth: nil))
+
+        do {
+            _ = try await harness.drain(conn.execute("INSERT OR ROLLBACK INTO \(table) VALUES (1); SELECT 1"))
+            Issue.record("Expected the UNIQUE constraint to fail the script")
+        } catch let error as DriverError {
+            #expect(error.detail.contains("UNIQUE"))
+            #expect(error.detail.localizedCaseInsensitiveContains("rolled back"))
+        }
+        #expect(await conn.serverTransactionState() == .open(depth: nil))
+
+        do {
+            _ = try await harness.drain(conn.execute("INSERT INTO \(table) VALUES (2)"))
+            Issue.record("Expected the write after the lost transaction to be refused")
+        } catch let error as DriverError {
+            #expect(error.detail.contains("ROLLBACK"))
+        }
+
+        try await harness.exec(conn, ["ROLLBACK"])
+        #expect(await conn.serverTransactionState() == ServerTransactionState.none)
+        let rows = try await harness.drain(observer.execute("SELECT v FROM \(table)"))
+        #expect(rows.rows.isEmpty)
+    }
 }

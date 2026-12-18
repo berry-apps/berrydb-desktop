@@ -1,7 +1,8 @@
 import BerryDriverKit
 import Foundation
+import os
 
-public actor LibSQLConnection: DriverConnection {
+public actor LibSQLConnection: TransactionStateReporting {
     public nonisolated let id = UUID()
     private nonisolated let client: LibSQLHTTPClient
     private let turn = ConnectionTurn()
@@ -9,8 +10,13 @@ public actor LibSQLConnection: DriverConnection {
     private var activeBaton: String?
     private var stickyBaseURL: URL?
     private var hasLostTransaction = false
+    /// The server evaluates the `is_autocommit` batch condition, so a script
+    /// learns from the server where a transaction was open. Set once, by
+    /// `detectAutocommitCondition()` at connect.
+    private var supportsAutocommitCondition = false
 
     static let batchSize = 500
+    private static let log = Logger(subsystem: "dev.berrydb", category: "libsql")
 
     init(
         baseURL: URL,
@@ -43,6 +49,35 @@ public actor LibSQLConnection: DriverConnection {
         if first.type == "error", let payload = first.error {
             throw LibSQLHTTPClient.mapHranaError(payload)
         }
+    }
+
+    /// Learns whether the server accepts the `is_autocommit` batch condition
+    /// with a batch of one `SELECT 1` under that condition on a fresh stream,
+    /// which is in autocommit, so the step runs on a server that understands
+    /// it. Hrana 3 added the condition (the spec linked on
+    /// `HranaBatchCondition`, "Conditions"), and
+    /// sqld refuses it on an older protocol version (`proto_cond_to_cond` in
+    /// https://github.com/tursodatabase/libsql/blob/libsql-server-v0.24.33/libsql-server/src/hrana/batch.rs).
+    /// A separate pipeline, so a server that rejects the condition still
+    /// connects. Any answer but a step that ran counts as unsupported, and a
+    /// user's batch is never sent with the condition to find out, because a
+    /// batch the server rejected may have partly run.
+    func detectAutocommitCondition() async {
+        guard !isClosed else { return }
+        let probe = HranaBatch(steps: [
+            HranaBatchStep(condition: .isAutocommit, stmt: HranaStatement(sql: "SELECT 1", args: nil, want_rows: false)),
+        ])
+        let response = try? await client.executePipeline([.batch(probe), .close], baton: nil, stickyBaseURL: nil)
+        if case .batch(let result)? = response?.results.first?.response,
+           case .some(.some) = result.step_results.first {
+            supportsAutocommitCondition = true
+            return
+        }
+        supportsAutocommitCondition = false
+        Self.log.notice("""
+        libSQL server did not run a batch step under the is_autocommit condition; scripts fall back to \
+        reading transaction keywords, which cannot see a transaction a failing step rolls back on its own
+        """)
     }
 
     // MARK: - DriverConnection
@@ -94,6 +129,17 @@ public actor LibSQLConnection: DriverConnection {
             await closeBatonBestEffort(baton: baton, stickyBaseURL: sticky)
         }
         client.invalidate()
+    }
+
+    // MARK: - TransactionStateReporting
+
+    /// A transaction is open while the connection keeps a stream whose
+    /// transaction the server reported open, and while a lost transaction
+    /// still waits for `ROLLBACK`: the user's view of the session has a
+    /// transaction in both. Read from what the last run stored, without a
+    /// round trip and without waiting for a running statement.
+    public func serverTransactionState() -> ServerTransactionState {
+        activeBaton != nil || hasLostTransaction ? .open(depth: nil) : .none
     }
 
     // MARK: - Internal query helpers for introspection
@@ -180,18 +226,16 @@ public actor LibSQLConnection: DriverConnection {
         let previousStickyURL = stickyBaseURL
         let startedInTransaction = previousBaton != nil
         let mightStayInTransaction = startedInTransaction || Self.mayStartTransaction(statements)
+        // Probe steps go between a script's statements only where a
+        // transaction can be open, so an autocommit script keeps the plain
+        // batch, and only on a server known to evaluate the condition.
+        let probesTransaction = statements.count > 1 && mightStayInTransaction && supportsAutocommitCondition
 
         let primaryRequest: HranaStreamRequest
         if statements.count == 1 {
             primaryRequest = .execute(HranaStatement(sql: statements[0], args: nil, want_rows: true))
         } else {
-            let steps = statements.enumerated().map { idx, statement in
-                HranaBatchStep(
-                    condition: idx == 0 ? nil : HranaBatchCondition(type: "ok", step: idx - 1),
-                    stmt: HranaStatement(sql: statement, args: nil, want_rows: true)
-                )
-            }
-            primaryRequest = .batch(HranaBatch(steps: steps))
+            primaryRequest = .batch(Self.scriptBatch(statements, probesTransaction: probesTransaction))
         }
 
         let requests: [HranaStreamRequest] = mightStayInTransaction
@@ -209,26 +253,75 @@ public actor LibSQLConnection: DriverConnection {
                 isUserQuery: true
             )
 
-            let keepStreamOpen: Bool
+            var nextBaton = response.baton.flatMap { $0.isEmpty ? nil : $0 }
+            var rawBaseURL = response.base_url
+            var isAutocommitAfter: Bool?
             if mightStayInTransaction,
                response.results.count >= 2,
                case .getAutocommit(let isAutocommit) = response.results[1].response {
-                keepStreamOpen = !isAutocommit
-            } else if mightStayInTransaction {
-                keepStreamOpen = Self.shouldKeepStreamOpen(
-                    statements: statements,
-                    initiallyInTransaction: startedInTransaction
+                isAutocommitAfter = isAutocommit
+            }
+            var scriptResult: HranaBatchResult?
+            if case .batch(let result)? = response.results.first?.response {
+                scriptResult = result
+            }
+            let failedStatement = scriptResult.flatMap {
+                Self.firstFailedStatement($0, probesTransaction: probesTransaction)
+            }
+
+            // Without the `get_autocommit` result the server is asked again
+            // on the stream it handed back. Each response carries a new baton
+            // for the next request (the Hrana 3 spec, the `v3/pipeline`
+            // endpoint), so the question goes with the baton just received
+            // and the answer's baton is the one kept.
+            if mightStayInTransaction, isAutocommitAfter == nil, let baton = nextBaton {
+                let answer = await askAutocommit(
+                    baton: baton, rawBaseURL: rawBaseURL, fallbackStickyURL: previousStickyURL
                 )
-            } else {
+                nextBaton = answer.baton
+                rawBaseURL = answer.rawBaseURL
+                isAutocommitAfter = answer.isAutocommit
+            }
+
+            let keepStreamOpen: Bool
+            if !mightStayInTransaction {
                 keepStreamOpen = false
+            } else if let isAutocommitAfter {
+                keepStreamOpen = !isAutocommitAfter
+            } else if nextBaton == nil, startedInTransaction {
+                // The stream is gone and nothing says the transaction ended
+                // before it did; treating it as lost refuses statements that
+                // would otherwise run in autocommit.
+                keepStreamOpen = true
+            } else {
+                var model = LibSQLTransactionModel(inTransaction: startedInTransaction)
+                _ = model.simulatedProbeResults(for: Array(statements[..<(failedStatement ?? statements.count)]))
+                keepStreamOpen = model.inTransaction
+            }
+
+            var outcome = LibSQLTransactionOutcome.unchanged
+            if let failedStatement, let isAutocommitAfter {
+                let probes: [LibSQLProbeResult]
+                if probesTransaction, let scriptResult {
+                    probes = Self.probeResults(scriptResult, statementCount: statements.count)
+                } else {
+                    var model = LibSQLTransactionModel(inTransaction: startedInTransaction)
+                    probes = model.simulatedProbeResults(for: Array(statements[...failedStatement]))
+                }
+                outcome = .afterBatch(
+                    probeResults: probes,
+                    failedIndex: failedStatement,
+                    startedInTransaction: startedInTransaction,
+                    isAutocommitAfter: isAutocommitAfter
+                )
             }
 
             // Only apply `base_url` while keeping a baton open; autocommit and ended
             // streams never send follow-up requests against that URL.
             var postDeliveryError: Error?
-            let nextBaton = response.baton.flatMap { $0.isEmpty ? nil : $0 }
+            var scriptTransactionEndedWithStream = false
             if keepStreamOpen, let nextBaton {
-                if let rawBaseURL = response.base_url {
+                if let rawBaseURL {
                     do {
                         let validatedStickyURL = try client.validateStickyBaseURL(rawBaseURL)
                         activeBaton = nextBaton
@@ -252,16 +345,30 @@ public actor LibSQLConnection: DriverConnection {
                 activeBaton = nil
                 stickyBaseURL = nil
                 if mightStayInTransaction, let endedBaton = nextBaton {
-                    let closeStickyURL = response.base_url.flatMap { try? client.validateStickyBaseURL($0) } ?? previousStickyURL
+                    let closeStickyURL = rawBaseURL.flatMap { try? client.validateStickyBaseURL($0) } ?? previousStickyURL
                     await closeBatonBestEffort(baton: endedBaton, stickyBaseURL: closeStickyURL)
                 }
                 if keepStreamOpen, startedInTransaction {
                     hasLostTransaction = true
                     postDeliveryError = Self.lostTransactionBlockedError()
+                } else if keepStreamOpen {
+                    // A transaction the script opened went with the stream.
+                    // sqld drops the stream's database connection when it
+                    // hands back no baton (`close_db` and `Guard::release` in
+                    // https://github.com/tursodatabase/libsql/blob/libsql-server-v0.24.33/libsql-server/src/hrana/http/stream.rs),
+                    // so no later request can commit that transaction and the
+                    // next statement starts on a new stream. Nothing the user
+                    // runs next can land in it, so the connection is not
+                    // blocked; the error only says the transaction is gone.
+                    scriptTransactionEndedWithStream = true
+                    postDeliveryError = Self.scriptTransactionEndedWithStreamError()
                 }
             }
+            if outcome == .priorTransactionLost {
+                hasLostTransaction = true
+            }
 
-            guard let outcome = response.results.first else {
+            guard let outcomeOfFirstRequest = response.results.first else {
                 if let postDeliveryError {
                     continuation.finish(throwing: postDeliveryError)
                 } else {
@@ -269,7 +376,7 @@ public actor LibSQLConnection: DriverConnection {
                 }
                 return
             }
-            if outcome.type == "error", let err = outcome.error {
+            if outcomeOfFirstRequest.type == "error", let err = outcomeOfFirstRequest.error {
                 let mapped = LibSQLHTTPClient.mapHranaError(err)
                 let droppedStream = LibSQLHTTPClient.isStreamError(code: err.code, message: err.message)
                 if droppedStream {
@@ -285,7 +392,7 @@ public actor LibSQLConnection: DriverConnection {
                 return
             }
 
-            switch outcome.response {
+            switch outcomeOfFirstRequest.response {
             case .execute(let result):
                 let completed = await Self.yieldExecuteResult(
                     result,
@@ -294,15 +401,25 @@ public actor LibSQLConnection: DriverConnection {
                 )
                 if !completed { return }
             case .batch(let batchResult):
+                // Probe steps sit at the odd indices and never reach the caller.
+                let stepStride = probesTransaction ? 2 : 1
                 let count = max(batchResult.step_results.count, batchResult.step_errors.count)
-                for idx in 0..<count {
+                for idx in stride(from: 0, to: count, by: stepStride) {
                     if Task.isCancelled {
                         continuation.finish(throwing: DriverError.cancelled)
                         return
                     }
                     if idx < batchResult.step_errors.count, let err = batchResult.step_errors[idx] {
                         let mapped = LibSQLHTTPClient.mapHranaError(err)
-                        continuation.finish(throwing: hasLostTransaction ? Self.withRollbackNotice(mapped) : mapped)
+                        if hasLostTransaction {
+                            continuation.finish(throwing: Self.withRollbackNotice(mapped))
+                        } else if outcome == .scriptTransactionRolledBack {
+                            continuation.finish(throwing: Self.appending(Self.scriptTransactionRolledBackNotice, to: mapped))
+                        } else if scriptTransactionEndedWithStream {
+                            continuation.finish(throwing: Self.appending(Self.scriptTransactionEndedWithStreamNotice, to: mapped))
+                        } else {
+                            continuation.finish(throwing: mapped)
+                        }
                         return
                     }
                     if idx < batchResult.step_results.count, let res = batchResult.step_results[idx] {
@@ -344,6 +461,78 @@ public actor LibSQLConnection: DriverConnection {
                 return
             }
             continuation.finish(throwing: error)
+        }
+    }
+
+    /// A script as one batch in which each statement runs only if the one
+    /// before it succeeded. With `probesTransaction`, statement `i` is step
+    /// `2i` and the probe before it is step `2i - 1`: `SELECT 1` under "the
+    /// previous statement succeeded and the connection is in autocommit",
+    /// whose result is never shown (`LibSQLProbeResult`).
+    private static func scriptBatch(_ statements: [String], probesTransaction: Bool) -> HranaBatch {
+        var steps: [HranaBatchStep] = []
+        for (index, statement) in statements.enumerated() {
+            let previousStatementStep = steps.count - 1
+            if index > 0, probesTransaction {
+                steps.append(HranaBatchStep(
+                    condition: .and([.ok(step: previousStatementStep), .isAutocommit]),
+                    stmt: HranaStatement(sql: "SELECT 1", args: nil, want_rows: false)
+                ))
+            }
+            steps.append(HranaBatchStep(
+                condition: index == 0 ? nil : .ok(step: previousStatementStep),
+                stmt: HranaStatement(sql: statement, args: nil, want_rows: true)
+            ))
+        }
+        return HranaBatch(steps: steps)
+    }
+
+    /// The index, among the script's statements, of the first that failed.
+    private static func firstFailedStatement(_ result: HranaBatchResult, probesTransaction: Bool) -> Int? {
+        let stepStride = probesTransaction ? 2 : 1
+        for step in stride(from: 0, to: result.step_errors.count, by: stepStride) where result.step_errors[step] != nil {
+            return step / stepStride
+        }
+        return nil
+    }
+
+    /// What the probe before each statement after the first reported.
+    private static func probeResults(_ result: HranaBatchResult, statementCount: Int) -> [LibSQLProbeResult] {
+        guard statementCount > 1 else { return [] }
+        return (1..<statementCount).map { statement in
+            let step = 2 * statement - 1
+            if step < result.step_errors.count, result.step_errors[step] != nil { return .failed }
+            guard step < result.step_results.count else { return .failed }
+            return result.step_results[step] != nil ? .ran : .skipped
+        }
+    }
+
+    /// Asks for the autocommit flag on the stream `baton` names, and returns
+    /// the baton and base URL the answer hands on. A nil baton means the
+    /// stream is gone; a nil flag means the server did not say.
+    private func askAutocommit(
+        baton: String, rawBaseURL: String?, fallbackStickyURL: URL?
+    ) async -> (baton: String?, rawBaseURL: String?, isAutocommit: Bool?) {
+        let stickyURL: URL?
+        if let rawBaseURL {
+            // Left for the caller, which refuses the URL and closes the stream.
+            guard let validated = try? client.validateStickyBaseURL(rawBaseURL) else {
+                return (baton, rawBaseURL, nil)
+            }
+            stickyURL = validated
+        } else {
+            stickyURL = fallbackStickyURL
+        }
+        do {
+            let response = try await client.executePipeline([.getAutocommit], baton: baton, stickyBaseURL: stickyURL)
+            var isAutocommit: Bool?
+            if case .getAutocommit(let value)? = response.results.first?.response {
+                isAutocommit = value
+            }
+            return (response.baton.flatMap { $0.isEmpty ? nil : $0 }, response.base_url ?? rawBaseURL, isAutocommit)
+        } catch {
+            await closeBatonBestEffort(baton: baton, stickyBaseURL: stickyURL)
+            return (nil, nil, nil)
         }
     }
 
@@ -422,6 +611,29 @@ public actor LibSQLConnection: DriverConnection {
         )
     }
 
+    private static let scriptTransactionRolledBackNotice =
+        "The error rolled back the transaction this script opened; no transaction is open."
+
+    private static let scriptTransactionEndedWithStreamNotice =
+        "The transaction this script opened was rolled back because the server ended the stream."
+
+    private static func scriptTransactionEndedWithStreamError() -> DriverError {
+        .queryFailed(message: scriptTransactionEndedWithStreamNotice, code: nil)
+    }
+
+    /// `error` with `notice` after its own words, keeping its kind where the
+    /// driver maps a step error to it.
+    private static func appending(_ notice: String, to error: DriverError) -> DriverError {
+        switch error {
+        case .queryFailed(let message, let code):
+            return .queryFailed(message: "\(message) \(notice)", code: code)
+        case .connectionFailed(let detail):
+            return .connectionFailed("\(detail) \(notice)")
+        default:
+            return .queryFailed(message: "\(error.detail) \(notice)", code: nil)
+        }
+    }
+
     private static func withRollbackNotice(_ error: Error) -> DriverError {
         let notice = "The active libSQL transaction was rolled back; execute ROLLBACK to reset the transaction."
         if let driverError = error as? DriverError {
@@ -444,20 +656,6 @@ public actor LibSQLConnection: DriverConnection {
             }
         }
         return .queryFailed(message: "\(error.localizedDescription) \(notice)", code: nil)
-    }
-
-    private static func shouldKeepStreamOpen(statements: [String], initiallyInTransaction: Bool) -> Bool {
-        var inTransaction = initiallyInTransaction
-        for statement in statements {
-            let words = LibSQLSQLLexer.leadingKeywords(of: statement, maxCount: 1)
-            guard let first = words.first else { continue }
-            if first == "BEGIN" || first == "SAVEPOINT" {
-                inTransaction = true
-            } else if first == "COMMIT" || first == "END" || isFullRollback(statement) {
-                inTransaction = false
-            }
-        }
-        return inTransaction
     }
 }
 

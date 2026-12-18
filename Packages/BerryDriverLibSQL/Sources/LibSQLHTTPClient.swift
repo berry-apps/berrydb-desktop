@@ -142,9 +142,36 @@ struct HranaStatement: Encodable, Sendable {
     let want_rows: Bool?
 }
 
-struct HranaBatchCondition: Encodable, Sendable {
-    let type: String
-    let step: Int?
+/// A Hrana 3 batch step condition, encoded as the `BatchCond` object of
+/// https://github.com/tursodatabase/libsql/blob/main/docs/HRANA_3_SPEC.md
+/// ("Conditions"). Only the forms the driver sends exist here.
+indirect enum HranaBatchCondition: Encodable, Sendable, Equatable {
+    /// Step `step` ran and did not fail.
+    case ok(step: Int)
+    case and([HranaBatchCondition])
+    /// The connection is in autocommit mode when the step is reached, that
+    /// is, no transaction is open.
+    case isAutocommit
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case step
+        case conds
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .ok(let step):
+            try container.encode("ok", forKey: .type)
+            try container.encode(step, forKey: .step)
+        case .and(let conditions):
+            try container.encode("and", forKey: .type)
+            try container.encode(conditions, forKey: .conds)
+        case .isAutocommit:
+            try container.encode("is_autocommit", forKey: .type)
+        }
+    }
 }
 
 struct HranaBatchStep: Encodable, Sendable {
