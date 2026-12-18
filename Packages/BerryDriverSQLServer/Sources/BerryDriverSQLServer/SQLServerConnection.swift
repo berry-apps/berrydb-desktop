@@ -434,9 +434,10 @@ public actor SQLServerConnection: DriverConnection {
     /// Waits for the turn, so `dbclose` never runs while `run` still reads
     /// from the handle. A streaming `run` that holds the turn sees `isClosed`
     /// at its next yield and frees the handle itself instead of reading the
-    /// rest of its result.
+    /// rest of its result. A second call waits for the turn as well, so no
+    /// caller returns before the handle is freed; a caller that closes the
+    /// SSH tunnel next relies on that.
     public func close() async {
-        guard !isClosed else { return }
         isClosed = true
         await turn.take()
         defer { turn.give() }
