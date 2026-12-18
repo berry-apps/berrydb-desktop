@@ -93,8 +93,8 @@ struct PartiQLNativeTranslationTests {
     @Test(arguments: [
         // Binary has no PartiQL literal; the PartiQL error must surface, not an S of hex.
         #"UPDATE "Music" SET "Blob" = \#(PartiQLDialect().literal(.bytes(Data([0xde, 0xad])))) WHERE "Artist" = 'a'"#,
-        // String(Double.infinity) == "inf" — not a valid N.
-        #"UPDATE "Music" SET "Score" = \#(PartiQLDialect().literal(.double(.infinity))) WHERE "Artist" = 'a'"#,
+        // A bare word that is not a number is not a valid N.
+        #"UPDATE "Music" SET "Score" = inf WHERE "Artist" = 'a'"#,
         #"DELETE FROM "Music" WHERE "Artist" IS NULL"#,
         #"DELETE FROM "Music" WHERE "Artist" = NULL"#,
         #"DELETE FROM "Music" WHERE "Artist" = 'a' AND "Artist" = 'b'"#,
