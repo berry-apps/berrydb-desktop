@@ -1687,7 +1687,7 @@ public final class WorkspaceViewModel {
     /// digest is not due again for 20 hours, so the full one would be lost
     /// for the day, while storing nothing lets the next refresh try again.
     public func maybeGenerateDailyReview(now: Date = Date()) async {
-        guard intelligenceEntitled, let profileID = activeProfileID, let store else { return }
+        guard intelligenceEntitled, let profileID = activeProfileID, let store else { return } // Q15 tier gate
         let last = try? store.latestDailyReview(profileID: profileID)
         guard DailyReviewBuilder.isDue(lastGeneratedAt: last?.generatedAt, now: now) else { return }
         // Checked before the analysis too, so a refresh inside a transaction
