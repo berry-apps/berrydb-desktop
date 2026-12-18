@@ -634,8 +634,8 @@ let package = Package(
             // metadata connection from a real server.
             // BerryTunnel: a session's client tool invocation is checked
             // against a real SSH tunnel.
-            // Citadel: its swift-nio-ssh dependency runs an SSH server inside
-            // the test process, so a tunnel opens without the docker bastion.
+            // NIOSSH: runs an SSH server inside the test process, so a tunnel
+            // opens without the docker bastion.
             // BerryDriverRedis: TLS through a real SSH tunnel is checked for
             // the key-value driver too.
             // BerryDriverSQLServer: the SQL Server session smoke test opens a
@@ -645,7 +645,7 @@ let package = Package(
                 "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverRedis", "BerryDriverTestKit", "BerryTunnel",
                 "BerryDriverSQLServer",
-                .product(name: "Citadel", package: "Citadel"),
+                .product(name: "NIOSSH", package: "swift-nio-ssh"),
             ],
             path: "Packages/BerryCore/Tests"
         ),
