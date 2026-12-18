@@ -1,4 +1,4 @@
-import BerryCore
+@testable import BerryCore
 import BerryDriverKit
 import BerryDriverSQLite
 import BerryStore
@@ -941,6 +941,29 @@ struct QueryToolExecutorTests {
         let plan = decode(outcome)["plan"] as? [[String: Any]]
         #expect(plan != nil)
         #expect((plan?.isEmpty ?? true) == false)
+    }
+
+    /// The SQLite connection runs the plan when asked; the capability the
+    /// session reports is what must stop it, before the approval card.
+    @Test func explainQueryFailsWithoutExplainCapability() async throws {
+        let sqlite = try await makeSession()
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: sqlite.config,
+            connection: sqlite.connection, capabilities: Capabilities(explain: false), dialect: sqlite.dialect,
+            driverDisplayName: sqlite.driverDisplayName, tunnel: nil, recordHistory: false
+        )
+        let gate = ScriptedGate(true)
+        let executor = QueryToolExecutor(
+            session: session, catalog: SchemaCatalog(session: session), gate: gate,
+            onPropose: { _, _ in },
+            activeTabStatements: { _ in ["SELECT id FROM t"] }
+        )
+
+        let outcome = await executor.execute(AIToolCall(id: "c", name: "explain_query", args: [:]))
+
+        #expect(outcome.status == "error")
+        #expect(outcome.resultJSON?.contains("EXPLAIN is not available for this connection") == true)
+        #expect(gate.asked.isEmpty)
     }
 
     @Test func explainQueryAlwaysAsksAndHonorsDenial() async throws {

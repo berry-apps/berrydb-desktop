@@ -190,6 +190,13 @@ public struct TableGraphOverview: Sendable, Equatable {
     public let blastRadius: [String]
 }
 
+/// The Insight Panel's findings, and why the recent workload was not planned
+/// when it was not, so the panel can say its list is incomplete.
+public struct InsightsReport: Sendable {
+    public let insights: [Insight]
+    public let workloadSkipped: ProbeSkipReason?
+}
+
 /// One existence change between two Digital-Twin snapshots (Time Machine
 /// Timeline) — a table/column/index that appeared or
 /// disappeared. Existence-only: a column's attribute-only change (e.g. its
@@ -1668,18 +1675,29 @@ public final class WorkspaceViewModel {
         }
     }
 
- /// Generates and persists a Daily Review digest if due
- /// — a fixed, BerryDB-defined cadence, not a
- /// background job ("not a 24/7 agent": this only runs when the app is
-    /// open and a profile refreshes, never while closed). Best-effort, never
+    /// Generates and persists a Daily Review digest if due, on a fixed
+    /// cadence the app defines. It runs only while the app is open and a
+    /// profile refreshes, never in the background. Best-effort, never
     /// surfaces an error to the session.
-    public func maybeGenerateDailyReview() async {
-        guard intelligenceEntitled, let profileID = activeProfileID, let store else { return } // Q15 tier gate
+    ///
+    /// When the plan probes were skipped for a reason that lasts (production,
+    /// no EXPLAIN), the digest is stored with the offline findings and the
+    /// reason. When they were skipped only because the session holds a
+    /// transaction or other session state, nothing is stored: a stored
+    /// digest is not due again for 20 hours, so the full one would be lost
+    /// for the day, while storing nothing lets the next refresh try again.
+    public func maybeGenerateDailyReview(now: Date = Date()) async {
+        guard intelligenceEntitled, let profileID = activeProfileID, let store else { return }
         let last = try? store.latestDailyReview(profileID: profileID)
-        guard DailyReviewBuilder.isDue(lastGeneratedAt: last?.generatedAt, now: Date()) else { return }
-        let summary = DailyReviewBuilder.summarize(await analyzeInsights())
+        guard DailyReviewBuilder.isDue(lastGeneratedAt: last?.generatedAt, now: now) else { return }
+        // Checked before the analysis too, so a refresh inside a transaction
+        // does not load and analyse the graph only to store nothing.
+        if let session, case let .skip(reason) = probeDecision(for: session), reason.isTransient { return }
+        let report = await analyzeInsights()
+        if report.workloadSkipped?.isTransient == true { return }
+        let summary = DailyReviewBuilder.summarize(report.insights, workloadSkipped: report.workloadSkipped)
         try? store.saveDailyReview(DailyReviewRecord(
-            profileID: profileID, generatedAt: Date(), summaryJSON: DailyReviewBuilder.encode(summary)
+            profileID: profileID, generatedAt: now, summaryJSON: DailyReviewBuilder.encode(summary)
         ))
     }
 
@@ -1698,21 +1716,24 @@ public final class WorkspaceViewModel {
         store.map { GraphToolExecutor(reader: GraphReader(store: $0), profileID: profileID) }
     }
 
- /// Runs the analyzers for the active profile.
+    /// Runs the analyzers for the active profile.
     /// Three sources, merged severity-first:
- /// offline graph analyzers (Schema, Index) over the latest
-    ///     harvested DSG — deterministic, no DBMS access;
- /// Convention Memory, naming mismatches against the schema's
-    ///     own established convention;
- /// the Query Analyzer, which EXPLAINs the recent workload (plan
-    ///     only, no user data — Q6).
- /// Insights the user has dismissed are filtered out. Empty when
-    /// nothing is harvested and no workload exists.
+    /// - the offline graph analyzers (Schema, Index) over the latest
+    ///   harvested schema graph, with no database access;
+    /// - Convention Memory, naming mismatches against the schema's own
+    ///   established convention;
+    /// - the Query Analyzer, which sends a plain EXPLAIN for each statement
+    ///   of the recent workload, and only when `PlanProbePolicy` allows it.
+    ///
+    /// The offline findings do not depend on the policy: they read the graph
+    /// already stored, so they are returned on production, on a session in a
+    /// transaction and on an engine without EXPLAIN alike.
+    /// Insights the user has dismissed are filtered out.
     ///
     /// The graphs are loaded and analysed in detached tasks, so the main actor
     /// only receives the insights.
-    public func analyzeInsights() async -> [Insight] {
-        guard intelligenceEntitled, let session else { return [] } // Q15 tier gate
+    public func analyzeInsights() async -> InsightsReport {
+        guard intelligenceEntitled, let session else { return InsightsReport(insights: [], workloadSkipped: nil) }
         var result: [Insight] = []
         if let profileID = activeProfileID, let store, let graph = await latestGraph() {
             let dialect = session.config.driver
@@ -1727,16 +1748,43 @@ public final class WorkspaceViewModel {
                     + ConventionMemory.namingMismatches(graph, historyHeldConvention: history)
             }.value
         }
-        let workload = (try? store?.history(profileID: activeProfileID))?
-            .filter { $0.status == "success" }.map(\.sql) ?? []
-        result += await PlanHarvester.analyze(statements: workload, session: session)
+        var workloadSkipped: ProbeSkipReason?
+        if case let .skip(reason) = probeDecision(for: session) {
+            workloadSkipped = reason
+        } else {
+            let workload = (try? store?.history(profileID: session.profileID))?
+                .filter { $0.status == "success" }.map(\.sql) ?? []
+            let harvest = await PlanHarvester.analyze(statements: workload, session: session) { [weak self] in
+                // A workspace that is gone cannot say what its connection
+                // holds; a transient reason stores no partial digest.
+                await self?.probeDecision(for: session) ?? .skip(.sessionHoldsHiddenState)
+            }
+            result += harvest.insights
+            workloadSkipped = harvest.skipped
+        }
         if let profileID = activeProfileID, let dismissed = try? store?.dismissedInsightIDs(profileID: profileID),
            !dismissed.isEmpty {
             result = result.filter { !dismissed.contains($0.id) }
         }
-        return result.sorted {
+        let sorted = result.sorted {
             $0.severity != $1.severity ? $0.severity > $1.severity : $0.id < $1.id
         }
+        return InsightsReport(insights: sorted, workloadSkipped: workloadSkipped)
+    }
+
+    /// Whether a plan probe may be sent on `session` now. A session this
+    /// workspace no longer shows is skipped: the transaction toolbar
+    /// describes the current session, not that one.
+    func probeDecision(for session: Session) -> ProbeDecision {
+        guard self.session?.id == session.id else { return .skip(.sessionHoldsHiddenState) }
+        return PlanProbePolicy.decide(ProbeInput(
+            profileID: session.profileID,
+            isProduction: session.isProduction,
+            explainSupported: session.capabilities.explain,
+            driver: session.config.driver,
+            sessionState: SessionStateTracker.shared.state(for: session.id),
+            manualTransactionActive: transaction.isActive
+        ))
     }
 
  /// Records that the user applied an insight's suggested fix.
@@ -1848,7 +1896,7 @@ public final class WorkspaceViewModel {
     /// a declined/failed run, or an unrecognized result shape — since a
     /// replay snapshot without a plan is still useful (matches pre-existing
     /// behavior before this field existed).
-    private static func explainAnalyzePlanJSON(sql: String, session: Session?) async -> String? {
+    static func explainAnalyzePlanJSON(sql: String, session: Session?) async -> String? {
         guard let session, session.capabilities.explain else { return nil }
         let explainSQL = "\(session.dialect.explainPrefix(analyze: true)) \(sql)"
         var columns: [ColumnMeta] = []
