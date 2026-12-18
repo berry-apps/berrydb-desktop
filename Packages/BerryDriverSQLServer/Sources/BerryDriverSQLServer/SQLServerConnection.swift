@@ -17,6 +17,23 @@ public actor SQLServerConnection: DriverConnection {
     private let config: ConnectionConfig
     private var isClosed = false
 
+    /// One command at a time on the DBPROCESS. `run` suspends at
+    /// `Task.yield()` between row batches, and the actor then admits other
+    /// calls; DB-Library refuses a new command while rows of the current one
+    /// are unread (`dbresults` in FreeTDS 1.6.5 `src/dblib/dblib.c` raises
+    /// SYBERPND in that state). Every entry point takes the turn and checks
+    /// `isClosed` and `isBroken` only once it holds it, because a `run` ahead
+    /// in the queue may close the handle while the caller waits.
+    private let turn = ConnectionTurn()
+
+    /// Set by whichever of `run` and `close()` calls `dbclose`, so the handle
+    /// is freed exactly once.
+    private var isHandleReleased = false
+
+    /// Set when the results of a command could not be read to the end. The
+    /// DBPROCESS then still expects them, so no further command is sent on it.
+    private var isBroken = false
+
  /// N3: 500 rows per batch.
     static let batchSize = 500
 
@@ -34,7 +51,11 @@ public actor SQLServerConnection: DriverConnection {
         let dbproc = handle.dbproc
 
         if let database = config.database, !database.isEmpty {
-            try Self.runCommand(dbproc, "USE \(SQLServerDialect().quoteIdentifier(database))")
+            do {
+                try Self.runCommand(dbproc, "USE \(SQLServerDialect().quoteIdentifier(database))")
+            } catch let unread as UnreadResults {
+                throw unread.reported
+            }
         }
     }
 
@@ -54,8 +75,13 @@ public actor SQLServerConnection: DriverConnection {
         }
     }
 
+    /// Holds the turn until the DBPROCESS has no unread results, on success,
+    /// on error and when the stream's consumer has gone away, so the next
+    /// command never starts behind leftovers of this one.
     private func run(sql: String, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation) async {
-        guard !isClosed else {
+        await turn.take()
+        defer { turn.give() }
+        guard !isClosed, !isBroken else {
             continuation.finish(throwing: DriverError.notConnected)
             return
         }
@@ -65,8 +91,12 @@ public actor SQLServerConnection: DriverConnection {
 
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
         dbcmd(dbproc, sql)
+        // `dbsqlok` returns FAIL when the batch's first statement fails, and
+        // leaves the later statements' results pending when the server marks
+        // more to come (FreeTDS 1.6.5 `src/dblib/dblib.c`), so a failed
+        // `dbsqlexec` is drained too.
         guard dbsqlexec(dbproc) == SUCCEED else {
-            continuation.finish(throwing: Self.currentError(dbproc))
+            continuation.finish(throwing: reported(Self.failure(dbproc)))
             return
         }
 
@@ -78,7 +108,7 @@ public actor SQLServerConnection: DriverConnection {
                 break
             }
             guard resultSetIndex == SUCCEED else {
-                continuation.finish(throwing: Self.currentError(dbproc))
+                continuation.finish(throwing: reported(Self.failure(dbproc)))
                 return
             }
 
@@ -109,9 +139,26 @@ public actor SQLServerConnection: DriverConnection {
                             continuation.yield(.rows(batch))
                             batch.removeAll(keepingCapacity: true)
                             await Task.yield()
+                            // `close()` may have run during the yield. It
+                            // waits for the turn, so the handle is still
+                            // valid here, and is freed before the turn moves
+                            // on.
+                            if isClosed {
+                                releaseHandle()
+                                continuation.finish(throwing: DriverError.notConnected)
+                                return
+                            }
                         }
                     case Int32(NO_MORE_ROWS):
                         break rowLoop
+                    case Int32(FAIL):
+                        // A failed `dbnextrow` leaves DB-Library expecting
+                        // rows, and every later `dbresults` fails with
+                        // SYBERPND, so nothing more can be read on this
+                        // DBPROCESS.
+                        isBroken = true
+                        continuation.finish(throwing: Self.currentError(dbproc))
+                        return
                     default:
                         // A buffered/computed row id — not a plain data row
                         // (e.g. a compute-by-row from an old-style query).
@@ -259,6 +306,92 @@ public actor SQLServerConnection: DriverConnection {
         .queryFailed(message: SQLServerErrorBox.shared.take(dbproc: dbproc) ?? "Unknown SQL Server error", code: nil)
     }
 
+    // MARK: - Draining
+
+    /// A command whose results could not be read to the end. `reported` is
+    /// the error the caller sees; the connection is marked broken.
+    struct UnreadResults: Error {
+        let reported: DriverError
+    }
+
+    /// The error of a failed command, taken before the rest of its batch is
+    /// read, so the first failure is the one reported.
+    static func failure(_ dbproc: OpaquePointer) -> any Error {
+        let error = currentError(dbproc)
+        return drainResults(dbproc) ? error : UnreadResults(reported: error)
+    }
+
+    /// Unwraps `UnreadResults` and marks the connection broken.
+    private func reported(_ error: any Error) -> any Error {
+        guard let unread = error as? UnreadResults else { return error }
+        isBroken = true
+        return unread.reported
+    }
+
+    /// The longest run of failed `dbresults` calls a drain reads through.
+    /// Each failed statement of a batch is one such call, so the limit is
+    /// far above any script. It bounds a loop that makes no progress yet
+    /// records a message on every call: DB-Library's own errors also reach
+    /// the error handler, through `dbperror` in FreeTDS 1.6.5
+    /// `src/dblib/dblib.c`, so they do not count as silent failures.
+    static let drainFailureLimit = 10_000
+
+    /// Reads every remaining result of the current command and returns true
+    /// once `dbresults` reports NO_MORE_RESULTS. Returns false when the
+    /// DBPROCESS can no longer get there. In FreeTDS 1.6.5
+    /// `src/dblib/dblib.c`:
+    /// - `dbresults` on a dead DBPROCESS returns FAIL every time (its
+    ///   CHECK_CONN guard), never NO_MORE_RESULTS, so `dbdead` ends the drain.
+    /// - A statement that failed inside the batch before sending column
+    ///   metadata also makes `dbresults` return FAIL, but after reading that
+    ///   statement's tokens, so the next call moves on. `_dbresults` checks
+    ///   the DONE token's error bit only outside a result set: a statement
+    ///   that sent column metadata first ends with SUCCEED, and its error is
+    ///   not seen here. The server sends that statement's ERROR token ahead
+    ///   of the DONE token that carries the error bit
+    ///   (https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/9805e9fa-1f8b-4cf8-8f78-8d2602228635),
+    ///   and `dbresults` hands message tokens to the message handler while it
+    ///   reads up to the DONE token (`tds_process_tokens` in
+    ///   `src/tds/token.c`), so the message is recorded during the same call.
+    ///   Two failures in a row with no message recorded therefore mean no
+    ///   progress.
+    /// - Rows left unread make `dbresults` fail without moving, so each
+    ///   result set's rows are read before the next call.
+    static func drainResults(_ dbproc: OpaquePointer) -> Bool {
+        var failures = 0
+        var silentFailures = 0
+        while dbdead(dbproc) == 0 {
+            SQLServerErrorBox.shared.clear(dbproc: dbproc)
+            switch dbresults(dbproc) {
+            case NO_MORE_RESULTS:
+                return true
+            case SUCCEED:
+                failures = 0
+                silentFailures = 0
+                guard discardRows(dbproc) else { return false }
+            default:
+                failures += 1
+                let reportedMessage = SQLServerErrorBox.shared.take(dbproc: dbproc) != nil
+                silentFailures = reportedMessage ? 0 : silentFailures + 1
+                if silentFailures >= 2 || failures >= drainFailureLimit { return false }
+            }
+        }
+        return false
+    }
+
+    /// Reads the current result set's remaining rows. False when `dbnextrow`
+    /// fails, which leaves DB-Library expecting rows that can no longer be
+    /// read.
+    private static func discardRows(_ dbproc: OpaquePointer) -> Bool {
+        while true {
+            switch dbnextrow(dbproc) {
+            case Int32(NO_MORE_ROWS): return true
+            case Int32(FAIL): return false
+            default: continue
+            }
+        }
+    }
+
     // MARK: - Control
 
     /// No-op — `capabilities.cancelQuery == false` (see `SQLServerDriver`'s
@@ -288,8 +421,9 @@ public actor SQLServerConnection: DriverConnection {
     /// unlike Postgres (which requires a reconnect — see
     /// `PostgresDriverConnection.setDatabase`).
     public func setDatabase(_ name: String) async throws {
-        guard !isClosed else { throw DriverError.notConnected }
-        try Self.runCommand(handle.dbproc, "USE \(SQLServerDialect().quoteIdentifier(name))")
+        try await inTurn { dbproc in
+            try Self.runCommand(dbproc, "USE \(SQLServerDialect().quoteIdentifier(name))")
+        }
     }
 
     public nonisolated var introspector: any Introspector {
@@ -297,51 +431,90 @@ public actor SQLServerConnection: DriverConnection {
     }
 
     public func ping() async -> Bool {
-        guard !isClosed else { return false }
-        return (try? Self.queryScalarInt(handle.dbproc, "SELECT 1")) != nil
+        (try? await inTurn { dbproc in try Self.queryScalarInt(dbproc, "SELECT 1") }) != nil
     }
 
+    /// Waits for the turn, so `dbclose` never runs while `run` still reads
+    /// from the handle. A streaming `run` that holds the turn sees `isClosed`
+    /// at its next yield and frees the handle itself instead of reading the
+    /// rest of its result. A second call waits for the turn as well, so no
+    /// caller returns before the handle is freed; a caller that closes the
+    /// SSH tunnel next relies on that.
     public func close() async {
-        guard !isClosed else { return }
         isClosed = true
+        await turn.take()
+        defer { turn.give() }
+        releaseHandle()
+    }
+
+    private func releaseHandle() {
+        guard !isHandleReleased else { return }
+        isHandleReleased = true
         dbclose(handle.dbproc)
+    }
+
+    /// Runs a synchronous DB-Library exchange under the turn, on an open
+    /// connection whose earlier results were all read.
+    private func inTurn<T: Sendable>(_ body: (OpaquePointer) throws -> T) async throws -> T {
+        await turn.take()
+        defer { turn.give() }
+        guard !isClosed, !isBroken else { throw DriverError.notConnected }
+        do {
+            return try body(handle.dbproc)
+        } catch {
+            throw reported(error)
+        }
     }
 
     // MARK: - Internal query for introspection (synchronous, small results)
 
     func queryAll(_ sql: String) async throws -> [[BerryValue]] {
-        guard !isClosed else { throw DriverError.notConnected }
-        return try Self.queryAll(handle.dbproc, sql)
+        try await inTurn { dbproc in try Self.queryAll(dbproc, sql) }
     }
 
     private static func queryAll(_ dbproc: OpaquePointer, _ sql: String) throws -> [[BerryValue]] {
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
         dbcmd(dbproc, sql)
-        guard dbsqlexec(dbproc) == SUCCEED else { throw currentError(dbproc) }
-        guard dbresults(dbproc) == SUCCEED else { throw currentError(dbproc) }
+        guard dbsqlexec(dbproc) == SUCCEED else { throw failure(dbproc) }
+        switch dbresults(dbproc) {
+        case SUCCEED: break
+        case NO_MORE_RESULTS: throw currentError(dbproc)
+        default: throw failure(dbproc)
+        }
 
         let columnCount = Int(dbnumcols(dbproc))
         var rows: [[BerryValue]] = []
-        while dbnextrow(dbproc) == Int32(REG_ROW) {
-            var row: [BerryValue] = []
-            row.reserveCapacity(columnCount)
-            for i in 1...columnCount {
-                row.append(berryValue(dbproc, column: Int32(i)))
+        rowLoop: while true {
+            switch dbnextrow(dbproc) {
+            case Int32(REG_ROW):
+                var row: [BerryValue] = []
+                row.reserveCapacity(columnCount)
+                for i in 1...columnCount {
+                    row.append(berryValue(dbproc, column: Int32(i)))
+                }
+                rows.append(row)
+            case Int32(NO_MORE_ROWS):
+                break rowLoop
+            case Int32(FAIL):
+                throw UnreadResults(reported: currentError(dbproc))
+            default:
+                continue rowLoop
             }
-            rows.append(row)
         }
-        // Drain any further result sets so the connection is clean for the
-        // next command (DB-Library requires the current command's results to
-        // be fully consumed before issuing another).
-        while dbresults(dbproc) != NO_MORE_RESULTS {}
+        // DB-Library requires the current command's results to be fully
+        // consumed before issuing another.
+        guard drainResults(dbproc) else { throw UnreadResults(reported: .notConnected) }
         return rows
     }
 
+    /// Reports only a failure of the batch's first statement. Failures later
+    /// in the batch are read past; the drain makes sure the next command
+    /// starts clean.
     private static func runCommand(_ dbproc: OpaquePointer, _ sql: String) throws {
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
         dbcmd(dbproc, sql)
-        guard dbsqlexec(dbproc) == SUCCEED else { throw currentError(dbproc) }
-        while dbresults(dbproc) != NO_MORE_RESULTS {}
+        guard dbsqlexec(dbproc) == SUCCEED else { throw failure(dbproc) }
+        guard drainResults(dbproc) else { throw UnreadResults(reported: .notConnected) }
     }
 
     private static func queryScalarInt(_ dbproc: OpaquePointer, _ sql: String) throws -> Int32 {

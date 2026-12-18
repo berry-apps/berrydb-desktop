@@ -102,6 +102,7 @@ Redis driver conformance
 RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
 SQL Server bulk introspection
+SQL Server connection turn
 SQL Server driver conformance
 SQL Server session smoke
 SSH tunnel
