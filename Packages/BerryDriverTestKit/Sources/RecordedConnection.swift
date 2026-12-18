@@ -1,0 +1,323 @@
+import BerryDriverKit
+import Foundation
+
+/// A connection for unit tests that answers statements from a script and
+/// records every call it is given: the statement, the entry point it came
+/// through, its timeout, how many parameters it carried and the catalog read
+/// scope it ran in. Connections can share one `Log`, so a test can assert
+/// that a statement went to one connection and never to another without a
+/// database server, which CI does not run.
+///
+/// It conforms to the read-only, statement-bounding and catalog-read-scope
+/// contracts that callers look for with `as?`, so it cannot stand in for a
+/// connection without the read-only contract. It does not conform to
+/// `PartitionQuerying`, so a caller that requires partition queries treats
+/// it as a connection without them.
+/// The read-only path works unless a test scripts a failure for it; the
+/// per-statement bound and the catalog read scope are off until a test
+/// scripts them, so by default they answer what a server without them does.
+public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting, CatalogReadScoping {
+    /// How a statement is matched against a reply's text.
+    public enum Matching: Sendable {
+        /// The statement equals the reply's text once runs of whitespace are
+        /// collapsed and both ends trimmed. A statement no reply matches
+        /// fails with `Failure.unexpectedStatement`.
+        case exact
+        /// The statement contains the reply's text. A statement no reply
+        /// matches completes without rows.
+        case contains
+    }
+
+    /// The method a call came through.
+    public enum EntryPoint: Sendable, Hashable {
+        case execute
+        case prepareReadOnly
+        case executeReadOnly
+    }
+
+    /// One recorded call.
+    public struct Call: Sendable, Equatable {
+        public let connection: UUID
+        public let entryPoint: EntryPoint
+        /// Nil for `prepareReadOnly`, which runs no statement of the caller's.
+        public let sql: String?
+        /// The timeout an `executeReadOnly` call was given, or the bound
+        /// `boundEachStatement` had set when `execute` was called.
+        public let timeout: Duration?
+        public let parameterCount: Int
+        /// `CatalogReadScope.current` in the task that ran the statement.
+        public let scope: CatalogReadScope?
+
+        public init(
+            connection: UUID, entryPoint: EntryPoint, sql: String?, timeout: Duration?, parameterCount: Int,
+            scope: CatalogReadScope?
+        ) {
+            self.connection = connection
+            self.entryPoint = entryPoint
+            self.sql = sql
+            self.timeout = timeout
+            self.parameterCount = parameterCount
+            self.scope = scope
+        }
+    }
+
+    /// A scripted answer to the statements that match `match`.
+    public struct Reply: Sendable {
+        enum Outcome: Sendable {
+            case rows(columns: [String], rows: [[BerryValue]])
+            case complete
+            case failure(any Error)
+        }
+
+        public let match: String
+        let outcome: Outcome
+
+        /// Answers with `columns` and `rows`, then completes.
+        public static func rows(_ match: String, columns: [String], rows: [[BerryValue]]) -> Reply {
+            Reply(match: match, outcome: .rows(columns: columns, rows: rows))
+        }
+
+        /// Completes without a result set, as a statement that returns no
+        /// rows does.
+        public static func completes(_ match: String) -> Reply {
+            Reply(match: match, outcome: .complete)
+        }
+
+        /// Fails with `error`. The default is the error a server gives for a
+        /// catalog view the user may not read.
+        public static func fails(
+            _ match: String, with error: any Error = DriverError.queryFailed(message: "permission denied", code: nil)
+        ) -> Reply {
+            Reply(match: match, outcome: .failure(error))
+        }
+    }
+
+    public enum Failure: Error, Equatable {
+        /// An exact script held no reply for this statement.
+        case unexpectedStatement(String)
+    }
+
+    /// A scope that was ended, and whether it was committed.
+    public struct EndedScope: Sendable, Equatable {
+        public let scope: CatalogReadScope
+        public let commit: Bool
+
+        public init(scope: CatalogReadScope, commit: Bool) {
+            self.scope = scope
+            self.commit = commit
+        }
+    }
+
+    /// The calls of one or more connections, in the order they were made.
+    /// A lock rather than an actor, so a test reads it without awaiting and
+    /// a call is recorded before its stream yields anything.
+    public final class Log: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [Call] = []
+
+        public init() {}
+
+        /// Every call of every connection writing to this log.
+        public var calls: [Call] { lock.withLock { entries } }
+
+        /// The calls of the connection `id`, in order.
+        public func calls(on id: UUID) -> [Call] { calls.filter { $0.connection == id } }
+
+        func append(_ call: Call) { lock.withLock { entries.append(call) } }
+    }
+
+    /// State the nonisolated entry points read and the test inspects, behind
+    /// a lock for the same reason as `Log`.
+    private final class State: @unchecked Sendable {
+        private let lock = NSLock()
+        private var bound: Duration?
+        private var opened: [CatalogReadScope] = []
+        private var ended: [EndedScope] = []
+
+        var statementBound: Duration? {
+            get { lock.withLock { bound } }
+            set { lock.withLock { bound = newValue } }
+        }
+
+        var openedScopes: [CatalogReadScope] { lock.withLock { opened } }
+        var endedScopes: [EndedScope] { lock.withLock { ended } }
+
+        func open(_ scope: CatalogReadScope) { lock.withLock { opened.append(scope) } }
+        func end(_ scope: EndedScope) { lock.withLock { ended.append(scope) } }
+    }
+
+    public nonisolated let id: UUID
+    public nonisolated let log: Log
+    private let matching: Matching
+    private let replies: [Reply]
+    private let scopesReads: Bool
+    private let boundsStatements: Bool
+    private let readOnlySetup: (any Error)?
+    private let hold: (@Sendable (String) async -> Void)?
+    private nonisolated let state = State()
+
+    /// - Parameters:
+    ///   - replies: tried in order; the first that matches answers.
+    ///   - log: shared with other connections to record their calls in one
+    ///     order.
+    ///   - scopesReads: `beginCatalogReads` opens a scope, as a connection
+    ///     that reads the catalog in one transaction does; otherwise it
+    ///     returns nil.
+    ///   - boundsStatements: `boundEachStatement` accepts the bound;
+    ///     otherwise it returns false and changes nothing.
+    ///   - readOnlySetup: thrown by `prepareReadOnly`, as a server that
+    ///     refuses the read-only mode makes a driver do.
+    ///   - hold: awaited with each statement after it is recorded and before
+    ///     it is answered, so a test can keep a statement running.
+    public init(
+        id: UUID = UUID(), matching: Matching = .exact, replies: [Reply] = [], log: Log = Log(),
+        scopesReads: Bool = false, boundsStatements: Bool = false, readOnlySetup: (any Error)? = nil,
+        hold: (@Sendable (String) async -> Void)? = nil
+    ) {
+        self.id = id
+        self.matching = matching
+        self.replies = replies
+        self.log = log
+        self.scopesReads = scopesReads
+        self.boundsStatements = boundsStatements
+        self.readOnlySetup = readOnlySetup
+        self.hold = hold
+    }
+
+    /// This connection's calls, in order.
+    public nonisolated var calls: [Call] { log.calls(on: id) }
+
+    /// The text of every statement this connection was given, in order.
+    public nonisolated var statements: [String] { calls.compactMap(\.sql) }
+
+    /// The bound `boundEachStatement` set, if it accepted one.
+    public nonisolated var statementBound: Duration? { state.statementBound }
+
+    public nonisolated var openedScopes: [CatalogReadScope] { state.openedScopes }
+
+    public nonisolated var endedScopes: [EndedScope] { state.endedScopes }
+
+    // MARK: DriverConnection
+
+    public nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
+        run(sql, entryPoint: .execute, timeout: nil, parameterCount: 0)
+    }
+
+    public nonisolated func cancelCurrentQuery() {}
+    public func setDatabase(_ name: String) async throws {}
+    public nonisolated var introspector: any Introspector { UnscriptedIntrospector() }
+    public func ping() async -> Bool { true }
+    public func close() async {}
+
+    // MARK: StatementBoundingConnection
+
+    public func boundEachStatement(by timeout: Duration) async -> Bool {
+        guard boundsStatements else { return false }
+        state.statementBound = timeout
+        return true
+    }
+
+    // MARK: ReadOnlyExecuting
+
+    public func prepareReadOnly() async throws {
+        log.append(Call(
+            connection: id, entryPoint: .prepareReadOnly, sql: nil, timeout: nil, parameterCount: 0,
+            scope: CatalogReadScope.current
+        ))
+        if let readOnlySetup { throw readOnlySetup }
+    }
+
+    public nonisolated func executeReadOnly(
+        _ sql: String, timeout: Duration
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        run(sql, entryPoint: .executeReadOnly, timeout: timeout, parameterCount: 0)
+    }
+
+    public nonisolated func executeReadOnly(
+        _ sql: String, parameters: [SQLParameter], timeout: Duration
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        run(sql, entryPoint: .executeReadOnly, timeout: timeout, parameterCount: parameters.count)
+    }
+
+    // MARK: CatalogReadScoping
+
+    public func beginCatalogReads() async throws -> CatalogReadScope? {
+        guard scopesReads else { return nil }
+        let scope = CatalogReadScope()
+        state.open(scope)
+        return scope
+    }
+
+    public func endCatalogReads(_ scope: CatalogReadScope, commit: Bool) async {
+        state.end(EndedScope(scope: scope, commit: commit))
+    }
+
+    // MARK: Running a statement
+
+    /// Records the call and answers it from a task the stream starts, as a
+    /// driver does. The scope is read inside that task, so a test of a
+    /// caller that relies on the task inheriting `CatalogReadScope.current`
+    /// sees what a driver would.
+    private nonisolated func run(
+        _ sql: String, entryPoint: EntryPoint, timeout: Duration?, parameterCount: Int
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        let bound = timeout ?? state.statementBound
+        return AsyncThrowingStream { continuation in
+            let work = Task {
+                self.log.append(Call(
+                    connection: self.id, entryPoint: entryPoint, sql: sql, timeout: bound,
+                    parameterCount: parameterCount, scope: CatalogReadScope.current
+                ))
+                if let hold = self.hold { await hold(sql) }
+                guard let reply = self.reply(to: sql) else {
+                    if self.matching == .exact {
+                        continuation.finish(throwing: Failure.unexpectedStatement(sql))
+                    } else {
+                        continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
+                        continuation.finish()
+                    }
+                    return
+                }
+                switch reply.outcome {
+                case .failure(let error):
+                    continuation.finish(throwing: error)
+                case .rows(let columns, let rows):
+                    continuation.yield(.columns(columns.map { ColumnMeta(name: $0, declaredType: "") }))
+                    continuation.yield(.rows(rows))
+                    continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
+                    continuation.finish()
+                case .complete:
+                    continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
+                    continuation.finish()
+                }
+            }
+            continuation.onTermination = { _ in work.cancel() }
+        }
+    }
+
+    private nonisolated func reply(to sql: String) -> Reply? {
+        switch matching {
+        case .exact:
+            let statement = Self.normalized(sql)
+            return replies.first { Self.normalized($0.match) == statement }
+        case .contains:
+            return replies.first { sql.contains($0.match) }
+        }
+    }
+
+    private static func normalized(_ sql: String) -> String {
+        sql.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+}
+
+/// Fails every read, so a test whose code introspects through a recorded
+/// connection fails that test instead of crashing the shared test process.
+private struct UnscriptedIntrospector: Introspector {
+    private var refusal: DriverError { .unsupported("RecordedConnection scripts statements, not introspection") }
+
+    func databases() async throws -> [DatabaseInfo] { throw refusal }
+    func objects(in database: String?) async throws -> [SchemaObject] { throw refusal }
+    func tableDetail(_ ref: TableRef) async throws -> TableDetail { throw refusal }
+    func tableStats(_ ref: TableRef) async throws -> TableStats { throw refusal }
+    func ddl(of object: SchemaObject) async throws -> String { throw refusal }
+}
