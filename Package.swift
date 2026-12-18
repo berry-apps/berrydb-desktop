@@ -71,9 +71,9 @@ let package = Package(
         // a release including it ships.
         //
         // This revision resolves its SSH transport, Wellz26/swift-nio-ssh,
-        // in "0.3.4" ..< "0.4.0". No manifest forbids an older 0.3.x, so the
-        // pin in Package.resolved is what keeps 0.3.8, the first release in
-        // that range with the fix for GHSA-998x-vgvp-xwpc (CVE-2026-43798):
+        // in "0.3.4" ..< "0.4.0". The swift-nio-ssh entry below raises that
+        // floor to 0.3.8, the first release in the range with the fix for
+        // GHSA-998x-vgvp-xwpc (CVE-2026-43798):
         // an out-of-bounds stack write through an oversized ECDSA signature,
         // which a malicious or intercepting server can send before its host
         // key is verified
@@ -82,6 +82,9 @@ let package = Package(
         // Do not widen that range to 0.4.x: the fork's 0.4.0 tag is older
         // than 0.3.8 and still carries the vulnerable code.
         .package(url: "https://github.com/quangtaned/Citadel.git", revision: "aef7eebf90860a6abca4580c31e85b88ab9ce832"),
+        // Same URL as Citadel's own requirement, so both name one package and
+        // no resolution can select a release without that fix.
+        .package(url: "https://github.com/Wellz26/swift-nio-ssh.git", "0.3.8" ..< "0.4.0"),
         // Sparkle auto-update — present in every ordinary build
         // (`swift build`/`swift test`/`swift run`), so `canImport(Sparkle)` in
         // AppUpdater.swift is true there, not only in a packaged release.
@@ -299,6 +302,8 @@ let package = Package(
                 "BerryAppGroup",
                 "BerryDriverKit",
                 .product(name: "Citadel", package: "Citadel"),
+                // KnownHosts and SSHTunnel import NIOSSH directly.
+                .product(name: "NIOSSH", package: "swift-nio-ssh"),
             ],
             path: "Packages/BerryTunnel/Sources"
         ),
