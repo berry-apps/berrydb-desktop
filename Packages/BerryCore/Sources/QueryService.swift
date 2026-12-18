@@ -93,6 +93,11 @@ public enum QueryService {
  // also honor the connection's history switch, not just the
         // per-call opt-out used by background harvesters.
         let shouldRecord = recordHistory && session.recordHistory
+        // Asked after every run on the session's own connection, failed runs
+        // included, because an error can end a transaction or leave one open
+        // without a keyword saying so. A run on another connection leaves
+        // nothing on this one, so it asks nothing.
+        let stateReporter = tracksSessionState ? session.connection as? any TransactionStateReporting : nil
  // Soft data-deletion confirms: skipped when the user turned
         // them off, or when the whole run was already confirmed in one summary
  // dialog. Production rules never downgrade.
@@ -129,6 +134,12 @@ public enum QueryService {
                     ))
                 }
 
+                func recordServerTransactionState() async {
+                    guard let stateReporter else { return }
+                    let serverState = await stateReporter.serverTransactionState()
+                    SessionStateTracker.shared.recordServerTransactionState(serverState, sessionID: sessionID)
+                }
+
                 if danger != .safe, let confirmer = dangerConfirmer {
                     guard await confirmer.confirm(danger, sql: sql) else {
                         report(.cancelled)
@@ -149,6 +160,7 @@ public enum QueryService {
                     if tracksSessionState {
                         SessionStateTracker.shared.recordSucceeded(sql, sessionID: sessionID)
                     }
+                    await recordServerTransactionState()
                     continuation.finish()
                 } catch let error as DriverError {
                     if case .cancelled = error {
@@ -156,9 +168,11 @@ public enum QueryService {
                     } else {
                         report(.failed, error: error.localizedDescription)
                     }
+                    await recordServerTransactionState()
                     continuation.finish(throwing: error)
                 } catch {
                     report(.failed, error: error.localizedDescription)
+                    await recordServerTransactionState()
                     continuation.finish(throwing: error)
                 }
             }

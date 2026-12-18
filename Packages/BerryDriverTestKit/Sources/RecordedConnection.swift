@@ -8,15 +8,18 @@ import Foundation
 /// that a statement went to one connection and never to another without a
 /// database server, which CI does not run.
 ///
-/// It conforms to the read-only, statement-bounding and catalog-read-scope
-/// contracts that callers look for with `as?`, so it cannot stand in for a
-/// connection without the read-only contract. It does not conform to
-/// `PartitionQuerying`, so a caller that requires partition queries treats
-/// it as a connection without them.
+/// It conforms to the read-only, statement-bounding, catalog-read-scope and
+/// transaction-state contracts that callers look for with `as?`, so it
+/// cannot stand in for a connection without the read-only contract. It
+/// does not conform to `PartitionQuerying`, so a caller that requires
+/// partition queries treats it as a connection without them.
 /// The read-only path works unless a test scripts a failure for it; the
 /// per-statement bound and the catalog read scope are off until a test
 /// scripts them, so by default they answer what a server without them does.
-public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting, CatalogReadScoping {
+/// The server transaction state is `.unknown` until a test reports another,
+/// so by default it changes nothing a caller has read from the statements.
+public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting, CatalogReadScoping,
+    TransactionStateReporting {
     /// How a statement is matched against a reply's text.
     public enum Matching: Sendable {
         /// The statement equals the reply's text once runs of whitespace are
@@ -133,6 +136,8 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         private var bound: Duration?
         private var opened: [CatalogReadScope] = []
         private var ended: [EndedScope] = []
+        private var transactionState = ServerTransactionState.unknown
+        private var transactionStateReads = 0
 
         var statementBound: Duration? {
             get { lock.withLock { bound } }
@@ -141,6 +146,20 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
 
         var openedScopes: [CatalogReadScope] { lock.withLock { opened } }
         var endedScopes: [EndedScope] { lock.withLock { ended } }
+
+        var serverTransactionState: ServerTransactionState {
+            get { lock.withLock { transactionState } }
+            set { lock.withLock { transactionState = newValue } }
+        }
+
+        var serverTransactionStateReads: Int { lock.withLock { transactionStateReads } }
+
+        func readServerTransactionState() -> ServerTransactionState {
+            lock.withLock {
+                transactionStateReads += 1
+                return transactionState
+            }
+        }
 
         func open(_ scope: CatalogReadScope) { lock.withLock { opened.append(scope) } }
         func end(_ scope: EndedScope) { lock.withLock { ended.append(scope) } }
@@ -197,6 +216,10 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
 
     public nonisolated var endedScopes: [EndedScope] { state.endedScopes }
 
+    /// How many times `serverTransactionState()` was asked. Counted apart
+    /// from `calls`, since asking runs no statement.
+    public nonisolated var serverTransactionStateReads: Int { state.serverTransactionStateReads }
+
     // MARK: DriverConnection
 
     public nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
@@ -250,6 +273,18 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
 
     public func endCatalogReads(_ scope: CatalogReadScope, commit: Bool) async {
         state.end(EndedScope(scope: scope, commit: commit))
+    }
+
+    // MARK: TransactionStateReporting
+
+    /// Sets what `serverTransactionState()` answers from now on, as a server
+    /// would report after the statements a test scripts.
+    public func reportServerTransactionState(_ serverState: ServerTransactionState) {
+        state.serverTransactionState = serverState
+    }
+
+    public func serverTransactionState() async -> ServerTransactionState {
+        state.readServerTransactionState()
     }
 
     // MARK: Running a statement

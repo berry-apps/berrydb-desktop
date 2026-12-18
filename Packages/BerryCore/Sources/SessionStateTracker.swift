@@ -1,3 +1,4 @@
+import BerryDriverKit
 import Foundation
 
 /// What a session's own connection holds that a second connection to the
@@ -7,10 +8,14 @@ import Foundation
 /// rows, or none, from what the user's next statement would read.
 ///
 /// Fed by `QueryService` with every statement that succeeded on a session's
-/// own connection. It reads only the statements' leading keywords, so it
-/// misses state made in other ways, such as a function that creates a
-/// temporary table; the read-only connection then reads without that state,
-/// which can make a statement see different rows but never lets it write.
+/// own connection. It reads the statements' leading keywords, so it misses
+/// state made in other ways, such as a function that creates a temporary
+/// table; the read-only connection then reads without that state, which can
+/// make a statement see different rows but never lets it write. Where the
+/// connection reports the server's transaction state
+/// (`TransactionStateReporting`), `QueryService` also records that after
+/// every run, failed runs included, and it wins over the keywords for the
+/// open transaction.
 public final class SessionStateTracker: @unchecked Sendable {
     public struct State: Sendable, Equatable {
         /// Lasts until the session closes.
@@ -79,6 +84,30 @@ public final class SessionStateTracker: @unchecked Sendable {
                 if state.isAutocommitOff { state.hasOpenTransaction = false }
                 state.isAutocommitOff = false
             }
+        }
+        states[sessionID] = state
+    }
+
+    /// Records what the server reported after a run on the session's own
+    /// connection, which wins over what the statements' keywords said: an
+    /// error can roll a transaction back, or a failed script can leave one
+    /// open, without a keyword saying so. `.none` clears only the open
+    /// transaction; autocommit stays off if it was, since the server opens
+    /// the next transaction as soon as one ends. `.unknown` changes nothing.
+    public func recordServerTransactionState(_ serverState: ServerTransactionState, sessionID: UUID) {
+        guard serverState != .unknown else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        // A session with nothing recorded already reads as no transaction.
+        if serverState == .none, states[sessionID] == nil { return }
+        var state = states[sessionID] ?? State()
+        switch serverState {
+        case .none:
+            state.hasOpenTransaction = false
+        case .open:
+            state.hasOpenTransaction = true
+        case .unknown:
+            return
         }
         states[sessionID] = state
     }
