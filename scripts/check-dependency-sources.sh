@@ -17,7 +17,9 @@
 #                        may not name `providers:`.
 #   .github              every `uses:` is a local workflow or a listed action
 #                        pinned by its full commit SHA, with the release tag in
-#                        a trailing comment (the form Dependabot updates).
+#                        a trailing comment (the form Dependabot updates). Each
+#                        file is also parsed as YAML (with Ruby's Psych), and a
+#                        `uses` key in any other form fails.
 #   deploy/requirements.txt
 #                        every requirement is a listed PyPI package; package
 #                        index options and URL requirements fail.
@@ -35,11 +37,13 @@ ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 [ -d "$ROOT" ] || { echo "check-dependency-sources: no such directory: $ROOT" >&2; exit 2; }
 
 exec python3 -I - "$ROOT" <<'PY'
+import collections
 import glob
 import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 
 root = sys.argv[1]
@@ -324,6 +328,65 @@ for entry in upstreams["github_actions"]:
     if entry.get("exception") is not None:
         fail(f"deploy/upstreams.json action '{name}': exceptions are not allowed for actions")
 
+# Every `uses` key in each file, as GitHub's YAML parser sees it: in a flow
+# mapping, as an explicit key, spelled with escapes or inside an anchor. Python
+# has no YAML parser in its standard library; Ruby's Psych is part of Ruby's.
+# The walk reads the syntax tree, so an alias is never expanded.
+YAML_USES = r"""
+require "yaml"
+require "json"
+def walk(node, found)
+  case node
+  when Psych::Nodes::Mapping
+    node.children.each_slice(2) do |key, value|
+      if key.is_a?(Psych::Nodes::Scalar) && key.value.downcase == "uses"
+        found << (value.is_a?(Psych::Nodes::Scalar) ? value.value : nil)
+      end
+      walk(key, found)
+      walk(value, found)
+    end
+  when Psych::Nodes::Alias
+  else
+    (node.children || []).each { |child| walk(child, found) }
+  end
+end
+result = {}
+ARGV.each do |path|
+  begin
+    stream = Psych.parse_stream(File.read(path))
+    if stream.children.size > 1
+      result[path] = { "error" => "holds #{stream.children.size} YAML documents; a workflow is one" }
+    else
+      found = []
+      walk(stream, found)
+      result[path] = { "uses" => found }
+    end
+  rescue Psych::Exception => error
+    result[path] = { "error" => "is not valid YAML (#{error.message})" }
+  end
+end
+puts JSON.generate(result)
+"""
+
+
+def yaml_uses(paths):
+    """{path: (list of uses values, None for a value that is not a string) or an error string}"""
+    environment = {key: value for key, value in os.environ.items() if key not in ("RUBYOPT", "RUBYLIB")}
+    try:
+        completed = subprocess.run(
+            ["ruby", "-e", YAML_USES, "--", *paths],
+            capture_output=True, text=True, timeout=120, env=environment,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"cannot run ruby to read the workflows as YAML ({error})"
+    if completed.returncode != 0:
+        return f"ruby could not read the workflows as YAML: {completed.stderr.strip()}"
+    try:
+        return json.loads(completed.stdout)
+    except ValueError:
+        return "ruby printed no readable result for the workflows"
+
+
 USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(.*)$")
 REFERENCE = re.compile(r"^([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)(/[^@\s]*)?@([^\s]+)$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -333,8 +396,13 @@ workflow_files = sorted(
     glob.glob(os.path.join(root, ".github", "workflows", "*.y*ml"))
     + glob.glob(os.path.join(root, ".github", "actions", "**", "action.y*ml"), recursive=True)
 )
+parsed_uses = yaml_uses(workflow_files) if workflow_files else {}
+if isinstance(parsed_uses, str):
+    fail(parsed_uses)
+    parsed_uses = {}
 for path in workflow_files:
     relative = os.path.relpath(path, root)
+    scanned = collections.Counter()
     with open(path, encoding="utf-8") as handle:
         for number, line in enumerate(handle, 1):
             match = USES.match(line)
@@ -349,6 +417,7 @@ for path in workflow_files:
                 reference, _, rest = value.partition(" ")
                 rest = rest.strip()
             where = f"{relative}:{number}"
+            scanned[reference] += 1
             if reference.startswith("./"):
                 continue
             parsed = REFERENCE.match(reference)
@@ -363,6 +432,23 @@ for path in workflow_files:
                 fail(f"{where}: uses: {reference} must be pinned by a full 40-character commit SHA")
             elif not VERSION_COMMENT.match(rest):
                 fail(f"{where}: uses: {reference} needs a version comment naming the release tag, e.g. '# v1.2.3'")
+    # Anything the parser sees that the line scan did not read is written in
+    # a form this check does not read, and fails.
+    result = parsed_uses.get(path)
+    if result is None:
+        if parsed_uses:
+            fail(f"{relative}: ruby returned no result for it")
+        continue
+    if "error" in result:
+        fail(f"{relative} {result['error']}")
+        continue
+    for value in result["uses"]:
+        if value is None:
+            fail(f"{relative}: a uses key whose value is not a plain string (an alias, list or mapping); write `uses: <owner>/<repo>@<commit SHA> # <tag>` on one line")
+        elif scanned[value] > 0:
+            scanned[value] -= 1
+        else:
+            fail(f"{relative}: uses: {value} is not written as a one-line block `uses:` entry; write `- uses: <owner>/<repo>@<commit SHA> # <tag>` so this check reads it")
 for name in actions:
     if name not in used_actions:
         fail(f"deploy/upstreams.json lists action '{name}', which no workflow uses; remove the entry")
