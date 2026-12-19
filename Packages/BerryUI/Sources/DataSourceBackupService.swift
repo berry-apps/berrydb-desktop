@@ -48,6 +48,9 @@ enum DataSourceBackupService {
         var entries: [Entry] = []
         for ref in refs {
             progress?(entries.count, total, ref.name)
+            // The name comes from the server, so only a sanitized copy names
+            // the file; the manifest keeps the real name for restore's
+            // database calls.
             let fileURL = bundleURL.appendingPathComponent("\(safeFileComponent(ref.name)).ndjson")
             FileManager.default.createFile(atPath: fileURL.path, contents: nil)
             let handle = try FileHandle(forWritingTo: fileURL)
@@ -121,18 +124,6 @@ enum DataSourceBackupService {
     }
 
     // MARK: - Helpers
-
-    /// A collection/table name is data from the connected server, not
-    /// trusted input — `appendingPathComponent` does not normalize `..`, so
-    /// a malicious/compromised server returning a name like
-    /// `"../../../Library/LaunchAgents/evil"` could otherwise make backup/
-    /// restore write or read outside the chosen bundle directory. Stripping
-    /// path separators collapses any such name to a single, harmless path
-    /// component — the manifest and DB operations still use the real,
-    /// unmodified name; only the on-disk filename is sanitized.
-    static func safeFileComponent(_ name: String) -> String {
-        name.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "\\", with: "_")
-    }
 
     /// Stream every document/point in a collection to `body`. Mongo streams a
     /// single `find({})`; Qdrant pages through `scroll`; Elasticsearch pages

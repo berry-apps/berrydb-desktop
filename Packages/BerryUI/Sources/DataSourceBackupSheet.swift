@@ -94,7 +94,11 @@ struct DataSourceBackupSheet: View {
 
     private func create() {
         let chosen = collections.filter { selected.contains($0) }
-        let url = directory.appendingPathComponent(name.trimmingCharacters(in: .whitespaces), isDirectory: true)
+        // The Name field is free text, prefilled with the connection name;
+        // a `/` or `..` in it would otherwise point outside the backups folder.
+        let url = directory.appendingPathComponent(
+            safeFileComponent(name.trimmingCharacters(in: .whitespaces)), isDirectory: true
+        )
         let stamp = ISO8601DateFormatter().string(from: Date())
         isRunning = true
         status = nil

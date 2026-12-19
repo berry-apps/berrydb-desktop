@@ -59,10 +59,15 @@ enum BackupsFolder {
         .sorted { $0.modified > $1.modified }
     }
 
-    private static func sanitize(_ key: String) -> String {
+    /// The key falls back to the connection's display name, which is free
+    /// text. The allowlist keeps `.`, so "." or ".." alone would name the
+    /// backups folder itself or the data folder; those map to "default" like
+    /// an empty key. Every other key keeps its existing mapping, so folders
+    /// created by earlier versions are still found.
+    static func sanitize(_ key: String) -> String {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
         let cleaned = key.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
         let string = String(cleaned)
-        return string.isEmpty ? "default" : string
+        return ["", ".", ".."].contains(string) ? "default" : string
     }
 }
