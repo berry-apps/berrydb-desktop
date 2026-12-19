@@ -103,6 +103,8 @@ MCP privilege check on PostgreSQL
 Mongo driver conformance
 Mongo family smoke
 Mongo replica-set conformance (v1)
+MySQL backslash literal reproduction
+MySQL backslash write paths reproduction
 MySQL bulk introspection
 MySQL driver conformance
 MySQL errors told apart by number
@@ -110,6 +112,8 @@ MySQL family smoke
 MySQL read-only connection
 MySQL rows read by position
 MySQL statements bounded one by one
+Plan harvester on SQL Server
+Postgres aborted transaction reproduction
 Postgres bulk introspection
 Postgres cancel target
 Postgres catalog read scopes
@@ -118,16 +122,20 @@ Postgres database switch
 Postgres driver conformance
 Postgres family smoke
 Postgres read-only connection
+Postgres Save for Replay reproduction
 Qdrant driver conformance
 Qdrant family smoke
 Redis driver conformance
 RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
+SQL Server bare BEGIN reproduction
 SQL Server bulk introspection
 SQL Server connection turn
 SQL Server driver conformance
 SQL Server family smoke
 SQL Server session smoke
+SQL Server statement reproduction
+SQL Server Unicode through FreeTDS
 SSH tunnel
 SSH tunnel byte probe
 Statistics on MySQL

@@ -674,10 +674,12 @@ let package = Package(
  // BerryDriverSQLite: the Query Analyzer plans EXPLAIN output
             // against an in-process SQLite database — deterministic, no Docker.
             // GRDB: the reader tests record the statements the store runs.
+            // BerryDriverSQLServer: the plan harvester runs on a real SQL
+            // Server session.
             dependencies: [
                 "BerryGraph", "BerryDriverKit", "BerryStore", "BerryCore",
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverSQLite",
-                "BerryDriverTestKit",
+                "BerryDriverTestKit", "BerryDriverSQLServer",
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Packages/BerryGraph/Tests"
@@ -695,11 +697,13 @@ let package = Package(
             // conformance suite here too, same pattern as Mongo/Qdrant above.
             // BerryLicense: the schema embedding consent rule takes a licence
             // status.
+            // BerryDriverPostgres: Save for Replay runs through the
+            // workspace on a real PostgreSQL server.
             dependencies: [
                 "BerryUI", "BerryCore", "BerryCredentials", "BerryStore", "BerryGraph", "BerryAI", "BerryLicense",
                 "BerryDriverKit", "BerryDriverSQLite", "BerryAppGroup",
                 "BerryDataSourceKit", "BerryDriverMongo", "BerryDriverQdrant", "BerryDriverTestKit",
-                "BerryKeyValueKit", "BerryDriverRedis",
+                "BerryKeyValueKit", "BerryDriverRedis", "BerryDriverPostgres",
             ],
             path: "Packages/BerryUI/Tests",
             // The tests that tell the two builds apart branch on APP_STORE
