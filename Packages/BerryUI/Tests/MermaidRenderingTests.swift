@@ -119,4 +119,19 @@ struct MermaidRenderingTests {
         #expect(await evaluate("!!document.querySelector('.mermaid svg')", in: webView) == "true")
         #expect(await evaluate("document.getElementById('escaped-marker') === null", in: webView) == "true")
     }
+
+    /// A Mermaid parse error quotes up to 20 characters of source on each
+    /// side of the failure point in its message (observed with 10.9.3 and
+    /// 11.17.2), and the page shows that message, so it must land as text:
+    /// as markup, a short tag in the source would become an element of the
+    /// page whatever `securityLevel` says.
+    @Test func parseErrorMessageIsShownAsText() async throws {
+        let (hosting, webView) = try await render("""
+        flowchart LR
+          A --> <img src="about:blank">
+        """)
+        _ = hosting
+        #expect(await evaluate("document.querySelector('.err').textContent.includes('<img')", in: webView) == "true")
+        #expect(await evaluate("document.querySelectorAll('img').length", in: webView) == "0")
+    }
 }

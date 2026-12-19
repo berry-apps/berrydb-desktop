@@ -303,7 +303,15 @@ private struct MermaidWebView: NSViewRepresentable {
           mermaid.initialize({ startOnLoad:false, theme:"\(isDark ? "dark" : "default")", securityLevel:"strict" });
           (async () => {
             try { await mermaid.run(); }
-            catch (e) { document.body.innerHTML = '<div class="err">'+ ((e && e.message) || e) +'</div>'; }
+            catch (e) {
+              // A parse error message quotes the diagram source around the
+              // failure point, so it is set as text: as HTML, a tag in the
+              // source would become part of the page.
+              const err = document.createElement('div');
+              err.className = 'err';
+              err.textContent = (e && e.message) || String(e);
+              document.body.replaceChildren(err);
+            }
             \(fitToWindowScript)
             if (window.mermaidSetZoom) window.mermaidSetZoom(zoomLevel);
             reportHeight();
