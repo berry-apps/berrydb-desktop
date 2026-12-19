@@ -6,9 +6,10 @@ import Testing
 
 @testable import BerryCore
 
-/// The four app paths that open a transaction with a plain `BEGIN`, run on a
+/// The six app paths that open a transaction with a plain `BEGIN`, run on a
 /// real SQL Server from `BERRYDB_TEST_SQLSERVER`: grid edits
-/// (`ChangeSet.apply`), table alterations (`TableAlteration.apply`), CSV
+/// (`ChangeSet.apply`), table alterations (`TableAlteration.apply`), table
+/// creation (`TableDesign.apply`), login creation (`UserDesign.apply`), CSV
 /// import (`CSVImporter.import`) and the editor's manual transaction
 /// (`TransactionController`).
 ///
@@ -148,6 +149,103 @@ struct SQLServerBareBeginReproductionTests {
             } matching: { SQLServerBareBegin.isSymptom($0) }
         } catch {
             thrown = error
+        }
+        await fixture.close()
+        if let thrown { throw thrown }
+    }
+
+    @Test func tableDesignApplyOpensATransaction() async throws {
+        let fixture = try await fixture()
+        let created = fixture.table + "_created"
+        let failing = fixture.table + "_failing"
+        var thrown: (any Error)?
+        do {
+            try await withKnownIssue("TableDesign.apply opens its transaction with a plain BEGIN") {
+                do {
+                    try await TableDesign(name: created, columns: [
+                        ColumnDesign(name: "id", type: "INT", isNullable: false, isPrimaryKey: true),
+                    ]).apply(on: fixture.session)
+                    print("SQLServerBareBeginReproductionTests TableDesign one table: applied")
+                } catch {
+                    print("SQLServerBareBeginReproductionTests TableDesign one table: \(error)")
+                    Issue.record("symptom: creating one table failed: \(error)")
+                }
+
+                // The index names a column the table does not have, so the
+                // design fails after its CREATE TABLE ran.
+                var failingError: (any Error)?
+                do {
+                    try await TableDesign(
+                        name: failing,
+                        columns: [ColumnDesign(name: "id", type: "INT", isNullable: false, isPrimaryKey: true)],
+                        indexes: [IndexDesign(name: failing + "_index", columns: ["berry_no_such_column"])]
+                    ).apply(on: fixture.session)
+                } catch {
+                    failingError = error
+                }
+                let left = try await SQLServerBareBegin.count(
+                    "SELECT COUNT(*) FROM sys.tables WHERE name = '\(failing)'", on: fixture.observer
+                )
+                print("SQLServerBareBeginReproductionTests TableDesign failing step: error \(failingError.map { "\($0)" } ?? "none"), tables left \(left)")
+                if left != 0 {
+                    Issue.record("symptom: the table created before the failing step stayed")
+                }
+            } matching: { SQLServerBareBegin.isSymptom($0) }
+        } catch {
+            thrown = error
+        }
+        for table in [created, failing] {
+            _ = try? await SQLServerBareBegin.rows("DROP TABLE IF EXISTS \(table)", on: fixture.observer)
+        }
+        await fixture.close()
+        if let thrown { throw thrown }
+    }
+
+    /// Creates two server logins with unique names and drops them after;
+    /// the login of `BERRYDB_TEST_SQLSERVER` needs ALTER ANY LOGIN.
+    @Test func userDesignApplyOpensATransaction() async throws {
+        let fixture = try await fixture()
+        let suffix = String(UUID().uuidString.prefix(8)).lowercased()
+        let created = "berry_login_\(suffix)"
+        let failing = "berry_login_failing_\(suffix)"
+        // Upper and lower case letters, digits and a symbol, which the
+        // server's password policy accepts.
+        let password = "Berry-\(UUID().uuidString)"
+        var thrown: (any Error)?
+        do {
+            try await withKnownIssue("UserDesign.apply opens its transaction with a plain BEGIN") {
+                do {
+                    try await UserDesign(username: created, password: password).apply(on: fixture.session)
+                    print("SQLServerBareBeginReproductionTests UserDesign one login: applied")
+                } catch {
+                    print("SQLServerBareBeginReproductionTests UserDesign one login: \(error)")
+                    Issue.record("symptom: creating one login failed: \(error)")
+                }
+
+                // The server role does not exist, so the design fails after
+                // its CREATE LOGIN ran.
+                var failingError: (any Error)?
+                do {
+                    try await UserDesign(
+                        username: failing, password: password,
+                        grants: [UserGrantDesign(privilege: "berry_no_such_role", database: "master")]
+                    ).apply(on: fixture.session)
+                } catch {
+                    failingError = error
+                }
+                let left = try await SQLServerBareBegin.count(
+                    "SELECT COUNT(*) FROM sys.server_principals WHERE name = '\(failing)'", on: fixture.observer
+                )
+                print("SQLServerBareBeginReproductionTests UserDesign failing step: error \(failingError.map { "\($0)" } ?? "none"), logins left \(left)")
+                if left != 0 {
+                    Issue.record("symptom: the login created before the failing step stayed")
+                }
+            } matching: { SQLServerBareBegin.isSymptom($0) }
+        } catch {
+            thrown = error
+        }
+        for login in [created, failing] {
+            _ = try? await SQLServerBareBegin.rows("IF SUSER_ID('\(login)') IS NOT NULL DROP LOGIN [\(login)]", on: fixture.observer)
         }
         await fixture.close()
         if let thrown { throw thrown }

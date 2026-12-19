@@ -14,7 +14,8 @@ import Testing
 ///
 /// The EXPLAIN prefix is why the driver reports no EXPLAIN capability, so the
 /// app no longer sends it. A plain `BEGIN` is still what grid edits, table
-/// alterations, CSV import and the editor's transaction toolbar send.
+/// alterations, table and login creation, CSV import and the editor's
+/// transaction toolbar send.
 ///
 /// `.serialized`: FreeTDS DB-Library's error and message handlers are
 /// process-global C function pointers, the reason `SQLServerConformanceTests`
