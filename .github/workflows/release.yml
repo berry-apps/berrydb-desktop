@@ -205,7 +205,9 @@ jobs:
 
       - name: "Check app size and runtime dependencies"
         # SKIP_BUILD=1 checks the bundle release.sh just signed, rather than
-        # building a different one.
+        # building a different one. This also fails when the embedded FreeTDS,
+        # OpenSSL, LZ4 or Zstd is not the release pinned in deploy/, and
+        # prints the versions it read into this log.
         run: SKIP_BUILD=1 sh scripts/check-size.sh
 
       - name: "Fetch the FreeTDS source for LGPL 6(a)/6(d)"

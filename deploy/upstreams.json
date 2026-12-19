@@ -244,6 +244,36 @@
       ]
     },
     {
+      "name": "OpenSSL (libssl, libcrypto)",
+      "upstream": "https://github.com/openssl/openssl",
+      "owner": "openssl",
+      "source": "Homebrew formula openssl@4: the copy FreeTDS's libsybdb links, which scripts/build-pg-tools.sh also builds libpq against.",
+      "pin": "deploy/openssl-version.txt, compared with the version string in the embedded libcrypto by scripts/check-bundled-library-versions.sh.",
+      "pin_files": [
+        "deploy/openssl-version.txt"
+      ]
+    },
+    {
+      "name": "LZ4 (liblz4)",
+      "upstream": "https://github.com/lz4/lz4",
+      "owner": "lz4",
+      "source": "Homebrew formula lz4, linked by pg_restore.",
+      "pin": "deploy/lz4-version.txt, compared with the embedded library's version by scripts/check-bundled-library-versions.sh.",
+      "pin_files": [
+        "deploy/lz4-version.txt"
+      ]
+    },
+    {
+      "name": "Zstandard (libzstd)",
+      "upstream": "https://github.com/meta/zstd",
+      "owner": "meta",
+      "source": "Homebrew formula zstd, linked by pg_restore.",
+      "pin": "deploy/zstd-version.txt, compared with the embedded library's version by scripts/check-bundled-library-versions.sh.",
+      "pin_files": [
+        "deploy/zstd-version.txt"
+      ]
+    },
+    {
       "name": "PostgreSQL client tools (libpq, psql, pg_restore)",
       "upstream": "https://git.postgresql.org/gitweb/?p=postgresql.git",
       "owner": "PostgreSQL Global Development Group",
