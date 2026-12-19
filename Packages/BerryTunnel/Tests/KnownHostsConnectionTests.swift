@@ -18,10 +18,13 @@ struct KnownHostsConnectionTests {
     }
 
     /// Opening the tunnel runs the handshake and authentication; no forwarded
-    /// connection is made, so the target is never contacted.
+    /// connection is made, so the target is never contacted. The transport
+    /// reports the connection up until the tunnel closes it.
     private func connect(_ store: KnownHostsStore) async throws {
         let tunnel = try await SSHTunnel.open(config, targetHost: "127.0.0.1", targetPort: 9, knownHosts: store)
+        #expect(tunnel.transport.isConnected)
         await tunnel.close()
+        #expect(!tunnel.transport.isConnected)
     }
 
     private func temporaryURL() -> URL {

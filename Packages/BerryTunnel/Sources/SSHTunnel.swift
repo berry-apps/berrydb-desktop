@@ -1,11 +1,7 @@
 import BerryDriverKit
-// Citadel's SSHClient predates strict concurrency; it is thread-safe in
-// practice (NIO event-loop bound) — treat its Sendable gaps as warnings.
-@preconcurrency import Citadel
 import Foundation
 import NIOCore
 import NIOPosix
-import NIOSSH
 
 /// Dev-only tracing, enabled with BERRYDB_TUNNEL_DEBUG=1.
 @inline(__always)
@@ -26,18 +22,20 @@ public enum SSHTunnelProgress: Sendable, Equatable {
     case unlockingKeyEnded
 }
 
-/// SSH tunnel: connects to a bastion via
-/// Citadel and exposes a local 127.0.0.1 port and a Unix domain socket; every
-/// accepted local connection is piped through an SSH direct-tcpip channel to
-/// the target host. The socket is for the drivers on SwiftNIO SSL, which
-/// would match a certificate's IP addresses against 127.0.0.1
+/// SSH tunnel: connects to a bastion through an `SSHTransport` and exposes
+/// a local 127.0.0.1 port and a Unix domain socket; every accepted local
+/// connection is piped through its own forwarded channel to the target
+/// host. The socket is for the drivers on SwiftNIO SSL, which would match a
+/// certificate's IP addresses against 127.0.0.1
 /// (`ConnectionConfig.tunnelSocketPath`); the port is for everything else.
+/// Both listeners sit in front of every engine, so drivers never depend on
+/// which engine `SSHTransportPolicy` chose.
 ///
 /// Host keys are pinned trust-on-first-use: the first
 /// key seen for a bastion is recorded; a later mismatch hard-fails the connect
 /// (`DriverError.sshHostKeyChanged`) as MITM protection.
 public final class SSHTunnel: Sendable {
-    private let client: SSHClient
+    let transport: any SSHTransport
     private let serverChannel: Channel
     private let socketChannel: Channel
     private let socketDirectory: String
@@ -47,8 +45,11 @@ public final class SSHTunnel: Sendable {
     /// The Unix domain socket that reaches the same target.
     public let localSocketPath: String
 
-    private init(client: SSHClient, serverChannel: Channel, localPort: Int, socketChannel: Channel, socketDirectory: String) {
-        self.client = client
+    private init(
+        transport: any SSHTransport, serverChannel: Channel, localPort: Int, socketChannel: Channel,
+        socketDirectory: String
+    ) {
+        self.transport = transport
         self.serverChannel = serverChannel
         self.localPort = localPort
         self.socketChannel = socketChannel
@@ -63,40 +64,23 @@ public final class SSHTunnel: Sendable {
         knownHosts: KnownHostsStore = .standard(),
         progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
     ) async throws -> SSHTunnel {
-        let validator = TOFUHostKeyValidator(store: knownHosts, host: ssh.host, port: ssh.port)
-        // Outside the `do` below, whose generic catch would turn a
-        // cancellation into a connection failure.
-        let authentication = try await authMethod(for: ssh, progress: progress)
-        let client: SSHClient
-        do {
-            client = try await SSHClient.connect(
-                host: ssh.host,
-                port: ssh.port,
-                authenticationMethod: authentication,
-                hostKeyValidator: .custom(validator),
-                reconnect: .never
-            )
-        } catch let error as DriverError {
-            throw error
-        } catch {
-            // A host-key mismatch surfaces as a generic handshake failure; turn
- // it into the precise, actionable error.
-            if let mismatch = validator.mismatch {
-                throw DriverError.sshHostKeyChanged(
-                    host: ssh.host, port: ssh.port,
-                    stored: mismatch.stored, presented: mismatch.presented
-                )
-            }
-            throw DriverError.connectionFailed("SSH: \(error)")
-        }
+        let hop = try await hop(for: ssh, knownHosts: knownHosts, progress: progress)
+        return try await open(
+            hop: hop, targetHost: targetHost, targetPort: targetPort, engine: SSHTransportPolicy.engine(for: hop))
+    }
+
+    static func open(
+        hop: SSHHop, targetHost: String, targetPort: Int, engine: any SSHTransportEngine
+    ) async throws -> SSHTunnel {
+        let transport = try await engine.connect(to: hop)
 
         // Local listeners on an ephemeral port and a Unix domain socket;
-        // each accepted connection gets its own direct-tcpip channel glued
-        // to it. The local glue attaches SYNCHRONOUSLY on accept (no
-        // autoRead games — early bytes are buffered by the SSH-side glue
-        // until its channel opens).
+        // each accepted connection gets its own forwarded channel glued to
+        // it. The local glue attaches synchronously on accept rather than
+        // gating reads during setup: bytes that arrive early are buffered by
+        // the remote glue until its channel opens.
         let forward: @Sendable (Channel) -> EventLoopFuture<Void> = { localChannel in
-            tunnelTrace("accepted local connection, opening direct-tcpip…")
+            tunnelTrace("accepted local connection, opening a forwarded channel…")
             let (localGlue, remoteGlue) = GlueHandler.matchedPair()
             localGlue.label = "local"
             remoteGlue.label = "ssh"
@@ -108,22 +92,12 @@ public final class SSHTunnel: Sendable {
 
             Task {
                 do {
-                    let originator = try SocketAddress(ipAddress: "127.0.0.1", port: 0)
-                    _ = try await client.createDirectTCPIPChannel(
-                        using: SSHChannelType.DirectTCPIP(
-                            targetHost: targetHost,
-                            targetPort: targetPort,
-                            originatorAddress: originator
-                        )
-                    ) { channel in
-                        // Citadel already installs its DataToBufferCodec on
-                        // direct-tcpip channels — the child speaks raw
-                        // ByteBuffer, so the glue attaches directly.
+                    try await transport.openChannel(targetHost: targetHost, targetPort: targetPort) { channel in
                         channel.pipeline.addHandler(remoteGlue)
                     }
-                    tunnelTrace("direct-tcpip open, glue complete")
+                    tunnelTrace("forwarded channel open, glue complete")
                 } catch {
-                    tunnelTrace("direct-tcpip FAILED: \(error)")
+                    tunnelTrace("forwarded channel FAILED: \(error)")
                     localChannel.close(promise: nil)
                 }
             }
@@ -137,12 +111,12 @@ public final class SSHTunnel: Sendable {
                 .childChannelInitializer(forward)
                 .bind(host: "127.0.0.1", port: 0).get()
         } catch {
-            try? await client.close()
+            await transport.close()
             throw DriverError.connectionFailed("SSH tunnel bind failed: \(error)")
         }
         guard let localPort = serverChannel.localAddress?.port else {
             try? await serverChannel.close()
-            try? await client.close()
+            await transport.close()
             throw DriverError.connectionFailed("SSH tunnel has no local port")
         }
         let socketDirectory: String
@@ -159,11 +133,11 @@ public final class SSHTunnel: Sendable {
             }
         } catch {
             try? await serverChannel.close()
-            try? await client.close()
+            await transport.close()
             throw DriverError.connectionFailed("SSH tunnel socket bind failed: \(error)")
         }
         return SSHTunnel(
-            client: client, serverChannel: serverChannel, localPort: localPort,
+            transport: transport, serverChannel: serverChannel, localPort: localPort,
             socketChannel: socketChannel, socketDirectory: socketDirectory
         )
     }
@@ -172,7 +146,7 @@ public final class SSHTunnel: Sendable {
         try? await serverChannel.close()
         try? await socketChannel.close()
         try? FileManager.default.removeItem(atPath: socketDirectory)
-        try? await client.close()
+        await transport.close()
     }
 
     /// A new directory only this user can enter, for the tunnel's socket,
@@ -197,21 +171,28 @@ public final class SSHTunnel: Sendable {
 
     // MARK: - Authentication
 
-    static func authMethod(
+    /// The server `ssh` names, with its credential. The key file is read and
+    /// decoded here, in this process, before any engine is chosen.
+    static func hop(
+        for ssh: SSHConfig, knownHosts: KnownHostsStore,
+        progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
+    ) async throws -> SSHHop {
+        SSHHop(
+            host: ssh.host, port: ssh.port, username: ssh.username,
+            credential: try await credential(for: ssh, progress: progress), knownHosts: knownHosts)
+    }
+
+    /// A configured private key wins over a password.
+    static func credential(
         for ssh: SSHConfig, progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
-    ) async throws -> SSHAuthenticationMethod {
+    ) async throws -> SSHCredential {
         if let keyPath = ssh.privateKeyPath, !keyPath.isEmpty {
-            let key = try await loadPrivateKey(atPath: keyPath, passphrase: ssh.keyPassphrase, progress: progress)
-            do {
-                return try CitadelPrivateKey(key).authenticationMethod(username: ssh.username)
-            } catch let error as SSHKeyError {
-                throw DriverError.connectionFailed("SSH: \(error.userMessage)")
-            }
+            return .privateKey(try await loadPrivateKey(atPath: keyPath, passphrase: ssh.keyPassphrase, progress: progress))
         }
         guard let password = ssh.password else {
             throw DriverError.connectionFailed("SSH: missing password or private key")
         }
-        return .passwordBased(username: ssh.username, password: password)
+        return .password(password)
     }
 
     /// Reads and decodes a private key file (OpenSSH format, or PKCS#1, SEC1
