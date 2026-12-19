@@ -40,16 +40,13 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
         .package(url: "https://github.com/vapor/postgres-nio.git", from: "1.21.0"),
-        // Forked from vapor/mysql-nio at tag 1.9.1 (7fa8530) with one
-        // change: `MySQLConnection.connect` takes `requireTLS`, and with it
-        // set the handshake fails with `MySQLError.secureConnectionRequired`
-        // before any packet is written when the server's greeting lacks
-        // CLIENT_SSL. Release 1.9.1 answers such a greeting with a plaintext
-        // login, and the pull request that added an option to require TLS
-        // was closed unmerged (https://github.com/vapor/mysql-nio/pull/134).
-        // Return to vapor/mysql-nio once a release can require TLS before
-        // the login.
-        .package(url: "https://github.com/quangtaned/mysql-nio.git", revision: "83334f57047109cd185c5daf4dd6685cc078dd69"),
+        // 1.10.0 is the first release whose `MySQLConnection.connect` takes
+        // `enforceTLS`: with it set, a server greeting that lacks CLIENT_SSL
+        // fails the handshake with `MySQLError.secureConnectionRequired`
+        // before the login is written
+        // (https://github.com/vapor/mysql-nio/pull/140). Earlier releases
+        // answer such a greeting with a plaintext login.
+        .package(url: "https://github.com/vapor/mysql-nio.git", from: "1.10.0"),
  // Redis/Valkey driver (KV-*). RediStack (the design
         // doc's original pick) is deprecated by the Swift Server Workgroup in
         // favor of this: https://forums.swift.org/t/deprecating-redistack-

@@ -124,7 +124,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
     /// The TLS configuration MySQLNIO gets for the profile, nil with TLS
     /// off. MySQLNIO asks for TLS only when the server's greeting offers it,
     /// so `prefer` and `require` send the same configuration; they differ in
-    /// the `requireTLS` argument `makeRawConnection` passes to
+    /// the `enforceTLS` argument `makeRawConnection` passes to
     /// `MySQLConnection.connect`, which stops the plaintext fallback.
     static func tlsConfiguration(for config: ConnectionConfig) throws -> TLSConfiguration? {
         switch config.tlsMode {
@@ -166,23 +166,23 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
             let address = try config.tunnelSocketPath.map { try SocketAddress(unixDomainSocketPath: $0) }
                 ?? SocketAddress.makeAddressResolvingHost(endpoint.host, port: endpoint.port)
             // `MySQLConnection.connect` must start on the event loop it is
-            // given. It calls `ClientBootstrap.connect(to:)` and adds the
-            // MySQL handlers in a `flatMap` on the result (mysql-nio 1.9.1,
-            // and the revision this package pins). Called from another
-            // thread, swift-nio 2.101.3 runs the channel setup and attaches
-            // that `flatMap` callback as two separate event-loop tasks. When
-            // the caller is preempted between them, the loop finishes the
-            // connect and reads the server's greeting into a pipeline that
-            // has no MySQL handlers yet, which discards it; the handlers then
-            // wait for a greeting that already came while the server waits
-            // for a login, and the connect never completes. Observed on
-            // GitHub's macOS runner and, under CPU load, in about 1 of 100
-            // processes running the TLS stub-server tests. On the loop, the setup
-            // runs inline and the callback is attached before the task ends,
-            // and activation only registers interest in reading, so no read
-            // can happen first. Remove this once a mysql-nio release, or the
-            // pinned revision, adds its handlers in the bootstrap's
-            // `channelInitializer`, as https://github.com/vapor/mysql-nio/pull/121 does.
+            // given. It calls `ClientBootstrap.connect(to:)` and adds the MySQL
+            // handlers in a `flatMap` on the result (mysql-nio 1.9.1 and
+            // 1.10.0). Called from another thread, swift-nio 2.101.3 runs the
+            // channel setup and attaches that `flatMap` callback as two
+            // separate event-loop tasks. When the caller is preempted between
+            // them, the loop finishes the connect and reads the server's
+            // greeting into a pipeline that has no MySQL handlers yet, which
+            // discards it; the handlers then wait for a greeting that already
+            // came while the server waits for a login, and the connect never
+            // completes. Observed on GitHub's macOS runner and, under CPU load,
+            // in about 1 of 100 processes running the TLS stub-server tests. On
+            // the loop, the setup runs inline and the callback is attached
+            // before the task ends, and activation only registers interest in
+            // reading, so no read can happen first. Remove this once a
+            // mysql-nio release adds its handlers in the bootstrap's
+            // `channelInitializer`, as
+            // https://github.com/vapor/mysql-nio/pull/121 does.
             let loop = MultiThreadedEventLoopGroup.singleton.next()
             let connection = try await loop.flatSubmit {
                 MySQLConnection.connect(
@@ -191,7 +191,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
                     database: config.database ?? "",
                     password: config.password,
                     tlsConfiguration: tls,
-                    requireTLS: requiresTLS(config.tlsMode),
+                    enforceTLS: requiresTLS(config.tlsMode),
                     serverHostname: endpoint.serverHostname,
                     logger: logger,
                     on: loop
@@ -208,19 +208,18 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
         }
     }
 
-    /// A second guard behind MySQLNIO's `requireTLS`: refuses a connection
+    /// A second guard behind MySQLNIO's `enforceTLS`: refuses a connection
     /// that finished its login without TLS when the profile's mode requires
-    /// it. Release 1.9.1 of vapor/mysql-nio has no such option and logs in
-    /// over plaintext when the server's greeting lacks CLIENT_SSL; the pull
-    /// request that added one was closed unmerged
-    /// (https://github.com/vapor/mysql-nio/pull/134), so the package pins a
-    /// fork that closes the connection before the login instead. This check
-    /// does not depend on that fork being correct: it reads the local
+    /// it. Two changes would bring back the plaintext login that MySQLNIO
+    /// otherwise falls back to, and both still compile: a call without the
+    /// `enforceTLS` argument, which selects the overload that defaults it
+    /// to false, and a nil TLS configuration for a mode that requires TLS,
+    /// since `enforceTLS` acts only when a configuration is given
+    /// (MySQLConnection.swift and MySQLConnectionHandler.swift, 1.10.0).
+    /// This check does not depend on MySQLNIO's handshake: it reads the local
     /// pipeline, where MySQLNIO adds `NIOSSLClientHandler` once TLS is
     /// negotiated, rather than asking the server, whose answer to a query
     /// such as `SHOW STATUS LIKE 'Ssl_cipher'` a hostile server can forge.
-    /// Remove it together with the fork, once a vapor/mysql-nio release can
-    /// require TLS before the login.
     static func requireTLS(on connection: MySQLConnection, config: ConnectionConfig) async throws {
         guard requiresTLS(config.tlsMode) else { return }
         do {

@@ -131,8 +131,9 @@ private final class SSLRequestHandler: ChannelInboundHandler, RemovableChannelHa
     }
 }
 
-/// Answers the client's first packet, its HandshakeResponse41, with OK,
-/// and closes the connection at the next one.
+/// Answers the client's HandshakeResponse41 with OK, and closes the
+/// connection at the next packet, or at a first packet too short to be a
+/// login.
 private final class LoginHandler: ChannelInboundHandler {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
@@ -158,7 +159,13 @@ private final class LoginHandler: ChannelInboundHandler {
             let length = Int(b0) | Int(b1) << 8 | Int(b2) << 16
             guard buffered.readableBytes >= 4 + length else { return }
             buffered.moveReaderIndex(forwardBy: 4 + length)
-            guard !loggedIn else {
+            // A HandshakeResponse41 carries at least 32 bytes before the
+            // user name: capability flags, maximum packet size, character
+            // set and 23 reserved bytes
+            // (https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_connection_phase_packets_protocol_handshake_response.html).
+            // A shorter first packet is no login: MySQLNIO 1.10.0 sends a
+            // 1-byte COM_QUIT when it refuses a greeting without TLS.
+            guard !loggedIn, length >= 32 else {
                 context.close(promise: nil)
                 return
             }
