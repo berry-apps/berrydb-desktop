@@ -290,6 +290,23 @@ D="$(make_sandbox)"
 printf '\nlet extra: [Package.Dependency] = [.package (path: "../Local")]\n' >> "$D/Package.swift"
 expect_fail "a package dependency spelled with a space before its arguments fails" "$D" "../Local"
 
+# `package` other than as `.package(` is allowed only as an argument label
+# (`package:`) and in `let package = Package(`; any other spelling could hide
+# a path or registry dependency.
+D="$(make_sandbox)"
+printf '\nlet extra: [Package.Dependency] = [.`package`(path: "../Local")]\n' >> "$D/Package.swift"
+expect_fail "a package dependency with a backtick-quoted name fails" "$D" "package"
+
+D="$(make_sandbox)"
+printf '\nlet extra: [Package.Dependency] = [./* x */package(path: "../Local")]\n' >> "$D/Package.swift"
+expect_fail "a package dependency with a comment after the dot fails" "$D" "package"
+
+# SwiftPM reads Package@swift-<version>.swift instead of Package.swift when one
+# matches the toolchain, and this check reads only Package.swift.
+D="$(make_sandbox)"
+cp "$D/Package.swift" "$D/Package@swift-6.0.swift"
+expect_fail "a version-specific manifest fails" "$D" "Package@swift-6.0.swift"
+
 # --- GitHub Actions ------------------------------------------------------------
 
 D="$(make_sandbox)"
