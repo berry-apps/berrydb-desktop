@@ -287,34 +287,35 @@ final class SupervisorProcess: @unchecked Sendable {
 
     func onExit(_ handler: @escaping @Sendable () -> Void) { ended.observe(handler) }
 
-    /// Polls until ssh's socket accepts a connection, the supervisor exits
-    /// or `timeout` passes. The probe is a real connection: ssh opens a
-    /// channel to the target for it, which the target sees open and close
-    /// without data.
+    /// Polls until ssh has created its forward socket, the supervisor exits
+    /// or `timeout` passes. ssh sets up `LocalForward` listeners in
+    /// `ssh_init_forwarding()`, called from `ssh_session2()` only after
+    /// `ssh_login()` has signed in (ssh.c of OpenSSH), so the socket's
+    /// existence already proves sign-in. Nothing connects to it: a probe
+    /// connection would make ssh open a channel to the target and drop it,
+    /// which a database logs as a failed connection and MySQL counts toward
+    /// `max_connect_errors`.
+    ///
+    /// `unix_listener()` in misc.c calls bind(), which creates the file, and
+    /// listen() right after it; the socket must be seen on two polls in a
+    /// row, so listen() has run before the first client connects.
     func waitUntilListening(onSocket path: String, timeout: Duration) async throws {
         let deadline = ContinuousClock.now + timeout
+        var seen = false
         while true {
             if let status = exitStatus { throw Failure.exited(status) }
-            if Self.accepts(path) { return }
+            if Self.isSocket(path) {
+                if seen { return }
+                seen = true
+            }
             guard ContinuousClock.now < deadline else { throw Failure.timedOut }
             try await Task.sleep(for: .milliseconds(50))
         }
     }
 
-    private static func accepts(_ path: String) -> Bool {
-        let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard descriptor >= 0 else { return false }
-        defer { close(descriptor) }
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return false }
-        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
-        return withUnsafePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
-            }
-        }
+    private static func isSocket(_ path: String) -> Bool {
+        var status = stat()
+        return lstat(path, &status) == 0 && status.st_mode & S_IFMT == S_IFSOCK
     }
 
     /// Closes the supervisor's input, which makes it end ssh and the agent

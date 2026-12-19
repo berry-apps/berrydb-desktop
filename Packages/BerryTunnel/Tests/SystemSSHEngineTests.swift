@@ -119,6 +119,48 @@ final class LocalSSHServer: @unchecked Sendable {
     }
 }
 
+/// A TCP server on 127.0.0.1 that counts the connections it accepts and
+/// greets each with one line.
+final class CountingTarget: @unchecked Sendable {
+    let port: Int
+    private let descriptor: Int32
+    private let lock = NSLock()
+    private var accepted = 0
+
+    init() throws {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        self.descriptor = descriptor
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(descriptor, $0, length) == 0 && getsockname(descriptor, $0, &length) == 0
+            }
+        }
+        guard bound, listen(descriptor, 8) == 0 else { throw DriverError.connectionFailed("target did not listen") }
+        port = Int(UInt16(bigEndian: address.sin_port))
+        let thread = Thread { [self] in
+            while true {
+                let client = accept(descriptor, nil, nil)
+                guard client >= 0 else { return }
+                lock.withLock { accepted += 1 }
+                _ = "target\n".withCString { write(client, $0, 7) }
+                close(client)
+            }
+        }
+        thread.start()
+    }
+
+    var connections: Int { lock.withLock { accepted } }
+
+    deinit {
+        shutdown(descriptor, SHUT_RDWR)
+        close(descriptor)
+    }
+}
+
 /// The system SSH engine end to end: the built supervisor, the real
 /// ssh-agent, ssh-add and ssh of /usr/bin, and a local sshd.
 @Suite("System SSH engine against a local sshd", .serialized)
@@ -182,6 +224,23 @@ struct SystemSSHEngineTests {
         #expect(
             try await greeting(server, knownHosts: makeIsolatedKnownHosts(), log: makeLog(server))
                 .hasPrefix("SSH-2.0-OpenSSH"))
+    }
+
+    /// Checking that ssh is ready must not open a connection to the
+    /// target: a database logs one that closes without data as an error,
+    /// and MySQL counts it toward `max_connect_errors`.
+    @Test func theTargetSeesNoConnectionBeforeTheFirstClient() async throws {
+        let server = try LocalSSHServer()
+        let target = try CountingTarget()
+        let tunnel = try await SSHTunnel.open(
+            hop: try server.hop(knownHosts: makeIsolatedKnownHosts()), targetHost: "127.0.0.1",
+            targetPort: target.port, engine: engine(log: makeLog(server)))
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(target.connections == 0)
+
+        #expect(try await readGreeting(port: tunnel.localPort) == "target")
+        #expect(target.connections == 1)
+        await tunnel.close()
     }
 
     @Test func aMatchingFingerprintPinConnectsAndGainsTheFullKey() async throws {
