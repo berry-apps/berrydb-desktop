@@ -130,6 +130,7 @@ SQL Server driver conformance
 SQL Server family smoke
 SQL Server session smoke
 SQL Server statement reproduction
+SQL Server Unicode through FreeTDS
 SSH tunnel
 SSH tunnel byte probe
 Statistics on MySQL
