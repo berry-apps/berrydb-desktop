@@ -94,7 +94,7 @@ A `v*` tag starts two workflows on the same commit:
 
 `app-store.yml` runs `deploy/app-store.sh <version> <build>`, which:
 
-1. builds the App Store variant (`BERRYDB_APP_STORE=1`, no Sparkle) with `swift build -c release` into `.build-app-store`, after stamping the helper's version as `release.sh` does. The script takes no build configuration: a debug build lets the app's MCP relay admit any local process;
+1. builds the App Store variant (`BERRYDB_APP_STORE=1`, no Sparkle) with `swift build -c release --force-resolved-versions` into `.build-app-store`, after stamping the helper's version as `release.sh` does. The script takes no build configuration: a debug build lets the app's MCP relay admit any local process;
 2. packages it with `scripts/make_app.sh release`, checks that the helper embeds the version, writes the build toolchain keys Xcode puts in an app's Info.plist (`DTXcode`, `DTXcodeBuild`, `DTSDKName`, `DTSDKBuild`, `DTPlatformName`, `DTPlatformVersion`, `DTPlatformBuild`, `DTCompiler`, `BuildMachineOSBuild`) from `xcodebuild -version`, `xcrun --sdk macosx` and `sw_vers` of the build machine, which App Store Connect validation reads and `make_app.sh` does not write, and runs `scripts/check-app-store-bundle.sh`;
 3. embeds the Mac App Store profile (`BERRYDB_APPSTORE_PROFILE`), signs with the Apple Distribution identity (`sign_app`), and runs `verify_app` and `verify_profile`, which for this build requires a Mac App Store distribution profile;
 4. runs `scripts/check-size.sh` on the signed bundle;
@@ -240,3 +240,14 @@ None of this has been tested against a real Page or app. The statements about Me
 6. **Confirm it is public.** After the first announcement, open the post on the Page in a browser where you are logged out of Facebook, such as a private window. If the post is not visible there, it is not public, whatever the workflow reported.
 
 The script's tests run with `python3 -m unittest deploy/test_announce_release.py` and never touch the network. To see what the next announcement would look like without posting anything: `GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=berry-apps/berrydb-desktop python3 deploy/announce-release.py --tag v1.0.8 --preview`, optionally with `--only telegram` or `--only facebook`.
+
+## 9. Third-Party Sources and Pins
+
+Every third-party input comes from its official upstream. [`deploy/upstreams.json`](upstreams.json) lists each one with its canonical upstream, the owner allowed to supply it and how it is pinned, and `scripts/check-dependency-sources.sh` fails CI when `Package.resolved`, `Package.swift`, a workflow's `uses:` line, `deploy/requirements.txt` or a vendored file names a source the file does not allow, or when the file lists something no longer used. A fork is allowed only as an exception bound to one package, with the condition that removes it; Citadel and its `swift-nio-ssh` are the only two, until the SSH transport moves to `apple/swift-nio-ssh`.
+
+- **Swift packages.** CI and both release pipelines build with `--force-resolved-versions`, so `Package.resolved` decides every version. Update it with `swift package update` (or a Dependabot pull request) and commit it.
+- **GitHub Actions.** Pinned by full commit SHA with the release tag in a comment. Dependabot updates both weekly.
+- **Libraries from Homebrew.** The release and App Store builds fail when the embedded library is not the pinned release, and print the versions they read: FreeTDS against `deploy/freetds-version.txt` (`scripts/check-size.sh`), OpenSSL, LZ4 and Zstd against `deploy/openssl-version.txt`, `deploy/lz4-version.txt` and `deploy/zstd-version.txt` (`scripts/check-bundled-library-versions.sh`). CI prints them without failing. When Homebrew moves one, review that release's notes and security advisories, then update the pin.
+- **FreeTDS source.** A FreeTDS update also needs a line in `deploy/freetds-source.sha256`: the SHA-256 of `https://www.freetds.org/files/stable/freetds-<version>.tar.bz2`, which must equal the `checksum` that `brew info --json=v2 freetds` reports. `scripts/fetch-freetds-source.sh` refuses the release's source download otherwise.
+- **PostgreSQL client tools.** Built from the source release and SHA-256 in `deploy/postgresql-version.txt` (`scripts/build-pg-tools.sh`).
+- **Vendored files.** sqlite-vec and Mermaid are copied unmodified from an upstream release; `deploy/upstreams.json` records where from and each file's SHA-256. Replace them only with files from an upstream release, and update the entry in the same change.
