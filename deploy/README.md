@@ -111,7 +111,7 @@ Running `deploy/app-store.sh` by hand needs the identities in the login keychain
 
 **Fallback — releasing by hand.** Still supported and unchanged, for when Actions is unavailable:
 
-The lock needs Python 3.11 or later: python-dateutil 4.0.0 declares `Requires-Python >=3.11`, and the other locked packages 3.10 or later. The `/usr/bin/python3` that Xcode and its Command Line Tools provide was 3.9.6 when this was checked, and on it pip finds no matching distribution for `boto3==1.45.5`; check `python3 --version`, and use Homebrew's `python3` when it is older.
+The lock needs Python 3.11 or later: python-dateutil 4.0.0 declares `Requires-Python >=3.11`, and boto3, botocore, s3transfer and urllib3 at their locked versions declare `>=3.10`. The `/usr/bin/python3` that Xcode and its Command Line Tools provide was 3.9.6 when this was checked, and on it pip finds no matching distribution for `boto3==1.45.5`; check `python3 --version`, and use Homebrew's `python3` when it is older.
 
 ```sh
 # One-time. A venv, not a global install: a Homebrew-managed python3 refuses
