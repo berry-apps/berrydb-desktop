@@ -32,8 +32,13 @@ env:
   DOMAIN: db.berryhub.app
 
 jobs:
+  assets:
+    name: "Check third-party assets"
+    uses: ./.github/workflows/webapp-assets.yml
+
   deploy:
     name: "Build, Sync Version & Deploy WebApp"
+    needs: assets
     if: github.repository == 'berry-apps/berrydb-desktop'
     runs-on: [self-hosted, berrydb]
     timeout-minutes: 10
@@ -95,6 +100,12 @@ jobs:
 
       - name: "Test version resolution"
         run: bash webapp/deploy/test-deploy-version.sh
+
+      - name: "Test third-party assets"
+        # The checks that need no Node.js, against the exact checkout about to
+        # be deployed: recorded sha256 of every vendored file, no other origin,
+        # and every local reference resolving after deploy.sh runs.
+        run: bash webapp/deploy/test-third-party-assets.sh
 
       - name: "Deploy WebApp to Production Slot"
         run: |

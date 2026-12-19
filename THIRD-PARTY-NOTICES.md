@@ -137,3 +137,44 @@ Full text: [https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/
 - **Copyright:** (c) 2013 Ted Unangst (`bcrypt_pbkdf.c`); (c) 1997 Niels Provos (`blowfish.c`, `blf.h`)
 - **Project URL:** [https://github.com/openssh/openssh-portable](https://github.com/openssh/openssh-portable)
 - **Notice:** Three files from `openbsd-compat/` are vendored unmodified in `Packages/BerryTunnel/Sources/CBcryptPBKDF` to derive the key of passphrase-protected OpenSSH private keys. Their SHA-256 digests are recorded in that directory's `README.md` and checked by `VendoredBcryptTests`. Licence text, also shipped in the app bundle: [`deploy/third-party-notices/LICENSE-OpenSSH-bcrypt.txt`](deploy/third-party-notices/LICENSE-OpenSSH-bcrypt.txt).
+
+---
+
+## Website (db.berryhub.app)
+
+These files ship only with the website in `webapp/`, not with the BerryDB app. Each one is served from the site itself; nothing is loaded from another origin. [`webapp/deploy/third-party-assets.tsv`](webapp/deploy/third-party-assets.tsv) records the version, official source, sha256 and upstream integrity check of every one of them, and `webapp/deploy/test-third-party-assets.sh` fails the deploy if a served file differs from that record.
+
+### 20. Tailwind CSS
+- **Version:** 3.4.17
+- **License:** MIT License
+- **Copyright:** (c) Tailwind Labs, Inc.
+- **Project URL:** [https://github.com/tailwindlabs/tailwindcss](https://github.com/tailwindlabs/tailwindcss)
+- **Notice:** The site stylesheet `webapp/public/css/site.*.css` is compiled by Tailwind CSS (with Autoprefixer, MIT, as a build tool only) from the npm package pinned in `webapp/deploy/package-lock.json`, and contains Tailwind's base styles and utilities. Licence text: [`webapp/public/vendor/tailwindcss/3.4.17/LICENSE`](webapp/public/vendor/tailwindcss/3.4.17/LICENSE).
+
+### 21. GSAP and ScrollTrigger
+- **Version:** 3.12.5
+- **License:** GSAP Standard "No Charge" License, [https://gsap.com/standard-license](https://gsap.com/standard-license). **Not open source, and not covered by this repository's Apache-2.0 licence.** Its grant covers using, reproducing and displaying GSAP on any website, and forbids removing or altering its proprietary notices, so the copyright notice at the top of each file stays as published.
+- **Copyright:** (c) 2024 GreenSock, as stated in each file's header. The licence page now names Webflow, Inc. as the owner.
+- **Project URL:** [https://gsap.com](https://gsap.com)
+- **Notice:** `webapp/public/vendor/gsap/3.12.5/gsap.min.js` and `ScrollTrigger.min.js`, copied unmodified from the npm package `gsap@3.12.5` pinned in `webapp/deploy/package-lock.json`, animate the home page.
+
+### 22. Inter
+- **Version:** 4.1
+- **License:** SIL Open Font License 1.1
+- **Copyright:** (c) 2016 The Inter Project Authors
+- **Project URL:** [https://github.com/rsms/inter](https://github.com/rsms/inter)
+- **Notice:** `webapp/public/fonts/inter-4.1/` holds subsets of `InterVariable.woff2` from the v4.1 tag, with the optical-size axis fixed at its default, built by `webapp/deploy/build-fonts.py`. Licence text: [`webapp/public/fonts/inter-4.1/LICENSE.txt`](webapp/public/fonts/inter-4.1/LICENSE.txt).
+
+### 23. JetBrains Mono
+- **Version:** 2.304
+- **License:** SIL Open Font License 1.1
+- **Copyright:** (c) 2020 The JetBrains Mono Project Authors
+- **Project URL:** [https://github.com/JetBrains/JetBrainsMono](https://github.com/JetBrains/JetBrainsMono)
+- **Notice:** `webapp/public/fonts/jetbrains-mono-2.304/` holds subsets of `JetBrainsMono[wght].ttf` from the v2.304 tag, built by `webapp/deploy/build-fonts.py`. Licence text: [`webapp/public/fonts/jetbrains-mono-2.304/OFL.txt`](webapp/public/fonts/jetbrains-mono-2.304/OFL.txt).
+
+### 24. Plus Jakarta Sans
+- **Version:** 2.7.1
+- **License:** SIL Open Font License 1.1
+- **Copyright:** (c) 2020 The Plus Jakarta Sans Project Authors
+- **Project URL:** [https://github.com/tokotype/PlusJakartaSans](https://github.com/tokotype/PlusJakartaSans)
+- **Notice:** `webapp/public/fonts/plus-jakarta-sans-2.7.1/` holds subsets of `PlusJakartaSans[wght].ttf` from the 2.7.1 tag, built by `webapp/deploy/build-fonts.py`. Licence text: [`webapp/public/fonts/plus-jakarta-sans-2.7.1/OFL.txt`](webapp/public/fonts/plus-jakarta-sans-2.7.1/OFL.txt).

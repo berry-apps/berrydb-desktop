@@ -1,0 +1,17 @@
+{
+  "name": "berrydb-webapp-assets",
+  "private": true,
+  "description": "Builds the website stylesheet and copies the vendored scripts. Not deployed: deploy.sh excludes webapp/deploy/.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "node build-assets.mjs",
+    "test": "bash test-third-party-assets.sh --rebuild"
+  },
+  "devDependencies": {
+    "autoprefixer": "10.7.1",
+    "gsap": "3.12.5",
+    "postcss": "8.5.34",
+    "tailwindcss": "3.4.17"
+  }
+}

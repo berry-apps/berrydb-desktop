@@ -1,0 +1,45 @@
+name: WebApp Assets
+
+# Checks the website's self-hosted third-party files: nothing loads from
+# another origin, every vendored file has the sha256 recorded in
+# webapp/deploy/third-party-assets.tsv, every npm package was published by the
+# registry with a valid signature, and the committed stylesheet is exactly what
+# the pinned Tailwind compiles from the pages. Runs on pull requests and before
+# every website deploy (deploy-webapp.yml calls it), on a GitHub-hosted runner,
+# so the deploy runner needs no Node.js.
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "webapp/**"
+      - ".github/workflows/webapp-assets.yml"
+      - ".github/workflows/deploy-webapp.yml"
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  assets:
+    name: "Check third-party assets"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: "Checkout source"
+        uses: actions/checkout@v7
+
+      - name: "Install the pinned build tools"
+        working-directory: webapp/deploy
+        # webapp/deploy/.npmrc sets ignore-scripts, so no package runs code at
+        # install time. npm ci refuses a lockfile that disagrees with
+        # package.json and checks every tarball against its sha512.
+        run: |
+          node --version
+          npm ci
+          npm audit signatures
+
+      - name: "Check and rebuild the assets"
+        run: bash webapp/deploy/test-third-party-assets.sh --rebuild

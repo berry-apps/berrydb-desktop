@@ -71,29 +71,10 @@
   }
   </script>
 
-  <!-- Typography -->
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
-
-  <!-- Tailwind CSS CDN & GSAP 3 Choreography -->
-  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
-            display: ['"Plus Jakarta Sans"', '-apple-system', 'sans-serif'],
-            mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
-          }
-        }
-      }
-    };
-  </script>
-  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/ScrollTrigger.min.js"></script>
+  <!-- GSAP and ScrollTrigger, served from public/vendor/ by
+       webapp/deploy/build-assets.mjs. -->
+  <script src="public/vendor/gsap/3.12.5/gsap.min.js"></script>
+  <script src="public/vendor/gsap/3.12.5/ScrollTrigger.min.js"></script>
 
   <style>
     /* Machined Titanium & Single-Hue Optical Cobalt Three-Layer Tokens */
@@ -367,6 +348,11 @@
 
     section[id] { scroll-margin-top: 5.5rem; }
   </style>
+  <!-- Fonts and Tailwind utilities, compiled ahead of time by
+       webapp/deploy/build-assets.mjs. Linked after the inline style so that
+       utilities win ties with it, as they did when Tailwind's in-browser
+       compiler appended its style element to the end of the head. -->
+  <link rel="stylesheet" href="public/css/site.ccf0913b0aa82dce.css" />
 </head>
 <body class="antialiased selection:bg-blue-600 selection:text-white">
 
