@@ -19,6 +19,16 @@ struct SSHHop: Sendable {
     let knownHosts: KnownHostsStore
 }
 
+/// The host and port behind the hop that every channel of a transport
+/// reaches. One tunnel forwards to one target, so an engine learns it when
+/// it connects: an engine that runs `ssh -L` must name the target when the
+/// process starts, and failing to set up that forward has to fail the
+/// connect, as a refused key or a changed host key does.
+struct SSHForwardTarget: Sendable, Equatable {
+    let host: String
+    let port: Int
+}
+
 /// An SSH connection that forwards TCP connections to targets behind it.
 ///
 /// `SSHTunnel` owns the local listeners and puts them in front of whatever
@@ -26,8 +36,8 @@ struct SSHHop: Sendable {
 /// Unix socket. Each accepted local connection asks the transport for one
 /// forwarded channel.
 protocol SSHTransport: AnyObject, Sendable {
-    /// Opens one connection to `targetHost:targetPort` and runs
-    /// `initializer` on its channel before any byte from the target is
+    /// Opens one connection to the target the transport was connected for
+    /// and runs `initializer` on its channel before any byte from the target is
     /// read, so a target that speaks first loses nothing. The channel reads
     /// and writes raw `ByteBuffer`s and reports the target's end of input as
     /// `ChannelEvent.inputClosed`, which `GlueHandler` passes on.
@@ -36,11 +46,7 @@ protocol SSHTransport: AnyObject, Sendable {
     /// engine that runs another program can return a socket channel
     /// connected to the local endpoint that program forwards from; the
     /// contract is the same.
-    func openChannel(
-        targetHost: String,
-        targetPort: Int,
-        initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>
-    ) async throws
+    func openChannel(initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws
 
     /// Whether the SSH connection is still up. Reading it sends nothing to
     /// the server.
@@ -52,9 +58,10 @@ protocol SSHTransport: AnyObject, Sendable {
 /// Connects transports of one kind.
 protocol SSHTransportEngine: Sendable {
     /// Connects and signs in to `hop`, checking its host key against
-    /// `hop.knownHosts`. Throws `DriverError`: `sshHostKeyChanged` when the
-    /// key differs from the pinned one, `connectionFailed` otherwise.
-    func connect(to hop: SSHHop) async throws -> any SSHTransport
+    /// `hop.knownHosts`, for channels to `target`. Throws `DriverError`:
+    /// `sshHostKeyChanged` when the key differs from the pinned one,
+    /// `connectionFailed` otherwise.
+    func connect(to hop: SSHHop, forwardingTo target: SSHForwardTarget) async throws -> any SSHTransport
 }
 
 /// Chooses the engine for a hop. Every hop runs on the Citadel engine.

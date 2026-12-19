@@ -8,7 +8,9 @@ import NIOSSH
 
 /// Connects through Citadel, in this process.
 struct CitadelTransportEngine: SSHTransportEngine {
-    func connect(to hop: SSHHop) async throws -> any SSHTransport {
+    /// Citadel asks the server for the target in each direct-tcpip channel
+    /// open, so the target is kept for `openChannel` and not used here.
+    func connect(to hop: SSHHop, forwardingTo target: SSHForwardTarget) async throws -> any SSHTransport {
         let validator = TOFUHostKeyValidator(store: hop.knownHosts, host: hop.host, port: hop.port)
         let authentication = try Self.authenticationMethod(username: hop.username, credential: hop.credential)
         do {
@@ -19,7 +21,7 @@ struct CitadelTransportEngine: SSHTransportEngine {
                 hostKeyValidator: .custom(validator),
                 reconnect: .never
             )
-            return CitadelTransport(client: client)
+            return CitadelTransport(client: client, target: target)
         } catch {
             throw Self.connectError(error, host: hop.host, port: hop.port, hostKeyMismatch: validator.mismatch)
         }
@@ -55,26 +57,24 @@ struct CitadelTransportEngine: SSHTransportEngine {
 
 final class CitadelTransport: SSHTransport {
     private let client: SSHClient
+    private let target: SSHForwardTarget
 
-    init(client: SSHClient) {
+    init(client: SSHClient, target: SSHForwardTarget) {
         self.client = client
+        self.target = target
     }
 
     var isConnected: Bool { client.isConnected }
 
-    func openChannel(
-        targetHost: String,
-        targetPort: Int,
-        initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>
-    ) async throws {
+    func openChannel(initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws {
         let originator = try SocketAddress(ipAddress: "127.0.0.1", port: 0)
         // Citadel adds its DataToBufferCodec to a direct-tcpip channel before
         // running `initializer` (`createDirectTCPIPChannel` at the pinned
         // revision aef7eebf), so the channel already carries raw ByteBuffers.
         _ = try await client.createDirectTCPIPChannel(
             using: SSHChannelType.DirectTCPIP(
-                targetHost: targetHost,
-                targetPort: targetPort,
+                targetHost: target.host,
+                targetPort: target.port,
                 originatorAddress: originator
             ),
             initialize: initializer

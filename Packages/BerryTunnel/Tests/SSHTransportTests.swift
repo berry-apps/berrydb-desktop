@@ -14,7 +14,7 @@ import Testing
 private final class LocalEndpointTransport: SSHTransport, @unchecked Sendable {
     let endpointPort: Int
     let failsToOpen: Bool
-    private let state = NIOLockedValueBox((closes: 0, connected: true, targets: [String]()))
+    private let state = NIOLockedValueBox((closes: 0, connected: true, opens: 0))
 
     init(endpointPort: Int, failsToOpen: Bool = false) {
         self.endpointPort = endpointPort
@@ -22,14 +22,11 @@ private final class LocalEndpointTransport: SSHTransport, @unchecked Sendable {
     }
 
     var closeCount: Int { state.withLockedValue { $0.closes } }
-    var targets: [String] { state.withLockedValue { $0.targets } }
+    var openCount: Int { state.withLockedValue { $0.opens } }
     var isConnected: Bool { state.withLockedValue { $0.connected } }
 
-    func openChannel(
-        targetHost: String, targetPort: Int,
-        initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>
-    ) async throws {
-        state.withLockedValue { $0.targets.append("\(targetHost):\(targetPort)") }
+    func openChannel(initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws {
+        state.withLockedValue { $0.opens += 1 }
         if failsToOpen { throw DriverError.connectionFailed("test transport refuses to open") }
         _ = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .channelInitializer(initializer)
@@ -47,10 +44,12 @@ private final class LocalEndpointTransport: SSHTransport, @unchecked Sendable {
 private struct FakeEngine: SSHTransportEngine {
     let transport: LocalEndpointTransport?
     var error: (any Error)?
-    let hops = NIOLockedValueBox([String]())
+    let connects = NIOLockedValueBox([String]())
 
-    func connect(to hop: SSHHop) async throws -> any SSHTransport {
-        hops.withLockedValue { $0.append("\(hop.username)@\(hop.host):\(hop.port)") }
+    func connect(to hop: SSHHop, forwardingTo target: SSHForwardTarget) async throws -> any SSHTransport {
+        connects.withLockedValue {
+            $0.append("\(hop.username)@\(hop.host):\(hop.port) -> \(target.host):\(target.port)")
+        }
         if let error { throw error }
         return transport!
     }
@@ -158,8 +157,8 @@ struct SSHTransportTests {
             with: try SocketAddress(unixDomainSocketPath: tunnel.localSocketPath), send: "pong", expected: 4)
         #expect(viaPort == "ping")
         #expect(viaSocket == "pong")
-        #expect(engine.hops.withLockedValue { $0 } == ["deploy@bastion.example:2222"])
-        #expect(transport.targets == ["db.internal:5432", "db.internal:5432"])
+        #expect(engine.connects.withLockedValue { $0 } == ["deploy@bastion.example:2222 -> db.internal:5432"])
+        #expect(transport.openCount == 2)
 
         await tunnel.close()
         try await target.close()
@@ -189,7 +188,7 @@ struct SSHTransportTests {
         let received = try await exchange(
             with: try SocketAddress(ipAddress: "127.0.0.1", port: tunnel.localPort), send: "ping", expected: 1)
         #expect(received.isEmpty)
-        #expect(transport.targets == ["db.internal:5432"])
+        #expect(transport.openCount == 1)
 
         await tunnel.close()
     }

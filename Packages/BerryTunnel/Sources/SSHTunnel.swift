@@ -72,7 +72,8 @@ public final class SSHTunnel: Sendable {
     static func open(
         hop: SSHHop, targetHost: String, targetPort: Int, engine: any SSHTransportEngine
     ) async throws -> SSHTunnel {
-        let transport = try await engine.connect(to: hop)
+        let transport = try await engine.connect(
+            to: hop, forwardingTo: SSHForwardTarget(host: targetHost, port: targetPort))
 
         // Local listeners on an ephemeral port and a Unix domain socket;
         // each accepted connection gets its own forwarded channel glued to
@@ -92,7 +93,7 @@ public final class SSHTunnel: Sendable {
 
             Task {
                 do {
-                    try await transport.openChannel(targetHost: targetHost, targetPort: targetPort) { channel in
+                    try await transport.openChannel { channel in
                         channel.pipeline.addHandler(remoteGlue)
                     }
                     tunnelTrace("forwarded channel open, glue complete")
