@@ -86,9 +86,10 @@ public enum FilterBuilder {
     /// read as itself in every dialect and `sql_mode`, and none of the
     /// engines treats it as a wildcard. PostgreSQL
     /// (https://www.postgresql.org/docs/current/functions-matching.html#FUNCTIONS-LIKE),
-    /// SQLite (https://www.sqlite.org/lang_expr.html#like), SQL Server
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/like-transact-sql)
-    /// and MySQL accept the clause.
+    /// SQLite (https://www.sqlite.org/lang_expr.html#like), MySQL and SQL
+    /// Server accept the clause. Azure Synapse Analytics does not
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/like-transact-sql),
+    /// so `contains` and `startsWith` fail there with the server's error.
     static let likeEscape: Unicode.Scalar = "!"
 
     /// `value` with the escape character and each of the dialect's
