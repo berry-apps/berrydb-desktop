@@ -286,15 +286,25 @@ struct MermaidWebView: NSViewRepresentable {
                 if (el) el.style.transform = 'scale(' + z + ')';
               };
             """
-        // Runs once, right after the SVG is rendered at its native size
-        // (`svgStyle` above), before any zoom is applied — so this measures
-        // real content size, not an already-scaled one. Only ever zooms OUT
-        // to fit a large diagram; a diagram smaller than the viewport keeps
-        // the caller-provided initial `zoom` (typically 100%) instead of
-        // being force-enlarged.
+        // Runs once, right after the SVG is rendered, before any zoom is
+        // applied. It first pins the SVG to its native size: Mermaid emits
+        // `width="100%"`, which inside the absolutely positioned `.mermaid`
+        // resolves against a shrink-to-fit box and came out at about half
+        // the pane whatever the diagram's size (observed with Mermaid
+        // 10.9.3 and 11.17.2), so a wide diagram was squeezed and never
+        // measured as too wide. The viewBox is the size Mermaid laid the
+        // diagram out at. Then it only ever zooms OUT to fit a large
+        // diagram; a diagram smaller than the viewport keeps the
+        // caller-provided initial `zoom` (typically 100%) instead of being
+        // force-enlarged.
         let fitToWindowScript = zoomable ? """
             {
               const svg = el.querySelector('svg');
+              const box = svg && svg.viewBox && svg.viewBox.baseVal;
+              if (box && box.width > 0 && box.height > 0) {
+                svg.setAttribute('width', box.width);
+                svg.setAttribute('height', box.height);
+              }
               if (svg) {
                 const rect = svg.getBoundingClientRect();
                 if (rect.width > 0 && rect.height > 0) {

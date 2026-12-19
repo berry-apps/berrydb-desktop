@@ -119,6 +119,49 @@ struct MermaidRenderingTests {
         #expect(await evaluate("!!document.querySelector('.err')", in: webView) == "false")
     }
 
+    /// The tab draws the diagram at its native size and zooms out once so a
+    /// large one fits the pane. The SVG Mermaid emits has `width="100%"`,
+    /// which inside the tab's absolutely positioned container resolved to
+    /// half the pane (observed with 10.9.3 and 11.17.2): a 14-node chain
+    /// measured about 250 px in a 500 px pane, so the fit never zoomed out
+    /// and the diagram stayed squeezed into half the pane.
+    @Test(arguments: [("LR", true), ("TD", false)])
+    func tabFitsALargeDiagramToThePane(direction: String, isWide: Bool) async throws {
+        let chain = (0..<14).map { "N\($0)[Table \($0)]" }.joined(separator: " --> ")
+        let (hosting, webView) = try await render(
+            TabHarness(source: "flowchart \(direction)\n  \(chain)"), size: NSSize(width: 500, height: 300)
+        )
+        _ = hosting
+        let svg = "document.querySelector('.mermaid svg')"
+        #expect(await evaluate("zoomLevel < 1", in: webView) == "true")
+        // Native size: the laid-out width before the zoom transform matches
+        // the diagram's own viewBox.
+        #expect(await evaluate(
+            "Math.abs(\(svg).getBoundingClientRect().width / zoomLevel - \(svg).viewBox.baseVal.width) < 2", in: webView
+        ) == "true")
+        // After the zoom the diagram fills the pane along its long side
+        // without overflowing it.
+        let (extent, viewport) = isWide ? ("width", "innerWidth") : ("height", "innerHeight")
+        #expect(await evaluate(
+            "\(svg).getBoundingClientRect().\(extent) <= window.\(viewport)", in: webView
+        ) == "true")
+        #expect(await evaluate(
+            "\(svg).getBoundingClientRect().\(extent) > window.\(viewport) * 0.75", in: webView
+        ) == "true")
+    }
+
+    @Test func tabKeepsASmallDiagramAtFullSize() async throws {
+        let (hosting, webView) = try await render(
+            TabHarness(source: "flowchart LR\n  A --> B"), size: NSSize(width: 500, height: 300)
+        )
+        _ = hosting
+        #expect(await evaluate("zoomLevel", in: webView) == "1")
+        #expect(await evaluate(
+            "Math.abs(document.querySelector('.mermaid svg').getBoundingClientRect().width - document.querySelector('.mermaid svg').viewBox.baseVal.width) < 2",
+            in: webView
+        ) == "true")
+    }
+
     @Test func sequenceDiagramRendersAnSVG() async throws {
         let (hosting, webView) = try await render("""
         sequenceDiagram
