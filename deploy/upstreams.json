@@ -237,9 +237,10 @@
       "upstream": "https://github.com/FreeTDS/freetds",
       "owner": "FreeTDS",
       "source": "Homebrew formula freetds, built from https://www.freetds.org/files/stable/freetds-<version>.tar.bz2. The same tarball is published with each release.",
-      "pin": "deploy/freetds-version.txt, compared with the embedded libsybdb by scripts/check-size.sh.",
+      "pin": "deploy/freetds-version.txt, compared with the embedded libsybdb by scripts/check-size.sh. deploy/freetds-source.sha256, compared with the downloaded tarball and with Homebrew's formula by scripts/fetch-freetds-source.sh.",
       "pin_files": [
-        "deploy/freetds-version.txt"
+        "deploy/freetds-version.txt",
+        "deploy/freetds-source.sha256"
       ]
     },
     {
