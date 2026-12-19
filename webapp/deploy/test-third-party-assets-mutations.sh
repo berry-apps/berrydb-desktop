@@ -82,6 +82,7 @@ m_nginx_no_expires(){ perl -0pi -e 's#(location / \{[^}]*?)\n\s*expires -1;#$1#s
 m_nginx_page_header(){ perl -0pi -e 's#(location = /docs \{)#$1\n        add_header Cache-Control "no-cache";#' "$SANDBOX/webapp/deploy/nginx.conf"; }
 m_nginx_csp_remote(){ perl -pi -e "s{script-src 'self'}{script-src 'self' https://cdn.example}" "$SANDBOX/webapp/deploy/nginx.conf"; }
 m_nginx_no_csp()   { perl -ni -e 'print unless /Content-Security-Policy/' "$SANDBOX/webapp/deploy/nginx.conf"; }
+m_unreadable_page(){ new_page 'terms of use.html' '<p>Terms</p>'; }
 m_new_page_class() { new_page terms.html '<p class="pt-[13px]">Terms</p>'; }
 
 echo "mutating copies of $WEBAPP"
@@ -113,6 +114,8 @@ expect_fail "script loaded by a relative path" \
     "every page loads its stylesheet and scripts from the site root" m_relative_js
 expect_fail "vendored script missing" \
     "every recorded third-party file has its recorded sha256" m_missing_vendor
+expect_fail "page the URL scanner cannot read" \
+    "scan-asset-urls.pl read every page and stylesheet" m_unreadable_page
 expect_fail "deploy without the vendored script" \
     "deploy.sh succeeds on a copy of webapp/" m_missing_vendor
 expect_fail "page served without revalidation" \

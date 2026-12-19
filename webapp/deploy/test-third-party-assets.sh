@@ -6,7 +6,7 @@
 # GSAP from cdn.jsdelivr.net and the fonts from fonts.googleapis.com, with no
 # Subresource Integrity, so whoever controlled those hosts controlled the code
 # and styles of db.berryhub.app, and every visit sent the visitor's address to
-# them. Everything is now served from this repository; this test keeps it so.
+# them. Everything is now served from the site itself; this test keeps it so.
 #
 # The pages are every *.html file in webapp/, so a new page is checked too.
 #
@@ -68,9 +68,25 @@ sha256_of() {
     fi
 }
 
-# Every URL a browser fetches from the given pages and stylesheets, as
-# "kind<TAB>reference<TAB>file" lines.
-resource_refs() { perl "$SCAN" refs "$@"; }
+SANDBOX="$(mktemp -d)"
+trap 'rm -rf "$SANDBOX"' EXIT
+
+# Runs scan-asset-urls.pl and prints its "kind<TAB>url<TAB>file" lines. The
+# callers read it through process substitution, which discards the exit
+# status, so a scanner failure (an unreadable page, a file name the shell
+# split) is written to a file that the last check reports; otherwise the
+# checks that read its output would pass on no output.
+scan() { # mode file...
+    local out="$SANDBOX/scan.out" err="$SANDBOX/scan.err"
+    if perl "$SCAN" "$@" > "$out" 2> "$err"; then
+        cat "$out"
+    else
+        { printf 'scan-asset-urls.pl %s failed:\n' "$1"; cat "$err"; } >> "$SANDBOX/scan-failures"
+    fi
+}
+
+# Every URL a browser fetches from the given pages and stylesheets.
+resource_refs() { scan refs "$@"; }
 
 is_remote() { case "$1" in http:*|https:*|//*) return 0 ;; *) return 1 ;; esac; }
 is_inline() { case "$1" in data:*|\#*|about:*) return 0 ;; *) return 1 ;; esac; }
@@ -88,7 +104,7 @@ REMOTE=""
 while IFS=$'\t' read -r kind ref file; do
     REMOTE="$REMOTE${REMOTE:+
 }${file#"$WEBAPP"/}: $kind $ref"
-done < <(perl "$SCAN" remote $(page_paths "$WEBAPP") $(stylesheets "$WEBAPP"))
+done < <(scan remote $(page_paths "$WEBAPP") $(stylesheets "$WEBAPP"))
 check "no page or stylesheet loads from another origin" "" "$REMOTE"
 
 COMPILER=""
@@ -230,8 +246,6 @@ fi
 check "nginx sends a Content-Security-Policy that allows only the site itself" "" "$CSP_BAD"
 
 # ── 6. After a real deploy, every local reference resolves ────────────────────
-SANDBOX="$(mktemp -d)"
-trap 'rm -rf "$SANDBOX"' EXIT
 mkdir -p "$SANDBOX/root/deploy" "$SANDBOX/live"
 rsync -a --exclude node_modules "$WEBAPP/" "$SANDBOX/root/webapp/"
 DEPLOY_OUT="$(cd "$SANDBOX/root/webapp/deploy" && BERRYDB_VERSION=9.9.9 DEPLOY_PATH="$SANDBOX/live" \
@@ -282,6 +296,8 @@ $REBUILD_OUT"
         check "rebuilding from package-lock.json reproduces the committed files" "" "$DRIFT"
     fi
 fi
+
+check "scan-asset-urls.pl read every page and stylesheet" "" "$(cat "$SANDBOX/scan-failures" 2>/dev/null)"
 
 echo
 if [ "$FAIL" -eq 0 ]; then echo "all $PASS passed"; else echo "$FAIL failed, $PASS passed"; exit 1; fi
