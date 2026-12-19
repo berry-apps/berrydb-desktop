@@ -9,11 +9,9 @@ import Testing
 /// The system SSH engine against the public-key bastions of
 /// Tests/docker/compose.yml, with the built supervisor and the ssh of this
 /// Mac. Each tunnel reaches the bastion's own sshd by its service name.
-private func systemEngine() -> SystemSSHEngine {
+private func systemEngine(log: URL) -> SystemSSHEngine {
     SystemSSHEngine(
-        supervisor: SystemSSHEngineTests.supervisor,
-        processLog: SystemSSHProcessLog(
-            fileURL: URL(fileURLWithPath: NSTemporaryDirectory() + "ssh-processes-\(UUID().uuidString)")),
+        supervisor: SystemSSHEngineTests.supervisor, processLog: SystemSSHProcessLog(fileURL: log),
         readinessTimeout: .seconds(30))
 }
 
@@ -21,7 +19,10 @@ private func greetingOnSystemSSH(
     _ server: TestServer, key: SSHKeyFixtures.ClientKey, service: String, knownHosts: KnownHostsStore
 ) async throws -> String {
     let hop = try await SSHTunnel.hop(for: SSHKeyFixtures.config(server, key: key), knownHosts: knownHosts)
-    let tunnel = try await SSHTunnel.open(hop: hop, targetHost: service, targetPort: 2222, engine: systemEngine())
+    let log = URL(fileURLWithPath: NSTemporaryDirectory() + "ssh-processes-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: log) }
+    let tunnel = try await SSHTunnel.open(
+        hop: hop, targetHost: service, targetPort: 2222, engine: systemEngine(log: log))
     do {
         let greeting = try await readGreeting(port: tunnel.localPort)
         await tunnel.close()

@@ -138,8 +138,9 @@ struct SystemSSHEngineTests {
         }
     }
 
-    private func makeLog() -> SystemSSHProcessLog {
-        SystemSSHProcessLog(fileURL: URL(fileURLWithPath: NSTemporaryDirectory() + "ssh-processes-\(UUID().uuidString)"))
+    /// In the folder of the sshd, which goes with it.
+    private func makeLog(_ server: LocalSSHServer) -> SystemSSHProcessLog {
+        SystemSSHProcessLog(fileURL: server.directory.appendingPathComponent("ssh-processes-\(UUID().uuidString)"))
     }
 
     /// Opens a tunnel through `server` to the server's own port and reads
@@ -160,7 +161,7 @@ struct SystemSSHEngineTests {
     @Test func aFirstUseRecordsTheRSAHostKeyAndLaterConnectsCheckItStrictly() async throws {
         let server = try LocalSSHServer()
         let store = makeIsolatedKnownHosts()
-        let log = makeLog()
+        let log = makeLog(server)
 
         #expect(try await greeting(server, knownHosts: store, log: log).hasPrefix("SSH-2.0-OpenSSH"))
         #expect(store.storedFingerprint(host: "127.0.0.1", port: server.port) == server.hostKeyFingerprint)
@@ -177,7 +178,7 @@ struct SystemSSHEngineTests {
         let store = makeIsolatedKnownHosts()
         _ = store.evaluate(host: "127.0.0.1", port: server.port, fingerprint: server.hostKeyFingerprint)
 
-        #expect(try await greeting(server, knownHosts: store, log: makeLog()).hasPrefix("SSH-2.0-OpenSSH"))
+        #expect(try await greeting(server, knownHosts: store, log: makeLog(server)).hasPrefix("SSH-2.0-OpenSSH"))
         #expect(store.storedKey(host: "127.0.0.1", port: server.port)?.fingerprint == server.hostKeyFingerprint)
     }
 
@@ -188,7 +189,7 @@ struct SystemSSHEngineTests {
         _ = store.evaluate(host: "127.0.0.1", port: server.port, fingerprint: pinned)
 
         let error = await failure {
-            _ = try await greeting(server, knownHosts: store, log: makeLog())
+            _ = try await greeting(server, knownHosts: store, log: makeLog(server))
         }
         #expect(error.map { error -> Bool in
             guard case DriverError.sshHostKeyChanged(_, let port, let stored, let presented) = error else { return false }
@@ -205,7 +206,7 @@ struct SystemSSHEngineTests {
         _ = store.evaluate(host: "127.0.0.1", port: server.port, key: other)
 
         let error = await failure {
-            _ = try await greeting(server, knownHosts: store, log: makeLog())
+            _ = try await greeting(server, knownHosts: store, log: makeLog(server))
         }
         #expect(error.map { error -> Bool in
             guard case DriverError.sshHostKeyChanged(_, _, let stored, let presented) = error else { return false }
@@ -223,7 +224,7 @@ struct SystemSSHEngineTests {
 
         let error = await failure {
             _ = try await greeting(
-                server, knownHosts: makeIsolatedKnownHosts(), log: makeLog(), credential: .privateKey(stranger))
+                server, knownHosts: makeIsolatedKnownHosts(), log: makeLog(server), credential: .privateKey(stranger))
         }
         #expect(error.map { error -> Bool in
             guard case DriverError.connectionFailed(let message) = error else { return false }
@@ -238,13 +239,13 @@ struct SystemSSHEngineTests {
         else { throw SSHKeyError.malformed }
         await #expect(throws: DriverError.self) {
             _ = try await greeting(
-                server, knownHosts: makeIsolatedKnownHosts(), log: makeLog(), credential: .privateKey(ed25519))
+                server, knownHosts: makeIsolatedKnownHosts(), log: makeLog(server), credential: .privateKey(ed25519))
         }
     }
 
     @Test func closingEndsTheSupervisorSSHAndTheAgent() async throws {
         let server = try LocalSSHServer()
-        let log = makeLog()
+        let log = makeLog(server)
         let tunnel = try await SSHTunnel.open(
             hop: try server.hop(knownHosts: makeIsolatedKnownHosts()), targetHost: "127.0.0.1",
             targetPort: server.port, engine: engine(log: log))
@@ -264,11 +265,13 @@ struct SystemSSHEngineTests {
     /// down.
     @Test func aKilledSupervisorLeavesNoProcessBehind() async throws {
         let server = try LocalSSHServer()
-        let log = makeLog()
+        let log = makeLog(server)
         let tunnel = try await SSHTunnel.open(
             hop: try server.hop(knownHosts: makeIsolatedKnownHosts()), targetHost: "127.0.0.1",
             targetPort: server.port, engine: engine(log: log))
         let processes = log.entries().map(\.process)
+        #expect(Set(processes.map { ($0.path as NSString).lastPathComponent })
+            == ["berrydb-ssh-supervisor", "ssh-agent", "ssh"])
         let supervisor = try #require(processes.first { $0.path.hasSuffix("/berrydb-ssh-supervisor") })
         let ended = DisconnectSignal()
         tunnel.transport.onDisconnect { ended.fire() }

@@ -4,9 +4,14 @@ import Testing
 @testable import BerryTunnel
 
 @Suite("System ssh process log", .serialized)
-struct SystemSSHProcessLogTests {
+final class SystemSSHProcessLogTests {
+    /// One per test, removed with it.
+    private let fileURL = URL(fileURLWithPath: NSTemporaryDirectory() + "ssh-processes-\(UUID().uuidString)")
+
+    deinit { try? FileManager.default.removeItem(at: fileURL) }
+
     private func makeLog() -> SystemSSHProcessLog {
-        SystemSSHProcessLog(fileURL: URL(fileURLWithPath: NSTemporaryDirectory() + "ssh-processes-\(UUID().uuidString)"))
+        SystemSSHProcessLog(fileURL: fileURL)
     }
 
     /// A process that stands in for ssh: it runs until killed.
