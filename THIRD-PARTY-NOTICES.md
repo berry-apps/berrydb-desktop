@@ -22,7 +22,6 @@ BerryDB incorporates or links to open-source software packages under various lic
 - **License:** MIT License
 - **Copyright:** (c) 2014 - 2024 Knut Sveidqvist and Mermaid Contributors
 - **Project URL:** [https://github.com/mermaid-js/mermaid](https://github.com/mermaid-js/mermaid)
-- **Version:** 10.9.3, `dist/mermaid.min.js` unmodified from the npm package; its SHA-256 digest is recorded in [`deploy/upstreams.json`](deploy/upstreams.json) and checked in CI.
 - **Notice:** Embedded minified asset located at `Packages/BerryUI/Sources/Resources/mermaid.min.js`.
 
 ### 4. GRDB.swift
@@ -115,19 +114,19 @@ Full text: [https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/
 ### 15. OpenSSL
 - **License:** Apache License 2.0
 - **Project URL:** [https://www.openssl.org/](https://www.openssl.org/)
-- **Notice:** `libssl` and `libcrypto` are embedded in `Contents/Frameworks`, linked by both FreeTDS and the PostgreSQL client library (the build uses the copy FreeTDS links). The licence text is at [`deploy/third-party-notices/LICENSE-OpenSSL.txt`](deploy/third-party-notices/LICENSE-OpenSSL.txt).
 - **Pinned version:** [`deploy/openssl-version.txt`](deploy/openssl-version.txt). `scripts/check-size.sh` fails the release build if the embedded `libcrypto` is another release.
+- **Notice:** `libssl` and `libcrypto` are embedded in `Contents/Frameworks`, linked by both FreeTDS and the PostgreSQL client library (the build uses the copy FreeTDS links). The licence text is at [`deploy/third-party-notices/LICENSE-OpenSSL.txt`](deploy/third-party-notices/LICENSE-OpenSSL.txt).
 
 ### 16. LZ4 (liblz4)
 - **License:** BSD 2-Clause License (the `lib` directory of LZ4; its command-line programs are GPL-2.0-or-later and are not shipped)
 - **Copyright:** (c) 2011-2020 Yann Collet
 - **Project URL:** [https://github.com/lz4/lz4](https://github.com/lz4/lz4)
-- **Notice:** `liblz4` is embedded in `Contents/Frameworks` for `pg_restore`, so archives made with `pg_dump -Z lz4` can be restored. Licence text: [`deploy/third-party-notices/LICENSE-lz4.txt`](deploy/third-party-notices/LICENSE-lz4.txt).
 - **Pinned version:** [`deploy/lz4-version.txt`](deploy/lz4-version.txt), checked the same way.
+- **Notice:** `liblz4` is embedded in `Contents/Frameworks` for `pg_restore`, so archives made with `pg_dump -Z lz4` can be restored. Licence text: [`deploy/third-party-notices/LICENSE-lz4.txt`](deploy/third-party-notices/LICENSE-lz4.txt).
 
 ### 17. Zstandard (libzstd)
 - **License:** BSD 3-Clause License. Zstandard is dual-licensed under BSD-3-Clause or GPL-2.0; BerryDB uses it under the BSD-3-Clause option.
 - **Copyright:** (c) Meta Platforms, Inc. and affiliates
 - **Project URL:** [https://github.com/meta/zstd](https://github.com/meta/zstd)
-- **Notice:** `libzstd` is embedded in `Contents/Frameworks` for `pg_restore`, so archives made with `pg_dump -Z zstd` can be restored. Licence text: [`deploy/third-party-notices/LICENSE-zstd.txt`](deploy/third-party-notices/LICENSE-zstd.txt).
 - **Pinned version:** [`deploy/zstd-version.txt`](deploy/zstd-version.txt), checked the same way.
+- **Notice:** `libzstd` is embedded in `Contents/Frameworks` for `pg_restore`, so archives made with `pg_dump -Z zstd` can be restored. Licence text: [`deploy/third-party-notices/LICENSE-zstd.txt`](deploy/third-party-notices/LICENSE-zstd.txt).
