@@ -2,9 +2,8 @@ name: Dependency Sources
 
 # Checks that every third-party input comes from the source
 # deploy/upstreams.json allows: Swift packages and binary targets, actions,
-# the release upload's Python lock, vendored files, and the scripts and
-# stylesheets the website's pages load. It has no path filter, unlike ci.yml,
-# so a pull request that changes only the website or a workflow is checked
+# the release upload's Python lock and vendored files. It has no path filter,
+# unlike ci.yml, so a pull request that changes only a workflow is checked
 # too, and it takes about a minute. The scripts use the BSD tools of macOS,
 # as the other guard scripts do.
 on:

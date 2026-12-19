@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "description": "Where every third-party input of BerryDB comes from. scripts/check-dependency-sources.sh fails when Package.resolved, a Package.swift dependency or binary target, a workflow, deploy/requirements.in or its lock deploy/requirements.txt, a script or stylesheet a website page loads, or a vendored file names a source this file does not allow, or when this file lists something no longer used. An entry whose location is not its canonical upstream must carry an exception with the condition that removes it. A website input that cannot carry an integrity attribute must record why in no_integrity, with the condition that removes it.",
+  "description": "Where every third-party input of BerryDB comes from. scripts/check-dependency-sources.sh fails when Package.resolved, a Package.swift dependency or binary target, a workflow, deploy/requirements.in or its lock deploy/requirements.txt, or a vendored file names a source this file does not allow, or when this file lists something no longer used. An entry whose location is not its canonical upstream must carry an exception with the condition that removes it. The website's files are recorded in webapp/deploy/third-party-assets.tsv, webapp/deploy/package-lock.json and webapp/deploy/requirements-fonts.txt instead, and checked by webapp/deploy/test-third-party-assets.sh.",
   "swift_packages": [
     {
       "identity": "bigint",
@@ -272,58 +272,6 @@
       "upstream": "https://github.com/urllib3/urllib3",
       "owner": "urllib3",
       "pin": "Exact version and the SHA-256 of each file PyPI publishes for it, in deploy/requirements.txt (pip-compile --generate-hashes from deploy/requirements.in). The release installs with pip install --require-hashes --only-binary=:all:."
-    }
-  ],
-  "web": [
-    {
-      "name": "GSAP",
-      "version": "3.12.5",
-      "url": "https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js",
-      "kind": "script",
-      "upstream": "https://github.com/greensock/GSAP",
-      "owner": "greensock",
-      "source": "package/dist/gsap.min.js of https://registry.npmjs.org/gsap/-/gsap-3.12.5.tgz, whose SHA-512 equals the integrity value the npm registry publishes for gsap 3.12.5 (sha512-srBfnk4n+Oe/ZnMIOXt3gT605BX9x5+rh/prT2F1SsNJsU1XuMiP0E2aptW481OnonOGACZWBqseH5Z7csHxhQ==). jsDelivr serves the same bytes.",
-      "integrity": "sha384-g4NTh/Iv5PPU4xPyhEWqPcwtNXOvdaDI8LLnyYfyNZOjKJeYQyjzQ9X5275eBjpt",
-      "pin": "The exact URL, and the integrity attribute on every tag that loads it: the browser refuses any other bytes."
-    },
-    {
-      "name": "GSAP ScrollTrigger",
-      "version": "3.12.5",
-      "url": "https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/ScrollTrigger.min.js",
-      "kind": "script",
-      "upstream": "https://github.com/greensock/GSAP",
-      "owner": "greensock",
-      "source": "package/dist/ScrollTrigger.min.js of https://registry.npmjs.org/gsap/-/gsap-3.12.5.tgz, whose SHA-512 equals the integrity value the npm registry publishes for gsap 3.12.5 (sha512-srBfnk4n+Oe/ZnMIOXt3gT605BX9x5+rh/prT2F1SsNJsU1XuMiP0E2aptW481OnonOGACZWBqseH5Z7csHxhQ==). jsDelivr serves the same bytes.",
-      "integrity": "sha384-Z3REaz79l2IaAZqJsSABtTbhjgOUYyV3p90XNnAPCSHg3EMTz1fouunq9WZRtj3d",
-      "pin": "The exact URL, and the integrity attribute on every tag that loads it: the browser refuses any other bytes."
-    },
-    {
-      "name": "Tailwind CSS Play CDN",
-      "version": "3.4.17",
-      "url": "https://cdn.tailwindcss.com/3.4.17",
-      "kind": "script",
-      "upstream": "https://github.com/tailwindlabs/tailwindcss",
-      "owner": "tailwindlabs",
-      "source": "Tailwind Labs' own CDN, which compiles the page's classes in the browser.",
-      "pin": "The version in the URL only.",
-      "no_integrity": {
-        "reason": "cdn.tailwindcss.com sends no Access-Control-Allow-Origin header, so a browser refuses the script when its tag carries an integrity attribute. The file is in neither the tailwindcss 3.4.17 npm package nor the assets of the v3.4.17 GitHub release (the standalone CLI binaries), so it cannot be vendored from a source with a published digest either.",
-        "removal_condition": "Remove when the pages use CSS compiled with the Tailwind CLI and served from the site itself."
-      }
-    },
-    {
-      "name": "Google Fonts stylesheet (Inter, JetBrains Mono, Plus Jakarta Sans)",
-      "version": "css2 API",
-      "url": "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap",
-      "kind": "stylesheet",
-      "upstream": "https://github.com/google/fonts",
-      "owner": "google",
-      "source": "Google Fonts, which serves each font family's files from fonts.gstatic.com.",
-      "pin": "The exact URL only.",
-      "no_integrity": {
-        "reason": "fonts.googleapis.com returns a different stylesheet depending on the browser's User-Agent (woff2 font files for current browsers, woff for older ones), so no single digest fits every visitor.",
-        "removal_condition": "Remove when the font files are served from the site itself."
-      }
     }
   ],
   "native": [
