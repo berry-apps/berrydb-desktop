@@ -173,14 +173,25 @@ public struct KnownHostsStore: Sendable {
     ///   host name, such as a wildcard, a negation, a comma-separated list, an
     ///   `@` marker, a hashed `|` entry or a second field. Only ASCII letters,
     ///   digits and `.-_:%` are written; an internationalized name has to be
-    ///   stored in its ASCII (punycode) form to be exported.
+    ///   stored in its ASCII (punycode) form to be exported;
+    /// - hosts pinned to different fingerprints under names that differ only
+    ///   in letter case on the same port. This store keeps them apart, but
+    ///   OpenSSH compares host names without regard to case (checked with
+    ///   `ssh-keygen -F bastion` against a `Bastion` line), so exporting both
+    ///   would let `ssh` accept either key for each name.
     public func openSSHKnownHostsLines() -> [String] {
         Self.lock.lock()
         defer { Self.lock.unlock() }
-        return Self.sorted(readEntries()).compactMap { entry in
-            guard let key = entry.key, let pattern = Self.knownHostsPattern(host: entry.host, port: entry.port) else {
-                return nil
-            }
+        let entries = Self.sorted(readEntries())
+        var fingerprintsByName: [String: Set<String>] = [:]
+        for entry in entries {
+            fingerprintsByName[Self.caseInsensitiveName(entry), default: []].insert(entry.fingerprint)
+        }
+        return entries.compactMap { entry in
+            guard let key = entry.key,
+                  let pattern = Self.knownHostsPattern(host: entry.host, port: entry.port),
+                  fingerprintsByName[Self.caseInsensitiveName(entry)]?.count == 1
+            else { return nil }
             return "\(pattern) \(key.openSSHString)"
         }
     }
@@ -252,6 +263,10 @@ public struct KnownHostsStore: Sendable {
 
     private static func sorted(_ entries: [String: Entry]) -> [Entry] {
         entries.values.sorted { ($0.host, $0.port) < ($1.host, $1.port) }
+    }
+
+    private static func caseInsensitiveName(_ entry: Entry) -> String {
+        key(host: entry.host.lowercased(), port: entry.port)
     }
 
     private static let literalHostCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:%")

@@ -356,6 +356,25 @@ struct KnownHostsExportTests {
         #expect(store.openSSHKnownHostsLines() == ["bastion \(TestHostKeys.ecdsaP256)"])
     }
 
+    @Test func namesThatDifferOnlyInCaseArePinnedToOneKeyOrLeftOut() {
+        let store = KnownHostsStore(fileURL: temporaryStoreURL())
+        _ = store.evaluate(host: "Bastion", port: 22, key: TestHostKeys.ed25519Key)
+        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ecdsaKey)
+        _ = store.evaluate(host: "Legacy", port: 22, fingerprint: TestHostKeys.ed25519Fingerprint)
+        _ = store.evaluate(host: "legacy", port: 22, key: TestHostKeys.ecdsaKey)
+        _ = store.evaluate(host: "Same", port: 22, key: TestHostKeys.ed25519Key)
+        _ = store.evaluate(host: "same", port: 22, key: TestHostKeys.ed25519Key)
+        _ = store.evaluate(host: "Other", port: 22, key: TestHostKeys.ed25519Key)
+        _ = store.evaluate(host: "other", port: 2222, key: TestHostKeys.ecdsaKey)
+
+        #expect(store.openSSHKnownHostsLines() == [
+            "Other \(TestHostKeys.ed25519)",
+            "Same \(TestHostKeys.ed25519)",
+            "[other]:2222 \(TestHostKeys.ecdsaP256)",
+            "same \(TestHostKeys.ed25519)",
+        ])
+    }
+
     @Test(arguments: [0, -1, 65536])
     func portOutsideTheTCPRangeIsLeftOut(port: Int) {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
