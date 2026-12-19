@@ -38,6 +38,20 @@ struct SQLServerDialectLiteralTests {
         #expect(dialect.literal(.text("Ấn's")) == "N'Ấn''s'")
     }
 
+    /// A quote followed by a combining mark is one `Character`, which does
+    /// not equal `'`; the quote is still doubled, and the mark, outside
+    /// ASCII, still adds the prefix. Compared as UTF-8 bytes, since
+    /// `String` equality treats canonically equivalent spellings as equal.
+    @Test func quoteBeforeACombiningMarkIsDoubled() throws {
+        let value = "x'\u{0301}y"
+        let expected = "N'x''\u{0301}y'"
+        #expect(Array(dialect.stringLiteral(value).utf8) == Array(expected.utf8))
+        #expect(Array(dialect.literal(.text(value)).utf8) == Array(expected.utf8))
+        #expect(Array(dialect.stringLiteral("\u{0301}").utf8) == Array("N'\u{0301}'".utf8))
+        let login = try #require(dialect.createUserSQL(username: "u", password: "p'\u{0301}", host: nil))
+        #expect(Array(login.utf8) == Array("CREATE LOGIN [u] WITH PASSWORD = N'p''\u{0301}'".utf8))
+    }
+
     @Test func quotedValuesOfOtherTypesArePlainLiterals() throws {
         let uuid = try #require(UUID(uuidString: "6F9619FF-8B86-D011-B42D-00C04FC964FF"))
         #expect(dialect.literal(.uuid(uuid)) == "'6f9619ff-8b86-d011-b42d-00c04fc964ff'")

@@ -32,7 +32,7 @@ public struct PostgresDialect: SQLDialect {
     public init() {}
 
     public func quoteIdentifier(_ identifier: String) -> String {
-        "\"" + identifier.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        SQLQuoting.quoted(identifier, open: "\"", close: "\"")
     }
 
     public func limitClause(_ limit: Int) -> String {

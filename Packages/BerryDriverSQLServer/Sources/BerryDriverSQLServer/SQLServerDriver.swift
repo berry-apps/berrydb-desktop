@@ -59,7 +59,7 @@ public struct SQLServerDialect: SQLDialect {
     public init() {}
 
     public func quoteIdentifier(_ identifier: String) -> String {
-        "[" + identifier.replacingOccurrences(of: "]", with: "]]") + "]"
+        SQLQuoting.quoted(identifier, open: "[", close: "]")
     }
 
     /// `OFFSET...FETCH` (SQL Server 2012+), not `TOP N` — `TOP` is a PREFIX
@@ -117,7 +117,7 @@ public struct SQLServerDialect: SQLDialect {
     /// and so does UTF-8, the encoding of the UTF-8 collations
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/collations/collation-and-unicode-support).
     public func stringLiteral(_ s: String) -> String {
-        let quoted = "'" + s.replacingOccurrences(of: "'", with: "''") + "'"
+        let quoted = SQLQuoting.quoted(s, open: "'", close: "'")
         return s.utf8.allSatisfy { $0 < 0x80 } ? quoted : "N" + quoted
     }
 

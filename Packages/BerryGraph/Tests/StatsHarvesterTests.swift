@@ -134,6 +134,17 @@ struct StatsHarvesterTests {
         #expect(StatsHarvester.postgresScope(.schemas([])) == "FALSE")
     }
 
+    /// A quote followed by a combining mark is one `Character`, which does
+    /// not equal the quote; the quote is still doubled. Compared as UTF-8
+    /// bytes, since `String` equality treats canonically equivalent
+    /// spellings as equal.
+    @Test func postgresScopeDoublesAQuoteBeforeACombiningMark() {
+        let scope = StatsHarvester.postgresScope(.schemas(["a'\u{0301}b"]))
+        #expect(Array(scope.utf8) == Array("schemaname IN ('a''\u{0301}b')".utf8))
+        let leading = StatsHarvester.postgresScope(.schemas(["\u{0301}a"]))
+        #expect(Array(leading.utf8) == Array("schemaname IN ('\u{0301}a')".utf8))
+    }
+
     /// A name with a backslash is written as a hexadecimal utf8mb4 literal,
     /// which MySQL reads the same with or without `NO_BACKSLASH_ESCAPES`.
     @Test func mysqlScopeFiltersOnTheSchemaNameUnderEverySQLMode() {

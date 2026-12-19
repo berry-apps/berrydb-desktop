@@ -470,6 +470,14 @@ struct CLIInvocationTests {
             ("postgresql://10.9.9.9/x", "dbname='postgresql://10.9.9.9/x'"),
             ("it's", #"dbname='it\'s'"#),
             (#"back\slash"#, #"dbname='back\\slash'"#),
+            // A quote or backslash followed by a combining mark is one
+            // `Character`, which does not equal the quote or backslash,
+            // while libpq reads the quote on its own and would end the
+            // value there (see `libpqDatabaseConninfo`). Both are escaped;
+            // a mark at the start of the name needs no escape.
+            ("x'\u{0301} host=10.9.9.9", "dbname='x\\'\u{0301} host=10.9.9.9'"),
+            ("x\\\u{0301}", "dbname='x\\\\\u{0301}'"),
+            ("\u{0301}x", "dbname='\u{0301}x'"),
         ]
     )
     func postgresDatabaseIsQuoted(executable: CLIExecutable, database: (name: String, expected: String)) throws {

@@ -195,9 +195,10 @@ extension SQLDialect {
     /// built as text because `DatabaseDriver.execute` has no separate
     /// parameter-binding path. A dialect whose server reads another
     /// character inside quotes as special overrides this, as `MySQLDialect`
-    /// does for the backslash.
+    /// does for the backslash. A quote followed by a combining mark is
+    /// doubled too; see `SQLQuoting` for why that needs care.
     public func stringLiteral(_ s: String) -> String {
-        "'" + s.replacingOccurrences(of: "'", with: "''") + "'"
+        SQLQuoting.quoted(s, open: "'", close: "'")
     }
 }
 
@@ -253,7 +254,7 @@ public struct SQLiteDialect: SQLDialect {
     public init() {}
 
     public func quoteIdentifier(_ identifier: String) -> String {
-        "\"" + identifier.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        SQLQuoting.quoted(identifier, open: "\"", close: "\"")
     }
 
     public func limitClause(_ limit: Int) -> String {

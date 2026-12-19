@@ -182,7 +182,7 @@ public enum StatsHarvester {
     /// so it is left alone. MySQL names go through `MySQLStringLiteral`,
     /// which reads the same under every `sql_mode`.
     private static func postgresLiteral(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "''") + "'"
+        SQLQuoting.quoted(value, open: "'", close: "'")
     }
 
     // MARK: - Helpers
