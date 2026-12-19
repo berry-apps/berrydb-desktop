@@ -280,6 +280,60 @@ struct OpenSSHPrivateKeyFileTests {
         }
     }
 
+    /// The file the system SSH engine passes to `ssh-add -` is read by
+    /// OpenSSH itself: loaded from a pipe into a throwaway ssh-agent, it is
+    /// listed with the fixture's public key.
+    @Test func rsaKeyFileIsReadByOpenSSH() throws {
+        guard case .decoded(let key) = try SSHPrivateKey.prepare(
+            fileContents: try Fixtures.unencrypted("rsa"), passphrase: nil),
+            case .rsa(let components) = key.material
+        else {
+            Issue.record("not an RSA key")
+            return
+        }
+        let file = OpenSSHKeyEncoding.rsaPrivateKeyPEM(components)
+        let bytes = file.withUnsafeBytes { Data($0) }
+        #expect(bytes.starts(with: Data((OpenSSHPrivateKeyFile.beginMarker + "\n").utf8)))
+        #expect(bytes.suffix(OpenSSHPrivateKeyFile.endMarker.utf8.count + 1)
+            == Data((OpenSSHPrivateKeyFile.endMarker + "\n").utf8))
+        #expect(String(decoding: bytes, as: UTF8.self).split(separator: "\n").allSatisfy { $0.count <= 70 })
+        #expect(try decode(bytes).material == key.material)
+
+        let socket = "/tmp/bt-agent-\(UUID().uuidString.prefix(8))"
+        let agent = Process()
+        agent.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-agent")
+        agent.arguments = ["-D", "-a", socket]
+        agent.standardOutput = FileHandle.nullDevice
+        try agent.run()
+        defer {
+            agent.terminate()
+            agent.waitUntilExit()
+            unlink(socket)
+        }
+        for _ in 0..<250 where !FileManager.default.fileExists(atPath: socket) { usleep(20_000) }
+
+        func sshAdd(_ arguments: [String], input: Data?) throws -> String {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-add")
+            process.arguments = arguments
+            process.environment = ["SSH_AUTH_SOCK": socket]
+            let inputPipe = Pipe()
+            let output = Pipe()
+            process.standardInput = inputPipe
+            process.standardOutput = output
+            try process.run()
+            if let input { inputPipe.fileHandleForWriting.write(input) }
+            try inputPipe.fileHandleForWriting.close()
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            return text
+        }
+        _ = try sshAdd(["-q", "-"], input: bytes)
+        let fields = try sshAdd(["-L"], input: nil).split(whereSeparator: \.isWhitespace)
+        try #require(fields.count >= 2)
+        #expect([UInt8](Data(base64Encoded: String(fields[1])) ?? Data()) == (try Fixtures.publicKeyBlob("rsa")))
+    }
+
     @Test func notAnOpenSSHKeyIsMalformed() {
         for text in [
             "", "not a key",

@@ -1,29 +1,88 @@
 import Foundation
 
-/// Writes an RSA key as an unencrypted `openssh-key-v1` file.
+/// Writes an RSA key as an unencrypted `openssh-key-v1` file, in memory only.
 ///
-/// Citadel can build an RSA private key only from an OpenSSH-format string:
-/// its other public initializer takes BoringSSL `BIGNUM` pointers
-/// (Sources/Citadel/Algorithms/RSA.swift at the pinned revision), and this
-/// target cannot import BoringSSL. A decoded key is therefore re-expressed
-/// in that format in memory and handed to Citadel's own parser; nothing is
-/// written to disk. No upstream Citadel issue asks for a byte-based
-/// initializer; https://github.com/orlandos-nl/Citadel/issues/14 is related,
-/// a failed attempt to rebuild an `Insecure.RSA.PrivateKey` from stored
-/// bytes. Remove this type when BerryTunnel stops using Citadel, or when
-/// Citadel gains such an initializer.
+/// Two consumers need the file. Citadel can build an RSA private key only
+/// from an OpenSSH-format string: its other public initializer takes
+/// BoringSSL `BIGNUM` pointers (Sources/Citadel/Algorithms/RSA.swift at the
+/// pinned revision), and this target cannot import BoringSSL. No upstream
+/// Citadel issue asks for a byte-based initializer;
+/// https://github.com/orlandos-nl/Citadel/issues/14 is related, a failed
+/// attempt to rebuild an `Insecure.RSA.PrivateKey` from stored bytes. The
+/// system SSH engine passes the file to `ssh-add -` through a pipe, the
+/// only way to give ssh-agent a key without writing it to disk; the key's
+/// passphrase never leaves this process, since the file is unencrypted.
 ///
 /// Layout: PROTOCOL.key in the OpenSSH source tree
 /// (https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.key);
 /// the integer encoding is the SSH `mpint` of RFC 4251 section 5.
 enum OpenSSHKeyEncoding {
-    /// The file's bytes are written once, into a buffer sized in advance and
-    /// wiped on release; the private components are copied into it straight
-    /// from their own wiped buffers, with no intermediate arrays. Two copies
-    /// are out of reach: the returned base64 `String`, which cannot be
-    /// wiped, and whatever Citadel's parser allocates while reading it. The
-    /// caller drops the string as soon as the parse returns.
+    /// The file as Citadel's parser takes it. The returned `String` cannot
+    /// be wiped, nor can whatever Citadel's parser allocates while reading
+    /// it; the caller drops the string as soon as the parse returns. Remove
+    /// this function when BerryTunnel stops using Citadel, or when Citadel
+    /// gains a byte-based initializer.
     static func rsaPrivateKeyFile(_ key: SSHPrivateKey.RSAComponents) -> String {
+        rsaPrivateKeyPEM(key).withUnsafeBytes { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// The file with its `-----BEGIN OPENSSH PRIVATE KEY-----` armour and
+    /// base64 lines of 70 characters, as `ssh-keygen` writes them. Every
+    /// byte, the binary form and its base64, is written once into a buffer
+    /// sized in advance and wiped on release; the private components are
+    /// copied into it straight from their own wiped buffers, with no
+    /// intermediate arrays.
+    static func rsaPrivateKeyPEM(_ key: SSHPrivateKey.RSAComponents) -> SecretBytes {
+        let binary = rsaPrivateKeyBinary(key)
+        let begin = Array((OpenSSHPrivateKeyFile.beginMarker + "\n").utf8)
+        let end = Array((OpenSSHPrivateKeyFile.endMarker + "\n").utf8)
+        let encodedLength = (binary.count + 2) / 3 * 4
+        let lineBreaks = (encodedLength + lineLength - 1) / lineLength
+        return SecretBytes(count: begin.count + encodedLength + lineBreaks + end.count) { buffer in
+            var offset = 0
+            func put(_ byte: UInt8) {
+                buffer[offset] = byte
+                offset += 1
+            }
+            begin.forEach(put)
+            binary.withUnsafeBytes { bytes in
+                var column = 0
+                var index = 0
+                while index < bytes.count {
+                    let count = min(3, bytes.count - index)
+                    let b0 = bytes[index]
+                    let b1 = count > 1 ? bytes[index + 1] : 0
+                    let b2 = count > 2 ? bytes[index + 2] : 0
+                    for position in 0..<4 {
+                        // Computed one at a time rather than kept in an
+                        // array, which would be a heap copy nothing wipes.
+                        let sextet: UInt8
+                        switch position {
+                        case 0: sextet = b0 >> 2
+                        case 1: sextet = (b0 & 0x03) << 4 | b1 >> 4
+                        case 2: sextet = (b1 & 0x0F) << 2 | b2 >> 6
+                        default: sextet = b2 & 0x3F
+                        }
+                        put(position <= count ? base64Alphabet[Int(sextet)] : UInt8(ascii: "="))
+                        column += 1
+                        if column == lineLength {
+                            put(UInt8(ascii: "\n"))
+                            column = 0
+                        }
+                    }
+                    index += 3
+                }
+                if column != 0 { put(UInt8(ascii: "\n")) }
+            }
+            end.forEach(put)
+            precondition(offset == buffer.count)
+        }
+    }
+
+    private static let lineLength = 70
+    private static let base64Alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".utf8)
+
+    private static func rsaPrivateKeyBinary(_ key: SSHPrivateKey.RSAComponents) -> SecretBytes {
         let keyType = Array("ssh-rsa".utf8)
         let none = Array("none".utf8)
         let publicBlob = SSHWire.string(keyType) + SSHWire.mpint(key.publicExponent) + SSHWire.mpint(key.modulus)
@@ -45,7 +104,7 @@ enum OpenSSHKeyEncoding {
             + 4 + publicBlob.count
             + 4 + sectionLength
 
-        let file = SecretBytes(count: fileLength) { buffer in
+        return SecretBytes(count: fileLength) { buffer in
             var writer = SSHWireWriter(buffer)
             writer.write(magic)
             writer.writeString(none)  // Cipher.
@@ -71,14 +130,6 @@ enum OpenSSHKeyEncoding {
                 pad += 1
             }
         }
-
-        let base64 = file.withUnsafeBytes { bytes in
-            // The Data borrows the buffer instead of copying it.
-            Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: bytes.baseAddress!), count: bytes.count,
-                 deallocator: .none)
-                .base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
-        }
-        return OpenSSHPrivateKeyFile.beginMarker + "\n" + base64 + "\n" + OpenSSHPrivateKeyFile.endMarker + "\n"
     }
 
     private static let magic = Array("openssh-key-v1\0".utf8)
