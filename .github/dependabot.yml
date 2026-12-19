@@ -1,11 +1,13 @@
 # Weekly version updates for the Swift packages in Package.resolved and the
 # actions the workflows pin by commit SHA, each ecosystem grouped into one pull
-# request. Security updates are not grouped and not delayed: each still opens
-# its own pull request as soon as an advisory is published.
+# request. The groups apply to version updates only, and the cooldown below
+# does not apply to security updates ("The cooldown option is only available
+# for version updates, not security updates",
+# https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference).
 #
-# Dependabot updates a package only from the repository it already resolves
-# from, so it never introduces a new source; scripts/check-dependency-sources.sh
-# fails any pull request that does.
+# A version update can bring in a transitive package that deploy/upstreams.json
+# does not list yet; scripts/check-dependency-sources.sh then fails that pull
+# request until the package and its canonical upstream are added.
 version: 2
 updates:
   - package-ecosystem: swift
