@@ -54,10 +54,10 @@ extension BerryValue {
 
     private static let timestampFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
 
- /// Numeric value for charting (Visualize Result)
-    /// nil for anything that isn't actually a number. Never coerces text/
-    /// dates/etc. (no lossy guessing), and DECIMAL parses
-    /// best-effort since it's stored verbatim as a string.
+    /// Numeric value for charting (Visualize Result), or nil for anything
+    /// that isn't actually a number. Never coerces text/dates/etc. (no lossy
+    /// guessing), and DECIMAL parses best-effort since it's stored verbatim
+    /// as a string.
     public var numericValue: Double? {
         switch self {
         case .int(let i): Double(i)

@@ -294,17 +294,17 @@ public protocol AITransport: Sendable {
     /// Returns [] on any failure — the caller falls back to no skill:<name> shortcuts.
     func rankSkills(skills: [SkillRankInput], query: String) async -> [String]
 
- /// The device's saved conversations, most-recent first. Keyset cursor:
+    /// The device's saved conversations, most-recent first. Keyset cursor:
     /// pass the last thread's `(updatedAt, id)` to fetch the next page.
     func listThreads(dialect: String?, limit: Int, beforeUpdatedAt: Int?, beforeID: String?) async -> [AIThreadSummary]
- /// Rebuild a saved thread's display transcript from its stored messages.
+    /// Rebuild a saved thread's display transcript from its stored messages.
     func loadThread(id: String) async throws -> [AITurn]
- /// Delete a saved conversation.
+    /// Delete a saved conversation.
     func deleteThread(id: String) async throws
- /// Submits a confirmed report (`/report …`, F6) — the
-    /// *only* path to `POST /v1/agent/report` since Task 12. The pre-Phase-4
-    /// raw `{message, category, recent_messages}` shape has no receiver on
-    /// the backend at all and is deliberately not expressible here.
+    /// Submits a confirmed report (`/report …`). This is the *only* path to
+    /// `POST /v1/agent/report`; the older raw
+    /// `{message, category, recent_messages}` shape has no receiver on the
+    /// backend at all and is deliberately not expressible here.
     /// Idempotent for an identical `clientRequestID` + identical bytes.
     func submitReport(_ submission: AIReportSubmission) async throws -> AIReportReceipt
     /// Stateless embedding for local RAG — the backend doesn't

@@ -184,10 +184,10 @@ public enum QueryService {
         }
     }
 
- // MARK: - Auto-LIMIT
+    // MARK: - Auto-LIMIT
 
     /// Add a LIMIT to a single SELECT that has none. Simple token-level check;
-    /// the tree-sitter parser in M2 will replace this detection.
+    /// it does not parse the SQL.
     static func applyAutoLimitIfNeeded(_ sql: String, dialect: any SQLDialect, limit: Int?) -> String {
         guard let limit else { return sql }
         var trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)

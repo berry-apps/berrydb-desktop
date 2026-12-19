@@ -163,9 +163,10 @@ struct ElasticsearchConformanceTests {
     @Test func scrollPaginatesAcrossMultiplePages() async throws {
         let name = "berry_conf_\(UUID().uuidString.prefix(8).lowercased())"
         defer { Task { await deleteIndex(name) } }
-        // ElasticsearchConnection.batchSize is 500 (low end of the 500-1000 batch range) — insert more
-        // than one page's worth to force real PIT + search_after continuation,
-        // not just the single-page-covers-everything path.
+        // ElasticsearchConnection.batchSize is 500 (the low end of the
+        // 500-1000 rows per batch) — insert more than one page's worth to
+        // force real PIT + search_after continuation, not just the
+        // single-page-covers-everything path.
         try await bulkIndex(name, count: 520)
 
         let connection = try makeConnection()

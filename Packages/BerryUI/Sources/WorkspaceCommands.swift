@@ -8,11 +8,10 @@ import SwiftUI
 public struct WorkspaceMenuActions {
     // State that gates menu items.
     public var hasSession: Bool
-    /// True when a query tab can be opened right now: a SQL session, OR a
-    /// Mongo `dataSourceSession` (Qdrant stays out — it has no shell-script
- /// "New Query" concept in this plan). Gates
-    /// "New SQL Tab" so Mongo users can reach `newQueryTab()` via menu/⌘T,
-    /// not just by double-clicking a collection in the sidebar.
+    /// True when a query tab can be opened right now: any SQL or data-source
+    /// session. Gates "New SQL Tab" so document, vector and search
+    /// connections reach `newQueryTab()` via menu/⌘T, not just by
+    /// double-clicking a collection in the sidebar.
     public var canOpenQueryTab: Bool
     /// True for SQL, Mongo, OR Qdrant sessions — gates History/Saved Queries,
     /// which are meaningful regardless of which kind of session is active

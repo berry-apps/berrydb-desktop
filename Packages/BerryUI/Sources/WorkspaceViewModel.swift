@@ -100,8 +100,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
     case mermaidDiagram(MermaidTabState)
  /// A Mongo collection / Qdrant point-collection tab.
     case collection(CollectionTabState)
- /// A Mongo shell query tab (item 2) — sibling of
-    /// `.editor` for the NoSQL side.
+    /// A Mongo shell query tab — sibling of `.editor` for the NoSQL side.
     case mongoShell(MongoShellTabState)
  /// A Qdrant query tab — the vector sibling of `.mongoShell`,
     /// hybrid Form/JSON query surface with scriptable read + upsert/delete.
@@ -211,8 +210,7 @@ public struct TimelineChange: Identifiable, Sendable, Equatable {
 }
 
 /// ViewModel for one workspace (1 window)
-/// Owns the saved-profile list, the single active session (M1;
-/// multiple concurrent sessions arrive later) and the tab strip.
+/// Owns the saved-profile list, the single active session and the tab strip.
 @MainActor
 @Observable
 public final class WorkspaceViewModel {
@@ -809,10 +807,8 @@ public final class WorkspaceViewModel {
         return EditorGroup(id: UUID().uuidString, tabIDs: [tab.id], activeTabID: tab.id)
     }
 
-    /// Move a tab from one pane to another (drag-drop). No-op onto the same
-    /// pane. An emptied source pane is removed afterward.
- /// Where a tab is dropped over a pane (D2, VS Code style): the
-    /// center moves it into the pane; an edge splits a new pane off that side.
+    /// Where a tab is dropped over a pane, VS Code style: the center moves it
+    /// into the pane; an edge splits a new pane off that side.
     public enum DropZone: Sendable, Equatable {
         case center, left, right, top, bottom
     }
@@ -853,6 +849,8 @@ public final class WorkspaceViewModel {
         pruneEmptyGroups()
     }
 
+    /// Move a tab from one pane to another (drag-drop). No-op onto the same
+    /// pane. An emptied source pane is removed afterward.
     public func moveTab(_ tabID: String, from sourceGroupID: String, to targetGroupID: String) {
         guard sourceGroupID != targetGroupID,
               let si = groups.firstIndex(where: { $0.id == sourceGroupID }),
@@ -2240,7 +2238,7 @@ public final class WorkspaceViewModel {
     }
 
     /// A static, read-only note shown in the Users tab in place of real
- /// management (Phase D) — for a connection with no in-DB user
+    /// management — for a connection with no in-DB user
     /// system: DynamoDB (`capabilities.userManagement == true` but no real
     /// `listUsersSQL()` — access is AWS IAM) or Qdrant
     /// (`DataSourceCapabilities.userManagementInfo` — access is an API key).
@@ -2299,7 +2297,7 @@ public final class WorkspaceViewModel {
         }
     }
 
- // MARK: - User management, DataSource family (Phase C)
+    // MARK: - User management, DataSource family
     //
     // Mongo's `createUser` command takes its initial role list directly (one
     // round trip), unlike SQL's CREATE USER + N separate GRANT statements —
@@ -2321,7 +2319,7 @@ public final class WorkspaceViewModel {
         }
     }
 
- /// Drops a user (Phase C). Returns an error message on failure, nil
+    /// Drops a user. Returns an error message on failure, nil
     /// on success — same "surface the server's own error" contract as the
     /// SQL side's `dropUser(username:host:)`.
     public func dropDataSourceUser(username: String) async -> String? {
@@ -2381,9 +2379,7 @@ public final class WorkspaceViewModel {
         activeTabID = tabID
     }
 
- /// New SQL editor tab (⌘T). Optional initial text — used by the
- /// history viewer's "insert into new tab" action.
- // MARK: - Detached tab windows (D1)
+    // MARK: - Detached tab windows
 
     /// Tabs currently living in their own window — still in `tabs` (their
     /// documents stay alive) but in no pane.
@@ -2985,7 +2981,7 @@ public final class WorkspaceViewModel {
  /// Open a saved query as a linked tab: re-opening focuses the
     /// existing tab; otherwise a new tab is created carrying the query's name
     /// and the link used by ⌘S. Branches on whether a SQL or Mongo session is
-    /// active (mirrors `newQueryTab()`, Task 8).
+    /// active (mirrors `newQueryTab()`).
     public func openSavedQuery(_ query: SavedQuery) {
         for tab in tabs {
             switch tab {
@@ -3484,7 +3480,7 @@ public final class WorkspaceViewModel {
         }
     }
 
- // MARK: - NoSQL/vector: connect (design decision #1/#2)
+    // MARK: - NoSQL/vector: connect
 
     /// Connect to a Mongo/Qdrant profile — the `DataSourceDriver` sibling of
     /// `connect(profile:)`. One active connection per workspace, SQL XOR
@@ -3730,7 +3726,7 @@ public final class WorkspaceViewModel {
         collections = try await dataSourceSession.connection.listCollections()
     }
 
-    // MARK: - NoSQL/vector: tabs (design decision #6)
+    // MARK: - NoSQL/vector: tabs
 
     /// Open (or focus) a collection tab — the `CollectionRef` sibling of
     /// `select(_:)`.
@@ -3781,11 +3777,10 @@ public final class WorkspaceViewModel {
         logWorkspaceAction("tab_opened", description: "Opened Mongo shell tab \"\(state.title)\"")
     }
 
- /// Contextual "New Query" (item 2): SQL when
-    /// connected to a relational session, Mongo shell when connected to a Mongo
-    /// data source, the JSON query surface for Qdrant/Elasticsearch (kept off
-    /// a shell language — see this plan's Global Constraints), and a no-op
-    /// when nothing is connected.
+    /// Contextual "New Query": SQL when connected to a relational session,
+    /// Mongo shell when connected to a Mongo data source, the JSON query
+    /// surface for Qdrant/Elasticsearch (they get no shell language), and a
+    /// no-op when nothing is connected.
     public func newQueryTab() {
         if session != nil {
             newEditorTab()

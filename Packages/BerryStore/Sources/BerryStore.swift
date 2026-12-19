@@ -2255,9 +2255,8 @@ public final class BerryStore: Sendable {
     }
 
     // Async counterparts of the four methods above, used on `AISession`'s
- // `@MainActor` send path (perf plan, item A2) so a turn's
-    // SQLite reads/writes run off the main thread instead of blocking UI
-    // during every send. New methods rather than overloads — GRDB's own
+    // `@MainActor` send path so a turn's SQLite reads/writes run off the
+    // main thread instead of blocking UI during every send. New methods rather than overloads — GRDB's own
     // sync/async overload pair needed `@_disfavoredOverload` to disambiguate,
     // which isn't available to this module's simpler call sites.
 

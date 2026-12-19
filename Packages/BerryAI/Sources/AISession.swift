@@ -2484,8 +2484,9 @@ public final class AISession {
     public var currentConnectionKey: String? { connectionKey }
 
     /// The device's saved conversations for this dialect + connection, most-recent
-    /// first. No real pagination is needed locally; the result is cut to
-    /// `limit` so the public signature stays the same.
+    /// first. No pagination is needed locally: `beforeUpdatedAt` and
+    /// `beforeID` stay in the signature for source compatibility and are
+    /// ignored; the result is cut to `limit`.
     public func availableThreads(limit: Int = 50, beforeUpdatedAt: Int? = nil, beforeID: String? = nil) async -> [AIThreadSummary] {
         let records = (try? store.aiThreads(dialect: dialect, connectionKey: connectionKey)) ?? []
         return Array(records.prefix(limit).map { record in
