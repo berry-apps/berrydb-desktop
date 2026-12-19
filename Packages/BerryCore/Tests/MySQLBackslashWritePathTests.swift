@@ -13,26 +13,23 @@ import Testing
 /// (`ExportEngine`) loaded back the way the import sheet runs a script
 /// (`SQLStreamReader` statements through `QueryService`).
 ///
-/// `SQLDialect.stringLiteral` doubles `'` and leaves `\` as it is, and
-/// `MySQLDialect` has no literal of its own. Under the default mode `\`
-/// starts an escape sequence in a MySQL string literal
-/// (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html); under
-/// `NO_BACKSLASH_ESCAPES` it is an ordinary character
+/// Under the default mode `\` starts an escape sequence in a MySQL string
+/// literal (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html);
+/// under `NO_BACKSLASH_ESCAPES` it is an ordinary character
 /// (https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html#sqlmode_no_backslash_escapes).
-/// The symptom these references lead to expect is bytes read back that differ
-/// from the bytes written, or a write that fails. For grid edits and CSV
-/// import it is expected under the default mode only, which is where their
-/// known issue is marked (`when:`); their cases under `NO_BACKSLASH_ESCAPES`
-/// assert the correct result. For the export it is expected under both modes:
-/// `SQLStreamReader` splits a MySQL script by the mode the script itself
-/// sets, starting without NO_BACKSLASH_ESCAPES whatever the session's mode,
-/// so a value ending in `\` is read as an escaped quote and the statements
-/// around it are split in the wrong place.
+/// A literal quoted as `'…'` with only `'` doubled therefore stored `C:\dir\`
+/// altered, failed on `x\`, and an export of such values split into the wrong
+/// statements when loaded back, since `SQLStreamReader` starts a MySQL script
+/// without NO_BACKSLASH_ESCAPES whatever the session's mode.
+/// `MySQLDialect.stringLiteral` writes a value with a backslash as a
+/// hexadecimal utf8mb4 literal instead; every path must store the bytes it
+/// was given, in both modes, and the literal must compare and fill a JSON
+/// column the way a quoted one does.
 ///
 /// Values are read back with `HEX(v)`, which carries no literal of its own,
 /// so the read does not depend on how a literal is escaped.
-@Suite("MySQL backslash write paths reproduction", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
-struct MySQLBackslashReproductionTests {
+@Suite("MySQL backslash write paths", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
+struct MySQLBackslashWritePathTests {
     enum Mode: String, CaseIterable, Sendable, CustomStringConvertible {
         case serverDefault = "default"
         case noBackslashEscapes = "NO_BACKSLASH_ESCAPES"
@@ -83,31 +80,24 @@ struct MySQLBackslashReproductionTests {
     @Test(arguments: TestServer.mysqlFamily, Mode.allCases)
     func changeSetKeepsBackslashes(server: TestServer, mode: Mode) async throws {
         let fixture = try await fixture(server, mode)
-        // `withKnownIssue` rethrows an error from its body that its matcher
-        // rejects, and every error where `when:` is false, so the error is
-        // held until the table is dropped.
-        var thrown: (any Error)?
+        // Held until the table is dropped.
+        var failure: (any Error)?
         do {
-            try await withKnownIssue("A MySQL literal leaves \\ unescaped") {
-                for (index, value) in Self.values.enumerated() {
-                    var changes = ChangeSet(table: TableRef(name: fixture.table), pkColumns: ["id"])
-                    changes.stageInsert(values: ["id": .int(Int64(index + 1)), "v": .text(value)])
-                    do {
-                        try await changes.apply(on: fixture.session)
-                    } catch {
-                        print("MySQLBackslashReproductionTests \(server.label) \(mode) ChangeSet \(value): \(error)")
-                        Issue.record("symptom: writing \(value) failed: \(error)")
-                    }
+            for (index, value) in Self.values.enumerated() {
+                var changes = ChangeSet(table: TableRef(name: fixture.table), pkColumns: ["id"])
+                changes.stageInsert(values: ["id": .int(Int64(index + 1)), "v": .text(value)])
+                do {
+                    try await changes.apply(on: fixture.session)
+                } catch {
+                    Issue.record("\(server.label) \(mode): writing \(value) with a ChangeSet failed: \(error)")
                 }
-                try await MySQLBackslash.compare(fixture.table, on: fixture.session, path: "ChangeSet", server: server, mode: mode)
-            } when: {
-                mode == .serverDefault
-            } matching: { MySQLBackslash.isSymptom($0) }
+            }
+            try await MySQLBackslash.compare(fixture.table, on: fixture.session, path: "ChangeSet", server: server, mode: mode)
         } catch {
-            thrown = error
+            failure = error
         }
         await fixture.close()
-        if let thrown { throw thrown }
+        if let failure { throw failure }
     }
 
     @Test(arguments: TestServer.mysqlFamily, Mode.allCases)
@@ -117,31 +107,83 @@ struct MySQLBackslashReproductionTests {
             CSVImporter.ColumnMapping(csvIndex: 0, tableColumn: "id"),
             CSVImporter.ColumnMapping(csvIndex: 1, tableColumn: "v"),
         ]
-        // Held until the table is dropped, as in the test above.
-        var thrown: (any Error)?
+        // Held until the table is dropped.
+        var failure: (any Error)?
         do {
-            try await withKnownIssue("A MySQL literal leaves \\ unescaped") {
-                // One import per value, so a value that breaks its statement
-                // does not hide what the others do.
-                for (index, value) in Self.values.enumerated() {
-                    let result = try await CSVImporter.import(
-                        records: [CSVParser.Record(line: index + 2, fields: ["\(index + 1)", value])],
-                        into: TableRef(name: fixture.table), mapping: mapping, on: fixture.session
-                    )
-                    if let failure = result.failure {
-                        print("MySQLBackslashReproductionTests \(server.label) \(mode) CSV \(value): \(failure.message)")
-                        Issue.record("symptom: importing \(value) failed: \(failure.message)")
-                    }
+            // One import per value, so a value that breaks its statement
+            // does not hide what the others do.
+            for (index, value) in Self.values.enumerated() {
+                let result = try await CSVImporter.import(
+                    records: [CSVParser.Record(line: index + 2, fields: ["\(index + 1)", value])],
+                    into: TableRef(name: fixture.table), mapping: mapping, on: fixture.session
+                )
+                if let rejected = result.failure {
+                    Issue.record("\(server.label) \(mode): importing \(value) failed: \(rejected.message)")
                 }
-                try await MySQLBackslash.compare(fixture.table, on: fixture.session, path: "CSV", server: server, mode: mode)
-            } when: {
-                mode == .serverDefault
-            } matching: { MySQLBackslash.isSymptom($0) }
+            }
+            try await MySQLBackslash.compare(fixture.table, on: fixture.session, path: "CSV", server: server, mode: mode)
         } catch {
-            thrown = error
+            failure = error
         }
         await fixture.close()
-        if let thrown { throw thrown }
+        if let failure { throw failure }
+    }
+
+    /// Grid updates and deletes, the filter builder and the foreign key
+    /// lookup compare a column with the dialect's literal rather than store
+    /// it. The hexadecimal form must match like a quoted literal against a
+    /// column of another collation and of another character set, and a JSON
+    /// column must take it as text.
+    @Test(arguments: TestServer.mysqlFamily, Mode.allCases)
+    func literalComparesAndFillsJSONLikeAQuotedString(server: TestServer, mode: Mode) async throws {
+        let fixture = try await fixture(server, mode)
+        let dialect = fixture.session.dialect
+        let table = fixture.table + "_cmp"
+        var failure: (any Error)?
+        do {
+            _ = try await MySQLBackslash.rows(
+                """
+                CREATE TABLE `\(table)` (
+                    id INT PRIMARY KEY,
+                    b VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+                    l VARCHAR(100) CHARACTER SET latin1,
+                    j JSON
+                )
+                """,
+                on: fixture.session
+            )
+            for (index, value) in Self.values.enumerated() {
+                let hex = MySQLBackslash.hex(value)
+                _ = try await MySQLBackslash.rows(
+                    """
+                    INSERT INTO `\(table)` (id, b, l) VALUES
+                    (\(index + 1), CONVERT(X'\(hex)' USING utf8mb4), CONVERT(X'\(hex)' USING latin1))
+                    """,
+                    on: fixture.session
+                )
+                let literal = dialect.literal(.text(value))
+                let matches = try await MySQLBackslash.rows(
+                    "SELECT COUNT(*) FROM `\(table)` WHERE id = \(index + 1) AND b = \(literal) AND l = \(literal)",
+                    on: fixture.session
+                )
+                #expect(matches.first?.first?.displayString == "1", "\(server.label) \(mode): \(literal) for \(value)")
+            }
+
+            // `{"a":"x\"y\\z"}`: the value of `a` is x"y\z.
+            let json = #"{"a":"x\"y\\z"}"#
+            _ = try await MySQLBackslash.rows(
+                "INSERT INTO `\(table)` (id, j) VALUES (100, \(dialect.literal(.json(json))))", on: fixture.session
+            )
+            let member = try await MySQLBackslash.rows(
+                "SELECT HEX(JSON_UNQUOTE(JSON_EXTRACT(j, '$.a'))) FROM `\(table)` WHERE id = 100", on: fixture.session
+            )
+            #expect(member.first?.first?.displayString == MySQLBackslash.hex(#"x"y\z"#), "\(server.label) \(mode)")
+        } catch {
+            failure = error
+        }
+        _ = try? await MySQLBackslash.rows("DROP TABLE IF EXISTS `\(table)`", on: fixture.session)
+        await fixture.close()
+        if let failure { throw failure }
     }
 
     @Test(arguments: TestServer.mysqlFamily, Mode.allCases)
@@ -174,24 +216,20 @@ struct MySQLBackslashReproductionTests {
                 format: .sqlInsert(table: TableRef(name: fixture.table), dialect: fixture.session.dialect, batchSize: 1)
             )
             let script = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-            print("MySQLBackslashReproductionTests \(server.label) \(mode) export:\n\(script)")
+            print("MySQLBackslashWritePathTests \(server.label) \(mode) export:\n\(script)")
 
-            try await withKnownIssue("A MySQL literal leaves \\ unescaped") {
-                do {
-                    for try await statement in SQLStreamReader.statements(from: url, syntax: .mysql) {
-                        do {
-                            _ = try await MySQLBackslash.rows(statement.sql, on: fixture.session)
-                        } catch {
-                            print("MySQLBackslashReproductionTests \(server.label) \(mode) load, line \(statement.lineNumber): \(error)")
-                            Issue.record("symptom: loading the export failed at line \(statement.lineNumber): \(error)")
-                        }
+            do {
+                for try await statement in SQLStreamReader.statements(from: url, syntax: .mysql) {
+                    do {
+                        _ = try await MySQLBackslash.rows(statement.sql, on: fixture.session)
+                    } catch {
+                        Issue.record("\(server.label) \(mode): loading the export failed at line \(statement.lineNumber): \(error)")
                     }
-                } catch {
-                    print("MySQLBackslashReproductionTests \(server.label) \(mode) reading the export: \(error)")
-                    Issue.record("symptom: reading the export failed: \(error)")
                 }
-                try await MySQLBackslash.compare(fixture.table, on: fixture.session, path: "export", server: server, mode: mode)
-            } matching: { MySQLBackslash.isSymptom($0) }
+            } catch {
+                Issue.record("\(server.label) \(mode): reading the export failed: \(error)")
+            }
+            try await MySQLBackslash.compare(fixture.table, on: fixture.session, path: "export", server: server, mode: mode)
         } catch {
             failure = error
         }
@@ -202,10 +240,6 @@ struct MySQLBackslashReproductionTests {
 }
 
 enum MySQLBackslash {
-    static func isSymptom(_ issue: Issue) -> Bool {
-        issue.comments.contains { $0.rawValue.hasPrefix("symptom:") }
-    }
-
     static func hex(_ text: String) -> String {
         Data(text.utf8).map { String(format: "%02X", $0) }.joined()
     }
@@ -220,12 +254,12 @@ enum MySQLBackslash {
         return rows
     }
 
-    /// Records a symptom for each value whose row is missing or whose bytes
+    /// Records an issue for each value whose row is missing or whose bytes
     /// differ, and logs the session's `sql_mode` and the server version so
     /// the log says which mode and engine the result belongs to.
     static func compare(
         _ table: String, on session: Session, path: String,
-        server: TestServer, mode: MySQLBackslashReproductionTests.Mode
+        server: TestServer, mode: MySQLBackslashWritePathTests.Mode
     ) async throws {
         let settings = try await rows("SELECT @@SESSION.sql_mode, VERSION()", on: session)
         let stored = try await rows("SELECT id, HEX(v) FROM `\(table)` ORDER BY id", on: session)
@@ -233,14 +267,14 @@ enum MySQLBackslash {
         for row in stored {
             if case .int(let id) = row.first { byID[id] = row.last?.displayString ?? "NULL" }
         }
-        print("MySQLBackslashReproductionTests \(server.label) \(mode) \(path): settings \(settings), stored \(byID)")
-        for (index, value) in MySQLBackslashReproductionTests.values.enumerated() {
+        print("MySQLBackslashWritePathTests \(server.label) \(mode) \(path): settings \(settings), stored \(byID)")
+        for (index, value) in MySQLBackslashWritePathTests.values.enumerated() {
             let expected = hex(value)
             switch byID[Int64(index + 1)] {
             case nil:
-                Issue.record("symptom: \(path) row for \(value) is missing")
+                Issue.record("\(server.label) \(mode): \(path) row for \(value) is missing")
             case let actual? where actual != expected:
-                Issue.record("symptom: \(path) stored \(actual) for \(value), expected \(expected)")
+                Issue.record("\(server.label) \(mode): \(path) stored \(actual) for \(value), expected \(expected)")
             default:
                 break
             }

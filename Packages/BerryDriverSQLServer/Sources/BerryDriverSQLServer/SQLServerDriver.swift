@@ -81,6 +81,11 @@ public struct SQLServerDialect: SQLDialect {
     /// `Tests/docker/compose.yml`).
     public func beginTransactionSQL() -> String { "BEGIN TRANSACTION" }
 
+    /// `[` opens a character set or range in a T-SQL `LIKE` pattern, and an
+    /// escape character before it makes it an ordinary character
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/like-transact-sql).
+    public var likeWildcards: Set<Unicode.Scalar> { ["%", "_", "["] }
+
     public func blobLiteral(_ data: Data) -> String {
         "0x" + data.map { String(format: "%02x", $0) }.joined()
     }

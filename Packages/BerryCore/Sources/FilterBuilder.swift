@@ -3,9 +3,12 @@ import Foundation
 
 /// Visual filter builder: turns a list of column/operator/value
 /// conditions into a WHERE fragment for the grid. Values are emitted as quoted
-/// string literals — engines coerce them for numeric comparisons — and every
-/// value goes through '' doubling. Anything more expressive (OR, functions,
-/// subqueries) still uses the raw WHERE field, which stays the source of truth.
+/// string literals — engines coerce them for numeric comparisons — built by
+/// the dialect's `stringLiteral`, the escaping every other generated
+/// statement uses. `contains` and `startsWith` match the typed value as
+/// text: its wildcards are escaped, see `likePattern`. Anything more
+/// expressive (OR, functions, subqueries, a pattern with wildcards) still
+/// uses the raw WHERE field, which stays the source of truth.
 public enum FilterBuilder {
     public enum Operator: String, CaseIterable, Sendable {
         case equals
@@ -54,19 +57,54 @@ public enum FilterBuilder {
         case .isNotNull: return "\(ident) IS NOT NULL"
         default:
             guard !condition.value.isEmpty else { return nil }
-            let escaped = condition.value.replacingOccurrences(of: "'", with: "''")
+            let value = condition.value
             switch condition.op {
-            case .equals: return "\(ident) = '\(escaped)'"
-            case .notEquals: return "\(ident) <> '\(escaped)'"
-            case .greater: return "\(ident) > '\(escaped)'"
-            case .greaterOrEqual: return "\(ident) >= '\(escaped)'"
-            case .less: return "\(ident) < '\(escaped)'"
-            case .lessOrEqual: return "\(ident) <= '\(escaped)'"
-            case .contains: return "\(ident) LIKE '%\(escaped)%'"
-            case .startsWith: return "\(ident) LIKE '\(escaped)%'"
+            case .equals: return "\(ident) = \(dialect.stringLiteral(value))"
+            case .notEquals: return "\(ident) <> \(dialect.stringLiteral(value))"
+            case .greater: return "\(ident) > \(dialect.stringLiteral(value))"
+            case .greaterOrEqual: return "\(ident) >= \(dialect.stringLiteral(value))"
+            case .less: return "\(ident) < \(dialect.stringLiteral(value))"
+            case .lessOrEqual: return "\(ident) <= \(dialect.stringLiteral(value))"
+            case .contains:
+                let pattern = "%" + likePattern(value, dialect: dialect) + "%"
+                return "\(ident) LIKE \(dialect.stringLiteral(pattern)) ESCAPE '\(likeEscape)'"
+            case .startsWith:
+                let pattern = likePattern(value, dialect: dialect) + "%"
+                return "\(ident) LIKE \(dialect.stringLiteral(pattern)) ESCAPE '\(likeEscape)'"
             case .isNull, .isNotNull: return nil   // handled above
             }
         }
+    }
+
+    /// Escape character of every `LIKE` the builder writes, always named in
+    /// an `ESCAPE` clause. Without the clause MySQL's escape character is
+    /// `\` under the default `sql_mode` and there is none under
+    /// `NO_BACKSLASH_ESCAPES`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/string-comparison-functions.html#operator_like),
+    /// and SQLite has none at all, so no escaped pattern would mean the same
+    /// on every engine. `!` holds no backslash and no quote, so `'!'` is
+    /// read as itself in every dialect and `sql_mode`, and none of the
+    /// engines treats it as a wildcard. PostgreSQL
+    /// (https://www.postgresql.org/docs/current/functions-matching.html#FUNCTIONS-LIKE),
+    /// SQLite (https://www.sqlite.org/lang_expr.html#like), MySQL and SQL
+    /// Server accept the clause. Azure Synapse Analytics does not
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/like-transact-sql),
+    /// so `contains` and `startsWith` fail there with the server's error.
+    static let likeEscape: Unicode.Scalar = "!"
+
+    /// `value` with the escape character and each of the dialect's
+    /// `likeWildcards` preceded by `likeEscape`, so the pattern matches the
+    /// value as typed. Built on Unicode scalars, so a `%` followed by a
+    /// combining mark, which `Character` comparison sees as a different
+    /// character, is still escaped.
+    static func likePattern(_ value: String, dialect: any SQLDialect) -> String {
+        let wildcards = dialect.likeWildcards
+        var pattern = String.UnicodeScalarView()
+        for scalar in value.unicodeScalars {
+            if scalar == likeEscape || wildcards.contains(scalar) { pattern.append(likeEscape) }
+            pattern.append(scalar)
+        }
+        return String(pattern)
     }
 
     /// Combine every valid condition with AND. Empty when none are valid.

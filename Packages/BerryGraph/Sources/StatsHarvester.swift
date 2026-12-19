@@ -157,7 +157,7 @@ public enum StatsHarvester {
                 """
         case .schemas(let names):
             guard !names.isEmpty else { return "FALSE" }
-            return "schemaname IN (" + names.map { literal($0, backslashEscapes: false) }.joined(separator: ", ") + ")"
+            return "schemaname IN (" + names.map { postgresLiteral($0) }.joined(separator: ", ") + ")"
         }
     }
 
@@ -167,28 +167,22 @@ public enum StatsHarvester {
     static func mysqlScope(_ scope: SchemaScope, currentDatabase: String?) -> String {
         switch scope {
         case .allUserSchemas:
-            if let currentDatabase { return "TABLE_SCHEMA = \(literal(currentDatabase, backslashEscapes: true))" }
+            if let currentDatabase { return "TABLE_SCHEMA = \(MySQLStringLiteral.render(currentDatabase))" }
             return "TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')"
         case .schemas(let names):
             guard !names.isEmpty else { return "FALSE" }
-            return "TABLE_SCHEMA IN (" + names.map { literal($0, backslashEscapes: true) }.joined(separator: ", ") + ")"
+            return "TABLE_SCHEMA IN (" + names.map(MySQLStringLiteral.render).joined(separator: ", ") + ")"
         }
     }
 
-    /// A single-quoted string literal in which a quote is doubled. MySQL also
-    /// reads a backslash as an escape character inside a string literal unless
-    /// the `NO_BACKSLASH_ESCAPES` SQL mode is set
-    /// (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html), so there
-    /// it is doubled too; a name ending in a backslash would otherwise swallow
-    /// the closing quote. PostgreSQL reads a backslash literally while
-    /// `standard_conforming_strings` is on, its default since 9.1
+    /// A single-quoted string literal in which a quote is doubled. PostgreSQL
+    /// reads a backslash literally while `standard_conforming_strings` is on,
+    /// its default since 9.1
     /// (https://www.postgresql.org/docs/current/runtime-config-compatible.html#GUC-STANDARD-CONFORMING-STRINGS),
-    /// so it is left alone. The drivers' catalog queries follow the same rule;
-    /// this module does not depend on the driver modules, so it is repeated.
-    private static func literal(_ value: String, backslashEscapes: Bool) -> String {
-        var escaped = value
-        if backslashEscapes { escaped = escaped.replacingOccurrences(of: "\\", with: "\\\\") }
-        return "'" + escaped.replacingOccurrences(of: "'", with: "''") + "'"
+    /// so it is left alone. MySQL names go through `MySQLStringLiteral`,
+    /// which reads the same under every `sql_mode`.
+    private static func postgresLiteral(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "''") + "'"
     }
 
     // MARK: - Helpers
