@@ -251,10 +251,9 @@ def _includes_a_fix(text, version: Version, includes: Optional[Includes]) -> boo
     older series counts only when `includes` shows the version's tag to
     descend from the fix's tag. A higher number is no evidence across
     series: projects keep maintenance branches, and a fix released on an
-    older one may be missing from a newer branch. FreeTDS tagged v1.5.22 on
-    its 1.5 branch after 1.6.1 was out, and Sparkle's 2.9.6 is not an
-    ancestor of 2.11.0 (the compare API answered "diverged" for both on
-    2026-12-20)."""
+    older one may be missing from a newer branch. FreeTDS's v1.5.22, on its
+    1.5 branch, is not an ancestor of v1.6.5, nor Sparkle's 2.9.6 of 2.11.0
+    (the compare API answered "diverged" for both on 2026-12-20)."""
     if not isinstance(text, str):
         return False
     fixes = [parse_version(part) for part in text.split(",")]
@@ -945,6 +944,7 @@ def _ancestry(repo: str, tags: _Tags, client: Client, report: Report) -> Include
             try:
                 answer = client.json(f"{GITHUB_API}/repos/{repo}/compare/{urllib.parse.quote(pair, safe='@')}?per_page=1")
                 status = answer.get("status") if isinstance(answer, dict) else None
+                status = status if isinstance(status, str) else None
                 answers[pair] = {"ahead": True, "identical": True, "behind": False, "diverged": False}.get(status)
                 if answers[pair] is None:
                     raise FetchError(f"unexpected status {status!r}")

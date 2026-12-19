@@ -1,5 +1,3 @@
 {
-  "v1.5.22...v1.6.1": {"status": "diverged"},
-  "v1.5.22...v1.6.5": {"status": "diverged"},
-  "v1.6.3...v1.6.5": {"status": "ahead"}
+  "v1.5.22...v1.6.5": {"status": "diverged"}
 }

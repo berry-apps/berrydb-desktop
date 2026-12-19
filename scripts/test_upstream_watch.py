@@ -334,6 +334,7 @@ class VersionTests(unittest.TestCase):
             ("1.5.22", "1.6.2"): False,
             ("2.9.6", "2.11.0"): False,
             ("2.9.2", "2.11.0"): True,
+            ("10.9.8", "11.16.1"): False,
         }
 
         def includes(fix, version):
@@ -369,6 +370,10 @@ class VersionTests(unittest.TestCase):
             ([("<= 0.15.4", "0.15.5")], "0.16.0", None),
             ([("<= 2.9.5", "2.9.6")], "2.11.0", None),
             ([("<= 2.9.1", "2.9.2")], "2.11.0", False),
+            # Every entry has to be excluded on its own: Mermaid's 10.9.8 is
+            # not an ancestor of 11.16.1 (compare answered "diverged"), so the
+            # 10.x entry stays open for an 11.x version.
+            ([(">= 11.0.0-alpha.1, <= 11.16.0", "11.16.1"), ("<= 10.9.7", "10.9.8")], "11.16.1", None),
             # A fix newer than the version cannot be in it.
             ([("<= 10.9.2", "11.0.0")], "10.9.3", None),
             ([("<= 1.5.21", "master, 1.5.22")], "1.6.0", None),
@@ -492,7 +497,7 @@ class PinTests(TempCase):
         self.assertEqual(run(self.sandbox).code, 1)
 
     def test_a_fix_backported_to_an_older_branch_does_not_clear_a_newer_release(self):
-        # v1.5.22 was tagged on FreeTDS's 1.5 branch after the 1.6 line opened.
+        # v1.5.22 is on FreeTDS's 1.5 branch, which v1.6.5 does not descend from.
         url = "https://api.github.com/repos/FreeTDS/freetds/security-advisories?per_page=100"
         advisory = {"ghsa_id": "GHSA-test-back-port", "summary": "test-only", "vulnerabilities": [
             {"vulnerable_version_range": "< 1.5.22", "patched_versions": "1.5.22"},
@@ -915,7 +920,7 @@ class FailureTests(TempCase):
 
     def test_a_comparison_that_cannot_be_read_is_reported_and_its_item_needs_review(self):
         url = "https://api.github.com/repos/sparkle-project/Sparkle/compare/2.9.2...2.11.0?per_page=1"
-        for answer in (lambda request: (_ for _ in ()).throw(http_error(request.full_url, 403)), {"status": "unexpected"}):
+        for answer in (lambda request: (_ for _ in ()).throw(http_error(request.full_url, 403)), {"status": "unexpected"}, {"status": ["ahead"]}, ["ahead"]):
             with self.subTest(answer=answer):
                 report, items = review_items(self.sandbox, FakeOpener(overrides={url: answer}))
                 self.assertEqual(items.get("GHSA-hg88-v3cw-3qrh"), "sparkle-project/Sparkle@2.11.0")
