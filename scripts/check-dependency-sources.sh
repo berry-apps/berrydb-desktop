@@ -27,7 +27,9 @@
 #                        PyPI package; the lock pins each to one version with
 #                        SHA-256 hashes; index options and URLs fail.
 #   vendored files       each recorded SHA-256 still matches, and each pin file
-#                        exists.
+#                        exists. A digest is recorded in deploy/upstreams.json,
+#                        or read from the record next to the files that the
+#                        Swift tests also compare them with.
 #
 # The website's files are not read here: webapp/deploy/test-third-party-assets.sh
 # checks them against webapp/deploy/third-party-assets.tsv and
@@ -782,6 +784,27 @@ if locked and not required:
 
 # --- Inputs outside the package managers ----------------------------------------
 
+# A vendored file whose digest the Swift tests already compare against a record
+# next to it names that record instead of repeating the digest here, so the two
+# cannot drift. Two forms are read: a Markdown table row whose first cell is the
+# file name in backticks and whose last cell is the digest in backticks, and a
+# `sha256 <digest>` line in a plain-text record. Either must occur exactly once.
+def recorded_sha256(record, filename):
+    path = os.path.join(root, record)
+    if not os.path.isfile(path):
+        return None, f"sha256_record {record} is missing"
+    with open(path, encoding="utf-8") as handle:
+        lines = handle.read().splitlines()
+    if record.endswith(".md"):
+        pattern = re.compile(r"\|\s*`" + re.escape(filename) + r"`\s*\|.*\|\s*`([0-9a-f]{64})`\s*\|\s*")
+    else:
+        pattern = re.compile(r"sha256 ([0-9a-f]{64})")
+    found = [m.group(1) for m in (pattern.fullmatch(line) for line in lines) if m]
+    if len(found) != 1:
+        return None, f"sha256_record {record} states {len(found)} SHA-256 digests for {filename}, not one"
+    return found[0], record
+
+
 for entry in upstreams["native"]:
     name = text(entry, "name") or "?"
     require_fields("native", name, entry, ("name", "upstream", "owner", "source", "pin"))
@@ -795,16 +818,30 @@ for entry in upstreams["native"]:
             fail(f"deploy/upstreams.json input '{name}': pin file {relative} is missing or empty")
     for item in files:
         relative = item.get("path", "")
+        record = item.get("sha256_record")
+        if ("sha256" in item) == (record is not None):
+            fail(f"deploy/upstreams.json input '{name}': vendored file {relative} needs exactly one of sha256 and sha256_record")
+            continue
+        if record is not None:
+            if record not in pin_files:
+                fail(f"deploy/upstreams.json input '{name}': sha256_record {record} of {relative} is not one of its pin_files")
+                continue
+            expected, where = recorded_sha256(record, os.path.basename(relative))
+        else:
+            expected, where = item["sha256"], "deploy/upstreams.json"
+        if expected is None:
+            fail(f"deploy/upstreams.json input '{name}': {where}")
+            continue
         path = os.path.join(root, relative)
         if not os.path.isfile(path):
             fail(f"deploy/upstreams.json input '{name}': vendored file {relative} is missing")
             continue
         with open(path, "rb") as handle:
             digest = hashlib.sha256(handle.read()).hexdigest()
-        if digest != item.get("sha256"):
+        if digest != expected:
             fail(
-                f"vendored file {relative} has SHA-256 {digest}, but deploy/upstreams.json records "
-                f"{item.get('sha256')} for '{name}'; vendor files only from the recorded upstream release and update the entry with them"
+                f"vendored file {relative} has SHA-256 {digest}, but {where} records "
+                f"{expected} for '{name}'; vendor files only from the recorded upstream release and update the record with them"
             )
 
 for note in notes:

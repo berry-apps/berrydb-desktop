@@ -707,8 +707,53 @@ expect_fail "a top-level key this check does not read fails" "$D" "'web'"
 # --- Inputs outside SwiftPM ----------------------------------------------------
 
 D="$(make_sandbox)"
+printf '\n' >> "$D/Packages/BerryStore/Sources/CSQLiteVec/include/sqlite-vec.h"
+expect_fail "a vendored file that differs from its recorded digest fails" "$D" "sqlite-vec.h has SHA-256"
+
+# Mermaid and the OpenSSH files name the record next to them instead of
+# repeating its digest, so the check reads that record.
+D="$(make_sandbox)"
 printf '\n' >> "$D/Packages/BerryUI/Sources/Resources/mermaid.min.js"
-expect_fail "a vendored file that differs from its recorded digest fails" "$D" "mermaid.min.js"
+expect_fail "a vendored file that differs from the digest mermaid-version.txt records fails" "$D" "mermaid.min.js has SHA-256"
+
+MERMAID_RECORD=Packages/BerryUI/Sources/Resources/mermaid-version.txt
+BCRYPT_RECORD=Packages/BerryTunnel/Sources/CBcryptPBKDF/README.md
+
+D="$(make_sandbox)"
+printf '\n' >> "$D/Packages/BerryTunnel/Sources/CBcryptPBKDF/blowfish.c"
+expect_fail "a vendored file that differs from the digest its README records fails" "$D" "blowfish.c has SHA-256"
+
+D="$(make_sandbox)"
+sed -i '' -E 's/^sha256 [0-9a-f]{64}$/sha256 '"$(printf '0%.0s' $(seq 64))"'/' "$D/$MERMAID_RECORD"
+expect_fail "a changed sha256 line in mermaid-version.txt fails" "$D" "but $MERMAID_RECORD records"
+
+D="$(make_sandbox)"
+grep -v '^sha256 ' "$ROOT/$MERMAID_RECORD" > "$D/$MERMAID_RECORD"
+expect_fail "a mermaid-version.txt without a sha256 line fails" "$D" "states 0 SHA-256 digests for mermaid.min.js"
+
+D="$(make_sandbox)"
+grep '^sha256 ' "$ROOT/$MERMAID_RECORD" >> "$D/$MERMAID_RECORD"
+expect_fail "a mermaid-version.txt with two sha256 lines fails" "$D" "states 2 SHA-256 digests for mermaid.min.js"
+
+D="$(make_sandbox)"
+grep -v '^| `blf.h`' "$ROOT/$BCRYPT_RECORD" > "$D/$BCRYPT_RECORD"
+expect_fail "a README table without a file's row fails" "$D" "states 0 SHA-256 digests for blf.h"
+
+D="$(make_sandbox)"
+rm "$D/$MERMAID_RECORD"
+expect_fail "a missing sha256_record fails" "$D" "sha256_record $MERMAID_RECORD is missing"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "next(e for e in d['native'] if e['name'] == 'Mermaid')['files'][0]['sha256'] = '$(shasum -a 256 "$ROOT/Packages/BerryUI/Sources/Resources/mermaid.min.js" | cut -d' ' -f1)'"
+expect_fail "a vendored file with both sha256 and sha256_record fails" "$D" "needs exactly one of sha256 and sha256_record"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "next(e for e in d['native'] if e['name'] == 'Mermaid')['files'][0].pop('sha256_record')"
+expect_fail "a vendored file with neither sha256 nor sha256_record fails" "$D" "needs exactly one of sha256 and sha256_record"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "next(e for e in d['native'] if e['name'] == 'Mermaid')['pin_files'] = ['deploy/postgresql-version.txt']"
+expect_fail "a sha256_record that is not one of the entry's pin_files fails" "$D" "is not one of its pin_files"
 
 D="$(make_sandbox)"
 rm "$D/Packages/BerryStore/Sources/CSQLiteVec/sqlite-vec.c"
