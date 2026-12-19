@@ -338,6 +338,41 @@ jobs:
 YAML
 expect_pass "a local workflow and a SHA-pinned sub-action of a listed action pass" "$D"
 
+# GitHub runs every `uses` key its YAML parser sees, in any YAML form. Each
+# one has to be the one-line block form the line scan reads.
+expect_uses_fail() { # expect_uses_fail <name> <yaml step lines>
+    local dir
+    dir="$(make_sandbox)"
+    printf 'jobs:\n  x:\n    steps:\n%s\n' "$2" > "$dir/.github/workflows/extra.yml"
+    expect_fail "$1" "$dir" "evil/thing@main"
+}
+expect_uses_fail "a uses key in a flow mapping fails" '      - { name: x, uses: evil/thing@main }'
+expect_uses_fail "a uses key spelled with an escape fails" '      - "u\x73es": evil/thing@main'
+expect_uses_fail "a uses key written as an explicit key fails" "$(printf '      - ? uses\n        : evil/thing@main')"
+expect_uses_fail "a uses key with a space before the colon fails" '      - uses : evil/thing@main'
+expect_uses_fail "a uses key inside an anchored mapping fails" "$(printf '      - &step\n        uses: "evil/thing@main"\n        name: x\n      - <<: *step')"
+
+D="$(make_sandbox)"
+printf 'jobs:\n  x: [unclosed\n' > "$D/.github/workflows/extra.yml"
+expect_fail "a workflow that is not valid YAML fails" "$D" "extra.yml"
+
+D="$(make_sandbox)"
+printf 'jobs:\n  x:\n    steps:\n      - run: echo\n---\njobs: {}\n' > "$D/.github/workflows/extra.yml"
+expect_fail "a workflow with more than one YAML document fails" "$D" "extra.yml"
+
+# Without Ruby the YAML cannot be read, so the check fails instead of passing.
+NO_RUBY="$TMP/no-ruby"
+mkdir -p "$NO_RUBY"
+for tool in bash python3 dirname; do ln -sf "$(command -v "$tool")" "$NO_RUBY/$tool"; done
+D="$(make_sandbox)"
+set +e
+OUT="$(PATH="$NO_RUBY" bash "$SCRIPT" "$D" 2>&1)"
+CODE=$?
+set -e
+[ "$CODE" -ne 0 ] && [[ "$OUT" == *"ruby"* ]] \
+    && pass "the check fails when Ruby is missing" \
+    || fail "the check fails when Ruby is missing" "exit=$CODE out: $OUT"
+
 D="$(make_sandbox)"
 edit_json "$D/deploy/upstreams.json" "d['github_actions'].append({'repository': 'actions/setup-python', 'owner': 'actions', 'upstream': 'https://github.com/actions/setup-python', 'pin': 'x'})"
 expect_fail "an upstreams.json action no workflow uses fails" "$D" "actions/setup-python"
