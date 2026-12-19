@@ -9,20 +9,24 @@
 # them. Everything is now served from the site itself; this test keeps it so.
 #
 # The pages are every *.html file in webapp/, so a new page is checked too.
+# The site scripts are every *.js and *.mjs file the deploy publishes that
+# third-party-assets.tsv does not record; the recorded ones are pinned by
+# their sha256 instead.
 #
 # Checks, in order:
-#   1. no page or stylesheet names another origin anywhere a browser could
-#      fetch from it (scan-asset-urls.pl lists the contexts that only name a
-#      URL, such as links and metadata; every other absolute URL fails), and
-#      no page carries the in-browser Tailwind compiler;
+#   1. no page, stylesheet or site script names another origin anywhere a
+#      browser could fetch from it (scan-asset-urls.pl lists the contexts that
+#      only name a URL, such as links and metadata; every other absolute URL
+#      fails), and no page carries the in-browser Tailwind compiler;
 #   2. every file listed in third-party-assets.tsv has its recorded sha256, and
 #      every file under public/vendor/ and public/fonts/ is listed. Files that
 #      are not committed (GSAP) must have been fetched first;
 #   3. the compiled stylesheet's and every font file's name carries the start
 #      of its own sha256, which is what makes nginx's 30-day "immutable" cache
-#      safe for them; every page links that stylesheet, and loads it and its
-#      scripts from the site root, because nginx answers an unknown path with
-#      index.html and a relative reference would then resolve under that path;
+#      safe for them; every page links that stylesheet, and loads it, its
+#      scripts, icons and images from the site root, because nginx answers an
+#      unknown path such as /docs/ with index.html and a relative reference
+#      would then resolve under that path and 404;
 #   4. package-lock.json resolves every package from registry.npmjs.org with a
 #      sha512 integrity hash;
 #   5. nginx.conf makes browsers revalidate every page, so a cached page never
@@ -32,6 +36,8 @@
 #      a page or stylesheet references exists in the deployed slot, and none of
 #      the build tooling was published. deploy.sh rewrites every "v<x.y.z>" in
 #      the pages, so an asset path spelled that way would deploy as a 404.
+#      When deploy.sh fails, it has rewritten nothing in webapp/, because it
+#      checks for the recorded files before it writes anything.
 #   With --rebuild (needs `npm ci` in webapp/deploy first):
 #   7. rebuilding the stylesheet and the vendored scripts from package-lock.json
 #      reproduces the committed files byte for byte, so the stylesheet cannot
@@ -96,6 +102,19 @@ stylesheets() { find "$1/public/css" -type f -name '*.css' 2>/dev/null | sort; }
 page_paths() { find -H "$1" -maxdepth 1 -type f -name '*.html' 2>/dev/null | sort; }
 PAGES="$(page_paths "$WEBAPP" | sed 's|.*/||')"
 
+# Paths recorded in third-party-assets.tsv, relative to webapp/.
+recorded_paths() { [ -f "$MANIFEST" ] && awk -F'\t' '$1 != "" && $1 !~ /^#/ && $1 != "path" { print $1 }' "$MANIFEST"; }
+
+# deploy.sh publishes everything in webapp/ except deploy/, so a script
+# anywhere else can be loaded, directly or by another script.
+site_scripts() {
+    local recorded; recorded="$(recorded_paths)"
+    find -H "$1" -path "$1/deploy" -prune -o -type f \( -name '*.js' -o -name '*.mjs' \) -print 2>/dev/null \
+        | sort | while IFS= read -r f; do
+            printf '%s\n' "$recorded" | grep -qxF "${f#"$1"/}" || printf '%s\n' "$f"
+        done
+}
+
 echo "testing $WEBAPP"
 
 # ── 1. Nothing loads from another origin ──────────────────────────────────────
@@ -104,8 +123,8 @@ REMOTE=""
 while IFS=$'\t' read -r kind ref file; do
     REMOTE="$REMOTE${REMOTE:+
 }${file#"$WEBAPP"/}: $kind $ref"
-done < <(scan remote $(page_paths "$WEBAPP") $(stylesheets "$WEBAPP"))
-check "no page or stylesheet loads from another origin" "" "$REMOTE"
+done < <(scan remote $(page_paths "$WEBAPP") $(stylesheets "$WEBAPP") $(site_scripts "$WEBAPP"))
+check "no page, stylesheet or site script loads from another origin" "" "$REMOTE"
 
 COMPILER=""
 for p in $PAGES; do
@@ -161,14 +180,21 @@ if [ -n "$SHEETS" ]; then
     check "every page links the compiled stylesheet" "" "$UNLINKED"
 fi
 
+# Every reference a page fetches, and every quoted "public/..." path, which a
+# script would hand to the browser (an image's src) relative to the page.
 RELATIVE=""
 while IFS=$'\t' read -r kind ref file; do
-    case "$kind" in script|link:stylesheet|link:preload|link:modulepreload) ;; *) continue ;; esac
-    { is_remote "$ref" || is_inline "$ref"; } && continue
+    { [ -z "$ref" ] || is_remote "$ref" || is_inline "$ref"; } && continue
+    case "$ref" in *'${'*) continue ;; esac
     case "$ref" in /*) ;; *) RELATIVE="$RELATIVE${RELATIVE:+
 }${file#"$WEBAPP"/}: $kind $ref" ;; esac
 done < <(resource_refs $(page_paths "$WEBAPP"))
-check "every page loads its stylesheet and scripts from the site root" "" "$RELATIVE"
+for p in $PAGES; do
+    HITS="$(grep -nE "[\"'\`(]public/" "$WEBAPP/$p" | cut -c1-120 || true)"
+    [ -n "$HITS" ] && RELATIVE="$RELATIVE${RELATIVE:+
+}$(printf '%s\n' "$HITS" | sed "s|^|$p:|")"
+done
+check "every page loads its assets from the site root" "" "$RELATIVE"
 
 # The font files change with the subsetting tools, not only with the font
 # version in their directory name, so they carry their own hash too.
@@ -251,8 +277,20 @@ rsync -a --exclude node_modules "$WEBAPP/" "$SANDBOX/root/webapp/"
 DEPLOY_OUT="$(cd "$SANDBOX/root/webapp/deploy" && BERRYDB_VERSION=9.9.9 DEPLOY_PATH="$SANDBOX/live" \
     SUDO_CMD=true NGINX_CONF_DST="$SANDBOX/nginx.conf" NGINX_CONF_LINK="$SANDBOX/nginx-link.conf" \
     bash ./deploy.sh 2>&1)"
-check "deploy.sh succeeds on a copy of webapp/" "0" "$?"
+DEPLOY_STATUS=$?
+check "deploy.sh succeeds on a copy of webapp/" "0" "$DEPLOY_STATUS"
 SLOT="$SANDBOX/live/current"
+
+# deploy.sh rewrites the pages and version.json in webapp/, then copies
+# nginx.conf into /etc/nginx, before it publishes a slot. A check that stops
+# the deploy has to run before both, or the next nginx reload loads the
+# configuration of a deploy that never happened. Off the deploy host the
+# nginx copy is skipped, so the rewritten pages stand in for it.
+REWRITTEN=""
+if [ "$DEPLOY_STATUS" -ne 0 ]; then
+    REWRITTEN="$(diff -rq -x node_modules "$WEBAPP" "$SANDBOX/root/webapp" 2>&1 || true)"
+fi
+check "a failed deploy.sh leaves webapp/ unchanged" "" "$REWRITTEN"
 
 MISSING=""
 if [ -f "$SLOT/index.html" ]; then
@@ -297,7 +335,7 @@ $REBUILD_OUT"
     fi
 fi
 
-check "scan-asset-urls.pl read every page and stylesheet" "" "$(cat "$SANDBOX/scan-failures" 2>/dev/null)"
+check "scan-asset-urls.pl read every page, stylesheet and site script" "" "$(cat "$SANDBOX/scan-failures" 2>/dev/null)"
 
 echo
 if [ "$FAIL" -eq 0 ]; then echo "all $PASS passed"; else echo "$FAIL failed, $PASS passed"; exit 1; fi
