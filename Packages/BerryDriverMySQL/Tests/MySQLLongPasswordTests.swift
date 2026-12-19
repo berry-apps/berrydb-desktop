@@ -41,8 +41,14 @@ struct MySQLLongPasswordTests {
                     username: user, password: password, tlsMode: .disable
                 ))
                 var rows: [[BerryValue]] = []
-                for try await event in connection.execute("SELECT CURRENT_USER()") {
-                    if case .rows(let batch) = event { rows += batch }
+                do {
+                    for try await event in connection.execute("SELECT CURRENT_USER()") {
+                        if case .rows(let batch) = event { rows += batch }
+                    }
+                } catch {
+                    // MySQLNIO asserts on deinit that its channel is closed.
+                    await connection.close()
+                    throw error
                 }
                 await connection.close()
                 #expect(rows.first?.first?.displayString == "\(user)@%", "\(attempt) authentication")

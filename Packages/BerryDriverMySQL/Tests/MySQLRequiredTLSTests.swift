@@ -8,8 +8,9 @@ import Testing
 /// A server whose greeting does not offer TLS. MySQLNIO 1.9.1 then logs in
 /// over plaintext and reports success (MySQLConnectionHandler.swift,
 /// `handleHandshake`). With `enforceTLS` set, MySQLNIO 1.10.0 fails the
-/// handshake before it writes anything, so in every mode that requires TLS
-/// the server must never see a login packet.
+/// handshake and closes the connection with a COM_QUIT, which carries no
+/// credentials, so in every mode that requires TLS the server must never
+/// see a login packet.
 @Suite("MySQL modes that require TLS refuse a server without it")
 struct MySQLRequiredTLSTests {
     private func connect(_ server: MySQLLoginStubServer, mode: TLSMode, caPath: String? = nil) async throws -> Result<Void, Error> {

@@ -210,11 +210,13 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
 
     /// A second guard behind MySQLNIO's `enforceTLS`: refuses a connection
     /// that finished its login without TLS when the profile's mode requires
-    /// it. Releases before 1.10.0 log in over plaintext when the server's
-    /// greeting lacks CLIENT_SSL, and `enforceTLS` acts only when the
-    /// connection is given a TLS configuration, so a change on either side
-    /// could bring the plaintext login back without a compile error. This
-    /// check does not depend on MySQLNIO's handshake: it reads the local
+    /// it. Two changes would bring back the plaintext login that MySQLNIO
+    /// otherwise falls back to, and both still compile: a call without the
+    /// `enforceTLS` argument, which selects the overload that defaults it
+    /// to false, and a nil TLS configuration for a mode that requires TLS,
+    /// since `enforceTLS` acts only when a configuration is given
+    /// (MySQLConnection.swift and MySQLConnectionHandler.swift, 1.10.0).
+    /// This check does not depend on MySQLNIO's handshake: it reads the local
     /// pipeline, where MySQLNIO adds `NIOSSLClientHandler` once TLS is
     /// negotiated, rather than asking the server, whose answer to a query
     /// such as `SHOW STATUS LIKE 'Ssl_cipher'` a hostile server can forge.
