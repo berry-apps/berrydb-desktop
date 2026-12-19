@@ -341,6 +341,10 @@ D="$(make_sandbox)"
 printf '\nlet hidden = try? Regex(#/"/#)\n' >> "$D/Package.swift"
 expect_fail "a regex literal in Package.swift fails" "$D" "Package.swift"
 
+D="$(make_sandbox)"
+printf '\nlet r = #//x/#; let extra: [Package.Dependency] = [.package(path: "../Local")]\n' >> "$D/Package.swift"
+expect_fail "a regex literal that starts with a slash fails" "$D" "regex literal"
+
 # SwiftPM reads Package@swift-<version>.swift instead of Package.swift when one
 # matches the toolchain, and this check reads only Package.swift.
 D="$(make_sandbox)"
