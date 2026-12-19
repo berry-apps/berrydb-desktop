@@ -1,0 +1,209 @@
+import BerryDriverKit
+import Foundation
+
+/// The ssh_config(5) file `/usr/bin/ssh` reads for one connection, passed
+/// with `-F` so that no other configuration file is read, and the
+/// known_hosts file it names.
+///
+/// Every value comes from a profile the user typed or from a path this app
+/// chose, so each is checked against a list of allowed characters before it
+/// is written, and written in double quotes. A value with a quote, a
+/// backslash, a `#`, white space or a control character could end the
+/// argument early or start another directive; `%` and `$` are expanded by
+/// ssh as tokens and environment variables in `User`, `HostName` and every
+/// path option (`ssh -G` of OpenSSH 10.6 turns `User "a%hb${HOME}"` into the
+/// host name and the home folder). Nothing user-controlled reaches ssh's
+/// command line: it gets `-F <file>` and the host alias only.
+struct SystemSSHConfig: Equatable {
+    /// The name the connection's only `Host` block is known by. It is also
+    /// the `HostKeyAlias`, so ssh looks the host key up under this name in
+    /// the known_hosts file below, and nowhere else.
+    static let alias = "hop0"
+
+    /// How ssh checks the server's host key, chosen from what
+    /// `KnownHostsStore` holds for the hop.
+    enum HostKeyCheck: Equatable {
+        /// The full key is pinned and ssh can load it: it is the only line
+        /// of the known_hosts file, and ssh refuses any other key without
+        /// asking (`StrictHostKeyChecking yes`).
+        case pinnedKey(SSHHostPublicKey)
+        /// Only a fingerprint is pinned, which no known_hosts line can hold.
+        /// ssh asks the askpass program, which answers with this
+        /// fingerprint; ssh accepts the key only when it has this
+        /// fingerprint.
+        case pinnedFingerprint(String)
+        /// Nothing is pinned. ssh asks the askpass program, which answers
+        /// with the fingerprint ssh shows, and the key ssh then writes to the
+        /// known_hosts file is recorded in the store as a first use.
+        case firstUse
+
+        /// What `KnownHostsStore` holds for `host:port`. A full key ssh
+        /// cannot load (`SSHHostPublicKey.isLoadableByOpenSSH`) is checked by
+        /// its fingerprint instead, since ssh would skip its line.
+        static func from(_ store: KnownHostsStore, host: String, port: Int) -> HostKeyCheck {
+            if let key = store.storedKey(host: host, port: port), key.isLoadableByOpenSSH {
+                return .pinnedKey(key)
+            }
+            if let fingerprint = store.storedFingerprint(host: host, port: port) {
+                return .pinnedFingerprint(fingerprint)
+            }
+            return .firstUse
+        }
+
+        /// Whether ssh may ask the askpass program about the host key.
+        var asks: Bool {
+            if case .pinnedKey = self { return false }
+            return true
+        }
+    }
+
+    /// Where ssh listens for the connections it forwards to the target.
+    enum Listener: Equatable {
+        /// A Unix domain socket, created by ssh and removed by it on exit.
+        case socket(path: String)
+        /// A port on 127.0.0.1, for a socket path that would not fit in
+        /// `sun_path` (`SystemSSHPaths`).
+        case loopbackPort(Int)
+    }
+
+    let host: String
+    let port: Int
+    let username: String
+    let target: SSHForwardTarget
+    let listener: Listener
+    let keepAlive: SSHKeepAlive
+    let hostKeyCheck: HostKeyCheck
+    let agentSocketPath: String
+    let publicKeyPath: String
+    let knownHostsPath: String
+
+    /// The configuration file. Throws `DriverError.connectionFailed` naming
+    /// the first value that cannot be written safely.
+    func render() throws -> String {
+        let hostName = try Self.hostName(host)
+        let user = try Self.username(username)
+        let target = try Self.forwardTarget(target)
+        let listen = try Self.listenSpec(listener)
+        guard (1...65535).contains(port) else { throw Self.refused("the SSH port \(port)") }
+        let interval = keepAlive.interval.components.seconds
+        guard interval >= 1, keepAlive.maxMissed >= 1 else {
+            throw Self.refused("a keepalive of \(keepAlive.interval) with \(keepAlive.maxMissed) missed replies")
+        }
+        let asks = hostKeyCheck.asks
+        let lines = [
+            "Host \(Self.alias)",
+            "  HostName \(hostName)",
+            "  Port \(port)",
+            "  User \(user)",
+            "  HostKeyAlias \(Self.alias)",
+            // The key reaches ssh only through the agent; the public key
+            // tells ssh which of the agent's keys to offer.
+            "  IdentityAgent \(try Self.path(agentSocketPath))",
+            "  IdentityFile \(try Self.path(publicKeyPath))",
+            "  IdentitiesOnly yes",
+            "  AddKeysToAgent no",
+            "  ForwardAgent no",
+            // Public-key sign-in only: ssh has no password or passphrase to
+            // ask for, so the askpass program never sees a secret prompt.
+            "  PreferredAuthentications publickey",
+            "  PasswordAuthentication no",
+            "  KbdInteractiveAuthentication no",
+            "  BatchMode \(asks ? "no" : "yes")",
+            "  StrictHostKeyChecking \(asks ? "ask" : "yes")",
+            "  UserKnownHostsFile \(try Self.path(knownHostsPath))",
+            "  GlobalKnownHostsFile /dev/null",
+            "  HashKnownHosts no",
+            "  UpdateHostKeys no",
+            "  CheckHostIP no",
+            "  ControlMaster no",
+            "  ControlPath none",
+            "  ServerAliveInterval \(interval)",
+            "  ServerAliveCountMax \(keepAlive.maxMissed)",
+            "  ConnectTimeout 15",
+            "  ExitOnForwardFailure yes",
+            "  StreamLocalBindUnlink yes",
+            "  StreamLocalBindMask 0177",
+            "  LocalForward \(listen) \(target)",
+            // Errors only: a server's banner is printed at INFO and would
+            // mix text the server chose into what `SystemSSHError` reads.
+            "  LogLevel ERROR",
+        ]
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// The known_hosts file: one line under the alias when the full key is
+    /// pinned, otherwise empty, so ssh asks the askpass program.
+    var knownHosts: String {
+        guard case .pinnedKey(let key) = hostKeyCheck else { return "" }
+        return "\(Self.alias) \(key.openSSHString)\n"
+    }
+
+    // MARK: - Validation
+
+    private static let hostCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:")
+    private static let userCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_@+")
+    private static let pathCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/.-_+@ ")
+
+    /// A host name, IPv4 or IPv6 address, with an IPv6 zone after `%`
+    /// allowed. `HostName` expands `%h` and `%%` (ssh_config(5), TOKENS), so
+    /// the zone's `%` is written as `%%`.
+    static func hostName(_ host: String) throws -> String {
+        let parts = host.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let address = parts.first, isPlainHost(address),
+              parts.count == 1 || (address.contains(":") && isZone(parts[1]))
+        else { throw refused("the SSH host \(host.debugDescription)") }
+        return "\"" + host.replacingOccurrences(of: "%", with: "%%") + "\""
+    }
+
+    /// The user name. `User` expands `%` tokens and `${…}` variables, which
+    /// the allowed characters leave out.
+    static func username(_ user: String) throws -> String {
+        guard !user.isEmpty, user.count <= 255, !user.hasPrefix("-"), user.allSatisfy(userCharacters.contains)
+        else { throw refused("the SSH user name \(user.debugDescription)") }
+        return "\"\(user)\""
+    }
+
+    /// The target of the forward, `host:port`, an IPv6 address in brackets
+    /// (`LocalForward` in ssh_config(5)). The forward is opened from the
+    /// server, where an interface zone of this machine means nothing, so
+    /// no `%` is allowed.
+    static func forwardTarget(_ target: SSHForwardTarget) throws -> String {
+        guard isPlainHost(Substring(target.host)), (1...65535).contains(target.port) else {
+            throw refused("the forwarding target \(target.host.debugDescription) port \(target.port)")
+        }
+        let host = target.host.contains(":") ? "[\(target.host)]" : target.host
+        return "\"\(host):\(target.port)\""
+    }
+
+    static func listenSpec(_ listener: Listener) throws -> String {
+        switch listener {
+        case .socket(let path):
+            return try Self.path(path)
+        case .loopbackPort(let port):
+            guard (1...65535).contains(port) else { throw refused("the local port \(port)") }
+            return "\"127.0.0.1:\(port)\""
+        }
+    }
+
+    /// An absolute path this app chose. A path with `%` or `$` would be
+    /// expanded, and `~` is expanded at the start, so neither is allowed.
+    static func path(_ path: String) throws -> String {
+        guard path.hasPrefix("/"), path.allSatisfy(pathCharacters.contains) else {
+            throw refused("the path \(path.debugDescription)")
+        }
+        return "\"\(path)\""
+    }
+
+    private static func isPlainHost(_ host: Substring) -> Bool {
+        !host.isEmpty && host.count <= 255 && !host.hasPrefix("-") && host.allSatisfy(hostCharacters.contains)
+    }
+
+    private static func isZone(_ zone: Substring) -> Bool {
+        !zone.isEmpty && zone.count <= 64
+            && zone.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "_" || $0 == "-") }
+    }
+
+    private static func refused(_ what: String) -> DriverError {
+        .connectionFailed("SSH: \(what) cannot be passed to the system ssh")
+    }
+}

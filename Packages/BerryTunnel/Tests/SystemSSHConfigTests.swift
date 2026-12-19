@@ -1,0 +1,170 @@
+import BerryDriverKit
+import Foundation
+import Testing
+
+@testable import BerryTunnel
+
+/// The generated file is read back by the real parser, `ssh -G`, which
+/// prints the configuration ssh would use and connects to nothing. It
+/// prints every forwarding host in brackets.
+@Suite("System ssh configuration")
+struct SystemSSHConfigTests {
+    private static let ed25519Key = SSHHostPublicKey(
+        wireBlob: Data(SSHWire.string(Array("ssh-ed25519".utf8)) + SSHWire.string([UInt8](repeating: 7, count: 32))))!
+
+    private func config(
+        host: String = "bastion.example.com", port: Int = 2222, username: String = "deploy",
+        target: SSHForwardTarget = SSHForwardTarget(host: "db.internal", port: 5432),
+        listener: SystemSSHConfig.Listener = .socket(path: "/tmp/bs-test/f"),
+        hostKeyCheck: SystemSSHConfig.HostKeyCheck = .firstUse,
+        agentSocketPath: String = "/tmp/bs-test/a", publicKeyPath: String = "/tmp/bs-test/id.pub",
+        knownHostsPath: String = "/tmp/bs-test/known_hosts"
+    ) -> SystemSSHConfig {
+        SystemSSHConfig(
+            host: host, port: port, username: username, target: target, listener: listener,
+            keepAlive: SSHKeepAlive(interval: .seconds(15), maxMissed: 3), hostKeyCheck: hostKeyCheck,
+            agentSocketPath: agentSocketPath, publicKeyPath: publicKeyPath, knownHostsPath: knownHostsPath)
+    }
+
+    /// `ssh -G -F <file> hop0`, as a map from each lower-case option name to
+    /// its values in order.
+    private func parsed(_ config: SystemSSHConfig) throws -> [String: [String]] {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ssh-g-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("config")
+        try config.render().write(to: file, atomically: true, encoding: .utf8)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        process.arguments = ["-G", "-F", file.path, SystemSSHConfig.alias]
+        process.environment = ["PATH": "/usr/bin:/bin", "HOME": directory.path]
+        let output = Pipe()
+        let errors = Pipe()
+        process.standardOutput = output
+        process.standardError = errors
+        try process.run()
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let errorText = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0, "ssh -G: \(errorText)")
+        var options: [String: [String]] = [:]
+        for line in text.split(separator: "\n") {
+            let parts = line.split(separator: " ", maxSplits: 1)
+            options[String(parts[0]), default: []].append(parts.count > 1 ? String(parts[1]) : "")
+        }
+        return options
+    }
+
+    @Test func sshReadsEveryValueAsWritten() throws {
+        let options = try parsed(config())
+        #expect(options["hostname"] == ["bastion.example.com"])
+        #expect(options["port"] == ["2222"])
+        #expect(options["user"] == ["deploy"])
+        #expect(options["hostkeyalias"] == ["hop0"])
+        #expect(options["identityagent"] == ["/tmp/bs-test/a"])
+        #expect(options["identityfile"] == ["/tmp/bs-test/id.pub"])
+        #expect(options["identitiesonly"] == ["yes"])
+        #expect(options["userknownhostsfile"] == ["/tmp/bs-test/known_hosts"])
+        #expect(options["globalknownhostsfile"] == ["/dev/null"])
+        #expect(options["localforward"] == ["/tmp/bs-test/f [db.internal]:5432"])
+        #expect(options["serveraliveinterval"] == ["15"])
+        #expect(options["serveralivecountmax"] == ["3"])
+        #expect(options["exitonforwardfailure"] == ["yes"])
+        #expect(options["streamlocalbindunlink"] == ["yes"])
+        #expect(options["controlmaster"] == ["false"])
+        #expect(options["controlpath"] == nil || options["controlpath"] == ["none"])
+        #expect(options["updatehostkeys"] == ["false"])
+        #expect(options["checkhostip"] == ["no"])
+        #expect(options["passwordauthentication"] == ["no"])
+        #expect(options["kbdinteractiveauthentication"] == ["no"])
+        #expect(options["preferredauthentications"] == ["publickey"])
+    }
+
+    @Test func aPinnedKeyIsCheckedStrictlyAndWithoutAsking() throws {
+        let pinned = config(hostKeyCheck: .pinnedKey(Self.ed25519Key))
+        let options = try parsed(pinned)
+        #expect(options["stricthostkeychecking"] == ["true"])
+        #expect(options["batchmode"] == ["yes"])
+        #expect(pinned.knownHosts == "hop0 \(Self.ed25519Key.openSSHString)\n")
+    }
+
+    @Test(arguments: [SystemSSHConfig.HostKeyCheck.firstUse, .pinnedFingerprint("SHA256:abc")])
+    func anythingElseAsksTheAskpassProgram(check: SystemSSHConfig.HostKeyCheck) throws {
+        let asking = config(hostKeyCheck: check)
+        let options = try parsed(asking)
+        #expect(options["stricthostkeychecking"] == ["ask"])
+        #expect(options["batchmode"] == ["no"])
+        #expect(asking.knownHosts == "")
+    }
+
+    @Test func anIPv6TargetIsBracketedAndAZoneKeepsItsPercentSign() throws {
+        let options = try parsed(config(
+            host: "fe80::1%en0", target: SSHForwardTarget(host: "fd00::5", port: 5432)))
+        #expect(options["hostname"] == ["fe80::1%en0"])
+        #expect(options["localforward"] == ["/tmp/bs-test/f [fd00::5]:5432"])
+    }
+
+    @Test func aLoopbackListenerBindsTo127001() throws {
+        let options = try parsed(config(listener: .loopbackPort(40123)))
+        #expect(options["localforward"] == ["[127.0.0.1]:40123 [db.internal]:5432"])
+    }
+
+    @Test(arguments: [
+        "bastion example", "bastion\"", "bastion\nProxyCommand /bin/sh", "-oProxyCommand=sh", "bastion#x",
+        "%h.example", "${HOME}", "bastion,other", "bastion\\x", "", "host%", "bastion%en0", "fe80::1%en 0",
+    ])
+    func aHostThatCouldChangeTheConfigurationIsRefused(host: String) {
+        #expect(throws: DriverError.self) { try config(host: host).render() }
+    }
+
+    @Test(arguments: [
+        "deploy user", "deploy\"", "deploy\nProxyCommand sh", "-l", "a%h", "${USER}", "deploy#", "a\\b", "", "dé",
+    ])
+    func aUserNameThatCouldChangeTheConfigurationIsRefused(username: String) {
+        #expect(throws: DriverError.self) { try config(username: username).render() }
+    }
+
+    @Test(arguments: ["db internal", "db\"", "-db", "fe80::1%en0", "db\nLocalCommand x", "${HOST}", ""])
+    func aTargetThatCouldChangeTheConfigurationIsRefused(host: String) {
+        #expect(throws: DriverError.self) {
+            try config(target: SSHForwardTarget(host: host, port: 5432)).render()
+        }
+    }
+
+    @Test(arguments: [0, 65536, -1])
+    func aPortOutsideTheTCPRangeIsRefused(port: Int) {
+        #expect(throws: DriverError.self) { try config(port: port).render() }
+        #expect(throws: DriverError.self) {
+            try config(target: SSHForwardTarget(host: "db", port: port)).render()
+        }
+    }
+
+    @Test(arguments: ["relative/a", "~/a", "/tmp/%d/a", "/tmp/${HOME}/a", "/tmp/a\"b", "/tmp/a\nHost x", "/tmp/a#b"])
+    func aPathThatWouldBeExpandedOrEndTheValueIsRefused(path: String) {
+        #expect(throws: DriverError.self) { try config(agentSocketPath: path).render() }
+        #expect(throws: DriverError.self) { try config(knownHostsPath: path).render() }
+        #expect(throws: DriverError.self) { try config(listener: .socket(path: path)).render() }
+    }
+
+    @Test func theCheckFollowsWhatTheStorePins() {
+        let store = makeIsolatedKnownHosts()
+        #expect(SystemSSHConfig.HostKeyCheck.from(store, host: "bastion", port: 22) == .firstUse)
+
+        _ = store.evaluate(host: "bastion", port: 22, fingerprint: "SHA256:only")
+        #expect(SystemSSHConfig.HostKeyCheck.from(store, host: "bastion", port: 22) == .pinnedFingerprint("SHA256:only"))
+
+        _ = store.evaluate(host: "keyed", port: 22, key: Self.ed25519Key)
+        #expect(SystemSSHConfig.HostKeyCheck.from(store, host: "keyed", port: 22) == .pinnedKey(Self.ed25519Key))
+    }
+
+    @Test func aPinnedKeySshCannotLoadIsCheckedByItsFingerprint() {
+        let store = makeIsolatedKnownHosts()
+        let unknownType = SSHHostPublicKey(
+            wireBlob: Data(SSHWire.string(Array("ssh-future".utf8)) + SSHWire.string([1, 2, 3])))!
+        _ = store.evaluate(host: "bastion", port: 22, key: unknownType)
+        #expect(
+            SystemSSHConfig.HostKeyCheck.from(store, host: "bastion", port: 22)
+                == .pinnedFingerprint(unknownType.fingerprint))
+    }
+}

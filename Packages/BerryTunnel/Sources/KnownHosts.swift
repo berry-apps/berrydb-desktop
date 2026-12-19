@@ -226,6 +226,14 @@ public struct KnownHostsStore: Sendable {
         return readEntries()[Self.key(host: host, port: port)]?.fingerprint
     }
 
+    /// The full key pinned for `host:port`, when the store has it. It always
+    /// hashes to `storedFingerprint(host:port:)`.
+    func storedKey(host: String, port: Int) -> SSHHostPublicKey? {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        return readEntries()[Self.key(host: host, port: port)]?.key
+    }
+
     /// The pinned hosts as OpenSSH `known_hosts` lines, `<host pattern>
     /// <algorithm> <base64 key>`, sorted by host and port. The host pattern
     /// follows `put_host_port()` in OpenSSH's misc.c: the bare host for port
