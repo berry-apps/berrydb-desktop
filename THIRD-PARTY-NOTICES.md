@@ -19,9 +19,15 @@ BerryDB incorporates or links to open-source software packages under various lic
 
 ### 3. Mermaid.js
 - **License:** MIT License
-- **Copyright:** (c) 2014 - 2024 Knut Sveidqvist and Mermaid Contributors
+- **Copyright:** (c) 2014 - 2022 Knut Sveidqvist
 - **Project URL:** [https://github.com/mermaid-js/mermaid](https://github.com/mermaid-js/mermaid)
-- **Notice:** Embedded minified asset located at `Packages/BerryUI/Sources/Resources/mermaid.min.js`.
+- **Version:** 11.17.2, the unmodified `dist/mermaid.min.js` of the npm registry tarball [`mermaid-11.17.2.tgz`](https://registry.npmjs.org/mermaid/-/mermaid-11.17.2.tgz).
+- **Notice:** Embedded minified asset located at `Packages/BerryUI/Sources/Resources/mermaid.min.js`. The file is one bundle that also contains code from more than 70 other packages, and keeps the license comments of only a few of them. Their versions, licenses, copyright holders and full license texts are in [`deploy/third-party-notices/NOTICE-Mermaid.txt`](deploy/third-party-notices/NOTICE-Mermaid.txt), which is copied into every app bundle. The list comes from the source maps published with mermaid 11.17.2 and @mermaid-js/parser 1.2.1, plus the packages that roughjs, vscode-uri, cytoscape and @upsetjs/venn.js inline into their own builds, and each license text from that package's own npm registry tarball. In summary:
+  - MIT: @braintree/sanitize-url, @iconify/utils, @mermaid-js/parser, @upsetjs/venn.js, chevrotain-allstar, cose-base, cytoscape with heap and lodash, cytoscape-cose-bilkent, cytoscape-fcose, dagre-d3-es, dayjs, es-toolkit, fastdom, js-yaml, katex, khroma, langium, layout-base, lodash-es, marked, roughjs with hachure-fill, path-data-parser, points-on-curve and points-on-path, stylis, ts-dedent, uuid, vscode-jsonrpc, vscode-languageserver-protocol, vscode-languageserver-textdocument, vscode-languageserver-types, and vscode-uri with path-browserify.
+  - ISC: d3, the d3-* modules not listed under BSD-3-Clause, internmap.
+  - BSD-3-Clause: d3-array 2.12.1, d3-ease, d3-path 1.0.9, d3-sankey, d3-shape 1.3.7, fmin (inside @upsetjs/venn.js).
+  - Apache-2.0: chevrotain, @chevrotain/gast, @chevrotain/regexp-to-ast, @chevrotain/utils; DOMPurify 3.4.12, offered under MPL-2.0 or Apache-2.0 and used under Apache-2.0.
+- **Pinned version:** the version, source URL, registry integrity value and SHA-256 digest are recorded in [`Packages/BerryUI/Sources/Resources/mermaid-version.txt`](Packages/BerryUI/Sources/Resources/mermaid-version.txt). `MermaidVendoredScriptTests` fails if the bundled file does not match that record, if the recorded version is older than the first release that fixes every published Mermaid advisory, or if `NOTICE-Mermaid.txt` was written for another release.
 
 ### 4. GRDB.swift
 - **License:** MIT License

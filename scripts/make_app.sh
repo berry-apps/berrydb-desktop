@@ -211,6 +211,11 @@ cp deploy/third-party-notices/LICENSE-zstd.txt "$APP/Contents/Resources/LICENSE-
 # (Packages/BerryTunnel/Sources/CBcryptPBKDF); the 3-clause BSD licence of
 # blowfish.c requires its notice in binary distributions.
 cp deploy/third-party-notices/LICENSE-OpenSSH-bcrypt.txt "$APP/Contents/Resources/LICENSE-OpenSSH-bcrypt.txt"
+# mermaid.min.js in the BerryUI resource bundle is one file holding Mermaid
+# and code from more than 70 other packages, most of them under MIT, ISC or
+# BSD licenses, which require their notices in every copy; the minified file
+# keeps only a few of them.
+cp deploy/third-party-notices/NOTICE-Mermaid.txt "$APP/Contents/Resources/NOTICE-Mermaid.txt"
 
 # Read by macOS once, when the sandboxed app first launches and its container
 # is created: it moves Application Support/BerryDB into the container, where
