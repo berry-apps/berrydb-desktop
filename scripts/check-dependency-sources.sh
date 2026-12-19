@@ -192,18 +192,83 @@ for identity in allowed:
         fail(f"deploy/upstreams.json lists swift package '{identity}', which Package.resolved no longer resolves; remove the entry")
 
 # Package.swift is where a new source is introduced; Package.resolved follows
-# it. Comment lines are skipped so prose about a dependency is not parsed;
-# skipping them cannot hide code. Each declaration is found by its constructor
-# name wherever it appears, whatever the spacing before its arguments, and an
-# argument list this check cannot read in full fails rather than passing.
+# it, but never records a root package's binary targets. Comments are blanked
+# so prose about a dependency is not parsed. They are found by lexing the file
+# as Swift does: a line-prefix rule would let `/*` on one line and `// */` on
+# the next hide the code after `*/`, which the compiler reads. Each
+# declaration is then found by its constructor name wherever it appears,
+# whatever the spacing before its arguments, and an argument list this check
+# cannot read in full fails rather than passing.
 # SwiftPM reads Package@swift-<version>.swift instead of Package.swift when one
 # matches the running toolchain, so such a file would declare dependencies this
 # check never reads.
 for path in sorted(glob.glob(os.path.join(root, "Package@swift*.swift"))):
     fail(f"{os.path.basename(path)}: SwiftPM would read this manifest instead of Package.swift; keep every declaration in Package.swift")
+
+
+def without_swift_comments(source):
+    """(source with every comment replaced by spaces, newlines kept, None) or
+    (None, why it cannot be lexed). Only one-line "..." strings are read:
+    interpolation, raw and multi-line strings and regex literals can each
+    contain a quote or comment marker that a lexer this small would misplace,
+    so they fail instead."""
+    out = list(source)
+    index = 0
+    while index < len(source):
+        char = source[index]
+        if source.startswith("//", index):
+            end = source.find("\n", index)
+            end = len(source) if end < 0 else end
+        elif source.startswith("/*", index):
+            depth, end = 0, index
+            while end < len(source):
+                if source.startswith("/*", end):
+                    depth, end = depth + 1, end + 2
+                elif source.startswith("*/", end):
+                    depth, end = depth - 1, end + 2
+                    if depth == 0:
+                        break
+                else:
+                    end += 1
+            if depth:
+                return None, f"line {source.count(chr(10), 0, index) + 1}: a block comment is never closed"
+        elif char == "/":
+            return None, f"line {source.count(chr(10), 0, index) + 1}: a `/` outside a comment or string (a regex literal or division) is not something this check reads"
+        elif char == "#" and re.match(r"#+\"", source[index:]):
+            return None, f"line {source.count(chr(10), 0, index) + 1}: a raw string is not something this check reads; use a plain \"...\" string"
+        elif source.startswith('"""', index):
+            return None, f"line {source.count(chr(10), 0, index) + 1}: a multi-line string is not something this check reads; use a plain \"...\" string"
+        elif char == '"':
+            end = index + 1
+            while end < len(source) and source[end] not in '"\n':
+                if source.startswith("\\(", end):
+                    return None, f"line {source.count(chr(10), 0, index) + 1}: string interpolation is not something this check reads; use a plain \"...\" string"
+                if source[end] != "\\":
+                    end += 1
+                elif source[end + 1:end + 2] in ("", "\n"):
+                    break
+                else:
+                    end += 2
+            if end >= len(source) or source[end] != '"':
+                return None, f"line {source.count(chr(10), 0, index) + 1}: a string is never closed on its line"
+            index = end + 1
+            continue
+        else:
+            index += 1
+            continue
+        for position in range(index, end):
+            if out[position] != "\n":
+                out[position] = " "
+        index = end
+    return "".join(out), None
+
+
 try:
     with open(os.path.join(root, "Package.swift"), encoding="utf-8") as handle:
-        manifest = "\n".join("" if line.lstrip().startswith("//") else line for line in handle.read().splitlines())
+        manifest, lex_error = without_swift_comments(handle.read())
+    if lex_error:
+        fail(f"Package.swift {lex_error}")
+        manifest = ""
 except OSError as error:
     fail(f"Package.swift: cannot read it ({error})")
     manifest = ""
