@@ -49,6 +49,13 @@ jobs:
       - name: "Checkout source"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: "Dependency sources"
+        # The same check ci.yml runs, before any brew or swift command: a tag
+        # or a manual run can build a commit that no pull request checked.
+        # --verify-remote also asks each action's upstream which commit its
+        # tag names, since a SHA from a fork resolves under the upstream's name.
+        run: scripts/check-dependency-sources.sh --verify-remote
+
       - name: "Resolve version, build number and mode"
         id: version
         env:
