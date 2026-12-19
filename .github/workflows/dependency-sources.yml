@@ -1,0 +1,40 @@
+name: Dependency Sources
+
+# Checks that every third-party input comes from the source
+# deploy/upstreams.json allows: Swift packages and binary targets, actions,
+# the release upload's Python lock, vendored files, and the scripts and
+# stylesheets the website's pages load. It has no path filter, unlike ci.yml,
+# so a pull request that changes only the website or a workflow is checked
+# too, and it takes about a minute. The scripts use the BSD tools of macOS,
+# as the other guard scripts do.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sources:
+    name: Dependency sources
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check where every dependency comes from
+        # --verify-remote also asks each action's upstream which commit its
+        # tag names: GitHub serves a commit from any fork under the upstream's
+        # name, so a Dependabot pull request that moves a SHA is checked here.
+        run: |
+          scripts/test-check-dependency-sources.sh
+          scripts/check-dependency-sources.sh --verify-remote

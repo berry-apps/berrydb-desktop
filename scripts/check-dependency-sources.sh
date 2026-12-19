@@ -24,6 +24,11 @@
 #                        every requirement and every locked package is a listed
 #                        PyPI package; the lock pins each to one version with
 #                        SHA-256 hashes; index options and URLs fail.
+#   webapp/**/*.html     every script and stylesheet loaded from another host
+#                        is listed under web with its exact URL and carries the
+#                        recorded integrity value, or the entry records why it
+#                        cannot; an external <base> or an inline import of an
+#                        external URL fails.
 #   vendored files       each recorded SHA-256 still matches, and each pin file
 #                        exists.
 #
@@ -55,6 +60,7 @@ exec python3 -I - "$ROOT" "$VERIFY_REMOTE" <<'PY'
 import collections
 import glob
 import hashlib
+import html.parser
 import json
 import os
 import re
@@ -115,7 +121,7 @@ if upstreams is None or resolved is None:
 
 if upstreams.get("schema") != 1:
     fail(f"deploy/upstreams.json: unsupported schema {upstreams.get('schema')!r}; this check reads schema 1")
-for section in ("swift_packages", "binary_targets", "github_actions", "python_packages", "native"):
+for section in ("swift_packages", "binary_targets", "github_actions", "python_packages", "web", "native"):
     if not isinstance(upstreams.get(section), list):
         fail(f"deploy/upstreams.json: '{section}' must be a list")
         upstreams[section] = []
@@ -637,6 +643,113 @@ for name in python_allowed:
 if locked and not required:
     fail(f"deploy/requirements.txt locks {', '.join(sorted(locked))}, but deploy/requirements.in requires nothing; regenerate the lock")
 
+# --- Website pages --------------------------------------------------------------
+# Every script and stylesheet a page under webapp/ loads from another host must
+# be listed in "web" with its exact URL. A listed input carries the integrity
+# value its tags must have (with crossorigin, without which the browser does
+# not check it), or a no_integrity record of why it cannot, with the condition
+# that removes it.
+
+web_allowed = {}
+for entry in upstreams["web"]:
+    url = text(entry, "url")
+    require_fields("web", url or "?", entry, ("name", "version", "url", "kind", "upstream", "owner", "source", "pin"))
+    if url in web_allowed:
+        fail(f"deploy/upstreams.json lists web input {url} twice")
+        continue
+    web_allowed[url] = entry
+    if not url.startswith("https://"):
+        fail(f"deploy/upstreams.json web input {url}: url must be an https URL")
+    if text(entry, "kind") not in ("script", "stylesheet"):
+        fail(f"deploy/upstreams.json web input {url}: kind must be script or stylesheet")
+    upstream = github_repo(entry.get("upstream"))
+    if upstream is None or text(entry, "owner").lower() != upstream[0]:
+        fail(f"deploy/upstreams.json web input {url}: upstream must be https://github.com/<owner>/<repo> of the listed owner")
+    integrity = text(entry, "integrity")
+    missing = entry.get("no_integrity")
+    if integrity and missing is not None:
+        fail(f"deploy/upstreams.json web input {url}: records both an integrity value and no_integrity")
+    elif integrity:
+        if not re.fullmatch(r"sha(256|384|512)-[A-Za-z0-9+/]+={0,2}", integrity):
+            fail(f"deploy/upstreams.json web input {url}: integrity {integrity!r} is not a sha256, sha384 or sha512 integrity value")
+    elif isinstance(missing, dict):
+        for key in ("reason", "removal_condition"):
+            if not text(missing, key):
+                fail(f"deploy/upstreams.json web input {url}: no_integrity has no '{key}'")
+        notes.append(f"note: {url} loads without an integrity check ({text(missing, 'reason')} Removal condition: {text(missing, 'removal_condition')})")
+    else:
+        fail(f"deploy/upstreams.json web input {url}: record its integrity value, or no_integrity with a reason and a removal condition")
+
+EXTERNAL = re.compile(r"^\s*(?:[A-Za-z][A-Za-z0-9+.-]*:|//)")
+INLINE_IMPORT = re.compile(r"""(?:@import\s*(?:url\(\s*)?|\bimport\s*\(\s*|\bfrom\s*|\bimport\s*)["']((?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^"']*)""")
+LOADING_RELS = {"stylesheet", "preload", "modulepreload", "prefetch", "import"}
+
+
+class PageScan(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.loads = []        # (line, kind, url, attributes)
+        self.problems = []     # (line, message)
+        self.inline = None
+
+    def handle_starttag(self, tag, attributes):
+        attributes = {name: (value or "") for name, value in attributes}
+        line = self.getpos()[0]
+        if tag == "base" and EXTERNAL.match(attributes.get("href", "")):
+            self.problems.append((line, f"<base href=\"{attributes['href']}\"> would load every relative script from another host"))
+        elif tag == "script" and "src" in attributes:
+            if EXTERNAL.match(attributes["src"]):
+                self.loads.append((line, "script", attributes["src"].strip(), attributes))
+        elif tag == "link" and LOADING_RELS & set(attributes.get("rel", "").lower().split()):
+            if EXTERNAL.match(attributes.get("href", "")):
+                self.loads.append((line, "stylesheet" if "stylesheet" in attributes["rel"].lower().split() else "script", attributes["href"].strip(), attributes))
+        if tag in ("script", "style"):
+            self.inline = (tag, line)
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style"):
+            self.inline = None
+
+    def handle_data(self, data):
+        if self.inline:
+            for match in INLINE_IMPORT.finditer(data):
+                self.problems.append((self.inline[1], f"an inline <{self.inline[0]}> imports {match.group(1)}; load it with a listed <script> or <link> tag instead"))
+
+
+used_web = set()
+for path in sorted(glob.glob(os.path.join(root, "webapp", "**", "*.html"), recursive=True)):
+    relative = os.path.relpath(path, root)
+    scan = PageScan()
+    with open(path, encoding="utf-8") as handle:
+        scan.feed(handle.read())
+    scan.close()
+    for line, message in scan.problems:
+        fail(f"{relative}:{line}: {message}")
+    for line, kind, url, attributes in scan.loads:
+        where = f"{relative}:{line}"
+        if url.startswith("//"):
+            fail(f"{where}: {url} has no scheme; load it from a listed https:// URL")
+            continue
+        entry = web_allowed.get(url)
+        if entry is None:
+            fail(f"{where}: {kind} {url} is not listed under web in deploy/upstreams.json")
+            continue
+        used_web.add(url)
+        if text(entry, "kind") != kind:
+            fail(f"{where}: {url} is loaded as a {kind}, but deploy/upstreams.json lists it as a {text(entry, 'kind')}")
+        expected = text(entry, "integrity")
+        found = attributes.get("integrity", "").strip()
+        if expected:
+            if found != expected:
+                fail(f"{where}: {url} has integrity {found or 'none'}, but deploy/upstreams.json records {expected}")
+            if attributes.get("crossorigin", None) not in ("", "anonymous"):
+                fail(f"{where}: {url} needs crossorigin=\"anonymous\", or the browser does not check its integrity")
+        elif found:
+            fail(f"{where}: {url} carries an integrity attribute, but deploy/upstreams.json records why it cannot have one")
+for url in web_allowed:
+    if url not in used_web:
+        fail(f"deploy/upstreams.json lists web input {url}, which no page under webapp/ loads; remove the entry")
+
 # --- Inputs outside the package managers ----------------------------------------
 
 for entry in upstreams["native"]:
@@ -673,7 +786,7 @@ if failures:
 if verify_remote:
     print(f"verified {len(pinned_tags)} action tags against their upstream repositories")
 print(
-    f"OK: {len(allowed)} Swift packages, {len(binary_allowed)} binary targets, {len(actions)} actions, {len(python_allowed)} Python packages "
+    f"OK: {len(allowed)} Swift packages, {len(binary_allowed)} binary targets, {len(actions)} actions, {len(python_allowed)} Python packages, {len(web_allowed)} website scripts and stylesheets "
     f"and {len(upstreams['native'])} other inputs come from the sources deploy/upstreams.json allows"
 )
 PY

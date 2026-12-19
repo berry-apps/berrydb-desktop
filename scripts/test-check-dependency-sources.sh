@@ -3,7 +3,7 @@
 # script against this repository. Every other case runs it against a throwaway
 # copy of the files it reads (Package.resolved, Package.swift,
 # deploy/upstreams.json, deploy/requirements.in and requirements.txt, the
-# workflows and the vendored files), with one thing changed, so each failure is caused by that
+# workflows, the website's pages and the vendored files), with one thing changed, so each failure is caused by that
 # change alone. Nothing here reaches the network.
 set -eu
 
@@ -49,6 +49,8 @@ make_sandbox() {
     cp "$ROOT/Package.resolved" "$ROOT/Package.swift" "$dir/"
     cp "$ROOT/deploy/upstreams.json" "$ROOT/deploy/requirements.in" "$ROOT/deploy/requirements.txt" "$dir/deploy/"
     cp "$ROOT"/.github/workflows/*.yml "$dir/.github/workflows/"
+    mkdir -p "$dir/webapp"
+    cp "$ROOT"/webapp/*.html "$dir/webapp/"
     while IFS= read -r path; do
         mkdir -p "$dir/$(dirname "$path")"
         cp "$ROOT/$path" "$dir/$path"
@@ -560,6 +562,78 @@ expect_fail "an upstreams.json Python package the lock no longer holds fails" "$
 D="$(make_sandbox)"
 rm "$D/deploy/requirements.txt"
 expect_fail "a missing lock file fails" "$D" "deploy/requirements.txt"
+
+# --- Website pages: every external script and stylesheet ----------------------
+
+GSAP_URL="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"
+GSAP_SRI="$(python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(next(e["integrity"] for e in d["web"] if e["url"] == sys.argv[2]))
+' "$ROOT/deploy/upstreams.json" "$GSAP_URL")"
+add_page() { # add_page <root> <html for the head>
+    printf '<!DOCTYPE html>\n<html><head>\n%s\n</head><body></body></html>\n' "$2" > "$1/webapp/extra.html"
+}
+
+D="$(make_sandbox)"
+add_page "$D" '<script src="https://cdn.example.org/thing.js"></script>'
+expect_fail "an unlisted external script fails" "$D" "cdn.example.org/thing.js"
+
+D="$(make_sandbox)"
+add_page "$D" '<script src="//cdn.example.org/thing.js"></script>'
+expect_fail "an unlisted protocol-relative script fails" "$D" "//cdn.example.org/thing.js"
+
+D="$(make_sandbox)"
+add_page "$D" '<link rel="stylesheet" href="https://cdn.example.org/thing.css">'
+expect_fail "an unlisted external stylesheet fails" "$D" "cdn.example.org/thing.css"
+
+D="$(make_sandbox)"
+add_page "$D" "<script src=\"$GSAP_URL\"></script>"
+expect_fail "a listed script without its integrity attribute fails" "$D" "integrity"
+
+D="$(make_sandbox)"
+add_page "$D" "<script src=\"$GSAP_URL\" integrity=\"sha384-AAAA\" crossorigin=\"anonymous\"></script>"
+expect_fail "a listed script with another integrity value fails" "$D" "sha384-AAAA"
+
+D="$(make_sandbox)"
+add_page "$D" "<script src=\"$GSAP_URL\" integrity=\"$GSAP_SRI\"></script>"
+expect_fail "a listed script without crossorigin fails" "$D" "crossorigin"
+
+D="$(make_sandbox)"
+add_page "$D" "<script src=\"$GSAP_URL\" integrity=\"$GSAP_SRI\" crossorigin=\"anonymous\"></script>"
+expect_pass "a listed script with its integrity and crossorigin passes" "$D"
+
+D="$(make_sandbox)"
+add_page "$D" '<script src="https://cdn.tailwindcss.com/3.4.17" integrity="sha384-AAAA" crossorigin="anonymous"></script>'
+expect_fail "an integrity attribute on an input recorded without one fails" "$D" "cdn.tailwindcss.com"
+
+D="$(make_sandbox)"
+add_page "$D" '<base href="https://cdn.example.org/"><script src="thing.js"></script>'
+expect_fail "a base URL on another host fails" "$D" "base"
+
+D="$(make_sandbox)"
+add_page "$D" '<style>@import url("https://cdn.example.org/thing.css");</style>'
+expect_fail "an inline stylesheet that imports an external one fails" "$D" "cdn.example.org"
+
+D="$(make_sandbox)"
+add_page "$D" '<script type="module">import thing from "https://cdn.example.org/thing.mjs";</script>'
+expect_fail "an inline module that imports an external script fails" "$D" "cdn.example.org"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "del next(e for e in d['web'] if 'tailwindcss' in e['url'])['no_integrity']['removal_condition']"
+expect_fail "an input without integrity and without a removal condition fails" "$D" "removal_condition"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "del next(e for e in d['web'] if e['url'] == '$GSAP_URL')['integrity']"
+expect_fail "a web entry with neither integrity nor a recorded reason fails" "$D" "integrity"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "d['web'].append({'name': 'Unused', 'url': 'https://cdn.example.org/unused.js', 'kind': 'script', 'version': '1', 'upstream': 'https://github.com/someone/unused', 'owner': 'someone', 'source': 'x', 'pin': 'x', 'integrity': '$GSAP_SRI'})"
+expect_fail "a web entry no page loads fails" "$D" "unused.js"
+
+D="$(make_sandbox)"
+add_page "$D" '<script src="http://cdn.example.org/thing.js"></script>'
+expect_fail "a script loaded over plain http fails" "$D" "http://cdn.example.org/thing.js"
 
 # --- Inputs outside SwiftPM ----------------------------------------------------
 
