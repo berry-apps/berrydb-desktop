@@ -251,24 +251,13 @@ services:
   sshd:
     # Bastion for SSH-tunnel conformance tests. The mod enables
     # AllowTcpForwarding; the tunnel targets service DNS names (postgres16).
-    # The user logs in with the password or with any of the test key
-    # fixtures: the image's init script appends every file in
-    # PUBLIC_KEY_DIR to the user's authorized_keys (init-openssh-server-config
-    # in the pinned image).
     image: lscr.io/linuxserver/openssh-server:latest@sha256:8cdd15198d23b44b2d5f2c229927f02f02a4cdce2e11cb430d0ef406160fb210
     ports: ["22229:2222"]
     environment:
       PASSWORD_ACCESS: "true"
       USER_NAME: berry
       USER_PASSWORD: berrypass
-      PUBLIC_KEY_DIR: /test-keys
       DOCKER_MODS: linuxserver/mods:openssh-server-ssh-tunnel
-    volumes:
-      - ../../Packages/BerryTunnel/Tests/Fixtures/OpenSSHKeys/ed25519/key.pub:/test-keys/ed25519.pub:ro
-      - ../../Packages/BerryTunnel/Tests/Fixtures/OpenSSHKeys/rsa/key.pub:/test-keys/rsa.pub:ro
-      - ../../Packages/BerryTunnel/Tests/Fixtures/OpenSSHKeys/ecdsa-p256/key.pub:/test-keys/ecdsa-p256.pub:ro
-      - ../../Packages/BerryTunnel/Tests/Fixtures/OpenSSHKeys/ecdsa-p384/key.pub:/test-keys/ecdsa-p384.pub:ro
-      - ../../Packages/BerryTunnel/Tests/Fixtures/OpenSSHKeys/ecdsa-p521/key.pub:/test-keys/ecdsa-p521.pub:ro
     tmpfs:
       - /config
     networks:

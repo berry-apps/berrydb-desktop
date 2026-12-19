@@ -1,3 +1,4 @@
+@preconcurrency import Citadel
 import BerryDriverKit
 import BerryDriverTestKit
 import Foundation
@@ -157,6 +158,27 @@ struct SSHPublicKeyTunnelTests {
             service: "ssh-keys", knownHosts: makeIsolatedKnownHosts()
         )
         #expect(greeting.hasPrefix(openSSHGreetingPrefix), "read through the tunnel: \(greeting)")
+    }
+
+    /// The tunnel also offers legacy `ssh-rsa` (SHA-1) after the SHA-2
+    /// algorithms, so a sign-in through it would not show which one the
+    /// server took. This sign-in offers only rsa-sha2-512 and rsa-sha2-256
+    /// (RFC 8332).
+    @Test func rsaKeySignsInWithSHA2SignaturesAlone() async throws {
+        let key = try await SSHTunnel.loadPrivateKey(
+            atPath: SSHKeyFixtures.clientPath("OpenSSHKeys/rsa/aes256-ctr-a32"),
+            passphrase: OpenSSHKeyFixtures.passphrase)
+        guard case .rsa(let rsa) = try CitadelPrivateKey(key) else {
+            Issue.record("not an RSA key")
+            return
+        }
+        let server = TestServer.sshKeys!
+        let client = try await SSHClient.connect(
+            host: server.host, port: server.port,
+            authenticationMethod: .rsaSHA2(username: server.username, privateKey: rsa, includeSHA1Fallback: false),
+            hostKeyValidator: .acceptAnything(),
+            reconnect: .never)
+        try await client.close()
     }
 
     @Test func keyNotInAuthorizedKeysIsRejected() async throws {

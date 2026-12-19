@@ -141,7 +141,6 @@ SQL Server grid filter
 SQL Server session smoke
 SQL Server statement reproduction
 SQL Server Unicode through FreeTDS
-SSH key login
 SSH server with only an ECDSA host key
 SSH server with only an RSA host key
 SSH tunnel
