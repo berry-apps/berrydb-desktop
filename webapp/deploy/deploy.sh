@@ -54,6 +54,22 @@ if [ -z "$VERSION" ]; then
 fi
 echo "📦 Deploying BerryDB Version: v$VERSION"
 
+# Every file third-party-assets.tsv records must be here. The ones git
+# ignores (GSAP, whose licence does not allow redistributing it in this
+# repository) come from fetch-vendored.sh; without them the pages would load
+# scripts that 404. Checked before anything is written: section 2 rewrites the
+# pages and section 3 copies nginx.conf to where the next nginx reload reads it.
+ASSET_MANIFEST="$WEBAPP_DIR/deploy/third-party-assets.tsv"
+if [ -f "$ASSET_MANIFEST" ]; then
+    MISSING_ASSETS="$(awk -F'\t' '$1 != "" && $1 !~ /^#/ { print $1 }' "$ASSET_MANIFEST" \
+        | while IFS= read -r asset; do [ -f "$WEBAPP_DIR/$asset" ] || printf '%s\n' "$asset"; done)"
+    if [ -n "$MISSING_ASSETS" ]; then
+        echo "❌ Missing third-party files; run webapp/deploy/fetch-vendored.sh first:"
+        printf '%s\n' "$MISSING_ASSETS"
+        exit 1
+    fi
+fi
+
 # ── 2. Update Version in HTML & Generate version.json ─────────────────────────
 RELEASE_DATE="$(date -u +"%Y-%m-%d")"
 # The commit of the WEBSITE deploy, not of the app build. A webapp-only deploy
