@@ -447,6 +447,26 @@ struct SSHTransportTests {
     @Test func noSupervisorIsFoundOutsideAnApp() {
         #expect(SystemSSHEngine.bundledSupervisor() == nil)
     }
+
+    /// The layout scripts/make_app.sh produces. A wrong path here would
+    /// leave every RSA-key tunnel of the shipped app on Citadel, with no
+    /// error anywhere.
+    @Test func theSupervisorIsFoundInTheAppsHelpers() throws {
+        let app = URL(fileURLWithPath: NSTemporaryDirectory() + "SupervisorLookup-\(UUID().uuidString).app")
+        defer { try? FileManager.default.removeItem(at: app) }
+        let helpers = app.appendingPathComponent("Contents/Helpers")
+        try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
+        try Data("<plist version=\"1.0\"><dict/></plist>".utf8)
+            .write(to: app.appendingPathComponent("Contents/Info.plist"))
+        let supervisor = helpers.appendingPathComponent("berrydb-ssh-supervisor")
+        try Data("#!/bin/sh\n".utf8).write(to: supervisor)
+        let bundle = try #require(Bundle(url: app))
+        #expect(SystemSSHEngine.bundledSupervisor(in: bundle) == nil, "a file that cannot run is not taken")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: supervisor.path)
+        #expect(SystemSSHEngine.bundledSupervisor(in: bundle)?.standardizedFileURL.path
+            == supervisor.standardizedFileURL.path)
+    }
 }
 
 @Suite("Citadel transport errors")
