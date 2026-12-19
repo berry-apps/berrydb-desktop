@@ -107,13 +107,16 @@ jobs:
           fetch-depth: 0
 
       - name: Dependency sources
-        # Every Swift package, action, Python package and vendored file has to
-        # come from the source deploy/upstreams.json allows. This runs before
-        # any swift command, so a pin from another source fails the job before
-        # SwiftPM fetches it.
+        # Every Swift package, binary target, action, Python package and
+        # vendored file has to come from the source deploy/upstreams.json
+        # allows. This runs before any swift command, so a pin from another
+        # source fails the job before SwiftPM fetches it. --verify-remote also
+        # asks each action's upstream which commit its tag names: GitHub
+        # serves a commit from any fork under the upstream's name, so a
+        # Dependabot pull request that moves a SHA is checked here as well.
         run: |
           scripts/test-check-dependency-sources.sh
-          scripts/check-dependency-sources.sh
+          scripts/check-dependency-sources.sh --verify-remote
 
       - name: Comment hygiene (lines added by this pull request)
         if: github.event_name == 'pull_request'

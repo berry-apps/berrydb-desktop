@@ -29,14 +29,28 @@
 # Owner and repository names compare case-insensitively and a trailing .git is
 # optional, as on GitHub and in SwiftPM.
 #
-# Usage:  scripts/check-dependency-sources.sh [REPOSITORY_ROOT]
+# With --verify-remote it also asks each action's upstream repository, with
+# `git ls-remote`, which commit the tag in the version comment names, and fails
+# unless that is the pinned SHA. GitHub serves a commit from any fork of a
+# repository under the parent's name, so a full SHA alone does not show the
+# commit belongs to the listed upstream; its tag there does. This needs
+# network access to github.com; without the option nothing leaves the machine.
+#
+# Usage:  scripts/check-dependency-sources.sh [--verify-remote] [REPOSITORY_ROOT]
 # Exit:   0 all sources allowed, 1 a check failed, 2 usage error.
 set -euo pipefail
 
+VERIFY_REMOTE=0
+if [ "${1:-}" = "--verify-remote" ]; then
+    VERIFY_REMOTE=1
+    shift
+fi
+case "${1:-}" in -*) echo "check-dependency-sources: unknown option: $1" >&2; exit 2 ;; esac
+[ "$#" -le 1 ] || { echo "usage: check-dependency-sources.sh [--verify-remote] [REPOSITORY_ROOT]" >&2; exit 2; }
 ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 [ -d "$ROOT" ] || { echo "check-dependency-sources: no such directory: $ROOT" >&2; exit 2; }
 
-exec python3 -I - "$ROOT" <<'PY'
+exec python3 -I - "$ROOT" "$VERIFY_REMOTE" <<'PY'
 import collections
 import glob
 import hashlib
@@ -47,6 +61,7 @@ import subprocess
 import sys
 
 root = sys.argv[1]
+verify_remote = sys.argv[2] == "1"
 failures = []
 notes = []
 
@@ -392,6 +407,7 @@ REFERENCE = re.compile(r"^([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)(/[^@\s]*)?@([^\s]+)$
 SHA = re.compile(r"^[0-9a-f]{40}$")
 VERSION_COMMENT = re.compile(r"^#\s*v?\d+(?:\.\d+)*\S*\s*$")
 used_actions = set()
+pinned_tags = {}  # (owner, repo, tag) -> [(pinned SHA, where)]
 workflow_files = sorted(
     glob.glob(os.path.join(root, ".github", "workflows", "*.y*ml"))
     + glob.glob(os.path.join(root, ".github", "actions", "**", "action.y*ml"), recursive=True)
@@ -432,6 +448,10 @@ for path in workflow_files:
                 fail(f"{where}: uses: {reference} must be pinned by a full 40-character commit SHA")
             elif not VERSION_COMMENT.match(rest):
                 fail(f"{where}: uses: {reference} needs a version comment naming the release tag, e.g. '# v1.2.3'")
+            else:
+                tag = rest[1:].strip()
+                key = (parsed.group(1).lower(), parsed.group(2).lower(), tag)
+                pinned_tags.setdefault(key, []).append((parsed.group(4), where))
     # Anything the parser sees that the line scan did not read is written in
     # a form this check does not read, and fails.
     result = parsed_uses.get(path)
@@ -452,6 +472,52 @@ for path in workflow_files:
 for name in actions:
     if name not in used_actions:
         fail(f"deploy/upstreams.json lists action '{name}', which no workflow uses; remove the entry")
+
+TAG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+
+
+def tag_commit(owner, repo, tag):
+    """(commit the tag names in the upstream repository, None) or (None, error)."""
+    url = f"https://github.com/{owner}/{repo}"
+    reference = f"refs/tags/{tag}"
+    environment = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    try:
+        completed = subprocess.run(
+            ["git", "ls-remote", url, reference, reference + "^{}"],
+            capture_output=True, text=True, timeout=60, env=environment,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return None, f"cannot list the tags of {url} ({error})"
+    if completed.returncode != 0:
+        return None, f"cannot list the tags of {url}: {completed.stderr.strip()}"
+    refs = {}
+    for line in completed.stdout.splitlines():
+        sha, _, name = line.partition("\t")
+        refs[name.strip()] = sha.strip()
+    # An annotated tag lists the tag object and, under ^{}, the commit it
+    # names; a lightweight tag lists the commit only.
+    commit = refs.get(reference + "^{}") or refs.get(reference)
+    if commit is None:
+        return None, f"{url} has no tag {tag}"
+    return commit, None
+
+
+if verify_remote:
+    for (owner, repo, tag), pins in sorted(pinned_tags.items()):
+        if not TAG.match(tag):
+            for _, where in pins:
+                fail(f"{where}: the version comment '# {tag}' is not a tag name this check can look up")
+            continue
+        commit, error = tag_commit(owner, repo, tag)
+        for sha, where in pins:
+            if error:
+                fail(f"{where}: {error}")
+            elif sha != commit:
+                fail(
+                    f"{where}: {owner}/{repo}@{sha} is not the commit tag {tag} names in "
+                    f"https://github.com/{owner}/{repo} ({commit}); a SHA from a fork resolves under "
+                    f"the upstream's name, so pin the tag's own commit"
+                )
 
 # --- Python packages ----------------------------------------------------------
 
@@ -527,6 +593,8 @@ if failures:
     for message in failures:
         print(f"FAIL: {message}", file=sys.stderr)
     sys.exit(1)
+if verify_remote:
+    print(f"verified {len(pinned_tags)} action tags against their upstream repositories")
 print(
     f"OK: {len(allowed)} Swift packages, {len(binary_allowed)} binary targets, {len(actions)} actions, {len(python_allowed)} Python packages "
     f"and {len(upstreams['native'])} other inputs come from the sources deploy/upstreams.json allows"

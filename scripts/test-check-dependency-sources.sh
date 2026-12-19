@@ -377,6 +377,127 @@ D="$(make_sandbox)"
 edit_json "$D/deploy/upstreams.json" "d['github_actions'].append({'repository': 'actions/setup-python', 'owner': 'actions', 'upstream': 'https://github.com/actions/setup-python', 'pin': 'x'})"
 expect_fail "an upstreams.json action no workflow uses fails" "$D" "actions/setup-python"
 
+# --- --verify-remote: each pinned SHA is the commit its tag names upstream ------
+
+# A stub git answers `git ls-remote <url> refs/tags/<tag> refs/tags/<tag>^{}`
+# from $FAKE_REFS (lines of "<url> <sha> <ref>"), as GitHub would, and logs
+# each call. GitHub serves a commit from any fork under the parent's name, so
+# only the tag in the upstream repository ties a SHA to that repository.
+GIT_STUB="$TMP/git-stub"
+mkdir -p "$GIT_STUB"
+cat > "$GIT_STUB/git" <<'STUB'
+#!/bin/bash
+echo "git $*" >> "$GIT_CALLS"
+[ -z "${FAKE_GIT_FAIL:-}" ] || { echo "fatal: unable to access" >&2; exit 128; }
+[ "$1" = ls-remote ] || exit 1
+url="$2"; shift 2
+while read -r u sha ref; do
+  [ "$u" = "$url" ] || continue
+  for want in "$@"; do [ "$ref" = "$want" ] && printf '%s\t%s\n' "$sha" "$ref"; done
+done < "$FAKE_REFS"
+exit 0
+STUB
+chmod +x "$GIT_STUB/git"
+
+CHECKOUT_SHA=3d3c42e5aac5ba805825da76410c181273ba90b1
+OTHER_SHA="$(printf 'e%.0s' $(seq 40))"
+TAG_OBJECT_SHA="$(printf 'f%.0s' $(seq 40))"
+# The tags the repository's workflows name, each a lightweight tag on the
+# pinned commit.
+write_refs() { # write_refs <file> [extra lines]
+    {
+        echo "https://github.com/actions/checkout $CHECKOUT_SHA refs/tags/v7.0.1"
+        echo "https://github.com/actions/cache 0057852bfaa89a56745cba8c7296529d2fc39830 refs/tags/v4.3.0"
+        echo "https://github.com/actions/upload-artifact cf430e030ddbb5b0abf93d22962f4752f3646cd9 refs/tags/v7.0.2"
+    } > "$1"
+}
+
+run_remote() { # run_remote <root> <refs file> [env assignments...]; sets OUT, CODE
+    local dir="$1" refs="$2"; shift 2
+    : > "$TMP/git-calls"
+    set +e
+    OUT="$(env PATH="$GIT_STUB:$PATH" GIT_CALLS="$TMP/git-calls" FAKE_REFS="$refs" "$@" bash "$SCRIPT" --verify-remote "$dir" 2>&1)"
+    CODE=$?
+    set -e
+}
+
+D="$(make_sandbox)"
+write_refs "$TMP/refs"
+run_remote "$D" "$TMP/refs"
+[ "$CODE" -eq 0 ] && pass "--verify-remote passes when each SHA is its lightweight tag's commit" \
+    || fail "--verify-remote passes when each SHA is its lightweight tag's commit" "exit=$CODE out: $OUT"
+[ "$(wc -l < "$TMP/git-calls" | tr -d ' ')" = 3 ] \
+    && pass "--verify-remote asks once per action and tag" \
+    || fail "--verify-remote asks once per action and tag" "$(cat "$TMP/git-calls")"
+grep -qxF 'git ls-remote https://github.com/actions/checkout refs/tags/v7.0.1 refs/tags/v7.0.1^{}' "$TMP/git-calls" \
+    && pass "--verify-remote asks the listed upstream for the tag and its peeled commit" \
+    || fail "--verify-remote asks the listed upstream for the tag and its peeled commit" "$(cat "$TMP/git-calls")"
+
+# An annotated tag: the tag ref names the tag object, ^{} the commit.
+D="$(make_sandbox)"
+write_refs "$TMP/refs"
+sed -i '' "s#^https://github.com/actions/checkout .*#https://github.com/actions/checkout $TAG_OBJECT_SHA refs/tags/v7.0.1#" "$TMP/refs"
+echo "https://github.com/actions/checkout $CHECKOUT_SHA refs/tags/v7.0.1^{}" >> "$TMP/refs"
+run_remote "$D" "$TMP/refs"
+[ "$CODE" -eq 0 ] && pass "--verify-remote passes when the SHA is an annotated tag's commit" \
+    || fail "--verify-remote passes when the SHA is an annotated tag's commit" "exit=$CODE out: $OUT"
+
+D="$(make_sandbox)"
+write_refs "$TMP/refs"
+sed -i '' "s#^https://github.com/actions/checkout .*#https://github.com/actions/checkout $OTHER_SHA refs/tags/v7.0.1#" "$TMP/refs"
+run_remote "$D" "$TMP/refs"
+expect_fail_out() { # expect_fail_out <name> <text>
+    if [ "$CODE" -eq 0 ]; then fail "$1" "exit=0 out: $OUT"
+    elif [[ "$OUT" != *"$2"* ]]; then fail "$1" "exit=$CODE but the output does not name '$2': $OUT"
+    else pass "$1"; fi
+}
+expect_fail_out "--verify-remote fails when the tag names another commit" "$OTHER_SHA"
+
+# The pinned SHA is the tag object, not the commit the tag names.
+D="$(make_sandbox)"
+write_refs "$TMP/refs"
+echo "https://github.com/actions/checkout $OTHER_SHA refs/tags/v7.0.1^{}" >> "$TMP/refs"
+run_remote "$D" "$TMP/refs"
+expect_fail_out "--verify-remote compares with the peeled commit of an annotated tag" "$OTHER_SHA"
+
+D="$(make_sandbox)"
+write_refs "$TMP/refs"
+sed -i '' '/actions\/checkout/d' "$TMP/refs"
+run_remote "$D" "$TMP/refs"
+expect_fail_out "--verify-remote fails when the upstream has no such tag" "no tag v7.0.1"
+
+D="$(make_sandbox)"
+write_refs "$TMP/refs"
+run_remote "$D" "$TMP/refs" FAKE_GIT_FAIL=1
+expect_fail_out "--verify-remote fails when the upstream cannot be reached" "cannot list"
+
+D="$(make_sandbox)"
+cat > "$D/.github/workflows/extra.yml" <<'YAML'
+jobs:
+  x:
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1;rm
+YAML
+write_refs "$TMP/refs"
+run_remote "$D" "$TMP/refs"
+expect_fail_out "--verify-remote refuses a version comment that is not a plain tag name" "v7.0.1;rm"
+
+D="$(make_sandbox)"
+: > "$TMP/git-calls"
+set +e
+OUT="$(env PATH="$GIT_STUB:$PATH" GIT_CALLS="$TMP/git-calls" FAKE_REFS="$TMP/refs" bash "$SCRIPT" "$D" 2>&1)"
+CODE=$?
+set -e
+[ "$CODE" -eq 0 ] && [ ! -s "$TMP/git-calls" ] \
+    && pass "without --verify-remote the check runs no git command" \
+    || fail "without --verify-remote the check runs no git command" "exit=$CODE calls: $(cat "$TMP/git-calls")"
+
+set +e
+OUT="$(bash "$SCRIPT" --no-such-option "$D" 2>&1)"
+CODE=$?
+set -e
+[ "$CODE" -eq 2 ] && pass "an unknown option is a usage error" || fail "an unknown option is a usage error" "exit=$CODE out: $OUT"
+
 # --- deploy/requirements.txt ---------------------------------------------------
 
 D="$(make_sandbox)"
