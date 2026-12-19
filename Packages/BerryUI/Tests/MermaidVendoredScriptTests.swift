@@ -58,6 +58,27 @@ struct MermaidVendoredScriptTests {
                 "\(version) is older than \(Self.securityFloor.map(String.init).joined(separator: "."))")
     }
 
+    /// The license notices of the code bundled into mermaid.min.js are listed
+    /// per release, from that release's source maps. A different script needs
+    /// a regenerated notice file, so the notice must name the same release
+    /// and tarball as the record.
+    @Test func licenseNoticeIsForTheRecordedVersion() throws {
+        let fields = try Self.record()
+        let version = try #require(fields["version"])
+        let source = try #require(fields["source"])
+        let notice = try String(contentsOf: Self.noticeURL, encoding: .utf8)
+        #expect(notice.hasPrefix("Mermaid \(version) "), "NOTICE-Mermaid.txt is not for mermaid \(version)")
+        #expect(notice.contains("(\(source))"))
+        #expect(notice.contains("Applies to: mermaid \(version) (LICENSE)"))
+    }
+
+    private static let noticeURL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("deploy/third-party-notices/NOTICE-Mermaid.txt")
+
     /// Only the official npm registry tarball is an accepted source, and the
     /// record keeps the registry's integrity value so the download can be
     /// checked again later.
