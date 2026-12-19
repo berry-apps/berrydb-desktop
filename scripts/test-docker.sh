@@ -128,6 +128,7 @@ SQL Server connection turn
 SQL Server driver conformance
 SQL Server family smoke
 SQL Server session smoke
+SQL Server statement reproduction
 SSH tunnel
 SSH tunnel byte probe
 Statistics on MySQL
