@@ -123,6 +123,7 @@ Qdrant family smoke
 Redis driver conformance
 RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
+SQL Server bare BEGIN reproduction
 SQL Server bulk introspection
 SQL Server connection turn
 SQL Server driver conformance
