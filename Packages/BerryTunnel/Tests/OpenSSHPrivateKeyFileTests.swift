@@ -254,7 +254,7 @@ struct OpenSSHPrivateKeyFileTests {
     @Test func skipsTextBeforeTheBeginLine() throws {
         let key = try Fixtures.unencrypted("ed25519")
         let original = try decode(key)
-        for prefix in ["comment\n", "a\r\nb\r\n\r\n", "  \t\n# key\n  "] {
+        for prefix in ["comment\n", "a\r\nb\r\n\r\n", "  \t\n# key\n  ", "old line ends\r", "\r\n\t"] {
             #expect(try decode(Data(prefix.utf8) + key).publicKeyBlob == original.publicKeyBlob, "\(prefix)")
             #expect(OpenSSHPrivateKeyFile.isOpenSSHKey(Data(prefix.utf8) + key), "\(prefix)")
         }

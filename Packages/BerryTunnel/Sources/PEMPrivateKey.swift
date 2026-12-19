@@ -35,6 +35,11 @@ enum PEMPrivateKey {
             }
         case "PRIVATE KEY":
             break
+        case "OPENSSH PRIVATE KEY":
+            // The OpenSSH reader finds its BEGIN line after line feeds and
+            // carriage returns only; this one ends lines at any Unicode line
+            // break, so a key after a form feed or a vertical tab gets here.
+            throw SSHKeyError.malformed
         default:
             throw SSHKeyError.unsupported(
                 "\(block.label.capitalized) keys are not supported. Use an RSA, ECDSA or Ed25519 key.")

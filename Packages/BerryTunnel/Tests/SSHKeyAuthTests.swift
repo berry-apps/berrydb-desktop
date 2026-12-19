@@ -133,6 +133,15 @@ struct SSHKeyAuthTests {
 
     // MARK: Messages
 
+    /// Line breaks the OpenSSH reader does not split on: the key is not
+    /// found, and is reported as damaged rather than as an unsupported type.
+    @Test(arguments: ["comment\u{0B}", "comment\u{0C}", "comment\u{2028}"])
+    func openSSHKeyAfterAnUnusualLineBreakIsReportedAsDamaged(prefix: String) async throws {
+        let text = await failure(contents: Data(prefix.utf8) + (try Fixtures.unencrypted("ed25519")))
+        #expect(text.contains("damaged or is not a private key"), "\(text)")
+    }
+
+
     @Test func wrongPassphraseSaysSo() async throws {
         for file in [try path("ed25519", "aes256-ctr-a16"), try path("ecdsa-p384", "aes256-gcm@openssh.com-a16"),
                      try path("pem", "rsa-pkcs1-encrypted")] {
@@ -183,6 +192,11 @@ struct SSHKeyAuthTests {
     @Test func unreadableFileIsReported() async {
         let text = await failure("/nonexistent/berrydb-test-key")
         #expect(text.contains("cannot read private key"), "\(text)")
+    }
+
+    @Test func emptyFileIsReportedAsDamaged() async {
+        let text = await failure(contents: Data())
+        #expect(text.contains("damaged or is not a private key"), "\(text)")
     }
 
     @Test func oversizedFileIsRefused() async throws {

@@ -58,21 +58,21 @@ enum OpenSSHPrivateKeyFile {
     }
 
     /// Where the BEGIN marker is on the first line that starts with it,
-    /// after any spaces, tabs or carriage returns. Lines before it are
-    /// skipped, as the PEM reader skips them; OpenSSH's `private2_uudecode`
-    /// instead requires the file to begin with the marker. A file with text
-    /// pasted above the key would otherwise reach the PEM reader, which
-    /// would call an OpenSSH key unsupported.
+    /// after any spaces or tabs; a line ends at a line feed or a carriage
+    /// return. Lines before it are skipped, as the PEM reader skips them;
+    /// OpenSSH's `private2_uudecode` instead requires the file to begin with
+    /// the marker. A file with text pasted above the key would otherwise
+    /// reach the PEM reader, which would call an OpenSSH key unsupported.
     private static func beginLineOffset(in bytes: UnsafeRawBufferPointer) -> Int? {
         let marker = Array(beginMarker.utf8)
         var index = 0
         while index < bytes.count {
-            while index < bytes.count, bytes[index] == 0x20 || bytes[index] == 0x09 || bytes[index] == 0x0D {
+            while index < bytes.count, bytes[index] == 0x20 || bytes[index] == 0x09 {
                 index += 1
             }
             if bytes[index...].starts(with: marker) { return index }
-            guard let newline = bytes[index...].firstIndex(of: 0x0A) else { return nil }
-            index = newline + 1
+            guard let lineEnd = bytes[index...].firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) else { return nil }
+            index = lineEnd + 1
         }
         return nil
     }
