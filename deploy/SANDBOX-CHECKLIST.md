@@ -25,7 +25,7 @@ Developer ID build and once for the Mac App Store build.
   Use `/usr/bin/log`: in zsh, a plain `log` can resolve to a shell builtin.
   The stream also shows other processes; a denial naming BerryDB, psql,
   pg_restore, berrydb-mcp, berrydb-ssh-supervisor, ssh, ssh-agent,
-  ssh-add, sqlite3, Autoupdate, Updater, env, node or
+  ssh-add, sleep, sqlite3, Autoupdate, Updater, env, node or
   python is a failure. A quiet log is not proof of success: a sandboxed test
   app was denied its SQLite side files with nothing printed in this stream.
   The expected result of each item decides.

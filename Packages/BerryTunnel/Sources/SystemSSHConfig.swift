@@ -72,9 +72,10 @@ struct SystemSSHConfig: Equatable {
     let publicKeyPath: String
     let knownHostsPath: String
     /// A port on 127.0.0.1 that ssh also forwards from, listed before the
-    /// socket, for a client that cannot reach the socket by its path. ssh
-    /// sets up forwards in the order the file lists them
-    /// (`ssh_init_forwarding()` in ssh.c of OpenSSH), so the socket
+    /// socket, for a client that cannot reach the socket by its path.
+    /// `ssh_init_forwarding()` in ssh.c of OpenSSH sets up the local
+    /// forwards one after the other in the order of its list, which `ssh
+    /// -G` of OpenSSH 10.6 prints in the order of this file, so the socket
     /// existing means this port listens too.
     var tcpForwardPort: Int? = nil
 
