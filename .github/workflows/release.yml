@@ -224,7 +224,8 @@ jobs:
         # version is pinned, and check-size.sh has already failed the build if the
         # embedded library is not that version. The script refuses a tarball
         # whose SHA-256 is not the one pinned in deploy/freetds-source.sha256,
-        # or a Homebrew formula that builds libsybdb from another source.
+        # or a Homebrew formula that builds libsybdb from another source or
+        # patches it.
         run: scripts/fetch-freetds-source.sh dist
 
       - name: "Verify the artifact is signed, notarized and stapled"
