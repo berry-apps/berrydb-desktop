@@ -103,6 +103,8 @@ MCP privilege check on PostgreSQL
 Mongo driver conformance
 Mongo family smoke
 Mongo replica-set conformance (v1)
+MySQL backslash literal reproduction
+MySQL backslash write paths reproduction
 MySQL bulk introspection
 MySQL driver conformance
 MySQL errors told apart by number
