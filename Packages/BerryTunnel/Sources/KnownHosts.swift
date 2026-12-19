@@ -73,8 +73,7 @@ extension SSHHostPublicKey {
                   let point = reader.string(), Self.isPoint(point, onCurveOf: algorithm)
             else { return false }
         case "ssh-rsa":
-            guard let exponent = reader.mpint(), !exponent.isEmpty,
-                  let modulus = reader.mpint(), let top = modulus.first,
+            guard reader.mpint() != nil, let modulus = reader.mpint(), let top = modulus.first,
                   (1024...16384).contains((modulus.count - 1) * 8 + (8 - top.leadingZeroBitCount))
             else { return false }
         default:

@@ -642,6 +642,10 @@ enum OpenSSHKeyBlobs {
              Data(string("ssh-rsa") + mpint([1, 0, 1]) + string(modulus(bits: 2048))), false),
             ("rsa modulus with extra leading zeros",
              Data(string("ssh-rsa") + mpint([1, 0, 1]) + string([0, 0] + modulus(bits: 2048))), true),
+            ("rsa modulus encoded in more than 2049 bytes",
+             Data(string("ssh-rsa") + mpint([1, 0, 1]) + string([UInt8](repeating: 0, count: 1794) + modulus(bits: 2048))),
+             false),
+            ("rsa with an empty exponent", rsa(bits: 2048, exponent: []), true),
             ("unknown algorithm", unknownAlgorithm, false),
         ]
     }
