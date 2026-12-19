@@ -83,6 +83,18 @@ CODE=$?
 set -e
 [ "$CODE" -eq 2 ] && pass "a missing argument is a usage error" || fail "a missing argument is a usage error" "exit=$CODE out: $OUT"
 
+# The check only guards a bundle if scripts/make_app.sh runs it on every dylib
+# it embeds, before the copy that keeps the first file of each name.
+EMBED_ORDER="$(awk '
+    /^embed_nonsystem_dep\(\) \{/ { inside = 1; next }
+    inside && /^\}/ { inside = 0 }
+    inside && /^[[:space:]]*sh .*check-embed-source\.sh" "\$EMBED_LEDGER" "\$dep_path"/ { print "check" }
+    inside && /^[[:space:]]*cp "\$dep_path" "\$dep_dest"/ { print "copy" }
+' "$ROOT/scripts/make_app.sh" | tr '\n' ' ')"
+[ "$EMBED_ORDER" = "check copy " ] \
+    && pass "make_app.sh checks each embedded dylib before copying it" \
+    || fail "make_app.sh checks each embedded dylib before copying it" "order found: '$EMBED_ORDER'"
+
 echo
 if [ "$FAILURES" -eq 0 ]; then
     echo "All check-embed-source tests passed."

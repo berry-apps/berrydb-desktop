@@ -661,6 +661,11 @@ printf '%s\n' '--index-url https://pypi.example.org/simple' >> "$D/deploy/requir
 expect_fail "a package index option in the lock fails" "$D" "index-url"
 
 D="$(make_sandbox)"
+sed -i '' 's/^\(urllib3==.*\)$/\1\
+    --config-settings=x=y \\/' "$D/deploy/requirements.txt"
+expect_fail "an option other than --hash on a locked package's continuation line fails" "$D" "--config-settings=x=y"
+
+D="$(make_sandbox)"
 printf 'thing @ https://example.org/thing.whl \\\n    --hash=sha256:%s\n' "$HASH" >> "$D/deploy/requirements.txt"
 expect_fail "a locked URL requirement fails" "$D" "example.org"
 
