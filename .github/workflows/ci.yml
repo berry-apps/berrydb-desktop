@@ -29,6 +29,8 @@ on:
       - "deploy/zstd-version.txt"
       - "scripts/check-bundled-library-versions.sh"
       - "scripts/test-check-bundled-library-versions.sh"
+      - "scripts/check-embed-source.sh"
+      - "scripts/test-check-embed-source.sh"
       - "Makefile"
       - "scripts/test-docker.sh"
       - "scripts/test-test-docker.sh"
@@ -60,6 +62,8 @@ on:
       - "deploy/zstd-version.txt"
       - "scripts/check-bundled-library-versions.sh"
       - "scripts/test-check-bundled-library-versions.sh"
+      - "scripts/check-embed-source.sh"
+      - "scripts/test-check-embed-source.sh"
       - "scripts/check-comment-hygiene.sh"
       - "scripts/test-check-comment-hygiene.sh"
       - "scripts/check-size.sh"
@@ -136,6 +140,7 @@ jobs:
           scripts/test-check-size.sh
           scripts/test-fetch-freetds-source.sh
           scripts/test-check-bundled-library-versions.sh
+          scripts/test-check-embed-source.sh
           scripts/test-check-minos.sh
           scripts/test-check-app-store-bundle.sh
           deploy/test-sign.sh
