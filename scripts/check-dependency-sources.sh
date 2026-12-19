@@ -17,9 +17,11 @@
 #                        may not name `providers:`.
 #   .github              every `uses:` is a local workflow or a listed action
 #                        pinned by its full commit SHA, with the release tag in
-#                        a trailing comment (the form Dependabot updates). Each
-#                        file is also parsed as YAML (with Ruby's Psych), and a
-#                        `uses` key in any other form fails.
+#                        a trailing comment (the form Dependabot updates). A
+#                        local action or workflow, wherever it is in the
+#                        repository, is read the same way. Each file is also
+#                        parsed as YAML (with Ruby's Psych), and a `uses` key
+#                        in any other form fails.
 #   deploy/requirements.in, deploy/requirements.txt
 #                        every requirement and every locked package is a listed
 #                        PyPI package; the lock pins each to one version with
@@ -494,15 +496,32 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 VERSION_COMMENT = re.compile(r"^#\s*v?\d+(?:\.\d+)*\S*\s*$")
 used_actions = set()
 pinned_tags = {}  # (owner, repo, tag) -> [(pinned SHA, where)]
-workflow_files = sorted(
-    glob.glob(os.path.join(root, ".github", "workflows", "*.y*ml"))
-    + glob.glob(os.path.join(root, ".github", "actions", "**", "action.y*ml"), recursive=True)
-)
-parsed_uses = yaml_uses(workflow_files) if workflow_files else {}
-if isinstance(parsed_uses, str):
-    fail(parsed_uses)
-    parsed_uses = {}
-for path in workflow_files:
+real_root = os.path.realpath(root)
+
+
+def local_target(reference):
+    """The file a local `uses:` reference runs, or None when it is not a file
+    inside the repository. `./path` resolves against the checked-out
+    workspace and `$/path` against the running commit of this repository
+    (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsuses);
+    both are read here as paths from the repository root. A path ending in
+    .yml or .yaml is a reusable workflow; any other path is an action
+    directory, which GitHub runs from its action.yml or action.yaml
+    (https://docs.github.com/en/actions/reference/workflows-and-actions/metadata-syntax)."""
+    path = os.path.realpath(os.path.join(root, reference[2:]))
+    if os.path.commonpath([path, real_root]) != real_root:
+        return None
+    if reference.endswith((".yml", ".yaml")):
+        candidates = [path]
+    else:
+        candidates = [os.path.join(path, "action.yml"), os.path.join(path, "action.yaml")]
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return os.path.join(root, os.path.relpath(candidate, real_root))
+    return None
+
+
+def scan_workflow(path, parsed_uses):
     relative = os.path.relpath(path, root)
     scanned = collections.Counter()
     with open(path, encoding="utf-8") as handle:
@@ -520,7 +539,13 @@ for path in workflow_files:
                 rest = rest.strip()
             where = f"{relative}:{number}"
             scanned[reference] += 1
-            if reference.startswith("./"):
+            if reference.startswith(("./", "$/")):
+                target = local_target(reference)
+                if target is None:
+                    fail(f"{where}: uses: {reference} names no action.yml, action.yaml or workflow file inside the repository")
+                elif os.path.realpath(target) not in queued:
+                    queued.add(os.path.realpath(target))
+                    pending.append(target)
                 continue
             parsed = REFERENCE.match(reference)
             if not parsed:
@@ -544,10 +569,10 @@ for path in workflow_files:
     if result is None:
         if parsed_uses:
             fail(f"{relative}: ruby returned no result for it")
-        continue
+        return
     if "error" in result:
         fail(f"{relative} {result['error']}")
-        continue
+        return
     for value in result["uses"]:
         if value is None:
             fail(f"{relative}: a uses key whose value is not a plain string (an alias, list or mapping); write `uses: <owner>/<repo>@<commit SHA> # <tag>` on one line")
@@ -555,6 +580,27 @@ for path in workflow_files:
             scanned[value] -= 1
         else:
             fail(f"{relative}: uses: {value} is not written as a one-line block `uses:` entry; write `- uses: <owner>/<repo>@<commit SHA> # <tag>` so this check reads it")
+
+
+# The workflows, every action under .github/actions, and every file a local
+# `uses: ./...` reference runs, wherever in the repository it is, followed
+# until no new file turns up: a local action runs the actions it uses in the
+# same job as the workflow that calls it.
+pending = sorted(
+    glob.glob(os.path.join(root, ".github", "workflows", "*.y*ml"))
+    + glob.glob(os.path.join(root, ".github", "actions", "**", "action.y*ml"), recursive=True)
+)
+queued = {os.path.realpath(path) for path in pending}
+while pending:
+    workflow_files, pending = pending, []
+    parsed_uses = yaml_uses(workflow_files)
+    if isinstance(parsed_uses, str):
+        fail(parsed_uses)
+        parsed_uses = {}
+    for path in workflow_files:
+        scan_workflow(path, parsed_uses)
+
+
 for name in actions:
     if name not in used_actions:
         fail(f"deploy/upstreams.json lists action '{name}', which no workflow uses; remove the entry")

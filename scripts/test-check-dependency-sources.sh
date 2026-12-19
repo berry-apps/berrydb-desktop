@@ -397,6 +397,68 @@ jobs:
 YAML
 expect_pass "a local workflow and a SHA-pinned sub-action of a listed action pass" "$D"
 
+# A local action or reusable workflow runs the actions it uses, wherever in the
+# repository it lives, so each local reference is followed and read too.
+use_local() { # use_local <root> <local reference>
+    printf 'jobs:\n  x:\n    steps:\n      - uses: %s\n' "$2" > "$1/.github/workflows/extra.yml"
+}
+add_action() { # add_action <root> <directory> <step uses value> [file name]
+    mkdir -p "$1/$2"
+    printf 'runs:\n  using: composite\n  steps:\n    - uses: %s\n' "$3" > "$1/$2/${4:-action.yml}"
+}
+
+D="$(make_sandbox)"
+add_action "$D" tools/act evil/thing@main
+use_local "$D" ./tools/act
+expect_fail "an action used by a local action outside .github fails" "$D" "evil/thing@main"
+
+D="$(make_sandbox)"
+add_action "$D" tools/act evil/thing@main action.yaml
+use_local "$D" ./tools/act
+expect_fail "an action used by a local action.yaml fails" "$D" "evil/thing@main"
+
+D="$(make_sandbox)"
+add_action "$D" tools/act evil/thing@main
+use_local "$D" '$/tools/act'
+expect_fail "an action used by a local action referenced with \$/ fails" "$D" "evil/thing@main"
+
+D="$(make_sandbox)"
+add_action "$D" tools/outer ./tools/inner
+add_action "$D" tools/inner evil/thing@main
+use_local "$D" ./tools/outer
+expect_fail "an action used by a local action another local action uses fails" "$D" "evil/thing@main"
+
+D="$(make_sandbox)"
+add_action "$D" tools/act "actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0"
+use_local "$D" ./tools/act
+expect_pass "a local action that uses a listed, pinned action passes" "$D"
+
+D="$(make_sandbox)"
+use_local "$D" ./tools/missing
+expect_fail "a local action that does not exist fails" "$D" "./tools/missing"
+
+D="$(make_sandbox)"
+mkdir -p "$D/tools/docker"
+printf 'FROM scratch\n' > "$D/tools/docker/Dockerfile"
+use_local "$D" ./tools/docker
+expect_fail "a local action directory without action.yml fails" "$D" "./tools/docker"
+
+D="$(make_sandbox)"
+use_local "$D" ./../outside
+expect_fail "a local reference outside the repository fails" "$D" "./../outside"
+
+D="$(make_sandbox)"
+add_action "$TMP" outside-action evil/thing@main
+ln -s "$TMP/outside-action" "$D/tools-link"
+use_local "$D" ./tools-link
+expect_fail "a local action linked from outside the repository fails" "$D" "./tools-link"
+
+D="$(make_sandbox)"
+mkdir -p "$D/tools"
+printf 'on: workflow_call\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: evil/thing@main\n' > "$D/tools/called.yml"
+printf 'jobs:\n  x:\n    uses: ./tools/called.yml\n' > "$D/.github/workflows/extra.yml"
+expect_fail "an action used by a referenced workflow file fails" "$D" "evil/thing@main"
+
 # GitHub runs every `uses` key its YAML parser sees, in any YAML form. Each
 # one has to be the one-line block form the line scan reads.
 expect_uses_fail() { # expect_uses_fail <name> <yaml step lines>
