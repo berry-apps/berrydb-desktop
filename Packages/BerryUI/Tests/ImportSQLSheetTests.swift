@@ -1,6 +1,7 @@
-import BerryCore
+@testable import BerryCore
 import BerryDriverKit
 import BerryDriverSQLite
+import BerryDriverTestKit
 import Foundation
 import Testing
 @testable import BerryUI
@@ -36,6 +37,92 @@ struct ImportSQLSheetTests {
     func cliScriptOptions(stopOnError: Bool, wrapInTransaction: Bool) {
         let options = ImportSQLOptions(stopOnError: stopOnError, useCLIIfAvailable: true, wrapInTransaction: wrapInTransaction)
         #expect(options.cliScriptOptions == CLIScriptOptions(stopOnError: stopOnError, singleTransaction: wrapInTransaction))
+    }
+
+    @Test(
+        "The transaction toggle applies only where the driver supports transactions",
+        arguments: [true, false], [true, false]
+    )
+    func wrapFollowsTheTransactionCapability(transactions: Bool, wrapInTransaction: Bool) {
+        let options = ImportSQLOptions(stopOnError: false, useCLIIfAvailable: true, wrapInTransaction: wrapInTransaction)
+        let resolved = options.resolved(for: Capabilities(transactions: transactions))
+        #expect(resolved.wrapInTransaction == (wrapInTransaction && transactions))
+        #expect(resolved.cliScriptOptions.singleTransaction == (wrapInTransaction && transactions))
+        #expect(resolved.stopOnError == options.stopOnError)
+        #expect(resolved.useCLIIfAvailable == options.useCLIIfAvailable)
+    }
+
+    @Test(
+        "A direct import sends no transaction statement to a driver without transactions",
+        arguments: [true, false]
+    )
+    @MainActor
+    func directImportSendsNoTransactionWithoutTheCapability(stopOnError: Bool) async throws {
+        let script = try ImportScriptFile("INSERT INTO t VALUES (1);\nINSERT INTO missing VALUES (2);\nINSERT INTO t VALUES (3);")
+        defer { script.remove() }
+        let (session, connection) = recordedSession(transactions: false)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let options = ImportSQLOptions(stopOnError: stopOnError, wrapInTransaction: true)
+        let result = await ImportSQLSheet.importDirectly(from: script.url, on: session, options: options, report: { _ in })
+
+        let expected = stopOnError
+            ? ["INSERT INTO t VALUES (1)", "INSERT INTO missing VALUES (2)"]
+            : ["INSERT INTO t VALUES (1)", "INSERT INTO missing VALUES (2)", "INSERT INTO t VALUES (3)"]
+        #expect(connection.statements == expected)
+        #expect(result.failed == 1)
+        #expect(result.executed == (stopOnError ? 1 : 2))
+    }
+
+    @Test("A direct import on a driver with transactions runs the script between BEGIN and COMMIT")
+    @MainActor
+    func directImportWrapsTheScriptWithTheCapability() async throws {
+        let script = try ImportScriptFile("INSERT INTO t VALUES (1);\nINSERT INTO t VALUES (2);")
+        defer { script.remove() }
+        let (session, connection) = recordedSession(transactions: true)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let options = ImportSQLOptions(wrapInTransaction: true)
+        let result = await ImportSQLSheet.importDirectly(from: script.url, on: session, options: options, report: { _ in })
+
+        #expect(connection.statements == [
+            session.dialect.beginTransactionSQL(), "INSERT INTO t VALUES (1)", "INSERT INTO t VALUES (2)", "COMMIT;",
+        ])
+        #expect(result.succeeded)
+        #expect(result.executed == 2)
+    }
+
+    @Test("A failed statement rolls back a wrapped direct import on a driver with transactions")
+    @MainActor
+    func directImportRollsBackWithTheCapability() async throws {
+        let script = try ImportScriptFile("INSERT INTO t VALUES (1);\nINSERT INTO missing VALUES (2);")
+        defer { script.remove() }
+        let (session, connection) = recordedSession(transactions: true)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let options = ImportSQLOptions(stopOnError: true, wrapInTransaction: true)
+        let result = await ImportSQLSheet.importDirectly(from: script.url, on: session, options: options, report: { _ in })
+
+        #expect(connection.statements == [
+            session.dialect.beginTransactionSQL(), "INSERT INTO t VALUES (1)", "INSERT INTO missing VALUES (2)", "ROLLBACK;",
+        ])
+        #expect(result.stoppedOnError)
+        #expect(!result.succeeded)
+    }
+
+    /// A session whose connection records every statement and fails the
+    /// ones that name the table `missing`.
+    private func recordedSession(transactions: Bool) -> (Session, RecordedConnection) {
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .fails("missing", with: DriverError.queryFailed(message: "no such table: missing", code: nil)),
+        ])
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false,
+            config: ConnectionConfig(driver: .sqlite, name: "recorded"),
+            connection: connection, capabilities: Capabilities(transactions: transactions), dialect: TestSQLDialect(),
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+        return (session, connection)
     }
 
     @Test("No client option without a client located for the driver")
@@ -158,5 +245,18 @@ struct ImportSQLSheetTests {
         let sheet = ImportSQLSheet(session: session, initialFileURL: dummyURL, onDismiss: {}, onSuccess: { called = true })
         sheet.onSuccess?()
         #expect(called == true)
+    }
+}
+
+/// A script file of its own under the temporary directory.
+private struct ImportScriptFile {
+    let url = URL(fileURLWithPath: NSTemporaryDirectory() + "berrydb-import-\(UUID().uuidString).sql")
+
+    init(_ contents: String) throws {
+        try contents.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: url)
     }
 }
