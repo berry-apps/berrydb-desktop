@@ -322,6 +322,11 @@ final class SupervisorProcess: @unchecked Sendable {
     /// seconds gets SIGTERM, and SIGKILL two seconds later; it is the
     /// leader of its own process group, so the signal reaches ssh and the
     /// agent too.
+    ///
+    /// The waits end on the exit or on a timer, never on cancellation: a
+    /// connect the user cancels calls this from a cancelled task, where
+    /// `Task.sleep` returns at once and the supervisor would be killed
+    /// before it could end ssh and the agent and remove the agent's socket.
     func stop() async {
         let alreadyClosed = state.withLockedValue { state -> Bool in
             defer { state.inputClosed = true }
@@ -329,9 +334,7 @@ final class SupervisorProcess: @unchecked Sendable {
         }
         if !alreadyClosed { close(input) }
         for (wait, signal) in [(5000, SIGTERM), (2000, SIGKILL)] {
-            for _ in 0..<(wait / 20) where exitStatus == nil {
-                try? await Task.sleep(for: .milliseconds(20))
-            }
+            if await waitForExit(milliseconds: wait) { return }
             let signalled = state.withLockedValue { state -> Bool in
                 guard state.exitStatus == nil else { return false }
                 kill(-pid, signal)
@@ -339,7 +342,26 @@ final class SupervisorProcess: @unchecked Sendable {
             }
             guard signalled else { break }
         }
-        while exitStatus == nil { try? await Task.sleep(for: .milliseconds(20)) }
+        _ = await waitForExit(milliseconds: nil)
+    }
+
+    /// Whether the exit was recorded within `milliseconds`, or at all when
+    /// nil.
+    private func waitForExit(milliseconds: Int?) async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let resumed = NIOLockedValueBox(false)
+            let resume: @Sendable (Bool) -> Void = { exited in
+                let first = resumed.withLockedValue { done -> Bool in
+                    defer { done = true }
+                    return !done
+                }
+                if first { continuation.resume(returning: exited) }
+            }
+            ended.observe { resume(true) }
+            if let milliseconds {
+                DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(milliseconds)) { resume(false) }
+            }
+        }
     }
 
     // MARK: Reading and reaping

@@ -24,11 +24,15 @@ struct SupervisorProcessTests {
 
         deinit { try? FileManager.default.removeItem(at: directory) }
 
-        func start() throws -> SupervisorProcess {
+        var agentSocket: String { directory.appendingPathComponent("a").path }
+
+        /// Starts this script, or with `ssh` the real supervisor, which runs
+        /// the real ssh-agent and the script as its ssh.
+        func start(supervising ssh: Bool = false) throws -> SupervisorProcess {
             let options = SupervisorOptions(
-                configPath: directory.appendingPathComponent("config").path, alias: "hop0",
-                agentSocketPath: directory.appendingPathComponent("a").path, keyLifetimeSeconds: 30, askpass: nil)
-            return try SupervisorProcess.start(path, options: options, log: log)
+                sshPath: path.path, configPath: directory.appendingPathComponent("config").path, alias: "hop0",
+                agentSocketPath: agentSocket, keyLifetimeSeconds: 30, askpass: nil)
+            return try SupervisorProcess.start(ssh ? SystemSSHEngineTests.supervisor : path, options: options, log: log)
         }
     }
 
@@ -56,5 +60,29 @@ struct SupervisorProcessTests {
         #expect(sawExitedButUnreported)
         await process.stop()
         #expect(process.exitStatus == 0)
+    }
+
+    /// A connect the user cancels closes the transport from a cancelled
+    /// task. The supervisor still gets its time to end ssh and the agent
+    /// and remove the agent's socket, rather than SIGKILL at once.
+    @Test func stoppingFromACancelledTaskStillLetsTheSupervisorFinish() async throws {
+        let script = try Script("exec /bin/sleep 600")
+        let process = try script.start(supervising: true)
+        let key = try OpenSSHKeyFixtures.unencrypted("rsa")
+        process.send(key: SecretBytes(copying: [UInt8](key)))
+        for _ in 0..<250 where !FileManager.default.fileExists(atPath: script.agentSocket) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(FileManager.default.fileExists(atPath: script.agentSocket))
+
+        let stopping = Task {
+            while !Task.isCancelled { await Task.yield() }
+            await process.stop()
+        }
+        stopping.cancel()
+        await stopping.value
+
+        #expect(process.exitStatus == 0)
+        #expect(!FileManager.default.fileExists(atPath: script.agentSocket))
     }
 }
