@@ -56,14 +56,16 @@ struct MySQLConnectTimeoutTests {
         expectTimedOut(outcome)
     }
 
-    /// The greeting comes after the deadline, so the connect goes on and
-    /// logs in after the caller was told it failed. That connection must be
-    /// closed, or its socket and server session stay open with no owner.
+    /// The greeting is sent only once the caller was told the connect
+    /// failed, so the connect goes on and logs in afterwards. That
+    /// connection must be closed, or its socket and server session stay
+    /// open with no owner.
     @Test("A connect that completes after the deadline closes its connection")
     func lateConnectionIsClosed() async throws {
-        let server = try await MySQLLoginStubServer(greeting: .after(.seconds(2)))
+        let server = try await MySQLLoginStubServer(greeting: .held)
         let outcome = try await connect(server)
         expectTimedOut(outcome)
+        server.releaseGreetings()
         do {
             try await server.nextLogin()
             try await server.nextDisconnect()
@@ -84,10 +86,11 @@ struct MySQLConnectTimeoutTests {
         defer { ca.remove() }
         let leaf = try ca.issue("server", subjectAltName: "IP:127.0.0.1")
         let server = try await MySQLLoginStubServer(
-            certPath: leaf.certPath, keyPath: leaf.keyPath, greeting: .after(.seconds(2))
+            certPath: leaf.certPath, keyPath: leaf.keyPath, greeting: .held
         )
         let outcome = try await connect(server, mode: .require, caPath: ca.caPath)
         expectTimedOut(outcome)
+        server.releaseGreetings()
         do {
             try await server.nextLogin()
             try await server.nextDisconnect()

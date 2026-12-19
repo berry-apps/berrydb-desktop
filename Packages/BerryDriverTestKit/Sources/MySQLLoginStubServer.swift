@@ -13,9 +13,13 @@ public final class MySQLLoginStubServer: Sendable {
     /// When the server sends its greeting on a new connection.
     public enum Greeting: Sendable {
         case immediately
-        /// After the given time, so a client's connect deadline can pass
-        /// while its connect is still in progress.
-        case after(Duration)
+        /// Only once `releaseGreetings()` is called, so a test can let a
+        /// client's connect deadline pass while its connect is still in
+        /// progress. A greeting sent after a fixed delay instead raced the
+        /// deadline on CI: with the runner stalled for longer than the
+        /// delay, the greeting and the deadline's timer came due together
+        /// and the connect could finish first.
+        case held
         /// Never: the server accepts the connection and stays silent, as one
         /// stuck before the handshake does.
         case never
@@ -26,6 +30,7 @@ public final class MySQLLoginStubServer: Sendable {
     private let logins: AsyncStream<Void>
     private let disconnects: AsyncStream<Void>
     private let loginTally = LoginTally()
+    private let gate = GreetingGate()
 
     public init(certPath: String? = nil, keyPath: String? = nil, greeting: Greeting = .immediately) async throws {
         let tls: NIOSSLContext? = if let certPath, let keyPath {
@@ -41,25 +46,22 @@ public final class MySQLLoginStubServer: Sendable {
         let (disconnects, disconnected) = AsyncStream<Void>.makeStream()
         self.disconnects = disconnects
         let tally = loginTally
-        let delay: TimeAmount? = switch greeting {
-        case .immediately: .zero
-        case .after(let duration): TimeAmount(duration)
-        case .never: nil
-        }
+        let silent = if case .never = greeting { true } else { false }
+        let held: GreetingGate? = if case .held = greeting { gate } else { nil }
         channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .childChannelInitializer { channel in
                 channel.closeFuture.whenComplete { _ in disconnected.yield(()) }
                 return channel.eventLoop.makeCompletedFuture {
-                    guard let delay else { return }
+                    guard !silent else { return }
                     let login = LoginHandler(report: {
                         tally.add()
                         continuation.yield(())
                     })
                     let sync = channel.pipeline.syncOperations
                     if let tls {
-                        try sync.addHandler(SSLRequestHandler(context: tls, login: login, delay: delay))
+                        try sync.addHandler(SSLRequestHandler(context: tls, login: login, gate: held))
                     } else {
-                        try sync.addHandler(GreetingHandler(delay: delay))
+                        try sync.addHandler(GreetingHandler(gate: held))
                         try sync.addHandler(login)
                     }
                 }
@@ -87,6 +89,12 @@ public final class MySQLLoginStubServer: Sendable {
     /// returned, a login that client sent is already counted.
     public var loginsReceived: Int { loginTally.count }
 
+    /// Sends the greeting on every connection that holds one, and on every
+    /// later connection at once. Used with `Greeting.held`.
+    public func releaseGreetings() {
+        gate.release()
+    }
+
     /// Closes only the listener, never an accepted connection. MySQLNIO
     /// 1.10.0 does not fail its connect when the connection closes before
     /// the login completes (`MySQLConnectionHandler.channelInactive` fails
@@ -111,33 +119,63 @@ private final class LoginTally: @unchecked Sendable {
     func add() { lock.withLock { value += 1 } }
 }
 
-/// Sends a greeting without CLIENT_SSL `delay` after the connection opens.
+/// Greetings held until a test releases them, each sent on its own
+/// connection's event loop.
+private final class GreetingGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var released = false
+    private var waiting: [(loop: EventLoop, send: @Sendable () -> Void)] = []
+
+    /// Runs `send` now when the gate is already released, else on `loop`
+    /// once it is. Called on `loop`.
+    func whenReleased(on loop: EventLoop, _ send: @escaping @Sendable () -> Void) {
+        let now = lock.withLock { () -> Bool in
+            if released { return true }
+            waiting.append((loop, send))
+            return false
+        }
+        if now { send() }
+    }
+
+    func release() {
+        let pending = lock.withLock { () -> [(loop: EventLoop, send: @Sendable () -> Void)] in
+            released = true
+            defer { waiting = [] }
+            return waiting
+        }
+        for entry in pending { entry.loop.execute(entry.send) }
+    }
+}
+
+/// Sends a greeting without CLIENT_SSL when the connection opens, or once
+/// `gate` is released.
 private final class GreetingHandler: ChannelInboundHandler {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
 
-    private let delay: TimeAmount
+    private let gate: GreetingGate?
 
-    init(delay: TimeAmount) {
-        self.delay = delay
+    init(gate: GreetingGate?) {
+        self.gate = gate
     }
 
     func channelActive(context: ChannelHandlerContext) {
-        greet(context, offersTLS: false, after: delay)
+        greet(context, offersTLS: false, gate: gate)
         context.fireChannelActive()
     }
 }
 
-/// Writes the greeting at once for a zero `delay`, otherwise from a task
-/// scheduled on the connection's event loop.
-private func greet(_ context: ChannelHandlerContext, offersTLS: Bool, after delay: TimeAmount) {
+/// Writes the greeting at once without a `gate`, otherwise once the gate
+/// is released.
+private func greet(_ context: ChannelHandlerContext, offersTLS: Bool, gate: GreetingGate?) {
     let greeting = mysqlGreeting(allocator: context.channel.allocator, offersTLS: offersTLS)
-    guard delay > .zero else {
+    guard let gate else {
         context.writeAndFlush(NIOAny(greeting), promise: nil)
         return
     }
-    context.eventLoop.assumeIsolated().scheduleTask(in: delay) {
-        context.writeAndFlush(NIOAny(greeting), promise: nil)
+    let bound = NIOLoopBound(context, eventLoop: context.eventLoop)
+    gate.whenReleased(on: context.eventLoop) {
+        bound.value.writeAndFlush(NIOAny(greeting), promise: nil)
     }
 }
 
@@ -151,17 +189,17 @@ private final class SSLRequestHandler: ChannelInboundHandler, RemovableChannelHa
 
     private let context: NIOSSLContext
     private let login: LoginHandler
-    private let delay: TimeAmount
+    private let gate: GreetingGate?
     private var buffered = ByteBuffer()
 
-    init(context: NIOSSLContext, login: LoginHandler, delay: TimeAmount) {
+    init(context: NIOSSLContext, login: LoginHandler, gate: GreetingGate?) {
         self.context = context
         self.login = login
-        self.delay = delay
+        self.gate = gate
     }
 
     func channelActive(context: ChannelHandlerContext) {
-        greet(context, offersTLS: true, after: delay)
+        greet(context, offersTLS: true, gate: gate)
         context.fireChannelActive()
     }
 
