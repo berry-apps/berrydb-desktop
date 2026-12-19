@@ -85,26 +85,35 @@ public struct SQLServerDialect: SQLDialect {
         "0x" + data.map { String(format: "%02x", $0) }.joined()
     }
 
-    /// A Unicode string constant, `N'...'`. T-SQL types a literal without the
-    /// `N` as non-Unicode text in the code page of the database's collation,
-    /// so a character outside that code page is replaced before the value
-    /// reaches an `NVARCHAR` column or is compared with a catalog name
+    /// A string constant, written as a Unicode constant `N'...'` when the
+    /// text holds a character outside ASCII and as a plain `'...'` otherwise.
+    ///
+    /// T-SQL types a literal without the `N` as non-Unicode text in the code
+    /// page of the database's collation, so a character outside that code
+    /// page is replaced before the value reaches an `NVARCHAR` column or is
+    /// compared with a catalog name
     /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/nchar-and-nvarchar-transact-sql).
     /// Observed against SQL Server 2022 with the collation
     /// `SQL_Latin1_General_CP1_CI_AS`: Vietnamese letters written without the
     /// prefix were stored as "?", and a schema name holding them equalled no
-    /// schema name. The prefix applies to every string this dialect writes,
-    /// including date, time and `uniqueidentifier` values and login
-    /// passwords: a Unicode constant has the format of a character constant
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/constants-transact-sql),
-    /// and the date and time, `uniqueidentifier` and numeric types the
-    /// quoted values are written into convert implicitly from `nvarchar`
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-type-conversion-database-engine).
-    /// Comparing a `varchar` column with it converts the column to
-    /// `nvarchar`, the type of higher precedence
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-type-precedence-transact-sql).
+    /// schema name.
+    ///
+    /// The prefix is not written on every string because an `nvarchar`
+    /// constant changes how a `varchar` column compares with it: `nvarchar`
+    /// has the higher data type precedence, so the column is converted
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-type-precedence-transact-sql),
+    /// and under a SQL collation such as `SQL_Latin1_General_CP1_CI_AS` that
+    /// conversion turns an index seek on the column into a scan
+    /// (https://sqlquantumleap.com/2017/07/10/impact-on-indexes-when-mixing-varchar-and-nvarchar-types/).
+    /// Primary-key matches of grid edits and foreign-key navigation compare
+    /// such columns, mostly with ASCII values. A plain literal loses nothing
+    /// for ASCII text: every Windows and OEM code page encodes 0x00 through
+    /// 0x7F as ASCII (https://learn.microsoft.com/en-us/windows/win32/intl/code-pages),
+    /// and so does UTF-8, the encoding of the UTF-8 collations
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/collations/collation-and-unicode-support).
     public func stringLiteral(_ s: String) -> String {
-        "N'" + s.replacingOccurrences(of: "'", with: "''") + "'"
+        let quoted = "'" + s.replacingOccurrences(of: "'", with: "''") + "'"
+        return s.utf8.allSatisfy { $0 < 0x80 } ? quoted : "N" + quoted
     }
 
     /// `SET SHOWPLAN_XML ON` is a session-state toggle applied BEFORE the

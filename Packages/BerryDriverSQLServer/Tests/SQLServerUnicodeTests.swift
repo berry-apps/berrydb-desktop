@@ -78,28 +78,32 @@ struct SQLServerUnicodeTests {
     /// 1252 included.
     @Test func loginPasswordOutsideCodePageSignsIn() async throws {
         let dialect = SQLServerDriver.dialect
-        let login = "berry_unicode_login"
+        // Logins are server-wide, so a fixed name would collide with a
+        // concurrent run against the same server.
+        let login = "berry_unicode_\(UUID().uuidString.prefix(8))"
         let first = "Mật khẩu'Ab1x", second = "Ấn định'Cd2y"
         let admin = try await SQLServerRepro.connect()
+        var user: SQLServerConnection?
         var failure: (any Error)?
         do {
-            _ = try await SQLServerRepro.run(admin, "IF SUSER_ID(N'\(login)') IS NOT NULL DROP LOGIN [\(login)]")
             _ = try await SQLServerRepro.run(admin, try #require(dialect.createUserSQL(username: login, password: first, host: nil)))
             _ = try await SQLServerRepro.run(admin, try #require(dialect.alterUserPasswordSQL(username: login, password: second, host: nil)))
 
             let server = try #require(TestServer.sqlServer)
-            let user = try await SQLServerConnection(config: ConnectionConfig(
+            let connection = try await SQLServerConnection(config: ConnectionConfig(
                 driver: .sqlserver, name: "unicode-login", host: server.host, port: server.port,
                 username: login, password: second
             ))
-            let name = try await SQLServerRepro.run(user, "SELECT SUSER_NAME()").rows.first?.first
-            await user.close()
+            user = connection
+            let name = try await SQLServerRepro.run(connection, "SELECT SUSER_NAME()").rows.first?.first
             #expect(name == .text(login))
         } catch {
             failure = error
         }
-        // A session that has not ended yet makes DROP LOGIN fail; the next
-        // run drops the login before creating it.
+        // A login that is logged in cannot be dropped
+        // (https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-login-transact-sql),
+        // so the login's connection closes first on every path.
+        await user?.close()
         if let drop = dialect.dropUserSQL(username: login, host: nil) {
             _ = try? await SQLServerRepro.run(admin, drop)
         }
