@@ -177,9 +177,24 @@ def parse_unicode_range(text):
 
 
 def pin_axes(source, axes, dest_dir):
-    """Writes the source with the given axes fixed, as a separate file: the
-    subsetter fails on an instancer result held in memory (fontTools 4.69.1
-    raises KeyError '.notdef' from the lazily loaded gvar table)."""
+    """Writes the source with the given axes fixed, as a separate file that
+    build_subset reads back, because fontTools 4.69.1 cannot subset the
+    instancer result while it is still in memory. After a partial instance
+    (Inter keeps its wght axis), gvar.variations has no entry for '.notdef',
+    and with notdef_outline=True the subsetter's gvar.subset_glyphs looks it
+    up and raises KeyError '.notdef'. Saving and reopening the font gives
+    every glyph an entry. Minimal reproduction with InterVariable.woff2 from
+    the v4.1 tag:
+
+        font = instancer.instantiateVariableFont(TTFont(path), {"opsz": 14})
+        options = subset.Options(notdef_outline=True)
+        subsetter = subset.Subsetter(options)
+        subsetter.populate(unicodes=range(0x20, 0x7F))
+        subsetter.subset(font)  # KeyError: '.notdef'
+
+    No fontTools issue reports this yet (fonttools/fonttools searched on
+    2026-12-20). Remove the save-and-reopen, and subset the instancer result
+    directly, once a fontTools release passes that reproduction."""
     font = TTFont(source, recalcTimestamp=False)
     font = instancer.instantiateVariableFont(font, axes, updateFontNames=False)
     font.recalcTimestamp = False
