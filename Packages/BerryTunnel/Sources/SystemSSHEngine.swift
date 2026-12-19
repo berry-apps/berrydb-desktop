@@ -7,7 +7,9 @@ import NIOCore
 import NIOPosix
 
 /// Connects through the `/usr/bin/ssh` that ships with macOS, which signs
-/// in with RSA keys and accepts RSA host keys.
+/// in with RSA keys and accepts RSA host keys and older algorithms. It
+/// signs in with a private key of any type the in-house decoder reads, and
+/// never with a password.
 ///
 /// ssh runs under `berrydb-ssh-supervisor`, a helper in the app bundle that
 /// the app starts in a session of its own: it starts ssh-agent, loads the
@@ -50,8 +52,10 @@ struct SystemSSHEngine: SSHTransportEngine {
     static let keyLifetimeSeconds = 120
 
     func connect(to hop: SSHHop, forwardingTo target: SSHForwardTarget) async throws -> any SSHTransport {
-        guard case .privateKey(let key) = hop.credential, case .rsa(let components) = key.material else {
-            throw DriverError.connectionFailed("SSH: the system ssh engine signs in with an RSA key only")
+        // A password would have to reach ssh through its askpass program,
+        // another process, which a secret never does.
+        guard case .privateKey(let key) = hop.credential else {
+            throw DriverError.connectionFailed("SSH: the system ssh engine signs in with a private key only")
         }
         let directory = try SSHTunnel.makeSocketDirectory(in: socketBase, prefix: "bs-")
         do {
@@ -72,14 +76,14 @@ struct SystemSSHEngine: SSHTransportEngine {
                 knownHostsPath: files.knownHosts, tcpForwardPort: tcpPort)
             try files.write(config.render(), to: files.config)
             try files.write(config.knownHosts, to: files.knownHosts)
-            try files.write("ssh-rsa \(Data(key.publicKeyBlob).base64EncodedString())\n", to: files.publicKey)
+            try files.write("\(key.keyType) \(Data(key.publicKeyBlob).base64EncodedString())\n", to: files.publicKey)
 
             let options = SupervisorOptions(
                 configPath: files.config, alias: SystemSSHConfig.alias, agentSocketPath: SystemSSHFiles.agentSocketName,
                 keyLifetimeSeconds: Self.keyLifetimeSeconds,
                 askpass: check.asks ? .init(pin: check.pinnedFingerprint, reportPath: files.presented) : nil)
             let process = try SupervisorProcess.start(supervisor, options: options, log: processLog, directory: directory)
-            let keyFile = OpenSSHKeyEncoding.rsaPrivateKeyPEM(components)
+            let keyFile = OpenSSHKeyEncoding.privateKeyPEM(key)
             process.send(key: keyFile)
 
             do {

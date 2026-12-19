@@ -283,15 +283,15 @@ struct OpenSSHPrivateKeyFileTests {
     /// The file the system SSH engine passes to `ssh-add -` is read by
     /// OpenSSH itself: loaded from a pipe into a throwaway ssh-agent, it is
     /// listed with the fixture's public key.
-    @Test func rsaKeyFileIsReadByOpenSSH() throws {
+    @Test(arguments: OpenSSHKeyFixtures.types)
+    func keyFileIsReadByOpenSSH(type: String) throws {
         guard case .decoded(let key) = try SSHPrivateKey.prepare(
-            fileContents: try Fixtures.unencrypted("rsa"), passphrase: nil),
-            case .rsa(let components) = key.material
+            fileContents: try Fixtures.unencrypted(type), passphrase: nil)
         else {
-            Issue.record("not an RSA key")
+            Issue.record("the fixture needs a key derivation")
             return
         }
-        let file = OpenSSHKeyEncoding.rsaPrivateKeyPEM(components)
+        let file = OpenSSHKeyEncoding.privateKeyPEM(key)
         let bytes = file.withUnsafeBytes { Data($0) }
         #expect(bytes.starts(with: Data((OpenSSHPrivateKeyFile.beginMarker + "\n").utf8)))
         #expect(bytes.suffix(OpenSSHPrivateKeyFile.endMarker.utf8.count + 1)
@@ -331,7 +331,7 @@ struct OpenSSHPrivateKeyFileTests {
         _ = try sshAdd(["-q", "-"], input: bytes)
         let fields = try sshAdd(["-L"], input: nil).split(whereSeparator: \.isWhitespace)
         try #require(fields.count >= 2)
-        #expect([UInt8](Data(base64Encoded: String(fields[1])) ?? Data()) == (try Fixtures.publicKeyBlob("rsa")))
+        #expect([UInt8](Data(base64Encoded: String(fields[1])) ?? Data()) == (try Fixtures.publicKeyBlob(type)))
     }
 
     @Test func notAnOpenSSHKeyIsMalformed() {

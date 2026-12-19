@@ -7,7 +7,7 @@ import Testing
 
 /// An sshd of this Mac (`/usr/sbin/sshd`), run as the current user on a
 /// free port of 127.0.0.1 with only an RSA host key, which the Citadel
-/// engine cannot use. It authorizes the RSA key fixture.
+/// engine cannot use. It authorizes the key fixture of every type.
 final class LocalSSHServer: @unchecked Sendable {
     let directory: URL
     let port: Int
@@ -24,8 +24,8 @@ final class LocalSSHServer: @unchecked Sendable {
             try Self.run("/usr/bin/ssh-keygen", ["-l", "-E", "sha256", "-f", hostKey + ".pub"])
                 .split(separator: " ")[1])
         let authorized = directory.appendingPathComponent("authorized_keys")
-        try FileManager.default.copyItem(
-            at: SSHKeyFixtures.clientDirectory.appendingPathComponent("OpenSSHKeys/rsa/key.pub"), to: authorized)
+        let publicKeys = try OpenSSHKeyFixtures.types.map { try OpenSSHKeyFixtures.file($0, "key.pub") }
+        try publicKeys.reduce(Data(), +).write(to: authorized)
         port = try Self.freePort()
         let config = """
             Port \(port)
@@ -328,15 +328,32 @@ struct SystemSSHEngineTests {
         } == true, "got \(String(describing: error))")
     }
 
-    @Test func onlyAnRSAKeyIsAccepted() async throws {
+    @Test(arguments: ["ed25519", "ecdsa-p256", "ecdsa-p384", "ecdsa-p521"])
+    func aKeyOfAnotherTypeSignsIn(type: String) async throws {
         let server = try LocalSSHServer()
-        guard case .decoded(let ed25519) = try SSHPrivateKey.prepare(
-            fileContents: try OpenSSHKeyFixtures.unencrypted("ed25519"), passphrase: nil)
+        guard case .decoded(let key) = try SSHPrivateKey.prepare(
+            fileContents: try OpenSSHKeyFixtures.unencrypted(type), passphrase: nil)
         else { throw SSHKeyError.malformed }
-        await #expect(throws: DriverError.self) {
+        let line = try await greeting(
+            server, knownHosts: makeIsolatedKnownHosts(), log: makeLog(server), credential: .privateKey(key))
+        #expect(line.hasPrefix("SSH-2.0-OpenSSH_"), "read through the tunnel: \(line)")
+    }
+
+    /// ssh could only get a password through its askpass program, another
+    /// process; the engine refuses before it starts one.
+    @Test func aPasswordIsRefusedBeforeAnyProcessStarts() async throws {
+        let server = try LocalSSHServer()
+        let log = makeLog(server)
+        let error = await failure {
             _ = try await greeting(
-                server, knownHosts: makeIsolatedKnownHosts(), log: makeLog(server), credential: .privateKey(ed25519))
+                server, knownHosts: makeIsolatedKnownHosts(), log: log, credential: .password("secret"))
         }
+        guard case DriverError.connectionFailed(let message)? = error as? DriverError else {
+            Issue.record("got \(String(describing: error))")
+            return
+        }
+        #expect(message == "SSH: the system ssh engine signs in with a private key only")
+        #expect(!FileManager.default.fileExists(atPath: log.fileURL.path))
     }
 
     @Test func closingEndsTheSupervisorSSHAndTheAgent() async throws {
@@ -383,7 +400,7 @@ struct SystemSSHEngineTests {
     @Test func theRealSSHEndsWhenTheSupervisorAndItsParentAreKilledTogether() async throws {
         let server = try LocalSSHServer()
         let hop = try server.hop(knownHosts: makeIsolatedKnownHosts())
-        guard case .privateKey(let key) = hop.credential, case .rsa(let components) = key.material else {
+        guard case .privateKey(let key) = hop.credential, case .rsa = key.material else {
             Issue.record("not an RSA key")
             return
         }
@@ -414,7 +431,7 @@ struct SystemSSHEngineTests {
         parent.standardInput = input
         parent.standardOutput = output
         try parent.run()
-        let frame = OpenSSHKeyEncoding.rsaPrivateKeyPEM(components).withUnsafeBytes { Data($0) }
+        let frame = OpenSSHKeyEncoding.privateKeyPEM(key).withUnsafeBytes { Data($0) }
         input.fileHandleForWriting.write(Data(KeyFrame.header(length: frame.count)) + frame)
 
         var text = ""

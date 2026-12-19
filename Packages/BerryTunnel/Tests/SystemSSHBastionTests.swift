@@ -123,7 +123,7 @@ struct SystemSSHRSABastionTests {
         let hop = try await SSHTunnel.hop(
             for: SSHKeyFixtures.config(server, key: .plain("OpenSSHKeys/rsa/unencrypted")),
             knownHosts: makeIsolatedKnownHosts())
-        guard case .privateKey(let key) = hop.credential, case .rsa(let components) = key.material else {
+        guard case .privateKey(let key) = hop.credential, case .rsa = key.material else {
             Issue.record("not an RSA key")
             return
         }
@@ -155,7 +155,7 @@ struct SystemSSHRSABastionTests {
         parent.standardInput = input
         parent.standardOutput = output
         try parent.run()
-        let frame = OpenSSHKeyEncoding.rsaPrivateKeyPEM(components).withUnsafeBytes { Data($0) }
+        let frame = OpenSSHKeyEncoding.privateKeyPEM(key).withUnsafeBytes { Data($0) }
         input.fileHandleForWriting.write(Data(KeyFrame.header(length: frame.count)) + frame)
 
         var reports: [ChildReport] = []

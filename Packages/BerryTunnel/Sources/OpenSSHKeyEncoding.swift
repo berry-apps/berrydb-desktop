@@ -1,15 +1,9 @@
 import Foundation
 
-/// Writes an RSA key as an unencrypted `openssh-key-v1` file, in memory only.
+/// Writes a private key as an unencrypted `openssh-key-v1` file, in memory
+/// only.
 ///
-/// Two consumers need the file. Citadel can build an RSA private key only
-/// from an OpenSSH-format string: its other public initializer takes
-/// BoringSSL `BIGNUM` pointers (Sources/Citadel/Algorithms/RSA.swift at the
-/// pinned revision), and this target cannot import BoringSSL. No upstream
-/// Citadel issue asks for a byte-based initializer;
-/// https://github.com/orlandos-nl/Citadel/issues/14 is related, a failed
-/// attempt to rebuild an `Insecure.RSA.PrivateKey` from stored bytes. The
-/// system SSH engine passes the file to `ssh-add -` through a pipe, the
+/// The system SSH engine passes the file to `ssh-add -` through a pipe, the
 /// only way to give ssh-agent a key without writing it to disk; the key's
 /// passphrase never leaves this process, since the file is unencrypted.
 ///
@@ -23,7 +17,9 @@ enum OpenSSHKeyEncoding {
     /// this function when BerryTunnel stops using Citadel, or when Citadel
     /// gains a byte-based initializer.
     static func rsaPrivateKeyFile(_ key: SSHPrivateKey.RSAComponents) -> String {
-        rsaPrivateKeyPEM(key).withUnsafeBytes { String(decoding: $0, as: UTF8.self) }
+        privateKeyPEM(SSHPrivateKey(material: .rsa(key), comment: "")).withUnsafeBytes {
+            String(decoding: $0, as: UTF8.self)
+        }
     }
 
     /// The file with its `-----BEGIN OPENSSH PRIVATE KEY-----` armour and
@@ -32,8 +28,8 @@ enum OpenSSHKeyEncoding {
     /// sized in advance and wiped on release; the private components are
     /// copied into it straight from their own wiped buffers, with no
     /// intermediate arrays.
-    static func rsaPrivateKeyPEM(_ key: SSHPrivateKey.RSAComponents) -> SecretBytes {
-        let binary = rsaPrivateKeyBinary(key)
+    static func privateKeyPEM(_ key: SSHPrivateKey) -> SecretBytes {
+        let binary = privateKeyBinary(key)
         let begin = Array((OpenSSHPrivateKeyFile.beginMarker + "\n").utf8)
         let end = Array((OpenSSHPrivateKeyFile.endMarker + "\n").utf8)
         let encodedLength = (binary.count + 2) / 3 * 4
@@ -82,18 +78,31 @@ enum OpenSSHKeyEncoding {
     private static let lineLength = 70
     private static let base64Alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".utf8)
 
-    private static func rsaPrivateKeyBinary(_ key: SSHPrivateKey.RSAComponents) -> SecretBytes {
-        let keyType = Array("ssh-rsa".utf8)
+    private static func privateKeyBinary(_ key: SSHPrivateKey) -> SecretBytes {
+        let keyType = Array(key.keyType.utf8)
         let none = Array("none".utf8)
-        let publicBlob = SSHWire.string(keyType) + SSHWire.mpint(key.publicExponent) + SSHWire.mpint(key.modulus)
-        // The order of the private section for ssh-rsa (sshkey_private_serialize).
-        let secrets = [key.privateExponent, key.coefficient, key.prime1, key.prime2]
+        let publicBlob = key.publicKeyBlob
 
+        // The private section of each key type, in the order
+        // `sshkey_private_serialize` of OpenSSH writes it after the key
+        // type: ed25519 the public key and the 64-byte seed and public key,
+        // ECDSA the curve, the point and the scalar, RSA n, e, d, iqmp, p
+        // and q.
+        let fieldsLength: Int
+        switch key.material {
+        case .ed25519(_, let publicKey):
+            fieldsLength = 4 + publicKey.count + 4 + 32 + publicKey.count
+        case .ecdsa(let curve, let scalar, let point):
+            fieldsLength = 4 + curve.identifier.utf8.count + 4 + point.count
+                + scalar.withUnsafeBytes(SSHWireWriter.mpintLength)
+        case .rsa(let rsa):
+            fieldsLength = rsa.modulus.withUnsafeBytes(SSHWireWriter.mpintLength)
+                + rsa.publicExponent.withUnsafeBytes(SSHWireWriter.mpintLength)
+                + rsaSecrets(rsa).reduce(0) { $0 + $1.withUnsafeBytes(SSHWireWriter.mpintLength) }
+        }
         let unpaddedSection = 8  // Two check words.
             + 4 + keyType.count
-            + key.modulus.withUnsafeBytes(SSHWireWriter.mpintLength)
-            + key.publicExponent.withUnsafeBytes(SSHWireWriter.mpintLength)
-            + secrets.reduce(0) { $0 + $1.withUnsafeBytes(SSHWireWriter.mpintLength) }
+            + fieldsLength
             + 4  // Empty comment.
         // With cipher "none" the block size is 8.
         let sectionLength = (unpaddedSection + 7) / 8 * 8
@@ -116,10 +125,22 @@ enum OpenSSHKeyEncoding {
             writer.writeUInt32(0)  // Two equal check words; zero is valid.
             writer.writeUInt32(0)
             writer.writeString(keyType)
-            key.modulus.withUnsafeBytes { writer.writeMPInt($0) }
-            key.publicExponent.withUnsafeBytes { writer.writeMPInt($0) }
-            for secret in secrets {
-                secret.withUnsafeBytes { writer.writeMPInt($0) }
+            switch key.material {
+            case .ed25519(let seed, let publicKey):
+                writer.writeString(publicKey)
+                writer.writeUInt32(32 + publicKey.count)
+                seed.withUnsafeBytes { writer.write($0) }
+                writer.write(publicKey)
+            case .ecdsa(let curve, let scalar, let point):
+                writer.writeString(Array(curve.identifier.utf8))
+                writer.writeString(point)
+                scalar.withUnsafeBytes { writer.writeMPInt($0) }
+            case .rsa(let rsa):
+                rsa.modulus.withUnsafeBytes { writer.writeMPInt($0) }
+                rsa.publicExponent.withUnsafeBytes { writer.writeMPInt($0) }
+                for secret in rsaSecrets(rsa) {
+                    secret.withUnsafeBytes { writer.writeMPInt($0) }
+                }
             }
             writer.writeString([])  // Comment.
             // Padding is 1, 2, 3, ... up to the end of the section, which
@@ -130,6 +151,11 @@ enum OpenSSHKeyEncoding {
                 pad += 1
             }
         }
+    }
+
+    /// The secret RSA components in the order of the private section.
+    private static func rsaSecrets(_ key: SSHPrivateKey.RSAComponents) -> [SecretBytes] {
+        [key.privateExponent, key.coefficient, key.prime1, key.prime2]
     }
 
     private static let magic = Array("openssh-key-v1\0".utf8)
