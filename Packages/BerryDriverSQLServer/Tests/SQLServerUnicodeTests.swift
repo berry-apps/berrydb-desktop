@@ -101,11 +101,25 @@ struct SQLServerUnicodeTests {
             failure = error
         }
         // A login that is logged in cannot be dropped
-        // (https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-login-transact-sql),
-        // so the login's connection closes first on every path.
+        // (https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-login-transact-sql).
+        // The login's connection closes first, but the server can still hold
+        // the session for a moment after the client closes it, so the drop
+        // is retried. A login left behind fails the test, since the name is
+        // unique and no later run removes it.
         await user?.close()
         if let drop = dialect.dropUserSQL(username: login, host: nil) {
-            _ = try? await SQLServerRepro.run(admin, drop)
+            var dropError: (any Error)?
+            for attempt in 0..<5 {
+                if attempt > 0 { try? await Task.sleep(for: .milliseconds(200)) }
+                do {
+                    _ = try await SQLServerRepro.run(admin, drop)
+                    dropError = nil
+                    break
+                } catch {
+                    dropError = error
+                }
+            }
+            if failure == nil { failure = dropError }
         }
         await admin.close()
         if let failure { throw failure }

@@ -10,7 +10,8 @@ import Testing
 /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/nchar-and-nvarchar-transact-sql).
 /// ASCII text stays a plain literal: every code page holds ASCII, and an
 /// `nvarchar` constant compared with a `varchar` column converts the column,
-/// which costs the column's index seek under a SQL collation. The cases go
+/// which costs the column's index seek under a SQL collation; the doc
+/// comment of `SQLServerDialect.stringLiteral` links the evidence. The cases go
 /// through `SQLServerDriver.dialect`, an `any SQLDialect`, as grid edits, CSV
 /// import and SQL export hold it: a `stringLiteral` that only shadowed the
 /// protocol extension would pass on the concrete type and still be skipped
