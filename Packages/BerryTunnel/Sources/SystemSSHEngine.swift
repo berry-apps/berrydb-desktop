@@ -20,12 +20,15 @@ import NIOPosix
 ///
 /// ssh forwards one Unix domain socket, in a folder only this user can
 /// enter, to the target (`LocalForward`). Each channel the tunnel opens is
-/// a connection to that socket.
+/// a connection to that socket, or to a port on 127.0.0.1 when the
+/// socket's path is too long to connect to.
 struct SystemSSHEngine: SSHTransportEngine {
     let supervisor: URL
     var processLog: SystemSSHProcessLog = .standard()
     /// How long ssh has to sign in and start listening.
     var readinessTimeout: Duration = .seconds(60)
+    /// Where each connection's folder is made.
+    var socketBase: String = NSTemporaryDirectory()
 
     static let executableName = "berrydb-ssh-supervisor"
 
@@ -50,33 +53,32 @@ struct SystemSSHEngine: SSHTransportEngine {
         guard case .privateKey(let key) = hop.credential, case .rsa(let components) = key.material else {
             throw DriverError.connectionFailed("SSH: the system ssh engine signs in with an RSA key only")
         }
-        let directory = try SSHTunnel.makeSocketDirectory(prefix: "bs-")
+        let directory = try SSHTunnel.makeSocketDirectory(in: socketBase, prefix: "bs-")
         do {
             let files = SystemSSHFiles(directory: directory)
-            // Both sockets are named in this folder, and ssh-agent can
-            // listen on nothing but a Unix domain socket, so a folder whose
-            // path leaves no room for a socket name in `sun_path` cannot be
-            // used at all; a TCP port for the forward alone would not help.
-            guard files.agentSocket.utf8.count < SystemSSHFiles.socketPathLimit,
-                  files.forwardSocket.utf8.count < SystemSSHFiles.socketPathLimit
-            else {
-                throw DriverError.connectionFailed(
-                    "SSH: the folder for the ssh sockets, \(directory), has too long a path")
-            }
+            // ssh, ssh-agent and ssh-add run in the connection folder and
+            // name both sockets relative to it, so they fit in `sun_path`
+            // however deep the folder is. The app cannot change its own
+            // working folder, which all its threads share, so when the
+            // forward socket's full path does not fit, it reaches the
+            // target through a port on 127.0.0.1 instead, as every tunnel's
+            // own local listener already is.
+            let tcpPort = files.forwardSocketFits ? nil : try Self.freeLoopbackPort()
             let check = SystemSSHConfig.HostKeyCheck.from(hop.knownHosts, host: hop.host, port: hop.port)
             let config = SystemSSHConfig(
                 host: hop.host, port: hop.port, username: hop.username, target: target,
-                forwardSocketPath: files.forwardSocket, keepAlive: hop.keepAlive ?? .standard, hostKeyCheck: check, agentSocketPath: files.agentSocket,
-                publicKeyPath: files.publicKey, knownHostsPath: files.knownHosts)
+                forwardSocketPath: SystemSSHFiles.forwardSocketName, keepAlive: hop.keepAlive ?? .standard,
+                hostKeyCheck: check, agentSocketPath: SystemSSHFiles.agentSocketName, publicKeyPath: files.publicKey,
+                knownHostsPath: files.knownHosts, tcpForwardPort: tcpPort)
             try files.write(config.render(), to: files.config)
             try files.write(config.knownHosts, to: files.knownHosts)
             try files.write("ssh-rsa \(Data(key.publicKeyBlob).base64EncodedString())\n", to: files.publicKey)
 
             let options = SupervisorOptions(
-                configPath: files.config, alias: SystemSSHConfig.alias, agentSocketPath: files.agentSocket,
+                configPath: files.config, alias: SystemSSHConfig.alias, agentSocketPath: SystemSSHFiles.agentSocketName,
                 keyLifetimeSeconds: Self.keyLifetimeSeconds,
                 askpass: check.asks ? .init(pin: check.pinnedFingerprint, reportPath: files.presented) : nil)
-            let process = try SupervisorProcess.start(supervisor, options: options, log: processLog)
+            let process = try SupervisorProcess.start(supervisor, options: options, log: processLog, directory: directory)
             let keyFile = OpenSSHKeyEncoding.rsaPrivateKeyPEM(components)
             process.send(key: keyFile)
 
@@ -88,11 +90,32 @@ struct SystemSSHEngine: SSHTransportEngine {
                 await process.stop()
                 throw Self.connectError(error, process: process, hop: hop, check: check, files: files)
             }
-            return SystemSSHTransport(process: process, forwardSocket: files.forwardSocket, directory: directory)
+            let endpoint: SystemSSHTransport.Endpoint = tcpPort.map { .loopback(port: $0) } ?? .socket(files.forwardSocket)
+            return SystemSSHTransport(process: process, endpoint: endpoint, directory: directory)
         } catch {
             try? FileManager.default.removeItem(atPath: directory)
             throw error
         }
+    }
+
+    /// A port on 127.0.0.1 nothing listens on now. Another process could
+    /// take it before ssh does; ssh then fails to listen and exits
+    /// (`ExitOnForwardFailure yes`), and the connect fails with its error.
+    static func freeLoopbackPort() throws -> Int {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { throw DriverError.connectionFailed("SSH: cannot choose a local port") }
+        defer { close(descriptor) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(descriptor, $0, length) == 0 && getsockname(descriptor, $0, &length) == 0
+            }
+        }
+        guard bound else { throw DriverError.connectionFailed("SSH: cannot choose a local port") }
+        return Int(UInt16(bigEndian: address.sin_port))
     }
 
     /// Records in the store the key ssh accepted after asking. ssh writes it
@@ -159,6 +182,10 @@ struct SystemSSHFiles {
 
     var agentSocket: String { path("a") }
     var forwardSocket: String { path("f") }
+    /// The two sockets as ssh, ssh-agent and ssh-add name them, relative
+    /// to this folder, their working folder.
+    static let agentSocketName = "./a"
+    static let forwardSocketName = "./f"
     var config: String { path("config") }
     var knownHosts: String { path("known_hosts") }
     var publicKey: String { path("id.pub") }
@@ -168,6 +195,9 @@ struct SystemSSHFiles {
     /// `sun_path` holds 104 bytes on macOS (sys/un.h), the terminating zero
     /// included.
     static let socketPathLimit = 104
+
+    /// Whether the app can connect to the forward socket by its full path.
+    var forwardSocketFits: Bool { forwardSocket.utf8.count < Self.socketPathLimit }
 
     private func path(_ name: String) -> String { (directory as NSString).appendingPathComponent(name) }
 
@@ -225,9 +255,9 @@ final class SupervisorProcess: @unchecked Sendable {
     /// Starts `executable` with `options`, in a session of its own and with
     /// only the variables it needs: a clean PATH, a shell, and the home and
     /// temporary folders, which in the sandbox are the container's.
-    static func start(_ executable: URL, options: SupervisorOptions, log: SystemSSHProcessLog) throws
-        -> SupervisorProcess
-    {
+    static func start(
+        _ executable: URL, options: SupervisorOptions, log: SystemSSHProcessLog, directory: String? = nil
+    ) throws -> SupervisorProcess {
         let input = try Spawn.pipe()
         let output = try Spawn.pipe()
         let errors = try Spawn.pipe()
@@ -240,7 +270,7 @@ final class SupervisorProcess: @unchecked Sendable {
             pid = try Spawn.start(
                 executable.path, arguments: [executable.path] + options.arguments, environment: environment,
                 stdin: .descriptor(input.read), stdout: .descriptor(output.write), stderr: .descriptor(errors.write),
-                newSession: true)
+                newSession: true, directory: directory)
         } catch {
             for descriptor in [input.read, input.write, output.read, output.write, errors.read, errors.write] {
                 close(descriptor)
@@ -476,13 +506,19 @@ final class SupervisorProcess: @unchecked Sendable {
 }
 
 final class SystemSSHTransport: SSHTransport {
+    /// Where ssh listens for the channels it forwards.
+    enum Endpoint: Equatable {
+        case socket(String)
+        case loopback(port: Int)
+    }
+
     private let process: SupervisorProcess
-    private let forwardSocket: String
+    let endpoint: Endpoint
     private let directory: String
 
-    init(process: SupervisorProcess, forwardSocket: String, directory: String) {
+    init(process: SupervisorProcess, endpoint: Endpoint, directory: String) {
         self.process = process
-        self.forwardSocket = forwardSocket
+        self.endpoint = endpoint
         self.directory = directory
     }
 
@@ -499,7 +535,12 @@ final class SystemSSHTransport: SSHTransport {
         let bootstrap = ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
             .channelInitializer(initializer)
-        _ = try await bootstrap.connect(unixDomainSocketPath: forwardSocket).get()
+        switch endpoint {
+        case .socket(let path):
+            _ = try await bootstrap.connect(unixDomainSocketPath: path).get()
+        case .loopback(let port):
+            _ = try await bootstrap.connect(host: "127.0.0.1", port: port).get()
+        }
     }
 
     func close() async {

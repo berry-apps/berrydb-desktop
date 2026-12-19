@@ -18,12 +18,13 @@ struct SystemSSHConfigTests {
         forwardSocketPath: String = "/tmp/bs-test/f",
         hostKeyCheck: SystemSSHConfig.HostKeyCheck = .firstUse,
         agentSocketPath: String = "/tmp/bs-test/a", publicKeyPath: String = "/tmp/bs-test/id.pub",
-        knownHostsPath: String = "/tmp/bs-test/known_hosts"
+        knownHostsPath: String = "/tmp/bs-test/known_hosts", tcpForwardPort: Int? = nil
     ) -> SystemSSHConfig {
         SystemSSHConfig(
             host: host, port: port, username: username, target: target, forwardSocketPath: forwardSocketPath,
             keepAlive: SSHKeepAlive(interval: .seconds(15), maxMissed: 3), hostKeyCheck: hostKeyCheck,
-            agentSocketPath: agentSocketPath, publicKeyPath: publicKeyPath, knownHostsPath: knownHostsPath)
+            agentSocketPath: agentSocketPath, publicKeyPath: publicKeyPath, knownHostsPath: knownHostsPath,
+            tcpForwardPort: tcpForwardPort)
     }
 
     /// `ssh -G -F <file> hop0`, as a map from each lower-case option name to
@@ -90,6 +91,25 @@ struct SystemSSHConfigTests {
         let sha512 = try #require(accepted.firstIndex(of: "rsa-sha2-512"))
         let sha256 = try #require(accepted.firstIndex(of: "rsa-sha2-256"))
         #expect(sha512 < accepted.count - 1 && sha256 < accepted.count - 1)
+    }
+
+    /// The engine's sockets, named relative to ssh's working folder, and
+    /// the port on 127.0.0.1 listed before the socket.
+    @Test func socketsRelativeToTheWorkingFolderAndALoopbackPortAreReadAsForwards() throws {
+        let options = try parsed(config(forwardSocketPath: "./f", agentSocketPath: "./a", tcpForwardPort: 40123))
+        #expect(options["identityagent"] == ["./a"])
+        #expect(options["localforward"] == ["[127.0.0.1]:40123 [db.internal]:5432", "./f [db.internal]:5432"])
+    }
+
+    @Test(arguments: ["./", "./a/b", "./..", "./.a", "./a b", "./%d", "./${HOME}", "./a\"b", "a"])
+    func aRelativeSocketNameThatIsNotOneNameIsRefused(name: String) {
+        #expect(throws: DriverError.self) { try config(agentSocketPath: name).render() }
+        #expect(throws: DriverError.self) { try config(forwardSocketPath: name).render() }
+    }
+
+    @Test(arguments: [0, 65536])
+    func aLoopbackPortOutsideTheTCPRangeIsRefused(port: Int) {
+        #expect(throws: DriverError.self) { try config(tcpForwardPort: port).render() }
     }
 
     @Test func aPinnedKeyIsCheckedStrictlyAndWithoutAsking() throws {

@@ -29,14 +29,17 @@ public enum Spawn {
     /// `POSIX_SPAWN_SETSID`, so the child and everything it starts leave
     /// the caller's session and process group, and a signal sent to the
     /// caller's group from a terminal does not reach them; the caller ends
-    /// them itself.
+    /// them itself. `directory`, when given, is the child's working
+    /// folder, which the programs it starts inherit.
     public static func start(
         _ path: String, arguments: [String], environment: [String: String],
-        stdin: Stream, stdout: Stream, stderr: Stream, newSession: Bool
+        stdin: Stream, stdout: Stream, stderr: Stream, newSession: Bool, directory: String? = nil
     ) throws -> pid_t {
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
+        // posix_spawn_file_actions_addchdir, its replacement, needs macOS 26.
+        if let directory { posix_spawn_file_actions_addchdir_np(&actions, directory) }
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }

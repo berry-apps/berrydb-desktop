@@ -63,12 +63,20 @@ struct SystemSSHConfig: Equatable {
     let target: SSHForwardTarget
     /// The Unix domain socket ssh listens on for the connections it
     /// forwards to the target, created by ssh and removed by it on exit.
+    /// Absolute, or `./name` relative to ssh's working folder.
     let forwardSocketPath: String
     let keepAlive: SSHKeepAlive
     let hostKeyCheck: HostKeyCheck
+    /// Absolute, or `./name` relative to ssh's working folder.
     let agentSocketPath: String
     let publicKeyPath: String
     let knownHostsPath: String
+    /// A port on 127.0.0.1 that ssh also forwards from, listed before the
+    /// socket, for a client that cannot reach the socket by its path. ssh
+    /// sets up forwards in the order the file lists them
+    /// (`ssh_init_forwarding()` in ssh.c of OpenSSH), so the socket
+    /// existing means this port listens too.
+    var tcpForwardPort: Int? = nil
 
     /// The configuration file. Throws `DriverError.connectionFailed` naming
     /// the first value that cannot be written safely.
@@ -76,13 +84,17 @@ struct SystemSSHConfig: Equatable {
         let hostName = try Self.hostName(host)
         let user = try Self.username(username)
         let target = try Self.forwardTarget(target)
-        let listen = try Self.path(forwardSocketPath)
+        let listen = try Self.socket(forwardSocketPath)
         guard (1...65535).contains(port) else { throw Self.refused("the SSH port \(port)") }
+        if let tcpForwardPort, !(1...65535).contains(tcpForwardPort) {
+            throw Self.refused("the forwarding port \(tcpForwardPort)")
+        }
         let interval = keepAlive.interval.components.seconds
         guard interval >= 1, keepAlive.maxMissed >= 1 else {
             throw Self.refused("a keepalive of \(keepAlive.interval) with \(keepAlive.maxMissed) missed replies")
         }
         let asks = hostKeyCheck.asks
+        let tcpForward = tcpForwardPort.map { ["  LocalForward \"127.0.0.1:\($0)\" \(target)"] } ?? []
         let lines = [
             "Host \(Self.alias)",
             "  HostName \(hostName)",
@@ -91,7 +103,7 @@ struct SystemSSHConfig: Equatable {
             "  HostKeyAlias \(Self.alias)",
             // The key reaches ssh only through the agent; the public key
             // tells ssh which of the agent's keys to offer.
-            "  IdentityAgent \(try Self.path(agentSocketPath))",
+            "  IdentityAgent \(try Self.socket(agentSocketPath))",
             "  IdentityFile \(try Self.path(publicKeyPath))",
             "  IdentitiesOnly yes",
             // The default list of OpenSSH 10.6 (`ssh -G`) has rsa-sha2-512
@@ -124,6 +136,7 @@ struct SystemSSHConfig: Equatable {
             "  ExitOnForwardFailure yes",
             "  StreamLocalBindUnlink yes",
             "  StreamLocalBindMask 0177",
+        ] + tcpForward + [
             "  LocalForward \(listen) \(target)",
             // Errors only: a server's banner is printed at INFO and would
             // mix text the server chose into what `SystemSSHError` reads.
@@ -190,6 +203,21 @@ struct SystemSSHConfig: Equatable {
             throw refused("the path \(path.debugDescription)")
         }
         return "\"\(path)\""
+    }
+
+    /// A socket path: absolute, or a single name after `./`, relative to
+    /// the working folder ssh and ssh-agent run in. `LocalForward` takes a
+    /// value as a socket path only when it contains a `/` (`ssh -G` of
+    /// OpenSSH 10.6 prints `./f` back as the listening path).
+    static func socket(_ path: String) throws -> String {
+        if path.hasPrefix("./") {
+            let name = path.dropFirst(2)
+            guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), name.allSatisfy(pathCharacters.contains),
+                  !name.contains(" ")
+            else { throw refused("the socket \(path.debugDescription)") }
+            return "\"\(path)\""
+        }
+        return try Self.path(path)
     }
 
     private static func isPlainHost(_ host: Substring) -> Bool {

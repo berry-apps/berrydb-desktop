@@ -168,8 +168,9 @@ struct SystemSSHEngineTests {
     static let supervisor = Bundle(for: LocalSSHServer.self).bundleURL.deletingLastPathComponent()
         .appendingPathComponent("berrydb-ssh-supervisor")
 
-    private func engine(log: SystemSSHProcessLog) -> SystemSSHEngine {
-        SystemSSHEngine(supervisor: Self.supervisor, processLog: log, readinessTimeout: .seconds(20))
+    private func engine(log: SystemSSHProcessLog, socketBase: String = NSTemporaryDirectory()) -> SystemSSHEngine {
+        SystemSSHEngine(
+            supervisor: Self.supervisor, processLog: log, readinessTimeout: .seconds(20), socketBase: socketBase)
     }
 
     /// The error `body` throws, or nil.
@@ -237,9 +238,33 @@ struct SystemSSHEngineTests {
             targetPort: target.port, engine: engine(log: makeLog(server)))
         try await Task.sleep(for: .milliseconds(500))
         #expect(target.connections == 0)
+        guard case .socket = (tunnel.transport as? SystemSSHTransport)?.endpoint else {
+            Issue.record("not forwarded from the socket")
+            return
+        }
 
         #expect(try await readGreeting(port: tunnel.localPort) == "target")
         #expect(target.connections == 1)
+        await tunnel.close()
+    }
+
+    /// The sandbox puts the temporary folder inside the app's container,
+    /// whose path grows with the account name; `sun_path` holds 104 bytes.
+    /// ssh and the agent run in the connection folder and name their
+    /// sockets relative to it, and the app connects relative to it too, so
+    /// no socket path has to fit.
+    @Test func aConnectionFolderTooDeepForASocketPathStillWorks() async throws {
+        let server = try LocalSSHServer()
+        let base = server.directory.appendingPathComponent(String(repeating: "d", count: 120)).path
+        try FileManager.default.createDirectory(atPath: base, withIntermediateDirectories: true)
+        let tunnel = try await SSHTunnel.open(
+            hop: try server.hop(knownHosts: makeIsolatedKnownHosts()), targetHost: "127.0.0.1",
+            targetPort: server.port, engine: engine(log: makeLog(server), socketBase: base))
+        guard case .loopback = (tunnel.transport as? SystemSSHTransport)?.endpoint else {
+            Issue.record("not forwarded from a loopback port")
+            return
+        }
+        #expect(try await readGreeting(port: tunnel.localPort).hasPrefix("SSH-2.0-OpenSSH"))
         await tunnel.close()
     }
 
