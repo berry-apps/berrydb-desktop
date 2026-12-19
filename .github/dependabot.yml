@@ -1,0 +1,50 @@
+# Weekly version updates for the Swift packages in Package.resolved and the
+# actions the workflows pin by commit SHA, each ecosystem grouped into one pull
+# request. Security updates are not grouped and not delayed: each still opens
+# its own pull request as soon as an advisory is published.
+#
+# Dependabot updates a package only from the repository it already resolves
+# from, so it never introduces a new source; scripts/check-dependency-sources.sh
+# fails any pull request that does.
+version: 2
+updates:
+  - package-ecosystem: swift
+    directory: "/"
+    schedule:
+      interval: weekly
+    # A release is proposed once it is a week old, so a broken or compromised
+    # release is more likely to have been withdrawn upstream first.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      swift-packages:
+        applies-to: version-updates
+        patterns:
+          - "*"
+    ignore:
+      # The SSH stack is the one temporary exception to official sources
+      # (deploy/upstreams.json) and goes away when the SSH transport moves to
+      # apple/swift-nio-ssh. Citadel is pinned to one reviewed revision of a
+      # fork, which no version update can replace.
+      - dependency-name: "github.com/quangtaned/citadel"
+      # The fork's 0.4.0 tag is older than 0.3.8 and lacks the fix for
+      # GHSA-998x-vgvp-xwpc, so Package.swift stays below 0.4.0.
+      - dependency-name: "github.com/wellz26/swift-nio-ssh"
+        versions:
+          - ">= 0.4.0"
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      github-actions:
+        applies-to: version-updates
+        patterns:
+          - "*"
