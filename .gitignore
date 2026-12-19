@@ -19,6 +19,12 @@ deploy/*.zip
 deploy/AppIcon.icns
 *.p12
 
+# Build tools for the website's stylesheet (webapp/deploy/package.json)
+webapp/deploy/node_modules/
+# GSAP is not open source and is not redistributed in this repository;
+# build-assets.mjs copies it from the pinned npm package.
+webapp/public/vendor/gsap/
+
 # Python venv + bytecode cache for the release uploader (deploy/README.md)
 deploy/.venv/
 __pycache__/

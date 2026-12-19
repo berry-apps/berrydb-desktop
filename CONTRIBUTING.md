@@ -68,6 +68,22 @@ make test
 3. **Keychain-Only Secrets**: Never store raw credentials, passwords, or private keys on disk. Use the macOS Keychain via `BerryCore` / `BerryTunnel`.
 4. **Performance First**: Virtualized lists (`NSTableView`), lazy loading, and streaming data feeds are preferred over loading massive datasets directly into memory.
 
+### Website (`webapp/`)
+
+The website loads nothing from another origin. Its stylesheet is compiled ahead of time, so a page edit that adds or changes a Tailwind class, or a new page, needs the stylesheet rebuilt and committed with it. The build needs the Node.js version in `webapp/deploy/.node-version`; `npm ci` refuses any other, so that the stylesheet rebuilds byte for byte.
+
+```sh
+cd webapp/deploy
+npm ci                      # pinned tools from package-lock.json; install scripts are disabled
+node build-assets.mjs       # writes public/css/site.<hash>.css, points every page at it, copies GSAP
+bash test-third-party-assets.sh --rebuild
+bash test-third-party-assets-mutations.sh   # when changing the checks themselves
+```
+
+GSAP is not open source and is not committed (see `THIRD-PARTY-NOTICES.md`). `node build-assets.mjs` copies it from the npm package, or `bash webapp/deploy/fetch-vendored.sh` downloads it without Node.js. The pages load their assets from the site root (`/public/...`), so preview them through a local web server, not as files: `python3 -m http.server --directory webapp`.
+
+`webapp/deploy/build-fonts.py` rebuilds the self-hosted fonts with the Python version in `webapp/deploy/.python-version`; its header explains how. `webapp/deploy/third-party-assets.tsv` records the source and sha256 of every third-party file the site serves.
+
 ### Git & Pull Request Workflow
 
 1. Create a descriptive feature branch from `main`:

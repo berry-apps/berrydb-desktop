@@ -137,3 +137,45 @@ Full text: [https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/
 - **Copyright:** (c) 2013 Ted Unangst (`bcrypt_pbkdf.c`); (c) 1997 Niels Provos (`blowfish.c`, `blf.h`)
 - **Project URL:** [https://github.com/openssh/openssh-portable](https://github.com/openssh/openssh-portable)
 - **Notice:** Three files from `openbsd-compat/` are vendored unmodified in `Packages/BerryTunnel/Sources/CBcryptPBKDF` to derive the key of passphrase-protected OpenSSH private keys. Their SHA-256 digests are recorded in that directory's `README.md` and checked by `VendoredBcryptTests`. Licence text, also shipped in the app bundle: [`deploy/third-party-notices/LICENSE-OpenSSH-bcrypt.txt`](deploy/third-party-notices/LICENSE-OpenSSH-bcrypt.txt).
+
+---
+
+## Website (db.berryhub.app)
+
+These files ship only with the website in `webapp/`, not with the BerryDB app. Each one is served from the site itself; nothing is loaded from another origin. [`webapp/deploy/third-party-assets.tsv`](webapp/deploy/third-party-assets.tsv) records the version, official source, sha256 and upstream integrity check of every one of them, and `webapp/deploy/test-third-party-assets.sh` fails the deploy if a served file differs from that record. Every entry below except GSAP is also committed to this repository.
+
+### 20. Tailwind CSS
+- **Version:** 3.4.17
+- **License:** MIT License
+- **Copyright:** (c) Tailwind Labs, Inc.
+- **Project URL:** [https://github.com/tailwindlabs/tailwindcss](https://github.com/tailwindlabs/tailwindcss)
+- **Notice:** The site stylesheet `webapp/public/css/site.*.css` is compiled by Tailwind CSS (with Autoprefixer, MIT, as a build tool only) from the npm package pinned in `webapp/deploy/package-lock.json`, and contains Tailwind's base styles and utilities. Licence text: [`webapp/public/vendor/tailwindcss/3.4.17/LICENSE`](webapp/public/vendor/tailwindcss/3.4.17/LICENSE).
+
+### 21. GSAP and ScrollTrigger
+- **Version:** 3.12.5
+- **License:** GreenSock's Standard "No Charge" License, as it applied to GSAP 3.12.5 when GreenSock released it in 2024. Each file's header says it is "Subject to the terms at https://gsap.com/standard-license", and the package README calls those terms GreenSock's standard "no charge" license. The licence now published at that address (Webflow, Inc., effective 30 April 2025) says in section VI that earlier versions stay under the terms that applied to them before. **Not open source, and not covered by this repository's Apache-2.0 licence.**
+- **Not redistributed here:** the current licence grants use, reproduction and display of GSAP on websites, not distribution of its files, and requires destroying every copy on termination, which a public repository cannot do for its clones. GSAP is therefore not committed: `.gitignore` excludes `webapp/public/vendor/gsap/`, and only each file's sha256 is recorded. For a deploy, `webapp/deploy/fetch-vendored.sh` downloads the `gsap@3.12.5` tarball from registry.npmjs.org, checks it against the sha512 in `webapp/deploy/package-lock.json`, and checks each extracted file against its recorded sha256. For local work, `npm ci` and `node build-assets.mjs` in `webapp/deploy/` copy the same files from the npm package. The files are served unmodified, so the copyright notice at the top of each stays as published.
+- **Copyright:** (c) 2024 GreenSock, as stated in each file's header. The licence page now names Webflow, Inc. as the owner.
+- **Project URL:** [https://gsap.com](https://gsap.com)
+- **Notice:** `gsap.min.js` and `ScrollTrigger.min.js` from the npm package `gsap@3.12.5`, served by the website from `/public/vendor/gsap/3.12.5/`, animate the home page.
+
+### 22. Inter
+- **Version:** 4.1
+- **License:** SIL Open Font License 1.1
+- **Copyright:** (c) 2016 The Inter Project Authors
+- **Project URL:** [https://github.com/rsms/inter](https://github.com/rsms/inter)
+- **Notice:** `webapp/public/fonts/inter-4.1/` holds subsets of `InterVariable.woff2` from the v4.1 tag, with the optical-size axis fixed at its default, built by `webapp/deploy/build-fonts.py`. Licence text: [`webapp/public/fonts/inter-4.1/LICENSE.txt`](webapp/public/fonts/inter-4.1/LICENSE.txt).
+
+### 23. JetBrains Mono
+- **Version:** 2.304
+- **License:** SIL Open Font License 1.1
+- **Copyright:** (c) 2020 The JetBrains Mono Project Authors
+- **Project URL:** [https://github.com/JetBrains/JetBrainsMono](https://github.com/JetBrains/JetBrainsMono)
+- **Notice:** `webapp/public/fonts/jetbrains-mono-2.304/` holds subsets of `JetBrainsMono[wght].ttf` from the v2.304 tag, built by `webapp/deploy/build-fonts.py`. Licence text: [`webapp/public/fonts/jetbrains-mono-2.304/OFL.txt`](webapp/public/fonts/jetbrains-mono-2.304/OFL.txt).
+
+### 24. Plus Jakarta Sans
+- **Version:** 2.7.1
+- **License:** SIL Open Font License 1.1
+- **Copyright:** (c) 2020 The Plus Jakarta Sans Project Authors
+- **Project URL:** [https://github.com/tokotype/PlusJakartaSans](https://github.com/tokotype/PlusJakartaSans)
+- **Notice:** `webapp/public/fonts/plus-jakarta-sans-2.7.1/` holds subsets of `PlusJakartaSans[wght].ttf` from the 2.7.1 tag, built by `webapp/deploy/build-fonts.py`. Licence text: [`webapp/public/fonts/plus-jakarta-sans-2.7.1/OFL.txt`](webapp/public/fonts/plus-jakarta-sans-2.7.1/OFL.txt).
