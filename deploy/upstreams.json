@@ -103,7 +103,7 @@
       "location": "https://github.com/apple/swift-crypto.git",
       "upstream": "https://github.com/apple/swift-crypto",
       "owner": "apple",
-      "pin": "Package.resolved revision."
+      "pin": "Package.resolved revision; Package.swift also declares it directly, for _CryptoExtras."
     },
     {
       "identity": "swift-distributed-tracing",
@@ -214,6 +214,18 @@
       "repository": "actions/checkout",
       "owner": "actions",
       "upstream": "https://github.com/actions/checkout",
+      "pin": "Full commit SHA on every uses: line, with the release tag in a trailing comment."
+    },
+    {
+      "repository": "actions/setup-node",
+      "owner": "actions",
+      "upstream": "https://github.com/actions/setup-node",
+      "pin": "Full commit SHA on every uses: line, with the release tag in a trailing comment."
+    },
+    {
+      "repository": "actions/setup-python",
+      "owner": "actions",
+      "upstream": "https://github.com/actions/setup-python",
       "pin": "Full commit SHA on every uses: line, with the release tag in a trailing comment."
     },
     {
@@ -348,15 +360,36 @@
       ]
     },
     {
+      "name": "OpenSSH bcrypt_pbkdf and Blowfish",
+      "upstream": "https://github.com/openssh/openssh-portable",
+      "owner": "openssh",
+      "source": "openbsd-compat/bcrypt_pbkdf.c, openbsd-compat/blowfish.c and openbsd-compat/blf.h at tag V_10_6_P2 (OpenSSH 10.6p2, commit d449e662b6b8b8cb20e852d8084c269af1c5e8f1), each checked against its git blob in that commit's tree. The other files in the directory are written for BerryDB and listed in its README.md.",
+      "pin": "The SHA-256 of each vendored file, recomputed by scripts/check-dependency-sources.sh.",
+      "files": [
+        {
+          "path": "Packages/BerryTunnel/Sources/CBcryptPBKDF/bcrypt_pbkdf.c",
+          "sha256": "37eb9b8c19d1090a144fcd601360038a56d5379a8f51d0f7d091d74a727a5e4c"
+        },
+        {
+          "path": "Packages/BerryTunnel/Sources/CBcryptPBKDF/blowfish.c",
+          "sha256": "c1ce17befab237bb2e360dd0cf58f0123f27ac4d2458b8db4cc27775c9db403c"
+        },
+        {
+          "path": "Packages/BerryTunnel/Sources/CBcryptPBKDF/blf.h",
+          "sha256": "8c110caed5a31a330c8f60d942e9a4fbf42860ec575484c5ad509379d09379f6"
+        }
+      ]
+    },
+    {
       "name": "Mermaid",
       "upstream": "https://github.com/mermaid-js/mermaid",
       "owner": "mermaid-js",
-      "source": "package/dist/mermaid.min.js from https://registry.npmjs.org/mermaid/-/mermaid-10.9.3.tgz, whose SHA-512 equals the integrity value the npm registry publishes for mermaid 10.9.3.",
+      "source": "package/dist/mermaid.min.js from https://registry.npmjs.org/mermaid/-/mermaid-11.17.2.tgz, whose SHA-512 equals the integrity value the npm registry publishes for mermaid 11.17.2. Packages/BerryUI/Sources/Resources/mermaid-version.txt records the tarball and its integrity value; deploy/third-party-notices/NOTICE-Mermaid.txt lists the packages bundled into the file.",
       "pin": "The SHA-256 of the vendored file, recomputed by scripts/check-dependency-sources.sh.",
       "files": [
         {
           "path": "Packages/BerryUI/Sources/Resources/mermaid.min.js",
-          "sha256": "5a8ec91820bd55afef049068489369910e5d6ce70c8103952f27e29d3e76e8bc"
+          "sha256": "581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390eb8"
         }
       ]
     }
