@@ -25,10 +25,12 @@ public protocol SQLDialect: Sendable {
     /// and would always run the default. T-SQL needs `N'...'` for text
     /// outside ASCII, MySQL a form for the backslash (`MySQLStringLiteral`).
     func stringLiteral(_ s: String) -> String
-    /// Characters a `LIKE` pattern reads as wildcards, each of which an
-    /// escape character before it turns into the character itself. The
-    /// default is SQL's `%` and `_`; SQL Server adds `[`.
-    var likeWildcards: Set<Unicode.Scalar> { get }
+    /// A `LIKE` pattern that matches `text` character for character, and
+    /// the escape character its `ESCAPE` clause must name, or nil when the
+    /// pattern needs no `ESCAPE` clause. A requirement so that callers
+    /// holding `any SQLDialect` reach SQL Server's form, which writes no
+    /// clause.
+    func likePattern(matching text: String) -> (pattern: String, escape: Unicode.Scalar?)
  /// EXPLAIN prefix — "EXPLAIN QUERY PLAN" on SQLite,
     /// "EXPLAIN [ANALYZE]" elsewhere.
     func explainPrefix(analyze: Bool) -> String
@@ -101,12 +103,29 @@ extension SQLDialect {
 
     public func requiresOrderByForLimit() -> Bool { false }
 
-    /// PostgreSQL
+    /// `%`, `_` and `!` each preceded by `!`, with `!` named in the
+    /// `ESCAPE` clause. PostgreSQL
     /// (https://www.postgresql.org/docs/current/functions-matching.html#FUNCTIONS-LIKE),
     /// SQLite (https://www.sqlite.org/lang_expr.html#like) and MySQL
     /// (https://dev.mysql.com/doc/refman/8.4/en/string-comparison-functions.html#operator_like)
-    /// define only these two.
-    public var likeWildcards: Set<Unicode.Scalar> { ["%", "_"] }
+    /// define only the wildcards `%` and `_`. The clause is always written
+    /// because without it MySQL's escape character is `\` under the default
+    /// `sql_mode` and there is none under `NO_BACKSLASH_ESCAPES`, and SQLite
+    /// has none at all, so no escaped pattern would mean the same on every
+    /// engine. `!` holds no backslash and no quote, so its literal reads as
+    /// itself in every dialect and `sql_mode`, and none of the engines
+    /// treats it as a wildcard. Built on Unicode scalars, so a `%` followed
+    /// by a combining mark, which `Character` comparison sees as a
+    /// different character, is still escaped.
+    public func likePattern(matching text: String) -> (pattern: String, escape: Unicode.Scalar?) {
+        let escape: Unicode.Scalar = "!"
+        var pattern = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if scalar == escape || scalar == "%" || scalar == "_" { pattern.append(escape) }
+            pattern.append(scalar)
+        }
+        return (String(pattern), escape)
+    }
 
     public func processListSQL() -> String? { nil }
 

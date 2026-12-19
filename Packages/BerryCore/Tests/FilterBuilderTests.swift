@@ -1,5 +1,6 @@
 import BerryDriverKit
 import BerryDriverMySQL
+import BerryDriverPostgres
 import BerryDriverSQLServer
 import BerryDriverTestKit
 import Foundation
@@ -42,8 +43,40 @@ struct FilterBuilderTests {
         // `[` is a wildcard only on SQL Server.
         #expect(FilterBuilder.render(condition("code", .contains, "[a]"), dialect: dialect)
             == "\"code\" LIKE '%[a]%' ESCAPE '!'")
-        #expect(FilterBuilder.render(condition("code", .contains, "[a]_"), dialect: SQLServerDriver.dialect)
-            == "[code] LIKE '%![a]!_%' ESCAPE '!'")
+    }
+
+    /// PostgreSQL and SQLite keep the `ESCAPE '!'` form with the same bytes
+    /// as the protocol default.
+    @Test func postgresAndSQLiteEscapeWithTheEscapeClause() {
+        #expect(FilterBuilder.render(condition("code", .contains, "50%_off!"), dialect: PostgresDriver.dialect)
+            == "\"code\" LIKE '%50!%!_off!!%' ESCAPE '!'")
+        #expect(FilterBuilder.render(condition("code", .startsWith, "[a]^"), dialect: PostgresDriver.dialect)
+            == "\"code\" LIKE '[a]^%' ESCAPE '!'")
+        #expect(FilterBuilder.render(condition("code", .contains, "50%_off!"), dialect: SQLiteDialect())
+            == "\"code\" LIKE '%50!%!_off!!%' ESCAPE '!'")
+        #expect(FilterBuilder.render(condition("code", .startsWith, "[a]^"), dialect: SQLiteDialect())
+            == "\"code\" LIKE '[a]^%' ESCAPE '!'")
+    }
+
+    /// Azure Synapse Analytics connects through the SQL Server dialect and
+    /// accepts no `ESCAPE` clause, so SQL Server wraps each of `%`, `_` and
+    /// `[` in brackets instead. `]` and `^` are ordinary outside a bracket
+    /// set, and `!` is no escape character there, so all three stay as
+    /// typed.
+    @Test func sqlServerEscapesWildcardsWithBrackets() {
+        let sqlServer = SQLServerDriver.dialect
+        #expect(FilterBuilder.render(condition("code", .contains, "[a]_"), dialect: sqlServer)
+            == "[code] LIKE '%[[]a][_]%'")
+        #expect(FilterBuilder.render(condition("code", .contains, "50%_off!"), dialect: sqlServer)
+            == "[code] LIKE '%50[%][_]off!%'")
+        #expect(FilterBuilder.render(condition("code", .startsWith, "%]"), dialect: sqlServer)
+            == "[code] LIKE '[%]]%'")
+        #expect(FilterBuilder.render(condition("code", .startsWith, "[^a"), dialect: sqlServer)
+            == "[code] LIKE '[[]^a%'")
+        #expect(FilterBuilder.render(condition("code", .contains, "^]"), dialect: sqlServer)
+            == "[code] LIKE '%^]%'")
+        #expect(FilterBuilder.render(condition("name", .contains, "O'B_"), dialect: sqlServer)
+            == "[name] LIKE '%O''B[_]%'")
     }
 
     /// A `%` followed by a combining mark is one `Character`; the `%` is
@@ -52,6 +85,11 @@ struct FilterBuilderTests {
     @Test func likeEscapesAWildcardBeforeACombiningMark() throws {
         let sql = try #require(FilterBuilder.render(condition("v", .startsWith, "%\u{0301}"), dialect: dialect))
         #expect(Array(sql.utf8) == Array("\"v\" LIKE '!%\u{0301}%' ESCAPE '!'".utf8))
+        // Outside ASCII, so SQL Server's literal takes the `N` prefix.
+        let sqlServer = try #require(
+            FilterBuilder.render(condition("v", .startsWith, "%\u{0301}"), dialect: SQLServerDriver.dialect)
+        )
+        #expect(Array(sqlServer.utf8) == Array("[v] LIKE N'[%]\u{0301}%'".utf8))
     }
 
     @Test func nullOperatorsNeedNoValue() {

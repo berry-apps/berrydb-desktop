@@ -81,10 +81,36 @@ public struct SQLServerDialect: SQLDialect {
     /// `Tests/docker/compose.yml`).
     public func beginTransactionSQL() -> String { "BEGIN TRANSACTION" }
 
-    /// `[` opens a character set or range in a T-SQL `LIKE` pattern, and an
-    /// escape character before it makes it an ordinary character
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/like-transact-sql).
-    public var likeWildcards: Set<Unicode.Scalar> { ["%", "_", "["] }
+    /// `%`, `_` and `[` each wrapped in brackets, with no escape character.
+    /// The T-SQL `LIKE` reference
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/like-transact-sql)
+    /// applies to SQL Server, Azure SQL and Azure Synapse Analytics; its
+    /// Syntax section states that `ESCAPE` is not supported in Azure Synapse
+    /// Analytics, which connects through this dialect, so an `ESCAPE` clause
+    /// would fail there. Its section "Use wildcard characters as literals"
+    /// gives `[%]`, `[_]` and `[[]` as the literal forms of the three
+    /// wildcards. The other characters stay as typed: the same table lists
+    /// `LIKE ']'` as matching `]`, so `]` outside a set is ordinary, and the
+    /// reference gives `^` a meaning only as the first character inside
+    /// brackets, the negated set `[^]` of its Arguments table. A set written
+    /// here holds exactly one wildcard, so no `^`, `-` or `]` ever lands
+    /// inside one. `!` is ordinary too, since no `ESCAPE` clause names it.
+    /// Built on Unicode scalars, so a `%` followed by a combining mark,
+    /// which `Character` comparison sees as a different character, is still
+    /// escaped.
+    public func likePattern(matching text: String) -> (pattern: String, escape: Unicode.Scalar?) {
+        var pattern = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if scalar == "%" || scalar == "_" || scalar == "[" {
+                pattern.append("[")
+                pattern.append(scalar)
+                pattern.append("]")
+            } else {
+                pattern.append(scalar)
+            }
+        }
+        return (String(pattern), nil)
+    }
 
     public func blobLiteral(_ data: Data) -> String {
         "0x" + data.map { String(format: "%02x", $0) }.joined()
