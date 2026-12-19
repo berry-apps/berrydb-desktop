@@ -122,6 +122,7 @@ Postgres database switch
 Postgres driver conformance
 Postgres family smoke
 Postgres read-only connection
+Postgres Save for Replay reproduction
 Qdrant driver conformance
 Qdrant family smoke
 Redis driver conformance

@@ -697,11 +697,13 @@ let package = Package(
             // conformance suite here too, same pattern as Mongo/Qdrant above.
             // BerryLicense: the schema embedding consent rule takes a licence
             // status.
+            // BerryDriverPostgres: Save for Replay runs through the
+            // workspace on a real PostgreSQL server.
             dependencies: [
                 "BerryUI", "BerryCore", "BerryCredentials", "BerryStore", "BerryGraph", "BerryAI", "BerryLicense",
                 "BerryDriverKit", "BerryDriverSQLite", "BerryAppGroup",
                 "BerryDataSourceKit", "BerryDriverMongo", "BerryDriverQdrant", "BerryDriverTestKit",
-                "BerryKeyValueKit", "BerryDriverRedis",
+                "BerryKeyValueKit", "BerryDriverRedis", "BerryDriverPostgres",
             ],
             path: "Packages/BerryUI/Tests",
             // The tests that tell the two builds apart branch on APP_STORE
