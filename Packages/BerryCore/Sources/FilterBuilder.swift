@@ -75,9 +75,10 @@ public enum FilterBuilder {
 
     /// A `LIKE` predicate on `ident` that holds when the column contains
     /// `value` as typed, or starts with it when `anywhere` is false. The
-    /// `ESCAPE` clause is written only when the dialect names an escape
-    /// character: Azure Synapse Analytics rejects the clause, and the SQL
-    /// Server dialect it connects through escapes with brackets instead.
+    /// `ESCAPE` clause is written only when the dialect's
+    /// `likePattern(matching:)` names an escape character;
+    /// `SQLServerDialect.likePattern(matching:)` explains a dialect that
+    /// names none.
     private static func like(_ ident: String, _ value: String, anywhere: Bool, dialect: any SQLDialect) -> String {
         let escaped = dialect.likePattern(matching: value)
         let pattern = (anywhere ? "%" : "") + escaped.pattern + "%"
