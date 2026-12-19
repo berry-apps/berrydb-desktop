@@ -181,17 +181,28 @@ struct MermaidWebView: NSViewRepresentable {
 
     /// The page may run only its own two scripts, the ones carrying `nonce`.
     /// Everything else stays inside the page: no remote image, font, style
-    /// sheet, frame or fetch, and no inline event handler. Mermaid documents
-    /// strict mode as encoding HTML tags in labels
-    /// (https://mermaid.js.org/config/usage.html#securitylevel), yet a label
-    /// `<img>` with a remote `src` stays an element (observed with 10.9.3
-    /// and 11.17.2); it would load as soon as the diagram renders and could
-    /// carry data out in its URL. Inline styles stay allowed because Mermaid
-    /// writes a `<style>` element and `style` attributes into every SVG.
-    /// Images and fonts, `data:` URLs included, need no exception: every
-    /// diagram type in MermaidRenderingTests renders under this policy
-    /// without a violation. `form-action` and `base-uri` are listed because
-    /// `default-src` does not cover them.
+    /// sheet, frame or fetch, and no inline event handler. The Mermaid 11
+    /// documentation describes strict mode as encoding HTML tags in labels
+    /// (https://github.com/mermaid-js/mermaid/blob/mermaid%4011.17.2/packages/mermaid/src/docs/config/usage.md#securitylevel),
+    /// yet a label `<img>` with a remote `src` stays an element (observed
+    /// with 10.9.3 and 11.17.2); it would load as soon as the diagram
+    /// renders and could carry data out in its URL. Upstream tracks this in
+    /// https://github.com/mermaid-js/mermaid/issues/7645, where a maintainer
+    /// lists label `<img>` and `<a>`, CSS `url()` and `click` links among the
+    /// ways a diagram reaches the network and names a content security policy
+    /// as the only way to block them all. That issue closed with the Mermaid
+    /// 13 threat model, which counts external requests under strict mode as
+    /// not a vulnerability and documents only the new `stricter` level as
+    /// refusing external URLs
+    /// (https://github.com/mermaid-js/mermaid/blob/mermaid%4013.0.0/packages/docs/community/security.md#threat-model).
+    /// Under strict mode, blocking them is therefore the host page's job, and
+    /// this policy stays under `stricter` too, as a second layer. Inline
+    /// styles stay allowed because Mermaid writes a `<style>` element and
+    /// `style` attributes into every SVG. Images and fonts, `data:` URLs
+    /// included, need no exception: every diagram type in
+    /// MermaidRenderingTests renders under this policy without a violation.
+    /// `form-action` and `base-uri` are listed because `default-src` does not
+    /// cover them.
     static func contentSecurityPolicy(nonce: String) -> String {
         "default-src 'none'; script-src 'nonce-\(nonce)'; style-src 'unsafe-inline'; "
             + "form-action 'none'; base-uri 'none'"
@@ -382,7 +393,13 @@ struct MermaidWebView: NSViewRepresentable {
     /// remote page inside the app's window, and that page could post to the
     /// view's message handlers. A clicked http or https link opens through
     /// `openURL` instead, as links in the chat transcript do; any other
-    /// scheme could launch another application, so it is dropped.
+    /// scheme could launch another application, so it is dropped. Upstream
+    /// lists label links in https://github.com/mermaid-js/mermaid/issues/7645,
+    /// and the Mermaid 13 documentation describes strict mode as allowing
+    /// `http:`, `https:`, `mailto:` and relative links
+    /// (https://github.com/mermaid-js/mermaid/blob/mermaid%4013.0.0/packages/docs/config/usage.md#validation-errors--security).
+    /// Upstream treats this as intended, not as a bug awaiting a fix, so this
+    /// policy stays on every release.
     static func navigationDecision(type: WKNavigationType, url: URL?, isMainFrame: Bool) -> NavigationDecision {
         guard let url else { return .cancel }
         if type == .other, isMainFrame, url.absoluteString == "about:blank" { return .allow }
