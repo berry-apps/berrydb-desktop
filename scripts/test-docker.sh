@@ -113,6 +113,7 @@ MySQL read-only connection
 MySQL rows read by position
 MySQL statements bounded one by one
 Plan harvester on SQL Server
+Postgres aborted transaction reproduction
 Postgres bulk introspection
 Postgres cancel target
 Postgres catalog read scopes
