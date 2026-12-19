@@ -183,22 +183,61 @@ extension SSHPrivateKey {
 
     /// Decodes a private key file in the OpenSSH format or one of the
     /// classic PEM formats. Runs the bcrypt KDF for encrypted OpenSSH keys,
-    /// which takes a noticeable time, so callers run it off the main actor.
+    /// which can take hours. `SSHTunnel.loadPrivateKey` instead runs
+    /// `prepare` and the KDF as separate jobs on `KeyDecodingPool`.
     static func decode(fileContents: Data, passphrase: String?) throws -> SSHPrivateKey {
-        do {
+        switch try prepare(fileContents: fileContents, passphrase: passphrase) {
+        case .decoded(let key):
+            return key
+        case .needsKeyDerivation(let envelope):
+            return try decode(envelope, passphrase: passphrase)
+        }
+    }
+
+    /// A key file read as far as it goes without the bcrypt KDF.
+    enum PreparedFile: Sendable {
+        case decoded(SSHPrivateKey)
+        /// An encrypted OpenSSH key, checked as far as it can be before
+        /// `decode(_:passphrase:)` derives the key.
+        case needsKeyDerivation(OpenSSHPrivateKeyFile.Envelope)
+    }
+
+    /// Decodes everything but an encrypted OpenSSH key's private section,
+    /// which needs the bcrypt KDF. A PEM key's KDF runs here: PBKDF2 is
+    /// capped at 2,000,000 iterations (`PEMDecryption`), and the classic
+    /// PEM derivation is a single MD5 pass.
+    static func prepare(fileContents: Data, passphrase: String?) throws -> PreparedFile {
+        try mappingErrors {
             // Some editors start a UTF-8 file with a byte order mark, which
             // neither reader expects before the BEGIN line. A slice shares the
             // buffer, so the key bytes are not copied.
             let contents = fileContents.starts(with: [0xEF, 0xBB, 0xBF]) ? fileContents.dropFirst(3) : fileContents
             guard contents.count <= maximumFileSize else { throw SSHKeyError.malformed }
             if OpenSSHPrivateKeyFile.isOpenSSHKey(contents) {
-                return try OpenSSHPrivateKeyFile.decode(contents, passphrase: passphrase)
+                let envelope = try OpenSSHPrivateKeyFile.parseEnvelope(contents)
+                guard envelope.kdf != .none else {
+                    return .decoded(try OpenSSHPrivateKeyFile.decode(envelope, passphrase: passphrase))
+                }
+                guard let passphrase, !passphrase.isEmpty else { throw SSHKeyError.passphraseRequired }
+                return .needsKeyDerivation(envelope)
             }
             // PEMArmor finds the first block labelled as a private key, after
             // any blank lines or an "EC PARAMETERS" block before it.
             let text = String(decoding: contents, as: UTF8.self)
             guard text.contains("PRIVATE KEY-----") else { throw SSHKeyError.malformed }
-            return try PEMPrivateKey.parse(pem: text, passphrase: passphrase)
+            return .decoded(try PEMPrivateKey.parse(pem: text, passphrase: passphrase))
+        }
+    }
+
+    /// Runs the bcrypt KDF and decodes the private section.
+    static func decode(_ envelope: OpenSSHPrivateKeyFile.Envelope, passphrase: String?) throws -> SSHPrivateKey {
+        try mappingErrors { try OpenSSHPrivateKeyFile.decode(envelope, passphrase: passphrase) }
+    }
+
+    /// Reports any error that is not an `SSHKeyError` as a damaged file.
+    private static func mappingErrors<Result>(_ body: () throws -> Result) throws -> Result {
+        do {
+            return try body()
         } catch let error as SSHKeyError {
             throw error
         } catch {

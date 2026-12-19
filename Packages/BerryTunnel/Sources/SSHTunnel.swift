@@ -15,6 +15,14 @@ func tunnelTrace(_ message: @autoclosure () -> String) {
     }
 }
 
+/// A step of opening a tunnel that can take long enough to show.
+public enum SSHTunnelProgress: Sendable, Equatable {
+    /// The private key's passphrase is running through a key derivation
+    /// that takes about a second or more. It is reported from the task
+    /// opening the tunnel, before the derivation starts.
+    case unlockingKey
+}
+
 /// SSH tunnel: connects to a bastion via
 /// Citadel and exposes a local 127.0.0.1 port and a Unix domain socket; every
 /// accepted local connection is piped through an SSH direct-tcpip channel to
@@ -49,12 +57,13 @@ public final class SSHTunnel: Sendable {
         _ ssh: SSHConfig,
         targetHost: String,
         targetPort: Int,
-        knownHosts: KnownHostsStore = .standard()
+        knownHosts: KnownHostsStore = .standard(),
+        progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
     ) async throws -> SSHTunnel {
         let validator = TOFUHostKeyValidator(store: knownHosts, host: ssh.host, port: ssh.port)
         // Outside the `do` below, whose generic catch would turn a
         // cancellation into a connection failure.
-        let authentication = try await authMethod(for: ssh)
+        let authentication = try await authMethod(for: ssh, progress: progress)
         let client: SSHClient
         do {
             client = try await SSHClient.connect(
@@ -185,9 +194,11 @@ public final class SSHTunnel: Sendable {
 
     // MARK: - Authentication
 
-    static func authMethod(for ssh: SSHConfig) async throws -> SSHAuthenticationMethod {
+    static func authMethod(
+        for ssh: SSHConfig, progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
+    ) async throws -> SSHAuthenticationMethod {
         if let keyPath = ssh.privateKeyPath, !keyPath.isEmpty {
-            let key = try await loadPrivateKey(atPath: keyPath, passphrase: ssh.keyPassphrase)
+            let key = try await loadPrivateKey(atPath: keyPath, passphrase: ssh.keyPassphrase, progress: progress)
             do {
                 return try CitadelPrivateKey(key).authenticationMethod(username: ssh.username)
             } catch let error as SSHKeyError {
@@ -202,19 +213,48 @@ public final class SSHTunnel: Sendable {
 
     /// Reads and decodes a private key file (OpenSSH format, or PKCS#1, SEC1
     /// or PKCS#8 PEM) entirely in this process, so no other process ever
-    /// sees the key or its passphrase.
-    static func loadPrivateKey(atPath keyPath: String, passphrase: String?) async throws -> SSHPrivateKey {
+    /// sees the key or its passphrase. The file is read and parsed in one
+    /// job on `pool`, and an OpenSSH key's bcrypt KDF runs in another
+    /// (`KeyDecodingPool` says why), so a key that needs no KDF never waits
+    /// for one and is never refused. `progress` hears `.unlockingKey`
+    /// before a KDF that takes about a second or more.
+    static func loadPrivateKey(
+        atPath keyPath: String, passphrase: String?, pool: KeyDecodingPool = .shared,
+        progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
+    ) async throws -> SSHPrivateKey {
         let path = (keyPath as NSString).expandingTildeInPath
-        return try await decodeOffTheCallersActor {
-            try withKeyFile(atPath: path, displayPath: keyPath) { bytes in
-                // Borrows the buffer, which is wiped when `withKeyFile` returns.
-                let file = Data(
-                    bytesNoCopy: UnsafeMutableRawPointer(mutating: bytes.baseAddress!),
-                    count: bytes.count, deallocator: .none)
-                return try SSHPrivateKey.decode(fileContents: file, passphrase: passphrase)
+        do {
+            let prepared = try await pool.run {
+                try withKeyFile(atPath: path, displayPath: keyPath) { bytes in
+                    // Borrows the buffer, which is wiped when `withKeyFile` returns.
+                    let file = Data(
+                        bytesNoCopy: UnsafeMutableRawPointer(mutating: bytes.baseAddress!),
+                        count: bytes.count, deallocator: .none)
+                    return try SSHPrivateKey.prepare(fileContents: file, passphrase: passphrase)
+                }
             }
+            switch prepared {
+            case .decoded(let key):
+                return key
+            case .needsKeyDerivation(let envelope):
+                if envelope.keyDerivationBlockRounds >= slowKeyDerivationBlockRounds {
+                    progress?(.unlockingKey)
+                }
+                return try await pool.runKeyDerivation { try SSHPrivateKey.decode(envelope, passphrase: passphrase) }
+            }
+        } catch let error as SSHKeyError {
+            throw DriverError.connectionFailed("SSH: \(error.userMessage)")
         }
     }
+
+    /// The bcrypt work from which unlocking a key is reported, in rounds
+    /// times 32-byte output blocks (`Envelope.keyDerivationBlockRounds`).
+    /// The vendored bcrypt_pbkdf, compiled with -Os and with -O2, took 4.1
+    /// to 4.6 ms per round for each block on an Apple M1 Pro, so 256 is
+    /// about a second: 128 rounds of aes256-ctr, or 256 rounds of
+    /// aes128-ctr. The 32 rounds of aes256-ctr that `ssh-keygen` writes by
+    /// default take about a quarter of a second and are not reported.
+    static let slowKeyDerivationBlockRounds = 256
 
     /// Reads a key file into a buffer that is wiped when `body` returns,
     /// refusing anything that cannot be a key file before reading it whole.
@@ -263,107 +303,5 @@ public final class SSHTunnel: Sendable {
         }
         guard length <= SSHPrivateKey.maximumFileSize else { throw SSHKeyError.malformed }
         return try buffer.withUnsafeBytes { try body(UnsafeRawBufferPointer(rebasing: $0[0..<length])) }
-    }
-
-    /// Key files are decoded one at a time on this queue.
-    ///
-    /// An encrypted OpenSSH key runs the bcrypt KDF: about a quarter of a
-    /// second at the 32 rounds `ssh-keygen` writes by default, and hours at
-    /// the 2^20 rounds OpenSSH accepts at most. The KDF is C code that cannot
-    /// be interrupted, so it must not run on Swift's cooperative thread pool,
-    /// which has one thread per core and would lose one for as long as the
-    /// KDF runs. A serial queue keeps repeated connection attempts from
-    /// occupying a thread each; the cost is that a key with a very high
-    /// round count delays every key load after it until its KDF ends.
-    private static let keyDecodingQueue = DispatchQueue(label: "dev.berrydb.tunnel.key-decoding", qos: .userInitiated)
-
-    /// Runs `decode` on `keyDecodingQueue`. A cancelled caller returns at once
-    /// with `CancellationError`: work not yet started is skipped, and work
-    /// already running finishes on the queue and its result is dropped,
-    /// which wipes a decoded key's secret buffers.
-    static func decodeOffTheCallersActor<Value: Sendable>(
-        _ decode: @escaping @Sendable () throws -> Value
-    ) async throws -> Value {
-        let job = KeyDecodingJob<Value>()
-        do {
-            return try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
-                    guard job.start(continuation) else { return }
-                    keyDecodingQueue.async {
-                        guard job.isWaiting else { return }
-                        job.complete(Result { try decode() })
-                    }
-                }
-            } onCancel: {
-                job.cancel()
-            }
-        } catch let error as SSHKeyError {
-            throw DriverError.connectionFailed("SSH: \(error.userMessage)")
-        }
-    }
-}
-
-/// The one-time handoff between a key decode on `keyDecodingQueue` and the
-/// task waiting for it. Whichever of completion and cancellation comes
-/// first resumes the task; the other is ignored. Cancellation can arrive
-/// before the continuation exists, so that case is recorded and the task
-/// resumes as soon as it would have started waiting.
-private final class KeyDecodingJob<Value: Sendable>: @unchecked Sendable {
-    private enum State {
-        case notStarted
-        case cancelledBeforeStart
-        case waiting(CheckedContinuation<Value, any Error>)
-        case finished
-    }
-
-    private let lock = NSLock()
-    private var state = State.notStarted
-
-    /// Returns false, after resuming the continuation with
-    /// `CancellationError`, when the task was cancelled before it got here.
-    func start(_ continuation: CheckedContinuation<Value, any Error>) -> Bool {
-        lock.lock()
-        if case .cancelledBeforeStart = state {
-            state = .finished
-            lock.unlock()
-            continuation.resume(throwing: CancellationError())
-            return false
-        }
-        state = .waiting(continuation)
-        lock.unlock()
-        return true
-    }
-
-    var isWaiting: Bool {
-        lock.withLock {
-            if case .waiting = state { return true }
-            return false
-        }
-    }
-
-    func complete(_ result: Result<Value, any Error>) {
-        lock.lock()
-        guard case .waiting(let continuation) = state else {
-            lock.unlock()
-            return
-        }
-        state = .finished
-        lock.unlock()
-        continuation.resume(with: result)
-    }
-
-    func cancel() {
-        lock.lock()
-        switch state {
-        case .notStarted:
-            state = .cancelledBeforeStart
-            lock.unlock()
-        case .waiting(let continuation):
-            state = .finished
-            lock.unlock()
-            continuation.resume(throwing: CancellationError())
-        case .cancelledBeforeStart, .finished:
-            lock.unlock()
-        }
     }
 }

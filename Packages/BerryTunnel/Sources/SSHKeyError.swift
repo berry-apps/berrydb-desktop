@@ -18,6 +18,9 @@ enum SSHKeyError: Error, Equatable, Sendable {
     case unsupported(String)
     /// The file is not a private key, is damaged, or contradicts itself.
     case malformed
+    /// Key derivations abandoned by cancelled connection attempts are still
+    /// running, as many as `KeyDecodingPool` allows.
+    case keyDerivationsBusy
 
     /// `ssh-keygen -p` loads a key in any format it reads and saves it in the
     /// OpenSSH format with OpenSSH's default cipher and KDF, which this app
@@ -51,6 +54,9 @@ enum SSHKeyError: Error, Equatable, Sendable {
                 + "\(BcryptPBKDF.maximumRounds). The file is damaged or was not written by OpenSSH."
         case .unsupported(let sentence):
             return sentence
+        case .keyDerivationsBusy:
+            return "Cancelled connection attempts are still unlocking passphrase-protected private keys, "
+                + "which cannot be stopped once started. Try again when they finish, or quit BerryDB to stop them."
         case .malformed:
             return "The private key file is damaged or is not a private key. Expected an OpenSSH key "
                 + "(it begins with “-----BEGIN OPENSSH PRIVATE KEY-----”) or a PEM key."

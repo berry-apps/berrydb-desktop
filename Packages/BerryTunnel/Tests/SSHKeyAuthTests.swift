@@ -272,6 +272,115 @@ struct SSHKeyAuthTests {
         }
     }
 
+    // MARK: Threads and progress
+
+    /// An Ed25519 key encrypted with aes256-ctr (two 32-byte KDF output
+    /// blocks) and `rounds` bcrypt rounds. Rewriting the rounds leaves the
+    /// ciphertext as it was, so the derived key no longer opens it: the load
+    /// ends with a wrong passphrase once the KDF has run in full.
+    private func keyFile(rounds: UInt32, in directory: TemporaryDirectory) throws -> String {
+        var parts = try OpenSSHKeyFileParts(armored: try Fixtures.encrypted(.init(type: "ed25519", cipher: "aes256-ctr", rounds: 16)))
+        parts.bcryptRounds = rounds
+        let keyPath = directory.path("key-\(rounds)")
+        try parts.armored().write(to: URL(fileURLWithPath: keyPath))
+        return keyPath
+    }
+
+    @Test func keyDerivationWorkCountsEveryOutputBlock() throws {
+        func work(_ cipher: String, rounds: Int) throws -> Int {
+            let file = try Fixtures.encrypted(.init(type: "ed25519", cipher: cipher, rounds: rounds))
+            return try OpenSSHPrivateKeyFile.parseEnvelope(file).keyDerivationBlockRounds
+        }
+        #expect(try work("aes128-ctr", rounds: 16) == 16)
+        #expect(try work("aes256-ctr", rounds: 32) == 64)
+        #expect(try work("chacha20-poly1305@openssh.com", rounds: 24) == 48)
+        #expect(try OpenSSHPrivateKeyFile.parseEnvelope(try Fixtures.unencrypted("ed25519")).keyDerivationBlockRounds == 0)
+    }
+
+    @Test func unlockingASlowKeyIsReportedBeforeTheKeyDerivation() async throws {
+        let directory = try TemporaryDirectory()
+        defer { directory.remove() }
+        let events = EventLog()
+        let slowRounds = UInt32(SSHTunnel.slowKeyDerivationBlockRounds / 2)
+        do {
+            _ = try await SSHTunnel.loadPrivateKey(
+                atPath: try keyFile(rounds: slowRounds, in: directory), passphrase: Fixtures.passphrase,
+                pool: KeyDecodingPool(maximumAbandoned: 1), progress: { events.append($0) })
+            Issue.record("expected a wrong passphrase")
+        } catch {
+            #expect(message(of: error).contains("passphrase is wrong"), "\(error)")
+        }
+        #expect(events.all == [.unlockingKey])
+
+        events.removeAll()
+        _ = try await SSHTunnel.loadPrivateKey(
+            atPath: try path("ed25519", "aes256-ctr-a32"), passphrase: Fixtures.passphrase,
+            pool: KeyDecodingPool(maximumAbandoned: 1), progress: { events.append($0) })
+        _ = try await SSHTunnel.loadPrivateKey(
+            atPath: try path("ed25519", "unencrypted"), passphrase: nil,
+            pool: KeyDecodingPool(maximumAbandoned: 1), progress: { events.append($0) })
+        #expect(events.all.isEmpty)
+    }
+
+    /// A connection attempt cancelled during a long key derivation returns
+    /// at once; the derivation finishes on its own thread.
+    @Test func cancellingDuringASlowKeyDerivationReturnsPromptly() async throws {
+        let directory = try TemporaryDirectory()
+        defer { directory.remove() }
+        let keyPath = try keyFile(rounds: UInt32(SSHTunnel.slowKeyDerivationBlockRounds / 2), in: directory)
+        let pool = KeyDecodingPool(maximumAbandoned: 1)
+        let unlocking = DispatchSemaphore(value: 0)
+        let task = Task {
+            try await SSHTunnel.loadPrivateKey(
+                atPath: keyPath, passphrase: Fixtures.passphrase, pool: pool, progress: { _ in unlocking.signal() })
+        }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                _ = unlocking.wait(timeout: .now() + 10)
+                continuation.resume()
+            }
+        }
+        let clock = ContinuousClock()
+        let cancelled = clock.now
+        task.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        // The derivation itself takes about a second in an optimised build.
+        #expect(clock.now - cancelled < .milliseconds(500))
+    }
+
+    /// Neither a key derivation in progress nor a pool that refuses new
+    /// ones delays a key that needs none.
+    @Test func keysWithoutAKeyDerivationLoadWhileOthersRun() async throws {
+        let pool = KeyDecodingPool(maximumAbandoned: 1)
+        let running = BlockedJob()
+        let runningTask = Task { try await pool.runKeyDerivation { running.run(returning: 1) } }
+        await running.waitUntilStarted()
+        let abandoned = BlockedJob()
+        let abandonedTask = Task { try await pool.runKeyDerivation { abandoned.run(returning: 2) } }
+        await abandoned.waitUntilStarted()
+        abandonedTask.cancel()
+        _ = try? await abandonedTask.value
+
+        let clock = ContinuousClock()
+        let started = clock.now
+        for (type, name) in [("ed25519", "unencrypted"), ("pem", "rsa-pkcs1"), ("pem", "rsa-pkcs1-encrypted")] {
+            _ = try await SSHTunnel.loadPrivateKey(atPath: try path(type, name), passphrase: Fixtures.passphrase, pool: pool)
+        }
+        #expect(clock.now - started < .seconds(5))
+
+        do {
+            _ = try await SSHTunnel.loadPrivateKey(
+                atPath: try path("ed25519", "aes256-ctr-a16"), passphrase: Fixtures.passphrase, pool: pool)
+            Issue.record("expected the key derivation to be refused")
+        } catch {
+            #expect(message(of: error).contains("still unlocking"), "\(error)")
+        }
+
+        running.release()
+        abandoned.release()
+        #expect(try await runningTask.value == 1)
+    }
+
     // MARK: Password auth
 
     @Test func passwordIsUsedWhenNoKeyIsConfigured() async throws {
@@ -289,6 +398,22 @@ struct SSHKeyAuthTests {
         } catch {
             #expect(message(of: error).contains("missing password or private key"))
         }
+    }
+}
+
+/// Progress events, in the order they arrived.
+final class EventLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [SSHTunnelProgress] = []
+
+    var all: [SSHTunnelProgress] { lock.withLock { events } }
+
+    func append(_ event: SSHTunnelProgress) {
+        lock.withLock { events.append(event) }
+    }
+
+    func removeAll() {
+        lock.withLock { events.removeAll() }
     }
 }
 

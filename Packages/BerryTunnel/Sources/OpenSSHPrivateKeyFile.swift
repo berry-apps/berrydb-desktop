@@ -44,6 +44,14 @@ enum OpenSSHPrivateKeyFile {
         /// cipher is "none".
         let privateSection: SecretBytes
         let tag: [UInt8]
+
+        /// The work the bcrypt KDF does for this file, in rounds times
+        /// 32-byte output blocks: bcrypt_pbkdf runs every round once for each
+        /// block of the cipher's key and IV. Zero for an unencrypted file.
+        var keyDerivationBlockRounds: Int {
+            guard case .bcrypt(_, let rounds) = kdf else { return 0 }
+            return Int(rounds) * ((cipher.keyLength + cipher.ivLength + 31) / 32)
+        }
     }
 
     /// A public key from the header, compared with the decrypted key.
@@ -80,7 +88,12 @@ enum OpenSSHPrivateKeyFile {
     // MARK: Decoding
 
     static func decode(_ contents: Data, passphrase: String?) throws -> SSHPrivateKey {
-        let envelope = try parseEnvelope(contents)
+        try decode(try parseEnvelope(contents), passphrase: passphrase)
+    }
+
+    /// Derives the key from the passphrase, when the file is encrypted, and
+    /// decodes the private section. Only the derivation takes long.
+    static func decode(_ envelope: Envelope, passphrase: String?) throws -> SSHPrivateKey {
         let plaintext: SecretBytes
         switch envelope.kdf {
         case .none:
