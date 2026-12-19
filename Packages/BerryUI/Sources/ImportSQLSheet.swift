@@ -226,8 +226,9 @@ public struct ImportSQLSheet: View {
 
     /// Runs the script at `fileURL` one statement at a time on the session's
     /// connection, inside a transaction only when the options resolved for
-    /// the session's driver ask for one. `report` gets the result so far
-    /// every 50 statements and after each failure, for the sheet's progress.
+    /// the session's driver ask for one. `report` gets the result so far,
+    /// for the sheet's progress: every 50 statements, after each failure,
+    /// and once the script has run, before the COMMIT or ROLLBACK.
     @MainActor
     static func importDirectly(
         from fileURL: URL,
@@ -285,18 +286,41 @@ public struct ImportSQLSheet: View {
         for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
     }
 
-    private func runCLIImport(fileURL: URL, executable: CLIExecutable, exeURL: URL, scriptOptions: CLIScriptOptions) async throws {
+    /// The client run that imports `fileURL` into `session`, and the
+    /// script options it runs with: `requested` resolved for the session's
+    /// driver, so a driver without transactions is never asked for one.
+    nonisolated static func cliImport(
+        of fileURL: URL,
+        into session: Session,
+        executable: CLIExecutable,
+        mysqlClient: MySQLClientFlavor?,
+        options requested: ImportSQLOptions,
+        inheritedEnvironment: [String: String]
+    ) throws -> (invocation: CLIInvocation, scriptOptions: CLIScriptOptions) {
+        let scriptOptions = requested.resolved(for: session.capabilities).cliScriptOptions
+        let invocation = try session.cliInvocation(
+            for: executable,
+            fileURL: fileURL,
+            mysqlClient: mysqlClient,
+            inheritedEnvironment: inheritedEnvironment,
+            scriptOptions: scriptOptions
+        )
+        return (invocation, scriptOptions)
+    }
+
+    private func runCLIImport(fileURL: URL, executable: CLIExecutable, exeURL: URL, options: ImportSQLOptions) async throws {
         let session = session
         try await Task.detached {
             // Off the main actor: exporting the keychain's roots reads every
             // trusted certificate, and identifying the mysql client runs it.
             let mysqlClient = executable == .mysql ? try MySQLClientFlavor.detect(executable: exeURL) : nil
-            let invocation = try session.cliInvocation(
-                for: executable,
-                fileURL: fileURL,
+            let (invocation, scriptOptions) = try Self.cliImport(
+                of: fileURL,
+                into: session,
+                executable: executable,
                 mysqlClient: mysqlClient,
-                inheritedEnvironment: ProcessInfo.processInfo.environment,
-                scriptOptions: scriptOptions
+                options: options,
+                inheritedEnvironment: ProcessInfo.processInfo.environment
             )
             defer { invocation.removeTemporaryFiles() }
             let process = Process()
@@ -380,10 +404,7 @@ public struct ImportSQLSheet: View {
                     progressMessage = String(format: L("Importing via %@…"), cliExe.binaryName)
                 }
                 do {
-                    try await runCLIImport(
-                        fileURL: fileURL, executable: cliExe, exeURL: exeURL,
-                        scriptOptions: importOptions.cliScriptOptions
-                    )
+                    try await runCLIImport(fileURL: fileURL, executable: cliExe, exeURL: exeURL, options: importOptions)
                     await MainActor.run {
                         executedCount = 1
                         progressMessage = nil

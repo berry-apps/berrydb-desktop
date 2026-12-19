@@ -92,33 +92,63 @@ struct ImportSQLSheetTests {
         #expect(result.executed == 2)
     }
 
-    @Test("A failed statement rolls back a wrapped direct import on a driver with transactions")
+    @Test(
+        "A failed statement rolls back a wrapped direct import on a driver with transactions",
+        arguments: [true, false]
+    )
     @MainActor
-    func directImportRollsBackWithTheCapability() async throws {
-        let script = try ImportScriptFile("INSERT INTO t VALUES (1);\nINSERT INTO missing VALUES (2);")
+    func directImportRollsBackWithTheCapability(stopOnError: Bool) async throws {
+        let script = try ImportScriptFile("INSERT INTO t VALUES (1);\nINSERT INTO missing VALUES (2);\nINSERT INTO t VALUES (3);")
         defer { script.remove() }
         let (session, connection) = recordedSession(transactions: true)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
-        let options = ImportSQLOptions(stopOnError: true, wrapInTransaction: true)
+        let options = ImportSQLOptions(stopOnError: stopOnError, wrapInTransaction: true)
         let result = await ImportSQLSheet.importDirectly(from: script.url, on: session, options: options, report: { _ in })
 
-        #expect(connection.statements == [
-            session.dialect.beginTransactionSQL(), "INSERT INTO t VALUES (1)", "INSERT INTO missing VALUES (2)", "ROLLBACK;",
-        ])
-        #expect(result.stoppedOnError)
+        let ran = stopOnError
+            ? ["INSERT INTO t VALUES (1)", "INSERT INTO missing VALUES (2)"]
+            : ["INSERT INTO t VALUES (1)", "INSERT INTO missing VALUES (2)", "INSERT INTO t VALUES (3)"]
+        #expect(connection.statements == [session.dialect.beginTransactionSQL()] + ran + ["ROLLBACK;"])
+        #expect(result.stoppedOnError == stopOnError)
+        #expect(result.failed == 1)
         #expect(!result.succeeded)
+    }
+
+    @Test(
+        "A command-line import asks psql for a single transaction only where the driver supports transactions",
+        arguments: [true, false]
+    )
+    func cliImportFollowsTheTransactionCapability(transactions: Bool) throws {
+        let config = ConnectionConfig(
+            driver: .postgres, name: "pg", host: "db.example", port: 5432,
+            username: "app", database: "appdb", tlsMode: .disable
+        )
+        let (session, _) = recordedSession(transactions: transactions, config: config)
+        let options = ImportSQLOptions(stopOnError: false, useCLIIfAvailable: true, wrapInTransaction: true)
+
+        let (invocation, scriptOptions) = try ImportSQLSheet.cliImport(
+            of: URL(fileURLWithPath: "/tmp/dump.sql"), into: session, executable: .psql, mysqlClient: nil,
+            options: options, inheritedEnvironment: [:]
+        )
+        defer { invocation.removeTemporaryFiles() }
+
+        #expect(scriptOptions == CLIScriptOptions(stopOnError: false, singleTransaction: transactions))
+        #expect(invocation.arguments.contains("--single-transaction") == transactions)
     }
 
     /// A session whose connection records every statement and fails the
     /// ones that name the table `missing`.
-    private func recordedSession(transactions: Bool) -> (Session, RecordedConnection) {
+    private func recordedSession(
+        transactions: Bool,
+        config: ConnectionConfig = ConnectionConfig(driver: .sqlite, name: "recorded")
+    ) -> (Session, RecordedConnection) {
         let connection = RecordedConnection(matching: .contains, replies: [
             .fails("missing", with: DriverError.queryFailed(message: "no such table: missing", code: nil)),
         ])
         let session = Session(
             id: UUID(), profileID: nil, isProduction: false,
-            config: ConnectionConfig(driver: .sqlite, name: "recorded"),
+            config: config,
             connection: connection, capabilities: Capabilities(transactions: transactions), dialect: TestSQLDialect(),
             driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
         )
