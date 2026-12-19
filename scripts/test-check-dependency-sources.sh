@@ -497,8 +497,8 @@ set -e
     || fail "the check fails when Ruby is missing" "exit=$CODE out: $OUT"
 
 D="$(make_sandbox)"
-edit_json "$D/deploy/upstreams.json" "d['github_actions'].append({'repository': 'actions/setup-python', 'owner': 'actions', 'upstream': 'https://github.com/actions/setup-python', 'pin': 'x'})"
-expect_fail "an upstreams.json action no workflow uses fails" "$D" "actions/setup-python"
+edit_json "$D/deploy/upstreams.json" "d['github_actions'].append({'repository': 'actions/setup-go', 'owner': 'actions', 'upstream': 'https://github.com/actions/setup-go', 'pin': 'x'})"
+expect_fail "an upstreams.json action no workflow uses fails" "$D" "'actions/setup-go', which no workflow uses"
 
 # --- --verify-remote: each pinned SHA is the commit its tag names upstream ------
 
@@ -526,13 +526,20 @@ CHECKOUT_SHA=3d3c42e5aac5ba805825da76410c181273ba90b1
 OTHER_SHA="$(printf 'e%.0s' $(seq 40))"
 TAG_OBJECT_SHA="$(printf 'f%.0s' $(seq 40))"
 # The tags the repository's workflows name, each a lightweight tag on the
-# pinned commit.
-write_refs() { # write_refs <file> [extra lines]
-    {
-        echo "https://github.com/actions/checkout $CHECKOUT_SHA refs/tags/v7.0.1"
-        echo "https://github.com/actions/cache 0057852bfaa89a56745cba8c7296529d2fc39830 refs/tags/v4.3.0"
-        echo "https://github.com/actions/upload-artifact cf430e030ddbb5b0abf93d22962f4752f3646cd9 refs/tags/v7.0.2"
-    } > "$1"
+# pinned commit. Read from the workflows, so a newly pinned action is covered.
+write_refs() { # write_refs <file>
+    python3 -I - "$ROOT"/.github/workflows/*.yml > "$1" <<'PY'
+import re, sys
+refs = set()
+for path in sys.argv[1:]:
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            match = re.match(r"\s*(?:-\s+)?uses:\s*([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)(?:/\S*)?@([0-9a-f]{40})\s+#\s*(\S+)\s*$", line)
+            if match:
+                owner, repo, sha, tag = match.groups()
+                refs.add(f"https://github.com/{owner}/{repo} {sha} refs/tags/{tag}")
+print("\n".join(sorted(refs)))
+PY
 }
 
 run_remote() { # run_remote <root> <refs file> [env assignments...]; sets OUT, CODE
@@ -549,7 +556,8 @@ write_refs "$TMP/refs"
 run_remote "$D" "$TMP/refs"
 [ "$CODE" -eq 0 ] && pass "--verify-remote passes when each SHA is its lightweight tag's commit" \
     || fail "--verify-remote passes when each SHA is its lightweight tag's commit" "exit=$CODE out: $OUT"
-[ "$(wc -l < "$TMP/git-calls" | tr -d ' ')" = 3 ] \
+TAGS="$(cut -d' ' -f1,3 "$TMP/refs" | sort -u | wc -l | tr -d ' ')"
+[ "$TAGS" -gt 1 ] && [ "$(wc -l < "$TMP/git-calls" | tr -d ' ')" = "$TAGS" ] \
     && pass "--verify-remote asks once per action and tag" \
     || fail "--verify-remote asks once per action and tag" "$(cat "$TMP/git-calls")"
 grep -qxF 'git ls-remote https://github.com/actions/checkout refs/tags/v7.0.1 refs/tags/v7.0.1^{}' "$TMP/git-calls" \
