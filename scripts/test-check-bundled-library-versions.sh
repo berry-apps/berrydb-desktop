@@ -92,6 +92,19 @@ for expected in "openssl 4.1.1" "lz4 1.11.1" "zstd 1.6.0" "OpenSSL 4.1.1 1 Dec 2
         && pass "the log records '$expected'" || fail "the log records '$expected'" "$OUT"
 done
 
+# Each embedded file's SHA-256 and LC_UUID go into the log, so a release log
+# identifies the exact libssl as well as the libcrypto beside it.
+R="$(make_repo)"
+run_check "$R"
+for lib in libssl.4.dylib libcrypto.4.dylib liblz4.1.dylib libzstd.1.dylib; do
+    file="$R/dist/BerryDB.app/Contents/Frameworks/$lib"
+    sha="$(shasum -a 256 "$file" | cut -d' ' -f1)"
+    uuid="$(otool -l "$file" | awk '/cmd LC_UUID/ { u = 1; next } u && /uuid/ { print $2; exit }')"
+    [[ "$OUT" == *"sha256: $sha"* && "$OUT" == *"uuid: $uuid"* ]] \
+        && pass "the log records the SHA-256 and LC_UUID of $lib" \
+        || fail "the log records the SHA-256 and LC_UUID of $lib" "sha=$sha uuid=$uuid out: $OUT"
+done
+
 R="$(make_repo)"
 rm "$R"/dist/BerryDB.app/Contents/Frameworks/*.dylib "$R"/deploy/*-version.txt
 run_check "$R"
@@ -135,7 +148,7 @@ expect_fail "libssl without libcrypto fails" "$R" "libcrypto"
 
 R="$(make_repo)"
 build_lib "$R/dist/BerryDB.app/Contents/Frameworks/libssl.4.dylib" 3.0.0
-expect_fail "a libssl from another OpenSSL build than libcrypto fails" "$R" "libssl.4.dylib"
+expect_fail "a libssl from another OpenSSL major release than libcrypto fails" "$R" "libssl.4.dylib"
 
 R="$(make_repo)"
 rm "$R/deploy/lz4-version.txt"

@@ -249,7 +249,7 @@
       "upstream": "https://github.com/openssl/openssl",
       "owner": "openssl",
       "source": "Homebrew formula openssl@4: the copy FreeTDS's libsybdb links, which scripts/build-pg-tools.sh also builds libpq against.",
-      "pin": "deploy/openssl-version.txt, compared with the version string in the embedded libcrypto by scripts/check-bundled-library-versions.sh.",
+      "pin": "deploy/openssl-version.txt, compared with the version string in the embedded libcrypto by scripts/check-bundled-library-versions.sh, which also logs the SHA-256 and LC_UUID of libssl and libcrypto. libssl has no version string; scripts/make_app.sh fails unless it is copied from the same OpenSSL directory as libcrypto (scripts/check-embed-source.sh).",
       "pin_files": [
         "deploy/openssl-version.txt"
       ]

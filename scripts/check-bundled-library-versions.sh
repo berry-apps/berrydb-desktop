@@ -13,8 +13,14 @@
 # The version is read from the embedded file itself, never from Homebrew:
 #   OpenSSL  the "OpenSSL <version> <date>" string libcrypto compiles in. Its
 #            dylib version is only the major (4.0.0 for every OpenSSL 4.x).
-#            libssl carries no version string, so it must have the same dylib
-#            version as libcrypto, or the two come from different builds.
+#            libssl carries no version string. Its dylib version must equal
+#            libcrypto's, which detects only a libssl from another major
+#            release: a libssl 4.0.x beside a libcrypto 4.1.1 passes here.
+#            What ties libssl to libcrypto's release is scripts/make_app.sh,
+#            which fails unless both are copied from the same OpenSSL
+#            directory (scripts/check-embed-source.sh).
+# For each embedded file the log also records its SHA-256 and LC_UUID, which
+# identify the exact build when a version number does not.
 #   LZ4/Zstd the dylib's current version, which both projects set to the full
 #            release number, and which must also appear as the version string
 #            the library compiles in (LZ4_versionString, ZSTD_versionString).
@@ -56,11 +62,13 @@ dylib_version() {
     otool -l "$1" | awk '/cmd LC_ID_DYLIB/ { id = 1; next } id && /current version/ { print $3; exit }'
 }
 
-# Prints the library's load commands as otool -L shows them: its own install
-# name and versions first, then what it links.
+# Prints the library's load commands as otool -L shows them (its own install
+# name and versions first, then what it links), its SHA-256 and its LC_UUID.
 record() { # record <label> <file>
     echo "==> $1: ${2#"$APP"/}"
     otool -L "$2" | tail -n +2
+    echo "    sha256: $(shasum -a 256 "$2" | cut -d' ' -f1)"
+    echo "    uuid: $(otool -l "$2" | awk '/cmd LC_UUID/ { u = 1; next } u && /uuid/ { print $2; exit }')"
 }
 
 compare() { # compare <pin name> <label> <embedded version>
@@ -98,7 +106,7 @@ else
         if [ "$(count "$SSL")" = 1 ]; then
             record OpenSSL "$SSL"
             [ "$(dylib_version "$SSL")" = "$(dylib_version "$CRYPTO")" ] \
-                || problem "${SSL#"$APP"/} has dylib version $(dylib_version "$SSL") and ${CRYPTO#"$APP"/} $(dylib_version "$CRYPTO"); they come from different OpenSSL builds"
+                || problem "${SSL#"$APP"/} has dylib version $(dylib_version "$SSL") and ${CRYPTO#"$APP"/} $(dylib_version "$CRYPTO"); they come from different OpenSSL major releases"
         fi
     fi
 fi
