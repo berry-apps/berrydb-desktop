@@ -24,7 +24,8 @@ Developer ID build and once for the Mac App Store build.
 
   Use `/usr/bin/log`: in zsh, a plain `log` can resolve to a shell builtin.
   The stream also shows other processes; a denial naming BerryDB, psql,
-  pg_restore, berrydb-mcp, sqlite3, Autoupdate, Updater, env, node or
+  pg_restore, berrydb-mcp, berrydb-ssh-supervisor, ssh, ssh-agent,
+  ssh-add, sqlite3, Autoupdate, Updater, env, node or
   python is a failure. A quiet log is not proof of success: a sandboxed test
   app was denied its SQLite side files with nothing printed in this stream.
   The expected result of each item decides.
@@ -47,6 +48,7 @@ Install it from the DMG by dragging it into Applications.
 | 9 | Open the SQLite connection the unsandboxed build saved (its bookmark was made outside the sandbox). | It opens without asking for the file again. |
 | 10 | Quit, rename that SQLite file in the Finder, reopen the connection. | It opens the renamed file. The profile shows the new path. A sealed MCP live-read grant on it shows as needing to be saved again. |
 | 11 | SSH tunnel with each of these keys: an unencrypted OpenSSH key; an Ed25519 key with a passphrase from `ssh-keygen -t ed25519` 10.6 or later (32 bcrypt rounds by default); an ECDSA key with a passphrase from `ssh-keygen -t ecdsa`; an encrypted PEM key. Then one of the passphrase-protected keys with a wrong passphrase. | Each key connects through the tunnel. The wrong passphrase reports "The key passphrase is wrong." |
+| 11a | SSH tunnel with an RSA key (a passphrase-protected OpenSSH key, then an encrypted PEM key) to a new bastion, once more to the same bastion, and to a server that offers only an RSA host key. While a tunnel is open, `ps -o pid,ppid,command -U "$USER" | grep -e berrydb-ssh -e ssh-agent -e "ssh -N"`; then quit the app; then reopen it, connect, and `kill -9` the app. | Each connects. While connected, ps lists the supervisor, one ssh-agent and one ssh. After a quit, and within a few seconds of the kill, none of them remains. |
 | 12 | TLS with a CA certificate, then with a client certificate and key. | Both connect. |
 | 13 | Import a CSV file. Import a SQL file with "use the command-line client" on, then off. | All three imports complete. With the toggle on, the bundled or system client runs without a denial. |
 | 14 | Restore a PostgreSQL dump (custom format, and one compressed with lz4 or zstd). | The bundled `pg_restore` runs and the restore completes. |

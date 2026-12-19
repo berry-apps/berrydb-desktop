@@ -78,7 +78,7 @@ sign_app "$APP" "$SIGNING_IDENTITY"
 
 # verify_app checks every Mach-O it finds, so a helper missing from the
 # bundle would pass it unnoticed; each one the release ships is required here.
-for helper in berrydb-mcp psql pg_restore; do
+for helper in berrydb-mcp berrydb-ssh-supervisor psql pg_restore; do
   [ -f "$APP/Contents/Helpers/$helper" ] \
     || { echo "✗ Contents/Helpers/$helper is missing from the bundle" >&2; exit 1; }
 done

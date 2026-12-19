@@ -28,8 +28,9 @@ else
     # Only the versions Package.resolved pins (see check-resolved-pins.sh).
     bash "$(dirname "$0")/check-resolved-pins.sh"
     swift build -c "$CONFIG" --product BerryApp
-    # make_app.sh requires the helper; --product above builds only the app.
+    # make_app.sh requires the helpers; --product above builds only the app.
     swift build -c "$CONFIG" --product berrydb-mcp
+    swift build -c "$CONFIG" --product berrydb-ssh-supervisor
     sh scripts/make_app.sh "$CONFIG"
 fi
 
@@ -70,6 +71,23 @@ else
         | grep -v -e '^/usr/lib/' -e '^/System/Library/' || true)
     for dep in $HELPER_FOREIGN; do
         HELPER_FAIL="$HELPER_FAIL
+  links $dep"
+    done
+fi
+
+# --- Bundled berrydb-ssh-supervisor helper ---
+# Tunnels that sign in with an RSA key run /usr/bin/ssh under it. Without it
+# they fall back to the in-process SSH client, which cannot use a server that
+# offers only an RSA host key. It runs in the App Sandbox, inherited from the
+# app, and is held to the same rule as berrydb-mcp: system libraries only.
+SSH_SUPERVISOR="$APP/Contents/Helpers/berrydb-ssh-supervisor"
+SSH_SUPERVISOR_FAIL=""
+if [ ! -f "$SSH_SUPERVISOR" ]; then
+    SSH_SUPERVISOR_FAIL="  missing: Contents/Helpers/berrydb-ssh-supervisor"
+else
+    for dep in $(otool -L "$SSH_SUPERVISOR" | tail -n +2 | awk '{print $1}' \
+        | grep -v -e '^/usr/lib/' -e '^/System/Library/' || true); do
+        SSH_SUPERVISOR_FAIL="$SSH_SUPERVISOR_FAIL
   links $dep"
     done
 fi
@@ -165,6 +183,12 @@ fi
 if [ -n "$HELPER_FAIL" ]; then
     echo "FAIL: the berrydb-mcp helper is missing or would not run on a user's Mac:" >&2
     printf '%s\n' "$HELPER_FAIL" | sed '/^$/d' >&2
+    FAIL=1
+fi
+
+if [ -n "$SSH_SUPERVISOR_FAIL" ]; then
+    echo "FAIL: the berrydb-ssh-supervisor helper is missing or would not run on a user's Mac:" >&2
+    printf '%s\n' "$SSH_SUPERVISOR_FAIL" | sed '/^$/d' >&2
     FAIL=1
 fi
 

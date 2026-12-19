@@ -73,7 +73,8 @@ mkdir -p "$scratch/$config"
 echo app > "$scratch/$config/BerryApp"
 version="${FAKE_HELPER_VERSION:-$(plutil -extract CFBundleShortVersionString raw -o - "${BERRYDB_HELPER_INFO_PLIST:-/nonexistent}" 2>/dev/null || echo dev)}"
 printf '"CFBundleShortVersionString" = "%s";\n' "$version" > "$scratch/$config/berrydb-mcp"
-chmod +x "$scratch/$config/BerryApp" "$scratch/$config/berrydb-mcp"
+echo supervisor > "$scratch/$config/berrydb-ssh-supervisor"
+chmod +x "$scratch/$config/BerryApp" "$scratch/$config/berrydb-mcp" "$scratch/$config/berrydb-ssh-supervisor"
 STUB
 
   # codesign: a signing call remembers which entitlements file each path was
@@ -201,6 +202,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Frameworks"
 cp "$B/BerryApp" "$APP/Contents/MacOS/BerryDB"
 cp "$B/berrydb-mcp" "$APP/Contents/Helpers/berrydb-mcp"
+cp "$B/berrydb-ssh-supervisor" "$APP/Contents/Helpers/berrydb-ssh-supervisor"
 echo tool > "$APP/Contents/Helpers/psql"
 echo tool > "$APP/Contents/Helpers/pg_restore"
 cat > "$APP/Contents/Info.plist" <<PLIST
