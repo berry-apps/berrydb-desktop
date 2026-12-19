@@ -19,9 +19,11 @@ BerryDB incorporates or links to open-source software packages under various lic
 
 ### 3. Mermaid.js
 - **License:** MIT License
-- **Copyright:** (c) 2014 - 2024 Knut Sveidqvist and Mermaid Contributors
+- **Copyright:** (c) 2014 - 2022 Knut Sveidqvist
 - **Project URL:** [https://github.com/mermaid-js/mermaid](https://github.com/mermaid-js/mermaid)
-- **Notice:** Embedded minified asset located at `Packages/BerryUI/Sources/Resources/mermaid.min.js`.
+- **Version:** 11.17.2, the unmodified `dist/mermaid.min.js` of the npm registry tarball [`mermaid-11.17.2.tgz`](https://registry.npmjs.org/mermaid/-/mermaid-11.17.2.tgz).
+- **Notice:** Embedded minified asset located at `Packages/BerryUI/Sources/Resources/mermaid.min.js`. The file bundles libraries whose license notices it retains at its end, among them DOMPurify 3.4.12 (Apache-2.0 or MPL-2.0), Lodash (MIT) and Cytoscape (MIT).
+- **Pinned version:** the version, source URL, registry integrity value and SHA-256 digest are recorded in [`Packages/BerryUI/Sources/Resources/mermaid-version.txt`](Packages/BerryUI/Sources/Resources/mermaid-version.txt). `MermaidVendoredScriptTests` fails if the bundled file does not match that record or the recorded version is older than the first release that fixes every published Mermaid advisory.
 
 ### 4. GRDB.swift
 - **License:** MIT License
