@@ -10,6 +10,13 @@ import NIOSSH
 struct CitadelTransportEngine: SSHTransportEngine {
     /// Citadel asks the server for the target in each direct-tcpip channel
     /// open, so the target is kept for `openChannel` and not used here.
+    ///
+    /// `hop.keepAlive` is ignored: the swift-nio-ssh this engine runs on
+    /// (Wellz26/swift-nio-ssh 0.3.8, revision 053c2aaa) can send no global
+    /// request other than tcpip-forward (`NIOSSHHandler.sendTCPForwardingRequest`;
+    /// `sendGlobalRequestMessage` is internal), so it cannot send
+    /// keepalive@openssh.com. A dropped connection is still reported through
+    /// `onDisconnect` once TCP or the server ends it.
     func connect(to hop: SSHHop, forwardingTo target: SSHForwardTarget) async throws -> any SSHTransport {
         let validator = TOFUHostKeyValidator(store: hop.knownHosts, host: hop.host, port: hop.port)
         let authentication = try Self.authenticationMethod(username: hop.username, credential: hop.credential)
@@ -58,13 +65,25 @@ struct CitadelTransportEngine: SSHTransportEngine {
 final class CitadelTransport: SSHTransport {
     private let client: SSHClient
     private let target: SSHForwardTarget
+    private let disconnect = DisconnectSignal()
 
     init(client: SSHClient, target: SSHForwardTarget) {
         self.client = client
         self.target = target
+        // SSHClient holds one disconnect handler and calls it when its
+        // session channel closes, `close()` included (`SSHClient.onClose` at
+        // the pinned revision aef7eebf). A connection that ended before the
+        // handler was set never calls it, so the state is checked after.
+        let disconnect = disconnect
+        client.onDisconnect { disconnect.fire() }
+        if !client.isConnected { disconnect.fire() }
     }
 
     var isConnected: Bool { client.isConnected }
+
+    func onDisconnect(_ handler: @escaping @Sendable () -> Void) {
+        disconnect.observe(handler)
+    }
 
     func openChannel(initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws {
         let originator = try SocketAddress(ipAddress: "127.0.0.1", port: 0)

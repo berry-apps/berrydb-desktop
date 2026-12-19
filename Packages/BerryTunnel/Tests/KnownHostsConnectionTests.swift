@@ -9,7 +9,7 @@ import Testing
 /// `Tests/docker/compose.yml`). The bastion keeps its host keys on a tmpfs, so
 /// every container start has new ones; each test learns the current key
 /// through a first connect instead of hard-coding it.
-@Suite("KnownHosts over a real SSH connection", .enabled(if: TestServer.ssh != nil))
+@Suite("KnownHosts over a real SSH connection", .enabled(if: TestServer.ssh != nil), .timeLimit(.minutes(1)))
 struct KnownHostsConnectionTests {
     private var server: TestServer { TestServer.ssh! }
 
@@ -19,12 +19,16 @@ struct KnownHostsConnectionTests {
 
     /// Opening the tunnel runs the handshake and authentication; no forwarded
     /// connection is made, so the target is never contacted. The transport
-    /// reports the connection up until the tunnel closes it.
+    /// reports the connection up until the tunnel closes it, and then
+    /// signals the disconnect.
     private func connect(_ store: KnownHostsStore) async throws {
         let tunnel = try await SSHTunnel.open(config, targetHost: "127.0.0.1", targetPort: 9, knownHosts: store)
         #expect(tunnel.transport.isConnected)
         await tunnel.close()
         #expect(!tunnel.transport.isConnected)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            tunnel.transport.onDisconnect { continuation.resume() }
+        }
     }
 
     private func temporaryURL() -> URL {

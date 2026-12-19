@@ -1,4 +1,5 @@
 import BerryDriverKit
+import NIOConcurrencyHelpers
 import NIOCore
 
 /// How the tunnel signs in to an SSH server. A key is decoded in this
@@ -9,6 +10,17 @@ enum SSHCredential: Sendable {
     case privateKey(SSHPrivateKey)
 }
 
+/// How often an engine asks the server whether it is still there, and how
+/// many unanswered asks end the connection: `ServerAliveInterval` and
+/// `ServerAliveCountMax` in ssh_config(5), or keepalive@openssh.com
+/// requests in an in-process engine. An engine that cannot send them
+/// ignores the setting; the Citadel engine is one. A connection that ends
+/// this way is reported through `SSHTransport.onDisconnect`.
+struct SSHKeepAlive: Sendable, Equatable {
+    let interval: Duration
+    let maxMissed: Int
+}
+
 /// The SSH server a transport connects to, with what it signs in with and
 /// the store that pins the server's host key.
 struct SSHHop: Sendable {
@@ -17,6 +29,9 @@ struct SSHHop: Sendable {
     let username: String
     let credential: SSHCredential
     let knownHosts: KnownHostsStore
+    /// nil leaves liveness to TCP and the server, which is what every
+    /// connection does today.
+    var keepAlive: SSHKeepAlive? = nil
 }
 
 /// The host and port behind the hop that every channel of a transport
@@ -58,6 +73,12 @@ protocol SSHTransport: AnyObject, Sendable {
     /// the server.
     var isConnected: Bool { get }
 
+    /// Runs `handler` once when the connection ends for any reason: the
+    /// server or the network dropping it, missed keepalives, or `close()`.
+    /// A handler added after the end runs at once. An engine that runs
+    /// another program reports that program exiting here.
+    func onDisconnect(_ handler: @escaping @Sendable () -> Void)
+
     func close() async
 }
 
@@ -68,6 +89,30 @@ protocol SSHTransportEngine: Sendable {
     /// `sshHostKeyChanged` when the key differs from the pinned one,
     /// `connectionFailed` otherwise.
     func connect(to hop: SSHHop, forwardingTo target: SSHForwardTarget) async throws -> any SSHTransport
+}
+
+/// Runs each handler once when a connection ends, handlers added after the
+/// end included, however many times the end is reported.
+final class DisconnectSignal: Sendable {
+    private let state = NIOLockedValueBox((ended: false, handlers: [@Sendable () -> Void]()))
+
+    func observe(_ handler: @escaping @Sendable () -> Void) {
+        let ended = state.withLockedValue { state in
+            if !state.ended { state.handlers.append(handler) }
+            return state.ended
+        }
+        if ended { handler() }
+    }
+
+    func fire() {
+        let handlers = state.withLockedValue { state -> [@Sendable () -> Void] in
+            guard !state.ended else { return [] }
+            state.ended = true
+            defer { state.handlers = [] }
+            return state.handlers
+        }
+        for handler in handlers { handler() }
+    }
 }
 
 /// Chooses the engine for a hop. Every hop runs on the Citadel engine.

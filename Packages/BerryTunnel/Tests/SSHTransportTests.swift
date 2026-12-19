@@ -15,6 +15,7 @@ private final class LocalEndpointTransport: SSHTransport, @unchecked Sendable {
     let endpointPort: Int
     let failsToOpen: Bool
     private let state = NIOLockedValueBox((closes: 0, connected: true, opens: 0))
+    private let disconnect = DisconnectSignal()
 
     init(endpointPort: Int, failsToOpen: Bool = false) {
         self.endpointPort = endpointPort
@@ -34,11 +35,22 @@ private final class LocalEndpointTransport: SSHTransport, @unchecked Sendable {
             .connect(host: "127.0.0.1", port: endpointPort).get()
     }
 
+    func onDisconnect(_ handler: @escaping @Sendable () -> Void) {
+        disconnect.observe(handler)
+    }
+
+    /// The server or the network ends the connection.
+    func drop() {
+        state.withLockedValue { $0.connected = false }
+        disconnect.fire()
+    }
+
     func close() async {
         state.withLockedValue {
             $0.closes += 1
             $0.connected = false
         }
+        disconnect.fire()
     }
 }
 
@@ -46,11 +58,13 @@ private struct FakeEngine: SSHTransportEngine {
     let transport: LocalEndpointTransport?
     var error: (any Error)?
     let connects = NIOLockedValueBox([String]())
+    let keepAlives = NIOLockedValueBox([SSHKeepAlive?]())
 
     func connect(to hop: SSHHop, forwardingTo target: SSHForwardTarget) async throws -> any SSHTransport {
         connects.withLockedValue {
             $0.append("\(hop.username)@\(hop.host):\(hop.port) -> \(target.host):\(target.port)")
         }
+        keepAlives.withLockedValue { $0.append(hop.keepAlive) }
         if let error { throw error }
         return transport!
     }
@@ -217,9 +231,16 @@ private final class EndOfInputCollector: ChannelInboundHandler, @unchecked Senda
     }
 }
 
-private func hop() -> SSHHop {
+private func hop(keepAlive: SSHKeepAlive? = nil) -> SSHHop {
     SSHHop(host: "bastion.example", port: 2222, username: "deploy",
-           credential: .password("test-only-password"), knownHosts: makeIsolatedKnownHosts())
+           credential: .password("test-only-password"), knownHosts: makeIsolatedKnownHosts(),
+           keepAlive: keepAlive)
+}
+
+private final class DisconnectCounter: Sendable {
+    private let box = NIOLockedValueBox(0)
+    var value: Int { box.withLockedValue { $0 } }
+    func increment() { box.withLockedValue { $0 += 1 } }
 }
 
 @Suite("SSH transport seam", .timeLimit(.minutes(1)))
@@ -333,9 +354,13 @@ struct SSHTransportTests {
         #expect(FileManager.default.fileExists(atPath: tunnel.localSocketPath))
         #expect(tunnel.transport.isConnected)
 
+        let disconnects = DisconnectCounter()
+        tunnel.transport.onDisconnect { disconnects.increment() }
+
         await tunnel.close()
         #expect(transport.closeCount == 1)
         #expect(!tunnel.transport.isConnected)
+        #expect(disconnects.value == 1)
         #expect(!FileManager.default.fileExists(atPath: tunnel.localSocketPath))
         #expect(!FileManager.default.fileExists(atPath: (tunnel.localSocketPath as NSString).deletingLastPathComponent))
     }
@@ -350,6 +375,40 @@ struct SSHTransportTests {
             return
         }
         #expect(password == "test-only-password")
+        #expect(built.keepAlive == nil)
+    }
+
+    @Test func theHopsKeepAliveSettingReachesTheEngine() async throws {
+        let transport = LocalEndpointTransport(endpointPort: 9)
+        let engine = FakeEngine(transport: transport)
+        let keepAlive = SSHKeepAlive(interval: .seconds(15), maxMissed: 3)
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(keepAlive: keepAlive), targetHost: "db.internal", targetPort: 5432, engine: engine)
+        #expect(engine.keepAlives.withLockedValue { $0 } == [keepAlive])
+        await tunnel.close()
+    }
+
+    /// A connection the server ends tells every observer once, including
+    /// one that starts watching after the end, and reports itself down.
+    @Test func aDroppedTransportSignalsOnceAndReportsItselfDown() async throws {
+        let transport = LocalEndpointTransport(endpointPort: 9)
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(), targetHost: "db.internal", targetPort: 5432, engine: FakeEngine(transport: transport))
+        let early = DisconnectCounter()
+        tunnel.transport.onDisconnect { early.increment() }
+        #expect(early.value == 0)
+
+        transport.drop()
+        #expect(!tunnel.transport.isConnected)
+        #expect(early.value == 1)
+
+        let late = DisconnectCounter()
+        tunnel.transport.onDisconnect { late.increment() }
+        #expect(late.value == 1)
+
+        await tunnel.close()
+        #expect(early.value == 1)
+        #expect(late.value == 1)
     }
 
     @Test func everyHopRunsOnTheCitadelEngine() {

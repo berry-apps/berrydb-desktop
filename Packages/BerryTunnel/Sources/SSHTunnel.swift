@@ -74,6 +74,7 @@ public final class SSHTunnel: Sendable {
     ) async throws -> SSHTunnel {
         let transport = try await engine.connect(
             to: hop, forwardingTo: SSHForwardTarget(host: targetHost, port: targetPort))
+        transport.onDisconnect { tunnelTrace("SSH connection ended") }
 
         // Local listeners on an ephemeral port and a Unix domain socket;
         // each accepted connection gets its own forwarded channel glued to
