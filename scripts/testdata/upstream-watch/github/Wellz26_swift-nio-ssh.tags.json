@@ -1,0 +1,47 @@
+[
+ {
+  "ref": "refs/tags/0.0.1"
+ },
+ {
+  "ref": "refs/tags/0.1.0"
+ },
+ {
+  "ref": "refs/tags/0.2.0"
+ },
+ {
+  "ref": "refs/tags/0.2.1"
+ },
+ {
+  "ref": "refs/tags/0.2.3"
+ },
+ {
+  "ref": "refs/tags/0.3.0"
+ },
+ {
+  "ref": "refs/tags/0.3.1"
+ },
+ {
+  "ref": "refs/tags/0.3.2"
+ },
+ {
+  "ref": "refs/tags/0.3.3"
+ },
+ {
+  "ref": "refs/tags/0.3.4"
+ },
+ {
+  "ref": "refs/tags/0.3.5"
+ },
+ {
+  "ref": "refs/tags/0.3.6"
+ },
+ {
+  "ref": "refs/tags/0.3.7"
+ },
+ {
+  "ref": "refs/tags/0.3.8"
+ },
+ {
+  "ref": "refs/tags/0.4.0"
+ }
+]

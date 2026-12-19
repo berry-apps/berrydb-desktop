@@ -1,0 +1,142 @@
+[
+ {
+  "ghsa_id": "GHSA-rw5q-p75w-q253",
+  "cve_id": null,
+  "html_url": "https://github.com/sparkle-project/Sparkle/security/advisories/GHSA-rw5q-p75w-q253",
+  "summary": "Sandboxed host can direct the installer to install and launch an unquarantined bundle validated only against a key it supplies (sandbox escape)",
+  "severity": "high",
+  "published_at": "2026-12-08T05:26:26Z",
+  "updated_at": "2026-12-08T05:26:26Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "swift",
+     "name": "github.com/sparkle-project/Sparkle"
+    },
+    "vulnerable_version_range": "<= 2.10.1",
+    "patched_versions": "2.11.0-beta.2"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-gcjm-h3jh-p2vc",
+  "cve_id": null,
+  "html_url": "https://github.com/sparkle-project/Sparkle/security/advisories/GHSA-gcjm-h3jh-p2vc",
+  "summary": "Package install updates perform no downgrade/product check: an attacker controlling feed content can replay an older, legitimately EdDSA-signed `.pkg` as a \"new\" update and have it installed",
+  "severity": "medium",
+  "published_at": "2026-11-17T04:00:24Z",
+  "updated_at": "2026-11-17T04:00:25Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "swift",
+     "name": "github.com/sparkle-project/Sparkle"
+    },
+    "vulnerable_version_range": "All",
+    "patched_versions": "2.11 (and follow mitigations section)"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-3x7w-j75x-ppq5",
+  "cve_id": "CVE-2026-137938",
+  "html_url": "https://github.com/sparkle-project/Sparkle/security/advisories/GHSA-3x7w-j75x-ppq5",
+  "summary": "Update is validated on the resolved path but moved via the unresolved path",
+  "severity": "high",
+  "published_at": "2026-08-17T01:42:03Z",
+  "updated_at": "2026-12-12T00:28:23Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "swift",
+     "name": "Sparkle"
+    },
+    "vulnerable_version_range": "<= 2.9.5",
+    "patched_versions": "2.9.6"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-4v99-qgq9-6pxp",
+  "cve_id": "CVE-2026-137939",
+  "html_url": "https://github.com/sparkle-project/Sparkle/security/advisories/GHSA-4v99-qgq9-6pxp",
+  "summary": "Root-privileged cache cleanup follows a symlink under the console user's home",
+  "severity": "high",
+  "published_at": "2026-08-17T01:41:42Z",
+  "updated_at": "2026-12-12T00:27:09Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "swift",
+     "name": "Sparkle"
+    },
+    "vulnerable_version_range": ">= 2.2.0, <= 2.9.5",
+    "patched_versions": "2.9.6"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-gmj2-gq3j-vqmj",
+  "cve_id": "CVE-2026-115568",
+  "html_url": "https://github.com/sparkle-project/Sparkle/security/advisories/GHSA-gmj2-gq3j-vqmj",
+  "summary": "Incomplete fix of CVE-2026-47121 - the binary-diff delta sink's symlink-following isWritableFileAtPath: check suppresses the defensive removal, and bspatch opens the output without O_NOFOLLOW, so a same-path symlink item truncates a file outside the destination tree (arbitrary overwrite, root for system installs)",
+  "severity": "medium",
+  "published_at": "2026-08-02T14:07:45Z",
+  "updated_at": "2026-10-23T18:04:55Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "swift",
+     "name": "sparkle-project/Sparkle"
+    },
+    "vulnerable_version_range": "<= 2.9.4",
+    "patched_versions": "2.9.5"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-hg88-v3cw-3qrh",
+  "cve_id": "CVE-2026-47121",
+  "html_url": "https://github.com/sparkle-project/Sparkle/security/advisories/GHSA-hg88-v3cw-3qrh",
+  "summary": "Binary delta apply intermediate-symlink traversal in malicious .delta",
+  "severity": "medium",
+  "published_at": "2026-05-19T03:47:16Z",
+  "updated_at": "2026-08-15T13:33:17Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "swift",
+     "name": "github.com/sparkle-project/Sparkle"
+    },
+    "vulnerable_version_range": "<= 2.9.1",
+    "patched_versions": "2.9.2"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-g3hp-f6mg-559v",
+  "cve_id": "CVE-2026-47122",
+  "html_url": "https://github.com/sparkle-project/Sparkle/security/advisories/GHSA-g3hp-f6mg-559v",
+  "summary": "AppInstaller post-stage-1 XPC listener accepts unvalidated connections, allowing spoofed appcast item data injection.",
+  "severity": "medium",
+  "published_at": "2026-05-19T03:48:48Z",
+  "updated_at": "2026-08-15T13:33:37Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "swift",
+     "name": "github.com/sparkle-project/Sparkle"
+    },
+    "vulnerable_version_range": "<= 2.9.1",
+    "patched_versions": "2.9.2"
+   }
+  ]
+ }
+]

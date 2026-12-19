@@ -1,0 +1,162 @@
+{
+  "resolved_file": "Package.resolved",
+  "pin_files": "deploy/*-version.txt",
+  "pins": {
+    "swift-nio-ssh": {
+      "resolved": "swift-nio-ssh"
+    },
+    "citadel": {
+      "resolved": "citadel"
+    },
+    "sparkle": {
+      "resolved": "sparkle"
+    },
+    "freetds": {
+      "repo": "FreeTDS/freetds",
+      "version_file": "deploy/freetds-version.txt"
+    },
+    "postgresql": {
+      "repo": "postgres/postgres",
+      "version_file": "deploy/postgresql-version.txt"
+    },
+    "mermaid": {
+      "repo": "mermaid-js/mermaid",
+      "version_file": "deploy/mermaid-version.txt",
+      "asset": "Packages/BerryUI/Sources/Resources/mermaid.min.js"
+    },
+    "openssl": {
+      "repo": "openssl/openssl",
+      "version_file": "deploy/openssl-version.txt",
+      "version_if_file_absent": "4.1.1"
+    },
+    "lz4": {
+      "repo": "lz4/lz4",
+      "version_file": "deploy/lz4-version.txt",
+      "version_if_file_absent": "1.11.1"
+    },
+    "zstd": {
+      "repo": "meta/zstd",
+      "version_file": "deploy/zstd-version.txt",
+      "version_if_file_absent": "1.6.0"
+    },
+    "sqlite-vec": {
+      "repo": "asg017/sqlite-vec",
+      "pattern_file": "Packages/BerryStore/Sources/CSQLiteVec/include/sqlite-vec.h",
+      "pattern": "#define SQLITE_VEC_VERSION \"v([0-9]+\\.[0-9]+\\.[0-9]+)\""
+    }
+  },
+  "github": [
+    {
+      "repo": "apple/swift-nio-ssh",
+      "pin": "swift-nio-ssh",
+      "tag_pattern": "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
+      "baseline": "0.15.5",
+      "why": "Upstream of the SSH transport fork. Its advisory GHSA-998x-vgvp-xwpc never reached the global GitHub Advisory Database, and the fork takes its fixes late."
+    },
+    {
+      "repo": "Wellz26/swift-nio-ssh",
+      "pin": "swift-nio-ssh",
+      "tag_pattern": "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
+      "why": "The swift-nio-ssh fork that Citadel resolves to."
+    },
+    {
+      "repo": "orlandos-nl/Citadel",
+      "pin": "citadel",
+      "tag_pattern": "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
+      "baseline": "0.12.1",
+      "why": "Upstream of the Citadel fork; a release may carry the change the fork exists for."
+    },
+    {
+      "repo": "sparkle-project/Sparkle",
+      "pin": "sparkle",
+      "tag_pattern": "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
+      "why": "Update framework. Its advisory GHSA-rw5q-p75w-q253 never reached the global GitHub Advisory Database."
+    },
+    {
+      "repo": "FreeTDS/freetds",
+      "pin": "freetds",
+      "tag_prefix": "v",
+      "tag_pattern": "^v([0-9]+)\\.([0-9]+)(?:\\.([0-9]+))?$",
+      "why": "SQL Server client library shipped in the app. Its advisories exist only on the repository."
+    },
+    {
+      "repo": "mermaid-js/mermaid",
+      "pin": "mermaid",
+      "tag_pattern": "^(?:v|mermaid@)([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
+      "why": "Vendored diagram renderer. Releases up to 10.x are tagged v<version>, later ones mermaid@<version>."
+    },
+    {
+      "repo": "asg017/sqlite-vec",
+      "pin": "sqlite-vec",
+      "tag_prefix": "v",
+      "tag_pattern": "^v([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
+      "why": "Vendored SQLite extension."
+    },
+    {
+      "repo": "openssl/openssl",
+      "pin": "openssl",
+      "tag_prefix": "openssl-",
+      "tag_pattern": "^openssl-([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
+      "cve_records": {
+        "repo": "openssl/release-metadata",
+        "path": "secjson",
+        "product": "OpenSSL"
+      },
+      "why": "Shipped in the app as the Homebrew bottle FreeTDS links. OpenSSL publishes no GitHub advisories: its CVE records are in openssl/release-metadata, whose secjson changes deploy the vulnerabilities page of openssl-library.org. A Low severity issue is fixed in public and recorded there before the release that carries the fix, per the OpenSSL security policy."
+    },
+    {
+      "repo": "lz4/lz4",
+      "pin": "lz4",
+      "tag_prefix": "v",
+      "tag_pattern": "^v([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
+      "why": "Shipped in the app as the Homebrew bottle the PostgreSQL tools link. Its repository advisories are read here because the Homebrew version only changes once a fix is released."
+    },
+    {
+      "repo": "meta/zstd",
+      "pin": "zstd",
+      "tag_prefix": "v",
+      "tag_pattern": "^v([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
+      "why": "Shipped in the app as the Homebrew bottle the PostgreSQL tools link. Its repository advisories are read here because the Homebrew version only changes once a fix is released. The repository moved from facebook/zstd, whose API answers now redirect here."
+    },
+    {
+      "repo": "postgres/postgres",
+      "pin": "postgresql",
+      "tag_prefix": "REL_",
+      "tag_pattern": "^REL_([0-9]+)_([0-9]+)$",
+      "why": "libpq, psql and pg_restore are built from this release. The project publishes no GitHub releases, only tags."
+    }
+  ],
+  "homebrew": [
+    {
+      "formula": "freetds",
+      "pin": "freetds",
+      "why": "The release build installs Homebrew's current FreeTDS, and scripts/check-size.sh requires it to equal the pin."
+    },
+    {
+      "dependency_of": "freetds",
+      "dependency_pattern": "^openssl(@[0-9]+)?$",
+      "pin": "openssl",
+      "why": "The OpenSSL that the release build ships is the one FreeTDS links."
+    },
+    {
+      "formula": "lz4",
+      "pin": "lz4",
+      "why": "Linked by the bundled PostgreSQL tools."
+    },
+    {
+      "formula": "zstd",
+      "pin": "zstd",
+      "why": "Linked by the bundled PostgreSQL tools."
+    }
+  ],
+  "osv": {
+    "packages": [
+      {
+        "ecosystem": "npm",
+        "name": "mermaid",
+        "pin": "mermaid",
+        "why": "The vendored file is the npm package's dist/mermaid.min.js."
+      }
+    ]
+  }
+}
