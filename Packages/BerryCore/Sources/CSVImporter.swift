@@ -65,7 +65,8 @@ public enum CSVImporter {
         }
 
         let size = max(1, batchSize)
-        if useTransaction { try await run("BEGIN") }
+        let begin = dialect.beginTransactionSQL()
+        if useTransaction { try await run(begin) }
         var index = 0
         do {
             while index < records.count {
@@ -78,21 +79,26 @@ public enum CSVImporter {
         } catch {
             if useTransaction { try? await run("ROLLBACK") }
             let failedBatch = records[index..<min(index + size, records.count)]
-            let failure = await pinpoint(failedBatch, insertSQL: insertSQL, run: run, useTransaction: useTransaction, fallback: error)
+            let failure = await pinpoint(
+                failedBatch, insertSQL: insertSQL, run: run,
+                useTransaction: useTransaction, begin: begin, fallback: error
+            )
             return Result(insertedRows: 0, failure: failure)
         }
     }
 
     /// Replays a failed batch one record at a time to find the exact source
     /// line that errors; the throwaway transaction is always rolled back.
+    /// `begin` is the dialect's statement that opens that transaction.
     private static func pinpoint(
         _ batch: ArraySlice<CSVParser.Record>,
         insertSQL: (ArraySlice<CSVParser.Record>) -> String,
         run: (String) async throws -> Void,
         useTransaction: Bool,
+        begin: String,
         fallback: Error
     ) async -> Failure {
-        if useTransaction { try? await run("BEGIN") }
+        if useTransaction { try? await run(begin) }
         var found: Failure?
         for record in batch {
             do {

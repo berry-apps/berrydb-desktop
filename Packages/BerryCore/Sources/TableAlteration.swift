@@ -161,7 +161,7 @@ public struct TableAlteration {
             ) {}
         }
 
-        if useTransaction { try await run("BEGIN") }
+        if useTransaction { try await run(session.dialect.beginTransactionSQL()) }
         do {
             for sql in sqls { try await run(sql) }
             if useTransaction { try await run("COMMIT") }

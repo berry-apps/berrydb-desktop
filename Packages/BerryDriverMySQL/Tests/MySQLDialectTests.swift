@@ -12,4 +12,9 @@ struct MySQLDialectTests {
         let sql = MySQLDialect().truncateSQL(TableRef(database: "shop", name: "orders"))
         #expect(sql == "TRUNCATE TABLE `shop`.`orders`;")
     }
+
+    /// `BEGIN` opens a transaction on MySQL; the dialect keeps the default.
+    @Test func opensATransactionWithBegin() {
+        #expect(MySQLDialect().beginTransactionSQL() == "BEGIN")
+    }
 }

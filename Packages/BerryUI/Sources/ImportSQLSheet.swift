@@ -322,7 +322,7 @@ public struct ImportSQLSheet: View {
 
             do {
                 if options.wrapInTransaction {
-                    for try await _ in QueryService.execute("BEGIN;", on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
+                    for try await _ in QueryService.execute(session.dialect.beginTransactionSQL(), on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
                     transactionStarted = true
                 }
 

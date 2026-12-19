@@ -13,9 +13,11 @@ import Testing
 /// otherwise, and the log lines it prints say how.
 ///
 /// The EXPLAIN prefix is why the driver reports no EXPLAIN capability, so the
-/// app no longer sends it. A plain `BEGIN` is still what grid edits, table
+/// app no longer sends it. A plain `BEGIN` is why `SQLServerDialect` opens a
+/// transaction with `BEGIN TRANSACTION`, which grid edits, table
 /// alterations, table and login creation, CSV import and the editor's
-/// transaction toolbar send.
+/// transaction toolbar now send; `SQLServerAppTransactionTests` runs those
+/// paths on a real server.
 ///
 /// `.serialized`: FreeTDS DB-Library's error and message handlers are
 /// process-global C function pointers, the reason `SQLServerConformanceTests`
@@ -135,9 +137,11 @@ struct SQLServerReproductionTests {
         if let failure { throw failure }
     }
 
-    /// The three statements a grid edit sends, each run whatever the
-    /// one before it returned, so the log tells "fails at the start" apart
-    /// from "the write committed on its own and then COMMIT failed".
+    /// How the server answers the fixed sequence `BEGIN`, `INSERT`, `COMMIT`,
+    /// which grid edits sent before `SQLServerDialect` overrode
+    /// `beginTransactionSQL()`. Each statement runs whatever the one before
+    /// it returned, so the log tells "fails at the start" apart from "the
+    /// write committed on its own and then COMMIT failed".
     /// Expected, from the two tests above: `BEGIN` fails, the `INSERT` runs
     /// in autocommit mode and stays, and `COMMIT` fails because no
     /// transaction is open

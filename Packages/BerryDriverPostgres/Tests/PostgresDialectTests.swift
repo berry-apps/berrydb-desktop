@@ -12,4 +12,9 @@ struct PostgresDialectTests {
         let sql = PostgresDialect().truncateSQL(TableRef(database: "shop", name: "orders"))
         #expect(sql == "TRUNCATE TABLE \"shop\".\"orders\";")
     }
+
+    /// `BEGIN` opens a transaction on PostgreSQL; the dialect keeps the default.
+    @Test func opensATransactionWithBegin() {
+        #expect(PostgresDialect().beginTransactionSQL() == "BEGIN")
+    }
 }
