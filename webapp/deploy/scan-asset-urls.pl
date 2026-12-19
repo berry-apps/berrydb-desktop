@@ -48,8 +48,8 @@ sub out { my ($kind, $url) = @_; print "$kind\t$url\t$file\n"; }
 # bytes. The named references are the ones that stand for such characters.
 my %NAMED_REF = (
     amp => '&', apos => "'", colon => ':', commat => '@', equals => '=', gt => '>',
-    lpar => '(', lt => '<', newline => "\n", num => '#', percnt => '%', period => '.',
-    quest => '?', quot => '"', rpar => ')', sol => '/', tab => "\t",
+    lpar => '(', lt => '<', num => '#', percnt => '%', period => '.', quest => '?',
+    quot => '"', rpar => ')', sol => '/',
 );
 sub ascii_or { my ($cp, $as_written) = @_; $cp < 0x80 ? chr($cp) : $as_written }
 
