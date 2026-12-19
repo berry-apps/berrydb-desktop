@@ -4,8 +4,10 @@ import Network
 /// HTTP server on 127.0.0.1 and a free port. It records the request line of
 /// every request and answers each with a small HTML page, so a test can tell
 /// whether a web view reached the network at all, and a navigation to it
-/// really replaces the page instead of failing to connect.
-final class LoopbackHTTPServer: Sendable {
+/// really replaces the page instead of failing to connect. Declared
+/// `@unchecked Sendable` because whether `NWListener` is `Sendable` depends
+/// on the SDK; every stored property is immutable and the log locks itself.
+final class LoopbackHTTPServer: @unchecked Sendable {
     private let listener: NWListener
     private let log: RequestLog
     let port: UInt16
