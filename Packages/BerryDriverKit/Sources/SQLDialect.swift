@@ -18,11 +18,12 @@ public protocol SQLDialect: Sendable {
     func boolLiteral(_ value: Bool) -> String
     /// Blob literal — X'..' for SQLite/MySQL, '\x..' for Postgres.
     func blobLiteral(_ data: Data) -> String
-    /// String literal for `literal(_:)` and the user-management statements.
-    /// A requirement rather than only an extension method, so a dialect's
-    /// own spelling, such as T-SQL's `N'...'`, reaches callers that hold
-    /// `any SQLDialect`: an extension method is dispatched statically and
-    /// would always run the default.
+    /// String literal that the server reads back as `s`, for `literal(_:)`
+    /// and the user-management statements. A requirement, not only an
+    /// extension method, so that callers holding `any SQLDialect` reach a
+    /// dialect's own spelling: an extension method is dispatched statically
+    /// and would always run the default. T-SQL needs `N'...'` for text
+    /// outside ASCII, MySQL a form for the backslash (`MySQLStringLiteral`).
     func stringLiteral(_ s: String) -> String
  /// EXPLAIN prefix — "EXPLAIN QUERY PLAN" on SQLite,
     /// "EXPLAIN [ANALYZE]" elsewhere.

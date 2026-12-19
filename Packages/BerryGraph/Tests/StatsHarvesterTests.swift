@@ -134,12 +134,14 @@ struct StatsHarvesterTests {
         #expect(StatsHarvester.postgresScope(.schemas([])) == "FALSE")
     }
 
-    @Test func mysqlScopeFiltersOnTheSchemaNameAndEscapesBackslashes() {
+    /// A name with a backslash is written as a hexadecimal utf8mb4 literal,
+    /// which MySQL reads the same with or without `NO_BACKSLASH_ESCAPES`.
+    @Test func mysqlScopeFiltersOnTheSchemaNameUnderEverySQLMode() {
         #expect(StatsHarvester.mysqlScope(.allUserSchemas, currentDatabase: nil)
             == "TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')")
         #expect(StatsHarvester.mysqlScope(.allUserSchemas, currentDatabase: "it's") == "TABLE_SCHEMA = 'it''s'")
         #expect(StatsHarvester.mysqlScope(.schemas(["shop", "a'b"]), currentDatabase: "shop") == "TABLE_SCHEMA IN ('shop', 'a''b')")
-        #expect(StatsHarvester.mysqlScope(.schemas(["back\\slash"]), currentDatabase: nil) == #"TABLE_SCHEMA IN ('back\\slash')"#)
+        #expect(StatsHarvester.mysqlScope(.schemas(["back\\slash"]), currentDatabase: nil) == "TABLE_SCHEMA IN (_utf8mb4 X'6261636b5c736c617368')")
         #expect(StatsHarvester.mysqlScope(.schemas([]), currentDatabase: nil) == "FALSE")
     }
 }

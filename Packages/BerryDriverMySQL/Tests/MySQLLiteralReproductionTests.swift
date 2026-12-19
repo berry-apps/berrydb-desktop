@@ -5,11 +5,12 @@ import Testing
 
 @testable import BerryDriverMySQL
 
-/// How MySQL and MariaDB read a backslash inside a string literal written
-/// the way the app writes one today: only `'` doubled, `\` left as it is.
-/// The SQL is fixed text sent straight to the driver, so the tests keep
-/// recording the server's behaviour after the app changes how it writes
-/// literals.
+/// How MySQL and MariaDB read a backslash inside a string literal quoted as
+/// `'…'` with only `'` doubled and `\` left as it is. That reading is why
+/// `MySQLDialect.stringLiteral` writes text with a backslash as a
+/// hexadecimal utf8mb4 literal instead (`MySQLStringLiteral`). The SQL is
+/// fixed text sent straight to the driver, so the tests record the server's
+/// behaviour independently of how the app writes literals.
 ///
 /// Expected, from the MySQL reference
 /// (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html): under the

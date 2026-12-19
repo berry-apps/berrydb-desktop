@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverMySQL
 import BerryDriverTestKit
 import Foundation
 import Testing
@@ -41,6 +42,18 @@ struct FilterBuilderTests {
     @Test func escapesSingleQuotesInValues() {
         #expect(FilterBuilder.render(condition("note", .equals, "O'Brien"), dialect: dialect)
             == "\"note\" = 'O''Brien'")
+    }
+
+    /// On MySQL a value with a backslash takes the dialect's
+    /// mode-independent literal, so it cannot end the string early.
+    @Test func usesTheDialectStringLiteral() {
+        let mysql = MySQLDriver.dialect
+        #expect(FilterBuilder.render(condition("path", .equals, #"C:\"#), dialect: mysql)
+            == "`path` = _utf8mb4 X'433a5c'")
+        #expect(FilterBuilder.render(condition("path", .startsWith, #"a\"#), dialect: mysql)
+            == "`path` LIKE _utf8mb4 X'615c25'")
+        #expect(FilterBuilder.render(condition("name", .contains, "O'B"), dialect: mysql)
+            == "`name` LIKE '%O''B%'")
     }
 
     @Test func skipsIncompleteConditions() {

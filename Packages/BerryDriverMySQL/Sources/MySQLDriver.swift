@@ -43,6 +43,13 @@ public struct MySQLDialect: SQLDialect {
         value ? "1" : "0"
     }
 
+    /// Reads back as `s` under every `sql_mode`, including a value with a
+    /// backslash written by a grid edit, a CSV import or an SQL export; see
+    /// `MySQLStringLiteral` for the form and why.
+    public func stringLiteral(_ s: String) -> String {
+        MySQLStringLiteral.render(s)
+    }
+
     public func processListSQL() -> String? {
  // Normalized columns: pid, user, db, state, query, seconds.
         """
@@ -73,12 +80,12 @@ public struct MySQLDialect: SQLDialect {
 
     public func createUserSQL(username: String, password: String, host: String?) -> String? {
         let at = quotedUserAt(username, host)
-        return "CREATE USER \(at) IDENTIFIED BY \(stringLiteral(password))"
+        return "CREATE USER \(at) IDENTIFIED BY \(passwordLiteral(password))"
     }
 
     public func alterUserPasswordSQL(username: String, password: String, host: String?) -> String? {
         let at = quotedUserAt(username, host)
-        return "ALTER USER \(at) IDENTIFIED BY \(stringLiteral(password))"
+        return "ALTER USER \(at) IDENTIFIED BY \(passwordLiteral(password))"
     }
 
     public func dropUserSQL(username: String, host: String?) -> String? {
@@ -109,10 +116,26 @@ public struct MySQLDialect: SQLDialect {
         """
     }
 
-    /// `'user'@'host'` — single-quoted per MySQL's own account-name literal
-    /// syntax (distinct from backtick-quoted identifiers). Reuses
-    /// `stringLiteral`'s '' escaping since the same injection risk applies.
+    /// `` `user`@`host` ``. Both MySQL and MariaDB accept each part of an
+    /// account name quoted as an identifier
+    /// (https://dev.mysql.com/doc/refman/8.4/en/account-names.html,
+    /// https://mariadb.com/kb/en/create-user/), and inside backticks a
+    /// backslash is an ordinary character under every `sql_mode`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/identifiers.html). The
+    /// grammar takes a quoted name there, not an expression, so the
+    /// hexadecimal form `stringLiteral` uses for a backslash would not parse.
     private func quotedUserAt(_ username: String, _ host: String?) -> String {
-        "\(stringLiteral(username))@\(stringLiteral(host?.isEmpty == false ? host! : "%"))"
+        "\(quoteIdentifier(username))@\(quoteIdentifier(host?.isEmpty == false ? host! : "%"))"
+    }
+
+    /// `IDENTIFIED BY` takes a quoted string only, so the hexadecimal form
+    /// `stringLiteral` uses for a backslash is a syntax error there, and no
+    /// quoted spelling of a backslash reads the same under the default
+    /// `sql_mode` and under `NO_BACKSLASH_ESCAPES`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html). A
+    /// password with a backslash is written as `'…'` with `'` doubled, so it
+    /// is stored as typed only in a session with `NO_BACKSLASH_ESCAPES`.
+    private func passwordLiteral(_ password: String) -> String {
+        "'" + password.replacingOccurrences(of: "'", with: "''") + "'"
     }
 }

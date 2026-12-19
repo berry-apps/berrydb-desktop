@@ -1,0 +1,60 @@
+/// A MySQL or MariaDB string literal that the server reads back as the given
+/// text under every `sql_mode`, so the same SQL is right on a live session
+/// and in an exported script loaded somewhere else.
+///
+/// A backslash is the one character the modes read differently: under the
+/// default mode it starts an escape sequence inside `'…'`, so `'x\'` never
+/// ends and `'C:\new'` holds a newline, while under `NO_BACKSLASH_ESCAPES`
+/// it is an ordinary character
+/// (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html,
+/// https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html#sqlmode_no_backslash_escapes).
+/// No quoted spelling of `\` reads the same in both modes, and the mode can
+/// change at any time within a session with `SET sql_mode`, so escaping by
+/// the mode read at connect time could still double a backslash the server
+/// then keeps. Text with a backslash is therefore written as a hexadecimal
+/// literal of its UTF-8 bytes with a `_utf8mb4` introducer, which holds no
+/// backslash and no quote to escape. Without the introducer a hexadecimal
+/// literal is a binary string, which a JSON column refuses and which compares
+/// bytewise; with it the value is a utf8mb4 character string, coerced like
+/// any other literal (MySQL:
+/// https://dev.mysql.com/doc/refman/8.4/en/hexadecimal-literals.html and
+/// https://dev.mysql.com/doc/refman/8.4/en/charset-collation-coercibility.html;
+/// MariaDB lists `_utf8mb3 X'61'` as "a character string literal with an
+/// introducer with hex notation" at
+/// https://mariadb.com/kb/en/setting-character-sets-and-collations/).
+///
+/// Text without a backslash keeps the readable `'…'` form with `'` doubled,
+/// which reads the same in every mode. Both forms are built from UTF-8 bytes,
+/// so a backslash or quote followed by a combining mark, which `Character`
+/// comparison sees as a different character, is still found.
+///
+/// The hexadecimal form is an expression, not a string token, so it is not
+/// accepted where MySQL's grammar requires a quoted string, such as the
+/// password of `IDENTIFIED BY`; `MySQLDialect` handles those positions on
+/// its own. This lives in BerryDriverKit, not the MySQL driver, because the
+/// statistics harvester builds MySQL catalog queries without depending on
+/// any driver module.
+public enum MySQLStringLiteral {
+    public static func render(_ text: String) -> String {
+        let backslash = UInt8(ascii: "\\"), quote = UInt8(ascii: "'")
+        var bytes: [UInt8] = []
+        if text.utf8.contains(backslash) {
+            let digits = Array("0123456789abcdef".utf8)
+            bytes.reserveCapacity(12 + text.utf8.count * 2)
+            bytes += Array("_utf8mb4 X'".utf8)
+            for byte in text.utf8 {
+                bytes.append(digits[Int(byte >> 4)])
+                bytes.append(digits[Int(byte & 0x0F)])
+            }
+        } else {
+            bytes.reserveCapacity(text.utf8.count + 2)
+            bytes.append(quote)
+            for byte in text.utf8 {
+                bytes.append(byte)
+                if byte == quote { bytes.append(quote) }
+            }
+        }
+        bytes.append(quote)
+        return String(decoding: bytes, as: UTF8.self)
+    }
+}

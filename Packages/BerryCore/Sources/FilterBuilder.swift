@@ -3,8 +3,9 @@ import Foundation
 
 /// Visual filter builder: turns a list of column/operator/value
 /// conditions into a WHERE fragment for the grid. Values are emitted as quoted
-/// string literals — engines coerce them for numeric comparisons — and every
-/// value goes through '' doubling. Anything more expressive (OR, functions,
+/// string literals — engines coerce them for numeric comparisons — built by
+/// the dialect's `stringLiteral`, the escaping every other generated
+/// statement uses. Anything more expressive (OR, functions,
 /// subqueries) still uses the raw WHERE field, which stays the source of truth.
 public enum FilterBuilder {
     public enum Operator: String, CaseIterable, Sendable {
@@ -54,16 +55,18 @@ public enum FilterBuilder {
         case .isNotNull: return "\(ident) IS NOT NULL"
         default:
             guard !condition.value.isEmpty else { return nil }
-            let escaped = condition.value.replacingOccurrences(of: "'", with: "''")
+            // The literal only quotes the value. In a LIKE value, `%`, `_` and
+            // the engine's LIKE escape character keep their pattern meaning.
+            let value = condition.value
             switch condition.op {
-            case .equals: return "\(ident) = '\(escaped)'"
-            case .notEquals: return "\(ident) <> '\(escaped)'"
-            case .greater: return "\(ident) > '\(escaped)'"
-            case .greaterOrEqual: return "\(ident) >= '\(escaped)'"
-            case .less: return "\(ident) < '\(escaped)'"
-            case .lessOrEqual: return "\(ident) <= '\(escaped)'"
-            case .contains: return "\(ident) LIKE '%\(escaped)%'"
-            case .startsWith: return "\(ident) LIKE '\(escaped)%'"
+            case .equals: return "\(ident) = \(dialect.stringLiteral(value))"
+            case .notEquals: return "\(ident) <> \(dialect.stringLiteral(value))"
+            case .greater: return "\(ident) > \(dialect.stringLiteral(value))"
+            case .greaterOrEqual: return "\(ident) >= \(dialect.stringLiteral(value))"
+            case .less: return "\(ident) < \(dialect.stringLiteral(value))"
+            case .lessOrEqual: return "\(ident) <= \(dialect.stringLiteral(value))"
+            case .contains: return "\(ident) LIKE \(dialect.stringLiteral("%" + value + "%"))"
+            case .startsWith: return "\(ident) LIKE \(dialect.stringLiteral(value + "%"))"
             case .isNull, .isNotNull: return nil   // handled above
             }
         }

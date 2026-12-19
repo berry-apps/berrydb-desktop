@@ -527,6 +527,7 @@ struct MySQLDefaultScopeTests {
     @Test func aDatabaseNarrowsTheScopeToItself() throws {
         #expect(try filter([[.text("shop")]]) == "s = 'shop'")
         #expect(try filter([[.text("it's")]]) == "s = 'it''s'")
+        #expect(try filter([[.text(#"x\"#)]]) == "s = _utf8mb4 X'785c'")
     }
 
     @Test func noDatabaseWidensToEveryUserDatabase() throws {

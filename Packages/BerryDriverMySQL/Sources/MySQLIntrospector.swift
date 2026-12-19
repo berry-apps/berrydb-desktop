@@ -19,7 +19,7 @@ public struct MySQLIntrospector: Introspector {
     }
 
     public func objects(in database: String?) async throws -> [SchemaObject] {
-        let schemaFilter = database.map { "= '\(Self.escaped($0))'" } ?? "= DATABASE()"
+        let schemaFilter = database.map { "= \(MySQLStringLiteral.render($0))" } ?? "= DATABASE()"
         let tableRows = try await connection.queryAll(
             """
             SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE
@@ -71,14 +71,14 @@ public struct MySQLIntrospector: Introspector {
     }
 
     public func tableDetail(_ ref: TableRef) async throws -> TableDetail {
-        let schemaExpr = ref.database.map { "'\(Self.escaped($0))'" } ?? "DATABASE()"
-        let table = Self.escaped(ref.name)
+        let schemaExpr = ref.database.map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
+        let table = MySQLStringLiteral.render(ref.name)
 
         let columnRows = try await connection.queryAll(
             """
             SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY
             FROM information_schema.COLUMNS
-            WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = '\(table)'
+            WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = \(table)
             ORDER BY ORDINAL_POSITION
             """
         )
@@ -98,7 +98,7 @@ public struct MySQLIntrospector: Introspector {
             """
             SELECT INDEX_NAME, NON_UNIQUE, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX)
             FROM information_schema.STATISTICS
-            WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = '\(table)'
+            WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = \(table)
             GROUP BY INDEX_NAME, NON_UNIQUE
             ORDER BY INDEX_NAME
             """
@@ -114,7 +114,7 @@ public struct MySQLIntrospector: Introspector {
             """
             SELECT COLUMN_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
             FROM information_schema.KEY_COLUMN_USAGE
-            WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = '\(table)'
+            WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = \(table)
               AND REFERENCED_TABLE_NAME IS NOT NULL
             """
         )
@@ -139,13 +139,13 @@ public struct MySQLIntrospector: Introspector {
     /// `DATA_LENGTH + INDEX_LENGTH` is on-disk size, `ENGINE` and
     /// `TABLE_COMMENT` are exact.
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
-        let schemaExpr = ref.database.map { "'\(Self.escaped($0))'" } ?? "DATABASE()"
-        let table = Self.escaped(ref.name)
+        let schemaExpr = ref.database.map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
+        let table = MySQLStringLiteral.render(ref.name)
         let rows = try await connection.queryAll(
             """
             SELECT TABLE_ROWS, DATA_LENGTH + INDEX_LENGTH, ENGINE, NULLIF(TABLE_COMMENT, '')
             FROM information_schema.TABLES
-            WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = '\(table)'
+            WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = \(table)
             """
         )
         guard let row = rows.first else {
@@ -312,7 +312,7 @@ public struct MySQLIntrospector: Introspector {
 
         let keys = Set(refs.compactMap(resolved))
         guard !keys.isEmpty else { return [] }
-        let pairs = keys.map { "('\(Self.escaped($0.database ?? ""))', '\(Self.escaped($0.name))')" }.joined(separator: ", ")
+        let pairs = keys.map { "(\(MySQLStringLiteral.render($0.database ?? "")), \(MySQLStringLiteral.render($0.name)))" }.joined(separator: ", ")
 
         let columnRows = try await connection.queryAll(
             """
@@ -395,7 +395,7 @@ public struct MySQLIntrospector: Introspector {
             return try Self.defaultScopeFilter(answer: try await connection.queryAll("SELECT DATABASE()"), schemaColumn: column)
         case .schemas(let names):
             guard !names.isEmpty else { return "FALSE" }
-            return "\(column) IN (" + names.map { "'\(Self.escaped($0))'" }.joined(separator: ", ") + ")"
+            return "\(column) IN (" + names.map { MySQLStringLiteral.render($0) }.joined(separator: ", ") + ")"
         }
     }
 
@@ -404,7 +404,7 @@ public struct MySQLIntrospector: Introspector {
     static func defaultScopeFilter(answer: [[BerryValue]], schemaColumn column: String) throws -> String {
         switch answer.first?.first {
         case .text(let current)?:
-            return "\(column) = '\(Self.escaped(current))'"
+            return "\(column) = \(MySQLStringLiteral.render(current))"
         case .null?:
             break
         default:
@@ -413,18 +413,5 @@ public struct MySQLIntrospector: Introspector {
             throw DriverError.queryFailed(message: "Could not read the connection's current database", code: nil)
         }
         return "\(column) NOT IN (" + Self.systemSchemas.map { "'\($0)'" }.joined(separator: ", ") + ")"
-    }
-
-    /// Escapes `value` for a single-quoted string literal. A quote is doubled,
-    /// and so is a backslash, which MySQL reads as the escape character inside
-    /// a string literal unless the `NO_BACKSLASH_ESCAPES` SQL mode is set
-    /// (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html). Without
-    /// the second step a name that ends with a backslash swallows the closing
-    /// quote and splices the next literal of the statement into itself. Under
-    /// `NO_BACKSLASH_ESCAPES` a doubled backslash is taken literally, so a name
-    /// that contains one would then not match; that is the one mode this
-    /// mis-escapes, accepted because the default mode is the common one.
-    private static func escaped(_ value: String) -> String {
-        value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "''")
     }
 }
