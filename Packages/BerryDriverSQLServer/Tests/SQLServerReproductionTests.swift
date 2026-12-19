@@ -13,9 +13,11 @@ import Testing
 /// otherwise, and the log lines it prints say how.
 ///
 /// The EXPLAIN prefix is why the driver reports no EXPLAIN capability, so the
-/// app no longer sends it. A plain `BEGIN` is still what grid edits, table
+/// app no longer sends it. A plain `BEGIN` is why `SQLServerDialect` opens a
+/// transaction with `BEGIN TRANSACTION`, which grid edits, table
 /// alterations, table and login creation, CSV import and the editor's
-/// transaction toolbar send.
+/// transaction toolbar now send; `SQLServerAppTransactionTests` runs those
+/// paths on a real server.
 ///
 /// `.serialized`: FreeTDS DB-Library's error and message handlers are
 /// process-global C function pointers, the reason `SQLServerConformanceTests`

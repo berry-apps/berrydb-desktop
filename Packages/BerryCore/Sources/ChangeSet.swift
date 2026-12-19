@@ -120,7 +120,7 @@ public struct ChangeSet: Sendable {
             ) {}
         }
 
-        if useTransaction { try await run("BEGIN") }
+        if useTransaction { try await run(session.dialect.beginTransactionSQL()) }
         do {
             for sql in statements(dialect: session.dialect) {
                 try await run(sql)

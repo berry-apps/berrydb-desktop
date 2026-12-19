@@ -30,12 +30,12 @@ public final class TransactionController {
     @discardableResult
     public func beginIfNeeded(session: Session) async -> Bool {
         guard !autoCommit, !isActive else { return true }
-        return await run("BEGIN", session: session, activeAfter: true)
+        return await run(session.dialect.beginTransactionSQL(), session: session, activeAfter: true)
     }
 
     @discardableResult
     public func begin(session: Session) async -> Bool {
-        await run("BEGIN", session: session, activeAfter: true)
+        await run(session.dialect.beginTransactionSQL(), session: session, activeAfter: true)
     }
 
     @discardableResult

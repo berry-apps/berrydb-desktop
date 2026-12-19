@@ -41,7 +41,10 @@ struct SessionStateTrackerTests {
         #expect(tracker.state(for: session) == State(hasSessionLocalState: true, hasOpenTransaction: false))
     }
 
-    @Test(arguments: ["BEGIN", "begin;", "BEGIN WORK", "BEGIN IMMEDIATE", "START TRANSACTION", "start transaction read write"])
+    @Test(arguments: [
+        "BEGIN", "begin;", "BEGIN WORK", "BEGIN IMMEDIATE", "BEGIN TRANSACTION", "START TRANSACTION",
+        "start transaction read write",
+    ])
     func aStatementThatOpensATransactionIsTracked(_ sql: String) {
         let tracker = SessionStateTracker()
         let session = UUID()

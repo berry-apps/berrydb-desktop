@@ -66,6 +66,13 @@ public protocol SQLDialect: Sendable {
     /// increment sequence reset too) — SQLite has no `TRUNCATE` statement,
     /// so its dialect overrides this to `DELETE FROM` instead.
     func truncateSQL(_ table: TableRef) -> String
+
+    /// Statement that opens a transaction on the session. Every app path
+    /// that wraps its statements in a transaction sends this, so an engine
+    /// whose spelling differs overrides it once instead of at each path.
+    /// The commit and rollback statements stay `COMMIT` and `ROLLBACK`,
+    /// which every engine with `capabilities.transactions` accepts.
+    func beginTransactionSQL() -> String
 }
 
 extension SQLDialect {
@@ -94,6 +101,15 @@ extension SQLDialect {
     public func truncateSQL(_ table: TableRef) -> String {
         "TRUNCATE TABLE \(qualifiedName(of: table));"
     }
+
+    /// A plain `BEGIN` opens a transaction on SQLite
+    /// (https://www.sqlite.org/lang_transaction.html), PostgreSQL
+    /// (https://www.postgresql.org/docs/current/sql-begin.html) and MySQL,
+    /// where it is an alias of `START TRANSACTION` outside stored programs
+    /// (https://dev.mysql.com/doc/refman/8.4/en/commit.html). The leading
+    /// `BEGIN` is also the word the DynamoDB and libSQL connections and the
+    /// session state tracker read to recognise a transaction start.
+    public func beginTransactionSQL() -> String { "BEGIN" }
 
     /// True when `id` is a bare server process id safe to embed in a KILL /
  /// pg_terminate_backend call. The value comes from the pid column
