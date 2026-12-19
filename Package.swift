@@ -26,6 +26,7 @@ let package = Package(
     products: [
         .executable(name: "BerryApp", targets: ["BerryApp"]),
         .executable(name: "berrydb-mcp", targets: ["BerryDBMCP"]),
+        .executable(name: "berrydb-ssh-supervisor", targets: ["BerrySSHSupervisor"]),
         .library(name: "BerryDriverKit", targets: ["BerryDriverKit"]),
         .library(name: "BerryDataSourceKit", targets: ["BerryDataSourceKit"]),
         .library(name: "BerryCore", targets: ["BerryCore"]),
@@ -302,6 +303,7 @@ let package = Package(
             dependencies: [
                 "BerryAppGroup",
                 "BerryDriverKit",
+                "BerrySSHSupervisorCore",
                 "CBcryptPBKDF",
                 .product(name: "Citadel", package: "Citadel"),
                 // KnownHosts and CitadelTransport import NIOSSH directly.
@@ -310,6 +312,24 @@ let package = Package(
             ],
             path: "Packages/BerryTunnel/Sources",
             exclude: ["CBcryptPBKDF"]
+        ),
+
+        // MARK: ssh supervisor — runs /usr/bin/ssh for the system SSH engine
+        // The helper the app starts for each tunnel on the system engine:
+        // it runs ssh-agent, ssh-add and ssh, answers ssh's host key
+        // question as its askpass program, and ends them all when the app
+        // goes away. It runs in the app's sandbox (the inherit
+        // entitlement), so it links nothing but the system libraries and
+        // this core, which BerryTunnel shares for the parts both sides of
+        // the pipe between them must agree on.
+        .target(
+            name: "BerrySSHSupervisorCore",
+            path: "Packages/BerrySSHSupervisor/Sources/BerrySSHSupervisorCore"
+        ),
+        .executableTarget(
+            name: "BerrySSHSupervisor",
+            dependencies: ["BerrySSHSupervisorCore"],
+            path: "Packages/BerrySSHSupervisor/Sources/BerrySSHSupervisor"
         ),
 
         // MARK: bcrypt_pbkdf (vendored C from OpenSSH 10.6p2)
@@ -634,9 +654,18 @@ let package = Package(
             path: "Packages/BerryDriverMongo/Tests"
         ),
         .testTarget(
+            name: "BerrySSHSupervisorTests",
+            // The executable is a dependency so that `swift test` builds
+            // the binary the lifecycle tests run.
+            dependencies: ["BerrySSHSupervisorCore", "BerrySSHSupervisor"],
+            path: "Packages/BerrySSHSupervisor/Tests"
+        ),
+        .testTarget(
             name: "BerryTunnelTests",
             dependencies: [
                 "BerryTunnel", "BerryDriverKit", "BerryDriverTestKit",
+                // Built for the suites that run the system SSH engine.
+                "BerrySSHSupervisor",
                 "BerryDriverPostgres",
                 .product(name: "Citadel", package: "Citadel"),
                 .product(name: "_CryptoExtras", package: "swift-crypto"),
