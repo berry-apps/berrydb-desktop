@@ -473,15 +473,19 @@ def load_config(path: pathlib.Path) -> dict:
         raise ConfigError(f"{where}: pins must be a non-empty object")
     for name, pin in config["pins"].items():
         at = f"{where}: pins.{name}"
-        _object(pin, at, optional=("resolved", "repo", "version_file", "asset", "pattern_file", "pattern"))
+        _object(pin, at, optional=("resolved", "repo", "version_file", "version_if_file_absent", "asset", "pattern_file", "pattern"))
         if "resolved" in pin:
             _object(pin, at, ("resolved",))
             _string(pin["resolved"], at)
         elif "version_file" in pin:
-            _object(pin, at, ("repo", "version_file"), ("asset",))
+            _object(pin, at, ("repo", "version_file"), ("asset", "version_if_file_absent"))
             _relative(pin["version_file"], at)
             if "asset" in pin:
                 _relative(pin["asset"], at)
+            if "version_if_file_absent" in pin:
+                if "asset" in pin:
+                    raise ConfigError(f"{at}: version_if_file_absent cannot stand in for the digest of {pin['asset']}")
+                _version(pin["version_if_file_absent"], at)
         else:
             _object(pin, at, ("repo", "pattern_file", "pattern"))
             _relative(pin["pattern_file"], at)
@@ -599,7 +603,26 @@ def _version_file(root: pathlib.Path, relative: str) -> list:
     raise ConfigError(f"{relative}: no version line")
 
 
-def read_pins(root: pathlib.Path, config: dict) -> PinSet:
+def _present(path: pathlib.Path) -> bool:
+    """False only when nothing is at the path: a dangling link or an entry
+    that cannot be inspected counts as present, so reading it reports why."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def read_pins(root: pathlib.Path, config: dict, notes: Optional[list] = None) -> PinSet:
+    """The pins the configuration names. A version file pin may give
+    version_if_file_absent, the version to use while its file does not exist
+    yet, so the configuration can name a pin file before the change that adds
+    it is merged. Only a missing file falls back: one that is unreadable or
+    has no version line still stops the run. When the file exists the field is
+    unused, and a note saying so is appended to `notes`."""
+    notes = [] if notes is None else notes
     resolved = _resolved_pins(root, config["resolved_file"])
     named = {}
     version_files = set()
@@ -611,6 +634,12 @@ def read_pins(root: pathlib.Path, config: dict) -> PinSet:
         elif "version_file" in spec:
             relative = spec["version_file"]
             version_files.add(relative)
+            if "version_if_file_absent" in spec and not _present(root / relative):
+                version = parse_version(spec["version_if_file_absent"])
+                named[name] = Pin(f"{name}@{version.text}", spec["repo"], version, None, f"{DEFAULT_CONFIG}, while {relative} is absent")
+                continue
+            if "version_if_file_absent" in spec:
+                notes.append(f"pins.{name}.version_if_file_absent is unused now that {relative} exists; remove it")
             fields = _version_file(root, relative)
             version = parse_version(fields[0])
             if version is None:
@@ -1446,10 +1475,13 @@ def main(
         acknowledged_file = _relative(args.acknowledged, "--acknowledged")
         config = load_config(root / config_file)
         acknowledgments = load_acknowledged(root / acknowledged_file, acknowledged_file)
-        pins = read_pins(root, config)
+        notes = []
+        pins = read_pins(root, config, notes)
     except ConfigError as exc:
         print(f"✗ {exc}", file=err)
         return 2
+    for note in notes:
+        print(f"note: {note}", file=err)
 
     if args.offline:
         print(f"✓ {config_file} and {acknowledged_file} are valid; pins read:", file=out)

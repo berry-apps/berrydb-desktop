@@ -86,6 +86,12 @@ DAY_ONE_REVIEW = {
 }
 
 
+# The libraries the release build takes from Homebrew, with the versions their
+# pin files hold. The configuration also gives each version as
+# version_if_file_absent, for a tree where the pin file is not added yet.
+HOMEBREW_PINS = {"openssl": "4.1.1", "lz4": "1.11.1", "zstd": "1.6.0"}
+
+
 def load_fixture(relative):
     return json.loads((FIXTURES / relative).read_text(encoding="utf-8"))
 
@@ -190,6 +196,8 @@ class Sandbox:
         self.set_acknowledged([])
         self.write("deploy/freetds-version.txt", "1.6.5\n")
         self.write("deploy/postgresql-version.txt", "# pinned source\n19.0 " + "a" * 64 + "\n")
+        for name, version in HOMEBREW_PINS.items():
+            self.write(f"deploy/{name}-version.txt", f"{version}\n")
         self.set_mermaid("10.9.3")
         self.write(
             "Packages/BerryStore/Sources/CSQLiteVec/include/sqlite-vec.h",
@@ -434,7 +442,7 @@ class RecordedStateTests(TempCase):
         self.assertEqual(not_affected.get("GHSA-hg88-v3cw-3qrh"), "sparkle-project/Sparkle@2.11.0")
         self.assertEqual(not_affected.get("GHSA-g3hp-f6mg-559v"), "sparkle-project/Sparkle@2.11.0")
         # An upstream that nothing pins is judged against its baseline.
-        self.assertEqual(not_affected.get("GHSA-mp7c-mfw2-9h8h"), "lz4/lz4 baseline 1.11.1")
+        self.assertEqual(not_affected.get("GHSA-mp7c-mfw2-9h8h"), "lz4@1.11.1")
         self.assertNotIn("GHSA-vw5f-647m-rgx5", not_affected)
         self.assertNotIn("GHSA-p3rp-vmj9-gv6v", not_affected)
 
@@ -456,6 +464,19 @@ class RecordedStateTests(TempCase):
         self.assertIn("Nothing needs review", result.summary)
         self.assertIn("test-only reason", result.summary)
         self.assertNotIn("::error", result.stdout)
+
+    def test_every_checked_in_acknowledgment_covers_a_recorded_item(self):
+        """A typo in an id or pin would leave the item needing review and the
+        acknowledgment stale; the recorded data shows both."""
+        self.sandbox.write(
+            "deploy/upstream-watch-acknowledged.json",
+            (REPO_ROOT / "deploy/upstream-watch-acknowledged.json").read_text(encoding="utf-8"),
+        )
+        report, items = review_items(self.sandbox)
+        self.assertEqual(report.errors, [])
+        self.assertEqual([(a.id, a.pin) for a in report.stale], [])
+        acknowledged = {(f.id, f.pin) for f in report.findings if f.status == watch.ACKNOWLEDGED}
+        self.assertEqual(items, {i: p for i, p in DAY_ONE_REVIEW.items() if (i, p) not in acknowledged})
 
     def test_newer_release_lines_are_listed_without_review(self):
         result = run(self.sandbox)
@@ -611,8 +632,8 @@ class PinTests(TempCase):
             "https://api.github.com/repos/lz4/lz4/security-advisories?per_page=100": lz4,
             "https://api.github.com/repos/meta/zstd/git/matching-refs/tags/v": zstd_tags,
         }))
-        self.assertEqual(items.get("GHSA-test-lz4a-0001"), "lz4/lz4 baseline 1.11.1")
-        self.assertEqual(items.get("meta/zstd@1.6.1"), "meta/zstd baseline 1.6.0")
+        self.assertEqual(items.get("GHSA-test-lz4a-0001"), "lz4@1.11.1")
+        self.assertEqual(items.get("meta/zstd@1.6.1"), "zstd@1.6.0")
         self.assertEqual(report.errors, [])
 
     def test_the_zstd_tag_pattern_ignores_kernel_and_placeholder_tags(self):
@@ -632,13 +653,92 @@ class PinTests(TempCase):
         }
         opener = FakeOpener(overrides=overrides)
         _, items = review_items(self.sandbox, opener)
-        self.assertEqual(items.get("homebrew:openssl@5@5.0.0"), "homebrew openssl baseline 4.1.1")
+        self.assertEqual(items.get("homebrew:openssl@5@5.0.0"), "openssl@4.1.1")
         self.assertNotIn("https://formulae.brew.sh/api/formula/openssl@4.json", opener.urls())
 
     def test_a_deprecated_formula_needs_review(self):
         lz4 = {**load_fixture("homebrew/lz4.json"), "deprecated": True, "deprecation_reason": "unmaintained"}
         _, items = review_items(self.sandbox, FakeOpener(overrides={"https://formulae.brew.sh/api/formula/lz4.json": lz4}))
-        self.assertEqual(items.get("homebrew:lz4:deprecated"), "homebrew lz4 baseline 1.11.1")
+        self.assertEqual(items.get("homebrew:lz4:deprecated"), "lz4@1.11.1")
+
+
+# ---------------------------------------------------------------------------
+# Pin files a configuration names before they exist
+# ---------------------------------------------------------------------------
+
+
+class PinFileFallbackTests(TempCase):
+    def remove_homebrew_pin_files(self):
+        for name in HOMEBREW_PINS:
+            (self.sandbox.root / f"deploy/{name}-version.txt").unlink()
+
+    def test_without_the_pin_files_their_fallback_versions_are_judged(self):
+        _, with_files = review_items(self.sandbox)
+        self.remove_homebrew_pin_files()
+        report, without_files = review_items(self.sandbox)
+        self.assertEqual(without_files, with_files)
+        self.assertEqual(report.errors, [])
+        self.assertEqual(report.records[0][3], "openssl@4.1.1")
+        result = run(self.sandbox, FakeOpener(), ["--offline"])
+        self.assertEqual(result.code, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        for name, version in HOMEBREW_PINS.items():
+            self.assertIn(f"{name}@{version}  (deploy/upstream-watch.json, while deploy/{name}-version.txt is absent)", result.stdout)
+
+    def test_a_pin_file_overrides_its_fallback_and_the_fallback_is_noted_as_unused(self):
+        self.sandbox.write("deploy/lz4-version.txt", "1.11.0\n")
+        _, items = review_items(self.sandbox)
+        # Homebrew's lz4 is 1.11.1 in the recorded formula.
+        self.assertEqual(items.get("homebrew:lz4@1.11.1"), "lz4@1.11.0")
+        self.assertEqual(items.get("lz4/lz4@1.11.1"), "lz4@1.11.0")
+        result = run(self.sandbox, FakeOpener(), ["--offline"])
+        self.assertEqual(result.code, 0, result.stderr)
+        self.assertIn("lz4@1.11.0  (deploy/lz4-version.txt)", result.stdout)
+        for name in HOMEBREW_PINS:
+            self.assertIn(f"note: pins.{name}.version_if_file_absent is unused now that deploy/{name}-version.txt exists", result.stderr)
+
+    def test_a_pin_file_that_exists_but_cannot_be_read_is_not_replaced_by_its_fallback(self):
+        self.sandbox.write("deploy/zstd-version.txt", "# no version yet\n")
+        result = run(self.sandbox)
+        self.assertEqual(result.code, 2)
+        self.assertIn("deploy/zstd-version.txt: no version line", result.stderr)
+        (self.sandbox.root / "deploy/zstd-version.txt").unlink()
+        (self.sandbox.root / "deploy/zstd-version.txt").symlink_to("zstd-version-elsewhere.txt")
+        result = run(self.sandbox)
+        self.assertEqual(result.code, 2)
+        self.assertIn("deploy/zstd-version.txt", result.stderr)
+
+    def test_a_missing_pin_file_without_a_fallback_stops_the_run(self):
+        (self.sandbox.root / "deploy/freetds-version.txt").unlink()
+        result = run(self.sandbox)
+        self.assertEqual(result.code, 2)
+        self.assertIn("deploy/freetds-version.txt", result.stderr)
+
+    def test_a_pin_file_with_no_pin_still_stops_the_run_when_the_pins_lack_it(self):
+        # The configuration before these pins were added, on a tree that has
+        # the pin files: nothing would watch lz4, so the run refuses.
+        config = self.sandbox.config()
+        del config["pins"]["lz4"]
+        for entry in (
+            next(s for s in config["github"] if s["repo"] == "lz4/lz4"),
+            next(e for e in config["homebrew"] if e.get("formula") == "lz4"),
+        ):
+            del entry["pin"]
+            entry["baseline"] = "1.11.1"
+        self.sandbox.set_config(config)
+        result = run(self.sandbox)
+        self.assertEqual(result.code, 2)
+        self.assertIn("deploy/lz4-version.txt is a pin file that no pin", result.stderr)
+
+    def test_a_fallback_must_be_a_version_and_cannot_stand_in_for_a_digest(self):
+        for name, value in (("lz4", "latest"), ("mermaid", "10.9.3")):
+            config = self.sandbox.config()
+            config["pins"][name]["version_if_file_absent"] = value
+            self.sandbox.set_config(config)
+            result = run(self.sandbox)
+            self.assertEqual(result.code, 2, name)
+            self.assertIn(f"pins.{name}", result.stderr)
+            self.sandbox.write("deploy/upstream-watch.json", (FIXTURES / "config.json").read_text(encoding="utf-8"))
 
 
 # ---------------------------------------------------------------------------
@@ -686,17 +786,15 @@ def with_records(*records, listing=None, names=None):
 class CveRecordTests(TempCase):
     def test_every_recorded_openssl_record_is_read_and_none_affects_4_1_1(self):
         report, items = review_items(self.sandbox)
-        self.assertEqual(report.records, [("OpenSSL CVE records in openssl/release-metadata", 313, 313, "openssl/openssl baseline 4.1.1")])
+        self.assertEqual(report.records, [("OpenSSL CVE records in openssl/release-metadata", 313, 313, "openssl@4.1.1")])
         self.assertFalse([i for i in items if i.startswith("CVE-")], items)
         self.assertIn("313 published records read, 313 of them outside", run(self.sandbox).summary)
 
     def test_records_fixed_in_4_1_1_need_review_for_4_1_0(self):
-        config = self.sandbox.config()
-        next(s for s in config["github"] if s["repo"] == "openssl/openssl")["baseline"] = "4.1.0"
-        self.sandbox.set_config(config)
+        self.sandbox.write("deploy/openssl-version.txt", "4.1.0\n")
         report, items = review_items(self.sandbox)
         # CVE-2026-95692: affected from 4.1.0 to before 4.1.1.
-        self.assertEqual(items.get("CVE-2026-95692"), "openssl/openssl baseline 4.1.0")
+        self.assertEqual(items.get("CVE-2026-95692"), "openssl@4.1.0")
         finding = next(f for f in report.findings if f.id == "CVE-2026-95692")
         self.assertEqual(finding.severity, "low")
         self.assertEqual(finding.url, "https://github.com/openssl/release-metadata/blob/HEAD/secjson/CVE-2026-95692.json")
@@ -708,7 +806,7 @@ class CveRecordTests(TempCase):
         # it before the release that carries the fix.
         record = openssl_record("CVE-2026-99001", [affected("4.1.0", "4.1.2"), affected("4.0.0", "4.0.5")])
         _, items = review_items(self.sandbox, with_records(record))
-        self.assertEqual(items.get("CVE-2026-99001"), "openssl/openssl baseline 4.1.1")
+        self.assertEqual(items.get("CVE-2026-99001"), "openssl@4.1.1")
 
     def test_a_record_that_cannot_be_read_needs_review(self):
         records = [
@@ -721,7 +819,7 @@ class CveRecordTests(TempCase):
         report, items = review_items(self.sandbox, with_records(*records))
         for record in records:
             cve = record["cveMetadata"]["cveId"]
-            self.assertEqual(items.get(cve), "openssl/openssl baseline 4.1.1", cve)
+            self.assertEqual(items.get(cve), "openssl@4.1.1", cve)
             self.assertIn("cannot be read", next(f.why for f in report.findings if f.id == cve))
 
     def test_rejected_records_and_other_files_are_skipped(self):
@@ -770,7 +868,7 @@ class CveRecordTests(TempCase):
         record = openssl_record("CVE-2026-99014", [affected("4.1.0", "4.1.2")])
         record["containers"]["cna"]["metrics"] = [{"format": "other", "other": "Low"}, {"other": {"content": ["High"]}}, "Medium"]
         report, items = review_items(self.sandbox, with_records(record))
-        self.assertEqual(items.get("CVE-2026-99014"), "openssl/openssl baseline 4.1.1")
+        self.assertEqual(items.get("CVE-2026-99014"), "openssl@4.1.1")
         self.assertIsNone(next(f.severity for f in report.findings if f.id == "CVE-2026-99014"))
         self.assertEqual(report.errors, [])
 
@@ -1224,16 +1322,19 @@ class OfflineTests(TempCase):
         self.assertEqual(code, 0, err.getvalue())
         self.assertEqual(opener.requests, [])
 
-    def test_github_baselines_equal_the_homebrew_ones_they_shadow(self):
+    def test_homebrew_libraries_and_their_repositories_share_one_pin(self):
         """The release build ships Homebrew's OpenSSL, lz4 and zstd, so their
-        repositories are judged against the same version Homebrew records."""
+        repositories are judged against the version Homebrew is compared
+        with: the one in each library's pin file."""
         config = json.loads((REPO_ROOT / "deploy/upstream-watch.json").read_text(encoding="utf-8"))
-        github = {s["repo"]: s.get("baseline") for s in config["github"]}
-        homebrew = {e.get("formula") or e["dependency_of"]: e.get("baseline") for e in config["homebrew"]}
-        self.assertEqual(github["lz4/lz4"], homebrew["lz4"])
-        self.assertEqual(github["meta/zstd"], homebrew["zstd"])
+        github = {s["repo"]: s.get("pin") for s in config["github"]}
+        homebrew = {e["formula"]: e.get("pin") for e in config["homebrew"] if "formula" in e}
         openssl = next(e for e in config["homebrew"] if e.get("dependency_of") == "freetds")
-        self.assertEqual(github["openssl/openssl"], openssl["baseline"])
+        self.assertEqual((github["openssl/openssl"], openssl.get("pin")), ("openssl", "openssl"))
+        self.assertEqual((github["lz4/lz4"], homebrew["lz4"]), ("lz4", "lz4"))
+        self.assertEqual((github["meta/zstd"], homebrew["zstd"]), ("zstd", "zstd"))
+        for name in HOMEBREW_PINS:
+            self.assertEqual(config["pins"][name]["version_file"], f"deploy/{name}-version.txt")
 
     def test_the_fixture_configuration_matches_the_checked_in_one_in_shape(self):
         real = json.loads((REPO_ROOT / "deploy/upstream-watch.json").read_text(encoding="utf-8"))
