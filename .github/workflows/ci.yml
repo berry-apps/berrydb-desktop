@@ -11,8 +11,16 @@ on:
       - "Tests/**"
       - "Package.resolved"
       - "Package.swift"
-      - ".github/workflows/ci.yml"
-      - ".github/workflows/release.yml"
+      # Every workflow, because the dependency source check reads their
+      # `uses:` lines.
+      - ".github/workflows/**"
+      - "deploy/upstreams.json"
+      - "deploy/requirements.txt"
+      - "scripts/check-dependency-sources.sh"
+      - "scripts/test-check-dependency-sources.sh"
+      - "deploy/postgresql-version.txt"
+      - "deploy/freetds-version.txt"
+      - "scripts/build-pg-tools.sh"
       - "Makefile"
       - "scripts/test-docker.sh"
       - "scripts/test-test-docker.sh"
@@ -28,8 +36,14 @@ on:
       - "Tests/**"
       - "Package.resolved"
       - "Package.swift"
-      - ".github/workflows/ci.yml"
-      - ".github/workflows/release.yml"
+      - ".github/workflows/**"
+      - "deploy/upstreams.json"
+      - "deploy/requirements.txt"
+      - "scripts/check-dependency-sources.sh"
+      - "scripts/test-check-dependency-sources.sh"
+      - "deploy/postgresql-version.txt"
+      - "deploy/freetds-version.txt"
+      - "scripts/build-pg-tools.sh"
       - "scripts/check-comment-hygiene.sh"
       - "scripts/test-check-comment-hygiene.sh"
       - "scripts/check-size.sh"
@@ -70,11 +84,20 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The comment-hygiene check diffs against the merge base with the
           # target branch, which a depth-1 checkout does not contain.
           fetch-depth: 0
+
+      - name: Dependency sources
+        # Every Swift package, action, Python package and vendored file has to
+        # come from the source deploy/upstreams.json allows. This runs before
+        # any swift command, so a pin from another source fails the job before
+        # SwiftPM fetches it.
+        run: |
+          scripts/test-check-dependency-sources.sh
+          scripts/check-dependency-sources.sh
 
       - name: Comment hygiene (lines added by this pull request)
         if: github.event_name == 'pull_request'
@@ -123,7 +146,7 @@ jobs:
         # without readline (GPL-3.0), which Homebrew's psql links. The build
         # takes minutes, so the prefix is cached on everything that decides
         # its content.
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build-pg-tools
           key: pg-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/postgresql-version.txt', 'scripts/build-pg-tools.sh') }}-${{ steps.pg_inputs.outputs.hash }}

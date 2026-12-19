@@ -1,0 +1,318 @@
+#!/usr/bin/env bash
+# Tests for scripts/check-dependency-sources.sh. The first cases run the real
+# script against this repository. Every other case runs it against a throwaway
+# copy of the files it reads (Package.resolved, Package.swift,
+# deploy/upstreams.json, deploy/requirements.txt, the workflows and the
+# vendored files), with one thing changed, so each failure is caused by that
+# change alone. Nothing here reaches the network.
+set -eu
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="$ROOT/scripts/check-dependency-sources.sh"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+FAILURES=0
+
+pass() { echo "ok   - $1"; }
+fail() { echo "FAIL - $1"; echo "       $2"; FAILURES=$((FAILURES + 1)); }
+
+# Runs the real script against the repository root $1; sets OUT and CODE.
+run_check() {
+    set +e
+    OUT="$(bash "$SCRIPT" "$1" 2>&1)"
+    CODE=$?
+    set -e
+}
+
+expect_pass() { # expect_pass <name> <root>
+    run_check "$2"
+    [ "$CODE" -eq 0 ] && pass "$1" || fail "$1" "exit=$CODE out: $OUT"
+}
+
+expect_fail() { # expect_fail <name> <root> <text the failure must contain>
+    run_check "$2"
+    if [ "$CODE" -eq 0 ]; then
+        fail "$1" "exit=0 out: $OUT"
+    elif [[ "$OUT" != *"$3"* ]]; then
+        fail "$1" "exit=$CODE but the output does not name '$3': $OUT"
+    else
+        pass "$1"
+    fi
+}
+
+# A copy of every file the check reads. Vendored files come from
+# deploy/upstreams.json itself, so a newly vendored file is copied too.
+make_sandbox() {
+    local dir="$TMP/repo" path
+    rm -rf "$dir"
+    mkdir -p "$dir/deploy" "$dir/.github/workflows"
+    cp "$ROOT/Package.resolved" "$ROOT/Package.swift" "$dir/"
+    cp "$ROOT/deploy/upstreams.json" "$ROOT/deploy/requirements.txt" "$dir/deploy/"
+    cp "$ROOT"/.github/workflows/*.yml "$dir/.github/workflows/"
+    while IFS= read -r path; do
+        mkdir -p "$dir/$(dirname "$path")"
+        cp "$ROOT/$path" "$dir/$path"
+    done < <(python3 -I -c '
+import json, sys
+data = json.load(open(sys.argv[1]))
+for entry in data["native"]:
+    for path in entry.get("pin_files", []):
+        print(path)
+    for item in entry.get("files", []):
+        print(item["path"])
+' "$ROOT/deploy/upstreams.json")
+    echo "$dir"
+}
+
+# Edits a JSON file in place with a Python expression over `d`.
+edit_json() { # edit_json <file> <python statements using d>
+    python3 -I -c '
+import json, sys
+path, code = sys.argv[1], sys.argv[2]
+d = json.load(open(path))
+exec(code)
+json.dump(d, open(path, "w"), indent=2)
+' "$1" "$2"
+}
+
+pin() { # python expression selecting the Package.resolved pin with identity $1
+    printf 'next(p for p in d["pins"] if p["identity"] == "%s")' "$1"
+}
+entry() { # python expression selecting the swift_packages entry with identity $1
+    printf 'next(e for e in d["swift_packages"] if e["identity"] == "%s")' "$1"
+}
+
+echo "testing $SCRIPT"
+
+# --- The repository as committed ---------------------------------------------
+
+expect_pass "the repository's dependencies all come from allowed sources" "$ROOT"
+
+# The only sources that are not the canonical upstream are the two SSH forks,
+# each bound to its own package and carrying the condition that removes it.
+EXCEPTIONS="$(python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+for e in d["swift_packages"]:
+    x = e.get("exception")
+    if x:
+        print(e["identity"], e["owner"], bool(x.get("removal_condition", "").strip()))
+for section in ("github_actions", "python_packages", "native"):
+    for e in d[section]:
+        if e.get("exception"):
+            print(section, e.get("repository") or e.get("name"))
+' "$ROOT/deploy/upstreams.json")"
+[ "$EXCEPTIONS" = "citadel quangtaned True
+swift-nio-ssh Wellz26 True" ] \
+    && pass "only quangtaned/Citadel and Wellz26/swift-nio-ssh are exceptions, each with a removal condition" \
+    || fail "only quangtaned/Citadel and Wellz26/swift-nio-ssh are exceptions, each with a removal condition" "$EXCEPTIONS"
+
+case "$OUT" in
+    *citadel*quangtaned/Citadel*orlandos-nl/Citadel*) pass "the log names each temporary exception and its upstream" ;;
+    *) fail "the log names each temporary exception and its upstream" "$OUT" ;;
+esac
+
+# --- Package.resolved ----------------------------------------------------------
+
+D="$(make_sandbox)"
+expect_pass "a copy of the repository passes" "$D"
+
+D="$(make_sandbox)"
+edit_json "$D/Package.resolved" "$(pin mysql-nio)['location'] = 'https://github.com/quangtaned/mysql-nio.git'"
+expect_fail "a pin resolved from a fork of its upstream fails" "$D" "mysql-nio"
+[[ "$OUT" == *"quangtaned/mysql-nio"* ]] \
+    && pass "the failure names the fork" || fail "the failure names the fork" "$OUT"
+
+# An exception belongs to one package: Citadel's owner is no licence for any
+# other package from that owner.
+D="$(make_sandbox)"
+edit_json "$D/Package.resolved" "$(pin swift-log)['location'] = 'https://github.com/quangtaned/swift-log.git'"
+expect_fail "an exception's owner is not allowed for another package" "$D" "swift-log"
+
+D="$(make_sandbox)"
+edit_json "$D/Package.resolved" "d['pins'].append({'identity': 'left-pad', 'kind': 'remoteSourceControl', 'location': 'https://github.com/someone/left-pad.git', 'state': {'revision': '0' * 40}})"
+expect_fail "a pin missing from upstreams.json fails" "$D" "left-pad"
+
+D="$(make_sandbox)"
+edit_json "$D/Package.resolved" "d['pins'] = [p for p in d['pins'] if p['identity'] != 'bigint']"
+expect_fail "an upstreams.json entry no longer resolved fails" "$D" "bigint"
+
+D="$(make_sandbox)"
+edit_json "$D/Package.resolved" "$(pin swift-nio)['location'] = 'https://gitlab.com/apple/swift-nio.git'"
+expect_fail "a pin from a host other than github.com fails" "$D" "swift-nio"
+
+D="$(make_sandbox)"
+edit_json "$D/Package.resolved" "$(pin swift-nio)['location'] = 'http://github.com/apple/swift-nio.git'"
+expect_fail "a pin fetched over plain http fails" "$D" "http://github.com/apple/swift-nio.git"
+
+D="$(make_sandbox)"
+edit_json "$D/Package.resolved" "$(pin swift-nio)['location'] = 'https://mirror@github.com/apple/swift-nio.git'"
+expect_fail "a pin URL with user information fails" "$D" "mirror@github.com"
+
+D="$(make_sandbox)"
+edit_json "$D/Package.resolved" "$(pin swift-nio)['location'] = 'git@github.com:apple/swift-nio.git'"
+expect_fail "a pin with an scp-style URL fails" "$D" "git@github.com:apple/swift-nio.git"
+
+D="$(make_sandbox)"
+edit_json "$D/Package.resolved" "$(pin swift-nio)['kind'] = 'localSourceControl'"
+expect_fail "a local source-control pin fails" "$D" "localSourceControl"
+
+D="$(make_sandbox)"
+edit_json "$D/Package.resolved" "$(pin swift-nio)['kind'] = 'registry'"
+expect_fail "a registry pin fails" "$D" "registry"
+
+D="$(make_sandbox)"
+edit_json "$D/Package.resolved" "d['version'] = 1"
+expect_fail "an unknown Package.resolved format fails" "$D" "version"
+
+D="$(make_sandbox)"
+printf '{ "pins": [ \n' > "$D/Package.resolved"
+expect_fail "a malformed Package.resolved fails" "$D" "Package.resolved"
+
+# GitHub owner and repository names are case-insensitive and SwiftPM accepts a
+# URL with or without .git, so these name the same repository.
+D="$(make_sandbox)"
+edit_json "$D/Package.resolved" "$(pin swift-nio)['location'] = 'https://github.com/Apple/swift-nio'"
+expect_pass "owner case and a missing .git suffix name the same repository" "$D"
+
+# --- deploy/upstreams.json -----------------------------------------------------
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "del $(entry citadel)['exception']['removal_condition']"
+expect_fail "an exception without a removal condition fails" "$D" "removal_condition"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "del $(entry swift-nio-ssh)['exception']"
+expect_fail "a non-canonical source without an exception fails" "$D" "swift-nio-ssh"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "$(entry swift-log)['exception'] = {'reason': 'x', 'removal_condition': 'y'}"
+expect_fail "an exception on a canonical source fails" "$D" "swift-log"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "$(entry swift-log)['owner'] = 'someone'"
+expect_fail "an owner that does not match the location fails" "$D" "swift-log"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "d['swift_packages'].append(dict($(entry swift-log)))"
+expect_fail "a duplicate entry fails" "$D" "swift-log"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "del $(entry swift-log)['pin']"
+expect_fail "an entry that does not say how it is pinned fails" "$D" "pin"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "d['schema'] = 2"
+expect_fail "an unknown upstreams.json schema fails" "$D" "schema"
+
+# --- Package.swift -------------------------------------------------------------
+
+D="$(make_sandbox)"
+printf '\nlet extra: [Package.Dependency] = [.package(path: "../Local")]\n' >> "$D/Package.swift"
+expect_fail "a local path dependency in Package.swift fails" "$D" "Package.swift"
+
+D="$(make_sandbox)"
+printf '\nlet extra: [Package.Dependency] = [.package(id: "someone.thing", from: "1.0.0")]\n' >> "$D/Package.swift"
+expect_fail "a registry dependency in Package.swift fails" "$D" "Package.swift"
+
+D="$(make_sandbox)"
+printf '\nlet extra: [Package.Dependency] = [\n    .package(\n        url: "https://github.com/someone/thing.git", from: "1.0.0")]\n' >> "$D/Package.swift"
+expect_fail "a Package.swift URL missing from upstreams.json fails" "$D" "someone/thing"
+
+# --- GitHub Actions ------------------------------------------------------------
+
+D="$(make_sandbox)"
+cat > "$D/.github/workflows/extra.yml" <<'YAML'
+jobs:
+  x:
+    steps:
+      - uses: actions/checkout@v7
+YAML
+expect_fail "an action referenced by tag fails" "$D" "actions/checkout@v7"
+
+D="$(make_sandbox)"
+cat > "$D/.github/workflows/extra.yml" <<'YAML'
+jobs:
+  x:
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+YAML
+expect_fail "an action pinned by SHA without a version comment fails" "$D" "version comment"
+
+D="$(make_sandbox)"
+cat > "$D/.github/workflows/extra.yml" <<'YAML'
+jobs:
+  x:
+    steps:
+      - name: unlisted
+        uses: "someone/setup-thing@0123456789abcdef0123456789abcdef01234567" # v1.2.3
+YAML
+expect_fail "an action missing from upstreams.json fails" "$D" "someone/setup-thing"
+
+D="$(make_sandbox)"
+cat > "$D/.github/workflows/extra.yml" <<'YAML'
+jobs:
+  x:
+    steps:
+      - uses: docker://alpine:3
+YAML
+expect_fail "a docker action fails" "$D" "docker://alpine:3"
+
+D="$(make_sandbox)"
+cat > "$D/.github/workflows/extra.yml" <<'YAML'
+jobs:
+  x:
+    uses: ./.github/workflows/deploy-webapp.yml
+  y:
+    steps:
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+YAML
+expect_pass "a local workflow and a SHA-pinned sub-action of a listed action pass" "$D"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "d['github_actions'].append({'repository': 'actions/setup-python', 'owner': 'actions', 'upstream': 'https://github.com/actions/setup-python', 'pin': 'x'})"
+expect_fail "an upstreams.json action no workflow uses fails" "$D" "actions/setup-python"
+
+# --- deploy/requirements.txt ---------------------------------------------------
+
+D="$(make_sandbox)"
+printf 'requests>=2\n' >> "$D/deploy/requirements.txt"
+expect_fail "a Python requirement missing from upstreams.json fails" "$D" "requests"
+
+D="$(make_sandbox)"
+printf '%s\n' '--extra-index-url https://pypi.example.org/simple' >> "$D/deploy/requirements.txt"
+expect_fail "an extra package index fails" "$D" "extra-index-url"
+
+D="$(make_sandbox)"
+printf 'boto3 @ git+https://github.com/someone/boto3.git\n' > "$D/deploy/requirements.txt"
+expect_fail "a requirement fetched from a repository URL fails" "$D" "git+https"
+
+D="$(make_sandbox)"
+printf '# no requirements\n' > "$D/deploy/requirements.txt"
+expect_fail "an upstreams.json Python package no longer required fails" "$D" "boto3"
+
+# --- Inputs outside SwiftPM ----------------------------------------------------
+
+D="$(make_sandbox)"
+printf '\n' >> "$D/Packages/BerryUI/Sources/Resources/mermaid.min.js"
+expect_fail "a vendored file that differs from its recorded digest fails" "$D" "mermaid.min.js"
+
+D="$(make_sandbox)"
+rm "$D/Packages/BerryStore/Sources/CSQLiteVec/sqlite-vec.c"
+expect_fail "a vendored file that is gone fails" "$D" "sqlite-vec.c"
+
+D="$(make_sandbox)"
+rm "$D/deploy/postgresql-version.txt"
+expect_fail "a pin file that is gone fails" "$D" "postgresql-version.txt"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "d['native'].append({'name': 'nothing', 'upstream': 'https://example.org', 'owner': 'x', 'source': 'x', 'pin': 'x'})"
+expect_fail "an input with no pin file or vendored file fails" "$D" "nothing"
+
+echo
+if [ "$FAILURES" -eq 0 ]; then
+    echo "All check-dependency-sources tests passed."
+else
+    echo "$FAILURES test(s) failed."
+    exit 1
+fi

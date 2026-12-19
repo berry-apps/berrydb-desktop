@@ -102,7 +102,7 @@ jobs:
         # script that runs, and that holds the channel secrets in the post job,
         # is therefore always the default branch's. Never pass the triggering
         # run's head_sha or head_branch as `ref` here.
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Nothing here pushes, so the token does not need to stay on disk.
           persist-credentials: false
@@ -147,7 +147,7 @@ jobs:
     steps:
       - name: "Checkout source"
         # The default branch under workflow_run; see the preview job.
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
