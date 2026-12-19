@@ -465,13 +465,19 @@ public enum SQLCLIImporter {
     /// and single quotes escaped by a backslash. Given -d "dbname='...'",
     /// psql 16.16 reached databases named "we'ird\db host=127.0.0.2 x" and
     /// "postgresql://h/x" on the -h host, and pg_restore 16.16 restored
-    /// into the first.
+    /// into the first. A backslash or single quote is found by Unicode
+    /// scalar: followed by a combining mark it is one `Character` that
+    /// equals neither, and libpq reads the quote on its own. psql 19.0 given
+    /// -d "dbname='x'" U+0301 " host=h'" stopped the value at the quote and
+    /// failed with `missing "=" after` U+0301.
     /// https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-KEYWORD-VALUE
     static func libpqDatabaseConninfo(_ database: String) -> String {
-        let escaped = database
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "'", with: "\\'")
-        return "dbname='\(escaped)'"
+        var escaped = String.UnicodeScalarView()
+        for scalar in database.unicodeScalars {
+            if scalar == "\\" || scalar == "'" { escaped.append("\\") }
+            escaped.append(scalar)
+        }
+        return "dbname='\(String(escaped))'"
     }
 
     /// Arguments and environment that make a client tool reach the same

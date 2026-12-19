@@ -31,20 +31,12 @@ public struct MySQLDriver: DatabaseDriver {
 public struct MySQLDialect: SQLDialect {
     public init() {}
 
-    /// Doubles each backtick on Unicode scalars, so a backtick followed by a
-    /// combining mark, which `Character` comparison sees as a different
-    /// character, is still doubled. Every MySQL table, column and account
-    /// name goes through here.
+    /// Doubles each backtick, including one followed by a combining mark,
+    /// which `Character` comparison sees as a different character (see
+    /// `SQLQuoting`). Every MySQL table, column and account name goes
+    /// through here.
     public func quoteIdentifier(_ identifier: String) -> String {
-        let backtick: Unicode.Scalar = "`"
-        var quoted = String.UnicodeScalarView()
-        quoted.append(backtick)
-        for scalar in identifier.unicodeScalars {
-            quoted.append(scalar)
-            if scalar == backtick { quoted.append(backtick) }
-        }
-        quoted.append(backtick)
-        return String(quoted)
+        SQLQuoting.quoted(identifier, open: "`", close: "`")
     }
 
     public func limitClause(_ limit: Int) -> String {

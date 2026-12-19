@@ -16,4 +16,16 @@ struct SQLServerDialectTests {
         let dialect: any SQLDialect = SQLServerDriver.dialect
         #expect(dialect.beginTransactionSQL() == "BEGIN TRANSACTION")
     }
+
+    /// A `]` followed by a combining mark is one `Character`, which does not
+    /// equal `]`; the bracket is still doubled, so the name cannot close the
+    /// identifier early. Compared as UTF-8 bytes, since `String` equality
+    /// treats canonically equivalent spellings as equal.
+    @Test func closingBracketBeforeACombiningMarkIsDoubled() {
+        let dialect: any SQLDialect = SQLServerDriver.dialect
+        #expect(Array(dialect.quoteIdentifier("a]\u{0301}b").utf8)
+            == Array("[a]]\u{0301}b]".utf8))
+        #expect(dialect.quoteIdentifier("a]b") == "[a]]b]")
+        #expect(dialect.quoteIdentifier("[x]") == "[[x]]]")
+    }
 }

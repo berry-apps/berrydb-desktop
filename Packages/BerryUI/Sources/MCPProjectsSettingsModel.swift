@@ -1241,7 +1241,20 @@ public final class MCPProjectsSettingsModel: ObservableObject {
     /// and zsh 5.9 on macOS 26.6.2 reading commands interactively:
     /// `"it!!s"` became the previous command spliced in, bash printed
     /// `"a\!b"` as `a\!b`, and `'it!!s'` stayed as written in both.
+    /// Quotes are found by Unicode scalar, as in `tomlQuoted`: a quote
+    /// followed by a combining mark is one `Character` that does not equal
+    /// `'`, and the shell reads the quote on its own: /bin/bash 3.2.57 and
+    /// zsh 5.9 on macOS 27.3 under a UTF-8 locale closed a single-quoted
+    /// argument at a quote followed by U+0301.
     private static func shellQuoted(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+        var quoted = "'"
+        for scalar in value.unicodeScalars {
+            if scalar == "'" {
+                quoted += #"'\''"#
+            } else {
+                quoted.unicodeScalars.append(scalar)
+            }
+        }
+        return quoted + "'"
     }
 }
