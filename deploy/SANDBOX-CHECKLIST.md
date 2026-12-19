@@ -46,7 +46,7 @@ Install it from the DMG by dragging it into Applications.
 | 8 | Repeat item 6 with files named `.db`, `.sqlite`, `.sqlite3` and `.db3`. | Each one writes. |
 | 9 | Open the SQLite connection the unsandboxed build saved (its bookmark was made outside the sandbox). | It opens without asking for the file again. |
 | 10 | Quit, rename that SQLite file in the Finder, reopen the connection. | It opens the renamed file. The profile shows the new path. A sealed MCP live-read grant on it shows as needing to be saved again. |
-| 11 | SSH tunnel with an OpenSSH key, then with an encrypted PEM key. | Both connect through the tunnel. |
+| 11 | SSH tunnel with each of these keys: an unencrypted OpenSSH key; an Ed25519 key with a passphrase from `ssh-keygen -t ed25519` 10.6 or later (32 bcrypt rounds by default); an ECDSA key with a passphrase from `ssh-keygen -t ecdsa`; an encrypted PEM key. Then one of the passphrase-protected keys with a wrong passphrase. | Each key connects through the tunnel. The wrong passphrase reports "The key passphrase is wrong." |
 | 12 | TLS with a CA certificate, then with a client certificate and key. | Both connect. |
 | 13 | Import a CSV file. Import a SQL file with "use the command-line client" on, then off. | All three imports complete. With the toggle on, the bundled or system client runs without a denial. |
 | 14 | Restore a PostgreSQL dump (custom format, and one compressed with lz4 or zstd). | The bundled `pg_restore` runs and the restore completes. |

@@ -2121,7 +2121,7 @@ public struct WorkspaceView: View {
                 }
             }
         } else if viewModel.isConnecting {
-            ProgressView(L("Connecting…"))
+            ProgressView(viewModel.connectingStatus)
         } else if let keyValueSession = viewModel.keyValueSession {
             // Redis has no tabs/collections — shown directly as the main
  // content, bypassing paneContainer entirely.

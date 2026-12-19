@@ -214,16 +214,19 @@ public actor ConnectionManager {
         return Double(components.seconds) + Double(components.attoseconds) / 1e18
     }
 
+    /// `progress` hears the steps of opening the SSH tunnel that take long
+    /// enough to show (`SSHTunnelProgress`).
     public func open(
         _ config: ConnectionConfig,
         profileID: UUID? = nil,
         isProduction: Bool = false,
-        recordHistory: Bool = true
+        recordHistory: Bool = true,
+        progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
     ) async throws -> Session {
         guard let driverType = DriverRegistry.driverType(for: config.driver) else {
             throw DriverError.unsupported("Driver \(config.driver.rawValue) is not registered")
         }
-        let (effectiveConfig, tunnel) = try await prepareEndpoint(config)
+        let (effectiveConfig, tunnel) = try await prepareEndpoint(config, progress: progress)
 
         let connection: any DriverConnection
         do {
@@ -266,7 +269,7 @@ public actor ConnectionManager {
     /// SSH first, then swap the endpoint to the tunnel's local port
  ///.
     private func prepareEndpoint(
-        _ config: ConnectionConfig
+        _ config: ConnectionConfig, progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
     ) async throws -> (ConnectionConfig, SSHTunnel?) {
         guard let ssh = config.ssh else { return (config, nil) }
         guard let targetHost = config.host else {
@@ -274,7 +277,8 @@ public actor ConnectionManager {
         }
         let targetPort = config.port ?? defaultPort(for: config.driver)
         let tunnel = try await SSHTunnel.open(
-            ssh, targetHost: targetHost, targetPort: targetPort, knownHosts: knownHosts ?? .standard()
+            ssh, targetHost: targetHost, targetPort: targetPort, knownHosts: knownHosts ?? .standard(),
+            progress: progress
         )
         return (config.throughTunnel(localPort: tunnel.localPort, socketPath: tunnel.localSocketPath), tunnel)
     }

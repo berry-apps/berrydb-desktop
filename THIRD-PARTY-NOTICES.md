@@ -130,3 +130,10 @@ Full text: [https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/
 - **Copyright:** (c) Meta Platforms, Inc. and affiliates
 - **Project URL:** [https://github.com/facebook/zstd](https://github.com/facebook/zstd)
 - **Notice:** `libzstd` is embedded in `Contents/Frameworks` for `pg_restore`, so archives made with `pg_dump -Z zstd` can be restored. Licence text: [`deploy/third-party-notices/LICENSE-zstd.txt`](deploy/third-party-notices/LICENSE-zstd.txt).
+
+### 19. OpenSSH bcrypt_pbkdf and Blowfish
+- **Version:** OpenSSH 10.6p2 (tag `V_10_6_P2`, commit `d449e662b6b8b8cb20e852d8084c269af1c5e8f1`)
+- **License:** ISC License (`bcrypt_pbkdf.c`); BSD 3-Clause License (`blowfish.c`, `blf.h`)
+- **Copyright:** (c) 2013 Ted Unangst (`bcrypt_pbkdf.c`); (c) 1997 Niels Provos (`blowfish.c`, `blf.h`)
+- **Project URL:** [https://github.com/openssh/openssh-portable](https://github.com/openssh/openssh-portable)
+- **Notice:** Three files from `openbsd-compat/` are vendored unmodified in `Packages/BerryTunnel/Sources/CBcryptPBKDF` to derive the key of passphrase-protected OpenSSH private keys. Their SHA-256 digests are recorded in that directory's `README.md` and checked by `VendoredBcryptTests`. Licence text, also shipped in the app bundle: [`deploy/third-party-notices/LICENSE-OpenSSH-bcrypt.txt`](deploy/third-party-notices/LICENSE-OpenSSH-bcrypt.txt).

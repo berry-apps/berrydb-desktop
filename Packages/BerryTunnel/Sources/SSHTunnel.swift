@@ -2,7 +2,6 @@ import BerryDriverKit
 // Citadel's SSHClient predates strict concurrency; it is thread-safe in
 // practice (NIO event-loop bound) — treat its Sendable gaps as warnings.
 @preconcurrency import Citadel
-import Crypto
 import Foundation
 import NIOCore
 import NIOPosix
@@ -14,6 +13,17 @@ func tunnelTrace(_ message: @autoclosure () -> String) {
     if ProcessInfo.processInfo.environment["BERRYDB_TUNNEL_DEBUG"] != nil {
         FileHandle.standardError.write(Data("[tunnel] \(message())\n".utf8))
     }
+}
+
+/// A step of opening a tunnel that can take long enough to show.
+public enum SSHTunnelProgress: Sendable, Equatable {
+    /// The private key's passphrase is running through a key derivation
+    /// that takes about a second or more. It is reported from the task
+    /// opening the tunnel, before the derivation starts.
+    case unlockingKey
+    /// The derivation reported by `unlockingKey` has ended, whether the key
+    /// opened or not, or the caller was cancelled.
+    case unlockingKeyEnded
 }
 
 /// SSH tunnel: connects to a bastion via
@@ -50,15 +60,19 @@ public final class SSHTunnel: Sendable {
         _ ssh: SSHConfig,
         targetHost: String,
         targetPort: Int,
-        knownHosts: KnownHostsStore = .standard()
+        knownHosts: KnownHostsStore = .standard(),
+        progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
     ) async throws -> SSHTunnel {
         let validator = TOFUHostKeyValidator(store: knownHosts, host: ssh.host, port: ssh.port)
+        // Outside the `do` below, whose generic catch would turn a
+        // cancellation into a connection failure.
+        let authentication = try await authMethod(for: ssh, progress: progress)
         let client: SSHClient
         do {
             client = try await SSHClient.connect(
                 host: ssh.host,
                 port: ssh.port,
-                authenticationMethod: try authMethod(for: ssh),
+                authenticationMethod: authentication,
                 hostKeyValidator: .custom(validator),
                 reconnect: .never
             )
@@ -183,15 +197,16 @@ public final class SSHTunnel: Sendable {
 
     // MARK: - Authentication
 
-    static func authMethod(for ssh: SSHConfig) throws -> SSHAuthenticationMethod {
+    static func authMethod(
+        for ssh: SSHConfig, progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
+    ) async throws -> SSHAuthenticationMethod {
         if let keyPath = ssh.privateKeyPath, !keyPath.isEmpty {
-            let pem: String
+            let key = try await loadPrivateKey(atPath: keyPath, passphrase: ssh.keyPassphrase, progress: progress)
             do {
-                pem = try String(contentsOfFile: (keyPath as NSString).expandingTildeInPath, encoding: .utf8)
-            } catch {
-                throw DriverError.connectionFailed("SSH: cannot read private key at \(keyPath)")
+                return try CitadelPrivateKey(key).authenticationMethod(username: ssh.username)
+            } catch let error as SSHKeyError {
+                throw DriverError.connectionFailed("SSH: \(error.userMessage)")
             }
-            return try keyAuth(pem: pem, ssh: ssh)
         }
         guard let password = ssh.password else {
             throw DriverError.connectionFailed("SSH: missing password or private key")
@@ -199,86 +214,98 @@ public final class SSHTunnel: Sendable {
         return .passwordBased(username: ssh.username, password: password)
     }
 
-    /// Public-key auth from a private key file. OpenSSH-format keys go through
-    /// Citadel (ed25519, RSA) and `OpenSSHECDSAKey` (unencrypted ECDSA);
-    /// classic PEM keys (PKCS#1, SEC1, PKCS#8, encrypted or not) are read by
-    /// `PEMPrivateKey`, so no other process ever sees the key or passphrase.
-    static func keyAuth(pem rawPEM: String, ssh: SSHConfig) throws -> SSHAuthenticationMethod {
-        // Key files saved by editors or copied from chat tools often start with
-        // a blank line; the armor check below and Citadel both need the BEGIN line first.
-        let pem = rawPEM.trimmingCharacters(in: .whitespacesAndNewlines)
-        let passphrase = ssh.keyPassphrase.flatMap { $0.isEmpty ? nil : Data($0.utf8) }
-        if !pem.hasPrefix("-----BEGIN OPENSSH PRIVATE KEY-----"), pem.contains("PRIVATE KEY-----") {
-            return try pemKeyAuth(pem: pem, ssh: ssh)
-        }
-
-        let keyType: SSHKeyType
+    /// Reads and decodes a private key file (OpenSSH format, or PKCS#1, SEC1
+    /// or PKCS#8 PEM) entirely in this process, so no other process ever
+    /// sees the key or its passphrase. The file is read and parsed in one
+    /// job on `pool`, and an OpenSSH key's bcrypt KDF runs in another
+    /// (`KeyDecodingPool` says why), so a key that needs no KDF never waits
+    /// for one and is never refused. `progress` hears `.unlockingKey`
+    /// before a KDF that takes about a second or more, and
+    /// `.unlockingKeyEnded` after it.
+    static func loadPrivateKey(
+        atPath keyPath: String, passphrase: String?, pool: KeyDecodingPool = .shared,
+        progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
+    ) async throws -> SSHPrivateKey {
+        let path = (keyPath as NSString).expandingTildeInPath
         do {
-            keyType = try SSHKeyDetection.detectPrivateKeyType(from: pem)
-        } catch {
-            throw DriverError.connectionFailed(
-                "SSH: unreadable private key — expected an OpenSSH key "
-                    + "(begins with “-----BEGIN OPENSSH PRIVATE KEY-----”)"
-            )
-        }
-
-        do {
-            if keyType == .ed25519 {
-                let key = try Curve25519.Signing.PrivateKey(sshEd25519: pem, decryptionKey: passphrase)
-                return .ed25519(username: ssh.username, privateKey: key)
-            } else if keyType == .rsa {
-                let key = try Insecure.RSA.PrivateKey(sshRsa: pem, decryptionKey: passphrase)
-                // rsa-sha2-512/256 (RFC 8332) first, falling back to legacy
-                // ssh-rsa (SHA-1) — OpenSSH 8.8+ rejects ssh-rsa by default, so
- // plain.rsa(...) fails against any stock modern server.
-                return .rsaSHA2(username: ssh.username, privateKey: key)
-            } else if keyType == .ecdsaP256 || keyType == .ecdsaP384 || keyType == .ecdsaP521 {
-                // Citadel can't parse OpenSSH ECDSA keys — our own parser
-                // (unencrypted only) feeds its p256/p384/p521 auth methods.
-                switch try OpenSSHECDSAKey.parse(pem: pem) {
-                case .p256(let key): return .p256(username: ssh.username, privateKey: key)
-                case .p384(let key): return .p384(username: ssh.username, privateKey: key)
-                case .p521(let key): return .p521(username: ssh.username, privateKey: key)
+            let prepared = try await pool.run {
+                try withKeyFile(atPath: path, displayPath: keyPath) { bytes in
+                    // Borrows the buffer, which is wiped when `withKeyFile` returns.
+                    let file = Data(
+                        bytesNoCopy: UnsafeMutableRawPointer(mutating: bytes.baseAddress!),
+                        count: bytes.count, deallocator: .none)
+                    return try SSHPrivateKey.prepare(fileContents: file, passphrase: passphrase)
                 }
-            } else {
-                throw DriverError.connectionFailed(
-                    "SSH: \(keyType) keys aren't supported yet — use an ed25519, RSA, or ECDSA key"
-                )
             }
-        } catch let error as DriverError {
-            throw error
-        } catch OpenSSHECDSAKey.ParseError.encrypted {
-            throw DriverError.connectionFailed(
-                "SSH: passphrase-protected ECDSA keys aren't supported yet — remove the passphrase or use ed25519/RSA"
-            )
-        } catch {
-            // Usually a wrong/missing passphrase for an encrypted key.
-            throw DriverError.connectionFailed(
-                "SSH: could not load the \(keyType) private key — check the passphrase"
-            )
+            switch prepared {
+            case .decoded(let key):
+                return key
+            case .needsKeyDerivation(let envelope):
+                let reported = envelope.keyDerivationBlockRounds >= slowKeyDerivationBlockRounds
+                if reported { progress?(.unlockingKey) }
+                defer { if reported { progress?(.unlockingKeyEnded) } }
+                return try await pool.runKeyDerivation { try SSHPrivateKey.decode(envelope, passphrase: passphrase) }
+            }
+        } catch let error as SSHKeyError {
+            throw DriverError.connectionFailed("SSH: \(error.userMessage)")
         }
     }
 
-    private static func pemKeyAuth(pem: String, ssh: SSHConfig) throws -> SSHAuthenticationMethod {
-        do {
-            switch try PEMPrivateKey.parse(pem: pem, passphrase: ssh.keyPassphrase) {
-            case .ed25519(let key):
-                return .ed25519(username: ssh.username, privateKey: key)
-            case .rsa(let key):
-                return .rsaSHA2(username: ssh.username, privateKey: key)
-            case .ecdsa(.p256(let key)):
-                return .p256(username: ssh.username, privateKey: key)
-            case .ecdsa(.p384(let key)):
-                return .p384(username: ssh.username, privateKey: key)
-            case .ecdsa(.p521(let key)):
-                return .p521(username: ssh.username, privateKey: key)
-            }
-        } catch PEMPrivateKey.Error.wrongPassphrase {
-            throw DriverError.connectionFailed("SSH: could not decrypt the private key — check the passphrase")
-        } catch PEMPrivateKey.Error.unsupported(let reason) {
-            throw DriverError.connectionFailed("SSH: \(reason)")
-        } catch {
-            throw DriverError.connectionFailed("SSH: unreadable private key — the PEM file is damaged or not a private key")
+    /// The bcrypt work from which unlocking a key is reported, in rounds
+    /// times 32-byte output blocks (`Envelope.keyDerivationBlockRounds`).
+    /// The vendored bcrypt_pbkdf, compiled with -Os and with -O2, took 4.1
+    /// to 4.6 ms per round for each block on an Apple M1 Pro, so 256 is
+    /// about a second: 128 rounds of aes256-ctr, or 256 rounds of
+    /// aes128-ctr. The 32 rounds of aes256-ctr that `ssh-keygen` writes by
+    /// default take about a quarter of a second and are not reported.
+    static let slowKeyDerivationBlockRounds = 256
+
+    /// Reads a key file into a buffer that is wiped when `body` returns,
+    /// refusing anything that cannot be a key file before reading it whole.
+    ///
+    /// The file is opened first and its type checked on the open descriptor,
+    /// so the check applies to what a symbolic link points to and cannot be
+    /// raced by replacing the file. `O_NONBLOCK` keeps the open of a named
+    /// pipe from waiting for a writer (open(2)); for a regular file it has no
+    /// effect. At most one byte more than a key file may hold is read, so a
+    /// file that grows after the size check is still refused without being
+    /// read into memory.
+    static func withKeyFile<Result>(
+        atPath path: String, displayPath: String, _ body: (UnsafeRawBufferPointer) throws -> Result
+    ) throws -> Result {
+        let descriptor = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            throw DriverError.connectionFailed("SSH: cannot read private key at \(displayPath)")
         }
+        defer { Darwin.close(descriptor) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0 else {
+            throw DriverError.connectionFailed("SSH: cannot read private key at \(displayPath)")
+        }
+        guard status.st_mode & S_IFMT == S_IFREG else {
+            throw DriverError.connectionFailed("SSH: the private key path \(displayPath) is not a regular file")
+        }
+        guard status.st_size <= SSHPrivateKey.maximumFileSize else { throw SSHKeyError.malformed }
+
+        var length = 0
+        var readError: Int32 = 0
+        let buffer = SecretBytes(count: SSHPrivateKey.maximumFileSize + 1) { destination in
+            while length < destination.count {
+                let result = Darwin.read(descriptor, destination.baseAddress! + length, destination.count - length)
+                if result > 0 {
+                    length += result
+                } else if result == 0 {
+                    break
+                } else if errno != EINTR {
+                    readError = errno
+                    break
+                }
+            }
+        }
+        guard readError == 0 else {
+            throw DriverError.connectionFailed("SSH: cannot read private key at \(displayPath)")
+        }
+        guard length <= SSHPrivateKey.maximumFileSize else { throw SSHKeyError.malformed }
+        return try buffer.withUnsafeBytes { try body(UnsafeRawBufferPointer(rebasing: $0[0..<length])) }
     }
 }

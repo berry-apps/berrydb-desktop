@@ -138,6 +138,7 @@ SQL Server grid filter
 SQL Server session smoke
 SQL Server statement reproduction
 SQL Server Unicode through FreeTDS
+SSH key login
 SSH tunnel
 SSH tunnel byte probe
 Statistics on MySQL

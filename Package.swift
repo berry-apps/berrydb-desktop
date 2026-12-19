@@ -60,6 +60,12 @@ let package = Package(
         // BerryDriverTestKit can run a TLS stub server for their tests.
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
         .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.30.0"),
+        // Already in the graph through the SSH transport; named here for
+        // `_CryptoExtras`, whose ChaCha20 keystream BerryTunnel uses to read
+        // private keys encrypted with chacha20-poly1305@openssh.com.
+        // `Insecure.ChaCha20CTR` first shipped in 2.5.0; the floor follows
+        // the 3.x line the SSH transport already resolves.
+        .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0" ..< "5.0.0"),
         // Forked from orlandos-nl/Citadel at ae8562f (the tip when forked)
         // with upstream PR #135 (RFC 8332 rsa-sha2-256/512) cherry-picked on
         // top, because OpenSSH 8.8+ servers reject Citadel's SHA-1-only
@@ -296,11 +302,24 @@ let package = Package(
             dependencies: [
                 "BerryAppGroup",
                 "BerryDriverKit",
+                "CBcryptPBKDF",
                 .product(name: "Citadel", package: "Citadel"),
                 // KnownHosts and SSHTunnel import NIOSSH directly.
                 .product(name: "NIOSSH", package: "swift-nio-ssh"),
+                .product(name: "_CryptoExtras", package: "swift-crypto"),
             ],
-            path: "Packages/BerryTunnel/Sources"
+            path: "Packages/BerryTunnel/Sources",
+            exclude: ["CBcryptPBKDF"]
+        ),
+
+        // MARK: bcrypt_pbkdf (vendored C from OpenSSH 10.6p2)
+        // The key derivation function of passphrase-protected OpenSSH
+        // private keys. Provenance, file hashes and licences:
+        // Packages/BerryTunnel/Sources/CBcryptPBKDF/README.md.
+        .target(
+            name: "CBcryptPBKDF",
+            path: "Packages/BerryTunnel/Sources/CBcryptPBKDF",
+            exclude: ["README.md"]
         ),
 
         // MARK: Business logic — no UI, no concrete drivers
@@ -617,8 +636,14 @@ let package = Package(
                 "BerryTunnel", "BerryDriverKit", "BerryDriverTestKit",
                 "BerryDriverPostgres",
                 .product(name: "Citadel", package: "Citadel"),
+                .product(name: "_CryptoExtras", package: "swift-crypto"),
             ],
-            path: "Packages/BerryTunnel/Tests"
+            path: "Packages/BerryTunnel/Tests",
+            // Private keys written by ssh-keygen, read from the source tree
+            // through #filePath. Not a resource: make_app.sh copies every
+            // resource bundle in the build directory into the app, and test
+            // keys must never ship.
+            exclude: ["Fixtures"]
         ),
         .testTarget(
             name: "BerryCoreTests",
