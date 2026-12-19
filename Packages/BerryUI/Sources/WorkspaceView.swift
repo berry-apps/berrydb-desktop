@@ -2697,6 +2697,7 @@ public struct WorkspaceView: View {
                     onReload: { viewModel.loadUsers(into: usersBuffer) },
                     onDrop: { username, host in await viewModel.dropUser(username: username, host: host) },
                     designPreview: { design in viewModel.userDesignPreview(design) },
+                    designRejection: { design in viewModel.userDesignRejection(design) },
                     onCreate: { design in await viewModel.applyUserDesign(design) },
                     onClose: close
                 )

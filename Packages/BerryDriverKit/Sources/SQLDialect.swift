@@ -25,6 +25,10 @@ public protocol SQLDialect: Sendable {
     /// and would always run the default. T-SQL needs `N'...'` for text
     /// outside ASCII, MySQL a form for the backslash (`MySQLStringLiteral`).
     func stringLiteral(_ s: String) -> String
+    /// Characters a `LIKE` pattern reads as wildcards, each of which an
+    /// escape character before it turns into the character itself. The
+    /// default is SQL's `%` and `_`; SQL Server adds `[`.
+    var likeWildcards: Set<Unicode.Scalar> { get }
  /// EXPLAIN prefix — "EXPLAIN QUERY PLAN" on SQLite,
     /// "EXPLAIN [ANALYZE]" elsewhere.
     func explainPrefix(analyze: Bool) -> String
@@ -51,6 +55,10 @@ public protocol SQLDialect: Sendable {
     func createUserSQL(username: String, password: String, host: String?) -> String?
     /// Changes an existing user's password — nil when unsupported.
     func alterUserPasswordSQL(username: String, password: String, host: String?) -> String?
+    /// Why `createUserSQL` and `alterUserPasswordSQL` cannot set `password`,
+    /// or nil when they can. Both return nil for a password refused here, so
+    /// a caller that gets nil from them reads the reason from this method.
+    func passwordRejection(_ password: String) -> String?
     /// Drops a user — nil when unsupported. Can fail server-side if the user
     /// still owns objects; that error is surfaced as-is (no automatic
     /// REASSIGN/DROP OWNED).
@@ -93,6 +101,13 @@ extension SQLDialect {
 
     public func requiresOrderByForLimit() -> Bool { false }
 
+    /// PostgreSQL
+    /// (https://www.postgresql.org/docs/current/functions-matching.html#FUNCTIONS-LIKE),
+    /// SQLite (https://www.sqlite.org/lang_expr.html#like) and MySQL
+    /// (https://dev.mysql.com/doc/refman/8.4/en/string-comparison-functions.html#operator_like)
+    /// define only these two.
+    public var likeWildcards: Set<Unicode.Scalar> { ["%", "_"] }
+
     public func processListSQL() -> String? { nil }
 
     public func killSessionSQL(id: String) -> String? { nil }
@@ -100,6 +115,7 @@ extension SQLDialect {
     public func listUsersSQL() -> String? { nil }
     public func createUserSQL(username: String, password: String, host: String?) -> String? { nil }
     public func alterUserPasswordSQL(username: String, password: String, host: String?) -> String? { nil }
+    public func passwordRejection(_ password: String) -> String? { nil }
     public func dropUserSQL(username: String, host: String?) -> String? { nil }
     public func grantSQL(privilege: String, on target: String, to username: String, host: String?) -> String? { nil }
     public func revokeSQL(privilege: String, on target: String, from username: String, host: String?) -> String? { nil }
@@ -130,9 +146,10 @@ extension SQLDialect {
     }
 
     /// Renders a BerryValue as a safe SQL literal. ChangeSet-generated SQL
- /// embeds literals because the driver contract
-    /// executes plain SQL; every string goes through '' doubling and every
-    /// non-obvious type through a typed renderer — nothing is interpolated raw.
+    /// embeds literals because the driver contract executes plain SQL. Every
+    /// string goes through the dialect's `stringLiteral` and every
+    /// non-obvious type through a typed renderer, so nothing is interpolated
+    /// raw.
     public func literal(_ value: BerryValue) -> String {
         switch value {
         case .null:
@@ -174,11 +191,11 @@ extension SQLDialect {
         }
     }
 
-    /// Quotes and escapes a plain string as a SQL string literal ('' doubling)
- /// shared by `literal(_:)` and the user-management primitives
-    /// (`createUserSQL`/`alterUserPasswordSQL` embed a password this way,
-    /// since `DatabaseDriver.execute` takes raw SQL text with no separate
-    /// parameter-binding path).
+    /// `'…'` with each `'` doubled, the standard SQL string literal. SQL is
+    /// built as text because `DatabaseDriver.execute` has no separate
+    /// parameter-binding path. A dialect whose server reads another
+    /// character inside quotes as special overrides this, as `MySQLDialect`
+    /// does for the backslash.
     public func stringLiteral(_ s: String) -> String {
         "'" + s.replacingOccurrences(of: "'", with: "''") + "'"
     }

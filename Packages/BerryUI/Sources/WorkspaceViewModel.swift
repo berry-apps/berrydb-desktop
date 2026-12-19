@@ -2285,6 +2285,11 @@ public final class WorkspaceViewModel {
         return design.statements(dialect: session.dialect)
     }
 
+    public func userDesignRejection(_ design: UserDesign) -> String? {
+        guard let session else { return nil }
+        return design.rejection(dialect: session.dialect)
+    }
+
     public func applyUserDesign(_ design: UserDesign) async -> String? {
         guard let session else { return L("No connection") }
         do {

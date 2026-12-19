@@ -70,13 +70,50 @@ struct MySQLDialectTests {
             == "GRANT SELECT ON `shop`.* TO `app`@`localhost`")
     }
 
-    /// `IDENTIFIED BY` takes a quoted string only, so the password keeps the
-    /// quoted form even with a backslash in it.
-    @Test func passwordStaysAQuotedString() {
+    /// `IDENTIFIED BY` takes a quoted string only, so a password without a
+    /// backslash keeps the quoted form.
+    @Test func passwordIsAQuotedString() {
+        #expect(dialect.passwordRejection("it's") == nil)
         #expect(dialect.createUserSQL(username: "app", password: "it's", host: nil)
             == "CREATE USER `app`@`%` IDENTIFIED BY 'it''s'")
-        #expect(dialect.alterUserPasswordSQL(username: "app", password: #"a\b"#, host: "localhost")
-            == #"ALTER USER `app`@`localhost` IDENTIFIED BY 'a\b'"#)
+        #expect(dialect.alterUserPasswordSQL(username: "app", password: "it's", host: "localhost")
+            == "ALTER USER `app`@`localhost` IDENTIFIED BY 'it''s'")
+    }
+
+    /// No quoted form carries a backslash the same way in every `sql_mode`.
+    /// Under the default mode `\'` escapes one quote of a doubled pair, so
+    /// with only quotes doubled the third password here would end the
+    /// string early and add a second account, `evil`@`%`, with no password.
+    /// The fourth is a backslash followed by a combining mark, one
+    /// `Character`. Neither statement is built, and the dialect says why.
+    @Test(arguments: [#"a\b"#, #"x\"#, #"\', `evil`@`%` -- "#, "\\\u{0301}"])
+    func passwordWithBackslashIsRefused(password: String) {
+        #expect(dialect.createUserSQL(username: "app", password: password, host: nil) == nil)
+        #expect(dialect.alterUserPasswordSQL(username: "app", password: password, host: "localhost") == nil)
+        let reason = dialect.passwordRejection(password)
+        #expect(reason?.contains("backslash") == true)
+    }
+
+    /// A quote followed by a combining mark is one `Character`; the quote is
+    /// still doubled. Compared as UTF-8 bytes, since `String` equality
+    /// treats canonically equivalent spellings as equal.
+    @Test func passwordQuoteBeforeCombiningMarkIsDoubled() throws {
+        let sql = try #require(dialect.createUserSQL(username: "app", password: "a'\u{0301}b", host: nil))
+        #expect(Array(sql.utf8) == Array("CREATE USER `app`@`%` IDENTIFIED BY 'a''\u{0301}b'".utf8))
+    }
+
+    /// A backtick followed by a combining mark is one `Character`; the
+    /// backtick is still doubled, in a column name and in an account name.
+    @Test func backtickBeforeCombiningMarkIsDoubled() throws {
+        #expect(Array(dialect.quoteIdentifier("a`\u{0301}b").utf8) == Array("`a``\u{0301}b`".utf8))
+        let drop = try #require(dialect.dropUserSQL(username: "`\u{0301}", host: nil))
+        #expect(Array(drop.utf8) == Array("DROP USER ```\u{0301}`@`%`".utf8))
+    }
+
+    @Test func quotedLiteralRefusesOnlyABackslash() {
+        #expect(MySQLStringLiteral.quoted("O'Brien") == "'O''Brien'")
+        #expect(MySQLStringLiteral.quoted("") == "''")
+        #expect(MySQLStringLiteral.quoted(#"a\b"#) == nil)
     }
 
     /// The GRANTEE value is compared, not parsed as an account name, so it

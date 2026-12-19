@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverMySQL
 import BerryDriverTestKit
 import Foundation
 import Testing
@@ -51,6 +52,26 @@ struct UserDesignTests {
     @Test func unsupportedDialectProducesNoStatements() {
         let design = UserDesign(username: "alice", password: "s3cret")
         #expect(design.statements(dialect: TestSQLDialect()).isEmpty)
+    }
+
+    /// A password the dialect refuses builds no statement at all, not the
+    /// grants alone, and the design reports the dialect's reason.
+    @Test func refusedPasswordProducesNoStatements() {
+        let design = UserDesign(
+            username: "app", password: #"a\b"#,
+            grants: [UserGrantDesign(privilege: "SELECT", database: "shop")]
+        )
+        #expect(design.statements(dialect: MySQLDriver.dialect).isEmpty)
+        #expect(design.rejection(dialect: MySQLDriver.dialect) != nil)
+        #expect(design.rejection(dialect: dialect) == nil)
+
+        var accepted = design
+        accepted.password = "a'b"
+        #expect(accepted.rejection(dialect: MySQLDriver.dialect) == nil)
+        #expect(accepted.statements(dialect: MySQLDriver.dialect) == [
+            "CREATE USER `app`@`%` IDENTIFIED BY 'a''b'",
+            "GRANT SELECT ON `shop`.* TO `app`@`%`",
+        ])
     }
 
     @Test func validityRequiresUsernamePasswordAndCompleteGrants() {

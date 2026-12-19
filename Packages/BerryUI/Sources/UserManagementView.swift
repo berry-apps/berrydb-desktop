@@ -12,6 +12,7 @@ struct UserManagementView: View {
     let onReload: () -> Void
     let onDrop: (_ username: String, _ host: String?) async -> String?
     let designPreview: (UserDesign) -> [String]
+    let designRejection: (UserDesign) -> String?
     let onCreate: (UserDesign) async -> String?
 
  /// Close this tool tab.
@@ -40,6 +41,7 @@ struct UserManagementView: View {
             UserDesignerSheet(
                 driver: driver,
                 preview: designPreview,
+                rejection: designRejection,
                 onApply: { design in
                     let error = await onCreate(design)
                     if error == nil { onReload() }

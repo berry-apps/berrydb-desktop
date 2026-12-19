@@ -5,8 +5,10 @@ import Foundation
 /// conditions into a WHERE fragment for the grid. Values are emitted as quoted
 /// string literals — engines coerce them for numeric comparisons — built by
 /// the dialect's `stringLiteral`, the escaping every other generated
-/// statement uses. Anything more expressive (OR, functions,
-/// subqueries) still uses the raw WHERE field, which stays the source of truth.
+/// statement uses. `contains` and `startsWith` match the typed value as
+/// text: its wildcards are escaped, see `likePattern`. Anything more
+/// expressive (OR, functions, subqueries, a pattern with wildcards) still
+/// uses the raw WHERE field, which stays the source of truth.
 public enum FilterBuilder {
     public enum Operator: String, CaseIterable, Sendable {
         case equals
@@ -55,8 +57,6 @@ public enum FilterBuilder {
         case .isNotNull: return "\(ident) IS NOT NULL"
         default:
             guard !condition.value.isEmpty else { return nil }
-            // The literal only quotes the value. In a LIKE value, `%`, `_` and
-            // the engine's LIKE escape character keep their pattern meaning.
             let value = condition.value
             switch condition.op {
             case .equals: return "\(ident) = \(dialect.stringLiteral(value))"
@@ -65,11 +65,45 @@ public enum FilterBuilder {
             case .greaterOrEqual: return "\(ident) >= \(dialect.stringLiteral(value))"
             case .less: return "\(ident) < \(dialect.stringLiteral(value))"
             case .lessOrEqual: return "\(ident) <= \(dialect.stringLiteral(value))"
-            case .contains: return "\(ident) LIKE \(dialect.stringLiteral("%" + value + "%"))"
-            case .startsWith: return "\(ident) LIKE \(dialect.stringLiteral(value + "%"))"
+            case .contains:
+                let pattern = "%" + likePattern(value, dialect: dialect) + "%"
+                return "\(ident) LIKE \(dialect.stringLiteral(pattern)) ESCAPE '\(likeEscape)'"
+            case .startsWith:
+                let pattern = likePattern(value, dialect: dialect) + "%"
+                return "\(ident) LIKE \(dialect.stringLiteral(pattern)) ESCAPE '\(likeEscape)'"
             case .isNull, .isNotNull: return nil   // handled above
             }
         }
+    }
+
+    /// Escape character of every `LIKE` the builder writes, always named in
+    /// an `ESCAPE` clause. Without the clause MySQL's escape character is
+    /// `\` under the default `sql_mode` and there is none under
+    /// `NO_BACKSLASH_ESCAPES`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/string-comparison-functions.html#operator_like),
+    /// and SQLite has none at all, so no escaped pattern would mean the same
+    /// on every engine. `!` holds no backslash and no quote, so `'!'` is
+    /// read as itself in every dialect and `sql_mode`, and none of the
+    /// engines treats it as a wildcard. PostgreSQL
+    /// (https://www.postgresql.org/docs/current/functions-matching.html#FUNCTIONS-LIKE),
+    /// SQLite (https://www.sqlite.org/lang_expr.html#like), SQL Server
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/like-transact-sql)
+    /// and MySQL accept the clause.
+    static let likeEscape: Unicode.Scalar = "!"
+
+    /// `value` with the escape character and each of the dialect's
+    /// `likeWildcards` preceded by `likeEscape`, so the pattern matches the
+    /// value as typed. Built on Unicode scalars, so a `%` followed by a
+    /// combining mark, which `Character` comparison sees as a different
+    /// character, is still escaped.
+    static func likePattern(_ value: String, dialect: any SQLDialect) -> String {
+        let wildcards = dialect.likeWildcards
+        var pattern = String.UnicodeScalarView()
+        for scalar in value.unicodeScalars {
+            if scalar == likeEscape || wildcards.contains(scalar) { pattern.append(likeEscape) }
+            pattern.append(scalar)
+        }
+        return String(pattern)
     }
 
     /// Combine every valid condition with AND. Empty when none are valid.
