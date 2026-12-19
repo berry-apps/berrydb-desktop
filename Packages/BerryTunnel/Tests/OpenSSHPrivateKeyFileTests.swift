@@ -263,20 +263,19 @@ struct OpenSSHPrivateKeyFileTests {
         #expect(throws: SSHKeyError.malformed) { _ = try decode(Data("x".utf8) + key) }
     }
 
-    /// The RSA key handed to Citadel is re-encoded as an unencrypted
-    /// OpenSSH file; decoding that file gives back the same key.
-    @Test func rsaReencodingRoundTrips() throws {
+    /// The file written for ssh-agent decodes to the same key, for a key
+    /// read from a PEM file too.
+    @Test func writtenKeyFileRoundTrips() throws {
         let pem = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("Fixtures/PEMKeys/rsa-pkcs1")
-        for contents in [try Fixtures.unencrypted("rsa"), try Data(contentsOf: pem)] {
-            guard case .decoded(let key) = try SSHPrivateKey.prepare(fileContents: contents, passphrase: nil),
-                  case .rsa(let components) = key.material
-            else {
-                Issue.record("not an RSA key")
+        let files = try OpenSSHKeyFixtures.types.map { try Fixtures.unencrypted($0) } + [try Data(contentsOf: pem)]
+        for contents in files {
+            guard case .decoded(let key) = try SSHPrivateKey.prepare(fileContents: contents, passphrase: nil) else {
+                Issue.record("the fixture needs a key derivation")
                 continue
             }
-            let file = OpenSSHKeyEncoding.rsaPrivateKeyFile(components)
-            #expect(try decode(Data(file.utf8)).material == key.material)
+            let file = OpenSSHKeyEncoding.privateKeyPEM(key).withUnsafeBytes { Data($0) }
+            #expect(try decode(file).material == key.material)
         }
     }
 

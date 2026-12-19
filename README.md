@@ -68,7 +68,7 @@ Connect to SQL, NoSQL, Key-Value, and Vector databases all in a unified native w
 
 ### 🔒 Keychain & Connection Security
 - **Keychain secrets**: Passwords, API keys, SSH passwords, and SSH key passphrases are stored in the macOS Keychain. SSH private keys stay in their own files; BerryDB stores only the path.
-- **Built-in SSH Tunneling**: Powered by Citadel (pure Swift SSH client) for secure bastion jump hosts without relying on external terminal sessions.
+- **Built-in SSH Tunneling**: Powered by Apple's SwiftNIO SSH in-process, with the macOS system `ssh` for RSA keys and servers with older algorithms, for secure bastion jump hosts without relying on external terminal sessions.
 - **TLS/SSL Encryption**: Verify modes, a custom CA, and client certificates for PostgreSQL and MySQL; TLS on/off with system trust for MongoDB, Redis, Elasticsearch, Qdrant, and DynamoDB.
 
 ### 🤖 Intelligent AI SQL Copilot

@@ -14,9 +14,8 @@ enum SSHCredential: Sendable {
 /// How often an engine asks the server whether it is still there, and how
 /// many unanswered asks end the connection: `ServerAliveInterval` and
 /// `ServerAliveCountMax` in ssh_config(5), or keepalive@openssh.com
-/// requests in an in-process engine. An engine that cannot send them
-/// ignores the setting; the Citadel engine is one. A connection that ends
-/// this way is reported through `SSHTransport.onDisconnect`.
+/// asks in the in-process engine (`KeepAliveHandler`). A connection that
+/// ends this way is reported through `SSHTransport.onDisconnect`.
 struct SSHKeepAlive: Sendable, Equatable {
     let interval: Duration
     let maxMissed: Int
@@ -65,9 +64,8 @@ protocol SSHTransport: AnyObject, Sendable {
     /// `ChannelOptions.allowRemoteHalfClosure` to true: without it NIO closes
     /// a socket channel completely at end of input instead of sending
     /// `inputClosed`, and a target that half-closes then never receives what
-    /// the client still writes. Citadel sets the option on its direct-tcpip
-    /// channels (`DataToBufferCodec.handlerAdded` at the pinned revision
-    /// aef7eebf).
+    /// the client still writes. The in-process engine sets the option on its
+    /// direct-tcpip channels (`NIOSSHTransport.openChannel`).
     func openChannel(initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws
 
     /// Whether the SSH connection is still up. Reading it sends nothing to
@@ -116,20 +114,20 @@ final class DisconnectSignal: Sendable {
     }
 }
 
-/// Chooses the engine for a hop. A hop that signs in with an RSA key runs
-/// on the system ssh when the app has its supervisor and the hop's values
-/// can be written into an ssh configuration (`SystemSSHConfig.accepts`);
-/// everything else runs on the Citadel engine, which takes a user name
-/// such as `CORP\alice` or a host name outside ASCII as they are.
+/// Chooses the engine for a hop. SwiftNIO SSH, in this process, is the
+/// default. A hop that signs in with an RSA key, which SwiftNIO SSH cannot
+/// sign with, runs on the system ssh; so does a hop that signs in with
+/// another key when the server turns out to share no algorithm with
+/// SwiftNIO SSH (`NIOSSHEngine.fallback`). Without the supervisor, the case
+/// of a build that does not bundle it, both fail with an error saying so.
 enum SSHTransportPolicy {
     static func engine(
         for hop: SSHHop, target: SSHForwardTarget, supervisor: URL? = SystemSSHEngine.bundledSupervisor()
     ) -> any SSHTransportEngine {
-        if case .privateKey(let key) = hop.credential, case .rsa = key.material, let supervisor,
-           SystemSSHConfig.accepts(hop, target: target)
-        {
-            return SystemSSHEngine(supervisor: supervisor)
+        let system = supervisor.map { SystemSSHEngine(supervisor: $0) }
+        if case .privateKey(let key) = hop.credential, case .rsa = key.material, let system {
+            return system
         }
-        return CitadelTransportEngine()
+        return NIOSSHEngine(fallback: system)
     }
 }

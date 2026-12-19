@@ -11,17 +11,6 @@ import Foundation
 /// (https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.key);
 /// the integer encoding is the SSH `mpint` of RFC 4251 section 5.
 enum OpenSSHKeyEncoding {
-    /// The file as Citadel's parser takes it. The returned `String` cannot
-    /// be wiped, nor can whatever Citadel's parser allocates while reading
-    /// it; the caller drops the string as soon as the parse returns. Remove
-    /// this function when BerryTunnel stops using Citadel, or when Citadel
-    /// gains a byte-based initializer.
-    static func rsaPrivateKeyFile(_ key: SSHPrivateKey.RSAComponents) -> String {
-        privateKeyPEM(SSHPrivateKey(material: .rsa(key), comment: "")).withUnsafeBytes {
-            String(decoding: $0, as: UTF8.self)
-        }
-    }
-
     /// The file with its `-----BEGIN OPENSSH PRIVATE KEY-----` armour and
     /// base64 lines of 70 characters, as `ssh-keygen` writes them. Every
     /// byte, the binary form and its base64, is written once into a buffer

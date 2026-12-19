@@ -112,8 +112,7 @@ struct SystemSSHConfig: Equatable {
             // OpenSSH 7.2 sends no `server-sig-algs`, so ssh signs with the
             // key's own name, `ssh-rsa`, and without this skips the key
             // ("no mutual signature algorithm"; `key_sig_algorithm()` in
-            // sshconnect2.c). Appended last, it is used only then; the
-            // Citadel engine offers it as well (`includeSHA1Fallback`).
+            // sshconnect2.c). Appended last, it is used only then.
             "  PubkeyAcceptedAlgorithms +ssh-rsa",
             "  AddKeysToAgent no",
             "  ForwardAgent no",

@@ -1,4 +1,3 @@
-@preconcurrency import Citadel
 import Crypto
 import Foundation
 import NIOCore
@@ -40,47 +39,19 @@ struct PEMPrivateKeyTests {
     // MARK: Verification
 
     private func expectRSA(_ parsed: SSHPrivateKey, blob: Data) throws {
-        #expect([UInt8](blob) == parsed.publicKeyBlob)
-        guard case .rsa(let key) = try CitadelPrivateKey(parsed) else { Issue.record("expected an RSA key"); return }
-        let publicKey = try #require(key.publicKey as? Insecure.RSA.PublicKey)
-        // ssh-rsa blob: string "ssh-rsa", mpint e, mpint n. rawRepresentation is mpint e, mpint n.
-        #expect(blob == sshString(Data("ssh-rsa".utf8)) + publicKey.rawRepresentation)
-        // Signing uses the private exponent, so a signature that verifies against
-        // the public key from ssh-keygen proves the parsed `d` is correct, not only `n` and `e`.
-        let signature: Insecure.RSA.Signature = try key.signature(for: Self.message)
-        var buffer = ByteBuffer(data: blob)
-        buffer.moveReaderIndex(forwardBy: 4 + "ssh-rsa".utf8.count)  // Skip the key type string.
-        let reference = try Insecure.RSA.PublicKey.read(from: &buffer)
-        #expect(reference.isValidSignature(signature, for: Self.message))
-        #expect(!reference.isValidSignature(signature, for: Data("another message".utf8)))
+        guard case .rsa = parsed.material else { Issue.record("expected an RSA key"); return }
+        try expectSignsForPublicKey(parsed, publicBlob: [UInt8](blob), message: Self.message)
     }
 
     private func expectEd25519(_ parsed: SSHPrivateKey, blob: Data) throws {
-        #expect([UInt8](blob) == parsed.publicKeyBlob)
-        guard case .ed25519(let key) = try CitadelPrivateKey(parsed) else { Issue.record("expected an Ed25519 key"); return }
-        #expect(blob == sshString(Data("ssh-ed25519".utf8)) + sshString(key.publicKey.rawRepresentation))
-        let signature = try key.signature(for: Self.message)
-        #expect(key.publicKey.isValidSignature(signature, for: Self.message))
+        guard case .ed25519 = parsed.material else { Issue.record("expected an Ed25519 key"); return }
+        try expectSignsForPublicKey(parsed, publicBlob: [UInt8](blob), message: Self.message)
     }
 
     /// `blob` holds string type, string curve, string Q (uncompressed point).
     private func expectECDSA(_ parsed: SSHPrivateKey, blob: Data) throws {
-        #expect([UInt8](blob) == parsed.publicKeyBlob)
-        guard case .ecdsa(let curve, _, _) = parsed.material else { Issue.record("expected an ECDSA key"); return }
-        let point = Data(blob.suffix(from: blob.endIndex - curve.pointLength))
-        switch try CitadelPrivateKey(parsed) {
-        case .p256(let key):
-            #expect(point == key.publicKey.x963Representation)
-            #expect(key.publicKey.isValidSignature(try key.signature(for: Self.message), for: Self.message))
-        case .p384(let key):
-            #expect(point == key.publicKey.x963Representation)
-            #expect(key.publicKey.isValidSignature(try key.signature(for: Self.message), for: Self.message))
-        case .p521(let key):
-            #expect(point == key.publicKey.x963Representation)
-            #expect(key.publicKey.isValidSignature(try key.signature(for: Self.message), for: Self.message))
-        default:
-            Issue.record("expected an ECDSA key")
-        }
+        guard case .ecdsa = parsed.material else { Issue.record("expected an ECDSA key"); return }
+        try expectSignsForPublicKey(parsed, publicBlob: [UInt8](blob), message: Self.message)
     }
 
     // MARK: RSA
@@ -285,9 +256,11 @@ struct PEMPrivateKeyTests {
         }
     }
 
-    /// A launched process would be blocked by the App Sandbox, and would put a
-    /// passphrase or key outside this process.
-    @Test func sshTunnelNoLongerLaunchesAProcess() throws {
+    /// Reading a key launches nothing: Foundation's `Process` is used
+    /// nowhere in the target. The one process the tunnel starts is the
+    /// system engine's supervisor (`SupervisorProcess`), which receives a
+    /// decrypted key on its standard input and never a passphrase.
+    @Test func sshTunnelLaunchesNoProcessThroughFoundation() throws {
         let sources = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         let files = try FileManager.default.contentsOfDirectory(at: sources, includingPropertiesForKeys: nil)
@@ -295,7 +268,7 @@ struct PEMPrivateKeyTests {
         #expect(!files.isEmpty)
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
-            #expect(!text.contains("Process("), "\(file.lastPathComponent) launches a process")
+            #expect(text.firstMatch(of: /(^|[^A-Za-z])Process\(/) == nil, "\(file.lastPathComponent) launches a process")
         }
     }
 }

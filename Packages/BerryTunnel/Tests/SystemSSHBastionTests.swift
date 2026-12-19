@@ -52,7 +52,7 @@ private func fixtureHostKey(_ file: String) throws -> SSHHostPublicKey {
 }
 
 /// `ssh-rsa-host` (`BERRYDB_TEST_SSH_RSA_HOST`) offers only an RSA host
-/// key, which the Citadel engine cannot use.
+/// key, which SwiftNIO SSH cannot use.
 @Suite(
     "System SSH engine on the RSA-only bastion", .enabled(if: TestServer.sshRSAHost != nil), .serialized)
 struct SystemSSHRSABastionTests {
@@ -186,10 +186,10 @@ struct SystemSSHRSABastionTests {
 
 /// `ssh-keys` (`BERRYDB_TEST_SSH_KEYS`) offers ed25519, ECDSA and RSA host
 /// keys. Pins are shared by both engines, so the system ssh must pick the
-/// key the Citadel engine records and honour a pin it recorded.
+/// key the in-process engine records and honour a pin it recorded.
 @Suite("System SSH engine on the three-key bastion", .enabled(if: TestServer.sshKeys != nil), .serialized)
 struct SystemSSHThreeKeyBastionTests {
-    @Test func aFirstUseRecordsTheEd25519KeyAsTheCitadelEngineDoes() async throws {
+    @Test func aFirstUseRecordsTheEd25519KeyAsTheInProcessEngineDoes() async throws {
         let server = TestServer.sshKeys!
         let knownHosts = makeIsolatedKnownHosts()
         let greeting = try await greetingOnSystemSSH(
@@ -199,7 +199,7 @@ struct SystemSSHThreeKeyBastionTests {
             == SSHKeyFixtures.ed25519HostFingerprint)
     }
 
-    @Test func aPinTheCitadelEngineRecordedIsHonoured() async throws {
+    @Test func aPinTheInProcessEngineRecordedIsHonoured() async throws {
         let server = TestServer.sshKeys!
         let knownHosts = makeIsolatedKnownHosts()
         _ = try await greetingThroughTunnel(

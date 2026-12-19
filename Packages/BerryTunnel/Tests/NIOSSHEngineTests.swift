@@ -1,0 +1,340 @@
+import BerryDriverKit
+import BerryDriverTestKit
+import Crypto
+import Foundation
+import NIOConcurrencyHelpers
+import NIOCore
+import NIOPosix
+import NIOSSH
+import Testing
+
+@testable import BerryTunnel
+
+/// Records the hops handed to it and fails, standing in for the system ssh
+/// behind the in-process engine.
+private struct RecordingFallback: SSHTransportEngine {
+    let hops = NIOLockedValueBox([String]())
+
+    struct Reached: Error {}
+
+    func connect(to hop: SSHHop, forwardingTo target: SSHForwardTarget) async throws -> any SSHTransport {
+        hops.withLockedValue { $0.append("\(hop.host):\(hop.port)") }
+        throw Reached()
+    }
+}
+
+/// A TCP server on 127.0.0.1 that sends `bytes` to each client and then
+/// only reads, and counts the connections that closed.
+private final class ScriptedServer: Sendable {
+    let port: Int
+    private let channel: Channel
+    private let closedConnections = NIOLockedValueBox(0)
+
+    private final class Handler: ChannelInboundHandler {
+        typealias InboundIn = ByteBuffer
+        let bytes: [UInt8]
+        let closed: NIOLockedValueBox<Int>
+
+        init(bytes: [UInt8], closed: NIOLockedValueBox<Int>) {
+            self.bytes = bytes
+            self.closed = closed
+        }
+
+        func channelActive(context: ChannelHandlerContext) {
+            if !bytes.isEmpty {
+                context.writeAndFlush(NIOAny(ByteBuffer(bytes: bytes)), promise: nil)
+            }
+        }
+
+        func channelInactive(context: ChannelHandlerContext) {
+            closed.withLockedValue { $0 += 1 }
+        }
+    }
+
+    init(sending bytes: [UInt8]) async throws {
+        let closed = closedConnections
+        channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { child in
+                child.eventLoop.makeCompletedFuture {
+                    try child.pipeline.syncOperations.addHandler(Handler(bytes: bytes, closed: closed))
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        port = channel.localAddress!.port!
+    }
+
+    var closed: Int { closedConnections.withLockedValue { $0 } }
+
+    func close() async {
+        try? await channel.close()
+    }
+
+    /// The identification line and the KEXINIT of a server whose only host
+    /// key algorithm is `ssh-rsa` (RFC 4253 sections 4.2 and 7.1), in an
+    /// unencrypted binary packet (section 6).
+    static func rsaOnlyHandshake() -> [UInt8] {
+        func nameList(_ names: String) -> [UInt8] { SSHWire.string(Array(names.utf8)) }
+        var payload: [UInt8] = [20] + [UInt8](repeating: 7, count: 16)
+        payload += nameList("curve25519-sha256")
+        payload += nameList("ssh-rsa")
+        payload += nameList("aes128-gcm@openssh.com") + nameList("aes128-gcm@openssh.com")
+        payload += nameList("hmac-sha2-256") + nameList("hmac-sha2-256")
+        payload += nameList("none") + nameList("none")
+        payload += nameList("") + nameList("")
+        payload += [0, 0, 0, 0, 0]
+        var padding = 8 - (5 + payload.count) % 8
+        if padding < 4 { padding += 8 }
+        let packet = SSHWire.uint32(1 + payload.count + padding) + [UInt8(padding)] + payload
+            + [UInt8](repeating: 0, count: padding)
+        return Array("SSH-2.0-OpenSSH_6.0\r\n".utf8) + packet
+    }
+}
+
+/// Connects to `port`, reads until the other side ends its output, then
+/// writes `reply` and closes. Returns what was read.
+private func readToEndThenReply(port: Int, reply: String) async throws -> String {
+    try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global().async {
+            continuation.resume(with: Result {
+                let fd = socket(AF_INET, SOCK_STREAM, 0)
+                defer { close(fd) }
+                var timeout = timeval(tv_sec: 8, tv_usec: 0)
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+                var address = sockaddr_in()
+                address.sin_family = sa_family_t(AF_INET)
+                address.sin_port = in_port_t(UInt16(port)).bigEndian
+                address.sin_addr.s_addr = inet_addr("127.0.0.1")
+                let connected = withUnsafePointer(to: &address) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                }
+                guard connected == 0 else { throw DriverError.connectionFailed("connect errno \(errno)") }
+                var received: [UInt8] = []
+                var buffer = [UInt8](repeating: 0, count: 1024)
+                while true {
+                    let count = read(fd, &buffer, buffer.count)
+                    if count == 0 { break }
+                    guard count > 0 else { throw DriverError.connectionFailed("read errno \(errno)") }
+                    received += buffer[0..<count]
+                }
+                _ = reply.withCString { write(fd, $0, strlen($0)) }
+                return String(decoding: received, as: UTF8.self)
+            })
+        }
+    }
+}
+
+private func decodedKey(_ type: String) throws -> SSHPrivateKey {
+    guard case .decoded(let key) = try SSHPrivateKey.prepare(
+        fileContents: try OpenSSHKeyFixtures.unencrypted(type), passphrase: nil)
+    else { throw SSHKeyError.malformed }
+    return key
+}
+
+private func hop(
+    port: Int, credential: SSHCredential = .password(LoopbackSSHServer.password),
+    knownHosts: KnownHostsStore = makeIsolatedKnownHosts(), keepAlive: SSHKeepAlive? = nil
+) -> SSHHop {
+    SSHHop(host: "127.0.0.1", port: port, username: LoopbackSSHServer.username, credential: credential,
+           knownHosts: knownHosts, keepAlive: keepAlive)
+}
+
+private func connectionFailure(_ body: () async throws -> Void) async -> String? {
+    do {
+        try await body()
+        return nil
+    } catch DriverError.connectionFailed(let message) {
+        return message
+    } catch {
+        return "\(error)"
+    }
+}
+
+private func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + timeout
+    while !condition(), ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+}
+
+private let target = SSHForwardTarget(host: "db.internal", port: 5432)
+
+/// The in-process engine against an SSH server run by SwiftNIO SSH in the
+/// test process (`LoopbackSSHServer`), and against raw TCP servers for the
+/// handshakes that server cannot produce.
+@Suite("SwiftNIO SSH engine", .timeLimit(.minutes(1)))
+struct NIOSSHEngineTests {
+    @Test func aPasswordSignInForwardsBothWaysThroughThePortAndTheSocket() async throws {
+        let server = try await LoopbackSSHServer.start()
+        defer { Task { await server.close() } }
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(port: server.port), targetHost: target.host, targetPort: target.port, engine: NIOSSHEngine())
+
+        // The target speaks first and ends its output; what the client
+        // writes after that still reaches it.
+        let greeting = try await readToEndThenReply(port: tunnel.localPort, reply: "ack")
+        #expect(greeting == LoopbackSSHServer.greeting(host: "db.internal", port: 5432))
+        try await waitUntil { server.receivedData == "ack" }
+        #expect(server.receivedData == "ack")
+        #expect(server.requestedTargets == ["db.internal:5432"])
+        #expect(tunnel.transport.isConnected)
+        await tunnel.close()
+    }
+
+    @Test(arguments: ["ed25519", "ecdsa-p256", "ecdsa-p384", "ecdsa-p521"])
+    func aKeySignsIn(type: String) async throws {
+        let key = try decodedKey(type)
+        let server = try await LoopbackSSHServer.start(
+            authorizedKeys: [try NIOSSHEngine.signingKey(key).publicKey])
+        defer { Task { await server.close() } }
+        let transport = try await NIOSSHEngine().connect(
+            to: hop(port: server.port, credential: .privateKey(key)), forwardingTo: target)
+        #expect(transport.isConnected)
+        await transport.close()
+    }
+
+    @Test func aWrongPasswordIsReportedAsSuch() async throws {
+        let server = try await LoopbackSSHServer.start()
+        defer { Task { await server.close() } }
+        let message = await connectionFailure {
+            _ = try await NIOSSHEngine().connect(
+                to: hop(port: server.port, credential: .password("wrong")), forwardingTo: target)
+        }
+        #expect(message == "SSH: the server did not accept the password for tester")
+    }
+
+    @Test func aKeyTheServerDoesNotAuthorizeIsReportedAsSuch() async throws {
+        let server = try await LoopbackSSHServer.start()
+        defer { Task { await server.close() } }
+        let message = await connectionFailure {
+            _ = try await NIOSSHEngine().connect(
+                to: hop(port: server.port, credential: .privateKey(try decodedKey("ed25519"))), forwardingTo: target)
+        }
+        #expect(message == "SSH: the server did not accept the private key for tester")
+    }
+
+    /// The first key is recorded with its full blob; a server presenting
+    /// another key later is refused as a changed host key, and that is
+    /// never handed to the system ssh.
+    @Test func aChangedHostKeyIsRefusedAndNeverRetriedElsewhere() async throws {
+        let knownHosts = makeIsolatedKnownHosts()
+        let first = try await LoopbackSSHServer.start()
+        let transport = try await NIOSSHEngine().connect(
+            to: hop(port: first.port, knownHosts: knownHosts), forwardingTo: target)
+        await transport.close()
+        let recorded = try #require(knownHosts.storedKey(host: "127.0.0.1", port: first.port))
+        #expect(recorded == SSHHostPublicKey(first.hostKey.publicKey))
+        await first.close()
+
+        let other = try await LoopbackSSHServer.start()
+        defer { Task { await other.close() } }
+        let fallback = RecordingFallback()
+        // The pin of the first server, moved to the second server's port.
+        knownHosts.trust(host: "127.0.0.1", port: other.port, fingerprint: recorded.fingerprint)
+        do {
+            _ = try await NIOSSHEngine(fallback: fallback).connect(
+                to: hop(port: other.port, credential: .privateKey(try decodedKey("ed25519")), knownHosts: knownHosts),
+                forwardingTo: target)
+            Issue.record("connected to a server with a changed host key")
+        } catch let DriverError.sshHostKeyChanged(host, changedPort, stored, presented) {
+            #expect(host == "127.0.0.1" && changedPort == other.port)
+            #expect(stored == recorded.fingerprint)
+            #expect(presented == KnownHostsStore.fingerprint(of: other.hostKey.publicKey))
+        }
+        #expect(fallback.hops.withLockedValue { $0 }.isEmpty)
+    }
+
+    /// A server with no host key algorithm in common is handed to the
+    /// system ssh when the hop signs in with a key, before any host key is
+    /// seen, so nothing is recorded.
+    @Test func aServerWithNoAlgorithmInCommonGoesToTheFallbackWithAKey() async throws {
+        let server = try await ScriptedServer(sending: ScriptedServer.rsaOnlyHandshake())
+        defer { Task { await server.close() } }
+        let fallback = RecordingFallback()
+        let knownHosts = makeIsolatedKnownHosts()
+        await #expect(throws: RecordingFallback.Reached.self) {
+            _ = try await NIOSSHEngine(fallback: fallback).connect(
+                to: hop(port: server.port, credential: .privateKey(try decodedKey("ed25519")), knownHosts: knownHosts),
+                forwardingTo: target)
+        }
+        #expect(fallback.hops.withLockedValue { $0 } == ["127.0.0.1:\(server.port)"])
+        #expect(knownHosts.storedFingerprint(host: "127.0.0.1", port: server.port) == nil)
+        try await waitUntil { server.closed == 1 }
+        #expect(server.closed == 1, "the failed handshake's connection stays open")
+    }
+
+    @Test func aServerWithNoAlgorithmInCommonFailsAPasswordSignInSayingWhy() async throws {
+        let server = try await ScriptedServer(sending: ScriptedServer.rsaOnlyHandshake())
+        defer { Task { await server.close() } }
+        let fallback = RecordingFallback()
+        let message = await connectionFailure {
+            _ = try await NIOSSHEngine(fallback: fallback).connect(to: hop(port: server.port), forwardingTo: target)
+        }
+        #expect(message?.hasPrefix(
+            "SSH: 127.0.0.1 offers no key exchange, host key or cipher algorithm the built-in SSH supports") == true,
+            "got \(String(describing: message))")
+        #expect(fallback.hops.withLockedValue { $0 }.isEmpty)
+    }
+
+    /// A server that accepts the connection and never speaks is given up
+    /// on after the login timeout, and the connection is closed.
+    @Test func aSilentServerTimesOutAndItsConnectionIsClosed() async throws {
+        let server = try await ScriptedServer(sending: [])
+        defer { Task { await server.close() } }
+        let message = await connectionFailure {
+            _ = try await NIOSSHEngine(loginTimeout: .milliseconds(300)).connect(
+                to: hop(port: server.port), forwardingTo: target)
+        }
+        #expect(message == "SSH: 127.0.0.1:\(server.port) did not complete the SSH handshake and sign-in in time")
+        try await waitUntil { server.closed == 1 }
+        #expect(server.closed == 1)
+    }
+
+    @Test func aRefusedConnectionIsAConnectionFailure() async throws {
+        let server = try await ScriptedServer(sending: [])
+        let port = server.port
+        await server.close()
+        let message = await connectionFailure {
+            _ = try await NIOSSHEngine().connect(to: hop(port: port), forwardingTo: target)
+        }
+        #expect(message?.hasPrefix("SSH: ") == true, "got \(String(describing: message))")
+    }
+
+    /// Keepalives go out while the server is idle and are answered; once
+    /// the server stops answering, the connection ends after the allowed
+    /// number of missed replies and says so through `onDisconnect`.
+    @Test func keepalivesKeepAnIdleConnectionAndEndADeadOne() async throws {
+        let server = try await LoopbackSSHServer.start()
+        defer { Task { await server.close() } }
+        let keepAlive = SSHKeepAlive(interval: .milliseconds(100), maxMissed: 2)
+        let transport = try await NIOSSHEngine().connect(
+            to: hop(port: server.port, keepAlive: keepAlive), forwardingTo: target)
+        let ended = NIOLockedValueBox(0)
+        transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
+
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(server.cancelForwardRequests >= 2)
+        #expect(transport.isConnected)
+        #expect(ended.withLockedValue { $0 } == 0)
+
+        await server.stopResponding()
+        try await waitUntil { ended.withLockedValue { $0 } == 1 }
+        #expect(ended.withLockedValue { $0 } == 1)
+        #expect(!transport.isConnected)
+        await transport.close()
+        #expect(ended.withLockedValue { $0 } == 1)
+    }
+
+    @Test func closeEndsTheConnectionAndSignalsOnce() async throws {
+        let server = try await LoopbackSSHServer.start()
+        defer { Task { await server.close() } }
+        let transport = try await NIOSSHEngine().connect(to: hop(port: server.port), forwardingTo: target)
+        let ended = NIOLockedValueBox(0)
+        transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
+        await transport.close()
+        try await waitUntil { ended.withLockedValue { $0 } == 1 }
+        #expect(!transport.isConnected)
+        #expect(ended.withLockedValue { $0 } == 1)
+    }
+}

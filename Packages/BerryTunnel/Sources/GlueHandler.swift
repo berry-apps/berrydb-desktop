@@ -160,11 +160,11 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
         partner?.partnerFlush()
     }
 
-    /// Citadel sets `allowRemoteHalfClosure` on its direct-tcpip channels
-    /// (`DataToBufferCodec.handlerAdded` at the pinned revision aef7eebf),
-    /// so swift-nio-ssh reports the bastion's CHANNEL_EOF as
+    /// The in-process engine sets `allowRemoteHalfClosure` on its
+    /// direct-tcpip channels (`NIOSSHTransport.openChannel`), so
+    /// swift-nio-ssh reports the bastion's CHANNEL_EOF as
     /// `ChannelEvent.inputClosed` and keeps the channel open
-    /// (`SSHChildChannel.handleInboundChannelEOF` in swift-nio-ssh 0.3.6 and 0.3.8).
+    /// (`SSHChildChannel.handleInboundChannelEOF` in swift-nio-ssh 0.15.5).
     /// That matches the protocol: after an EOF "the channel remains open",
     /// and data may still flow the other way
     /// (https://www.rfc-editor.org/rfc/rfc4254#section-5.3). Observed with

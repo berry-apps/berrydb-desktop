@@ -90,7 +90,8 @@ struct GlueHandlerTests {
         try await remoteGroup.shutdownGracefully()
     }
 
-    /// Citadel's direct-tcpip channels set `allowRemoteHalfClosure`, so
+    /// The in-process engine's direct-tcpip channels set
+    /// `allowRemoteHalfClosure` (`NIOSSHTransport.openChannel`), so
     /// swift-nio-ssh reports the bastion's CHANNEL_EOF as
     /// `ChannelEvent.inputClosed` and keeps the channel active
     /// (`SSHChildChannel.handleInboundChannelEOF`). OpenSSH sends that EOF

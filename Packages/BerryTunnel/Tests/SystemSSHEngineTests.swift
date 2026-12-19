@@ -6,8 +6,8 @@ import Testing
 @testable import BerryTunnel
 
 /// An sshd of this Mac (`/usr/sbin/sshd`), run as the current user on a
-/// free port of 127.0.0.1 with only an RSA host key, which the Citadel
-/// engine cannot use. It authorizes the key fixture of every type.
+/// free port of 127.0.0.1 with only an RSA host key, which SwiftNIO SSH
+/// cannot use. It authorizes the key fixture of every type.
 final class LocalSSHServer: @unchecked Sendable {
     let directory: URL
     let port: Int

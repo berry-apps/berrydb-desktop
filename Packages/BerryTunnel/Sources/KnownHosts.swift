@@ -24,9 +24,22 @@ public struct SSHHostPublicKey: Hashable, Sendable {
     }
 
     public init?(_ key: NIOSSHPublicKey) {
-        var buffer = ByteBufferAllocator().buffer(capacity: 256)
-        _ = key.write(to: &buffer)
-        self.init(wireBlob: Data(buffer.readableBytesView))
+        self.init(wireBlob: Self.wireBlob(of: key))
+    }
+
+    /// The key's SSH wire encoding. SwiftNIO SSH 0.15.5 makes it public only
+    /// inside an OpenSSH public key line, `<algorithm> <base64 of the wire
+    /// encoding>` (`String(openSSHPublicKey:)`, written with the same
+    /// `writeSSHHostKey` its key exchange signs over), so it is read back
+    /// from there. The fingerprints of the ed25519 and ECDSA host key
+    /// fixtures match `ssh-keygen -lf` through this path
+    /// (`SSHHostKeyFingerprintTests`). A line that did not hold a second
+    /// base64 field would give an empty blob, which no pin and no stored
+    /// key matches.
+    static func wireBlob(of key: NIOSSHPublicKey) -> Data {
+        let fields = String(openSSHPublicKey: key).split(separator: " ")
+        guard fields.count >= 2, let blob = Data(base64Encoded: String(fields[1])) else { return Data() }
+        return blob
     }
 
     /// The fingerprint `KnownHostsStore` pins, in the `SHA256:<base64>` form
@@ -150,9 +163,7 @@ public struct KnownHostsStore: Sendable {
     /// OpenSSH-style SHA-256 fingerprint of a host key: `SHA256:<base64>` over
     /// the key's SSH wire encoding.
     public static func fingerprint(of key: NIOSSHPublicKey) -> String {
-        var buffer = ByteBufferAllocator().buffer(capacity: 256)
-        _ = key.write(to: &buffer)
-        return fingerprint(ofWireBlob: Data(buffer.readableBytesView))
+        fingerprint(ofWireBlob: SSHHostPublicKey.wireBlob(of: key))
     }
 
     static func fingerprint(ofWireBlob blob: Data) -> String {
@@ -408,8 +419,8 @@ public struct KnownHostsStore: Sendable {
     }
 }
 
-/// Citadel host-key delegate implementing TOFU against a `KnownHostsStore`
-/// Captures a mismatch so the caller can raise a
+/// SwiftNIO SSH host key delegate implementing trust on first use against
+/// a `KnownHostsStore`. Captures a mismatch so the caller can raise a
 /// precise `DriverError.sshHostKeyChanged`.
 final class TOFUHostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
     private let store: KnownHostsStore

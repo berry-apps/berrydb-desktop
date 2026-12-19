@@ -428,50 +428,60 @@ struct SSHTransportTests {
         let supervisor = URL(fileURLWithPath: "/Applications/BerryDB.app/Contents/Helpers/berrydb-ssh-supervisor")
         let engine = SSHTransportPolicy.engine(for: hop(credential: try fixtureKey("rsa")), target: target, supervisor: supervisor)
         #expect((engine as? SystemSSHEngine)?.supervisor == supervisor)
-        #expect(SSHTransportPolicy.engine(for: hop(credential: try fixtureKey("rsa")), target: target, supervisor: nil)
-            is CitadelTransportEngine)
     }
 
-    /// The system ssh refuses values it cannot write safely into its
-    /// configuration; such a hop stays on the Citadel engine, which takes
-    /// them, rather than failing.
-    @Test(arguments: [
-        ("bastion.example", "CORP\\alice", "db.internal"), ("bastion.example", "deploy user", "db.internal"),
-        ("bastion.example", "dé", "db.internal"), ("bästion.example", "deploy", "db.internal"),
-        ("bastion.example", "deploy", "db internal"),
-    ])
-    func anRSAKeyWithValuesTheSystemSSHRefusesRunsOnTheCitadelEngine(
-        host: String, username: String, targetHost: String
-    ) throws {
+    /// Without the supervisor nothing can sign in with an RSA key; the
+    /// in-process engine refuses it before connecting, with an error naming
+    /// what is missing.
+    @Test func anRSAKeyWithoutTheSupervisorFailsSayingSo() async throws {
+        let engine = SSHTransportPolicy.engine(for: hop(credential: try fixtureKey("rsa")), target: target, supervisor: nil)
+        #expect(engine is NIOSSHEngine)
+        do {
+            _ = try await engine.connect(to: hop(credential: try fixtureKey("rsa")), forwardingTo: target)
+            Issue.record("connected with an RSA key and no system ssh")
+        } catch DriverError.connectionFailed(let message) {
+            #expect(message == "SSH: RSA keys sign in through the system ssh, and this build does not include berrydb-ssh-supervisor")
+        }
+    }
+
+    /// A value the system ssh cannot take is reported by the system engine
+    /// when it writes the configuration, naming the value.
+    @Test func anRSAKeyWithAUserNameTheSystemSSHRefusesFailsNamingIt() async throws {
         let supervisor = URL(fileURLWithPath: "/Applications/BerryDB.app/Contents/Helpers/berrydb-ssh-supervisor")
-        let engine = SSHTransportPolicy.engine(
-            for: hop(credential: try fixtureKey("rsa"), host: host, username: username),
-            target: SSHForwardTarget(host: targetHost, port: 5432), supervisor: supervisor)
-        #expect(engine is CitadelTransportEngine)
+        let rsaHop = hop(credential: try fixtureKey("rsa"), host: "bastion.example", username: "CORP\\alice")
+        let engine = SSHTransportPolicy.engine(for: rsaHop, target: target, supervisor: supervisor)
+        do {
+            _ = try await engine.connect(to: rsaHop, forwardingTo: target)
+            Issue.record("connected with a user name the system ssh refuses")
+        } catch DriverError.connectionFailed(let message) {
+            #expect(message == "SSH: the SSH user name \"CORP\\\\alice\" cannot be passed to the system ssh")
+        }
     }
 
     @Test(arguments: ["ed25519", "ecdsa-p256", "ecdsa-p384", "ecdsa-p521"])
-    func anyOtherKeyRunsOnTheCitadelEngine(type: String) throws {
+    func anyOtherKeyRunsInProcessWithTheSystemSSHBehindIt(type: String) throws {
         let supervisor = URL(fileURLWithPath: "/usr/local/libexec/berrydb-ssh-supervisor")
-        #expect(SSHTransportPolicy.engine(for: hop(credential: try fixtureKey(type)), target: target, supervisor: supervisor)
-            is CitadelTransportEngine)
+        let engine = SSHTransportPolicy.engine(for: hop(credential: try fixtureKey(type)), target: target, supervisor: supervisor)
+        let native = try #require(engine as? NIOSSHEngine)
+        #expect((native.fallback as? SystemSSHEngine)?.supervisor == supervisor)
+        let alone = SSHTransportPolicy.engine(for: hop(credential: try fixtureKey(type)), target: target, supervisor: nil)
+        #expect((alone as? NIOSSHEngine)?.fallback == nil)
     }
 
-    @Test func aPasswordRunsOnTheCitadelEngine() {
+    @Test func aPasswordRunsInProcess() {
         let supervisor = URL(fileURLWithPath: "/usr/local/libexec/berrydb-ssh-supervisor")
-        #expect(SSHTransportPolicy.engine(for: hop(), target: target, supervisor: supervisor) is CitadelTransportEngine)
+        #expect(SSHTransportPolicy.engine(for: hop(), target: target, supervisor: supervisor) is NIOSSHEngine)
     }
 
     /// `swift test` runs under a test runner, not an app: no supervisor is
     /// found next to it, so the suites that open tunnels through
-    /// `SSHTunnel.open` keep running on the Citadel engine.
+    /// `SSHTunnel.open` run on the in-process engine alone.
     @Test func noSupervisorIsFoundOutsideAnApp() {
         #expect(SystemSSHEngine.bundledSupervisor() == nil)
     }
 
     /// The layout scripts/make_app.sh produces. A wrong path here would
-    /// leave every RSA-key tunnel of the shipped app on Citadel, with no
-    /// error anywhere.
+    /// fail every RSA-key tunnel of the shipped app.
     @Test func theSupervisorIsFoundInTheAppsHelpers() throws {
         let app = URL(fileURLWithPath: NSTemporaryDirectory() + "SupervisorLookup-\(UUID().uuidString).app")
         defer { try? FileManager.default.removeItem(at: app) }
@@ -487,45 +497,5 @@ struct SSHTransportTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: supervisor.path)
         #expect(SystemSSHEngine.bundledSupervisor(in: bundle)?.standardizedFileURL.path
             == supervisor.standardizedFileURL.path)
-    }
-}
-
-@Suite("Citadel transport errors")
-struct CitadelTransportErrorTests {
-    private struct HandshakeFailed: Error, CustomStringConvertible {
-        var description: String { "handshake failed" }
-    }
-
-    @Test func aDriverErrorPassesThrough() {
-        let mapped = CitadelTransportEngine.connectError(
-            DriverError.cancelled, host: "bastion.example", port: 22, hostKeyMismatch: nil)
-        guard case DriverError.cancelled = mapped else {
-            Issue.record("got \(mapped)")
-            return
-        }
-    }
-
-    /// The handshake fails with a generic error when the validator refuses
-    /// the key, so the mismatch the validator recorded decides the error.
-    @Test func aRecordedHostKeyMismatchBecomesHostKeyChanged() {
-        let mapped = CitadelTransportEngine.connectError(
-            HandshakeFailed(), host: "bastion.example", port: 22,
-            hostKeyMismatch: (stored: "SHA256:stored", presented: "SHA256:presented"))
-        guard case let DriverError.sshHostKeyChanged(host, port, stored, presented) = mapped else {
-            Issue.record("got \(mapped)")
-            return
-        }
-        #expect(host == "bastion.example" && port == 22)
-        #expect(stored == "SHA256:stored" && presented == "SHA256:presented")
-    }
-
-    @Test func anyOtherErrorIsAConnectionFailureCarryingItsText() {
-        let mapped = CitadelTransportEngine.connectError(
-            HandshakeFailed(), host: "bastion.example", port: 22, hostKeyMismatch: nil)
-        guard case let DriverError.connectionFailed(detail) = mapped else {
-            Issue.record("got \(mapped)")
-            return
-        }
-        #expect(detail == "SSH: handshake failed")
     }
 }

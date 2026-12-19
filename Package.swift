@@ -62,32 +62,19 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
         .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.30.0"),
         // Already in the graph through the SSH transport; named here for
-        // `_CryptoExtras`, whose ChaCha20 keystream BerryTunnel uses to read
+        // `Crypto` and `_CryptoExtras`, whose ChaCha20 keystream BerryTunnel uses to read
         // private keys encrypted with chacha20-poly1305@openssh.com.
         // `Insecure.ChaCha20CTR` first shipped in 2.5.0; the floor follows
         // the 3.x line the SSH transport already resolves.
         .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0" ..< "5.0.0"),
-        // Forked from orlandos-nl/Citadel at ae8562f (the tip when forked)
-        // with upstream PR #135 (RFC 8332 rsa-sha2-256/512) cherry-picked on
-        // top, because OpenSSH 8.8+ servers reject Citadel's SHA-1-only
-        // `ssh-rsa` by default. Re-point at upstream once that PR merges and
-        // a release including it ships.
-        //
-        // This revision resolves its SSH transport, Wellz26/swift-nio-ssh,
-        // in "0.3.4" ..< "0.4.0". The swift-nio-ssh entry below raises that
-        // floor to 0.3.8, the first release in the range with the fix for
-        // GHSA-998x-vgvp-xwpc (CVE-2026-43798):
-        // an out-of-bounds stack write through an oversized ECDSA signature,
-        // which a malicious or intercepting server can send before its host
-        // key is verified
-        // (https://github.com/apple/swift-nio-ssh/security/advisories/GHSA-998x-vgvp-xwpc,
-        // backported in https://github.com/Wellz26/swift-nio-ssh/releases/tag/0.3.8).
-        // Do not widen that range to 0.4.x: the fork's 0.4.0 tag is older
-        // than 0.3.8 and still carries the vulnerable code.
-        .package(url: "https://github.com/quangtaned/Citadel.git", revision: "aef7eebf90860a6abca4580c31e85b88ab9ce832"),
-        // Same URL as Citadel's own requirement, so both name one package and
-        // no resolution can select a release without that fix.
-        .package(url: "https://github.com/Wellz26/swift-nio-ssh.git", "0.3.8" ..< "0.4.0"),
+        // The SSH transport of the in-process engine. 0.14.1 is the first
+        // release with the fix for GHSA-998x-vgvp-xwpc (CVE-2026-43798), an
+        // out-of-bounds stack write through an oversized ECDSA signature
+        // that a server can send before its host key is checked
+        // (https://github.com/apple/swift-nio-ssh/security/advisories/GHSA-998x-vgvp-xwpc).
+        // The range stops before 0.16.0 because a 0.x minor release may
+        // change the API.
+        .package(url: "https://github.com/apple/swift-nio-ssh.git", "0.15.5" ..< "0.16.0"),
         // Sparkle auto-update — present in every ordinary build
         // (`swift build`/`swift test`/`swift run`), so `canImport(Sparkle)` in
         // AppUpdater.swift is true there, not only in a packaged release.
@@ -297,7 +284,7 @@ let package = Package(
             path: "Packages/BerryDriverBootstrap/Sources"
         ),
 
-        // MARK: SSH tunnel — local forwarder over Citadel
+        // MARK: SSH tunnel — local forwarder over SwiftNIO SSH or the system ssh
         .target(
             name: "BerryTunnel",
             dependencies: [
@@ -305,9 +292,11 @@ let package = Package(
                 "BerryDriverKit",
                 "BerrySSHSupervisorCore",
                 "CBcryptPBKDF",
-                .product(name: "Citadel", package: "Citadel"),
-                // KnownHosts and CitadelTransport import NIOSSH directly.
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOConcurrencyHelpers", package: "swift-nio"),
                 .product(name: "NIOSSH", package: "swift-nio-ssh"),
+                .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "_CryptoExtras", package: "swift-crypto"),
             ],
             path: "Packages/BerryTunnel/Sources",
@@ -548,8 +537,12 @@ let package = Package(
                 "BerryDriverKit",
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOConcurrencyHelpers", package: "swift-nio"),
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
                 .product(name: "NIOTLS", package: "swift-nio"),
+                // LoopbackSSHServer, the in-process SSH server of the tunnel tests.
+                .product(name: "NIOSSH", package: "swift-nio-ssh"),
+                .product(name: "Crypto", package: "swift-crypto"),
             ],
             path: "Packages/BerryDriverTestKit/Sources"
         ),
@@ -667,7 +660,7 @@ let package = Package(
                 // Built for the suites that run the system SSH engine.
                 "BerrySSHSupervisor",
                 "BerryDriverPostgres",
-                .product(name: "Citadel", package: "Citadel"),
+                .product(name: "NIOSSH", package: "swift-nio-ssh"),
                 .product(name: "_CryptoExtras", package: "swift-crypto"),
             ],
             path: "Packages/BerryTunnel/Tests",
@@ -684,9 +677,8 @@ let package = Package(
             // BerryDriverPostgres, BerryDriverMySQL, BerryDriverTestKit: tests read the statement bound of a
             // metadata connection from a real server.
             // BerryTunnel: a session's client tool invocation is checked
-            // against a real SSH tunnel.
-            // NIOSSH: runs an SSH server inside the test process, so a tunnel
-            // opens without the docker bastion.
+            // against a real SSH tunnel, opened through BerryDriverTestKit's
+            // LoopbackSSHServer, so it needs no docker bastion.
             // BerryDriverRedis: TLS through a real SSH tunnel is checked for
             // the key-value driver too.
             // BerryDriverSQLServer: the SQL Server session smoke test opens a
@@ -696,7 +688,6 @@ let package = Package(
                 "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverRedis", "BerryDriverTestKit", "BerryTunnel",
                 "BerryDriverSQLServer",
-                .product(name: "NIOSSH", package: "swift-nio-ssh"),
             ],
             path: "Packages/BerryCore/Tests"
         ),

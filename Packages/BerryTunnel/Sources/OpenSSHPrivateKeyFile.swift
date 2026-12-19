@@ -17,13 +17,11 @@ import Foundation
 /// of only comparing the stored copies, so a damaged file fails here rather
 /// than at the server.
 ///
-/// Citadel, the SSH library under the tunnel, has a key loader of its own
-/// that is not used. It refuses keys written with 32 or more bcrypt rounds,
-/// the number `ssh-keygen` 10.6 writes by default
-/// (https://github.com/orlandos-nl/Citadel/issues/124,
-/// https://github.com/orlandos-nl/Citadel/issues/125; fix pending in
-/// https://github.com/orlandos-nl/Citadel/pull/126). It also cannot read
-/// ECDSA keys in this format (https://github.com/orlandos-nl/Citadel/issues/115).
+/// The reader is this app's own rather than an SSH library's because
+/// SwiftNIO SSH reads no private key files, and the loader of the SSH
+/// library used before it refused keys written with 32 or more bcrypt
+/// rounds, the number `ssh-keygen` 10.6 writes by default
+/// (https://github.com/orlandos-nl/Citadel/issues/125).
 enum OpenSSHPrivateKeyFile {
     static let beginMarker = "-----BEGIN OPENSSH PRIVATE KEY-----"
     static let endMarker = "-----END OPENSSH PRIVATE KEY-----"
