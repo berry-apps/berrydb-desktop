@@ -3,8 +3,8 @@ import CryptoKit
 import CoreFoundation
 import Foundation
 
-/// A `role`/`content` pair for stateless context sent to the backend (Q17,
-/// — a minimal `Sendable` stand-in for the
+/// A `role`/`content` pair for stateless context sent to the backend: a
+/// minimal `Sendable` stand-in for the
 /// backend's `ai::provider::Message` (tool_calls/tool_call_id aren't needed
 /// for summarization/context-building, only for the live tool-call loop).
 public struct AIContextMessage: Sendable, Equatable {
@@ -16,7 +16,7 @@ public struct AIContextMessage: Sendable, Equatable {
     }
 }
 
-/// The client-built turn context for a stateless `postMessage` (Q17)
+/// The client-built turn context for a stateless `postMessage`. It
 /// replaces what the backend used to load from `berry_ai_threads`/
 /// `berry_ai_messages`.
 public struct AITurnContext: Sendable, Equatable {
@@ -271,7 +271,7 @@ public protocol AITransport: Sendable {
     /// compatibility shape; negotiated servers derive static descriptors from
     /// `capabilities`.
     func postMessage(threadID: String, text: String, tools: [AIToolSpec]) -> AsyncThrowingStream<AIStreamEvent, Error>
- /// Stateless variant (Q17): carries the client-built `context` and
+    /// Stateless variant: carries the client-built `context` and
     /// `dialect` (there's no server-side thread row for the backend to read
     /// one from). Defaults to the 3-arg overload, ignoring both, so existing
     /// mock transports don't need updating.
@@ -307,11 +307,11 @@ public protocol AITransport: Sendable {
     /// the backend at all and is deliberately not expressible here.
     /// Idempotent for an identical `clientRequestID` + identical bytes.
     func submitReport(_ submission: AIReportSubmission) async throws -> AIReportReceipt
- /// Stateless embedding for local RAG (Q17) — the backend doesn't
+    /// Stateless embedding for local RAG — the backend doesn't
     /// store `text` or the returned vector; the caller persists it locally.
     /// Empty on any failure, matching `rankSkills`' fallback shape.
     func embed(text: String) async -> [Float]
- /// Stateless conversation-summary fold (Q17), replacing the old
+    /// Stateless conversation-summary fold, replacing the old
     /// server-side rolling summary — the backend doesn't store `previous` or
     /// `messages`. Empty on any failure (caller keeps the old summary).
     func summarize(previous: String, messages: [AIContextMessage]) async -> String

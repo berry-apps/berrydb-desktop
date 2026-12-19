@@ -5,7 +5,7 @@ import SwiftUI
 /// Server process/activity list: the running sessions on the server,
 /// with a per-row Kill action. Columns are normalized by the dialect to
 /// pid/user/db/state/query/seconds. Read-only otherwise; every statement still
-/// goes through the single SQL path (N1).
+/// goes through the single SQL path.
 struct ProcessListView: View {
     let buffer: ResultBuffer
     let onReload: () -> Void

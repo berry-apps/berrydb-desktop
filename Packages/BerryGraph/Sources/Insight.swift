@@ -4,7 +4,7 @@ import Foundation
 /// A finding produced by an analyzer over the DSG
 /// Deterministic and offline — no LLM, no DBMS access; it reads
 /// only the harvested graph + stats. Applying a `suggestedSQL` still goes
-/// through SQL preview + DangerGuard like any statement (N1).
+/// through SQL preview + DangerGuard like any statement.
 public struct Insight: Sendable, Equatable, Identifiable, Codable {
     public enum Severity: Int, Sendable, Comparable, Codable {
         case info = 0, warning = 1, critical = 2

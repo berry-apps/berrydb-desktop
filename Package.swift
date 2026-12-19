@@ -226,15 +226,14 @@ let package = Package(
             path: "Packages/BerryDriverDynamoDB/Sources"
         ),
 
- // MARK: SQL Server driver (V2⚠️) — the one
-        // deliberate exception to this app's pure-Swift/no-FFI rule (Q8): TDS
+        // MARK: SQL Server driver — the one
+        // deliberate exception to this app's pure-Swift/no-FFI rule: TDS
         // has no REST/JSON surface to reuse the way DynamoDB/Qdrant do, and no
         // production-viable pure-Swift TDS implementation exists yet (both
         // candidates found in research are alpha-stage, evaluated and
- // rejected). Bridges to
-        // FreeTDS's DB-Library C API (`-lsybdb`), LGPL, must stay dynamically
- // linked (NOTICE requirement). Homebrew's
-        // freetds formula ships no pkg-config file, hence the explicit
+        // rejected). Bridges to FreeTDS's DB-Library C API (`-lsybdb`), which
+        // is LGPL and must stay dynamically linked (NOTICE requirement).
+        // Homebrew's freetds formula ships no pkg-config file, hence the explicit
         // include/library search paths instead of `pkgConfig:`.
         .systemLibrary(name: "CFreeTDS", path: "Packages/BerryDriverSQLServer/Sources/CFreeTDS"),
         .target(
@@ -358,11 +357,11 @@ let package = Package(
             path: "Packages/BerryGraph/Sources"
         ),
 
- // MARK: AI agent client — SSE consumer + tool
+        // MARK: AI agent client — SSE consumer + tool
         // executor. Tools run through BerryCore (QueryService/SchemaCatalog);
         // Bearer token comes from BerryLicense. BerryGraph backs the local
- // graph_query tool. BerryStore: local chat history + sqlite-vec
- // RAG (Q17) — already reachable
+        // graph_query tool. BerryStore holds the local chat history and the
+        // sqlite-vec RAG index; it is already reachable
         // transitively via BerryGraph, this just makes the edge direct since
         // AISession/search_conversation use it directly. No module depends on
         // BerryAI.

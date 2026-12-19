@@ -44,11 +44,11 @@ public struct PendingDeletion: Equatable, Sendable {
 public enum LicenseFeature {
  /// AI agent.
     public static let ai = "ai"
-    /// Database Intelligence — DSG harvest, analyzers, Graph Explorer (Q15).
+    /// Database Intelligence — DSG harvest, analyzers, Graph Explorer.
     public static let intelligence = "intelligence"
 }
 
-/// Owns the installed license, verifies it offline (N4), and drives activation
+/// Owns the installed license, verifies it offline, and drives activation
 /// against berrydb-backend. `@MainActor @Observable` so the UI reacts to state.
 @MainActor
 @Observable
@@ -90,7 +90,7 @@ public final class LicenseManager {
 
     /// Whether the installed license unlocks a named feature.
     ///
-    /// Q15's original tier gating (trial unlocks everything; a paid license
+    /// The original tier gating (trial unlocks everything; a paid license
     /// deferred to the signed blob's `entitlements`; `none`/`fallback`
     /// unlocked nothing) is deliberately removed — every feature is
     /// unconditionally available regardless of license status, entitlements,
@@ -98,10 +98,7 @@ public final class LicenseManager {
     /// product decision (not an oversight): Database Intelligence
     /// (`LicenseFeature.intelligence` — DSG harvest/analyzer/Graph
     /// Explorer/Time Machine) is no longer sold as a separate tier above
-    /// "pro"/"ai"; every gate reading this function unlocks together. If
- /// tiered gating is ever reintroduced, ``,
- /// ``, ``, `02`, `13` all documented the old split and would
-    /// need the reverse update.
+    /// "pro"/"ai"; every gate reading this function unlocks together.
     public func hasFeature(_ feature: String) -> Bool {
         Self.hasFeature(feature, status: status, entitlements: payload?.entitlements ?? [])
     }

@@ -1476,7 +1476,7 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// abandoning it.
     private let aiQueryTimeoutSeconds: TimeInterval
 
-    /// Drains a statement through the single SQL path (N1) into a bounded result
+    /// Drains a statement through the single SQL path into a bounded result
     /// payload. Keeps reading past the cap so history records a clean success;
     /// auto-LIMIT already bounds the total.
     private func drainSample(

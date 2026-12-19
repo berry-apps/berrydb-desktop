@@ -7,7 +7,7 @@ import Foundation
 /// PK/unique key stay read-only (`canEdit == false`), matching the safety
 /// rule in the flow. Nothing touches the DBMS until `apply` — and even then
 /// the generated SQL is shown to the user first (SQL preview) and runs
-/// through the single QueryService path (N1) inside a transaction.
+/// through the single QueryService path inside a transaction.
 public struct ChangeSet: Sendable {
     public typealias RowKey = [String: BerryValue]
 

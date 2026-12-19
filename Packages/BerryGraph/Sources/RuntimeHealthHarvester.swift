@@ -17,9 +17,9 @@ public struct RuntimeMetric: Sendable, Equatable {
 
 /// Harvests instance-level runtime health metrics at the same cadence as
 /// StatsHarvester (connect/refresh) — no new polling mechanism, just a few
-/// more queries in the harvest pass that already runs
-/// Metadata only (Q6), best-effort: a missing
-/// view or permissions error yields fewer metrics, never an error.
+/// more queries in the harvest pass that already runs. Reads server metadata
+/// only, never user rows. Best-effort: a missing view or permissions error
+/// yields fewer metrics, never an error.
 public enum RuntimeHealthHarvester {
     public static func harvest(session: Session) async -> [RuntimeMetric] {
         switch session.config.driver {

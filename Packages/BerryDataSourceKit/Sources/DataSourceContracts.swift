@@ -46,7 +46,7 @@ public protocol DataSourceConnection: Actor {
  /// mapping is required to get a usable index.
     func createCollection(_ ref: CollectionRef, options: BerryDocument) async throws
 
-    /// ALWAYS returns a stream, batched 500–1000 items (N3) — the
+    /// ALWAYS returns a stream, batched 500–1000 items — the
     /// non-SQL analogue of `DriverConnection.execute`. `nonisolated` because
     /// it only creates and returns the stream; the real work runs in a Task
     /// on the actor.

@@ -593,9 +593,8 @@ public final class BerryStore: Sendable {
             }
         }
         migrator.registerMigration("v17-ai-thread-message") { db in
- // Client-authoritative chat history (Q17,
- // — replaces the old backend-side berry_ai_threads/
- // berry_ai_messages. Schema matches exactly.
+            // Client-authoritative chat history: replaces the old backend-side
+            // berry_ai_threads/berry_ai_messages. Schema matches exactly.
             try db.create(table: "ai_thread") { t in
                 t.primaryKey("id", .blob)
                 t.column("dialect", .text).notNull()
@@ -628,7 +627,7 @@ public final class BerryStore: Sendable {
                 """)
         }
         migrator.registerMigration("v18-ai-thread-summary-cursor") { db in
- // Incremental client-side rolling summaries (Q17). Nil on
+            // Incremental client-side rolling summaries. Nil on
             // existing rows means their old summary coverage is unknown; the
             // client rebuilds it once, then advances this cursor atomically
             // with each successful fold.
@@ -775,11 +774,11 @@ public final class BerryStore: Sendable {
             }
         }
         migrator.registerMigration("v28-ai-thread-connection-key") { db in
- // Threads were scoped by dialect alone (Q17), so switching
+            // Threads were scoped by dialect alone, so switching
             // between two connections sharing a dialect (e.g. two Postgres
             // servers) could surface one connection's chat history under the
             // other's. Nil on existing rows: pre-v28 threads have no known
- // connection and stay dialect-scoped only.
+            // connection and stay dialect-scoped only.
             try db.alter(table: "ai_thread") { t in
                 t.add(column: "connectionKey", .text)
             }
@@ -2198,7 +2197,7 @@ public final class BerryStore: Sendable {
         }
     }
 
- // MARK: - AI chat history (Q17)
+    // MARK: - AI chat history
 
     public func saveAIThread(_ thread: AIThreadRecord) throws {
         try write { db in try thread.save(db) }

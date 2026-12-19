@@ -215,7 +215,7 @@ extension SQLDialect {
 }
 
 extension SQLDialect {
-    /// SELECT an entire table — the single SQL generation path for the grid (principle N1).
+    /// SELECT an entire table — the single SQL generation path for the grid.
     public func selectAll(from table: TableRef, limit: Int?) -> String {
         select(from: table, whereClause: nil, orderBy: nil, limit: limit)
     }

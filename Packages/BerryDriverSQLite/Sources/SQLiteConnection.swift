@@ -19,7 +19,7 @@ public actor SQLiteConnection: DriverConnection {
     private nonisolated let relatedItems: SQLiteRelatedItems?
     private var isClosed = false
 
- /// Batch size pushed to the stream (principle N3).
+    /// Batch size pushed to the stream, so a large result is never buffered whole.
     static let batchSize = 500
 
     public init(path: String) throws {

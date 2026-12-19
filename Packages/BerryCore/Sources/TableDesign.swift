@@ -4,7 +4,7 @@ import Foundation
 /// Declarative table definition for the table designer
 /// The form edits this model; the dialect renders
 /// DDL; the SQL preview is ALWAYS shown before applying, and apply
-/// runs through the single QueryService path (N1).
+/// runs through the single QueryService path.
 ///
 /// Scope: this generates CREATE TABLE for a NEW table plus its indexes and
 /// foreign keys — the portable subset shared by SQLite/Postgres/MySQL. Editing
@@ -214,7 +214,7 @@ public struct TableDesign: Sendable, Equatable {
 
  // MARK: - Apply
 
-    /// Runs the generated DDL through the single SQL path (N1), inside a
+    /// Runs the generated DDL through the single SQL path, inside a
     /// transaction when the driver supports it. Returns statements executed.
     @discardableResult
     public func apply(on session: Session) async throws -> Int {

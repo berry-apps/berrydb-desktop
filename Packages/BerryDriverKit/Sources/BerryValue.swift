@@ -56,7 +56,7 @@ extension BerryValue {
 
  /// Numeric value for charting (Visualize Result)
     /// nil for anything that isn't actually a number. Never coerces text/
-    /// dates/etc. (N4-style: no lossy guessing), and DECIMAL parses
+    /// dates/etc. (no lossy guessing), and DECIMAL parses
     /// best-effort since it's stored verbatim as a string.
     public var numericValue: Double? {
         switch self {

@@ -25,7 +25,7 @@ public struct WorkspaceMenuActions {
     public var userManagementSupported: Bool
     public var focusedTabIsEditor: Bool
     /// True for `.editor` OR `.mongoShell` tabs — gates Run/Save SQL, which
-    /// work on both (Q15). `focusedTabIsEditor` above stays editor-only and
+    /// work on both. `focusedTabIsEditor` above stays editor-only and
     /// keeps gating Format/Toggle Comment, which Mongo shell doesn't have.
     public var focusedTabIsQueryable: Bool
 

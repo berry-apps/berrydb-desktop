@@ -742,7 +742,7 @@ private final class MockTransport: AITransport, @unchecked Sendable {
     let beforeToolResult: [AIEvent]
     let afterToolResult: [AIEvent]
     private var continuation: AsyncThrowingStream<AIStreamEvent, Error>.Continuation?
-    /// The thread id `postMessage` was actually called with (Q17: now a local
+    /// The thread id `postMessage` was actually called with (now a local
     /// UUID minted by `AISession.ensureThread`, not transport-issued) — events
     /// echo it back, same as the real gateway echoing whatever `thread_id`
     /// came in on the request.
@@ -3480,7 +3480,7 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
     #expect(weakSession == nil)
 }
 
-// MARK: - Q17: client-authoritative chat history
+// MARK: - Client-authoritative chat history
 
 @MainActor
 @Test func availableThreadsReturnsLocallySavedThreadsNewestUpdatedFirst() async throws {

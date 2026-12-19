@@ -23,9 +23,9 @@ public actor QdrantConnection: DataSourceConnection {
     private nonisolated let cancelBox = QdrantCancelBox()
     private var isClosed = false
 
-    /// Batch/page size for scroll and for chunking search results — N3
- /// "Qdrant search top-K is usually small, but
-    /// scroll must batch/paginate."
+    /// Batch/page size for scroll and for chunking search results. Search
+    /// top-K is usually small, but scroll must batch/paginate so a large
+    /// collection is never buffered whole.
     static let batchSize = 1000
 
     /// `session` is a test's stub; without one the client makes its own.

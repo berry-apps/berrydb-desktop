@@ -1,7 +1,7 @@
 import Foundation
 
 /// In-memory Directed Schema Graph. Pure value type;
-/// pure-Swift algorithms sized for schema graphs (10²–10⁵ nodes, Q8). No UI,
+/// pure-Swift algorithms sized for schema graphs (10²–10⁵ nodes). No UI,
 /// no network, no DB — callers feed it harvested metadata and query it.
 public struct SchemaGraph: Sendable {
     public enum Direction: Sendable { case outgoing, incoming }
@@ -149,7 +149,7 @@ public struct SchemaGraph: Sendable {
     // MARK: - Strongly connected components (Tarjan, iterative)
 
     /// SCCs over the chosen edge kinds. Iterative to stay safe on deep graphs
-    /// (Q8: up to 10⁵ nodes). Every node appears in exactly one component.
+    /// (up to 10⁵ nodes). Every node appears in exactly one component.
     public func stronglyConnectedComponents(following kinds: Set<EdgeKind>? = nil) -> [[String]] {
         var index = 0
         var indices: [String: Int] = [:]

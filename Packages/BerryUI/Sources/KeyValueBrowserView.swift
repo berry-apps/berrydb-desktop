@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Redis key browser — the key-value sibling of
 /// `CollectionTabView` (Mongo/Qdrant), but much simpler: no collections, no
-/// tabs, just a `SCAN`-paginated key list (N3: never `KEYS`) and a per-type
+/// tabs, just a `SCAN`-paginated key list (never `KEYS`) and a per-type
 /// value viewer. Shown directly as the main content when a key-value session
 /// is active (`WorkspaceView.detailContent`), bypassing the tab/pane system
 /// entirely — there's nothing to open side by side for one flat key space.
@@ -273,7 +273,7 @@ struct KeyValueBrowserView: View {
 /// Loads and renders one key's value, typed per Redis's own data model.
 /// Collection types (hash/list/set/zset/stream) get inline add/remove
 /// affordances when `canWrite` — each edit goes through the same
-/// preview-before-apply `onWrite` path as string SET/DEL (N1), then reloads
+/// preview-before-apply `onWrite` path as string SET/DEL, then reloads
 /// the value so the view always reflects what the server actually holds.
 private struct KeyValueDetailView: View {
     let key: String

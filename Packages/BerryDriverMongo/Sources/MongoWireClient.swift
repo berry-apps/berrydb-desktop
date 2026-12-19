@@ -375,7 +375,7 @@ actor MongoWireClient {
         _ = try await runCommand(.object([("create", .string(collection))]), database: database)
     }
 
-    // MARK: - find / aggregate (cursor iteration, N3 batching)
+    // MARK: - find / aggregate (cursor iteration, batched)
 
     struct CursorPage: Sendable {
         let documents: [BerryDocument]

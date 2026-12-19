@@ -1,7 +1,7 @@
 import BerryDriverKit
 import Foundation
 
-/// The app's single SQL execution path (principle N1) — grid, editor,
+/// The app's single SQL execution path — grid, editor,
 /// designer, import, and the future AI agent all go through here, so
 /// auto-LIMIT, DangerGuard, and history only need one hook.
 public enum QueryService {
@@ -78,7 +78,7 @@ public enum QueryService {
 
     /// Pass-through stream that (1) gates dangerous statements behind the
     /// confirmer and (2) reports the outcome to the history sink. One hook
-    /// covers every SQL path in the app (N1). The inner stream is built
+    /// covers every SQL path in the app. The inner stream is built
     /// LAZILY — drivers must not start work before the user confirms.
     private static func instrumented(
         sql: String,

@@ -8,9 +8,9 @@ import Observation
 /// so a transaction opened here spans every editor tab on that session. When
 /// `autoCommit` is off, the editor calls `beginIfNeeded` before running, and
 /// the user ends the transaction with Commit or Rollback. BEGIN/COMMIT/ROLLBACK
-/// go through the single SQL path (N1), so history still records them.
+/// go through the single SQL path, so history still records them.
 ///
-/// Scope note: the grid's inline-edit apply (L3) wraps its own transaction and
+/// Scope note: the grid's inline-edit apply wraps its own transaction and
 /// is meant to be used with autoCommit on; nesting is not attempted here.
 @MainActor
 @Observable

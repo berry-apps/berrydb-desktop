@@ -18,7 +18,7 @@ public struct KeyValueEntry: Sendable, Equatable {
     }
 }
 
-/// One page of a cursor-paginated `SCAN` (N3: never `KEYS`).
+/// One page of a cursor-paginated `SCAN` (never `KEYS`).
 public struct KeyValueScanPage: Sendable, Equatable {
     public let entries: [KeyValueEntry]
     /// `nil` cursor means the scan is complete — matches Redis's own SCAN
@@ -68,7 +68,7 @@ public enum KeyValueValue: Sendable, Equatable {
     case stream([KeyValueStreamEntry])
 }
 
-/// A single write, always previewed before it runs (N1, mirrors
+/// A single write, always previewed before it runs (mirrors
 /// `DataSourceChangeSet`) — one field/member/element at a time, mirroring
 /// `NewKeyValueSheet`'s own one-value-at-a-time scope for the string case.
 public enum KeyValueChangeSet: Sendable, Equatable {

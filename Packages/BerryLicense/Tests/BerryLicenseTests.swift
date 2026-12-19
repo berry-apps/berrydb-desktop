@@ -93,9 +93,9 @@ struct BerryLicenseTests {
         #expect(!LicenseStatus.trialExpired(version: "1.0").isEntitled)
     }
 
-    // MARK: - Tier entitlements (Q15 gating removed — every feature unconditional)
+    // MARK: - Tier entitlements (tier gating removed — every feature unconditional)
 
-    /// Q15's original tier split (trial unlocks all; paid defers to blob
+    /// The original tier split (trial unlocks all; paid defers to blob
     /// `entitlements`; `none`/`fallback`/`trialExpired` unlock nothing) is
     /// deliberately gone — a considered product decision, not a bug. Every
     /// status/entitlements combination now unlocks every feature, including
@@ -119,7 +119,7 @@ struct BerryLicenseTests {
     @Test func payloadDecodesEntitlementsAndDefaultsEmpty() throws {
         let with = Data(#"{"plan":"pro","email":"a@b.c","device_hash":"d","exp":1,"issued_at":0,"fallback_ver":"1.0","entitlements":["ai","intelligence"]}"#.utf8)
         #expect(try JSONDecoder().decode(LicensePayload.self, from: with).entitlements == ["ai", "intelligence"])
-        // Pre-Q15 blob without the field → empty, still decodes.
+        // A blob issued before the field existed → empty, still decodes.
         let without = Data(#"{"plan":"pro","email":"a@b.c","device_hash":"d","exp":1,"issued_at":0,"fallback_ver":"1.0"}"#.utf8)
         #expect(try JSONDecoder().decode(LicensePayload.self, from: without).entitlements.isEmpty)
     }

@@ -353,7 +353,7 @@ public final class WorkspaceViewModel {
     public private(set) var errorMessage: String?
     public private(set) var isConnecting = false
 
- /// Q15 tier gating: when false, the Database
+    /// License tier gating: when false, the Database
     /// Intelligence layer (DSG harvest, analyzers, Graph Explorer) stays off.
     /// The view keeps this in sync with the license entitlement; defaults on so
     /// tests and profileless quick-open aren't gated.
@@ -1687,7 +1687,7 @@ public final class WorkspaceViewModel {
     /// digest is not due again for 20 hours, so the full one would be lost
     /// for the day, while storing nothing lets the next refresh try again.
     public func maybeGenerateDailyReview(now: Date = Date()) async {
-        guard intelligenceEntitled, let profileID = activeProfileID, let store else { return } // Q15 tier gate
+        guard intelligenceEntitled, let profileID = activeProfileID, let store else { return } // license tier gate
         let last = try? store.latestDailyReview(profileID: profileID)
         guard DailyReviewBuilder.isDue(lastGeneratedAt: last?.generatedAt, now: now) else { return }
         // Checked before the analysis too, so a refresh inside a transaction
@@ -1863,18 +1863,17 @@ public final class WorkspaceViewModel {
         }.value
     }
 
-    /// Saves the just-completed run of `sql` as a Query Replay snapshot
- /// user-initiated only ("Save for
-    /// Replay"), distinct from the automatic `query_history` log. Reuses the
-    /// duration already measured by the run that just finished, but also
- /// captures a fresh EXPLAIN ANALYZE plan:
- /// unlike's harvester probe (plain EXPLAIN, never executes),
+    /// Saves the just-completed run of `sql` as a Query Replay snapshot.
+    /// User-initiated only ("Save for Replay"), distinct from the automatic
+    /// `query_history` log. Reuses the duration already measured by the run
+    /// that just finished, but also captures a fresh EXPLAIN ANALYZE plan:
+    /// unlike `PlanHarvester`'s probe (plain EXPLAIN, never executes),
     /// EXPLAIN ANALYZE genuinely runs `sql` again, so it goes through the
-    /// normal `QueryService`/DangerGuard path (N1) like any other statement —
+    /// normal `QueryService`/DangerGuard path like any other statement —
     /// a mutating query re-prompts for confirmation exactly as it would if
     /// the user ran it by hand a second time. Returns how it compares to the
     /// previous saved snapshot of the same query, if any — nil on the first
-    /// save, or when the feature is unavailable (Q15 tier gate / no active
+    /// save, or when the feature is unavailable (license tier gate / no active
     /// profile).
     @discardableResult
     public func saveQueryReplay(sql: String, durationMS: Double) async -> QueryReplayComparator.Comparison? {
@@ -2211,8 +2210,8 @@ public final class WorkspaceViewModel {
         return session.capabilities.processList && session.dialect.processListSQL() != nil
     }
 
- /// Streams the server's process/activity list into a buffer,
-    /// through the single SQL path (N1).
+    /// Streams the server's process/activity list into a buffer,
+    /// through the single SQL path.
     public func loadProcessList(into buffer: ResultBuffer) {
         guard let session, let sql = session.dialect.processListSQL() else { return }
         buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil))
@@ -2257,9 +2256,9 @@ public final class WorkspaceViewModel {
         return nil
     }
 
- /// Streams the server's user/role list into a buffer, through the
-    /// single SQL path (N1). Columns normalized to: user, host, superuser,
- /// can_login.
+    /// Streams the server's user/role list into a buffer, through the
+    /// single SQL path. Columns normalized to: user, host, superuser,
+    /// can_login.
     public func loadUsers(into buffer: ResultBuffer) {
         guard let session, let sql = session.dialect.listUsersSQL() else { return }
         buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil))
@@ -2343,7 +2342,7 @@ public final class WorkspaceViewModel {
         return design.statements(dialect: session.dialect)
     }
 
-    /// Applies a table design through the single SQL path (N1), then refreshes
+    /// Applies a table design through the single SQL path, then refreshes
     /// the sidebar. Returns an error message on failure, nil on success.
     public func applyTableDesign(_ design: TableDesign) async -> String? {
         guard let session else { return L("No connection") }
@@ -3680,7 +3679,7 @@ public final class WorkspaceViewModel {
 
  // MARK: - Key-value: browse & write
 
-    /// Cursor-paginated key scan (N3: never `KEYS`) — `cursor: nil` starts a
+    /// Cursor-paginated key scan (never `KEYS`) — `cursor: nil` starts a
     /// fresh scan.
     public func scanKeys(pattern: String, cursor: String?) async throws -> KeyValueScanPage {
         guard let keyValueSession else { throw KeyValueViewModelError.noConnection }
@@ -3712,7 +3711,7 @@ public final class WorkspaceViewModel {
     }
 
     /// Every write is previewed as a literal command string before this is
-    /// ever called (N1, mirrors `applyDataSourceWriteOutcome`) — the caller
+    /// ever called (mirrors `applyDataSourceWriteOutcome`) — the caller
     /// owns confirmation, this just runs it.
     public func writeKeyValue(_ change: KeyValueChangeSet) async -> String? {
         guard let keyValueSession else { return L("No connection") }
@@ -3880,11 +3879,12 @@ public final class WorkspaceViewModel {
         }
     }
 
-    // MARK: - NoSQL/vector: write funnel (design decision #8)
+    // MARK: - NoSQL/vector: write funnel
 
-    /// The single call site every `DataSourceChangeSet` write goes through
-    /// (N1 sibling — SQL's equivalent funnel is `QueryService`, which has no
- /// direct analogue for `DataSourceConnection.write`): classify →
+    /// The single call site every `DataSourceChangeSet` write goes through,
+    /// the data-source counterpart of the single SQL path (SQL's funnel is
+    /// `QueryService`, which has no direct analogue for
+    /// `DataSourceConnection.write`): classify →
     /// render the native-command preview → confirm → apply. Returns an error
     /// message on failure, nil on success OR user cancel.
     @discardableResult

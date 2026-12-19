@@ -525,8 +525,8 @@ public struct WorkspaceView: View {
                     trustedMcpServers: encode(settings.trustedMCPServers)
                 ))
             }
- // Local graph_query tool over the persisted DSG — only when
-            // the license unlocks Intelligence (Q15 tier gate).
+            // Local graph_query tool over the persisted DSG — only when
+            // the license unlocks Intelligence.
             aiController.makeGraphExecutor = { profileID in
                 license.hasFeature(LicenseFeature.intelligence)
                     ? viewModel.graphExecutor(profileID: profileID) : nil
@@ -619,8 +619,8 @@ public struct WorkspaceView: View {
 
     /// SQL/script text + tab title for the active tab, when it's a kind that
     /// can be saved as a query (`.editor` or `.mongoShell`) — nil otherwise.
-    /// Shared by "Save SQL" (⌘S) and the naming alert below (Q15: Mongo shell
- /// tabs save the same way SQL editor tabs do, item 2).
+    /// Shared by "Save SQL" (⌘S) and the naming alert below (Mongo shell
+    /// tabs save the same way SQL editor tabs do).
     private var activeQuery: (sql: String, title: String)? {
         switch viewModel.activeTab {
         case .editor(let document): return (document.text, document.title)
@@ -679,7 +679,7 @@ public struct WorkspaceView: View {
         )
     }
 
-    /// Q15: keep the DSG harvest/analyze gate in sync with the license tier.
+    /// Keeps the DSG harvest/analyze gate in sync with the license tier.
     private func syncIntelligenceEntitlement() {
         viewModel.intelligenceEntitled = license.hasFeature(LicenseFeature.intelligence)
     }
@@ -828,9 +828,9 @@ public struct WorkspaceView: View {
             processListSupported: viewModel.processListSupported,
             userManagementSupported: viewModel.userManagementSupported,
             focusedTabIsEditor: viewModel.focusedTabIsEditor,
-            // Run/Save SQL also work on `.mongoShell` tabs (Q15); Format/Toggle
+            // Run/Save SQL also work on `.mongoShell` tabs; Format/Toggle
             // Comment stay editor-only above — Mongo shell has no formatter or
-            // comment-toggler (this plan's Global Constraints).
+            // comment-toggler.
             focusedTabIsQueryable: {
                 switch viewModel.activeTab {
                 case .editor, .mongoShell: return true
@@ -2163,7 +2163,7 @@ public struct WorkspaceView: View {
     private var actionHeaderBar: some View {
         HStack(spacing: 3) {
             headerButton(L("New SQL Tab"), "plus.square.on.square",
- // SQL, OR Mongo (Q15) — mirrors
+                         // Enabled for SQL or Mongo sessions, mirroring
                          // `canOpenQueryTab` in `menuActions` above so this header
                          // button stays consistent with the menu-bar entry point.
                          enabled: viewModel.session != nil || viewModel.dataSourceSession != nil) { viewModel.newQueryTab() }

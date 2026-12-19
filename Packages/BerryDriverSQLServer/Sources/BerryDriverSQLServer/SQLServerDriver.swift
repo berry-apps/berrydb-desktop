@@ -3,7 +3,7 @@ import Foundation
 
 /// `DatabaseDriver` for SQL Server via FreeTDS DB-Library
 /// V2⚠️) — the one deliberate exception to this app's pure-Swift/no-FFI
-/// rule (Q8). Bridges to FreeTDS (LGPL, dynamically linked) because TDS has no
+/// rule. Bridges to FreeTDS (LGPL, dynamically linked) because TDS has no
 /// REST/JSON surface to reuse the way DynamoDB/Qdrant do, and no
 /// production-viable pure-Swift TDS implementation exists yet — see
 /// for the researched alternatives and why

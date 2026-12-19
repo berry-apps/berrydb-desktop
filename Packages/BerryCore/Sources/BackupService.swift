@@ -4,7 +4,7 @@ import Foundation
 /// Whole-database backup/restore — "Dump SQL File" /
 /// "Execute SQL File" for SQL connections, built from existing primitives
 /// (introspector DDL + `ExportEngine.sqlInsert` for dump, `StatementSplitter` +
-/// `QueryService` for restore). Streams row data so RAM stays flat (principle N3).
+/// `QueryService` for restore). Streams row data so RAM stays flat.
 public enum BackupService {
     public struct SQLBackupOptions: Sendable {
         public var includeStructure: Bool

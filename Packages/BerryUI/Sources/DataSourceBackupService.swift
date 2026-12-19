@@ -6,7 +6,7 @@ import Foundation
 /// of `BackupService` (SQL). A backup is a *bundle* directory: a
 /// `manifest.json` plus one NDJSON file per collection (one document/point
 /// per line). Restore recreates each collection and re-inserts its rows.
-/// Streamed so RAM stays flat (principle N3).
+/// Streamed so RAM stays flat.
 ///
 /// Qdrant note: a point's `distance` metric can't be recovered from its points,
 /// so the manifest records the vector size (inferred from the first point) and

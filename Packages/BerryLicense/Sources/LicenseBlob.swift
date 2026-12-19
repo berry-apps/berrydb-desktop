@@ -11,8 +11,8 @@ public struct LicensePayload: Codable, Equatable, Sendable {
     public let issuedAt: Int64
     public let fallbackVer: String
     /// Feature flags the plan unlocks — server-driven, so the app never hardcodes
-    /// plan→feature mapping (e.g. `["ai", "intelligence"]`, Q15 Tier Intelligence).
-    /// Optional in the JSON: blobs issued before Q15 decode to `[]`.
+    /// plan→feature mapping (e.g. `["ai", "intelligence"]`).
+    /// Optional in the JSON: blobs issued before this field existed decode to `[]`.
     public let entitlements: [String]
 
     enum CodingKeys: String, CodingKey {
@@ -56,7 +56,7 @@ public enum LicenseVerifyError: Error, Equatable {
     case badPayload
 }
 
-/// Offline license verification (principle N4). The blob format is
+/// Offline license verification. The blob format is
 /// `base64url(payload_json) + "." + base64url(ed25519_signature)`; the
 /// signature covers the exact payload bytes, so we verify what we decode — the
 /// same contract the Rust backend signs with (berrydb-backend/src/license.rs).
