@@ -110,6 +110,7 @@ MySQL family smoke
 MySQL read-only connection
 MySQL rows read by position
 MySQL statements bounded one by one
+Plan harvester on SQL Server
 Postgres bulk introspection
 Postgres cancel target
 Postgres catalog read scopes

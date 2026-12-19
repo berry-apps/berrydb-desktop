@@ -674,10 +674,12 @@ let package = Package(
  // BerryDriverSQLite: the Query Analyzer plans EXPLAIN output
             // against an in-process SQLite database — deterministic, no Docker.
             // GRDB: the reader tests record the statements the store runs.
+            // BerryDriverSQLServer: the plan harvester runs on a real SQL
+            // Server session.
             dependencies: [
                 "BerryGraph", "BerryDriverKit", "BerryStore", "BerryCore",
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverSQLite",
-                "BerryDriverTestKit",
+                "BerryDriverTestKit", "BerryDriverSQLServer",
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Packages/BerryGraph/Tests"
