@@ -26,15 +26,17 @@ baseline version recorded for an upstream that nothing pins. An item needs
 review unless the advisory provably excludes that version, or
 deploy/upstream-watch-acknowledged.json records it for that exact pin. An
 advisory excludes a version that is below a lower bound of its range, or above
-its range and known to include a fix it names: a fix in the version's own
-series at or below it, or a fix whose tag the version's tag descends from, as
-GitHub's compare API answers. An upper bound alone is not trusted, because
-advisories have stated ranges that end too early, and a higher version number
-alone does not show that a fix released on another branch is included. A
-range the parser cannot read, a pin that is a fork of the watched repository,
-and a revision-only pin all count as "needs review": the point of this check
-is that advisory metadata has been wrong before, so nothing unreadable is
-assumed to be harmless.
+its range and known to include a fix it names for that package, on any release
+line: a fix in the version's own series at or below it, or a fix whose tag the
+version's tag descends from, as GitHub's compare API answers. An upper bound
+alone is not trusted, because advisories have stated ranges that end too
+early, and a higher version number alone does not show that a fix released on
+another branch is included. When the advisory's own fields cannot decide, its
+GitHub-reviewed record in the global GitHub Advisory Database, where there is
+one, is judged by the same rules. A range the parser cannot read, a pin that
+is a fork of the watched repository, and a revision-only pin all count as
+"needs review": the point of this check is that advisory metadata has been
+wrong before, so nothing unreadable is assumed to be harmless.
 
 Exit status: 0 nothing needs review, 1 something needs review, 2 the check
 could not complete (configuration, pin or fetch errors). The workflow relies on
@@ -43,10 +45,11 @@ a non-zero status to notify; it opens no issues and posts nothing.
 Standard library only. The HTTP opener is injectable so the tests never touch
 a network, and the GitHub token goes to api.github.com and nowhere else.
 
-CVE records are read with one request each, 313 for OpenSSL on 2026-12-20,
-and each pair of tags compared costs one more, 3 on the same day. That fits the
-1,000 requests an hour allowed to a workflow's GITHUB_TOKEN, but not the 60 an
-hour of a run without a token:
+CVE records are read with one request each, 313 for OpenSSL on 2026-12-20.
+Each pair of tags compared costs one more, 11 on the same day, and so does each
+advisory looked up in the global database, 10 that day. That fits the 1,000
+requests an hour allowed to a workflow's GITHUB_TOKEN, but not the 60 an hour
+of a run without a token:
 https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
 """
 import argparse
@@ -104,7 +107,13 @@ class ConfigError(Exception):
 
 
 class FetchError(Exception):
-    """An upstream could not be read. The text never carries the token."""
+    """An upstream could not be read. The text never carries the token.
+    `status` is the HTTP status of an error answer, None for any other
+    failure."""
+
+    def __init__(self, message: str, status: Optional[int] = None):
+        super().__init__(message)
+        self.status = status
 
 
 # ---------------------------------------------------------------------------
@@ -240,24 +249,31 @@ def _series(version: Version) -> tuple:
 Includes = Callable[[Version, Version], Optional[bool]]
 
 
-def _includes_a_fix(text, version: Version, includes: Optional[Includes]) -> bool:
-    """Whether the version is known to include a fix that the advisory's
-    patched versions name. The field is free text, like the range:
-    "10.9.3, 11.0.0" lists a fix per release line, and "none", "" and null
-    mean that no fixed release is named.
+def _fixes(text) -> list:
+    """The fixed releases a patched-versions field names. The field is free
+    text, like the range: "10.9.3, 11.0.0" lists a fix per release line, and
+    "none", "" and null mean that no fixed release is named. A list with a
+    part that is not a version names nothing, since "master, 1.5.22" says
+    the fix is also somewhere no tag points to."""
+    if not isinstance(text, str):
+        return []
+    fixes = [parse_version(part) for part in text.split(",")]
+    return [] if any(fix is None for fix in fixes) else fixes
+
+
+def _includes_a_fix(fixes: Sequence, version: Version, includes: Optional[Includes]) -> bool:
+    """Whether the version is known to include one of `fixes`, the fixed
+    releases of one flaw in one package.
 
     A fix in the version's own series counts when the version is at or above
-    it, and when one is listed it is the only one that counts. A fix in an
-    older series counts only when `includes` shows the version's tag to
+    it, and when one is listed it is the only one that counts. A fix in
+    another series counts only when `includes` shows the version's tag to
     descend from the fix's tag. A higher number is no evidence across
     series: projects keep maintenance branches, and a fix released on an
     older one may be missing from a newer branch. FreeTDS's v1.5.22, on its
     1.5 branch, is not an ancestor of v1.6.5, nor Sparkle's 2.9.6 of 2.11.0
     (the compare API answered "diverged" for both on 2026-12-20)."""
-    if not isinstance(text, str):
-        return False
-    fixes = [parse_version(part) for part in text.split(",")]
-    if not fixes or any(fix is None for fix in fixes):
+    if not fixes:
         return False
     same_series = [fix for fix in fixes if _series(fix) == _series(version)]
     if same_series:
@@ -268,22 +284,38 @@ def _includes_a_fix(text, version: Version, includes: Optional[Includes]) -> boo
 
 
 def advisory_affects(vulnerabilities: Sequence, version: Version, includes: Optional[Includes] = None) -> Optional[bool]:
-    """Judge an advisory from its (range, patched versions) pairs, one per
-    affected package entry. True when any range contains the version. False
-    only when every entry excludes it: the version is below a lower bound of
-    the range, or above the range and known to include a fix the entry
-    names (see _includes_a_fix). Otherwise None. An upper bound alone is not
-    trusted, because it is the advisory author's own text and has been
-    written too tight: FreeTDS GHSA-vw5f-647m-rgx5 gives "<= 1.6" with
-    patched "none" for a flaw that 1.6.1 and 1.6.2 also have, and Mermaid
-    GHSA-p3rp-vmj9-gv6v names only 8.13.6 where the GitHub Advisory Database
-    records "< 8.13.8"."""
+    """Judge an advisory from its affected package entries: (range, patched
+    versions) pairs, or (range, patched versions, package) triples. True when
+    any range contains the version. False only when every entry excludes it:
+    the version is below a lower bound of the range, or above the range and
+    known to include a fix (see _includes_a_fix). Otherwise None.
+
+    The fixes an entry can be cleared by are the patched versions of every
+    entry for the same package. An advisory states one flaw, and a project
+    that fixes it on several release lines may list one entry per line:
+    Mermaid's GHSA-2v8p-3f2j-5mp7 has "<= 10.9.7" patched in 10.9.8 and
+    "<= 11.16.0" patched in 11.16.1. An 11.x release above both ranges
+    cannot descend from 10.9.8, which is on the 10.x maintenance branch
+    (compare v10.9.8...mermaid@11.17.2 answered "diverged" on 2026-12-20),
+    but it includes the 11.16.1 fix when its tag descends from that one.
+    That is the reading a single entry's "10.9.3, 11.0.0" already gets. A
+    fix of another package named in the same advisory does not count.
+
+    An upper bound alone is not trusted, because it is the advisory author's
+    own text and has been written too tight: FreeTDS GHSA-vw5f-647m-rgx5
+    gives "<= 1.6" with patched "none" for a flaw that 1.6.1 and 1.6.2 also
+    have, and Mermaid GHSA-p3rp-vmj9-gv6v names only 8.13.6 where the GitHub
+    Advisory Database records "< 8.13.8"."""
+    entries = [(entry[0], entry[1], entry[2] if len(entry) > 2 else None) for entry in vulnerabilities]
+    fixes = {}
+    for _, patched, package in entries:
+        fixes.setdefault(package, []).extend(_fixes(patched))
     verdicts = []
-    for range_text, patched in vulnerabilities:
+    for range_text, _, package in entries:
         inside = range_contains(range_text, version)
         if inside is True:
             return True
-        excluded = inside is False and (_below_range(range_text, version) or _includes_a_fix(patched, version, includes))
+        excluded = inside is False and (_below_range(range_text, version) or _includes_a_fix(fixes[package], version, includes))
         verdicts.append(False if excluded else None)
     if verdicts and all(v is False for v in verdicts):
         return False
@@ -473,10 +505,14 @@ def load_config(path: pathlib.Path) -> dict:
         raise ConfigError(f"{where}: pins must be a non-empty object")
     for name, pin in config["pins"].items():
         at = f"{where}: pins.{name}"
-        _object(pin, at, optional=("resolved", "repo", "version_file", "version_if_file_absent", "asset", "pattern_file", "pattern"))
+        _object(pin, at, optional=("resolved", "repo", "version_file", "version_if_file_absent", "record_file", "asset", "pattern_file", "pattern"))
         if "resolved" in pin:
             _object(pin, at, ("resolved",))
             _string(pin["resolved"], at)
+        elif "record_file" in pin:
+            _object(pin, at, ("repo", "record_file", "asset"))
+            _relative(pin["record_file"], at)
+            _relative(pin["asset"], at)
         elif "version_file" in pin:
             _object(pin, at, ("repo", "version_file"), ("asset", "version_if_file_absent"))
             _relative(pin["version_file"], at)
@@ -603,6 +639,36 @@ def _version_file(root: pathlib.Path, relative: str) -> list:
     raise ConfigError(f"{relative}: no version line")
 
 
+def _record_fields(root: pathlib.Path, relative: str, keys: Sequence) -> dict:
+    """The value of each of `keys` in a record of `key value` lines, where #
+    lines are comments, the format MermaidVendoredScriptTests reads. Each key
+    has to occur exactly once: with two, the tests and this script could
+    each read a different one."""
+    found = {key: [] for key in keys}
+    for line in _read_text(root, relative).splitlines():
+        parts = line.strip().split()
+        if len(parts) == 2 and parts[0] in found:
+            found[parts[0]].append(parts[1])
+    for key, values in found.items():
+        if len(values) != 1:
+            raise ConfigError(f"{relative}: expected one `{key} <value>` line, found {len(values)}")
+    return {key: values[0] for key, values in found.items()}
+
+
+def _check_digest(root: pathlib.Path, asset: str, digest: str, relative: str):
+    if not _SHA256.match(digest):
+        raise ConfigError(f"{relative}: {digest!r} is not a sha256 of {asset}")
+    try:
+        actual = hashlib.sha256((root / asset).read_bytes()).hexdigest()
+    except OSError as exc:
+        raise ConfigError(f"{asset}: {exc.strerror}") from None
+    if actual != digest:
+        raise ConfigError(
+            f"{asset} has sha256 {actual}, but {relative} records {digest}; "
+            f"a new copy of the file must update the version and digest there"
+        )
+
+
 def _present(path: pathlib.Path) -> bool:
     """False only when nothing is at the path: a dangling link or an entry
     that cannot be inspected counts as present, so reading it reports why."""
@@ -645,18 +711,18 @@ def read_pins(root: pathlib.Path, config: dict, notes: Optional[list] = None) ->
             if version is None:
                 raise ConfigError(f"{relative}: {fields[0]!r} is not a version")
             if "asset" in spec:
-                digest = fields[1] if len(fields) > 1 else ""
-                if not _SHA256.match(digest):
-                    raise ConfigError(f"{relative}: the line needs the sha256 of {spec['asset']} after the version")
-                try:
-                    actual = hashlib.sha256((root / spec["asset"]).read_bytes()).hexdigest()
-                except OSError as exc:
-                    raise ConfigError(f"{spec['asset']}: {exc.strerror}") from None
-                if actual != digest:
-                    raise ConfigError(
-                        f"{spec['asset']} has sha256 {actual}, but {relative} records {digest}; "
-                        f"a new copy of the file must update the version and digest there"
-                    )
+                _check_digest(root, spec["asset"], fields[1] if len(fields) > 1 else "", relative)
+            named[name] = Pin(f"{name}@{version.text}", spec["repo"], version, None, relative)
+        elif "record_file" in spec:
+            # A vendored file's own provenance record, which the Swift tests
+            # also check, rather than a second copy of its version and digest
+            # under deploy/ that could disagree with it.
+            relative = spec["record_file"]
+            fields = _record_fields(root, relative, ("version", "sha256"))
+            version = parse_version(fields["version"])
+            if version is None:
+                raise ConfigError(f"{relative}: {fields['version']!r} is not a version")
+            _check_digest(root, spec["asset"], fields["sha256"], relative)
             named[name] = Pin(f"{name}@{version.text}", spec["repo"], version, None, relative)
         else:
             relative = spec["pattern_file"]
@@ -790,7 +856,7 @@ class Client:
                 if exc.code >= 500 and attempt < ATTEMPTS:
                     self.sleep(2 ** attempt)
                     continue
-                raise FetchError(self._scrub(f"HTTP {exc.code}: {detail}")[:300]) from None
+                raise FetchError(self._scrub(f"HTTP {exc.code}: {detail}")[:300], exc.code) from None
             except Exception as exc:  # noqa: BLE001 - any failure is reported, scrubbed
                 if attempt < ATTEMPTS:
                     self.sleep(2 ** attempt)
@@ -902,7 +968,7 @@ def _judged_against(source, pin: Optional[Pin]):
 
 
 def _undecided_why(vulnerabilities, version: Version, shown: str, patched: str) -> str:
-    ranges = [r for r, _ in vulnerabilities]
+    ranges = [entry[0] for entry in vulnerabilities]
     if not ranges or any(_comparators(r) is None for r in ranges):
         return f"the range \"{shown}\" cannot be read, so it is not assumed to exclude {version}"
     if any(range_contains(r, version) is None for r in ranges):
@@ -985,6 +1051,77 @@ def _ancestry(repo: str, tags: _Tags, client: Client, report: Report) -> Include
     return includes
 
 
+def _package(package) -> Optional[tuple]:
+    """An advisory entry's package as (ecosystem, name), compared without
+    case or surrounding spaces: Mermaid's GHSA-xcj9-5m2h-648r names npm
+    package " mermaid"."""
+    if not isinstance(package, dict):
+        return None
+    return tuple(str(package.get(key) or "").strip().lower() for key in ("ecosystem", "name"))
+
+
+def _second_reading(gid, vulnerabilities, version: Version, includes: Includes, client: Client, report: Report, repo: str, why: str):
+    """The status and reason for an advisory whose own fields cannot decide,
+    judged again by its reviewed record (see _reviewed_entries). Anything
+    short of the record excluding the version leaves it needing review."""
+    packages = {package for _, _, package in vulnerabilities if package is not None}
+    try:
+        entries, absent = _reviewed_entries(gid, packages, client)
+    except FetchError as exc:
+        report.errors.append(f"{repo} advisory {gid} in the GitHub Advisory Database: {exc}")
+        return REVIEW, why
+    if absent:
+        return REVIEW, f"{why}; {absent}"
+    shown = "; ".join(str(r) for r, _, _ in entries if r) or "none given"
+    patched = "; ".join(str(p) for _, p, _ in entries if p) or "none given"
+    verdict = advisory_affects(entries, version, includes)
+    if verdict is False:
+        stated = "; ".join(f"{r} (patched: {p or 'none given'})" for r, p, _ in vulnerabilities) or "nothing"
+        return NOT_AFFECTED, (
+            f"{version} is outside the affected range \"{shown}\" (patched: {patched}) of the reviewed record in the "
+            f"GitHub Advisory Database; the advisory itself states {stated}, which does not decide it"
+        )
+    if verdict is True:
+        return REVIEW, f"{why}; the reviewed record in the GitHub Advisory Database places {version} inside \"{shown}\""
+    return REVIEW, f"{why}; the reviewed record in the GitHub Advisory Database, \"{shown}\" (patched: {patched}), does not decide it either"
+
+
+def _reviewed_entries(gid: str, packages: set, client: Client) -> tuple:
+    """The entries of the GitHub-reviewed record of an advisory in the global
+    GitHub Advisory Database, as advisory_affects reads them, limited to the
+    packages the repository advisory names, and the reason when there are
+    none to judge by:
+    https://docs.github.com/en/rest/security-advisories/global-advisories#get-a-global-security-advisory
+
+    The reviewed record is a second reading of an advisory whose own fields
+    cannot decide, written by GitHub's curators rather than the upstream
+    project, and it has corrected some: Mermaid GHSA-x3vm-38hw-55wf states
+    "8+" with the fix 9.1.2, and its reviewed record ">= 8.0.0, < 9.1.2";
+    GHSA-p3rp-vmj9-gv6v states "8.13.6" and no fix, and its reviewed record
+    "< 8.13.8" with the fix 8.13.8. It is judged by the same rules, so it
+    clears a version only above its ranges with a fix the version includes.
+    Many repository advisories never reach the database (404), which is why
+    it is not read first. A failure other than 404 is raised."""
+    try:
+        record = client.json(f"{GITHUB_API}/advisories/{urllib.parse.quote(gid, safe='')}")
+    except FetchError as exc:
+        if exc.status == 404:
+            return [], "the GitHub Advisory Database has no record of it"
+        raise
+    if not isinstance(record, dict) or record.get("ghsa_id") != gid:
+        raise FetchError(f"the GitHub Advisory Database answered for {gid} with another record")
+    if record.get("type") != "reviewed" or record.get("withdrawn_at"):
+        return [], "the GitHub Advisory Database has no reviewed record of it"
+    entries = [
+        (v.get("vulnerable_version_range"), v.get("first_patched_version"), _package(v.get("package")))
+        for v in record.get("vulnerabilities") or [] if isinstance(v, dict)
+    ]
+    entries = [entry for entry in entries if entry[2] is not None and entry[2] in packages]
+    if not entries:
+        return [], "the reviewed record in the GitHub Advisory Database names none of its packages"
+    return entries, None
+
+
 def _github_advisories(source, pin: Optional[Pin], client: Client, report: Report, tags: _Tags):
     repo = source["repo"]
     advisories = client.github_list(f"/repos/{repo}/security-advisories?per_page=100")
@@ -997,11 +1134,11 @@ def _github_advisories(source, pin: Optional[Pin], client: Client, report: Repor
         if not gid:
             raise FetchError("an advisory has no usable ghsa_id")
         vulnerabilities = [
-            (v.get("vulnerable_version_range"), v.get("patched_versions"))
+            (v.get("vulnerable_version_range"), v.get("patched_versions"), _package(v.get("package")))
             for v in advisory.get("vulnerabilities") or [] if isinstance(v, dict)
         ]
-        shown = "; ".join(str(r) for r, _ in vulnerabilities if r) or "none given"
-        patched = "; ".join(str(p) for _, p in vulnerabilities if p) or "none given"
+        shown = "; ".join(str(r) for r, _, _ in vulnerabilities if r) or "none given"
+        patched = "; ".join(str(p) for _, p, _ in vulnerabilities if p) or "none given"
         if incomparable:
             status = REVIEW
             why = f"{incomparable}, so the range \"{shown}\" cannot be compared with it"
@@ -1015,6 +1152,7 @@ def _github_advisories(source, pin: Optional[Pin], client: Client, report: Repor
                 status, why = NOT_AFFECTED, f"{version} is outside the affected range \"{shown}\" (patched: {patched})"
             else:
                 status, why = REVIEW, _undecided_why(vulnerabilities, version, shown, patched)
+                status, why = _second_reading(gid, vulnerabilities, version, includes, client, report, repo, why)
         aliases = {a for a in [_item_id(advisory.get("cve_id"))] if a}
         report.add(Finding(
             id=gid, pin=label, title=str(advisory.get("summary") or ""), why=why, status=status,

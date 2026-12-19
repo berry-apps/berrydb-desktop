@@ -1,7 +1,0 @@
-# Mermaid release vendored as Packages/BerryUI/Sources/Resources/mermaid.min.js.
-# Format: <version> <sha256 of that file>. The file is dist/mermaid.min.js from
-# the npm package mermaid@<version>, byte for byte; the tarball was checked
-# against the registry's sha512 integrity value before the digest was taken.
-# scripts/upstream-watch.py refuses to run when the file and this digest
-# disagree, so a new copy of the file has to update this line with it.
-11.17.2 581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390eb8
