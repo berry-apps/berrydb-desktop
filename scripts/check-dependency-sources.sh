@@ -241,8 +241,12 @@ def without_swift_comments(source):
                 return None, f"line {source.count(chr(10), 0, index) + 1}: a block comment is never closed"
         elif char == "/":
             return None, f"line {source.count(chr(10), 0, index) + 1}: a `/` outside a comment or string (a regex literal or division) is not something this check reads"
-        elif char == "#" and re.match(r"#+\"", source[index:]):
-            return None, f"line {source.count(chr(10), 0, index) + 1}: a raw string is not something this check reads; use a plain \"...\" string"
+        elif char == "#" and source[index + 1:index + 2] in ('"', "/", "#"):
+            # `#"`, `##"` and `#/` open raw strings and extended regex
+            # literals, whose content may hold `//` or `/*` without starting
+            # a comment: `swiftc -dump-parse` (Swift 6.4) reads the code after
+            # `let r = #//x/#;` as a declaration.
+            return None, f"line {source.count(chr(10), 0, index) + 1}: a raw string or regex literal is not something this check reads; use a plain \"...\" string"
         elif source.startswith('"""', index):
             return None, f"line {source.count(chr(10), 0, index) + 1}: a multi-line string is not something this check reads; use a plain \"...\" string"
         elif char == '"':
