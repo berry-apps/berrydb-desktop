@@ -37,15 +37,20 @@ struct MermaidRenderingTests {
         }
     }
 
-    /// Loads `source` into an off-screen window and waits until the page has
+    /// Renders `source` in the inline chat block.
+    private func render(_ source: String) async throws -> (NSHostingView<Harness>, WKWebView) {
+        try await render(Harness(source: source), size: NSSize(width: 600, height: 500))
+    }
+
+    /// Loads `view` into an off-screen window and waits until its page has
     /// either drawn a diagram or shown an error, then a little longer so
     /// event handlers an injected element registered (an `<img onerror>`
     /// fires after its load fails) have run before the caller inspects the
     /// page. The hosting view is returned so the caller keeps it alive.
-    private func render(_ source: String) async throws -> (NSHostingView<Harness>, WKWebView) {
-        let hosting = NSHostingView(rootView: Harness(source: source))
+    private func render<V: View>(_ view: V, size: NSSize) async throws -> (NSHostingView<V>, WKWebView) {
+        let hosting = NSHostingView(rootView: view)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 600, height: 500),
+            contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled], backing: .buffered, defer: false
         )
         // Not ordered on screen, for the reason MermaidViewTests gives.
@@ -73,6 +78,21 @@ struct MermaidRenderingTests {
         """)
         _ = hosting
         #expect(await evaluate("document.querySelectorAll('.mermaid svg .node').length", in: webView) == "4")
+        #expect(await evaluate("!!document.querySelector('.err')", in: webView) == "false")
+    }
+
+    /// The tab view runs its own page script: pan and zoom handlers, the
+    /// initial fit, and `mermaidSetZoom`, which applies the zoom as a
+    /// transform once the diagram is drawn.
+    @Test func tabViewRendersAndAppliesItsZoom() async throws {
+        let chain = (0..<14).map { "N\($0)[Table \($0)]" }.joined(separator: " --> ")
+        let (hosting, webView) = try await render(
+            MermaidTabView(source: "flowchart LR\n  \(chain)"), size: NSSize(width: 500, height: 300)
+        )
+        _ = hosting
+        #expect(await evaluate("document.querySelectorAll('.mermaid svg .node').length", in: webView) == "14")
+        #expect(await evaluate("document.querySelector('.mermaid svg').getBoundingClientRect().width > 0", in: webView) == "true")
+        #expect(await evaluate("document.querySelector('.mermaid').style.transform.includes('scale(')", in: webView) == "true")
         #expect(await evaluate("!!document.querySelector('.err')", in: webView) == "false")
     }
 
