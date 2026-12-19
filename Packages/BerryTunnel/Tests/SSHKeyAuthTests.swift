@@ -345,14 +345,13 @@ struct SSHKeyAuthTests {
                 continuation.resume()
             }
         }
-        let clock = ContinuousClock()
-        let cancelled = clock.now
         task.cancel()
         await #expect(throws: CancellationError.self) { _ = try await task.value }
         // The derivation, about a second even in an optimised build, was
-        // still running when the caller returned.
+        // still running when the caller returned. That, not a wall-clock
+        // bound, is the proof: under a full test run's load the return
+        // itself can wait seconds for a cooperative thread.
         #expect(pool.abandonedKeyDerivations == 1)
-        #expect(clock.now - cancelled < .seconds(1))
     }
 
     /// Neither a key derivation in progress nor a pool that refuses new
@@ -368,12 +367,12 @@ struct SSHKeyAuthTests {
         abandonedTask.cancel()
         _ = try? await abandonedTask.value
 
-        let clock = ContinuousClock()
-        let started = clock.now
         for (type, name) in [("ed25519", "unencrypted"), ("pem", "rsa-pkcs1"), ("pem", "rsa-pkcs1-encrypted")] {
             _ = try await SSHTunnel.loadPrivateKey(atPath: try path(type, name), passphrase: Fixtures.passphrase, pool: pool)
         }
-        #expect(clock.now - started < .seconds(5))
+        // Both derivations stay blocked until released below, so keys that
+        // loaded before then did not wait for either.
+        #expect(!running.hasReturned && !abandoned.hasReturned)
 
         do {
             _ = try await SSHTunnel.loadPrivateKey(
