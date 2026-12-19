@@ -81,10 +81,40 @@ public struct SQLServerDialect: SQLDialect {
     /// `Tests/docker/compose.yml`).
     public func beginTransactionSQL() -> String { "BEGIN TRANSACTION" }
 
-    /// `[` opens a character set or range in a T-SQL `LIKE` pattern, and an
-    /// escape character before it makes it an ordinary character
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/like-transact-sql).
-    public var likeWildcards: Set<Unicode.Scalar> { ["%", "_", "["] }
+    /// `%`, `_` and `[` each wrapped in brackets, with no escape character.
+    /// The T-SQL `LIKE` reference
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/like-transact-sql)
+    /// applies to SQL Server, Azure SQL and Azure Synapse Analytics; its
+    /// Syntax section states that `ESCAPE` is not supported in Azure Synapse
+    /// Analytics, which connects through this dialect, so an `ESCAPE` clause
+    /// would fail there. Its section "Use wildcard characters as literals"
+    /// gives `[%]`, `[_]` and `[[]` as the literal forms of the three
+    /// wildcards. The other characters stay as typed: the same table lists
+    /// `LIKE ']'` as matching `]`, so `]` outside a set is ordinary, and the
+    /// reference gives `^` a meaning only as the first character inside
+    /// brackets, the negated set `[^]` of its Arguments table. A set written
+    /// here holds exactly one wildcard, so no `^`, `-` or `]` ever lands
+    /// inside one. `!` is ordinary too, since no `ESCAPE` clause names it.
+    ///
+    /// A set holds the wildcard together with the combining marks after it,
+    /// the whole `Character`. A mark written after the closing bracket
+    /// attaches to the `]` instead: against SQL Server 2022 (16.0.4335.5,
+    /// `SQL_Latin1_General_CP1_CI_AS`), `[%]` followed by U+0301 matched
+    /// `%` and not `%` followed by U+0301, while `[%` U+0301 `]` matched
+    /// only the latter, as `ESCAPE` does.
+    public func likePattern(matching text: String) -> (pattern: String, escape: Unicode.Scalar?) {
+        var pattern = ""
+        for character in text {
+            if let first = character.unicodeScalars.first, first == "%" || first == "_" || first == "[" {
+                pattern.unicodeScalars.append("[")
+                pattern.unicodeScalars.append(contentsOf: character.unicodeScalars)
+                pattern.unicodeScalars.append("]")
+            } else {
+                pattern.unicodeScalars.append(contentsOf: character.unicodeScalars)
+            }
+        }
+        return (pattern, nil)
+    }
 
     public func blobLiteral(_ data: Data) -> String {
         "0x" + data.map { String(format: "%02x", $0) }.joined()

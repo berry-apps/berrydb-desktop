@@ -6,9 +6,10 @@ import Foundation
 /// string literals — engines coerce them for numeric comparisons — built by
 /// the dialect's `stringLiteral`, the escaping every other generated
 /// statement uses. `contains` and `startsWith` match the typed value as
-/// text: its wildcards are escaped, see `likePattern`. Anything more
-/// expressive (OR, functions, subqueries, a pattern with wildcards) still
-/// uses the raw WHERE field, which stays the source of truth.
+/// text: the dialect's `likePattern(matching:)` escapes its wildcards.
+/// Anything more expressive (OR, functions, subqueries, a pattern with
+/// wildcards) still uses the raw WHERE field, which stays the source of
+/// truth.
 public enum FilterBuilder {
     public enum Operator: String, CaseIterable, Sendable {
         case equals
@@ -65,46 +66,25 @@ public enum FilterBuilder {
             case .greaterOrEqual: return "\(ident) >= \(dialect.stringLiteral(value))"
             case .less: return "\(ident) < \(dialect.stringLiteral(value))"
             case .lessOrEqual: return "\(ident) <= \(dialect.stringLiteral(value))"
-            case .contains:
-                let pattern = "%" + likePattern(value, dialect: dialect) + "%"
-                return "\(ident) LIKE \(dialect.stringLiteral(pattern)) ESCAPE '\(likeEscape)'"
-            case .startsWith:
-                let pattern = likePattern(value, dialect: dialect) + "%"
-                return "\(ident) LIKE \(dialect.stringLiteral(pattern)) ESCAPE '\(likeEscape)'"
+            case .contains: return like(ident, value, anywhere: true, dialect: dialect)
+            case .startsWith: return like(ident, value, anywhere: false, dialect: dialect)
             case .isNull, .isNotNull: return nil   // handled above
             }
         }
     }
 
-    /// Escape character of every `LIKE` the builder writes, always named in
-    /// an `ESCAPE` clause. Without the clause MySQL's escape character is
-    /// `\` under the default `sql_mode` and there is none under
-    /// `NO_BACKSLASH_ESCAPES`
-    /// (https://dev.mysql.com/doc/refman/8.4/en/string-comparison-functions.html#operator_like),
-    /// and SQLite has none at all, so no escaped pattern would mean the same
-    /// on every engine. `!` holds no backslash and no quote, so `'!'` is
-    /// read as itself in every dialect and `sql_mode`, and none of the
-    /// engines treats it as a wildcard. PostgreSQL
-    /// (https://www.postgresql.org/docs/current/functions-matching.html#FUNCTIONS-LIKE),
-    /// SQLite (https://www.sqlite.org/lang_expr.html#like), MySQL and SQL
-    /// Server accept the clause. Azure Synapse Analytics does not
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/like-transact-sql),
-    /// so `contains` and `startsWith` fail there with the server's error.
-    static let likeEscape: Unicode.Scalar = "!"
-
-    /// `value` with the escape character and each of the dialect's
-    /// `likeWildcards` preceded by `likeEscape`, so the pattern matches the
-    /// value as typed. Built on Unicode scalars, so a `%` followed by a
-    /// combining mark, which `Character` comparison sees as a different
-    /// character, is still escaped.
-    static func likePattern(_ value: String, dialect: any SQLDialect) -> String {
-        let wildcards = dialect.likeWildcards
-        var pattern = String.UnicodeScalarView()
-        for scalar in value.unicodeScalars {
-            if scalar == likeEscape || wildcards.contains(scalar) { pattern.append(likeEscape) }
-            pattern.append(scalar)
-        }
-        return String(pattern)
+    /// A `LIKE` predicate on `ident` that holds when the column contains
+    /// `value` as typed, or starts with it when `anywhere` is false. The
+    /// `ESCAPE` clause is written only when the dialect's
+    /// `likePattern(matching:)` names an escape character;
+    /// `SQLServerDialect.likePattern(matching:)` explains a dialect that
+    /// names none.
+    private static func like(_ ident: String, _ value: String, anywhere: Bool, dialect: any SQLDialect) -> String {
+        let escaped = dialect.likePattern(matching: value)
+        let pattern = (anywhere ? "%" : "") + escaped.pattern + "%"
+        let predicate = "\(ident) LIKE \(dialect.stringLiteral(pattern))"
+        guard let escape = escaped.escape else { return predicate }
+        return predicate + " ESCAPE \(dialect.stringLiteral(String(Character(escape))))"
     }
 
     /// Combine every valid condition with AND. Empty when none are valid.
