@@ -85,7 +85,7 @@ public actor ReadOnlyConnections {
     /// on its handshake (verified in 1.10.0's `MySQLConnection.connect`).
     /// The setup's statements have none. An SSH tunnel whose local listener
     /// accepts while its channel never opens leaves PostgresNIO waiting for
-    /// the server's answer to its startup message, and PgBouncer with no
+    /// the server's first reply, and PgBouncer with no
     /// free server holds the setup's BEGIN for
     /// `query_wait_timeout`, 120 seconds by default
     /// (https://www.pgbouncer.org/config.html#query_wait_timeout).
