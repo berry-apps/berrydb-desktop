@@ -360,9 +360,9 @@ final class SupervisorProcess: @unchecked Sendable {
 
     /// Closes the supervisor's input, which makes it end ssh and the agent
     /// and exit, and waits for that. A supervisor still running after five
-    /// seconds gets SIGTERM, and SIGKILL two seconds later; it is the
-    /// leader of its own process group, so the signal reaches ssh and the
-    /// agent too.
+    /// seconds gets SIGTERM, and SIGKILL two seconds later. ssh and the
+    /// agent are in a process group of their own, which the kernel hangs
+    /// up once the supervisor's exit orphans it.
     ///
     /// The waits end on the exit or on a timer, never on cancellation: a
     /// connect the user cancels calls this from a cancelled task, where
@@ -478,9 +478,12 @@ final class SupervisorProcess: @unchecked Sendable {
         // looked for.
         outputRead.wait()
         let recorded = state.withLockedValue { $0.recorded }
-        // ssh and the agent outlive a supervisor killed with SIGKILL. They
-        // are this run's own processes, checked by start time and path, so
-        // they are ended here rather than at the next launch.
+        // A supervisor killed with SIGKILL cannot end its children; the
+        // kernel hangs up their process group when the supervisor's exit
+        // orphans it (see `startSentinel` in the supervisor). Any child
+        // still running here is ended as well: they are this run's own
+        // processes, checked by start time and path, which this run may
+        // signal.
         let survivors = recorded.filter { $0.pid != pid && $0.isRunning }
         for survivor in survivors { kill(survivor.pid, SIGTERM) }
         for _ in 0..<50 where survivors.contains(where: \.isRunning) { usleep(20_000) }

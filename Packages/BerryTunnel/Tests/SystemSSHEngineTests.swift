@@ -346,7 +346,8 @@ struct SystemSSHEngineTests {
             targetPort: server.port, engine: engine(log: log))
         let processes = log.entries().map(\.process)
         #expect(Set(processes.map { ($0.path as NSString).lastPathComponent })
-            == ["berrydb-ssh-supervisor", "ssh-agent", "ssh"])
+            == ["berrydb-ssh-supervisor", "sleep", "ssh-agent", "ssh"])
+        // The agent ends once ssh has signed in.
         #expect(processes.filter { !$0.path.hasSuffix("/ssh-agent") }.allSatisfy { $0.isRunning })
 
         await tunnel.close()
@@ -374,9 +375,9 @@ struct SystemSSHEngineTests {
         await tunnel.close()
     }
 
-    /// The supervisor killed outright cannot end its children; the app
-    /// does, as soon as it reaps the supervisor, and reports the tunnel
-    /// down.
+    /// The supervisor killed outright cannot end its children; the kernel
+    /// hangs up their orphaned process group, the app ends any left when
+    /// it reaps the supervisor, and reports the tunnel down.
     @Test func aKilledSupervisorLeavesNoProcessBehind() async throws {
         let server = try LocalSSHServer()
         let log = makeLog(server)
@@ -385,7 +386,7 @@ struct SystemSSHEngineTests {
             targetPort: server.port, engine: engine(log: log))
         let processes = log.entries().map(\.process)
         #expect(Set(processes.map { ($0.path as NSString).lastPathComponent })
-            == ["berrydb-ssh-supervisor", "ssh-agent", "ssh"])
+            == ["berrydb-ssh-supervisor", "sleep", "ssh-agent", "ssh"])
         let supervisor = try #require(processes.first { $0.path.hasSuffix("/berrydb-ssh-supervisor") })
         let ended = DisconnectSignal()
         tunnel.transport.onDisconnect { ended.fire() }

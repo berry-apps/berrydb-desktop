@@ -146,9 +146,9 @@ public final class SSHTunnel: Sendable {
     }
 
     /// Ends the ssh, ssh-agent and supervisor processes an earlier run of
-    /// the app started and could not end, such as when the app was killed
-    /// with its supervisor (`SystemSSHProcessLog`). Called once at launch;
-    /// it can block for a second while processes exit.
+    /// the app started and could not end (`SystemSSHProcessLog`), where
+    /// this run may signal them: not in the App Sandbox. Called once at
+    /// launch; it can block for a second while processes exit.
     public static func endProcessesLeftByEarlierRuns() {
         SystemSSHProcessLog.standard().endProcessesOfEndedRuns()
     }

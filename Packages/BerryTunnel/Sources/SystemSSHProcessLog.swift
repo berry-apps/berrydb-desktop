@@ -40,12 +40,20 @@ struct ProcessIdentity: Hashable, Sendable {
 /// kept in a file so that a later launch can end any the app could not.
 ///
 /// The supervisor ends ssh and ssh-agent when the app exits however it
-/// exits, but nothing ends them when the supervisor itself is killed
-/// with SIGKILL, and nothing outlives the app by design. So each process is
-/// written here, with the app run that started it, as soon as its PID is
-/// known, and removed when its tunnel closes. At launch, every process of a
-/// run that is no longer running is ended, provided the PID still names
-/// the same process: same start time, same executable.
+/// exits. When the supervisor itself is killed with SIGKILL, alone or with
+/// the app, the kernel hangs up their process group, which the
+/// supervisor's exit orphans (`startSentinel` in the supervisor); that is
+/// what ends them in the shipped app. This log is a second line where it
+/// can act: in the App Sandbox it cannot, since kill(2) on a process an
+/// earlier run started returns EPERM there (observed on macOS 27.3 with a
+/// sandboxed, ad-hoc signed probe), so it serves builds run outside the
+/// sandbox, such as `swift run`.
+///
+/// Each process is written here, with the app run that started it, as
+/// soon as its PID is known, and removed when its tunnel closes. At
+/// launch, every process of a run that is no longer running is ended,
+/// provided the PID still names the same process: same start time, same
+/// executable.
 struct SystemSSHProcessLog: Sendable {
     struct Entry: Equatable, Sendable {
         let owner: ProcessIdentity

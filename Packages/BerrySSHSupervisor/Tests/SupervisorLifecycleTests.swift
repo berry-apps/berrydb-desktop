@@ -100,6 +100,12 @@ struct SupervisorLifecycleTests {
             return (agent.pid, ssh.pid)
         }
 
+        func reportedSentinel() throws -> pid_t {
+            try waitUntil { stdout.contains("sentinel ") }
+            let reports = stdout.split(separator: "\n").compactMap(ChildReport.init(line:))
+            return try #require(reports.first { $0.role == .sentinel }).pid
+        }
+
         func waitForExit() throws -> Int32 {
             try waitUntil(seconds: 10) { !process.isRunning }
             return process.terminationStatus
@@ -207,6 +213,58 @@ struct SupervisorLifecycleTests {
         try waitUntil(seconds: 10) { !isAlive(agent) && !isAlive(sshPID) }
         try waitUntil { !FileManager.default.fileExists(atPath: sandbox.socket) }
         try parent.input.fileHandleForWriting.close()
+    }
+
+    /// The supervisor killed with SIGKILL cannot end its children, and in
+    /// the sandbox a later launch of the app cannot signal them either.
+    /// They are in a process group with a stopped member, so the kernel
+    /// hangs them up when the supervisor's exit orphans the group.
+    @Test func theSupervisorKilledOutrightLeavesNothingRunning() throws {
+        let sandbox = try Sandbox()
+        let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"))
+        supervisor.send(key: sandbox.privateKey)
+        let (agent, ssh) = try supervisor.reported()
+        let sentinel = try supervisor.reportedSentinel()
+        #expect(isStopped(sentinel))
+        #expect(getpgid(agent) == sentinel && getpgid(ssh) == sentinel)
+
+        kill(supervisor.process.processIdentifier, SIGKILL)
+        try waitUntil(seconds: 10) { !isAlive(agent) && !isAlive(ssh) && !isAlive(sentinel) }
+        try waitUntil { !FileManager.default.fileExists(atPath: sandbox.socket) }
+    }
+
+    /// The app and the supervisor killed together, as by `killall -9` or
+    /// the system reclaiming memory: nothing is left to notice the parent's
+    /// exit.
+    @Test func theSupervisorAndItsParentKilledTogetherLeaveNothingRunning() throws {
+        let sandbox = try Sandbox()
+        let ssh = try sandbox.fakeSSH("exec /bin/sleep 600")
+        let arguments = sandbox.options(ssh: ssh).arguments.map { "'\($0)'" }.joined(separator: " ")
+        let parent = try Running(
+            URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "exec 3<&0; '\(Self.binary.path)' \(arguments) <&3 & echo \"supervisor $!\"; wait"],
+            environment: Self.appEnvironment)
+        parent.send(key: sandbox.privateKey)
+        let (agent, sshPID) = try parent.reported()
+        let sentinel = try parent.reportedSentinel()
+        let line = try #require(parent.stdout.split(separator: "\n").first { $0.hasPrefix("supervisor ") })
+        let supervisorPID = try #require(pid_t(line.dropFirst("supervisor ".count)))
+
+        kill(supervisorPID, SIGKILL)
+        kill(parent.process.processIdentifier, SIGKILL)
+        try waitUntil(seconds: 10) { !isAlive(agent) && !isAlive(sshPID) && !isAlive(sentinel) }
+        try parent.input.fileHandleForWriting.close()
+    }
+
+    @Test func aNormalEndAlsoEndsTheStoppedGroupMember() throws {
+        let sandbox = try Sandbox()
+        let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"))
+        supervisor.send(key: sandbox.privateKey)
+        _ = try supervisor.reported()
+        let sentinel = try supervisor.reportedSentinel()
+        try supervisor.input.fileHandleForWriting.close()
+        #expect(try supervisor.waitForExit() == 0)
+        #expect(!isAlive(sentinel))
     }
 
     @Test func sshFailingEndsTheAgentAndPassesOnItsStatusAndErrors() throws {
@@ -368,6 +426,12 @@ func waitUntil(seconds: Double = 5, _ condition: () throws -> Bool) throws {
 
 func isAlive(_ pid: pid_t) -> Bool {
     kill(pid, 0) == 0 || errno == EPERM
+}
+
+func isStopped(_ pid: pid_t) -> Bool {
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size && info.pbi_status == SSTOP
 }
 
 @discardableResult

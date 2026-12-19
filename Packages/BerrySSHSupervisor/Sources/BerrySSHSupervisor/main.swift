@@ -67,10 +67,12 @@ private func runAskpass(environment: [String: String]) -> Never {
 
 /// The processes the supervisor started and has not reaped.
 private struct Children {
+    var sentinel: pid_t?
     var agent: pid_t?
     var sshAdd: pid_t?
     var ssh: pid_t?
 
+    /// Every child but the sentinel, which `finish` ends last.
     var all: [pid_t] { [ssh, sshAdd, agent].compactMap { $0 } }
 }
 
@@ -122,6 +124,7 @@ private final class Supervisor {
             ident: 0, filter: Int16(EVFILT_READ), flags: UInt16(EV_ADD), fflags: 0, data: 0, udata: nil)
         _ = kevent(queue, &standardInput, 1, nil, 0, nil)
 
+        startSentinel()
         startAgent()
         loadKey(key)
         startSSH()
@@ -131,6 +134,7 @@ private final class Supervisor {
             case .parentGone:
                 finish(status: 0)
             case .exited(let pid, let status):
+                if pid == children.sentinel { sentinelEnded() }
                 if pid == children.ssh {
                     children.ssh = nil
                     finish(status: exitStatus(status))
@@ -216,13 +220,60 @@ private final class Supervisor {
         do {
             let pid = try Spawn.start(
                 path, arguments: arguments, environment: environment, stdin: stdin, stdout: .devNull,
-                stderr: stderr, newSession: false)
+                stderr: stderr, newSession: false, processGroup: children.sentinel ?? 0)
             _ = watchExit(of: pid)
             return pid
         } catch {
             complain("\(error)")
             finish(status: SupervisorExit.setupFailed)
         }
+    }
+
+    /// A stopped process that leads the process group ssh, ssh-agent and
+    /// ssh-add run in.
+    ///
+    /// Nothing else ends them when this supervisor is killed with SIGKILL,
+    /// alone or together with the app, and in the App Sandbox a later
+    /// launch of the app cannot: kill(2) on a process an earlier run
+    /// started returns EPERM. The kernel can. When a process exit orphans
+    /// a process group that has a stopped member, every member gets SIGHUP
+    /// and then SIGCONT (POSIX `_exit()`, "Consequences of Process
+    /// Termination"; `orphanpg()` in XNU). The group is orphaned when this
+    /// supervisor, the parent of its members, goes, as launchd, which
+    /// inherits them, is in another session. ssh and ssh-agent end on
+    /// SIGHUP. Observed on macOS 27.3 with a sandboxed, ad-hoc signed probe:
+    /// the group's processes ended when their parent was killed, and kept
+    /// running without the stopped member. A controlling terminal, whose
+    /// loss would also send SIGHUP, is not available there: TIOCSCTTY
+    /// returns EPERM in the sandbox.
+    func startSentinel() {
+        do {
+            let pid = try Spawn.start(
+                "/bin/sleep", arguments: ["sleep", "2147483647"], environment: environment, stdin: .devNull,
+                stdout: .devNull, stderr: .devNull, newSession: false, processGroup: 0)
+            children.sentinel = pid
+            kill(pid, SIGSTOP)
+            var status: Int32 = 0
+            while waitpid(pid, &status, WUNTRACED) < 0 && errno == EINTR {}
+            guard status & 0xff == 0x7f else {
+                children.sentinel = nil
+                complain("the process group's stopped member did not stop")
+                finish(status: SupervisorExit.setupFailed)
+            }
+            _ = watchExit(of: pid)
+            report(.init(role: .sentinel, pid: pid))
+        } catch {
+            complain("\(error)")
+            finish(status: SupervisorExit.setupFailed)
+        }
+    }
+
+    /// Without the stopped member nothing would end ssh and the agent
+    /// should this supervisor be killed, so the tunnel ends instead.
+    func sentinelEnded() -> Never {
+        children.sentinel = nil
+        complain("the process group's stopped member ended")
+        finish(status: SupervisorExit.setupFailed)
     }
 
     /// ssh-agent in the foreground (`-D`), so it stays this process's
@@ -308,6 +359,7 @@ private final class Supervisor {
         case .parentGone:
             finish(status: 0)
         case .exited(let pid, _):
+            if pid == children.sentinel { sentinelEnded() }
             if pid == children.agent {
                 children.agent = nil
                 complain("ssh-agent ended")
@@ -338,7 +390,7 @@ private final class Supervisor {
     /// polled with `waitpid`, since one that exited before `watchExit` ran
     /// sends no event.
     func nextEvent(timeout: Double?) -> Event {
-        for pid in children.all {
+        for pid in children.all + [children.sentinel].compactMap({ $0 }) {
             var status: Int32 = 0
             if waitpid(pid, &status, WNOHANG) == pid { return .exited(pid, status: status) }
         }
@@ -366,7 +418,10 @@ private final class Supervisor {
     }
 
     /// Ends every child, ssh first, then exits with `status`. A child that
-    /// has not ended two seconds after SIGTERM is killed.
+    /// has not ended two seconds after SIGTERM is killed. The sentinel goes
+    /// last, so the others can still be hung up should this process be
+    /// killed meanwhile, and with SIGKILL: being stopped, it would not act
+    /// on SIGTERM.
     func finish(status: Int32) -> Never {
         for pid in children.all { kill(pid, SIGTERM) }
         var deadline = 100
@@ -383,6 +438,12 @@ private final class Supervisor {
             var ignored: Int32 = 0
             waitpid(pid, &ignored, 0)
             forget(pid)
+        }
+        if let sentinel = children.sentinel {
+            kill(sentinel, SIGKILL)
+            var ignored: Int32 = 0
+            waitpid(sentinel, &ignored, 0)
+            children.sentinel = nil
         }
         unlink(options.agentSocketPath)
         exit(status)

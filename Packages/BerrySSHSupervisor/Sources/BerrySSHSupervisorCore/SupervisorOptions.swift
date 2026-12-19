@@ -105,10 +105,12 @@ public enum AskpassEnvironment {
 }
 
 /// One line the supervisor writes to its standard output for each process
-/// it starts, `agent <pid>` or `ssh <pid>`, so the app can record it and
-/// end it should the supervisor itself be killed.
+/// it starts, `sentinel <pid>`, `agent <pid>` or `ssh <pid>`, so the app
+/// can record it and end it should the supervisor itself be killed.
 public struct ChildReport: Equatable, Sendable {
-    public enum Role: String, Sendable { case agent, ssh }
+    /// `sentinel` is the stopped process that keeps the others' process
+    /// group able to be hung up when the supervisor dies.
+    public enum Role: String, Sendable { case sentinel, agent, ssh }
     public let role: Role
     public let pid: Int32
 

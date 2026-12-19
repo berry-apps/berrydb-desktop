@@ -30,10 +30,13 @@ public enum Spawn {
     /// the caller's session and process group, and a signal sent to the
     /// caller's group from a terminal does not reach them; the caller ends
     /// them itself. `directory`, when given, is the child's working
-    /// folder, which the programs it starts inherit.
+    /// folder, which the programs it starts inherit. `processGroup`, when
+    /// given, is the process group the child joins, 0 for a new group of
+    /// its own.
     public static func start(
         _ path: String, arguments: [String], environment: [String: String],
-        stdin: Stream, stdout: Stream, stderr: Stream, newSession: Bool, directory: String? = nil
+        stdin: Stream, stdout: Stream, stderr: Stream, newSession: Bool, directory: String? = nil,
+        processGroup: pid_t? = nil
     ) throws -> pid_t {
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
@@ -59,6 +62,10 @@ public enum Spawn {
         // action and with none blocked.
         var flags = Int32(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)
         if newSession { flags |= Int32(POSIX_SPAWN_SETSID) }
+        if let processGroup {
+            flags |= Int32(POSIX_SPAWN_SETPGROUP)
+            posix_spawnattr_setpgroup(&attributes, processGroup)
+        }
         posix_spawnattr_setflags(&attributes, Int16(flags))
         var defaults = sigset_t()
         sigfillset(&defaults)

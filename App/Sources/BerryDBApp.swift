@@ -120,8 +120,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // A tunnel's ssh processes must not outlive the run that started
-        // them; this ends any an earlier run could not. It can wait up to a
-        // second for them to exit, so it runs off the main thread.
+        // them. The kernel ends them when their supervisor dies; this ends
+        // any an earlier run left where signals across runs are allowed,
+        // which the App Sandbox does not allow. It can wait up to a second
+        // for them to exit, so it runs off the main thread.
         Task.detached(priority: .utility) {
             SSHProcessCleanup.endProcessesLeftByEarlierRuns()
         }
