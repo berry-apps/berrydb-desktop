@@ -38,7 +38,14 @@ jobs:
 
     steps:
       - name: "Checkout source"
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: "Dependency sources"
+        # The same check ci.yml runs, before any brew or swift command: a tag
+        # or a manual run can build a commit that no pull request checked.
+        # --verify-remote also asks each action's upstream which commit its
+        # tag names; the script's header says why a SHA alone is not enough.
+        run: scripts/check-dependency-sources.sh --verify-remote
 
       - name: "Resolve version and mode"
         id: version
@@ -82,14 +89,24 @@ jobs:
         # for the release artifact only: its Swift Testing runtime crashed with
         # signal 11 twice on the v1.0.6 release while this exact commit passed
         # both pull-request and main CI with the default toolchain.
+        #
+        # scripts/check-resolved-pins.sh first: the tests compile only the
+        # revisions Package.resolved pins. Its header says why it stands in
+        # for --force-resolved-versions on this toolchain.
         run: |
           swift --version
+          scripts/check-resolved-pins.sh
           swift test
 
       - name: "Discard test build products"
         # The packaging build switches toolchains below. Do not let SwiftPM
         # reuse products compiled by the test toolchain in the signed artifact.
-        run: swift package clean
+        # Swift 6.1 also wrote pins for trait-gated packages into
+        # Package.resolved; put back the committed file so deploy/release.sh
+        # checks and builds from it.
+        run: |
+          swift package clean
+          git checkout -- Package.resolved
 
       - name: "Select Xcode 26 for release packaging"
         # Not the fix for anything -- the packaging failure this was first added
@@ -205,7 +222,9 @@ jobs:
 
       - name: "Check app size and runtime dependencies"
         # SKIP_BUILD=1 checks the bundle release.sh just signed, rather than
-        # building a different one.
+        # building a different one. This also fails when the embedded FreeTDS,
+        # OpenSSL, LZ4 or Zstd is not the release pinned in deploy/, and
+        # prints the versions it read into this log.
         run: SKIP_BUILD=1 sh scripts/check-size.sh
 
       - name: "Fetch the FreeTDS source for LGPL 6(a)/6(d)"
@@ -213,16 +232,11 @@ jobs:
         # so LGPL 6(b) does not apply. 6(a)/6(d) instead oblige us to offer the
         # library's complete source from the same place as the download. The
         # version is pinned, and check-size.sh has already failed the build if the
-        # embedded library is not that version.
-        run: |
-          set -eu
-          VERSION=$(tr -d '[:space:]' < deploy/freetds-version.txt)
-          TARBALL="freetds-${VERSION}.tar.bz2"
-          curl -fsSL -o "dist/$TARBALL" "https://www.freetds.org/files/stable/$TARBALL"
-          # A truncated or error-page download would silently ship a useless
-          # "source offer", so check it is really an archive.
-          tar -tjf "dist/$TARBALL" >/dev/null
-          echo "fetched $TARBALL ($(du -h "dist/$TARBALL" | cut -f1))"
+        # embedded library is not that version. The script refuses a tarball
+        # whose SHA-256 is not the one pinned in deploy/freetds-source.sha256,
+        # or a Homebrew formula that builds libsybdb from another source or
+        # patches it.
+        run: scripts/fetch-freetds-source.sh dist
 
       - name: "Verify the artifact is signed, notarized and stapled"
         run: |
@@ -237,7 +251,7 @@ jobs:
 
       - name: "Upload the dry-run artifact"
         if: steps.version.outputs.dry_run == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: berrydb-dryrun-${{ steps.version.outputs.version }}
           path: dist/BerryDB-${{ steps.version.outputs.version }}.dmg
@@ -262,7 +276,12 @@ jobs:
           # is the supported way to get boto3 here, and it leaves the system
           # Python alone.
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet -r deploy/requirements.txt
+          # The lock pins boto3 and every package it pulls in to one version
+          # and the SHA-256 of each file PyPI publishes for it. This step runs
+          # with the R2 and Cloudflare credentials in its environment, so pip
+          # installs nothing else, and only wheels: an sdist would run its
+          # build code here.
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary=:all: -r deploy/requirements.txt
           # upload-release.py also builds binary deltas (generate_deltas()) from
           # up to the last few prior .dmg releases before writing the appcast:
           # it downloads each old DMG from R2, extracts its .app

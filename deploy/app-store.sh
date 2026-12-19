@@ -16,9 +16,15 @@
 # BERRYDB_LICENSE_PUBLIC_KEY (embedded by scripts/make_app.sh).
 #
 # deploy/.env is not read: it holds SU_PUBLIC_ED_KEY for the Developer ID
-# build, which this build refuses. The build rewrites Package.resolved
-# without the Sparkle pin; this script never commits, and a local run is
-# followed by `git checkout Package.resolved`.
+# build, which this build refuses.
+#
+# Before the build, scripts/check-resolved-pins.sh resolves the packages and
+# fails unless every pin stays as committed in Package.resolved, so the
+# build ships only the versions the repository pins. The App Store manifest
+# leaves Sparkle out, so resolving rewrites Package.resolved without the
+# Sparkle pin (observed with `swift package resolve` and Swift 6.4.4); the
+# check allows exactly that removal. This script never commits, and a local
+# run is followed by `git checkout Package.resolved`.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -73,6 +79,9 @@ PKG="dist/BerryDB-${VERSION}.pkg"
 # stamped copy must exist before the helper is linked (Package.swift).
 BERRYDB_HELPER_INFO_PLIST="$(scripts/stamp-helper-info-plist.sh "$VERSION" "$BUILD" "$ROOT/$BERRYDB_BUILD_DIR/helper-info")"
 export BERRYDB_HELPER_INFO_PLIST
+
+echo "▸ Checking the package pins…"
+bash scripts/check-resolved-pins.sh --scratch-path "$BERRYDB_BUILD_DIR" --allow-removed sparkle
 
 echo "▸ Building the App Store variant (release)…"
 swift build -c release --scratch-path "$BERRYDB_BUILD_DIR"

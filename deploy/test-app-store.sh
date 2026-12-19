@@ -2,9 +2,9 @@
 # Tests for deploy/app-store.sh. Each case runs the real script, with the real
 # deploy/sign.sh and scripts/check-app-store-bundle.sh, in a throwaway copy of
 # the repository whose PATH puts stubs in front of swift, codesign, security,
-# launchctl, productbuild, pkgutil, xcrun, xcodebuild and sw_vers. scripts/make_app.sh and
-# scripts/check-size.sh, which the script runs by path, are stubs in that
-# copy. Nothing here builds, signs, needs a certificate or reaches the
+# launchctl, productbuild, pkgutil, xcrun, xcodebuild and sw_vers. scripts/make_app.sh,
+# scripts/check-size.sh and scripts/check-resolved-pins.sh, which the script
+# runs by path, are stubs in that copy. Nothing here builds, signs, needs a certificate or reaches the
 # network. Every stub appends its arguments to calls.log, which the cases
 # assert on.
 set -eu
@@ -220,6 +220,14 @@ STUB
 #!/bin/sh
 echo "check-size $* [SKIP_BUILD=${SKIP_BUILD:-}]" >> "$CALLS"
 STUB
+  # scripts/check-resolved-pins.sh: records its arguments and variant, and
+  # fails as a moved pin would when FAKE_PINS_MOVED is 1.
+  cat > "$dir/scripts/check-resolved-pins.sh" <<'STUB'
+#!/bin/bash
+echo "check-resolved-pins $* [BERRYDB_APP_STORE=${BERRYDB_APP_STORE:-}]" >> "$CALLS"
+[ "${FAKE_PINS_MOVED:-}" = 1 ] && { echo "check-resolved-pins: swift-nio changed" >&2; exit 1; }
+exit 0
+STUB
 }
 
 # run_store <dir> [NAME=value ...] -- [script arguments ...] — runs the script
@@ -254,6 +262,14 @@ grep -q -- "build -c release --scratch-path .build-app-store \[BERRYDB_APP_STORE
   && ! grep -q -- "-c debug" <<<"$SWIFT" \
   && pass "builds the release configuration of the App Store variant in its own scratch path" \
   || fail "builds the release configuration of the App Store variant in its own scratch path" "swift calls: $SWIFT"
+# Package.resolved decides every package version; a build that resolved
+# afresh could ship versions no pull request reviewed. The check resolves in
+# the build's scratch path and variant, and allows only the Sparkle pin the
+# App Store manifest leaves out to go.
+FIRST="$(grep -E '^(check-resolved-pins|swift) ' "$D/calls.log" | head -1)"
+[ "$FIRST" = "check-resolved-pins --scratch-path .build-app-store --allow-removed sparkle [BERRYDB_APP_STORE=1]" ] \
+  && pass "checks the package pins in the App Store scratch path before the build" \
+  || fail "checks the package pins in the App Store scratch path before the build" "$(cat "$D/calls.log")"
 grep -qxF "make_app release [BERRYDB_BUILD_DIR=.build-app-store BERRYDB_VERSION=1.2.0 BERRYDB_BUILD=4201 BERRYDB_APP_STORE=1]" <<<"$(calls "$D" make_app)" \
   && pass "packages the release products with the version and build number" \
   || fail "packages the release products with the version and build number" "$(calls "$D" make_app)"
@@ -453,6 +469,14 @@ for name in APPLE_ID APP_SPEC_PASSWORD APPLE_TEAM_ID APPSTORE_SIGNING_IDENTITY A
       && pass "a missing $name stops the run" \
       || fail "a missing $name stops the run" "$(cat "$D/out")"; }
 done
+
+# --- A moved package pin stops the run before anything is built.
+D="$TMP/pins"; make_sandbox "$D"
+run_store "$D" FAKE_PINS_MOVED=1 -- 1.2.0 4201 \
+  && fail "a moved package pin stops the run before the build" "the run succeeded" \
+  || { grep -q "swift-nio changed" "$D/out" && [ -z "$(calls "$D" swift)$(calls "$D" make_app)" ] \
+    && pass "a moved package pin stops the run before the build" \
+    || fail "a moved package pin stops the run before the build" "$(cat "$D/out"; cat "$D/calls.log")"; }
 
 # --- A Sparkle key in the environment is refused, not packaged.
 D="$TMP/sukey"; make_sandbox "$D"

@@ -43,6 +43,11 @@ need SU_PUBLIC_ED_KEY
 BERRYDB_HELPER_INFO_PLIST="$(scripts/stamp-helper-info-plist.sh "$VERSION" "$BUILD" "$ROOT/.build/helper-info")"
 export BERRYDB_HELPER_INFO_PLIST
 
+echo "▸ Checking the package pins…"
+# Fails unless resolving keeps every pin committed in Package.resolved, so the
+# build compiles only the versions the repository pins.
+bash scripts/check-resolved-pins.sh
+
 echo "▸ Building release binary…"
 swift build -c release
 

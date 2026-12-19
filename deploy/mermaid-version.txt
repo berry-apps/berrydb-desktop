@@ -4,4 +4,4 @@
 # against the registry's sha512 integrity value before the digest was taken.
 # scripts/upstream-watch.py refuses to run when the file and this digest
 # disagree, so a new copy of the file has to update this line with it.
-10.9.3 5a8ec91820bd55afef049068489369910e5d6ce70c8103952f27e29d3e76e8bc
+11.17.2 581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390eb8

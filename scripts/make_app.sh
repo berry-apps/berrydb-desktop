@@ -106,6 +106,11 @@ embed_nonsystem_dep() {
     local dep_name dep_dest nested_deps nested
     dep_name="$(basename "$dep_path")"
     dep_dest="$APP/Contents/Frameworks/$dep_name"
+    # Fails when a different file of the same name is already embedded, or
+    # when libssl and libcrypto would come from different OpenSSL
+    # directories. Runs before the check below, which keeps the first file
+    # of each name.
+    sh "$(dirname "$0")/check-embed-source.sh" "$EMBED_LEDGER" "$dep_path"
     if [ -f "$dep_dest" ]; then return; fi   # already embedded (shared dep, e.g. libcrypto)
     cp "$dep_path" "$dep_dest"
     chmod u+w "$dep_dest"
@@ -163,9 +168,13 @@ done
 
 EMBEDDED_FREETDS=0
 EMBEDDED_OPENSSL=0
+# Where each file in Contents/Frameworks was copied from, for
+# scripts/check-embed-source.sh.
+EMBED_LEDGER="$(mktemp)"
 embed_deps_of "$APP/Contents/MacOS/BerryDB"
 embed_deps_of "$APP/Contents/Helpers/psql"
 embed_deps_of "$APP/Contents/Helpers/pg_restore"
+rm -f "$EMBED_LEDGER"
 
 # LGPL/attribution NOTICE for whatever got embedded above — only when it
 # actually applies to this build (a version without FreeTDS linked ships

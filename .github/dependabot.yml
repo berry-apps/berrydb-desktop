@@ -1,0 +1,70 @@
+# Weekly version updates for the Swift packages in Package.resolved, the
+# actions the workflows pin by commit SHA and the Python packages the release
+# upload locks in deploy/requirements.txt, each ecosystem grouped into one pull
+# request. The groups apply to version updates only, and the cooldown below
+# does not apply to security updates ("The cooldown option is only available
+# for version updates, not security updates",
+# https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference).
+#
+# A version update can bring in a transitive package that deploy/upstreams.json
+# does not list yet; scripts/check-dependency-sources.sh then fails that pull
+# request until the package and its canonical upstream are added.
+version: 2
+updates:
+  - package-ecosystem: swift
+    directory: "/"
+    schedule:
+      interval: weekly
+    # A release is proposed once it is a week old, so a broken or compromised
+    # release is more likely to have been withdrawn upstream first.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      swift-packages:
+        applies-to: version-updates
+        patterns:
+          - "*"
+    ignore:
+      # The SSH stack is the one temporary exception to official sources
+      # (deploy/upstreams.json) and goes away when the SSH transport moves to
+      # apple/swift-nio-ssh. Citadel is pinned to one reviewed revision of a
+      # fork, which no version update can replace.
+      - dependency-name: "github.com/quangtaned/citadel"
+      # The fork's 0.4.0 tag is older than 0.3.8 and lacks the fix for
+      # GHSA-998x-vgvp-xwpc, so Package.swift stays below 0.4.0.
+      - dependency-name: "github.com/wellz26/swift-nio-ssh"
+        versions:
+          - ">= 0.4.0"
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      github-actions:
+        applies-to: version-updates
+        patterns:
+          - "*"
+
+  # deploy/requirements.txt is pip-compile's hash-locked output for
+  # deploy/requirements.in; Dependabot regenerates it with the options its
+  # header records.
+  - package-ecosystem: pip
+    directory: "/deploy"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      python-packages:
+        applies-to: version-updates
+        patterns:
+          - "*"

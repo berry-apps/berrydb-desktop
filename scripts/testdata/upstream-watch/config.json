@@ -26,18 +26,15 @@
     },
     "openssl": {
       "repo": "openssl/openssl",
-      "version_file": "deploy/openssl-version.txt",
-      "version_if_file_absent": "4.1.1"
+      "version_file": "deploy/openssl-version.txt"
     },
     "lz4": {
       "repo": "lz4/lz4",
-      "version_file": "deploy/lz4-version.txt",
-      "version_if_file_absent": "1.11.1"
+      "version_file": "deploy/lz4-version.txt"
     },
     "zstd": {
       "repo": "meta/zstd",
-      "version_file": "deploy/zstd-version.txt",
-      "version_if_file_absent": "1.6.0"
+      "version_file": "deploy/zstd-version.txt"
     },
     "sqlite-vec": {
       "repo": "asg017/sqlite-vec",
