@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "description": "Where every third-party input of BerryDB comes from. scripts/check-dependency-sources.sh fails when Package.resolved, Package.swift, a workflow, deploy/requirements.txt or a vendored file names a source this file does not allow, or when this file lists something no longer used. An entry whose location is not its canonical upstream must carry an exception with the condition that removes it.",
+  "description": "Where every third-party input of BerryDB comes from. scripts/check-dependency-sources.sh fails when Package.resolved, a Package.swift dependency or binary target, a workflow, deploy/requirements.txt or a vendored file names a source this file does not allow, or when this file lists something no longer used. An entry whose location is not its canonical upstream must carry an exception with the condition that removes it.",
   "swift_packages": [
     {
       "identity": "bigint",
@@ -202,6 +202,7 @@
       "pin": "Package.resolved revision."
     }
   ],
+  "binary_targets": [],
   "github_actions": [
     {
       "repository": "actions/cache",

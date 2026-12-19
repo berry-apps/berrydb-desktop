@@ -219,6 +219,75 @@ D="$(make_sandbox)"
 printf '\nlet extra: [Package.Dependency] = [\n    .package(\n        url: "https://github.com/someone/thing.git", from: "1.0.0")]\n' >> "$D/Package.swift"
 expect_fail "a Package.swift URL missing from upstreams.json fails" "$D" "someone/thing"
 
+# A binary target downloads a prebuilt archive that Package.resolved never
+# records, so each one has to be listed with its URL and checksum.
+BIN_URL="https://github.com/someone/thing/releases/download/1.0.0/Thing.xcframework.zip"
+BIN_SUM="$(printf 'a%.0s' $(seq 64))"
+bin_entry() { # python statement adding a binary_targets entry with checksum $1
+    printf "d['binary_targets'].append({'name': 'Thing', 'url': '%s', 'checksum': '%s', 'upstream': 'https://github.com/someone/thing', 'owner': 'someone', 'pin': 'x'})" "$BIN_URL" "$1"
+}
+add_binary_target() { # add_binary_target <root> <swift expression>
+    printf '\nlet extraTargets: [Target] = [\n    %s\n]\n' "$2" >> "$1/Package.swift"
+}
+
+D="$(make_sandbox)"
+add_binary_target "$D" '.binaryTarget(name: "Evil", url: "https://evil.example.org/evil.zip", checksum: "00")'
+expect_fail "an unlisted remote binary target fails" "$D" "evil.example.org"
+
+D="$(make_sandbox)"
+add_binary_target "$D" ".binaryTarget(
+        name: \"Thing\",
+        url: \"$BIN_URL\",
+        checksum: \"$BIN_SUM\"
+    )"
+edit_json "$D/deploy/upstreams.json" "$(bin_entry "$BIN_SUM")"
+expect_pass "a listed remote binary target with its checksum passes" "$D"
+
+D="$(make_sandbox)"
+add_binary_target "$D" ".binaryTarget(name: \"Thing\", url: \"$BIN_URL\", checksum: \"$BIN_SUM\")"
+edit_json "$D/deploy/upstreams.json" "$(bin_entry "$(printf 'b%.0s' $(seq 64))")"
+expect_fail "a listed binary target with another checksum fails" "$D" "checksum"
+
+D="$(make_sandbox)"
+add_binary_target "$D" ".binaryTarget(name: \"Thing\", url: \"https://github.com/someone/other/releases/download/1.0.0/Thing.zip\", checksum: \"$BIN_SUM\")"
+edit_json "$D/deploy/upstreams.json" "$(bin_entry "$BIN_SUM")"
+expect_fail "a listed binary target downloaded from another URL fails" "$D" "someone/other"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "$(bin_entry "$BIN_SUM")"
+expect_fail "an upstreams.json binary target Package.swift no longer declares fails" "$D" "Thing"
+
+D="$(make_sandbox)"
+add_binary_target "$D" 'Target.binaryTarget (name: "Evil", url: "https://evil.example.org/evil.zip", checksum: "00")'
+expect_fail "a binary target spelled with a space before its arguments fails" "$D" "evil.example.org"
+
+D="$(make_sandbox)"
+printf '\nlet make = Target.binaryTarget\n' >> "$D/Package.swift"
+expect_fail "a binary target constructor used other than as a call fails" "$D" "binaryTarget"
+
+D="$(make_sandbox)"
+add_binary_target "$D" '.binaryTarget(name: "Evil", url: base + "/evil.zip", checksum: "00")'
+expect_fail "a binary target whose URL is not a plain string fails" "$D" "binaryTarget"
+
+D="$(make_sandbox)"
+add_binary_target "$D" '.binaryTarget(name: "Local", path: "Vendor/Local.xcframework")'
+expect_fail "a local binary target that is not a recorded vendored file fails" "$D" "Vendor/Local.xcframework"
+
+D="$(make_sandbox)"
+mkdir -p "$D/Vendor"
+printf 'fixture archive\n' > "$D/Vendor/Local.zip"
+add_binary_target "$D" '.binaryTarget(name: "Local", path: "Vendor/Local.zip")'
+edit_json "$D/deploy/upstreams.json" "d['native'].append({'name': 'Local', 'upstream': 'https://github.com/someone/local', 'owner': 'someone', 'source': 'x', 'pin': 'x', 'files': [{'path': 'Vendor/Local.zip', 'sha256': '$(shasum -a 256 "$D/Vendor/Local.zip" | cut -d' ' -f1)'}]})"
+expect_pass "a local binary target recorded as a vendored file passes" "$D"
+
+D="$(make_sandbox)"
+add_binary_target "$D" '.systemLibrary(name: "CThing", path: "Sources/CThing", providers: [.brew(["thing"])])'
+expect_fail "a system library that names a package manager provider fails" "$D" "providers"
+
+D="$(make_sandbox)"
+printf '\nlet extra: [Package.Dependency] = [.package (path: "../Local")]\n' >> "$D/Package.swift"
+expect_fail "a package dependency spelled with a space before its arguments fails" "$D" "../Local"
+
 # --- GitHub Actions ------------------------------------------------------------
 
 D="$(make_sandbox)"

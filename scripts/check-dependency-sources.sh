@@ -11,6 +11,10 @@
 #                        that removes it.
 #   Package.swift        every dependency is a `.package(url:)` whose URL is a
 #                        listed location; path and registry dependencies fail.
+#                        A remote `.binaryTarget` must match a binary_targets
+#                        entry's URL and checksum, and a local one must be a
+#                        vendored file listed under native; a `.systemLibrary`
+#                        may not name `providers:`.
 #   .github              every `uses:` is a local workflow or a listed action
 #                        pinned by its full commit SHA, with the release tag in
 #                        a trailing comment (the form Dependabot updates).
@@ -91,7 +95,7 @@ if upstreams is None or resolved is None:
 
 if upstreams.get("schema") != 1:
     fail(f"deploy/upstreams.json: unsupported schema {upstreams.get('schema')!r}; this check reads schema 1")
-for section in ("swift_packages", "github_actions", "python_packages", "native"):
+for section in ("swift_packages", "binary_targets", "github_actions", "python_packages", "native"):
     if not isinstance(upstreams.get(section), list):
         fail(f"deploy/upstreams.json: '{section}' must be a list")
         upstreams[section] = []
@@ -162,23 +166,148 @@ for identity in allowed:
         fail(f"deploy/upstreams.json lists swift package '{identity}', which Package.resolved no longer resolves; remove the entry")
 
 # Package.swift is where a new source is introduced; Package.resolved follows
-# it. Comment lines are skipped so prose about a dependency is not parsed.
+# it. Comment lines are skipped so prose about a dependency is not parsed;
+# skipping them cannot hide code. Each declaration is found by its constructor
+# name wherever it appears, whatever the spacing before its arguments, and an
+# argument list this check cannot read in full fails rather than passing.
 try:
     with open(os.path.join(root, "Package.swift"), encoding="utf-8") as handle:
-        manifest = "\n".join(line for line in handle.read().splitlines() if not line.lstrip().startswith("//"))
+        manifest = "\n".join("" if line.lstrip().startswith("//") else line for line in handle.read().splitlines())
 except OSError as error:
     fail(f"Package.swift: cannot read it ({error})")
     manifest = ""
-for match in re.finditer(r"\.package\(\s*", manifest):
-    rest = manifest[match.end():]
-    url = re.match(r'url:\s*"([^"]*)"', rest)
+
+
+def call_arguments(start):
+    """The text between the parenthesis at manifest[start] and its match."""
+    depth = 0
+    in_string = False
+    index = start
+    while index < len(manifest):
+        char = manifest[index]
+        if in_string:
+            if char == "\\":
+                index += 1
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return manifest[start + 1:index]
+        index += 1
+    return None
+
+
+def literal_arguments(arguments):
+    """The `label: "text"` arguments, or None when anything else is present."""
+    pattern = re.compile(r'\s*([A-Za-z]+)\s*:\s*"([^"\\]*)"\s*(?:,|$)')
+    values = {}
+    position = 0
+    while position < len(arguments):
+        match = pattern.match(arguments, position)
+        if not match or match.end() == position or match.group(1) in values:
+            return None
+        values[match.group(1)] = match.group(2)
+        position = match.end()
+    return values
+
+
+def calls(name, member_only=False):
+    """(position, argument text or None) for every use of the constructor.
+    The argument text is None unless the use reads `.name(...)`. With
+    member_only, a use without a leading dot is not reported: `package` is
+    also an argument label of .product(name:package:)."""
+    found = []
+    for match in re.finditer(r"\b" + name + r"\b", manifest):
+        before = manifest[:match.start()].rstrip()
+        after = len(manifest) - len(manifest[match.end():].lstrip())
+        if not before.endswith("."):
+            if not member_only:
+                found.append((match.start(), None))
+        elif manifest[after:after + 1] != "(":
+            found.append((match.start(), None))
+        else:
+            found.append((match.start(), call_arguments(after)))
+    return found
+
+
+def line_of(position):
+    return manifest.count("\n", 0, position) + 1
+
+
+for position, arguments in calls("package", member_only=True):
+    if arguments is None:
+        fail(f"Package.swift line {line_of(position)}: cannot read this use of `package`; declare dependencies as .package(url: \"https://github.com/<owner>/<repo>.git\", ...)")
+        continue
+    url = re.match(r'\s*url:\s*"([^"]*)"', arguments)
     if not url:
-        snippet = rest.split(")", 1)[0].strip().replace("\n", " ")
+        snippet = " ".join(arguments.split())[:120]
         fail(f"Package.swift declares .package({snippet}); only .package(url:) dependencies from GitHub are allowed")
         continue
     repo = github_repo(url.group(1))
     if repo is None or repo not in allowed_repos:
         fail(f"Package.swift depends on {url.group(1)}, which is not a location deploy/upstreams.json allows")
+
+# A binary target downloads a prebuilt archive (or uses a committed one) that
+# Package.resolved never records. A remote one must be listed with its exact
+# URL and checksum; a local one must be a vendored file whose SHA-256 this
+# check recomputes.
+binary_allowed = {}
+for entry in upstreams["binary_targets"]:
+    name = text(entry, "name")
+    require_fields("binary_targets", name or "?", entry, ("name", "url", "checksum", "upstream", "owner", "pin"))
+    if name in binary_allowed:
+        fail(f"deploy/upstreams.json lists binary target '{name}' twice")
+        continue
+    binary_allowed[name] = entry
+    if not text(entry, "url").startswith("https://"):
+        fail(f"deploy/upstreams.json binary target '{name}': url must be an https URL")
+    if not re.fullmatch(r"[0-9a-f]{64}", text(entry, "checksum")):
+        fail(f"deploy/upstreams.json binary target '{name}': checksum must be the 64-character SHA-256 SwiftPM verifies")
+    upstream = github_repo(entry.get("upstream"))
+    if upstream is None or text(entry, "owner").lower() != upstream[0]:
+        fail(f"deploy/upstreams.json binary target '{name}': upstream must be https://github.com/<owner>/<repo> of the listed owner")
+    if entry.get("exception") is not None:
+        fail(f"deploy/upstreams.json binary target '{name}': exceptions are not allowed for binary targets")
+vendored_paths = {item.get("path") for entry in upstreams["native"] for item in entry.get("files", [])}
+declared_binaries = set()
+for position, arguments in calls("binaryTarget"):
+    where = f"Package.swift line {line_of(position)}"
+    values = literal_arguments(arguments) if arguments is not None else None
+    if values is None or "name" not in values:
+        fail(f"{where}: cannot read this binaryTarget; write .binaryTarget(name: \"...\", url: \"...\", checksum: \"...\") or .binaryTarget(name: \"...\", path: \"...\") with plain strings")
+        continue
+    if set(values) == {"name", "url", "checksum"}:
+        entry = binary_allowed.get(values["name"])
+        declared_binaries.add(values["name"])
+        if entry is None:
+            fail(f"{where}: binary target '{values['name']}' downloads {values['url']}, which deploy/upstreams.json does not list under binary_targets")
+        elif values["url"] != text(entry, "url"):
+            fail(f"{where}: binary target '{values['name']}' downloads {values['url']}, but deploy/upstreams.json allows only {text(entry, 'url')}")
+        elif values["checksum"] != text(entry, "checksum"):
+            fail(f"{where}: binary target '{values['name']}' has checksum {values['checksum']}, but deploy/upstreams.json records {text(entry, 'checksum')}")
+    elif set(values) == {"name", "path"}:
+        if values["path"] not in vendored_paths:
+            fail(f"{where}: binary target '{values['name']}' uses {values['path']}, which no deploy/upstreams.json native entry records under files")
+    else:
+        fail(f"{where}: binary target '{values['name']}' has arguments {sorted(values)}; expected name, url and checksum, or name and path")
+for name in binary_allowed:
+    if name not in declared_binaries:
+        fail(f"deploy/upstreams.json lists binary target '{name}', which Package.swift no longer declares; remove the entry")
+
+# A system library links what the build machine has installed; the native
+# entries record where that comes from. `providers:` would name packages from
+# brew or apt instead, so it is not allowed.
+for position, arguments in calls("systemLibrary"):
+    where = f"Package.swift line {line_of(position)}"
+    if arguments is None:
+        fail(f"{where}: cannot read this use of `systemLibrary`")
+    elif re.search(r"\bproviders\b", arguments):
+        fail(f"{where}: a systemLibrary with providers names packages from a system package manager; record the library's source as a native entry in deploy/upstreams.json instead")
 
 # --- GitHub Actions -------------------------------------------------------------
 
@@ -313,7 +442,7 @@ if failures:
         print(f"FAIL: {message}", file=sys.stderr)
     sys.exit(1)
 print(
-    f"OK: {len(allowed)} Swift packages, {len(actions)} actions, {len(python_allowed)} Python packages "
+    f"OK: {len(allowed)} Swift packages, {len(binary_allowed)} binary targets, {len(actions)} actions, {len(python_allowed)} Python packages "
     f"and {len(upstreams['native'])} other inputs come from the sources deploy/upstreams.json allows"
 )
 PY
