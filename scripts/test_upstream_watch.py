@@ -9,6 +9,12 @@ day. The repository files the script reads (pin files, the vendored Mermaid
 file, the sqlite-vec header) are written into a temporary tree per test, with
 the versions that were pinned on that day unless a test changes them.
 
+Comparisons of Mermaid tags with mermaid@11.17.2 were recorded the same way on
+2026-12-20, for the release the repository pinned by then.
+github/global-advisories.json holds the answers of the global GitHub Advisory
+Database (GET /advisories/{ghsa_id}) recorded the same day for every advisory
+the script looks up there; null stands for a 404.
+
 Run: python3 scripts/test_upstream_watch.py
 
 The hyphen in the script's file name makes it unimportable by name, so it is
@@ -47,6 +53,7 @@ TODAY = datetime.date(2026, 12, 20)
 # Deliberately distinctive so a leak shows up wherever it lands.
 GH_TOKEN = "ghs_test_only_token_0123456789"
 MERMAID_STAND_IN = b"/* stand-in for the vendored mermaid.min.js */\n"
+MERMAID_RECORD = "Packages/BerryUI/Sources/Resources/mermaid-version.txt"
 
 MERMAID_10_9_3_OSV = {
     "GHSA-2v8p-3f2j-5mp7",
@@ -63,10 +70,10 @@ MERMAID_10_9_3_OSV = {
 # keyed by item id with the pin each one was judged against.
 DAY_ONE_REVIEW = {
     **{gid: "mermaid@10.9.3" for gid in MERMAID_10_9_3_OSV},
-    # "8+": not a range the parser accepts, so it is not assumed to be harmless.
-    "GHSA-x3vm-38hw-55wf": "mermaid@10.9.3",
     "mermaid-js/mermaid@10.9.8": "mermaid@10.9.3",
-    # "All".
+    # "All". Like the FreeTDS advisories, GHSA-3x7w-j75x-ppq5,
+    # GHSA-4v99-qgq9-6pxp and GHSA-998x-vgvp-xwpc, it has no record in the
+    # global GitHub Advisory Database.
     "GHSA-gcjm-h3jh-p2vc": "sparkle-project/Sparkle@2.11.0",
     # "1.7.dev (commit 012c42c)" and "<= 1.5.x and master before the fix".
     "GHSA-xf33-qhj9-w2pc": "freetds@1.6.5",
@@ -75,15 +82,28 @@ DAY_ONE_REVIEW = {
     # "<= 1.6" may stand for every 1.6 release, and no fix is named.
     "GHSA-vw5f-647m-rgx5": "freetds@1.6.5",
     # Fixed in 2.9.5 and 2.9.6 on Sparkle's 2.9 branch, which 2.11.0 does not
-    # descend from (compare 2.9.6...2.11.0 answers "diverged").
+    # descend from (compare 2.9.6...2.11.0 answers "diverged"). The reviewed
+    # record of GHSA-gmj2-gq3j-vqmj names the package
+    # github.com/sparkle-project/Sparkle, the repository advisory
+    # sparkle-project/Sparkle, so it is not read.
     "GHSA-3x7w-j75x-ppq5": "sparkle-project/Sparkle@2.11.0",
     "GHSA-4v99-qgq9-6pxp": "sparkle-project/Sparkle@2.11.0",
     "GHSA-gmj2-gq3j-vqmj": "sparkle-project/Sparkle@2.11.0",
-    # Only "8.13.6" is named, and no fix.
-    "GHSA-p3rp-vmj9-gv6v": "mermaid@10.9.3",
     # An Apple advisory judged against the fork the app resolves to.
     "GHSA-998x-vgvp-xwpc": "Wellz26/swift-nio-ssh@0.3.8",
 }
+
+
+# GHSA-x3vm-38hw-55wf ("8+") and GHSA-p3rp-vmj9-gv6v ("8.13.6", no fix) cannot
+# be decided from the repository advisory; their reviewed records in the global
+# GitHub Advisory Database, ">= 8.0.0, < 9.1.2" and "< 8.13.8", exclude 10.9.3,
+# 10.9.8 and 11.17.2, whose tags descend from both fixes.
+MERMAID_REVIEWED_RECORDS = {"GHSA-x3vm-38hw-55wf", "GHSA-p3rp-vmj9-gv6v"}
+
+# The same for Mermaid 11.17.2, the release the repository pinned by the end
+# of 2026-12-20: it includes a fix of every Mermaid advisory.
+MERMAID_11_17_2_REVIEW = {gid: pin for gid, pin in DAY_ONE_REVIEW.items() if not pin.startswith("mermaid@")}
+MERMAID_11_17_2_OSV = ({"package": {"ecosystem": "npm", "name": "mermaid"}, "version": "11.17.2"}, {})
 
 
 # The libraries the release build takes from Homebrew, with the versions their
@@ -146,6 +166,14 @@ class FakeOpener:
             return FakeResponse(answer(request) if callable(answer) else answer)
         parts = urlsplit(url)
         path = unquote(parts.path)
+        if parts.netloc == "api.github.com" and path.startswith("/advisories/") and not parts.query:
+            recorded = load_fixture("github/global-advisories.json")
+            gid = path[len("/advisories/"):]
+            # An advisory made up for a test is in no database.
+            if gid in recorded or gid.startswith("GHSA-test-"):
+                if recorded.get(gid) is None:
+                    raise http_error(url, 404, b'{"message": "Not Found"}')
+                return FakeResponse(recorded[gid])
         if parts.netloc == "api.github.com" and path.startswith("/repos/"):
             owner, repo, rest = path[len("/repos/"):].split("/", 2)
             slug = f"{owner}_{repo}"
@@ -213,9 +241,17 @@ class Sandbox:
         return path
 
     def set_mermaid(self, version, asset=MERMAID_STAND_IN, digest=None):
+        """The vendored file and its provenance record, in the record's
+        checked-in format."""
         self.write("Packages/BerryUI/Sources/Resources/mermaid.min.js", asset)
         digest = digest or hashlib.sha256(asset).hexdigest()
-        self.write("deploy/mermaid-version.txt", f"# vendored copy\n{version} {digest}\n")
+        self.write(MERMAID_RECORD, (
+            "# vendored copy\n"
+            f"version {version}\n"
+            f"source https://registry.npmjs.org/mermaid/-/mermaid-{version}.tgz\n"
+            "integrity sha512-test-only\n"
+            f"sha256 {digest}\n"
+        ))
 
     def set_acknowledged(self, entries):
         self.write("deploy/upstream-watch-acknowledged.json", json.dumps({"acknowledged": entries}, indent=1))
@@ -342,6 +378,8 @@ class VersionTests(unittest.TestCase):
             ("2.9.6", "2.11.0"): False,
             ("2.9.2", "2.11.0"): True,
             ("10.9.8", "11.16.1"): False,
+            ("10.9.8", "11.17.2"): False,
+            ("11.16.1", "11.17.2"): True,
         }
 
         def includes(fix, version):
@@ -377,10 +415,23 @@ class VersionTests(unittest.TestCase):
             ([("<= 0.15.4", "0.15.5")], "0.16.0", None),
             ([("<= 2.9.5", "2.9.6")], "2.11.0", None),
             ([("<= 2.9.1", "2.9.2")], "2.11.0", False),
-            # Every entry has to be excluded on its own: Mermaid's 10.9.8 is
-            # not an ancestor of 11.16.1 (compare answered "diverged"), so the
-            # 10.x entry stays open for an 11.x version.
-            ([(">= 11.0.0-alpha.1, <= 11.16.0", "11.16.1"), ("<= 10.9.7", "10.9.8")], "11.16.1", None),
+            # One entry per release line, as Mermaid GHSA-2v8p-3f2j-5mp7 is
+            # published: a fix named by any entry for the package counts for
+            # every entry. 10.9.8 is not an ancestor of 11.17.2 (compare
+            # answered "diverged"), but 11.16.1 is in the series of 11.16.1
+            # and an ancestor of 11.17.2.
+            ([(">= 11.0.0-alpha.1, <= 11.16.0", "11.16.1"), ("<= 10.9.7", "10.9.8")], "11.16.1", False),
+            ([("<= 10.9.7", "10.9.8"), (">= 11.0.0-alpha.1, <= 11.16.0", "11.16.1")], "11.17.2", False),
+            ([(">=10.6.0, <=10.9.7", "10.9.8"), (">= 11.0.0-alpha.1, <= 11.16.0", "11.16.1")], "11.17.2", False),
+            # With only the 10.x fix known, the 10.x branch is no evidence.
+            ([("<= 10.9.7", "10.9.8"), (">= 11.0.0-alpha.1, <= 11.16.0", "")], "11.17.2", None),
+            # Every range still has to exclude the version.
+            ([("<= 10.9.7", "10.9.8"), (">= 11.0.0-alpha.1, <= 11.17.2", "11.17.3")], "11.17.2", True),
+            ([("<= 10.9.7", "10.9.8"), ("All", "11.16.1")], "11.17.2", None),
+            # A fix of another package named in the same advisory does not
+            # count: the repository also tags @mermaid-js/tiny releases.
+            ([("<= 10.9.7", "10.9.8", ("npm", "mermaid")), ("<= 11.16.0", "11.16.1", ("npm", "@mermaid-js/tiny"))], "11.17.2", None),
+            ([("<= 10.9.7", "10.9.8", ("npm", "mermaid")), ("<= 11.16.0", "11.16.1", ("npm", "mermaid"))], "11.17.2", False),
             # A fix newer than the version cannot be in it.
             ([("<= 10.9.2", "11.0.0")], "10.9.3", None),
             ([("<= 1.5.21", "master, 1.5.22")], "1.6.0", None),
@@ -443,13 +494,16 @@ class RecordedStateTests(TempCase):
         # An upstream that nothing pins is judged against its baseline.
         self.assertEqual(not_affected.get("GHSA-mp7c-mfw2-9h8h"), "lz4@1.11.1")
         self.assertNotIn("GHSA-vw5f-647m-rgx5", not_affected)
-        self.assertNotIn("GHSA-p3rp-vmj9-gv6v", not_affected)
+        for gid in MERMAID_REVIEWED_RECORDS:
+            self.assertEqual(not_affected.get(gid), "mermaid@10.9.3")
+            why = next(f.why for f in report.findings if f.id == gid)
+            self.assertIn("of the reviewed record in the GitHub Advisory Database", why)
 
     def test_the_whole_run_fails_and_says_why(self):
         result = run(self.sandbox)
         self.assertEqual(result.code, 1, result.stderr)
         self.assertEqual(result.opener.unexpected, [])
-        self.assertIn("20 items need review", result.summary)
+        self.assertIn("18 items need review", result.summary)
         self.assertIn("GHSA-998x-vgvp-xwpc", result.summary)
         self.assertIn("`Wellz26/swift-nio-ssh@0.3.8`", result.summary)
         self.assertIn("is a fork", result.summary)
@@ -466,16 +520,24 @@ class RecordedStateTests(TempCase):
 
     def test_every_checked_in_acknowledgment_covers_a_recorded_item(self):
         """A typo in an id or pin would leave the item needing review and the
-        acknowledgment stale; the recorded data shows both."""
+        acknowledgment stale; the recorded data shows both. Judged with the
+        Mermaid release the repository pins, which the acknowledgments name."""
         self.sandbox.write(
             "deploy/upstream-watch-acknowledged.json",
             (REPO_ROOT / "deploy/upstream-watch-acknowledged.json").read_text(encoding="utf-8"),
         )
-        report, items = review_items(self.sandbox)
+        pinned = watch._record_fields(REPO_ROOT, MERMAID_RECORD, ("version",))["version"]
+        self.assertEqual(pinned, "11.17.2", "record the new release's comparisons and OSV answer for these tests")
+        self.sandbox.set_mermaid(pinned)
+        opener = FakeOpener(osv_results=[MERMAID_11_17_2_OSV])
+        report, items = review_items(self.sandbox, opener)
         self.assertEqual(report.errors, [])
+        self.assertEqual(opener.unexpected, [])
         self.assertEqual([(a.id, a.pin) for a in report.stale], [])
         acknowledged = {(f.id, f.pin) for f in report.findings if f.status == watch.ACKNOWLEDGED}
-        self.assertEqual(items, {i: p for i, p in DAY_ONE_REVIEW.items() if (i, p) not in acknowledged})
+        self.assertEqual(items, {i: p for i, p in MERMAID_11_17_2_REVIEW.items() if (i, p) not in acknowledged})
+        # The recorded data asks for nothing that is not acknowledged.
+        self.assertEqual(items, {})
 
     def test_newer_release_lines_are_listed_without_review(self):
         result = run(self.sandbox)
@@ -538,7 +600,7 @@ class PinTests(TempCase):
         opener = FakeOpener(overrides={url: [advisory]})
         report, items = review_items(self.sandbox, opener)
         self.assertEqual(items.get("GHSA-test-no-tag-fix"), "sparkle-project/Sparkle@2.11.0")
-        self.assertFalse([u for u in opener.urls() if "/compare/" in u])
+        self.assertFalse([u for u in opener.urls() if "/Sparkle/compare/" in u and "2.8.99" in u])
         self.assertEqual(report.errors, [])
 
     def test_each_comparison_is_requested_once(self):
@@ -557,18 +619,44 @@ class PinTests(TempCase):
         _, items = review_items(self.sandbox)
         self.assertEqual(items.get("GHSA-ggxg-8qfh-jq86"), "freetds@1.6.3")
 
+    def test_mermaid_11_17_2_includes_a_fix_of_every_advisory(self):
+        # Eight advisories list a 10.x entry whose fix is on the 10.x branch,
+        # which 11.17.2 does not descend from, beside an 11.x entry whose fix
+        # it does descend from. Two are decided by their reviewed records.
+        self.sandbox.set_mermaid("11.17.2")
+        opener = FakeOpener(osv_results=[MERMAID_11_17_2_OSV])
+        report, items = review_items(self.sandbox, opener)
+        self.assertEqual(items, MERMAID_11_17_2_REVIEW)
+        self.assertEqual(report.errors, [])
+        self.assertEqual(opener.unexpected, [])
+        not_affected = {f.id for f in report.findings if f.status == watch.NOT_AFFECTED and f.pin == "mermaid@11.17.2"}
+        self.assertEqual(not_affected, MERMAID_10_9_3_OSV | MERMAID_REVIEWED_RECORDS | {
+            "GHSA-3rrr-jr9j-h3q3", "GHSA-rhh3-jpg6-66xh", "GHSA-8gwm-58g9-j8pw", "GHSA-m4gq-x24j-jpmf",
+        })
+        compares = [u for u in opener.urls() if "/mermaid/compare/" in u]
+        self.assertIn("https://api.github.com/repos/mermaid-js/mermaid/compare/mermaid@11.16.1...mermaid@11.17.2?per_page=1", compares)
+        self.assertEqual(sorted(compares), sorted(set(compares)))
+
+    def test_a_fix_tagged_without_a_prefix_is_found(self):
+        # Mermaid tagged releases up to 9.1.6 with the bare version.
+        self.sandbox.set_mermaid("11.17.2")
+        url = "https://api.github.com/repos/mermaid-js/mermaid/security-advisories?per_page=100"
+        advisory = {"ghsa_id": "GHSA-test-bare-tag", "summary": "test-only", "vulnerabilities": [
+            {"package": {"ecosystem": "npm", "name": "mermaid"}, "vulnerable_version_range": ">= 8.0.0, < 9.1.2", "patched_versions": "9.1.2"},
+        ]}
+        opener = FakeOpener(overrides={url: [advisory]}, osv_results=[MERMAID_11_17_2_OSV])
+        report, items = review_items(self.sandbox, opener)
+        self.assertNotIn("GHSA-test-bare-tag", items)
+        self.assertIn("https://api.github.com/repos/mermaid-js/mermaid/compare/9.1.2...mermaid@11.17.2?per_page=1", opener.urls())
+        self.assertEqual(report.errors, [])
+
     def test_upgrading_mermaid_clears_every_item_with_a_readable_range(self):
         self.sandbox.set_mermaid("10.9.8")
         _, items = review_items(self.sandbox, FakeOpener(osv_results=[
             ({"package": {"ecosystem": "npm", "name": "mermaid"}, "version": "10.9.8"}, {}),
         ]))
-        # "8+" stays undecidable, and "8.13.6" names no fix, so their
-        # acknowledgments have to be renewed for the new pin; everything else,
-        # the 10.9.8 release included, is gone.
-        self.assertEqual(
-            {i: p for i, p in items.items() if p.startswith("mermaid@")},
-            {"GHSA-x3vm-38hw-55wf": "mermaid@10.9.8", "GHSA-p3rp-vmj9-gv6v": "mermaid@10.9.8"},
-        )
+        # Every Mermaid item, the 10.9.8 release included, is gone.
+        self.assertEqual({i: p for i, p in items.items() if p.startswith("mermaid@")}, {})
 
     def test_a_new_postgresql_minor_needs_review_and_a_new_major_does_not(self):
         tags = load_fixture("github/postgres_postgres.tags.json") + [
@@ -1005,6 +1093,146 @@ class AcknowledgmentTests(TempCase):
 
 
 # ---------------------------------------------------------------------------
+# Reviewed records in the global GitHub Advisory Database
+# ---------------------------------------------------------------------------
+
+
+class ReviewedRecordTests(TempCase):
+    """The global GitHub Advisory Database is read for an advisory whose own
+    fields cannot decide, and judged by the same rules."""
+
+    ADVISORIES = "https://api.github.com/repos/mermaid-js/mermaid/security-advisories?per_page=100"
+    RECORD = "https://api.github.com/advisories/GHSA-test-reviewed"
+
+    def setUp(self):
+        super().setUp()
+        self.sandbox.set_mermaid("11.17.2")
+
+    def judge(self, record=None, record_answer=None, range_text="All", patched=""):
+        """The finding for one made-up Mermaid advisory, the opener, and the
+        report. `record` is the reviewed record's vulnerabilities; without it
+        the database answers 404."""
+        advisory = {"ghsa_id": "GHSA-test-reviewed", "summary": "test-only", "vulnerabilities": [
+            {"package": {"ecosystem": "npm", "name": "mermaid"}, "vulnerable_version_range": range_text, "patched_versions": patched},
+        ]}
+        overrides = {self.ADVISORIES: [advisory]}
+        if record_answer is not None:
+            overrides[self.RECORD] = record_answer
+        elif record is not None:
+            overrides[self.RECORD] = {"ghsa_id": "GHSA-test-reviewed", "type": "reviewed", "withdrawn_at": None, "vulnerabilities": record}
+        opener = FakeOpener(overrides=overrides, osv_results=[MERMAID_11_17_2_OSV])
+        report, _ = review_items(self.sandbox, opener)
+        finding = next(f for f in report.findings if f.id == "GHSA-test-reviewed")
+        return finding, opener, report
+
+    @staticmethod
+    def entry(range_text, first_patched, name="mermaid"):
+        return {"package": {"ecosystem": "npm", "name": name}, "vulnerable_version_range": range_text, "first_patched_version": first_patched}
+
+    def test_a_reviewed_record_with_a_fix_the_pin_descends_from_clears_it(self):
+        finding, opener, report = self.judge([self.entry(">= 8.0.0, < 9.1.2", "9.1.2")])
+        self.assertEqual(finding.status, watch.NOT_AFFECTED)
+        self.assertIn("of the reviewed record in the GitHub Advisory Database", finding.why)
+        self.assertIn("the advisory itself states All", finding.why)
+        self.assertIn(self.RECORD, opener.urls())
+        self.assertIn("https://api.github.com/repos/mermaid-js/mermaid/compare/9.1.2...mermaid@11.17.2?per_page=1", opener.urls())
+        self.assertEqual(report.errors, [])
+        self.assertEqual(opener.unexpected, [])
+
+    def test_a_package_name_is_compared_without_case_or_spaces(self):
+        finding, _, _ = self.judge([self.entry("< 9.1.2", "9.1.2", name=" Mermaid")])
+        self.assertEqual(finding.status, watch.NOT_AFFECTED)
+
+    def test_without_a_record_the_advisory_needs_review(self):
+        finding, opener, report = self.judge()
+        self.assertEqual(finding.status, watch.REVIEW)
+        self.assertIn("the GitHub Advisory Database has no record of it", finding.why)
+        self.assertIn(self.RECORD, opener.urls())
+        self.assertEqual(report.errors, [])
+
+    def test_an_unreviewed_or_withdrawn_record_is_not_read(self):
+        record = {"ghsa_id": "GHSA-test-reviewed", "vulnerabilities": [self.entry("< 9.1.2", "9.1.2")]}
+        for extra in ({"type": "unreviewed", "withdrawn_at": None}, {"type": "malware", "withdrawn_at": None},
+                      {"type": "reviewed", "withdrawn_at": "2026-12-01T00:00:00Z"}):
+            with self.subTest(**extra):
+                finding, _, report = self.judge(record_answer={**record, **extra})
+                self.assertEqual(finding.status, watch.REVIEW)
+                self.assertIn("has no reviewed record of it", finding.why)
+                self.assertEqual(report.errors, [])
+
+    def test_a_record_that_cannot_decide_either_leaves_the_advisory_needing_review(self):
+        cases = [
+            # No fix named.
+            [self.entry(">= 8.0.0, < 9.1.2", None)],
+            # A range the parser cannot read.
+            [self.entry("8+", "9.1.2")],
+            # An upper bound alone: 10.9.8 is on the 10.x branch, which
+            # mermaid@11.17.2 does not descend from.
+            [self.entry("< 10.9.8", "10.9.8")],
+            # A fix with no tag.
+            [self.entry("< 9.1.99", "9.1.99")],
+        ]
+        for record in cases:
+            with self.subTest(record=record):
+                finding, opener, report = self.judge(record)
+                self.assertEqual(finding.status, watch.REVIEW)
+                self.assertIn("does not decide it either", finding.why)
+                self.assertEqual(report.errors, [])
+                self.assertEqual(opener.unexpected, [])
+
+    def test_a_record_that_places_the_pin_inside_its_range_needs_review(self):
+        finding, _, _ = self.judge([self.entry(">= 8.0.0, < 11.17.3", "11.17.3")])
+        self.assertEqual(finding.status, watch.REVIEW)
+        self.assertIn("places 11.17.2 inside", finding.why)
+
+    def test_a_record_for_another_package_is_not_read(self):
+        finding, _, _ = self.judge([self.entry("< 9.1.2", "9.1.2", name="@mermaid-js/tiny")])
+        self.assertEqual(finding.status, watch.REVIEW)
+        self.assertIn("names none of its packages", finding.why)
+
+    def test_a_record_for_another_advisory_is_an_error(self):
+        answer = {"ghsa_id": "GHSA-test-other", "type": "reviewed", "vulnerabilities": [self.entry("< 9.1.2", "9.1.2")]}
+        finding, _, report = self.judge(record_answer=answer)
+        self.assertEqual(finding.status, watch.REVIEW)
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("another record", report.errors[0])
+
+    def test_a_failed_lookup_is_reported_and_the_other_advisories_are_still_judged(self):
+        def refuse(request):
+            raise http_error(request.full_url, 403, b'{"message": "rate limited"}')
+        advisory = {"ghsa_id": "GHSA-test-reviewed", "summary": "test-only", "vulnerabilities": [
+            {"package": {"ecosystem": "npm", "name": "mermaid"}, "vulnerable_version_range": "All", "patched_versions": ""},
+        ]}
+        advisories = [advisory] + load_fixture("github/mermaid-js_mermaid.advisories.json")
+        opener = FakeOpener(overrides={self.ADVISORIES: advisories, self.RECORD: refuse}, osv_results=[MERMAID_11_17_2_OSV])
+        report, items = review_items(self.sandbox, opener)
+        self.assertEqual(items.get("GHSA-test-reviewed"), "mermaid@11.17.2")
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("GHSA-test-reviewed", report.errors[0])
+        self.assertIn("HTTP 403", report.errors[0])
+        self.assertNotIn(GH_TOKEN, report.errors[0])
+        self.assertEqual(
+            {f.id for f in report.findings if f.status == watch.NOT_AFFECTED and f.pin == "mermaid@11.17.2"},
+            MERMAID_10_9_3_OSV | MERMAID_REVIEWED_RECORDS | {
+                "GHSA-3rrr-jr9j-h3q3", "GHSA-rhh3-jpg6-66xh", "GHSA-8gwm-58g9-j8pw", "GHSA-m4gq-x24j-jpmf",
+            },
+        )
+
+    def test_only_advisories_that_cannot_be_decided_are_looked_up(self):
+        opener = FakeOpener(osv_results=[MERMAID_11_17_2_OSV])
+        review_items(self.sandbox, opener)
+        looked_up = sorted(u.rsplit("/", 1)[1] for u in opener.urls() if u.startswith("https://api.github.com/advisories/"))
+        # Not the Apple advisory judged against the fork, which no range
+        # can be compared with, nor any advisory the repository decides.
+        self.assertEqual(looked_up, sorted([
+            "GHSA-x3vm-38hw-55wf", "GHSA-p3rp-vmj9-gv6v",
+            "GHSA-gcjm-h3jh-p2vc", "GHSA-3x7w-j75x-ppq5", "GHSA-4v99-qgq9-6pxp", "GHSA-gmj2-gq3j-vqmj",
+            "GHSA-vw5f-647m-rgx5", "GHSA-xf33-qhj9-w2pc", "GHSA-ggxg-8qfh-jq86", "GHSA-p7hq-f8v8-57jp",
+        ]))
+        self.assertEqual(opener.unexpected, [])
+
+
+# ---------------------------------------------------------------------------
 # Failing closed
 # ---------------------------------------------------------------------------
 
@@ -1075,7 +1303,31 @@ class FailureTests(TempCase):
         result = run(self.sandbox)
         self.assertEqual(result.code, 2)
         self.assertIn("mermaid.min.js", result.stderr)
-        self.assertIn("deploy/mermaid-version.txt", result.stderr)
+        self.assertIn(MERMAID_RECORD, result.stderr)
+
+    def test_the_mermaid_record_needs_exactly_one_version_and_one_digest(self):
+        digest = hashlib.sha256(MERMAID_STAND_IN).hexdigest()
+        for text, message in (
+            ("version 10.9.3\n", "one `sha256 <value>` line, found 0"),
+            (f"version 10.9.3\nsha256 {digest}\nsha256 {digest}\n", "one `sha256 <value>` line, found 2"),
+            (f"version 10.9.3\nversion 10.9.8\nsha256 {digest}\n", "one `version <value>` line, found 2"),
+            (f"# version 10.9.8\nsha256 {digest}\n", "one `version <value>` line, found 0"),
+            (f"version 10.x\nsha256 {digest}\n", "'10.x' is not a version"),
+            (f"version 10.9.3\nsha256 {'0' * 63}\n", "is not a sha256 of"),
+        ):
+            with self.subTest(record=text):
+                self.sandbox.write(MERMAID_RECORD, text)
+                result = run(self.sandbox)
+                self.assertEqual(result.code, 2)
+                self.assertIn(MERMAID_RECORD, result.stderr)
+                self.assertIn(message, result.stderr)
+
+    def test_a_second_mermaid_version_file_under_deploy_stops_the_run(self):
+        # The version and digest are kept once, beside the vendored file.
+        self.sandbox.write("deploy/mermaid-version.txt", f"10.9.3 {hashlib.sha256(MERMAID_STAND_IN).hexdigest()}\n")
+        result = run(self.sandbox)
+        self.assertEqual(result.code, 2)
+        self.assertIn("deploy/mermaid-version.txt is a pin file that no pin", result.stderr)
 
     def test_a_pin_file_no_pin_reads_stops_the_run(self):
         self.sandbox.write("deploy/libssh2-version.txt", "1.11.1\n")
@@ -1236,7 +1488,7 @@ class SafetyTests(TempCase):
         self.assertTrue(commands[0].startswith("::stop-commands::"))
         token = commands[0].split("::")[2]
         self.assertEqual(commands[1], f"::{token}::")
-        self.assertEqual(commands[2:], ["::error title=Upstream watch::20 items need review; see the job summary."])
+        self.assertEqual(commands[2:], ["::error title=Upstream watch::18 items need review; see the job summary."])
         row = next(line for line in result.summary.splitlines() if "line one" in line)
         self.assertNotIn("\n::add-mask", result.summary)
         self.assertNotIn("<img", row)
@@ -1333,6 +1585,7 @@ class OfflineTests(TempCase):
         # exists, is something to remove from the configuration.
         self.assertEqual(err.getvalue(), "")
         self.assertEqual(opener.requests, [])
+        self.assertRegex(out.getvalue(), r"mermaid@[0-9.]+  \(" + re.escape(MERMAID_RECORD) + r"\)")
 
     def test_homebrew_libraries_and_their_repositories_share_one_pin(self):
         """The release build ships Homebrew's OpenSSL, lz4 and zstd, so their

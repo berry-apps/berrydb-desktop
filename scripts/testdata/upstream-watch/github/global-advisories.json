@@ -1,0 +1,55 @@
+{
+ "GHSA-x3vm-38hw-55wf": {
+  "ghsa_id": "GHSA-x3vm-38hw-55wf",
+  "type": "reviewed",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": ">= 8.0.0, < 9.1.2",
+    "first_patched_version": "9.1.2"
+   }
+  ]
+ },
+ "GHSA-p3rp-vmj9-gv6v": {
+  "ghsa_id": "GHSA-p3rp-vmj9-gv6v",
+  "type": "reviewed",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": "< 8.13.8",
+    "first_patched_version": "8.13.8"
+   }
+  ]
+ },
+ "GHSA-gcjm-h3jh-p2vc": null,
+ "GHSA-vw5f-647m-rgx5": null,
+ "GHSA-xf33-qhj9-w2pc": null,
+ "GHSA-ggxg-8qfh-jq86": null,
+ "GHSA-p7hq-f8v8-57jp": null,
+ "GHSA-3x7w-j75x-ppq5": null,
+ "GHSA-4v99-qgq9-6pxp": null,
+ "GHSA-gmj2-gq3j-vqmj": {
+  "ghsa_id": "GHSA-gmj2-gq3j-vqmj",
+  "type": "reviewed",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "swift",
+     "name": "github.com/sparkle-project/Sparkle"
+    },
+    "vulnerable_version_range": "<= 2.9.4",
+    "first_patched_version": "2.9.5"
+   }
+  ]
+ },
+ "GHSA-998x-vgvp-xwpc": null
+}

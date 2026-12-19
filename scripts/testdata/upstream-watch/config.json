@@ -21,7 +21,7 @@
     },
     "mermaid": {
       "repo": "mermaid-js/mermaid",
-      "version_file": "deploy/mermaid-version.txt",
+      "record_file": "Packages/BerryUI/Sources/Resources/mermaid-version.txt",
       "asset": "Packages/BerryUI/Sources/Resources/mermaid.min.js"
     },
     "openssl": {
@@ -79,8 +79,8 @@
     {
       "repo": "mermaid-js/mermaid",
       "pin": "mermaid",
-      "tag_pattern": "^(?:v|mermaid@)([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
-      "why": "Vendored diagram renderer. Releases up to 10.x are tagged v<version>, later ones mermaid@<version>."
+      "tag_pattern": "^(?:v|mermaid@)?([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
+      "why": "Vendored diagram renderer. Releases are tagged <version> up to 9.1.6, v<version> from 8.8.4 to 11.0.0 and mermaid@<version> from 11.0.1, with no release under two names; the @mermaid-js/<package>@<version> tags belong to other packages of the repository."
     },
     {
       "repo": "asg017/sqlite-vec",
