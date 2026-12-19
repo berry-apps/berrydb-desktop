@@ -51,6 +51,72 @@ public struct SSHHostPublicKey: Hashable, Sendable {
     }
 }
 
+extension SSHHostPublicKey {
+    /// Whether OpenSSH can load this key from a known_hosts line. `ssh` skips
+    /// a line it cannot load ("parse error in hostkeys file"), so such a line
+    /// pins nothing for `ssh`. The rules follow `sshkey_from_blob()` in
+    /// OpenSSH's sshkey.c and were checked case by case against `ssh-keygen -l`
+    /// from OpenSSH 10.6: ssh-ed25519 with a 32-byte key; ecdsa-sha2-nistp256,
+    /// -nistp384 and -nistp521 whose curve name matches and whose point is on
+    /// that curve; ssh-rsa with a modulus of 1024 to 16384 bits
+    /// (`sshkey_check_rsa_length()`); in every case no bytes after the key.
+    /// Any other key type is reported as not loadable, which can only leave a
+    /// line out of the export.
+    var isLoadableByOpenSSH: Bool {
+        var reader = WireReader(bytes: [UInt8](wireBlob))
+        guard reader.string() != nil else { return false }
+        switch algorithm {
+        case "ssh-ed25519":
+            guard reader.string()?.count == 32 else { return false }
+        case "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521":
+            guard let curve = reader.string(), "ecdsa-sha2-" + String(decoding: curve, as: UTF8.self) == algorithm,
+                  let point = reader.string(), Self.isPoint(point, onCurveOf: algorithm)
+            else { return false }
+        case "ssh-rsa":
+            guard let exponent = reader.mpint(), !exponent.isEmpty,
+                  let modulus = reader.mpint(), let top = modulus.first,
+                  (1024...16384).contains((modulus.count - 1) * 8 + (8 - top.leadingZeroBitCount))
+            else { return false }
+        default:
+            return false
+        }
+        return reader.isAtEnd
+    }
+
+    private static func isPoint(_ point: [UInt8], onCurveOf algorithm: String) -> Bool {
+        switch algorithm {
+        case "ecdsa-sha2-nistp256": (try? P256.Signing.PublicKey(x963Representation: point)) != nil
+        case "ecdsa-sha2-nistp384": (try? P384.Signing.PublicKey(x963Representation: point)) != nil
+        case "ecdsa-sha2-nistp521": (try? P521.Signing.PublicKey(x963Representation: point)) != nil
+        default: false
+        }
+    }
+
+    /// Reads the SSH string and mpint encodings of RFC 4251 section 5.
+    private struct WireReader {
+        let bytes: [UInt8]
+        var offset = 0
+
+        var isAtEnd: Bool { offset == bytes.count }
+
+        mutating func string() -> [UInt8]? {
+            guard bytes.count - offset >= 4 else { return nil }
+            let length = bytes[offset..<(offset + 4)].reduce(0) { $0 << 8 | Int($1) }
+            guard bytes.count - offset - 4 >= length else { return nil }
+            defer { offset += 4 + length }
+            return Array(bytes[(offset + 4)..<(offset + 4 + length)])
+        }
+
+        /// The magnitude of a non-negative mpint without leading zero bytes.
+        /// OpenSSH refuses a negative value and an encoding longer than 2049
+        /// bytes (`sshbuf_get_bignum2_bytes_direct()` in sshbuf-getput-basic.c).
+        mutating func mpint() -> [UInt8]? {
+            guard let raw = string(), raw.count <= 2049, raw.first.map({ $0 & 0x80 == 0 }) ?? true else { return nil }
+            return Array(raw.drop { $0 == 0 })
+        }
+    }
+}
+
 /// Trust-on-first-use store of SSH host keys, keyed by `host:port`.
 /// Host public keys are not secret, so this is a plain file like OpenSSH's
 /// `known_hosts`, never the Keychain. Each host is pinned by its SHA-256
@@ -170,6 +236,9 @@ public struct KnownHostsStore: Sendable {
     /// Left out, so that `ssh` with `StrictHostKeyChecking yes` refuses the
     /// host rather than trusting the wrong key:
     /// - pins with only a fingerprint, which a known_hosts line cannot hold;
+    /// - pins to a key `ssh` cannot load (`SSHHostPublicKey.isLoadableByOpenSSH`),
+    ///   such as an unknown key type or an RSA key under 1024 bits. The store
+    ///   keeps such keys, but `ssh` would skip their line;
     /// - hosts that OpenSSH would read as something other than one literal
     ///   host name, such as a wildcard, a negation, a comma-separated list, an
     ///   `@` marker, a hashed `|` entry or a second field. Only ASCII letters,
@@ -188,8 +257,11 @@ public struct KnownHostsStore: Sendable {
     /// has no `[host]:port` line against the bare host line, unless
     /// `HostKeyAlias` is set (`check_host_key()` in OpenSSH's sshconnect.c;
     /// `ssh` from OpenSSH 10.6 logs "checking without port identifier" and
-    /// accepts the port-22 key). Any `[host]:port` line stops this, whatever
-    /// its key type: `ssh` then reports a changed key. `ssh-keygen -F` does
+    /// accepts the port-22 key). A `[host]:port` line stops this, whatever
+    /// its key type, only when `ssh` can load it: `ssh` then reports a changed
+    /// key. A line `ssh` cannot load is skipped with "parse error in hostkeys
+    /// file" and the port falls back to the bare line, which is why such
+    /// lines are left out above. `ssh-keygen -F` does
     /// not fall back, so only `ssh` itself shows the behaviour. As a result,
     /// a port the store has never pinned is held to the port-22 key by `ssh`,
     /// which is stricter than the trust on first use of `evaluate`.
@@ -202,7 +274,7 @@ public struct KnownHostsStore: Sendable {
             fingerprintsByName[Self.caseInsensitiveName(entry), default: []].insert(entry.fingerprint)
         }
         let lines: [(entry: Entry, line: String?)] = entries.map { entry in
-            guard let key = entry.key,
+            guard let key = entry.key, key.isLoadableByOpenSSH,
                   let pattern = Self.knownHostsPattern(host: entry.host, port: entry.port),
                   fingerprintsByName[Self.caseInsensitiveName(entry)]?.count == 1
             else { return (entry, nil) }

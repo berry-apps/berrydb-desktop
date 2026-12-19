@@ -189,6 +189,36 @@ struct KnownHostsConnectionTests {
         await expectHostKeyChanged(store)
     }
 
+    /// A `[host]:port` line `ssh` cannot load does not stop the fallback:
+    /// `ssh` skips it as a parse error and accepts the bare port-22 line.
+    /// The export leaves such a line out and, since the port then has no
+    /// line, the differing port-22 line as well.
+    @Test(arguments: [OpenSSHKeyBlobs.unknownAlgorithm, OpenSSHKeyBlobs.rsa(bits: 768)])
+    func portPinnedToAKeySSHCannotLoadIsNotOpenedByThePortTwentyTwoKey(blob: Data) async throws {
+        try #require(server.port != 22)
+        let key = try await bastionKey()
+        let unloadable = try #require(SSHHostPublicKey(wireBlob: blob))
+
+        // The fallback itself: the unloadable line is skipped.
+        let fallback = try runSSH(knownHosts: [
+            "\(server.host) \(key.openSSHString)",
+            "[\(server.host)]:\(server.port) \(unloadable.openSSHString)",
+        ])
+        #expect(fallback.contains("Permission denied"), "\(fallback)")
+
+        let url = temporaryURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = KnownHostsStore(fileURL: url)
+        #expect(store.evaluate(host: server.host, port: 22, key: key) == .recordedFirstUse)
+        #expect(store.evaluate(host: server.host, port: server.port, key: unloadable) == .recordedFirstUse)
+
+        let exported = store.openSSHKnownHostsLines()
+        #expect(exported.isEmpty, "\(exported)")
+        let refused = try runSSH(knownHosts: exported)
+        #expect(refused.contains("Host key verification failed"), "\(refused)")
+        await expectHostKeyChanged(store)
+    }
+
     /// Runs `/usr/bin/ssh` against the bastion with only `knownHosts` trusted
     /// and returns its standard error. The user's configuration, keys and
     /// agent are kept out so the result depends on the host key alone.

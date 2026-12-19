@@ -1,3 +1,4 @@
+import Crypto
 import Foundation
 import NIOCore
 import NIOPosix
@@ -432,9 +433,9 @@ struct KnownHostsExportTests {
         ])
     }
 
-    /// Any `[host]:port` line stops the fallback for that port, whatever its
-    /// key type: OpenSSH 10.6 reports a changed key rather than checking the
-    /// bare line (see `KnownHostsConnectionTests`).
+    /// A `[host]:port` line that `ssh` can load stops the fallback for that
+    /// port, whatever its key type: OpenSSH 10.6 reports a changed key rather
+    /// than checking the bare line (see `KnownHostsConnectionTests`).
     @Test func portTwentyTwoKeyIsKeptWhenAnotherPortExportsItsOwnKey() {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
         _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
@@ -443,6 +444,45 @@ struct KnownHostsExportTests {
             "bastion \(TestHostKeys.ed25519)",
             "[bastion]:2222 \(TestHostKeys.ecdsaP256)",
         ])
+    }
+
+    /// `ssh` skips a known_hosts line it cannot load ("parse error in
+    /// hostkeys file") and then checks the port against the bare host line,
+    /// so such a line must not count as covering its port.
+    @Test(arguments: [OpenSSHKeyBlobs.unknownAlgorithm, OpenSSHKeyBlobs.rsa(bits: 768)])
+    func portTwentyTwoKeyIsLeftOutWhenAnotherPortHoldsAKeySSHCannotLoad(blob: Data) throws {
+        let store = KnownHostsStore(fileURL: temporaryStoreURL())
+        let unloadable = try #require(SSHHostPublicKey(wireBlob: blob))
+        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        #expect(store.evaluate(host: "bastion", port: 2222, key: unloadable) == .recordedFirstUse)
+        _ = store.evaluate(host: "other", port: 22, key: TestHostKeys.ecdsaKey)
+        #expect(store.openSSHKnownHostsLines() == ["other \(TestHostKeys.ecdsaP256)"])
+    }
+
+    @Test func portTwentyTwoKeyIsKeptWhenAnotherPortHoldsAnRSAKeySSHCanLoad() throws {
+        let store = KnownHostsStore(fileURL: temporaryStoreURL())
+        let rsa = try #require(SSHHostPublicKey(wireBlob: OpenSSHKeyBlobs.rsa(bits: 2048)))
+        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        _ = store.evaluate(host: "bastion", port: 2222, key: rsa)
+        #expect(store.openSSHKnownHostsLines() == [
+            "bastion \(TestHostKeys.ed25519)",
+            "[bastion]:2222 \(rsa.openSSHString)",
+        ])
+    }
+
+    /// The export decides which keys `ssh` can load without running it; the
+    /// system `ssh-keygen -l` reads a known_hosts line with the same parser
+    /// `ssh` uses, so each case is checked against it as well.
+    @Test(arguments: OpenSSHKeyBlobs.cases)
+    func loadableByOpenSSHAgreesWithSSHKeygen(name: String, blob: Data, loadable: Bool) throws {
+        let key = try #require(SSHHostPublicKey(wireBlob: blob), "\(name)")
+        #expect(key.isLoadableByOpenSSH == loadable, "\(name)")
+
+        let file = temporaryStoreURL()
+        defer { try? FileManager.default.removeItem(at: file) }
+        try "[bastion]:2222 \(key.openSSHString)\n".write(to: file, atomically: true, encoding: .utf8)
+        let listed = (try? sshKeygen(["-l", "-f", file.path])) != nil
+        #expect(listed == loadable, "\(name)")
     }
 
     /// Neither engine can connect to a port outside 1...65535, so a pin
@@ -530,5 +570,79 @@ struct KnownHostsExportTests {
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw ToolFailure.exit(process.terminationStatus) }
         return String(decoding: data, as: UTF8.self)
+    }
+}
+
+/// Host-key blobs built in the SSH wire encoding of RFC 4253 section 6.6 and
+/// RFC 5656 section 3.1, for keys `ssh` can and cannot load.
+enum OpenSSHKeyBlobs {
+    static func string(_ bytes: [UInt8]) -> [UInt8] {
+        let count = UInt32(bytes.count)
+        return [UInt8(count >> 24), UInt8(count >> 16 & 0xFF), UInt8(count >> 8 & 0xFF), UInt8(count & 0xFF)] + bytes
+    }
+
+    static func string(_ text: String) -> [UInt8] { string(Array(text.utf8)) }
+
+    /// An odd modulus with its top bit set, so it has exactly `bits` bits.
+    /// OpenSSH checks only its size, not that it is a product of two primes.
+    static func modulus(bits: Int) -> [UInt8] {
+        var bytes = [UInt8](repeating: 0xA5, count: (bits + 7) / 8)
+        let topBit = (bits - 1) % 8
+        bytes[0] = UInt8(1 << topBit) | (0xA5 & UInt8((1 << topBit) - 1))
+        bytes[bytes.count - 1] |= 1
+        return bytes
+    }
+
+    /// An SSH mpint: a leading zero byte keeps a set top bit from reading
+    /// as negative.
+    static func mpint(_ magnitude: [UInt8]) -> [UInt8] {
+        string(magnitude.first.map { $0 & 0x80 != 0 } == true ? [0] + magnitude : magnitude)
+    }
+
+    static func rsa(bits: Int, exponent: [UInt8] = [0x01, 0x00, 0x01]) -> Data {
+        Data(string("ssh-rsa") + mpint(exponent) + mpint(modulus(bits: bits)))
+    }
+
+    static var unknownAlgorithm: Data {
+        Data(string("x-unknown@example.com") + string([UInt8](repeating: 1, count: 32)))
+    }
+
+    static func ecdsa(curve: String, point: [UInt8]) -> Data {
+        Data(string("ecdsa-sha2-\(curve)") + string(curve) + string(point))
+    }
+
+    static var cases: [(String, Data, Bool)] {
+        let ed25519 = TestHostKeys.ed25519Key.wireBlob
+        let p256 = [UInt8](P256.Signing.PrivateKey().publicKey.x963Representation)
+        let p384 = [UInt8](P384.Signing.PrivateKey().publicKey.x963Representation)
+        let p521 = [UInt8](P521.Signing.PrivateKey().publicKey.x963Representation)
+        var offCurve = p256
+        offCurve[offCurve.count - 1] ^= 1
+        return [
+            ("ed25519", ed25519, true),
+            ("ed25519 with trailing data", ed25519 + [0], false),
+            ("ed25519 with a short key", Data(string("ssh-ed25519") + string([UInt8](repeating: 1, count: 31))), false),
+            ("ecdsa P-256", ecdsa(curve: "nistp256", point: p256), true),
+            ("ecdsa P-384", ecdsa(curve: "nistp384", point: p384), true),
+            ("ecdsa P-521", ecdsa(curve: "nistp521", point: p521), true),
+            ("ecdsa P-256 with trailing data", ecdsa(curve: "nistp256", point: p256) + [0], false),
+            ("ecdsa point off the curve", ecdsa(curve: "nistp256", point: offCurve), false),
+            ("ecdsa P-384 point under the P-256 name",
+             Data(string("ecdsa-sha2-nistp256") + string("nistp256") + string(p384)), false),
+            ("ecdsa curve name that differs from the algorithm",
+             Data(string("ecdsa-sha2-nistp384") + string("nistp256") + string(p256)), false),
+            ("rsa 768 bits", rsa(bits: 768), false),
+            ("rsa 1023 bits", rsa(bits: 1023), false),
+            ("rsa 1024 bits", rsa(bits: 1024), true),
+            ("rsa 2048 bits", rsa(bits: 2048), true),
+            ("rsa 16384 bits", rsa(bits: 16384), true),
+            ("rsa 16385 bits", rsa(bits: 16385), false),
+            ("rsa with trailing data", rsa(bits: 2048) + [0], false),
+            ("rsa with a negative modulus",
+             Data(string("ssh-rsa") + mpint([1, 0, 1]) + string(modulus(bits: 2048))), false),
+            ("rsa modulus with extra leading zeros",
+             Data(string("ssh-rsa") + mpint([1, 0, 1]) + string([0, 0] + modulus(bits: 2048))), true),
+            ("unknown algorithm", unknownAlgorithm, false),
+        ]
     }
 }
