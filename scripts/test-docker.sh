@@ -107,6 +107,7 @@ MySQL bulk introspection
 MySQL driver conformance
 MySQL errors told apart by number
 MySQL family smoke
+MySQL login with a password longer than the nonce
 MySQL read-only connection
 MySQL rows read by position
 MySQL statements bounded one by one
