@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerrySSHSupervisorCore
 import Foundation
 import Testing
 
@@ -373,6 +374,72 @@ struct SystemSSHEngineTests {
         }
         #expect(tunnel.transport.isConnected)
         await tunnel.close()
+    }
+
+    /// The supervisor and the app killed together, with the real ssh signed
+    /// in and its forward listening. The supervisor runs under a shell that
+    /// stands in for the app, so no reap thread of this process ends what is
+    /// left: only the kernel's hangup of the orphaned process group can.
+    @Test func theRealSSHEndsWhenTheSupervisorAndItsParentAreKilledTogether() async throws {
+        let server = try LocalSSHServer()
+        let hop = try server.hop(knownHosts: makeIsolatedKnownHosts())
+        guard case .privateKey(let key) = hop.credential, case .rsa(let components) = key.material else {
+            Issue.record("not an RSA key")
+            return
+        }
+        let directory = try SSHTunnel.makeSocketDirectory(prefix: "bs-")
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let files = SystemSSHFiles(directory: directory)
+        let config = SystemSSHConfig(
+            host: hop.host, port: hop.port, username: hop.username,
+            target: SSHForwardTarget(host: "127.0.0.1", port: server.port), forwardSocketPath: files.forwardSocket,
+            keepAlive: .standard, hostKeyCheck: .firstUse, agentSocketPath: files.agentSocket,
+            publicKeyPath: files.publicKey, knownHostsPath: files.knownHosts)
+        try files.write(config.render(), to: files.config)
+        try files.write("", to: files.knownHosts)
+        try files.write("ssh-rsa \(Data(key.publicKeyBlob).base64EncodedString())\n", to: files.publicKey)
+        let options = SupervisorOptions(
+            configPath: files.config, alias: SystemSSHConfig.alias, agentSocketPath: files.agentSocket,
+            keyLifetimeSeconds: 120, askpass: .init(pin: nil, reportPath: files.presented))
+
+        let quoted = ([Self.supervisor.path] + options.arguments).map { "'\($0)'" }.joined(separator: " ")
+        let parent = Process()
+        parent.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // A background command's input would be /dev/null without the
+        // explicit redirection.
+        parent.arguments = ["-c", "exec 3<&0; \(quoted) <&3 & echo \"supervisor $!\"; wait"]
+        parent.environment = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "TMPDIR": NSTemporaryDirectory()]
+        let input = Pipe()
+        let output = Pipe()
+        parent.standardInput = input
+        parent.standardOutput = output
+        try parent.run()
+        let frame = OpenSSHKeyEncoding.rsaPrivateKeyPEM(components).withUnsafeBytes { Data($0) }
+        input.fileHandleForWriting.write(Data(KeyFrame.header(length: frame.count)) + frame)
+
+        var text = ""
+        var reports: [ChildReport] = []
+        for _ in 0..<500 where !reports.contains(where: { $0.role == .ssh }) {
+            text += String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+            reports = text.split(separator: "\n").compactMap(ChildReport.init(line:))
+        }
+        let line = try #require(text.split(separator: "\n").first { $0.hasPrefix("supervisor ") })
+        let supervisor = try #require(pid_t(line.dropFirst("supervisor ".count)))
+        let processes = try reports.map { report in try #require(ProcessIdentity.of(pid: report.pid)) }
+        #expect(Set(processes.map { ($0.path as NSString).lastPathComponent }) == ["sleep", "ssh-agent", "ssh"])
+        for _ in 0..<500 where !FileManager.default.fileExists(atPath: files.forwardSocket) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(FileManager.default.fileExists(atPath: files.forwardSocket), "ssh never listened")
+
+        kill(supervisor, SIGKILL)
+        kill(parent.processIdentifier, SIGKILL)
+        for _ in 0..<250 where processes.contains { $0.isRunning } {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!processes.contains { $0.isRunning })
+        #expect(!FileManager.default.fileExists(atPath: files.agentSocket))
+        try input.fileHandleForWriting.close()
     }
 
     /// The supervisor killed outright cannot end its children; the kernel
