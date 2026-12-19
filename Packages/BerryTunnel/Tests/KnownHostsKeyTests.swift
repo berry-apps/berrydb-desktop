@@ -375,6 +375,86 @@ struct KnownHostsExportTests {
         ])
     }
 
+    // MARK: Port-22 fallback
+    //
+    // `ssh` checks a port that has no `[host]:port` line against the bare
+    // host line instead. These tests pin when the bare line has to be left
+    // out so that `ssh` cannot accept the port-22 key on a port the store
+    // pinned to another one.
+
+    @Test func portTwentyTwoKeyIsLeftOutWhenAnotherPortHasOnlyADifferentFingerprint() {
+        let store = KnownHostsStore(fileURL: temporaryStoreURL())
+        #expect(store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key) == .recordedFirstUse)
+        #expect(store.evaluate(host: "bastion", port: 2222, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
+            == .recordedFirstUse)
+        _ = store.evaluate(host: "other", port: 22, key: TestHostKeys.ecdsaKey)
+        #expect(store.openSSHKnownHostsLines() == ["other \(TestHostKeys.ecdsaP256)"])
+    }
+
+    @Test func portTwentyTwoKeyIsKeptWhenAnotherPortHasOnlyTheSameFingerprint() {
+        let store = KnownHostsStore(fileURL: temporaryStoreURL())
+        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        _ = store.evaluate(host: "bastion", port: 2222, fingerprint: TestHostKeys.ed25519Fingerprint)
+        #expect(store.openSSHKnownHostsLines() == ["bastion \(TestHostKeys.ed25519)"])
+    }
+
+    /// Names are compared without regard to case, as `ssh` compares them.
+    @Test func portTwentyTwoKeyIsLeftOutForAnyCaseOfTheName() {
+        let store = KnownHostsStore(fileURL: temporaryStoreURL())
+        _ = store.evaluate(host: "BASTION", port: 22, key: TestHostKeys.ed25519Key)
+        _ = store.evaluate(host: "Bastion", port: 22, key: TestHostKeys.ed25519Key)
+        _ = store.evaluate(host: "bastion", port: 2222, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
+        #expect(store.openSSHKnownHostsLines().isEmpty)
+    }
+
+    /// Two names on port 2222 that differ only in case and are pinned to
+    /// different keys get no line, so `ssh` falls back for that port; at
+    /// least one of the two pins always differs from the port-22 key.
+    @Test func portTwentyTwoKeyIsLeftOutWhenAnotherPortHasCaseCollidingPins() {
+        let store = KnownHostsStore(fileURL: temporaryStoreURL())
+        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        _ = store.evaluate(host: "Bastion", port: 2222, key: TestHostKeys.ed25519Key)
+        _ = store.evaluate(host: "bastion", port: 2222, key: TestHostKeys.ecdsaKey)
+        #expect(store.openSSHKnownHostsLines().isEmpty)
+    }
+
+    /// A fingerprint-only pin does not need the fallback when another case
+    /// of the name on the same port exports the key it names: `ssh` finds
+    /// that line and never reaches the bare host line.
+    @Test func portTwentyTwoKeyIsKeptWhenTheOtherPortIsCoveredByAnotherCaseOfTheName() {
+        let store = KnownHostsStore(fileURL: temporaryStoreURL())
+        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        _ = store.evaluate(host: "Bastion", port: 2222, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
+        _ = store.evaluate(host: "bastion", port: 2222, key: TestHostKeys.ecdsaKey)
+        #expect(store.openSSHKnownHostsLines() == [
+            "bastion \(TestHostKeys.ed25519)",
+            "[bastion]:2222 \(TestHostKeys.ecdsaP256)",
+        ])
+    }
+
+    /// Any `[host]:port` line stops the fallback for that port, whatever its
+    /// key type: OpenSSH 10.6 reports a changed key rather than checking the
+    /// bare line (see `KnownHostsConnectionTests`).
+    @Test func portTwentyTwoKeyIsKeptWhenAnotherPortExportsItsOwnKey() {
+        let store = KnownHostsStore(fileURL: temporaryStoreURL())
+        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        _ = store.evaluate(host: "bastion", port: 2222, key: TestHostKeys.ecdsaKey)
+        #expect(store.openSSHKnownHostsLines() == [
+            "bastion \(TestHostKeys.ed25519)",
+            "[bastion]:2222 \(TestHostKeys.ecdsaP256)",
+        ])
+    }
+
+    /// Neither engine can connect to a port outside 1...65535, so a pin
+    /// there needs no fallback protection.
+    @Test func pinOnAPortOutsideTheTCPRangeKeepsThePortTwentyTwoKey() {
+        let store = KnownHostsStore(fileURL: temporaryStoreURL())
+        _ = store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
+        _ = store.evaluate(host: "bastion", port: 0, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
+        _ = store.evaluate(host: "bastion", port: 65536, key: TestHostKeys.ecdsaKey)
+        #expect(store.openSSHKnownHostsLines() == ["bastion \(TestHostKeys.ed25519)"])
+    }
+
     @Test(arguments: [0, -1, 65536])
     func portOutsideTheTCPRangeIsLeftOut(port: Int) {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
@@ -396,7 +476,10 @@ struct KnownHostsExportTests {
     }
 
     /// The exported lines are checked with the system `ssh-keygen`, which
-    /// matches host names with the same code `ssh` uses for known_hosts.
+    /// matches a host pattern with the same code `ssh` uses for known_hosts.
+    /// It does not repeat the lookup without the port that `ssh` makes for a
+    /// port with no `[host]:port` line; `KnownHostsConnectionTests` covers
+    /// that with `ssh` itself.
     @Test func sshKeygenFindsEveryExportedHostWithTheStoredFingerprint() throws {
         let store = KnownHostsStore(fileURL: temporaryStoreURL())
         let hosts: [(host: String, port: Int, key: SSHHostPublicKey, pattern: String)] = [
@@ -427,7 +510,9 @@ struct KnownHostsExportTests {
             let line = listed.first { $0.count >= 3 && $0[2] == entry.pattern }
             #expect(line?[1] == store.storedFingerprint(host: entry.host, port: entry.port), "\(entry.pattern)")
         }
-        // A port that was never stored is not matched by a neighbouring entry.
+        // A port that was never stored is not matched by a neighbouring
+        // `[host]:port` entry. (`ssh` would still check it against the bare
+        // port-22 line.)
         #expect(throws: (any Error).self) { try sshKeygen(["-F", "[bastion.example.test]:2200", "-f", file.path]) }
     }
 

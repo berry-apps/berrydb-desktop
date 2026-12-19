@@ -55,7 +55,8 @@ public struct SSHHostPublicKey: Hashable, Sendable {
 /// Host public keys are not secret, so this is a plain file like OpenSSH's
 /// `known_hosts`, never the Keychain. Each host is pinned by its SHA-256
 /// fingerprint; the full key is kept beside it so the pins can be exported as
-/// an OpenSSH `known_hosts` file that enforces the same trust.
+/// an OpenSSH `known_hosts` file. `openSSHKnownHostsLines()` describes where
+/// `ssh` reading that file trusts differently.
 public struct KnownHostsStore: Sendable {
     public enum Decision: Equatable, Sendable {
         /// Presented key matches the stored one.
@@ -178,7 +179,20 @@ public struct KnownHostsStore: Sendable {
     ///   in letter case on the same port. This store keeps them apart, but
     ///   OpenSSH compares host names without regard to case (checked with
     ///   `ssh-keygen -F bastion` against a `Bastion` line), so exporting both
-    ///   would let `ssh` accept either key for each name.
+    ///   would let `ssh` accept either key for each name;
+    /// - the port-22 line of a name when another port of that name is pinned
+    ///   to a different fingerprint but gets no line of its own, for one of
+    ///   the reasons above.
+    ///
+    /// The last rule exists because `ssh` checks a port other than 22 that
+    /// has no `[host]:port` line against the bare host line, unless
+    /// `HostKeyAlias` is set (`check_host_key()` in OpenSSH's sshconnect.c;
+    /// `ssh` from OpenSSH 10.6 logs "checking without port identifier" and
+    /// accepts the port-22 key). Any `[host]:port` line stops this, whatever
+    /// its key type: `ssh` then reports a changed key. `ssh-keygen -F` does
+    /// not fall back, so only `ssh` itself shows the behaviour. As a result,
+    /// a port the store has never pinned is held to the port-22 key by `ssh`,
+    /// which is stricter than the trust on first use of `evaluate`.
     public func openSSHKnownHostsLines() -> [String] {
         Self.lock.lock()
         defer { Self.lock.unlock() }
@@ -187,12 +201,35 @@ public struct KnownHostsStore: Sendable {
         for entry in entries {
             fingerprintsByName[Self.caseInsensitiveName(entry), default: []].insert(entry.fingerprint)
         }
-        return entries.compactMap { entry in
+        let lines: [(entry: Entry, line: String?)] = entries.map { entry in
             guard let key = entry.key,
                   let pattern = Self.knownHostsPattern(host: entry.host, port: entry.port),
                   fingerprintsByName[Self.caseInsensitiveName(entry)]?.count == 1
-            else { return nil }
-            return "\(pattern) \(key.openSSHString)"
+            else { return (entry, nil) }
+            return (entry, "\(pattern) \(key.openSSHString)")
+        }
+
+        // Ports other than 22 that `ssh` would check against the bare host
+        // line: those where no case of the name got a `[host]:port` line.
+        // Ports outside the TCP range are skipped, since no client connects
+        // to them.
+        var exportedPorts = Set<String>()
+        for (entry, line) in lines where line != nil {
+            exportedPorts.insert(Self.caseInsensitiveName(entry))
+        }
+        var fallbackFingerprints: [String: Set<String>] = [:]
+        for entry in entries where entry.port != 22 && (1...65535).contains(entry.port)
+            && !exportedPorts.contains(Self.caseInsensitiveName(entry)) {
+            fallbackFingerprints[entry.host.lowercased(), default: []].insert(entry.fingerprint)
+        }
+
+        return lines.compactMap { entry, line in
+            guard let line else { return nil }
+            if entry.port == 22,
+               fallbackFingerprints[entry.host.lowercased()]?.contains(where: { $0 != entry.fingerprint }) == true {
+                return nil
+            }
+            return line
         }
     }
 
