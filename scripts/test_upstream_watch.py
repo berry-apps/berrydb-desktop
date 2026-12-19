@@ -74,6 +74,11 @@ DAY_ONE_REVIEW = {
     "GHSA-p7hq-f8v8-57jp": "freetds@1.6.5",
     # "<= 1.6" may stand for every 1.6 release, and no fix is named.
     "GHSA-vw5f-647m-rgx5": "freetds@1.6.5",
+    # Fixed in 2.9.5 and 2.9.6 on Sparkle's 2.9 branch, which 2.11.0 does not
+    # descend from (compare 2.9.6...2.11.0 answers "diverged").
+    "GHSA-3x7w-j75x-ppq5": "sparkle-project/Sparkle@2.11.0",
+    "GHSA-4v99-qgq9-6pxp": "sparkle-project/Sparkle@2.11.0",
+    "GHSA-gmj2-gq3j-vqmj": "sparkle-project/Sparkle@2.11.0",
     # Only "8.13.6" is named, and no fix.
     "GHSA-p3rp-vmj9-gv6v": "mermaid@10.9.3",
     # An Apple advisory judged against the fork the app resolves to.
@@ -143,6 +148,11 @@ class FakeOpener:
                 return FakeResponse(load_fixture(f"github/{slug}.advisories.json"))
             if rest.startswith("git/matching-refs/tags"):
                 return FakeResponse(load_fixture(f"github/{slug}.tags.json"))
+            compare = (FIXTURES / f"github/{slug}.compare.json")
+            if rest.startswith("compare/") and parts.query == "per_page=1" and compare.exists():
+                answer = load_fixture(f"github/{slug}.compare.json").get(rest[len("compare/"):])
+                if answer is not None:
+                    return FakeResponse(answer)
             if slug == "openssl_release-metadata" and rest == "contents/secjson" and not parts.query:
                 return FakeResponse(openssl_records()["listing"])
             if slug == "openssl_release-metadata" and rest.startswith("git/blobs/"):
@@ -312,8 +322,23 @@ class VersionTests(unittest.TestCase):
             with self.subTest(range=text, version=version):
                 self.assertIs(watch.range_contains(text, watch.parse_version(version)), expected)
 
-    def test_an_advisory_excludes_a_version_above_its_range_only_with_a_fix_at_or_below_it(self):
+    def test_an_advisory_excludes_a_version_above_its_range_only_with_a_fix_it_includes(self):
         v = watch.parse_version
+        # Whether a fix's tag is an ancestor of the version's tag, as the
+        # compare API answers. FreeTDS keeps a 1.5 branch beside 1.6 and
+        # Sparkle a 2.9 branch beside 2.10 and 2.11; a pair not listed is
+        # unknown.
+        ancestry = {
+            ("9.1.2", "10.9.3"): True,
+            ("1.5.22", "1.6.1"): False,
+            ("1.5.22", "1.6.2"): False,
+            ("2.9.6", "2.11.0"): False,
+            ("2.9.2", "2.11.0"): True,
+        }
+
+        def includes(fix, version):
+            return ancestry.get((fix.text, version.text))
+
         cases = [
             # FreeTDS GHSA-vw5f-647m-rgx5 as published.
             ([("<= 1.6", "none")], "1.6.2", None),
@@ -332,10 +357,20 @@ class VersionTests(unittest.TestCase):
             ([("<= 10.9.2", "10.9.3, 11.0.0")], "10.9.3", False),
             ([("< 1.5.22", "1.5.22, 1.6.3")], "1.6.2", None),
             ([("< 1.5.22", "1.5.22, 1.6.3")], "1.6.3", False),
-            # No fix in the version's line: it has to be above all of them.
-            ([("<= 9.1.1", "9.1.2")], "10.9.3", False),
-            ([("<= 10.9.2", "11.0.0")], "10.9.3", None),
+            # A prerelease of the version's own series.
             ([("<= 2.10.1", "2.11.0-beta.2")], "2.11.0", False),
+            # A fix in another series counts only when the version's tag
+            # descends from the fix's tag: a fix backported to an older
+            # maintenance branch says nothing about a newer branch.
+            ([("<= 9.1.1", "9.1.2")], "10.9.3", False),
+            ([("<= 9.1.1", "9.1.2")], "10.9.4", None),
+            ([("< 1.5.22", "1.5.22")], "1.6.1", None),
+            ([("<= 1.5.21", "1.5.22")], "1.6.2", None),
+            ([("<= 0.15.4", "0.15.5")], "0.16.0", None),
+            ([("<= 2.9.5", "2.9.6")], "2.11.0", None),
+            ([("<= 2.9.1", "2.9.2")], "2.11.0", False),
+            # A fix newer than the version cannot be in it.
+            ([("<= 10.9.2", "11.0.0")], "10.9.3", None),
             ([("<= 1.5.21", "master, 1.5.22")], "1.6.0", None),
             # Every entry has to exclude the version; any entry inside decides.
             ([("<= 10.9.5", "10.9.6"), (">= 11.0.0-alpha.1, <= 11.14.0", "11.15.0")], "10.9.3", True),
@@ -345,7 +380,18 @@ class VersionTests(unittest.TestCase):
         ]
         for vulnerabilities, version, expected in cases:
             with self.subTest(vulnerabilities=vulnerabilities, version=version):
-                self.assertIs(watch.advisory_affects(vulnerabilities, v(version)), expected)
+                self.assertIs(watch.advisory_affects(vulnerabilities, v(version), includes), expected)
+        # Without a way to tell ancestry, only a fix in the version's own
+        # series is evidence.
+        for vulnerabilities, version in (
+            ([("<= 9.1.1", "9.1.2")], "10.9.3"),
+            ([("< 1.5.22", "1.5.22")], "1.6.1"),
+            ([("<= 1.5.21", "1.5.22")], "1.6.2"),
+            ([("<= 0.15.4", "0.15.5")], "0.16.0"),
+        ):
+            with self.subTest(vulnerabilities=vulnerabilities, version=version, includes=None):
+                self.assertIsNone(watch.advisory_affects(vulnerabilities, v(version)))
+        self.assertIs(watch.advisory_affects([("<= 1.6.2", "1.6.3")], v("1.6.5")), False)
 
     def test_ranges_that_cannot_be_decided_are_none(self):
         for text in ("8+", "All", "<= 1.5.x and master before the fix", "1.7.dev (commit 012c42c)", "", None, "< 2 || > 3"):
@@ -379,6 +425,9 @@ class RecordedStateTests(TempCase):
             self.assertEqual(not_affected.get(gid), "mermaid@10.9.3")
             self.assertNotIn(gid, items)
         self.assertEqual(not_affected.get("GHSA-rw5q-p75w-q253"), "sparkle-project/Sparkle@2.11.0")
+        # Fixed in 2.9.2, an ancestor of 2.11.0.
+        self.assertEqual(not_affected.get("GHSA-hg88-v3cw-3qrh"), "sparkle-project/Sparkle@2.11.0")
+        self.assertEqual(not_affected.get("GHSA-g3hp-f6mg-559v"), "sparkle-project/Sparkle@2.11.0")
         # An upstream that nothing pins is judged against its baseline.
         self.assertEqual(not_affected.get("GHSA-mp7c-mfw2-9h8h"), "lz4/lz4 baseline 1.11.1")
         self.assertNotIn("GHSA-vw5f-647m-rgx5", not_affected)
@@ -388,7 +437,7 @@ class RecordedStateTests(TempCase):
         result = run(self.sandbox)
         self.assertEqual(result.code, 1, result.stderr)
         self.assertEqual(result.opener.unexpected, [])
-        self.assertIn("17 items need review", result.summary)
+        self.assertIn("20 items need review", result.summary)
         self.assertIn("GHSA-998x-vgvp-xwpc", result.summary)
         self.assertIn("`Wellz26/swift-nio-ssh@0.3.8`", result.summary)
         self.assertIn("is a fork", result.summary)
@@ -441,6 +490,39 @@ class PinTests(TempCase):
         why = next(f.why for f in report.findings if f.id == "GHSA-vw5f-647m-rgx5")
         self.assertIn("whole series", why)
         self.assertEqual(run(self.sandbox).code, 1)
+
+    def test_a_fix_backported_to_an_older_branch_does_not_clear_a_newer_release(self):
+        # v1.5.22 was tagged on FreeTDS's 1.5 branch after the 1.6 line opened.
+        url = "https://api.github.com/repos/FreeTDS/freetds/security-advisories?per_page=100"
+        advisory = {"ghsa_id": "GHSA-test-back-port", "summary": "test-only", "vulnerabilities": [
+            {"vulnerable_version_range": "< 1.5.22", "patched_versions": "1.5.22"},
+        ]}
+        opener = FakeOpener(overrides={url: [advisory]})
+        report, items = review_items(self.sandbox, opener)
+        self.assertEqual(items.get("GHSA-test-back-port"), "freetds@1.6.5")
+        self.assertIn("known to include", next(f.why for f in report.findings if f.id == "GHSA-test-back-port"))
+        self.assertIn("https://api.github.com/repos/FreeTDS/freetds/compare/v1.5.22...v1.6.5?per_page=1", opener.urls())
+        self.assertEqual(report.errors, [])
+        self.assertEqual(opener.unexpected, [])
+
+    def test_a_fix_with_no_tag_is_no_evidence(self):
+        url = "https://api.github.com/repos/sparkle-project/Sparkle/security-advisories?per_page=100"
+        advisory = {"ghsa_id": "GHSA-test-no-tag-fix", "summary": "test-only", "vulnerabilities": [
+            {"vulnerable_version_range": "<= 2.8.0", "patched_versions": "2.8.99"},
+        ]}
+        opener = FakeOpener(overrides={url: [advisory]})
+        report, items = review_items(self.sandbox, opener)
+        self.assertEqual(items.get("GHSA-test-no-tag-fix"), "sparkle-project/Sparkle@2.11.0")
+        self.assertFalse([u for u in opener.urls() if "/compare/" in u])
+        self.assertEqual(report.errors, [])
+
+    def test_each_comparison_is_requested_once(self):
+        opener = FakeOpener()
+        review_items(self.sandbox, opener)
+        # GHSA-hg88-v3cw-3qrh and GHSA-g3hp-f6mg-559v both name 2.9.2.
+        compares = [u for u in opener.urls() if "/compare/" in u]
+        self.assertEqual(sorted(compares), sorted(set(compares)))
+        self.assertIn("https://api.github.com/repos/sparkle-project/Sparkle/compare/2.9.2...2.11.0?per_page=1", compares)
 
     def test_an_acknowledgment_lapses_when_the_pin_moves(self):
         self.sandbox.set_acknowledged([ack("GHSA-ggxg-8qfh-jq86", "freetds@1.6.5")])
@@ -782,6 +864,27 @@ class FailureTests(TempCase):
         # Stale acknowledgments are not judged on incomplete data.
         self.assertNotIn("Stale acknowledgments", result.summary)
 
+    def test_a_comparison_that_cannot_be_read_is_reported_and_its_item_needs_review(self):
+        url = "https://api.github.com/repos/sparkle-project/Sparkle/compare/2.9.2...2.11.0?per_page=1"
+        for answer in (lambda request: (_ for _ in ()).throw(http_error(request.full_url, 403)), {"status": "unexpected"}):
+            with self.subTest(answer=answer):
+                report, items = review_items(self.sandbox, FakeOpener(overrides={url: answer}))
+                self.assertEqual(items.get("GHSA-hg88-v3cw-3qrh"), "sparkle-project/Sparkle@2.11.0")
+                self.assertEqual(items.get("GHSA-g3hp-f6mg-559v"), "sparkle-project/Sparkle@2.11.0")
+                self.assertTrue(any("sparkle-project/Sparkle" in e and "2.9.2...2.11.0" in e for e in report.errors), report.errors)
+
+    def test_a_tag_listing_that_fails_is_reported_once(self):
+        url = "https://api.github.com/repos/sparkle-project/Sparkle/git/matching-refs/tags"
+
+        def fail(request):
+            raise http_error(request.full_url, 403)
+
+        report, items = review_items(self.sandbox, FakeOpener(overrides={url: fail}))
+        self.assertEqual([e for e in report.errors if "Sparkle" in e], ["sparkle-project/Sparkle tags: HTTP 403: rate limited"])
+        # Without tags no fix in another series can be shown to be included.
+        self.assertEqual(items.get("GHSA-hg88-v3cw-3qrh"), "sparkle-project/Sparkle@2.11.0")
+        self.assertNotIn("GHSA-rw5q-p75w-q253", items)
+
     def test_server_errors_are_retried(self):
         url = "https://formulae.brew.sh/api/formula/zstd.json"
         calls = []
@@ -972,7 +1075,7 @@ class SafetyTests(TempCase):
         self.assertTrue(commands[0].startswith("::stop-commands::"))
         token = commands[0].split("::")[2]
         self.assertEqual(commands[1], f"::{token}::")
-        self.assertEqual(commands[2:], ["::error title=Upstream watch::17 items need review; see the job summary."])
+        self.assertEqual(commands[2:], ["::error title=Upstream watch::20 items need review; see the job summary."])
         row = next(line for line in result.summary.splitlines() if "line one" in line)
         self.assertNotIn("\n::add-mask", result.summary)
         self.assertNotIn("<img", row)

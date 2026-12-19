@@ -26,12 +26,15 @@ baseline version recorded for an upstream that nothing pins. An item needs
 review unless the advisory provably excludes that version, or
 deploy/upstream-watch-acknowledged.json records it for that exact pin. An
 advisory excludes a version that is below a lower bound of its range, or above
-its range and at or above a fix it names; an upper bound alone is not trusted,
-because advisories have stated ranges that end too early. A range the parser
-cannot read, a pin that is a fork of the watched repository, and a
-revision-only pin all count as "needs review": the point of this check is that
-advisory metadata has been wrong before, so nothing unreadable is assumed to be
-harmless.
+its range and known to include a fix it names: a fix in the version's own
+series at or below it, or a fix whose tag the version's tag descends from, as
+GitHub's compare API answers. An upper bound alone is not trusted, because
+advisories have stated ranges that end too early, and a higher version number
+alone does not show that a fix released on another branch is included. A
+range the parser cannot read, a pin that is a fork of the watched repository,
+and a revision-only pin all count as "needs review": the point of this check
+is that advisory metadata has been wrong before, so nothing unreadable is
+assumed to be harmless.
 
 Exit status: 0 nothing needs review, 1 something needs review, 2 the check
 could not complete (configuration, pin or fetch errors). The workflow relies on
@@ -40,9 +43,10 @@ a non-zero status to notify; it opens no issues and posts nothing.
 Standard library only. The HTTP opener is injectable so the tests never touch
 a network, and the GitHub token goes to api.github.com and nowhere else.
 
-CVE records are read with one request each, 313 for OpenSSL on 2026-12-20.
-That fits the 1,000 requests an hour allowed to a workflow's GITHUB_TOKEN, but
-not the 60 an hour of a run without a token:
+CVE records are read with one request each, 313 for OpenSSL on 2026-12-20,
+and each pair of tags compared costs one more, 3 on the same day. That fits the
+1,000 requests an hour allowed to a workflow's GITHUB_TOKEN, but not the 60 an
+hour of a run without a token:
 https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
 """
 import argparse
@@ -225,38 +229,62 @@ def _below_range(text, version: Version) -> bool:
     )
 
 
-def _patched_at_or_below(text, version: Version) -> bool:
-    """Whether the advisory's patched versions name a fix the version
-    already has. The field is free text, like the range: "10.9.3, 11.0.0"
-    lists a fix per release line, and "none", "" and null mean that no fixed
-    release is named. The fix listed for the version's own release line is
-    the one that counts; when no fix is listed for that line, the version has
-    to be at or above every fix listed."""
+def _series(version: Version) -> tuple:
+    """The major and minor numbers: the patch releases of one series come
+    from one branch, so a higher patch release carries a lower one's fixes."""
+    return (tuple(version.numbers) + (0, 0))[:2]
+
+
+# Whether the release tagged `version` descends from the release tagged
+# `fix`, or None when that cannot be told.
+Includes = Callable[[Version, Version], Optional[bool]]
+
+
+def _includes_a_fix(text, version: Version, includes: Optional[Includes]) -> bool:
+    """Whether the version is known to include a fix that the advisory's
+    patched versions name. The field is free text, like the range:
+    "10.9.3, 11.0.0" lists a fix per release line, and "none", "" and null
+    mean that no fixed release is named.
+
+    A fix in the version's own series counts when the version is at or above
+    it, and when one is listed it is the only one that counts. A fix in an
+    older series counts only when `includes` shows the version's tag to
+    descend from the fix's tag. A higher number is no evidence across
+    series: projects keep maintenance branches, and a fix released on an
+    older one may be missing from a newer branch. FreeTDS tagged v1.5.22 on
+    its 1.5 branch after 1.6.1 was out, and Sparkle's 2.9.6 is not an
+    ancestor of 2.11.0 (the compare API answered "diverged" for both on
+    2026-12-20)."""
     if not isinstance(text, str):
         return False
     fixes = [parse_version(part) for part in text.split(",")]
     if not fixes or any(fix is None for fix in fixes):
         return False
-    same_line = [fix for fix in fixes if line_of(fix) == line_of(version)]
-    return all(version >= fix for fix in same_line or fixes)
+    same_series = [fix for fix in fixes if _series(fix) == _series(version)]
+    if same_series:
+        return all(version >= fix for fix in same_series)
+    if includes is None:
+        return False
+    return any(fix < version and includes(fix, version) is True for fix in fixes)
 
 
-def advisory_affects(vulnerabilities: Sequence, version: Version) -> Optional[bool]:
+def advisory_affects(vulnerabilities: Sequence, version: Version, includes: Optional[Includes] = None) -> Optional[bool]:
     """Judge an advisory from its (range, patched versions) pairs, one per
     affected package entry. True when any range contains the version. False
     only when every entry excludes it: the version is below a lower bound of
-    the range, or above the range and at or above a fix the entry names.
-    Otherwise None. An upper bound alone is not trusted, because it is the
-    advisory author's own text and has been written too tight: FreeTDS
-    GHSA-vw5f-647m-rgx5 gives "<= 1.6" with patched "none" for a flaw that
-    1.6.1 and 1.6.2 also have, and Mermaid GHSA-p3rp-vmj9-gv6v names only
-    8.13.6 where the GitHub Advisory Database records "< 8.13.8"."""
+    the range, or above the range and known to include a fix the entry
+    names (see _includes_a_fix). Otherwise None. An upper bound alone is not
+    trusted, because it is the advisory author's own text and has been
+    written too tight: FreeTDS GHSA-vw5f-647m-rgx5 gives "<= 1.6" with
+    patched "none" for a flaw that 1.6.1 and 1.6.2 also have, and Mermaid
+    GHSA-p3rp-vmj9-gv6v names only 8.13.6 where the GitHub Advisory Database
+    records "< 8.13.8"."""
     verdicts = []
     for range_text, patched in vulnerabilities:
         inside = range_contains(range_text, version)
         if inside is True:
             return True
-        excluded = inside is False and (_below_range(range_text, version) or _patched_at_or_below(patched, version))
+        excluded = inside is False and (_below_range(range_text, version) or _includes_a_fix(patched, version, includes))
         verdicts.append(False if excluded else None)
     if verdicts and all(v is False for v in verdicts):
         return False
@@ -843,14 +871,86 @@ def _undecided_why(vulnerabilities, version: Version, shown: str, patched: str) 
         return f"the range \"{shown}\" ends at a shorter version that may stand for its whole series, which includes {version}"
     return (
         f"{version} is above the affected range \"{shown}\", but the patched versions \"{patched}\" "
-        f"name no fix at or below it, so the range is not trusted to exclude it"
+        f"name no fix it is known to include, so the range is not trusted to exclude it: a fix counts when it "
+        f"is in the series of {version} at or below it, or when the tag of {version} descends from its tag"
     )
 
 
-def _github_advisories(source, pin: Optional[Pin], client: Client, report: Report):
+class _Tags:
+    """A repository's release tags, {version: tag name}, listed once per run
+    when first needed. A failed listing is raised again on every use, and
+    reported by the tags step."""
+
+    def __init__(self, source, client: Client):
+        self.source, self.client = source, client
+        self._tags, self._error = None, None
+
+    def get(self) -> dict:
+        if self._tags is None and self._error is None:
+            try:
+                self._tags = self._list()
+            except FetchError as exc:
+                self._error = exc
+        if self._error is not None:
+            raise self._error
+        return self._tags
+
+    def _list(self) -> dict:
+        source = self.source
+        prefix = source.get("tag_prefix", "")
+        path = f"/repos/{source['repo']}/git/matching-refs/tags" + (f"/{urllib.parse.quote(prefix, safe='@')}" if prefix else "")
+        pattern = re.compile(source["tag_pattern"])
+        tags = {}
+        for ref in self.client.github_list(path):
+            name = ref.get("ref", "") if isinstance(ref, dict) else ""
+            name = name[len("refs/tags/"):] if name.startswith("refs/tags/") else ""
+            match = pattern.match(name)
+            version = parse_version(".".join(g for g in match.groups() if g is not None)) if match else None
+            if version is not None:
+                tags[version] = name
+        if not tags:
+            raise FetchError(f"no tag matches {source['tag_pattern']}")
+        return tags
+
+
+def _ancestry(repo: str, tags: _Tags, client: Client, report: Report) -> Includes:
+    """An `Includes` that asks GitHub's compare API whether the version's tag
+    descends from the fix's tag: "ahead" or "identical" when the head
+    contains the base, "behind" or "diverged" otherwise:
+    https://docs.github.com/en/rest/commits/commits#compare-two-commits
+    Each pair is asked once per run. A tag that is not listed, or a
+    comparison that cannot be read, leaves the answer unknown; a failed
+    comparison is also reported, so the run does not pass as complete."""
+    answers = {}
+
+    def includes(fix: Version, version: Version) -> Optional[bool]:
+        try:
+            listed = tags.get()
+        except FetchError:
+            return None
+        if fix not in listed or version not in listed:
+            return None
+        pair = f"{listed[fix]}...{listed[version]}"
+        if pair not in answers:
+            try:
+                answer = client.json(f"{GITHUB_API}/repos/{repo}/compare/{urllib.parse.quote(pair, safe='@')}?per_page=1")
+                status = answer.get("status") if isinstance(answer, dict) else None
+                answers[pair] = {"ahead": True, "identical": True, "behind": False, "diverged": False}.get(status)
+                if answers[pair] is None:
+                    raise FetchError(f"unexpected status {status!r}")
+            except FetchError as exc:
+                answers[pair] = None
+                report.errors.append(f"{repo} compare {pair}: {exc}")
+        return answers[pair]
+
+    return includes
+
+
+def _github_advisories(source, pin: Optional[Pin], client: Client, report: Report, tags: _Tags):
     repo = source["repo"]
     advisories = client.github_list(f"/repos/{repo}/security-advisories?per_page=100")
     label, version, incomparable = _judged_against(source, pin)
+    includes = _ancestry(repo, tags, client, report)
     for advisory in advisories:
         if not isinstance(advisory, dict) or advisory.get("withdrawn_at"):
             continue
@@ -869,7 +969,7 @@ def _github_advisories(source, pin: Optional[Pin], client: Client, report: Repor
             if incomparable.startswith("the pin is a fork"):
                 why += "; check whether the fix is in the pinned code"
         else:
-            verdict = advisory_affects(vulnerabilities, version)
+            verdict = advisory_affects(vulnerabilities, version, includes)
             if verdict is True:
                 status, why = REVIEW, f"{version} is inside the affected range \"{shown}\""
             elif verdict is False:
@@ -884,21 +984,9 @@ def _github_advisories(source, pin: Optional[Pin], client: Client, report: Repor
         ))
 
 
-def _github_releases(source, pin: Optional[Pin], client: Client, report: Report):
+def _github_releases(source, pin: Optional[Pin], client: Client, report: Report, tags: _Tags):
     repo = source["repo"]
-    prefix = source.get("tag_prefix", "")
-    path = f"/repos/{repo}/git/matching-refs/tags" + (f"/{urllib.parse.quote(prefix, safe='@')}" if prefix else "")
-    pattern = re.compile(source["tag_pattern"])
-    tags = {}
-    for ref in client.github_list(path):
-        name = ref.get("ref", "") if isinstance(ref, dict) else ""
-        name = name[len("refs/tags/"):] if name.startswith("refs/tags/") else ""
-        match = pattern.match(name)
-        version = parse_version(".".join(g for g in match.groups() if g is not None)) if match else None
-        if version is not None:
-            tags[version] = name
-    if not tags:
-        raise FetchError(f"no tag matches {source['tag_pattern']}")
+    tags = tags.get()
     if "baseline" in source:
         # A baseline records the last upstream release someone looked at,
         # for an upstream whose fixes a fork has to take or whose version
@@ -946,7 +1034,7 @@ def _record_severity(cna: dict) -> Optional[str]:
     return None
 
 
-def _cve_records(source, pin: Optional[Pin], client: Client, report: Report):
+def _cve_records(source, pin: Optional[Pin], client: Client, report: Report, tags: _Tags):
     """CVE JSON 5 records that an upstream publishes in a repository instead
     of as GitHub advisories. Every record is read on every run: the listing
     carries no dates to read only the new ones by, and records are edited
@@ -1114,12 +1202,13 @@ def collect(config: dict, pins: PinSet, client: Client) -> Report:
     report = Report(pins)
     for source in config["github"]:
         pin = pins.named.get(source.get("pin"))
+        tags = _Tags(source, client)
         steps = [("advisories", _github_advisories), ("tags", _github_releases)]
         if "cve_records" in source:
             steps.append(("CVE records", _cve_records))
         for kind, step in steps:
             try:
-                step(source, pin, client, report)
+                step(source, pin, client, report, tags)
             except FetchError as exc:
                 report.errors.append(f"{source['repo']} {kind}: {exc}")
     try:
@@ -1237,7 +1326,7 @@ def render_markdown(report: Report, acknowledged_file: str, config_file: str) ->
     if clear:
         lines += [
             "<details><summary>" + _count(len(clear), "advisory excludes", "advisories exclude")
-            + " the version judged: it is below the range stated, or above it and at or above a fix named</summary>",
+            + " the version judged: it is below the range stated, or above it and includes a fix named</summary>",
             "",
             "| Item | Judged against | Why |",
             "|---|---|---|",
