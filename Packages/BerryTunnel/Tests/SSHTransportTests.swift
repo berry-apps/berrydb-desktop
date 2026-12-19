@@ -231,10 +231,20 @@ private final class EndOfInputCollector: ChannelInboundHandler, @unchecked Senda
     }
 }
 
-private func hop(keepAlive: SSHKeepAlive? = nil) -> SSHHop {
+private func hop(
+    keepAlive: SSHKeepAlive? = nil, credential: SSHCredential = .password("test-only-password")
+) -> SSHHop {
     SSHHop(host: "bastion.example", port: 2222, username: "deploy",
-           credential: .password("test-only-password"), knownHosts: makeIsolatedKnownHosts(),
+           credential: credential, knownHosts: makeIsolatedKnownHosts(),
            keepAlive: keepAlive)
+}
+
+/// The unencrypted key fixture of `type`, decoded.
+private func fixtureKey(_ type: String) throws -> SSHCredential {
+    guard case .decoded(let key) = try SSHPrivateKey.prepare(
+        fileContents: try OpenSSHKeyFixtures.unencrypted(type), passphrase: nil)
+    else { throw SSHKeyError.malformed }
+    return .privateKey(key)
 }
 
 private final class DisconnectCounter: Sendable {
@@ -375,7 +385,7 @@ struct SSHTransportTests {
             return
         }
         #expect(password == "test-only-password")
-        #expect(built.keepAlive == nil)
+        #expect(built.keepAlive == SSHKeepAlive(interval: .seconds(15), maxMissed: 3))
     }
 
     @Test func theHopsKeepAliveSettingReachesTheEngine() async throws {
@@ -411,8 +421,31 @@ struct SSHTransportTests {
         #expect(late.value == 1)
     }
 
-    @Test func everyHopRunsOnTheCitadelEngine() {
-        #expect(SSHTransportPolicy.engine(for: hop()) is CitadelTransportEngine)
+    @Test func anRSAKeyRunsOnTheSystemSSHWhenTheSupervisorIsThere() throws {
+        let supervisor = URL(fileURLWithPath: "/Applications/BerryDB.app/Contents/Helpers/berrydb-ssh-supervisor")
+        let engine = SSHTransportPolicy.engine(for: hop(credential: try fixtureKey("rsa")), supervisor: supervisor)
+        #expect((engine as? SystemSSHEngine)?.supervisor == supervisor)
+        #expect(SSHTransportPolicy.engine(for: hop(credential: try fixtureKey("rsa")), supervisor: nil)
+            is CitadelTransportEngine)
+    }
+
+    @Test(arguments: ["ed25519", "ecdsa-p256", "ecdsa-p384", "ecdsa-p521"])
+    func anyOtherKeyRunsOnTheCitadelEngine(type: String) throws {
+        let supervisor = URL(fileURLWithPath: "/usr/local/libexec/berrydb-ssh-supervisor")
+        #expect(SSHTransportPolicy.engine(for: hop(credential: try fixtureKey(type)), supervisor: supervisor)
+            is CitadelTransportEngine)
+    }
+
+    @Test func aPasswordRunsOnTheCitadelEngine() {
+        let supervisor = URL(fileURLWithPath: "/usr/local/libexec/berrydb-ssh-supervisor")
+        #expect(SSHTransportPolicy.engine(for: hop(), supervisor: supervisor) is CitadelTransportEngine)
+    }
+
+    /// `swift test` runs under a test runner, not an app: no supervisor is
+    /// found next to it, so the suites that open tunnels through
+    /// `SSHTunnel.open` keep running on the Citadel engine.
+    @Test func noSupervisorIsFoundOutsideAnApp() {
+        #expect(SystemSSHEngine.bundledSupervisor() == nil)
     }
 }
 

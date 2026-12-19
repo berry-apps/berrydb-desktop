@@ -15,13 +15,13 @@ struct SystemSSHConfigTests {
     private func config(
         host: String = "bastion.example.com", port: Int = 2222, username: String = "deploy",
         target: SSHForwardTarget = SSHForwardTarget(host: "db.internal", port: 5432),
-        listener: SystemSSHConfig.Listener = .socket(path: "/tmp/bs-test/f"),
+        forwardSocketPath: String = "/tmp/bs-test/f",
         hostKeyCheck: SystemSSHConfig.HostKeyCheck = .firstUse,
         agentSocketPath: String = "/tmp/bs-test/a", publicKeyPath: String = "/tmp/bs-test/id.pub",
         knownHostsPath: String = "/tmp/bs-test/known_hosts"
     ) -> SystemSSHConfig {
         SystemSSHConfig(
-            host: host, port: port, username: username, target: target, listener: listener,
+            host: host, port: port, username: username, target: target, forwardSocketPath: forwardSocketPath,
             keepAlive: SSHKeepAlive(interval: .seconds(15), maxMissed: 3), hostKeyCheck: hostKeyCheck,
             agentSocketPath: agentSocketPath, publicKeyPath: publicKeyPath, knownHostsPath: knownHostsPath)
     }
@@ -105,11 +105,6 @@ struct SystemSSHConfigTests {
         #expect(options["localforward"] == ["/tmp/bs-test/f [fd00::5]:5432"])
     }
 
-    @Test func aLoopbackListenerBindsTo127001() throws {
-        let options = try parsed(config(listener: .loopbackPort(40123)))
-        #expect(options["localforward"] == ["[127.0.0.1]:40123 [db.internal]:5432"])
-    }
-
     @Test(arguments: [
         "bastion example", "bastion\"", "bastion\nProxyCommand /bin/sh", "-oProxyCommand=sh", "bastion#x",
         "%h.example", "${HOME}", "bastion,other", "bastion\\x", "", "host%", "bastion%en0", "fe80::1%en 0",
@@ -144,7 +139,7 @@ struct SystemSSHConfigTests {
     func aPathThatWouldBeExpandedOrEndTheValueIsRefused(path: String) {
         #expect(throws: DriverError.self) { try config(agentSocketPath: path).render() }
         #expect(throws: DriverError.self) { try config(knownHostsPath: path).render() }
-        #expect(throws: DriverError.self) { try config(listener: .socket(path: path)).render() }
+        #expect(throws: DriverError.self) { try config(forwardSocketPath: path).render() }
     }
 
     @Test func theCheckFollowsWhatTheStorePins() {

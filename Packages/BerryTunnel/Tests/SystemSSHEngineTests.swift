@@ -1,0 +1,285 @@
+import BerryDriverKit
+import Foundation
+import Testing
+
+@testable import BerryTunnel
+
+/// An sshd of this Mac (`/usr/sbin/sshd`), run as the current user on a
+/// free port of 127.0.0.1 with only an RSA host key, which the Citadel
+/// engine cannot use. It authorizes the RSA key fixture.
+final class LocalSSHServer: @unchecked Sendable {
+    let directory: URL
+    let port: Int
+    let hostKeyFingerprint: String
+    private let process = Process()
+
+    init() throws {
+        directory = URL(fileURLWithPath: "/tmp/bse-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let hostKey = directory.appendingPathComponent("host_rsa").path
+        try Self.run("/usr/bin/ssh-keygen", ["-q", "-t", "rsa", "-b", "2048", "-N", "", "-C", "test", "-f", hostKey])
+        hostKeyFingerprint = String(
+            try Self.run("/usr/bin/ssh-keygen", ["-l", "-E", "sha256", "-f", hostKey + ".pub"])
+                .split(separator: " ")[1])
+        let authorized = directory.appendingPathComponent("authorized_keys")
+        try FileManager.default.copyItem(
+            at: SSHKeyFixtures.clientDirectory.appendingPathComponent("OpenSSHKeys/rsa/key.pub"), to: authorized)
+        port = try Self.freePort()
+        let config = """
+            Port \(port)
+            ListenAddress 127.0.0.1
+            HostKey \(hostKey)
+            AuthorizedKeysFile \(authorized.path)
+            PasswordAuthentication no
+            KbdInteractiveAuthentication no
+            UsePAM no
+            StrictModes no
+            AllowTcpForwarding yes
+            PidFile \(directory.appendingPathComponent("sshd.pid").path)
+            """
+        let configPath = directory.appendingPathComponent("sshd_config")
+        try config.write(to: configPath, atomically: true, encoding: .utf8)
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/sshd")
+        process.arguments = ["-D", "-e", "-f", configPath.path]
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        for _ in 0..<250 {
+            if (try? readGreetingNow()) != nil { return }
+            usleep(20_000)
+        }
+        throw DriverError.connectionFailed("sshd did not start")
+    }
+
+    /// Polls rather than calling `waitUntilExit`, which waits on the run
+    /// loop of the calling thread and never returned on a Swift concurrency
+    /// thread in these tests.
+    deinit {
+        process.terminate()
+        for _ in 0..<250 where process.isRunning { usleep(20_000) }
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    func hop(credential: SSHCredential? = nil, knownHosts: KnownHostsStore) throws -> SSHHop {
+        SSHHop(
+            host: "127.0.0.1", port: port, username: NSUserName(),
+            credential: try credential ?? Self.fixtureRSAKey(), knownHosts: knownHosts, keepAlive: .standard)
+    }
+
+    static func fixtureRSAKey() throws -> SSHCredential {
+        guard case .decoded(let key) = try SSHPrivateKey.prepare(
+            fileContents: try OpenSSHKeyFixtures.unencrypted("rsa"), passphrase: nil)
+        else { throw SSHKeyError.malformed }
+        return .privateKey(key)
+    }
+
+    private func readGreetingNow() throws -> String {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(descriptor) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(UInt16(port)).bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard connected == 0 else { throw DriverError.notConnected }
+        return "up"
+    }
+
+    static func freePort() throws -> Int {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(descriptor) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(descriptor, $0, length) == 0 && getsockname(descriptor, $0, &length) == 0
+            }
+        }
+        return Int(UInt16(bigEndian: address.sin_port))
+    }
+
+    @discardableResult
+    static func run(_ path: String, _ arguments: [String]) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        let output = Pipe()
+        process.standardOutput = output
+        try process.run()
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        return text
+    }
+}
+
+/// The system SSH engine end to end: the built supervisor, the real
+/// ssh-agent, ssh-add and ssh of /usr/bin, and a local sshd.
+@Suite("System SSH engine against a local sshd", .serialized)
+struct SystemSSHEngineTests {
+    static let supervisor = Bundle(for: LocalSSHServer.self).bundleURL.deletingLastPathComponent()
+        .appendingPathComponent("berrydb-ssh-supervisor")
+
+    private func engine(log: SystemSSHProcessLog) -> SystemSSHEngine {
+        SystemSSHEngine(supervisor: Self.supervisor, processLog: log, readinessTimeout: .seconds(20))
+    }
+
+    /// The error `body` throws, or nil.
+    private func failure(_ body: () async throws -> Void) async -> (any Error)? {
+        do {
+            try await body()
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    private func makeLog() -> SystemSSHProcessLog {
+        SystemSSHProcessLog(fileURL: URL(fileURLWithPath: NSTemporaryDirectory() + "ssh-processes-\(UUID().uuidString)"))
+    }
+
+    /// Opens a tunnel through `server` to the server's own port and reads
+    /// the SSH greeting through it.
+    private func greeting(
+        _ server: LocalSSHServer, knownHosts: KnownHostsStore, log: SystemSSHProcessLog,
+        credential: SSHCredential? = nil
+    ) async throws -> String {
+        let tunnel = try await SSHTunnel.open(
+            hop: try server.hop(credential: credential, knownHosts: knownHosts), targetHost: "127.0.0.1",
+            targetPort: server.port, engine: engine(log: log))
+        defer { Task { await tunnel.close() } }
+        let line = try await readGreeting(port: tunnel.localPort)
+        await tunnel.close()
+        return line
+    }
+
+    @Test func aFirstUseRecordsTheRSAHostKeyAndLaterConnectsCheckItStrictly() async throws {
+        let server = try LocalSSHServer()
+        let store = makeIsolatedKnownHosts()
+        let log = makeLog()
+
+        #expect(try await greeting(server, knownHosts: store, log: log).hasPrefix("SSH-2.0-OpenSSH"))
+        #expect(store.storedFingerprint(host: "127.0.0.1", port: server.port) == server.hostKeyFingerprint)
+        let key = try #require(store.storedKey(host: "127.0.0.1", port: server.port))
+        #expect(key.algorithm == "ssh-rsa")
+        #expect(SystemSSHConfig.HostKeyCheck.from(store, host: "127.0.0.1", port: server.port) == .pinnedKey(key))
+
+        #expect(try await greeting(server, knownHosts: store, log: log).hasPrefix("SSH-2.0-OpenSSH"))
+        #expect(log.entries().isEmpty)
+    }
+
+    @Test func aMatchingFingerprintPinConnectsAndGainsTheFullKey() async throws {
+        let server = try LocalSSHServer()
+        let store = makeIsolatedKnownHosts()
+        _ = store.evaluate(host: "127.0.0.1", port: server.port, fingerprint: server.hostKeyFingerprint)
+
+        #expect(try await greeting(server, knownHosts: store, log: makeLog()).hasPrefix("SSH-2.0-OpenSSH"))
+        #expect(store.storedKey(host: "127.0.0.1", port: server.port)?.fingerprint == server.hostKeyFingerprint)
+    }
+
+    @Test func anotherFingerprintPinIsReportedAsAChangedKey() async throws {
+        let server = try LocalSSHServer()
+        let store = makeIsolatedKnownHosts()
+        let pinned = "SHA256:3ElirzsmfOTDvg4Zlnwa5NvYlVCWE6srOd1em9eawXE"
+        _ = store.evaluate(host: "127.0.0.1", port: server.port, fingerprint: pinned)
+
+        let error = await failure {
+            _ = try await greeting(server, knownHosts: store, log: makeLog())
+        }
+        #expect(error.map { error -> Bool in
+            guard case DriverError.sshHostKeyChanged(_, let port, let stored, let presented) = error else { return false }
+            return port == server.port && stored == pinned && presented == server.hostKeyFingerprint
+        } == true, "got \(String(describing: error))")
+        #expect(store.storedFingerprint(host: "127.0.0.1", port: server.port) == pinned)
+    }
+
+    @Test func anotherPinnedKeyIsReportedAsAChangedKey() async throws {
+        let server = try LocalSSHServer()
+        let store = makeIsolatedKnownHosts()
+        let other = SSHHostPublicKey(wireBlob: Data(SSHWire.string(Array("ssh-ed25519".utf8))
+            + SSHWire.string([UInt8](repeating: 9, count: 32))))!
+        _ = store.evaluate(host: "127.0.0.1", port: server.port, key: other)
+
+        let error = await failure {
+            _ = try await greeting(server, knownHosts: store, log: makeLog())
+        }
+        #expect(error.map { error -> Bool in
+            guard case DriverError.sshHostKeyChanged(_, _, let stored, let presented) = error else { return false }
+            return stored == other.fingerprint && presented == server.hostKeyFingerprint
+        } == true, "got \(String(describing: error))")
+    }
+
+    @Test func aKeyTheServerDoesNotAuthorizeFailsWithSSHsReason() async throws {
+        let server = try LocalSSHServer()
+        let keyPath = server.directory.appendingPathComponent("stranger").path
+        try LocalSSHServer.run("/usr/bin/ssh-keygen", ["-q", "-t", "rsa", "-b", "2048", "-N", "", "-f", keyPath])
+        guard case .decoded(let stranger) = try SSHPrivateKey.prepare(
+            fileContents: try Data(contentsOf: URL(fileURLWithPath: keyPath)), passphrase: nil)
+        else { throw SSHKeyError.malformed }
+
+        let error = await failure {
+            _ = try await greeting(
+                server, knownHosts: makeIsolatedKnownHosts(), log: makeLog(), credential: .privateKey(stranger))
+        }
+        #expect(error.map { error -> Bool in
+            guard case DriverError.connectionFailed(let message) = error else { return false }
+            return message.hasSuffix("Permission denied (publickey).")
+        } == true, "got \(String(describing: error))")
+    }
+
+    @Test func onlyAnRSAKeyIsAccepted() async throws {
+        let server = try LocalSSHServer()
+        guard case .decoded(let ed25519) = try SSHPrivateKey.prepare(
+            fileContents: try OpenSSHKeyFixtures.unencrypted("ed25519"), passphrase: nil)
+        else { throw SSHKeyError.malformed }
+        await #expect(throws: DriverError.self) {
+            _ = try await greeting(
+                server, knownHosts: makeIsolatedKnownHosts(), log: makeLog(), credential: .privateKey(ed25519))
+        }
+    }
+
+    @Test func closingEndsTheSupervisorSSHAndTheAgent() async throws {
+        let server = try LocalSSHServer()
+        let log = makeLog()
+        let tunnel = try await SSHTunnel.open(
+            hop: try server.hop(knownHosts: makeIsolatedKnownHosts()), targetHost: "127.0.0.1",
+            targetPort: server.port, engine: engine(log: log))
+        let processes = log.entries().map(\.process)
+        #expect(Set(processes.map { ($0.path as NSString).lastPathComponent })
+            == ["berrydb-ssh-supervisor", "ssh-agent", "ssh"])
+        #expect(processes.allSatisfy { $0.isRunning })
+
+        await tunnel.close()
+        #expect(!tunnel.transport.isConnected)
+        #expect(!processes.contains { $0.isRunning })
+        #expect(log.entries().isEmpty)
+    }
+
+    /// The supervisor killed outright cannot end its children; the app
+    /// does, as soon as it reaps the supervisor, and reports the tunnel
+    /// down.
+    @Test func aKilledSupervisorLeavesNoProcessBehind() async throws {
+        let server = try LocalSSHServer()
+        let log = makeLog()
+        let tunnel = try await SSHTunnel.open(
+            hop: try server.hop(knownHosts: makeIsolatedKnownHosts()), targetHost: "127.0.0.1",
+            targetPort: server.port, engine: engine(log: log))
+        let processes = log.entries().map(\.process)
+        let supervisor = try #require(processes.first { $0.path.hasSuffix("/berrydb-ssh-supervisor") })
+        let ended = DisconnectSignal()
+        tunnel.transport.onDisconnect { ended.fire() }
+
+        kill(supervisor.pid, SIGKILL)
+        for _ in 0..<250 where processes.contains { $0.isRunning } || tunnel.transport.isConnected {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!processes.contains { $0.isRunning })
+        #expect(!tunnel.transport.isConnected)
+        #expect(log.entries().isEmpty)
+        await tunnel.close()
+    }
+}

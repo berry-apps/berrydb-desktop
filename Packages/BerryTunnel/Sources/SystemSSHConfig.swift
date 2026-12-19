@@ -57,20 +57,13 @@ struct SystemSSHConfig: Equatable {
         }
     }
 
-    /// Where ssh listens for the connections it forwards to the target.
-    enum Listener: Equatable {
-        /// A Unix domain socket, created by ssh and removed by it on exit.
-        case socket(path: String)
-        /// A port on 127.0.0.1, for a socket path that would not fit in
-        /// `sun_path` (`SystemSSHPaths`).
-        case loopbackPort(Int)
-    }
-
     let host: String
     let port: Int
     let username: String
     let target: SSHForwardTarget
-    let listener: Listener
+    /// The Unix domain socket ssh listens on for the connections it
+    /// forwards to the target, created by ssh and removed by it on exit.
+    let forwardSocketPath: String
     let keepAlive: SSHKeepAlive
     let hostKeyCheck: HostKeyCheck
     let agentSocketPath: String
@@ -83,7 +76,7 @@ struct SystemSSHConfig: Equatable {
         let hostName = try Self.hostName(host)
         let user = try Self.username(username)
         let target = try Self.forwardTarget(target)
-        let listen = try Self.listenSpec(listener)
+        let listen = try Self.path(forwardSocketPath)
         guard (1...65535).contains(port) else { throw Self.refused("the SSH port \(port)") }
         let interval = keepAlive.interval.components.seconds
         guard interval >= 1, keepAlive.maxMissed >= 1 else {
@@ -173,16 +166,6 @@ struct SystemSSHConfig: Equatable {
         }
         let host = target.host.contains(":") ? "[\(target.host)]" : target.host
         return "\"\(host):\(target.port)\""
-    }
-
-    static func listenSpec(_ listener: Listener) throws -> String {
-        switch listener {
-        case .socket(let path):
-            return try Self.path(path)
-        case .loopbackPort(let port):
-            guard (1...65535).contains(port) else { throw refused("the local port \(port)") }
-            return "\"127.0.0.1:\(port)\""
-        }
     }
 
     /// An absolute path this app chose. A path with `%` or `$` would be

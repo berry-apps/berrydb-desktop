@@ -144,6 +144,14 @@ public final class SSHTunnel: Sendable {
         )
     }
 
+    /// Ends the ssh, ssh-agent and supervisor processes an earlier run of
+    /// the app started and could not end, such as when the app was killed
+    /// with its supervisor (`SystemSSHProcessLog`). Called once at launch;
+    /// it can block for a second while processes exit.
+    public static func endProcessesLeftByEarlierRuns() {
+        SystemSSHProcessLog.standard().endProcessesOfEndedRuns()
+    }
+
     public func close() async {
         try? await serverChannel.close()
         try? await socketChannel.close()
@@ -158,8 +166,8 @@ public final class SSHTunnel: Sendable {
     /// socket path holds at most 104 bytes on macOS (`sun_path` in
     /// sys/un.h), and the sandboxed app's temporary directory already takes
     /// about 70 of them.
-    static func makeSocketDirectory(in base: String = NSTemporaryDirectory()) throws -> String {
-        let name = "bt-" + UUID().uuidString.prefix(8).lowercased()
+    static func makeSocketDirectory(in base: String = NSTemporaryDirectory(), prefix: String = "bt-") throws -> String {
+        let name = prefix + UUID().uuidString.prefix(8).lowercased()
         let directory = (base as NSString).appendingPathComponent(name)
         guard mkdir(directory, 0o700) == 0 else {
             throw DriverError.connectionFailed("Could not create \(directory): \(String(cString: strerror(errno)))")
@@ -181,7 +189,8 @@ public final class SSHTunnel: Sendable {
     ) async throws -> SSHHop {
         SSHHop(
             host: ssh.host, port: ssh.port, username: ssh.username,
-            credential: try await credential(for: ssh, progress: progress), knownHosts: knownHosts)
+            credential: try await credential(for: ssh, progress: progress), knownHosts: knownHosts,
+            keepAlive: .standard)
     }
 
     /// A configured private key wins over a password.
@@ -198,8 +207,9 @@ public final class SSHTunnel: Sendable {
     }
 
     /// Reads and decodes a private key file (OpenSSH format, or PKCS#1, SEC1
-    /// or PKCS#8 PEM) entirely in this process, so no other process ever
-    /// sees the key or its passphrase. The file is read and parsed in one
+    /// or PKCS#8 PEM) entirely in this process, so the passphrase never
+    /// leaves it. Only the system SSH engine passes the decoded key on, to
+    /// ssh-agent through a pipe. The file is read and parsed in one
     /// job on `pool`, and an OpenSSH key's bcrypt KDF runs in another
     /// (`KeyDecodingPool` says why), so a key that needs no KDF never waits
     /// for one and is never refused. `progress` hears `.unlockingKey`

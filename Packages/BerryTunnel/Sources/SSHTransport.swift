@@ -1,4 +1,5 @@
 import BerryDriverKit
+import Foundation
 import NIOConcurrencyHelpers
 import NIOCore
 
@@ -29,8 +30,8 @@ struct SSHHop: Sendable {
     let username: String
     let credential: SSHCredential
     let knownHosts: KnownHostsStore
-    /// nil leaves liveness to TCP and the server, which is what every
-    /// connection does today.
+    /// nil leaves liveness to TCP and the server. Tunnels ask for
+    /// `SSHKeepAlive.standard`.
     var keepAlive: SSHKeepAlive? = nil
 }
 
@@ -115,9 +116,16 @@ final class DisconnectSignal: Sendable {
     }
 }
 
-/// Chooses the engine for a hop. Every hop runs on the Citadel engine.
+/// Chooses the engine for a hop. A hop that signs in with an RSA key runs
+/// on the system ssh when the app has its supervisor; everything else runs
+/// on the Citadel engine.
 enum SSHTransportPolicy {
-    static func engine(for hop: SSHHop) -> any SSHTransportEngine {
-        CitadelTransportEngine()
+    static func engine(
+        for hop: SSHHop, supervisor: URL? = SystemSSHEngine.bundledSupervisor()
+    ) -> any SSHTransportEngine {
+        if case .privateKey(let key) = hop.credential, case .rsa = key.material, let supervisor {
+            return SystemSSHEngine(supervisor: supervisor)
+        }
+        return CitadelTransportEngine()
     }
 }

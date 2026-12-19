@@ -1,0 +1,503 @@
+import BerryDriverKit
+import BerrySSHSupervisorCore
+import Darwin
+import Foundation
+import NIOConcurrencyHelpers
+import NIOCore
+import NIOPosix
+
+/// Connects through the `/usr/bin/ssh` that ships with macOS, which signs
+/// in with RSA keys and accepts RSA host keys.
+///
+/// ssh runs under `berrydb-ssh-supervisor`, a helper in the app bundle that
+/// the app starts in a session of its own: it starts ssh-agent, loads the
+/// key into it, runs ssh, and ends both when the app goes away. The key is
+/// decrypted in this process by the in-house decoder, and only the
+/// decrypted key leaves it, on the supervisor's standard input and from
+/// there through a pipe into ssh-agent; its passphrase never does. ssh
+/// reads the key from the agent, so no private key is written to disk.
+///
+/// ssh forwards one Unix domain socket, in a folder only this user can
+/// enter, to the target (`LocalForward`). Each channel the tunnel opens is
+/// a connection to that socket.
+struct SystemSSHEngine: SSHTransportEngine {
+    let supervisor: URL
+    var processLog: SystemSSHProcessLog = .standard()
+    /// How long ssh has to sign in and start listening.
+    var readinessTimeout: Duration = .seconds(60)
+
+    static let executableName = "berrydb-ssh-supervisor"
+
+    /// The supervisor in `Contents/Helpers` of the running app, or next to
+    /// the running executable as SwiftPM builds it, or nil when neither has
+    /// one.
+    static func bundledSupervisor(in bundle: Bundle = .main) -> URL? {
+        var candidates = [bundle.bundleURL.appendingPathComponent("Contents/Helpers/\(executableName)")]
+        if let executable = bundle.executableURL {
+            candidates.append(executable.deletingLastPathComponent().appendingPathComponent(executableName))
+        }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
+    /// How long the agent keeps the key. Signing in takes one signature;
+    /// ssh never asks the agent again on the same connection.
+    static let keyLifetimeSeconds = 120
+
+    func connect(to hop: SSHHop, forwardingTo target: SSHForwardTarget) async throws -> any SSHTransport {
+        guard case .privateKey(let key) = hop.credential, case .rsa(let components) = key.material else {
+            throw DriverError.connectionFailed("SSH: the system ssh engine signs in with an RSA key only")
+        }
+        let directory = try SSHTunnel.makeSocketDirectory(prefix: "bs-")
+        do {
+            let files = SystemSSHFiles(directory: directory)
+            // Both sockets are named in this folder, and ssh-agent can
+            // listen on nothing but a Unix domain socket, so a folder whose
+            // path leaves no room for a socket name in `sun_path` cannot be
+            // used at all; a TCP port for the forward alone would not help.
+            guard files.agentSocket.utf8.count < SystemSSHFiles.socketPathLimit,
+                  files.forwardSocket.utf8.count < SystemSSHFiles.socketPathLimit
+            else {
+                throw DriverError.connectionFailed(
+                    "SSH: the folder for the ssh sockets, \(directory), has too long a path")
+            }
+            let check = SystemSSHConfig.HostKeyCheck.from(hop.knownHosts, host: hop.host, port: hop.port)
+            let config = SystemSSHConfig(
+                host: hop.host, port: hop.port, username: hop.username, target: target,
+                forwardSocketPath: files.forwardSocket, keepAlive: hop.keepAlive ?? .standard, hostKeyCheck: check, agentSocketPath: files.agentSocket,
+                publicKeyPath: files.publicKey, knownHostsPath: files.knownHosts)
+            try files.write(config.render(), to: files.config)
+            try files.write(config.knownHosts, to: files.knownHosts)
+            try files.write("ssh-rsa \(Data(key.publicKeyBlob).base64EncodedString())\n", to: files.publicKey)
+
+            let options = SupervisorOptions(
+                configPath: files.config, alias: SystemSSHConfig.alias, agentSocketPath: files.agentSocket,
+                keyLifetimeSeconds: Self.keyLifetimeSeconds,
+                askpass: check.asks ? .init(pin: check.pinnedFingerprint, reportPath: files.presented) : nil)
+            let process = try SupervisorProcess.start(supervisor, options: options, log: processLog)
+            let keyFile = OpenSSHKeyEncoding.rsaPrivateKeyPEM(components)
+            process.send(key: keyFile)
+
+            do {
+                try await process.waitUntilListening(onSocket: files.forwardSocket, timeout: readinessTimeout)
+                if check.asks { try Self.recordHostKey(files: files, hop: hop) }
+            } catch {
+                await process.stop()
+                throw Self.connectError(error, process: process, hop: hop, check: check, files: files)
+            }
+            return SystemSSHTransport(process: process, forwardSocket: files.forwardSocket, directory: directory)
+        } catch {
+            try? FileManager.default.removeItem(atPath: directory)
+            throw error
+        }
+    }
+
+    /// Records in the store the key ssh accepted after asking. ssh writes it
+    /// to the known_hosts file under the alias (observed with OpenSSH
+    /// 10.6p1: "Permanently added 'hop0' (RSA) to the list of known
+    /// hosts"). On first use this is the trust-on-first-use record; for a
+    /// fingerprint-only pin it adds the full key, which hashes to the pin,
+    /// since ssh accepted the pin as its answer. A key that another
+    /// connection pinned differently in the meantime is refused.
+    static func recordHostKey(files: SystemSSHFiles, hop: SSHHop) throws {
+        let text = (try? String(contentsOfFile: files.knownHosts, encoding: .utf8)) ?? ""
+        let keys = text.split(separator: "\n").compactMap { line -> SSHHostPublicKey? in
+            let fields = line.split(separator: " ")
+            guard fields.count >= 3, fields[0] == SystemSSHConfig.alias,
+                  let blob = Data(base64Encoded: String(fields[2])), let key = SSHHostPublicKey(wireBlob: blob),
+                  key.algorithm == fields[1]
+            else { return nil }
+            return key
+        }
+        guard keys.count == 1, let key = keys.first else {
+            throw DriverError.connectionFailed("SSH: ssh accepted the host key but did not record it")
+        }
+        if case .mismatch(let stored) = hop.knownHosts.evaluate(host: hop.host, port: hop.port, key: key) {
+            throw DriverError.sshHostKeyChanged(
+                host: hop.host, port: hop.port, stored: stored, presented: key.fingerprint)
+        }
+    }
+
+    static func connectError(
+        _ error: any Error, process: SupervisorProcess, hop: SSHHop, check: SystemSSHConfig.HostKeyCheck,
+        files: SystemSSHFiles
+    ) -> any Error {
+        if case SupervisorProcess.Failure.timedOut = error {
+            let detail = process.standardError.split(whereSeparator: \.isNewline).last.map { ": \($0)" } ?? ""
+            return DriverError.connectionFailed("SSH: ssh did not open the tunnel in time\(detail)")
+        }
+        guard case SupervisorProcess.Failure.exited(let status) = error else { return error }
+        let reported = (try? String(contentsOfFile: files.presented, encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return SystemSSHError.driverError(
+            status: status, stderr: process.standardError, host: hop.host, port: hop.port,
+            stored: hop.knownHosts.storedFingerprint(host: hop.host, port: hop.port), askpassPresented: reported)
+    }
+}
+
+extension SSHKeepAlive {
+    /// The interval and count every tunnel asks for: a server that has not
+    /// answered for 45 seconds is taken to be gone.
+    static let standard = SSHKeepAlive(interval: .seconds(15), maxMissed: 3)
+}
+
+extension SystemSSHConfig.HostKeyCheck {
+    var pinnedFingerprint: String? {
+        if case .pinnedFingerprint(let fingerprint) = self { return fingerprint }
+        return nil
+    }
+}
+
+/// The files of one connection, in a folder only this user can enter.
+/// None holds a secret: the configuration, the server's public host key,
+/// the user's public key and the two sockets.
+struct SystemSSHFiles {
+    let directory: String
+
+    var agentSocket: String { path("a") }
+    var forwardSocket: String { path("f") }
+    var config: String { path("config") }
+    var knownHosts: String { path("known_hosts") }
+    var publicKey: String { path("id.pub") }
+    /// The fingerprint ssh showed, written by the askpass program.
+    var presented: String { path("presented") }
+
+    /// `sun_path` holds 104 bytes on macOS (sys/un.h), the terminating zero
+    /// included.
+    static let socketPathLimit = 104
+
+    private func path(_ name: String) -> String { (directory as NSString).appendingPathComponent(name) }
+
+    func write(_ text: String, to path: String) throws {
+        let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else {
+            throw DriverError.connectionFailed("SSH: cannot write \(path): \(String(cString: strerror(errno)))")
+        }
+        defer { close(descriptor) }
+        var text = text
+        let written = text.withUTF8 { bytes in Darwin.write(descriptor, bytes.baseAddress, bytes.count) }
+        guard written == text.utf8.count else {
+            throw DriverError.connectionFailed("SSH: cannot write \(path)")
+        }
+    }
+}
+
+/// A running supervisor: its standard input, which ends it when closed,
+/// and what it reports.
+final class SupervisorProcess: @unchecked Sendable {
+    enum Failure: Error {
+        /// The supervisor exited with this status, as `waitpid` reports it.
+        case exited(Int32)
+        case timedOut
+    }
+
+    let pid: pid_t
+    private let input: Int32
+    private let log: SystemSSHProcessLog
+    private let owner: ProcessIdentity?
+    private let state = NIOLockedValueBox(State())
+    private let ended = DisconnectSignal()
+    private let outputRead = DispatchGroup()
+    private let errorsRead = DispatchGroup()
+
+    private struct State {
+        var exitStatus: Int32?
+        var standardError = Data()
+        var standardOutput = Data()
+        var recorded: [ProcessIdentity] = []
+        var inputClosed = false
+    }
+
+    /// ssh's standard error is kept for the error a failed connect reports;
+    /// a long run of messages keeps only its end.
+    private static let standardErrorLimit = 64 * 1024
+
+    private init(pid: pid_t, input: Int32, log: SystemSSHProcessLog) {
+        self.pid = pid
+        self.input = input
+        self.log = log
+        self.owner = ProcessIdentity.current()
+    }
+
+    /// Starts `executable` with `options`, in a session of its own and with
+    /// only the variables it needs: a clean PATH, a shell, and the home and
+    /// temporary folders, which in the sandbox are the container's.
+    static func start(_ executable: URL, options: SupervisorOptions, log: SystemSSHProcessLog) throws
+        -> SupervisorProcess
+    {
+        let input = try Spawn.pipe()
+        let output = try Spawn.pipe()
+        let errors = try Spawn.pipe()
+        let environment = [
+            "PATH": "/usr/bin:/bin", "SHELL": "/bin/sh", "HOME": NSHomeDirectory(),
+            "TMPDIR": NSTemporaryDirectory(),
+        ]
+        let pid: pid_t
+        do {
+            pid = try Spawn.start(
+                executable.path, arguments: [executable.path] + options.arguments, environment: environment,
+                stdin: .descriptor(input.read), stdout: .descriptor(output.write), stderr: .descriptor(errors.write),
+                newSession: true)
+        } catch {
+            for descriptor in [input.read, input.write, output.read, output.write, errors.read, errors.write] {
+                close(descriptor)
+            }
+            throw DriverError.connectionFailed("SSH: \(error)")
+        }
+        close(input.read)
+        close(output.write)
+        close(errors.write)
+        // A write to a supervisor that has already exited must fail with
+        // EPIPE rather than end the app with SIGPIPE.
+        _ = fcntl(input.write, F_SETNOSIGPIPE, 1)
+
+        let process = SupervisorProcess(pid: pid, input: input.write, log: log)
+        process.record(pid)
+        process.read(output.read, until: process.outputRead) { process, data in process.received(output: data) }
+        process.read(errors.read, until: process.errorsRead) { process, data in process.received(error: data) }
+        let thread = Thread { process.reap() }
+        thread.name = "berrydb-ssh-supervisor \(pid)"
+        thread.start()
+        return process
+    }
+
+    /// Writes the key frame. The input stays open: closing it ends the
+    /// supervisor.
+    func send(key: SecretBytes) {
+        let header = KeyFrame.header(length: key.count)
+        _ = header.withUnsafeBytes { writeAll($0) } && key.withUnsafeBytes { writeAll($0) }
+    }
+
+    private func writeAll(_ bytes: UnsafeRawBufferPointer) -> Bool {
+        var offset = 0
+        while offset < bytes.count {
+            let written = Darwin.write(input, bytes.baseAddress! + offset, bytes.count - offset)
+            if written > 0 {
+                offset += written
+            } else if written < 0 && errno == EINTR {
+                continue
+            } else {
+                return false
+            }
+        }
+        return true
+    }
+
+    var exitStatus: Int32? { state.withLockedValue { $0.exitStatus } }
+    var standardError: String { state.withLockedValue { String(decoding: $0.standardError, as: UTF8.self) } }
+
+    func onExit(_ handler: @escaping @Sendable () -> Void) { ended.observe(handler) }
+
+    /// Polls until ssh's socket accepts a connection, the supervisor exits
+    /// or `timeout` passes. The probe is a real connection: ssh opens a
+    /// channel to the target for it, which the target sees open and close
+    /// without data.
+    func waitUntilListening(onSocket path: String, timeout: Duration) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            if let status = exitStatus { throw Failure.exited(status) }
+            if Self.accepts(path) { return }
+            guard ContinuousClock.now < deadline else { throw Failure.timedOut }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    private static func accepts(_ path: String) -> Bool {
+        let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return false }
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+        return withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
+            }
+        }
+    }
+
+    /// Closes the supervisor's input, which makes it end ssh and the agent
+    /// and exit, and waits for that. A supervisor still running after five
+    /// seconds gets SIGTERM, and SIGKILL two seconds later; it is the
+    /// leader of its own process group, so the signal reaches ssh and the
+    /// agent too.
+    func stop() async {
+        let alreadyClosed = state.withLockedValue { state -> Bool in
+            defer { state.inputClosed = true }
+            return state.inputClosed
+        }
+        if !alreadyClosed { close(input) }
+        for (wait, signal) in [(5000, SIGTERM), (2000, SIGKILL)] {
+            for _ in 0..<(wait / 20) where exitStatus == nil {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            guard exitStatus == nil else { break }
+            kill(-pid, signal)
+        }
+        while exitStatus == nil { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    // MARK: Reading and reaping
+
+    /// Reads `descriptor` on a thread of its own until end of file, which
+    /// comes once every process holding the pipe's other end has exited.
+    /// The supervisor alone holds its standard output; ssh and the agent
+    /// share its standard error.
+    private func read(
+        _ descriptor: Int32, until done: DispatchGroup, _ handle: @escaping @Sendable (SupervisorProcess, Data) -> Void
+    ) {
+        done.enter()
+        let thread = Thread { [self] in
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let count = Darwin.read(descriptor, &buffer, buffer.count)
+                if count > 0 {
+                    handle(self, Data(buffer[0..<count]))
+                } else if count < 0 && errno == EINTR {
+                    continue
+                } else {
+                    break
+                }
+            }
+            close(descriptor)
+            done.leave()
+        }
+        thread.name = "berrydb-ssh-supervisor output"
+        thread.start()
+    }
+
+    private func received(output data: Data) {
+        let reports = state.withLockedValue { state -> [ChildReport] in
+            state.standardOutput += data
+            guard let last = state.standardOutput.lastIndex(of: UInt8(ascii: "\n")) else { return [] }
+            let complete = state.standardOutput[...last]
+            state.standardOutput = Data(state.standardOutput[(last + 1)...])
+            return String(decoding: complete, as: UTF8.self).split(separator: "\n").compactMap(ChildReport.init(line:))
+        }
+        for report in reports { record(report.pid) }
+    }
+
+    private func received(error data: Data) {
+        state.withLockedValue { state in
+            state.standardError += data
+            if state.standardError.count > Self.standardErrorLimit {
+                state.standardError = Data(state.standardError.suffix(Self.standardErrorLimit))
+            }
+        }
+        tunnelTrace("ssh: \(String(decoding: data, as: UTF8.self))")
+    }
+
+    /// Adds `pid` to the process log, so a later launch can end it if this
+    /// run cannot.
+    private func record(_ pid: pid_t) {
+        guard let owner, let identity = ProcessIdentity.of(pid: pid) else { return }
+        state.withLockedValue { $0.recorded.append(identity) }
+        log.add(identity, owner: owner)
+    }
+
+    /// Runs on its own thread: `waitpid` blocks until the supervisor exits.
+    /// The supervisor ends its children before it exits, so they leave the
+    /// log with it.
+    private func reap() {
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+        // Every PID the supervisor reported is read before its survivors are
+        // looked for.
+        outputRead.wait()
+        let recorded = state.withLockedValue { $0.recorded }
+        // ssh and the agent outlive a supervisor killed with SIGKILL. They
+        // are this run's own processes, checked by start time and path, so
+        // they are ended here rather than at the next launch.
+        let survivors = recorded.filter { $0.pid != pid && $0.isRunning }
+        for survivor in survivors { kill(survivor.pid, SIGTERM) }
+        for _ in 0..<50 where survivors.contains(where: \.isRunning) { usleep(20_000) }
+        for survivor in survivors where survivor.isRunning { kill(survivor.pid, SIGKILL) }
+        // The exit is reported once ssh's last words are read, so the error
+        // of a failed connect can quote them.
+        _ = errorsRead.wait(timeout: .now() + 2)
+        state.withLockedValue { $0.exitStatus = status }
+        log.remove(recorded)
+        ended.fire()
+    }
+
+    /// The input stays open until `stop` or release, never closed when the
+    /// supervisor exits on its own: `send` could otherwise write the key to
+    /// a descriptor number the process has since reused.
+    deinit {
+        if !state.withLockedValue({ $0.inputClosed }) { close(input) }
+    }
+}
+
+final class SystemSSHTransport: SSHTransport {
+    private let process: SupervisorProcess
+    private let forwardSocket: String
+    private let directory: String
+
+    init(process: SupervisorProcess, forwardSocket: String, directory: String) {
+        self.process = process
+        self.forwardSocket = forwardSocket
+        self.directory = directory
+    }
+
+    var isConnected: Bool { process.exitStatus == nil }
+
+    /// Fires when the supervisor exits, which it does when ssh exits: the
+    /// server or the network ending the connection, missed keepalives, or
+    /// `close()`.
+    func onDisconnect(_ handler: @escaping @Sendable () -> Void) {
+        process.onExit(handler)
+    }
+
+    func openChannel(initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws {
+        let bootstrap = ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .channelInitializer(initializer)
+        _ = try await bootstrap.connect(unixDomainSocketPath: forwardSocket).get()
+    }
+
+    func close() async {
+        await process.stop()
+        try? FileManager.default.removeItem(atPath: directory)
+    }
+}
+
+/// The `DriverError` for a supervisor that exited before ssh was ready,
+/// read from its exit status and ssh's standard error.
+enum SystemSSHError {
+    /// `askpassPresented` is the fingerprint the askpass program saw, for
+    /// a host checked by fingerprint, where ssh itself prints none.
+    static func driverError(
+        status: Int32, stderr: String, host: String, port: Int, stored: String?, askpassPresented: String?
+    ) -> DriverError {
+        if stderr.contains("Host key verification failed.") {
+            if let stored, let presented = presentedFingerprint(in: stderr) ?? askpassPresented, presented != stored {
+                return .sshHostKeyChanged(host: host, port: port, stored: stored, presented: presented)
+            }
+            return .connectionFailed("SSH: host key verification failed for \(host):\(port)")
+        }
+        let prefix = SystemSSHEngine.executableName + ": "
+        let lines = stderr.split(whereSeparator: \.isNewline)
+            .map { $0.hasPrefix(prefix) ? $0.dropFirst(prefix.count) : $0 }
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        if let last = lines.last { return .connectionFailed("SSH: \(last)") }
+        let exit = status & 0x7f == 0 ? "status \((status >> 8) & 0xff)" : "signal \(status & 0x7f)"
+        return .connectionFailed("SSH: ssh exited with \(exit)")
+    }
+
+    /// The fingerprint in ssh's changed-key warning, which ends with "The
+    /// fingerprint for the RSA key sent by the remote host is" and the
+    /// fingerprint on the next line, followed by a full stop (OpenSSH
+    /// 10.6p1, `warn_changed_key()` in sshconnect.c). Only that one line is
+    /// read, and only a SHA-256 fingerprint is taken.
+    static func presentedFingerprint(in stderr: String) -> String? {
+        let lines = stderr.split(whereSeparator: \.isNewline)
+        guard let index = lines.firstIndex(where: {
+            $0.hasPrefix("The fingerprint for the ") && $0.hasSuffix(" key sent by the remote host is")
+        }), index + 1 < lines.count else { return nil }
+        var candidate = lines[index + 1]
+        if candidate.hasSuffix(".") { candidate = candidate.dropLast() }
+        return Askpass.isSHA256Fingerprint(candidate) ? String(candidate) : nil
+    }
+}
