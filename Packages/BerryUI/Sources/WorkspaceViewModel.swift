@@ -349,7 +349,22 @@ public final class WorkspaceViewModel {
         }
     }
     public private(set) var errorMessage: String?
-    public private(set) var isConnecting = false
+    public private(set) var isConnecting = false {
+        didSet {
+            if !isConnecting { isUnlockingSSHKey = false }
+        }
+    }
+    /// The SSH tunnel of the attempt in progress is deriving its private
+    /// key's passphrase, which takes a second or more (`SSHTunnelProgress`).
+    public private(set) var isUnlockingSSHKey = false
+    /// Counts `beginConnect` calls, so a progress report that arrives after
+    /// its attempt ended is recognised.
+    private var connectAttempt = 0
+
+    /// What the view shows while `isConnecting`.
+    public var connectingStatus: String {
+        isUnlockingSSHKey ? L("Unlocking the SSH key…") : L("Connecting…")
+    }
 
     /// License tier gating: when false, the Database
     /// Intelligence layer (DSG harvest, analyzers, Graph Explorer) stays off.
@@ -1098,9 +1113,26 @@ public final class WorkspaceViewModel {
     public func beginConnect() -> Bool {
         guard !isConnecting else { return false }
         isConnecting = true
+        connectAttempt += 1
         errorMessage = nil
         fileChoiceRequest = nil
         return true
+    }
+
+    /// Receives the SSH tunnel's progress for the connection attempt in
+    /// progress. The tunnel reports from its own task, and the hop to the
+    /// main actor can land after the attempt ended or another began, so a
+    /// report applies only while the attempt that made the handler lasts.
+    func sshProgressHandler() -> @Sendable (SSHTunnelProgress) -> Void {
+        let attempt = connectAttempt
+        return { [weak self] progress in
+            Task { @MainActor [weak self] in
+                guard let self, self.isConnecting, self.connectAttempt == attempt else { return }
+                switch progress {
+                case .unlockingKey: self.isUnlockingSSHKey = true
+                }
+            }
+        }
     }
 
     /// `alreadyBegun`: true when the caller already called `beginConnect()`
@@ -1233,7 +1265,7 @@ public final class WorkspaceViewModel {
             }
             let newSession = try await ConnectionManager.shared.open(
                 config, profileID: profileID, isProduction: isProduction,
-                recordHistory: recordHistory
+                recordHistory: recordHistory, progress: sshProgressHandler()
             )
             session = newSession
             graphSession = newSession
@@ -3572,7 +3604,8 @@ public final class WorkspaceViewModel {
             throw DataSourceError.connectionFailed("Missing host")
         }
         let targetPort = config.port ?? (config.driver == .qdrant ? 6333 : config.driver == .elasticsearch ? 9200 : 27017)
-        let tunnel = try await SSHTunnel.open(ssh, targetHost: targetHost, targetPort: targetPort)
+        let tunnel = try await SSHTunnel.open(
+            ssh, targetHost: targetHost, targetPort: targetPort, progress: sshProgressHandler())
         return (config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort, socketPath: tunnel.localSocketPath), tunnel)
     }
 
@@ -3669,7 +3702,8 @@ public final class WorkspaceViewModel {
             throw DataSourceError.connectionFailed("Missing host")
         }
         let targetPort = config.port ?? 6379
-        let tunnel = try await SSHTunnel.open(ssh, targetHost: targetHost, targetPort: targetPort)
+        let tunnel = try await SSHTunnel.open(
+            ssh, targetHost: targetHost, targetPort: targetPort, progress: sshProgressHandler())
         return (config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort, socketPath: tunnel.localSocketPath), tunnel)
     }
 

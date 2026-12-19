@@ -38,6 +38,7 @@
 "No connection" = "No connection";
 "Create a connection (⇧⌘N) or open a SQLite file (⌘O)" = "Create a connection (⇧⌘N) or open a SQLite file (⌘O)";
 "Connecting…" = "Connecting…";
+"Unlocking the SSH key…" = "Unlocking the SSH key…";
 "Loading…" = "Loading…";
 "%lld rows" = "%lld rows";
 "Cancelled — kept %lld received rows" = "Cancelled — kept %lld received rows";

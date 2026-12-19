@@ -38,6 +38,7 @@
 "No connection" = "Chưa có kết nối";
 "Create a connection (⇧⌘N) or open a SQLite file (⌘O)" = "Tạo kết nối mới (⇧⌘N) hoặc mở file SQLite (⌘O)";
 "Connecting…" = "Đang kết nối…";
+"Unlocking the SSH key…" = "Đang mở khóa SSH…";
 "Loading…" = "Đang tải…";
 "%lld rows" = "%lld dòng";
 "Cancelled — kept %lld received rows" = "Đã hủy — giữ %lld dòng đã nhận";

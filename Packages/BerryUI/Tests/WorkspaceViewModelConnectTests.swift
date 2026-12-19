@@ -1,4 +1,5 @@
 import BerryStore
+import BerryTunnel
 import Foundation
 import Testing
 
@@ -50,5 +51,49 @@ struct WorkspaceViewModelConnectTests {
         // Bailed out immediately (guard failed) — never reached the point of
         // setting an error for the unregistered driver.
         #expect(vm.errorMessage == nil)
+    }
+
+    // MARK: Connection status
+
+    /// Lets the main-actor hop of a progress handler run.
+    private func settle(until condition: () -> Bool = { false }) async {
+        for _ in 0..<100 where !condition() {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    @Test func aSlowKeyUnlockIsShownWhileConnecting() async throws {
+        let vm = try makeViewModel()
+        #expect(vm.connectingStatus == L("Connecting…"))
+        #expect(vm.beginConnect())
+        vm.sshProgressHandler()(.unlockingKey)
+        await settle { vm.isUnlockingSSHKey }
+        #expect(vm.isUnlockingSSHKey)
+        #expect(vm.connectingStatus == L("Unlocking the SSH key…"))
+
+        // The attempt ends; the status goes with it.
+        await vm.connect(profile: ConnectionProfile(driverID: "not-a-real-driver", name: "x"), alreadyBegun: true)
+        #expect(!vm.isConnecting)
+        #expect(!vm.isUnlockingSSHKey)
+        #expect(vm.connectingStatus == L("Connecting…"))
+    }
+
+    /// The tunnel reports from another thread, so a report can reach the
+    /// main actor after its attempt ended or a new one began.
+    @Test func aLateReportFromAnEarlierAttemptIsIgnored() async throws {
+        let vm = try makeViewModel()
+        #expect(vm.beginConnect())
+        let earlier = vm.sshProgressHandler()
+        await vm.connect(profile: ConnectionProfile(driverID: "not-a-real-driver", name: "x"), alreadyBegun: true)
+
+        earlier(.unlockingKey)
+        await settle()
+        #expect(!vm.isUnlockingSSHKey)
+
+        #expect(vm.beginConnect())
+        earlier(.unlockingKey)
+        await settle()
+        #expect(!vm.isUnlockingSSHKey)
+        #expect(vm.connectingStatus == L("Connecting…"))
     }
 }
