@@ -168,11 +168,15 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
     /// server's greeting or the login after it (`MySQLConnection.connect`).
     /// A full test run once waited over an hour in a connect to MariaDB
     /// while the server listed no session for it and every event loop was
-    /// idle. Ten seconds is the default per-attempt connect timeout of
-    /// SwiftNIO's `ClientBootstrap` (swift-nio 2.101.3) and the limit the
-    /// Redis and MongoDB drivers set on their own connects; it stays under
+    /// idle. Ten seconds is the bound the MongoDB driver sets on its
+    /// connect and TLS handshake and the Redis driver on its first ping, so
+    /// every driver gives up on a silent server alike, and it stays under
     /// the 15 seconds the read-only pool allows for a connect and its setup
-    /// together.
+    /// together. It equals the per-attempt TCP connect timeout of SwiftNIO's
+    /// `ClientBootstrap` (swift-nio 2.101.3), so for a host that never
+    /// answers the TCP connect either SwiftNIO's `ChannelError.connectTimeout`
+    /// or this deadline may come first. Both reach the caller as
+    /// `connectionFailed`.
     static let connectTimeout: Duration = .seconds(10)
 
     /// Connects, logs in and checks TLS, failing with `connectionFailed`
@@ -193,7 +197,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
     /// the channel inside `MySQLConnection.connect` and hands it out only
     /// with a finished connection, so its socket stays open until the
     /// server closes it.
-    static func makeRawConnection(
+    private static func makeRawConnection(
         _ config: ConnectionConfig, within limit: Duration = connectTimeout
     ) async throws -> MySQLConnection {
         let endpoint = try endpoint(for: config)
@@ -241,8 +245,14 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
                 .flatMap { connection in Self.requireTLS(on: connection, config: config) }
                 .whenComplete { result in
                     if !answer.give(result), case .success(let late) = result {
-                        // MySQLConnection asserts on deinit that its channel is closed.
-                        _ = late.close()
+                        // MySQLConnection asserts on deinit that its channel
+                        // is closed, and over TLS the channel stays open
+                        // after `close()` returns: swift-nio-ssl 2.37.2's
+                        // `NIOSSLHandler` sends close_notify and closes the
+                        // channel only on the server's reply or its own
+                        // shutdown timeout. The callback keeps the
+                        // connection alive until then.
+                        late.close().whenComplete { _ in withExtendedLifetime(late) {} }
                     }
                 }
                 let (seconds, attoseconds) = limit.components
@@ -274,7 +284,6 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
 
         /// False when another answer came first; a connection in `result`
         /// then stays the giver's to close.
-        @discardableResult
         func give(_ result: Result<MySQLConnection, any Error>) -> Bool {
             let waiting: CheckedContinuation<MySQLConnection, any Error>? = lock.withLock {
                 defer { continuation = nil }

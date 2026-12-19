@@ -93,6 +93,8 @@ public final class MySQLLoginStubServer: Sendable {
     /// only queued commands), so closing a connection whose client still
     /// waits for the greeting would drop that connect's promise unfulfilled,
     /// which SwiftNIO stops on in debug builds (`EventLoopFuture.deinit`).
+    /// Close accepted connections here too once a MySQLNIO release fails
+    /// the connect when its connection closes during the handshake.
     public func stop() async {
         try? await channel.close()
     }

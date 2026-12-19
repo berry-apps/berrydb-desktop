@@ -81,12 +81,12 @@ public actor ReadOnlyConnections {
     /// 1.33.0's `connectTimeout` covers the socket alone
     /// (https://github.com/vapor/postgres-nio/blob/1.33.0/Sources/PostgresNIO/Connection/PostgresConnection%2BConfiguration.swift).
     /// The MySQL driver bounds its whole connect by
-    /// `MySQLDriverConnection.connectTimeout`, 10 seconds, since MySQLNIO
-    /// sets no bound on its handshake (verified in 1.10.0's
-    /// `MySQLConnection.connect`). The setup's statements have none. An
-    /// SSH tunnel whose local listener accepts while its channel never opens
-    /// leaves the driver waiting for a greeting that never comes, and
-    /// PgBouncer with no free server holds the setup's BEGIN for
+    /// `MySQLDriverConnection.connectTimeout`, since MySQLNIO sets no bound
+    /// on its handshake (verified in 1.10.0's `MySQLConnection.connect`).
+    /// The setup's statements have none. An SSH tunnel whose local listener
+    /// accepts while its channel never opens leaves PostgresNIO waiting for
+    /// the server's answer to its startup message, and PgBouncer with no
+    /// free server holds the setup's BEGIN for
     /// `query_wait_timeout`, 120 seconds by default
     /// (https://www.pgbouncer.org/config.html#query_wait_timeout).
     static let openTimeout: Duration = .seconds(15)

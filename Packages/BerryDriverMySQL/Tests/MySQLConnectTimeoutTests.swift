@@ -14,10 +14,12 @@ import Testing
 struct MySQLConnectTimeoutTests {
     private static let deadline = Duration.milliseconds(300)
 
-    private func connect(_ server: MySQLLoginStubServer) async throws -> Result<Void, Error> {
+    private func connect(
+        _ server: MySQLLoginStubServer, mode: TLSMode = .disable, caPath: String? = nil
+    ) async throws -> Result<Void, Error> {
         let config = ConnectionConfig(
             driver: .mysql, name: "mysql", host: "127.0.0.1", port: server.port,
-            username: "berry", password: "secret", database: "berry", tlsMode: .disable
+            username: "berry", password: "secret", database: "berry", tlsMode: mode, caCertPath: caPath
         )
         // `hangLimit`, not a few seconds: `Deadline.swift` says why shorter
         // waits expired on CI. The message names the limit that ended the
@@ -61,6 +63,30 @@ struct MySQLConnectTimeoutTests {
     func lateConnectionIsClosed() async throws {
         let server = try await MySQLLoginStubServer(greeting: .after(.seconds(2)))
         let outcome = try await connect(server)
+        expectTimedOut(outcome)
+        do {
+            try await server.nextLogin()
+            try await server.nextDisconnect()
+        } catch {
+            await server.stop()
+            throw error
+        }
+        await server.stop()
+    }
+
+    /// Over TLS the late connection's close waits for the server's
+    /// close_notify, so the channel is still open when the close call
+    /// returns. MySQLNIO asserts on deinit that its channel is closed, so
+    /// the connection must outlive its close, or a debug build stops.
+    @Test("A TLS connect that completes after the deadline closes its connection")
+    func lateTLSConnectionIsClosed() async throws {
+        let ca = try TestCertificateAuthority()
+        defer { ca.remove() }
+        let leaf = try ca.issue("server", subjectAltName: "IP:127.0.0.1")
+        let server = try await MySQLLoginStubServer(
+            certPath: leaf.certPath, keyPath: leaf.keyPath, greeting: .after(.seconds(2))
+        )
+        let outcome = try await connect(server, mode: .require, caPath: ca.caPath)
         expectTimedOut(outcome)
         do {
             try await server.nextLogin()
