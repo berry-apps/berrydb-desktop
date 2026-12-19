@@ -365,7 +365,7 @@ public struct SQLServerIntrospector: Introspector {
 
         func schemaName(of ref: TableRef) -> String { ref.database ?? "dbo" }
         let predicates = refs.map {
-            "(s.name = \(unicodeLiteral(schemaName(of: $0))) AND o.name = \(unicodeLiteral($0.name)))"
+            "(s.name = \(dialect.stringLiteral(schemaName(of: $0))) AND o.name = \(dialect.stringLiteral($0.name)))"
         }
         let idRows = try await connection.queryAll(
             """
@@ -466,19 +466,7 @@ public struct SQLServerIntrospector: Introspector {
             return "\(column) NOT IN ('sys', 'INFORMATION_SCHEMA')"
         case .schemas(let names):
             guard !names.isEmpty else { return "1 = 0" }
-            return "\(column) IN (" + names.map(unicodeLiteral).joined(separator: ", ") + ")"
+            return "\(column) IN (" + names.map(dialect.stringLiteral).joined(separator: ", ") + ")"
         }
-    }
-
-    /// A string literal of Unicode type. Without the `N`, the server reads the
-    /// literal in the code page of the database's collation, and a name with a
-    /// character outside it no longer matches the stored one. Verified against
-    /// SQL Server 2022 (mcr.microsoft.com/mssql/server:2022-latest, collation
-    /// `SQL_Latin1_General_CP1_CI_AS`): a schema name with Vietnamese letters
-    /// written as a plain literal reads back with question marks in place of
-    /// some of them and equals no schema name, while the `N` form finds the
-    /// schema.
-    private func unicodeLiteral(_ value: String) -> String {
-        "N" + dialect.stringLiteral(value)
     }
 }

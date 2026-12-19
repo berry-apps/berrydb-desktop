@@ -48,6 +48,22 @@ actor SQLServerRuntime {
         cfreetds_dbsetluser(login, username)
         cfreetds_dbsetlpwd(login, password)
         cfreetds_dbsetlapp(login, appName)
+        // The driver hands `dbcmd` Swift strings as UTF-8 and decodes every
+        // character column as UTF-8, so FreeTDS must convert between the
+        // server and UTF-8. Without a client charset FreeTDS converts to and
+        // from ISO-8859-1 (https://www.freetds.org/userguide/freetdsconf.html):
+        // observed against SQL Server 2022, each byte of a UTF-8 sequence
+        // reached an NVARCHAR column as its own UTF-16 code unit. A charset set
+        // on the login takes precedence over freetds.conf and the environment
+        // (`tds_read_config_info` in FreeTDS 1.6.5 `src/tds/config.c` applies
+        // the login last). FreeTDS 1.6.5 sends UTF-16 rather than UCS-2 unless
+        // configured otherwise (`tds_alloc_login` in `src/tds/mem.c` sets
+        // `use_utf16`), so characters outside the Basic Multilingual Plane
+        // convert too. A failure here would bring the ISO-8859-1 conversion
+        // back, so it fails the connection instead.
+        guard cfreetds_dbsetlcharset(login, "UTF-8") == SUCCEED else {
+            throw DriverError.connectionFailed("FreeTDS could not set the client charset to UTF-8")
+        }
 
         SQLServerErrorBox.shared.clearMostRecent()
         guard let dbproc = dbopen(login, "\(host):\(port)") else {
