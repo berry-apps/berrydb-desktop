@@ -91,7 +91,7 @@ private final class NonScrollingWKWebView: WKWebView {
     }
 }
 
-private struct MermaidWebView: NSViewRepresentable {
+struct MermaidWebView: NSViewRepresentable {
     let source: String
     let isDark: Bool
     @Binding var height: CGFloat
@@ -120,6 +120,8 @@ private struct MermaidWebView: NSViewRepresentable {
             ? WKWebView(frame: .zero, configuration: config)
             : NonScrollingWKWebView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground") // sit on the SwiftUI surface
+        webView.navigationDelegate = context.coordinator
+        context.coordinator.openURL = context.environment.openURL
         render(webView, context: context)
         return webView
     }
@@ -129,6 +131,7 @@ private struct MermaidWebView: NSViewRepresentable {
         // is a fresh closure each time `MermaidTabView.body` re-evaluates,
         // and the coordinator is otherwise only built once per view identity.
         context.coordinator.onZoomChanged = onZoomChanged
+        context.coordinator.openURL = context.environment.openURL
         guard context.coordinator.lastSource != source || context.coordinator.lastDark != isDark else {
             guard zoomable, context.coordinator.lastZoom != zoom else { return }
             context.coordinator.lastZoom = zoom
@@ -148,7 +151,8 @@ private struct MermaidWebView: NSViewRepresentable {
         context.coordinator.lastDark = isDark
         context.coordinator.lastZoom = zoom
         context.coordinator.onZoomChanged = onZoomChanged
-        webView.loadHTMLString(Self.html(source: source, isDark: isDark, zoomable: zoomable, zoom: zoom), baseURL: nil)
+        let html = Self.html(source: source, isDark: isDark, zoomable: zoomable, zoom: zoom, nonce: Self.makeNonce())
+        webView.loadHTMLString(html, baseURL: nil)
     }
 
     /// mermaid.min.js read once and reused; empty if the resource is missing.
@@ -164,7 +168,47 @@ private struct MermaidWebView: NSViewRepresentable {
             .replacingOccurrences(of: ">", with: "&gt;")
     }
 
-    private static func html(source: String, isDark: Bool, zoomable: Bool, zoom: Double) -> String {
+    /// A fresh value for every page, so diagram source written before the
+    /// page was built cannot carry a script tag that matches it. 16 bytes
+    /// from `SystemRandomNumberGenerator`, which Swift documents as
+    /// cryptographically secure on Apple platforms (it reads
+    /// `arc4random_buf`), and cannot fail the way `SecRandomCopyBytes` can.
+    static func makeNonce() -> String {
+        var generator = SystemRandomNumberGenerator()
+        let bytes = (0..<16).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
+        return Data(bytes).base64EncodedString()
+    }
+
+    /// The page may run only its own two scripts, the ones carrying `nonce`.
+    /// Everything else stays inside the page: no remote image, font, style
+    /// sheet, frame or fetch, and no inline event handler. The Mermaid 11
+    /// documentation describes strict mode as encoding HTML tags in labels
+    /// (https://github.com/mermaid-js/mermaid/blob/mermaid%4011.17.2/packages/mermaid/src/docs/config/usage.md#securitylevel),
+    /// yet a label `<img>` with a remote `src` stays an element (observed
+    /// with 10.9.3 and 11.17.2); it would load as soon as the diagram
+    /// renders and could carry data out in its URL. Upstream tracks this in
+    /// https://github.com/mermaid-js/mermaid/issues/7645, where a maintainer
+    /// lists label `<img>` and `<a>`, CSS `url()` and `click` links among the
+    /// ways a diagram reaches the network and names a content security policy
+    /// as the only way to block them all. That issue closed with the Mermaid
+    /// 13 threat model, which counts external requests under strict mode as
+    /// not a vulnerability and documents only the new `stricter` level as
+    /// refusing external URLs
+    /// (https://github.com/mermaid-js/mermaid/blob/mermaid%4013.0.0/packages/docs/community/security.md#threat-model).
+    /// Under strict mode, blocking them is therefore the host page's job, and
+    /// this policy stays under `stricter` too, as a second layer. Inline
+    /// styles stay allowed because Mermaid writes a `<style>` element and
+    /// `style` attributes into every SVG. Images and fonts, `data:` URLs
+    /// included, need no exception: every diagram type in
+    /// MermaidRenderingTests renders under this policy without a violation.
+    /// `form-action` and `base-uri` are listed because `default-src` does not
+    /// cover them.
+    static func contentSecurityPolicy(nonce: String) -> String {
+        "default-src 'none'; script-src 'nonce-\(nonce)'; style-src 'unsafe-inline'; "
+            + "form-action 'none'; base-uri 'none'"
+    }
+
+    static func html(source: String, isDark: Bool, zoomable: Bool, zoom: Double, nonce: String) -> String {
  // the tab preview pans by dragging the diagram itself instead
         // of scrolling the page — overflow stays hidden (no scrollbar
         // chrome) in both modes, and `.mermaid` is absolutely centered so
@@ -253,15 +297,25 @@ private struct MermaidWebView: NSViewRepresentable {
                 if (el) el.style.transform = 'scale(' + z + ')';
               };
             """
-        // Runs once, right after the SVG is rendered at its native size
-        // (`svgStyle` above), before any zoom is applied — so this measures
-        // real content size, not an already-scaled one. Only ever zooms OUT
-        // to fit a large diagram; a diagram smaller than the viewport keeps
-        // the caller-provided initial `zoom` (typically 100%) instead of
-        // being force-enlarged.
+        // Runs once, right after the SVG is rendered, before any zoom is
+        // applied. It first pins the SVG to its native size: Mermaid emits
+        // `width="100%"`, which inside the absolutely positioned `.mermaid`
+        // resolves against a shrink-to-fit box and came out at about half
+        // the pane whatever the diagram's size (observed with Mermaid
+        // 10.9.3 and 11.17.2), so a wide diagram was squeezed and never
+        // measured as too wide. The viewBox is the size Mermaid laid the
+        // diagram out at. Then it only ever zooms OUT to fit a large
+        // diagram; a diagram smaller than the viewport keeps the
+        // caller-provided initial `zoom` (typically 100%) instead of being
+        // force-enlarged.
         let fitToWindowScript = zoomable ? """
             {
               const svg = el.querySelector('svg');
+              const box = svg && svg.viewBox && svg.viewBox.baseVal;
+              if (box && box.width > 0 && box.height > 0) {
+                svg.setAttribute('width', box.width);
+                svg.setAttribute('height', box.height);
+              }
               if (svg) {
                 const rect = svg.getBoundingClientRect();
                 if (rect.width > 0 && rect.height > 0) {
@@ -271,10 +325,14 @@ private struct MermaidWebView: NSViewRepresentable {
               }
             }
             """ : ""
-        // securityLevel:strict — the diagram source comes from the model, so no
-        // click handlers / raw HTML in labels.
+        // The diagram source comes from model output. securityLevel "strict"
+        // turns off click callbacks and sanitizes labels; what sanitizing
+        // keeps is held in by the content security policy above and by the
+        // navigation policy in `Coordinator`.
         return """
-        <!DOCTYPE html><html><head><meta charset="utf-8">
+        <!DOCTYPE html><html><head>
+        <meta http-equiv="Content-Security-Policy" content="\(contentSecurityPolicy(nonce: nonce))">
+        <meta charset="utf-8">
         <style>
           html,body { margin:0; padding:8px; background:transparent;
                       \(bodyStyle)
@@ -283,10 +341,10 @@ private struct MermaidWebView: NSViewRepresentable {
           \(svgStyle)
           .err { color:#e5534b; font:12px/1.4 ui-monospace,monospace; white-space:pre-wrap; }
         </style>
-        <script>\(mermaidJS)</script>
+        <script nonce="\(nonce)">\(mermaidJS)</script>
         </head><body>
         <div class="mermaid">\(htmlEscape(source))</div>
-        <script>
+        <script nonce="\(nonce)">
           let zoomLevel = \(zoom);
           const el = document.querySelector('.mermaid');
           \(interactionScript)
@@ -303,7 +361,15 @@ private struct MermaidWebView: NSViewRepresentable {
           mermaid.initialize({ startOnLoad:false, theme:"\(isDark ? "dark" : "default")", securityLevel:"strict" });
           (async () => {
             try { await mermaid.run(); }
-            catch (e) { document.body.innerHTML = '<div class="err">'+ ((e && e.message) || e) +'</div>'; }
+            catch (e) {
+              // A parse error message quotes the diagram source around the
+              // failure point, so it is set as text: as HTML, a tag in the
+              // source would become part of the page.
+              const err = document.createElement('div');
+              err.className = 'err';
+              err.textContent = (e && e.message) || String(e);
+              document.body.replaceChildren(err);
+            }
             \(fitToWindowScript)
             if (window.mermaidSetZoom) window.mermaidSetZoom(zoomLevel);
             reportHeight();
@@ -313,12 +379,62 @@ private struct MermaidWebView: NSViewRepresentable {
         """
     }
 
-    final class Coordinator: NSObject, WKScriptMessageHandler {
+    enum NavigationDecision: Equatable {
+        case allow
+        case cancel
+        case openExternally(URL)
+    }
+
+    /// The web view only ever shows the page `render` loads, which
+    /// `loadHTMLString(_:baseURL: nil)` presents as a main-frame navigation
+    /// of type `.other` to `about:blank` (observed in WKWebView). Strict mode
+    /// keeps a working `<a href>` in a label (observed with Mermaid 10.9.3
+    /// and 11.17.2); followed in place, it would replace the diagram with a
+    /// remote page inside the app's window, and that page could post to the
+    /// view's message handlers. A clicked http or https link opens through
+    /// `openURL` instead, as links in the chat transcript do; any other
+    /// scheme could launch another application, so it is dropped. Upstream
+    /// lists label links in https://github.com/mermaid-js/mermaid/issues/7645,
+    /// and the Mermaid 13 documentation describes strict mode as allowing
+    /// `http:`, `https:`, `mailto:` and relative links
+    /// (https://github.com/mermaid-js/mermaid/blob/mermaid%4013.0.0/packages/docs/config/usage.md#validation-errors--security).
+    /// Upstream treats this as intended, not as a bug awaiting a fix, so this
+    /// policy stays on every release.
+    static func navigationDecision(type: WKNavigationType, url: URL?, isMainFrame: Bool) -> NavigationDecision {
+        guard let url else { return .cancel }
+        if type == .other, isMainFrame, url.absoluteString == "about:blank" { return .allow }
+        if type == .linkActivated, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            return .openExternally(url)
+        }
+        return .cancel
+    }
+
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let height: Binding<CGFloat>
         var lastSource = ""
         var lastDark = false
         var lastZoom: Double = 1
         var onZoomChanged: ((Double) -> Void)?
+        var openURL: OpenURLAction?
+
+        func webView(
+            _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+        ) {
+            let decision = MermaidWebView.navigationDecision(
+                type: navigationAction.navigationType, url: navigationAction.request.url,
+                isMainFrame: navigationAction.targetFrame?.isMainFrame ?? false
+            )
+            switch decision {
+            case .allow:
+                decisionHandler(.allow)
+            case .cancel:
+                decisionHandler(.cancel)
+            case .openExternally(let url):
+                decisionHandler(.cancel)
+                openURL?(url)
+            }
+        }
 
         init(height: Binding<CGFloat>) { self.height = height }
 

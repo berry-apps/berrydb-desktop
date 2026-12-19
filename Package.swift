@@ -415,6 +415,9 @@ let package = Package(
                 "BerryDataSourceKit", "BerryKeyValueKit", "BerryTunnel", "BerryMCP", "BerryAppGroup",
             ],
             path: "Packages/BerryUI/Sources",
+            // The provenance record of the vendored mermaid.min.js is read by
+            // tests from the source tree and has no use inside the app.
+            exclude: ["Resources/mermaid-version.txt"],
             resources: [.process("Resources")],
             swiftSettings: appStoreSettings
         ),
