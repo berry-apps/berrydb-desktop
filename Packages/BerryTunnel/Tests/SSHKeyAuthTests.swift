@@ -1,29 +1,23 @@
+@preconcurrency import Citadel
 import BerryDriverKit
+import Crypto
 import Foundation
+import NIOCore
 import Testing
 
 @testable import BerryTunnel
 
-/// Public-key auth from OpenSSH private keys. Uses ssh-keygen to make
-/// real keys of each type — no server needed, just key parsing.
+/// Public-key auth from private key files, end to end up to the method
+/// handed to the SSH client: file, passphrase, decoder, and the conversion
+/// into the client's key types. No server is needed; fixtures are committed
+/// files, so the result does not depend on the local OpenSSH.
 @Suite("SSH key auth")
 struct SSHKeyAuthTests {
-    private func makeTempDir() throws -> String {
-        let dir = NSTemporaryDirectory() + "berry_ssh_\(UUID().uuidString)"
-        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        return dir
-    }
+    private typealias Fixtures = OpenSSHKeyFixtures
+    private static let message = Data("berrydb key auth test message".utf8)
 
-    private func generateKey(type: String, passphrase: String = "", into dir: String) throws -> String {
-        let path = dir + "/" + type
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
-        process.arguments = ["-t", type, "-N", passphrase, "-f", path, "-q"]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        process.waitUntilExit()
-        return path
+    private func path(_ type: String, _ name: String) throws -> String {
+        try Fixtures.directory.appendingPathComponent(type).appendingPathComponent(name).path
     }
 
     private func config(keyPath: String, passphrase: String? = nil) -> SSHConfig {
@@ -31,117 +25,191 @@ struct SSHKeyAuthTests {
                   privateKeyPath: keyPath, keyPassphrase: passphrase)
     }
 
-    @Test func acceptsEd25519RSAAndECDSAKeys() throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(atPath: dir) }
+    private func message(of error: any Error) -> String {
+        (error as? DriverError)?.errorDescription ?? "\(error)"
+    }
 
- // ECDSA parsing is our own — all three curves must load.
-        for type in ["ed25519", "rsa", "ecdsa"] {
-            let path = try generateKey(type: type, into: dir)
-            #expect(throws: Never.self) {
-                _ = try SSHTunnel.authMethod(for: config(keyPath: path))
-            }
+    private func failure(_ keyPath: String, passphrase: String? = nil) async -> String {
+        do {
+            _ = try await SSHTunnel.authMethod(for: config(keyPath: keyPath, passphrase: passphrase))
+            return "no error"
+        } catch {
+            return message(of: error)
         }
     }
 
-    @Test func openSSHKeyWithLeadingBlankLineStillLoads() throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(atPath: dir) }
-        let path = try generateKey(type: "ed25519", into: dir)
-        let original = try String(contentsOfFile: path, encoding: .utf8)
-        try ("\n  \n" + original).write(toFile: path, atomically: true, encoding: .utf8)
+    // MARK: Keys that load
 
-        #expect(throws: Never.self) {
-            _ = try SSHTunnel.authMethod(for: config(keyPath: path))
+    @Test(arguments: OpenSSHKeyFixtures.types)
+    func loadsUnencryptedKeys(type: String) async throws {
+        _ = try await SSHTunnel.authMethod(for: config(keyPath: try path(type, "unencrypted")))
+    }
+
+    /// ssh-keygen 10.6 writes aes256-ctr with 32 bcrypt rounds by default.
+    @Test(arguments: OpenSSHKeyFixtures.types)
+    func loadsKeysEncryptedWithTheCurrentSSHKeygenDefaults(type: String) async throws {
+        _ = try await SSHTunnel.authMethod(
+            for: config(keyPath: try path(type, "aes256-ctr-a32"), passphrase: Fixtures.passphrase))
+    }
+
+    @Test func readsAClassicPEMRSAKey() async throws {
+        _ = try await SSHTunnel.authMethod(for: config(keyPath: try path("pem", "rsa-pkcs1")))
+        _ = try await SSHTunnel.authMethod(
+            for: config(keyPath: try path("pem", "rsa-pkcs1-encrypted"), passphrase: Fixtures.passphrase))
+    }
+
+    /// Every decoded key signs, and the signature verifies against the
+    /// public key ssh-keygen wrote, so the private half reached the SSH
+    /// client intact.
+    @Test(arguments: OpenSSHKeyFixtures.types)
+    func convertedKeySignsForItsPublicKey(type: String) throws {
+        let decoded = try OpenSSHPrivateKeyFile.decode(try Fixtures.unencrypted(type), passphrase: nil)
+        let blob = try Fixtures.publicKeyBlob(type)
+        var buffer = ByteBuffer(bytes: blob)
+        let keyType = buffer.readLengthPrefixedString()
+        #expect(keyType == decoded.keyType)
+
+        switch try CitadelPrivateKey(decoded) {
+        case .ed25519(let key):
+            let raw = buffer.readLengthPrefixed() ?? []
+            let publicKey = try Curve25519.Signing.PublicKey(rawRepresentation: raw)
+            #expect(publicKey.isValidSignature(try key.signature(for: Self.message), for: Self.message))
+        case .rsa(let key):
+            let publicKey = try Insecure.RSA.PublicKey.read(from: &buffer)
+            let signature: Insecure.RSA.Signature = try key.signature(for: Self.message)
+            #expect(publicKey.isValidSignature(signature, for: Self.message))
+            #expect(!publicKey.isValidSignature(signature, for: Data("another message".utf8)))
+        case .p256(let key):
+            _ = buffer.readLengthPrefixedString()
+            let point = buffer.readLengthPrefixed() ?? []
+            let publicKey = try P256.Signing.PublicKey(x963Representation: point)
+            #expect(publicKey.isValidSignature(try key.signature(for: Self.message), for: Self.message))
+        case .p384(let key):
+            _ = buffer.readLengthPrefixedString()
+            let point = buffer.readLengthPrefixed() ?? []
+            let publicKey = try P384.Signing.PublicKey(x963Representation: point)
+            #expect(publicKey.isValidSignature(try key.signature(for: Self.message), for: Self.message))
+        case .p521(let key):
+            _ = buffer.readLengthPrefixedString()
+            let point = buffer.readLengthPrefixed() ?? []
+            let publicKey = try P521.Signing.PublicKey(x963Representation: point)
+            #expect(publicKey.isValidSignature(try key.signature(for: Self.message), for: Self.message))
         }
     }
 
-    @Test func ecdsaCurves384And521Parse() throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(atPath: dir) }
-        for bits in ["384", "521"] {
-            let path = dir + "/ecdsa\(bits)"
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
-            process.arguments = ["-t", "ecdsa", "-b", bits, "-N", "", "-f", path, "-q"]
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            try process.run()
-            process.waitUntilExit()
-            #expect(throws: Never.self) {
-                _ = try SSHTunnel.authMethod(for: config(keyPath: path))
-            }
+    @Test func toleratesBlankLinesBeforeTheKey() async throws {
+        let contents = Data("\n  \n".utf8) + (try Fixtures.unencrypted("ed25519"))
+        _ = try await SSHTunnel.loadPrivateKey(contents, passphrase: nil)
+    }
+
+    // MARK: Messages
+
+    @Test func wrongPassphraseSaysSo() async throws {
+        for file in [try path("ed25519", "aes256-ctr-a16"), try path("ecdsa-p384", "aes256-gcm@openssh.com-a16"),
+                     try path("pem", "rsa-pkcs1-encrypted")] {
+            let text = await failure(file, passphrase: "not-the-passphrase")
+            #expect(text.contains("passphrase is wrong"), "\(text)")
         }
     }
 
-    @Test func encryptedECDSAFailsWithAClearMessage() throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(atPath: dir) }
-        let path = try generateKey(type: "ecdsa", passphrase: "s3cret", into: dir)
-
-        var thrown: Error?
-        do { _ = try SSHTunnel.authMethod(for: config(keyPath: path, passphrase: "s3cret")) }
-        catch { thrown = error }
-
-        let message = (thrown as? DriverError)?.errorDescription ?? ""
-        #expect(message.contains("ECDSA"))
-    }
-
-    @Test func decryptsEncryptedKeyOnlyWithTheRightPassphrase() throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(atPath: dir) }
-        let path = try generateKey(type: "ed25519", passphrase: "s3cret", into: dir)
-
-        #expect(throws: Never.self) {
-            _ = try SSHTunnel.authMethod(for: config(keyPath: path, passphrase: "s3cret"))
-        }
-        #expect(throws: (any Error).self) {
-            _ = try SSHTunnel.authMethod(for: config(keyPath: path, passphrase: "wrong"))
+    @Test func missingPassphraseAsksForIt() async throws {
+        for file in [try path("rsa", "aes256-ctr-a16"), try path("pem", "rsa-pkcs1-encrypted")] {
+            let text = await failure(file)
+            #expect(text.contains("protected by a passphrase"), "\(text)")
         }
     }
 
-    /// A classic PKCS1/PKCS8 PEM key (e.g. Oracle Cloud's downloadable .key
-    /// file) — `-m PEM` forces ssh-keygen's old output format instead of the
-    /// OpenSSH-format default, which is the format Citadel cannot read itself.
-    private func generatePEMKey(type: String, passphrase: String = "", into dir: String) throws -> String {
-        let path = dir + "/" + type + "-pem"
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
-        process.arguments = ["-t", type, "-m", "PEM", "-N", passphrase, "-f", path, "-q"]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        process.waitUntilExit()
-        return path
+    /// A key that cannot be parsed is reported as unreadable, never as a
+    /// passphrase problem.
+    @Test func damagedKeyIsNotBlamedOnThePassphrase() async throws {
+        var parts = try OpenSSHKeyFileParts(armored: try Fixtures.unencrypted("ed25519"))
+        parts.payload[parts.payload.count - 1] ^= 0x7F
+        do {
+            _ = try await SSHTunnel.loadPrivateKey(parts.armored(), passphrase: Fixtures.passphrase)
+            Issue.record("expected an error")
+        } catch {
+            let text = message(of: error)
+            #expect(text.contains("damaged"), "\(text)")
+            #expect(!text.contains("passphrase"), "\(text)")
+        }
     }
 
-    @Test func readsAClassicPEMRSAKey() throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(atPath: dir) }
-        let path = try generatePEMKey(type: "rsa", into: dir)
-
-        let original = try String(contentsOfFile: path, encoding: .utf8)
-        #expect(original.hasPrefix("-----BEGIN RSA PRIVATE KEY-----"), "test setup must actually produce the old PEM format")
-
-        #expect(throws: Never.self) {
-            _ = try SSHTunnel.authMethod(for: config(keyPath: path))
+    @Test func unsupportedCipherNamesItAndHowToConvert() async throws {
+        var parts = try OpenSSHKeyFileParts(armored: try Fixtures.encrypted(.init(type: "ed25519", cipher: "aes256-ctr", rounds: 16)))
+        parts.cipher = "blowfish-cbc"
+        do {
+            _ = try await SSHTunnel.loadPrivateKey(parts.armored(), passphrase: Fixtures.passphrase)
+            Issue.record("expected an error")
+        } catch {
+            let text = message(of: error)
+            #expect(text.contains("blowfish-cbc"), "\(text)")
+            #expect(text.contains("ssh-keygen -p -f"), "\(text)")
         }
-
-        // Reading must never modify the user's key file.
-        let after = try String(contentsOfFile: path, encoding: .utf8)
-        #expect(after == original, "the key file on disk must not be modified")
     }
 
-    @Test func readsAPassphraseProtectedPEMKeyOnlyWithTheRightPassphrase() throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(atPath: dir) }
-        let path = try generatePEMKey(type: "rsa", passphrase: "s3cret", into: dir)
+    @Test func roundsAboveTheLimitAreExplained() async throws {
+        var parts = try OpenSSHKeyFileParts(armored: try Fixtures.encrypted(.init(type: "ed25519", cipher: "aes256-ctr", rounds: 16)))
+        parts.bcryptRounds = 2_000_000
+        do {
+            _ = try await SSHTunnel.loadPrivateKey(parts.armored(), passphrase: Fixtures.passphrase)
+            Issue.record("expected an error")
+        } catch {
+            let text = message(of: error)
+            #expect(text.contains("2000000") && text.contains("1048576"), "\(text)")
+        }
+    }
 
-        #expect(throws: Never.self) {
-            _ = try SSHTunnel.authMethod(for: config(keyPath: path, passphrase: "s3cret"))
+    @Test func securityKeysAreNamedAsUnsupported() async throws {
+        var parts = try OpenSSHKeyFileParts(armored: try Fixtures.unencrypted("ed25519"))
+        parts.publicKey = OpenSSHKeyFileParts.string(Array("sk-ssh-ed25519@openssh.com".utf8))
+        do {
+            _ = try await SSHTunnel.loadPrivateKey(parts.armored(), passphrase: nil)
+            Issue.record("expected an error")
+        } catch {
+            #expect(message(of: error).contains("security key"), "\(message(of: error))")
         }
-        #expect(throws: (any Error).self) {
-            _ = try SSHTunnel.authMethod(for: config(keyPath: path, passphrase: "wrong"))
+    }
+
+    @Test func unreadableFileIsReported() async {
+        let text = await failure("/nonexistent/berrydb-test-key")
+        #expect(text.contains("cannot read private key"), "\(text)")
+    }
+
+    @Test func oversizedFileIsRefusedUnread() async throws {
+        let path = NSTemporaryDirectory() + "berry_key_\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        try Data(count: SSHPrivateKey.maximumFileSize + 1).write(to: URL(fileURLWithPath: path))
+        let text = await failure(path)
+        #expect(text.contains("damaged or is not a private key"), "\(text)")
+    }
+
+    // MARK: Password auth
+
+    @Test func passwordIsUsedWhenNoKeyIsConfigured() async throws {
+        for keyPath in [nil, ""] as [String?] {
+            let ssh = SSHConfig(host: "bastion.example", port: 22, username: "deploy",
+                                password: "test-only-password", privateKeyPath: keyPath)
+            _ = try await SSHTunnel.authMethod(for: ssh)
         }
+    }
+
+    @Test func neitherPasswordNorKeyIsReported() async {
+        do {
+            _ = try await SSHTunnel.authMethod(for: SSHConfig(host: "bastion.example", port: 22, username: "deploy"))
+            Issue.record("expected an error")
+        } catch {
+            #expect(message(of: error).contains("missing password or private key"))
+        }
+    }
+}
+
+private extension ByteBuffer {
+    mutating func readLengthPrefixed() -> [UInt8]? {
+        guard let length = readInteger(as: UInt32.self) else { return nil }
+        return readBytes(length: Int(length))
+    }
+
+    mutating func readLengthPrefixedString() -> String? {
+        readLengthPrefixed().map { String(decoding: $0, as: UTF8.self) }
     }
 }

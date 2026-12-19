@@ -50,7 +50,7 @@ enum PEMDecryption {
         let parts = dekInfo.split(separator: ",", maxSplits: 1).map {
             $0.trimmingCharacters(in: .whitespaces)
         }
-        guard parts.count == 2 else { throw PEMPrivateKey.Error.malformed }
+        guard parts.count == 2 else { throw SSHKeyError.malformed }
         let cipher: Cipher
         switch parts[0].uppercased() {
         case "AES-128-CBC": cipher = .aes(keyLength: 16)
@@ -58,11 +58,11 @@ enum PEMDecryption {
         case "AES-256-CBC": cipher = .aes(keyLength: 32)
         case "DES-EDE3-CBC": cipher = .tripleDES
         default:
-            throw PEMPrivateKey.Error.unsupported(
-                "PEM cipher \(parts[0]) is not supported. \(PEMPrivateKey.conversionHint)")
+            throw SSHKeyError.unsupported(
+                "PEM cipher \(parts[0]) is not supported. \(SSHKeyError.conversionHint)")
         }
         guard let iv = hexBytes(parts[1]), iv.count == cipher.blockLength else {
-            throw PEMPrivateKey.Error.malformed
+            throw SSHKeyError.malformed
         }
         var passphraseBytes = Array(passphrase.utf8)
         defer { wipe(&passphraseBytes) }
@@ -98,8 +98,8 @@ enum PEMDecryption {
 
             let scheme = try algorithm.readObjectIdentifier()
             guard scheme == OID.pbes2 else {
-                throw PEMPrivateKey.Error.unsupported(
-                    "This key uses an older password-based encryption scheme. \(PEMPrivateKey.conversionHint)")
+                throw SSHKeyError.unsupported(
+                    "This key uses an older password-based encryption scheme. \(SSHKeyError.conversionHint)")
             }
             var params = try algorithm.readSequence()
             guard algorithm.isAtEnd else { throw DERReader.Malformed() }
@@ -109,9 +109,9 @@ enum PEMDecryption {
             guard params.isAtEnd else { throw DERReader.Malformed() }
 
             guard try kdf.readObjectIdentifier() == OID.pbkdf2 else {
-                throw PEMPrivateKey.Error.unsupported(
+                throw SSHKeyError.unsupported(
                     "This key derives its password key with scrypt or another unsupported function. "
-                        + PEMPrivateKey.conversionHint)
+                        + SSHKeyError.conversionHint)
             }
             var kdfParams = try kdf.readSequence()
             guard kdf.isAtEnd else { throw DERReader.Malformed() }
@@ -132,8 +132,8 @@ enum PEMDecryption {
                 if oid == OID.hmacWithSHA256 {
                     prf = CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256)
                 } else if oid != OID.hmacWithSHA1 {
-                    throw PEMPrivateKey.Error.unsupported(
-                        "This key uses an unsupported PBKDF2 hash. \(PEMPrivateKey.conversionHint)")
+                    throw SSHKeyError.unsupported(
+                        "This key uses an unsupported PBKDF2 hash. \(SSHKeyError.conversionHint)")
                 }
             }
             guard kdfParams.isAtEnd else { throw DERReader.Malformed() }
@@ -146,8 +146,8 @@ enum PEMDecryption {
             case OID.aes256CBC: cipher = .aes(keyLength: 32)
             case OID.desEDE3CBC: cipher = .tripleDES
             default:
-                throw PEMPrivateKey.Error.unsupported(
-                    "This key uses an unsupported cipher. \(PEMPrivateKey.conversionHint)")
+                throw SSHKeyError.unsupported(
+                    "This key uses an unsupported cipher. \(SSHKeyError.conversionHint)")
             }
             let iv = try encryption.readOctetString()
             guard encryption.isAtEnd, iv.count == cipher.blockLength else { throw DERReader.Malformed() }
@@ -169,7 +169,7 @@ enum PEMDecryption {
             guard status == kCCSuccess else { throw DERReader.Malformed() }
             return try cbcDecrypt(cipher, key: key, iv: iv, ciphertext: ciphertext)
         } catch is DERReader.Malformed {
-            throw PEMPrivateKey.Error.malformed
+            throw SSHKeyError.malformed
         }
     }
 
@@ -181,7 +181,7 @@ enum PEMDecryption {
         _ cipher: Cipher, key: [UInt8], iv: [UInt8], ciphertext: [UInt8]
     ) throws -> [UInt8] {
         guard !ciphertext.isEmpty, ciphertext.count % cipher.blockLength == 0 else {
-            throw PEMPrivateKey.Error.malformed
+            throw SSHKeyError.malformed
         }
         var output = [UInt8](repeating: 0, count: ciphertext.count + cipher.blockLength)
         var produced = 0
@@ -190,7 +190,7 @@ enum PEMDecryption {
             key, key.count, iv, ciphertext, ciphertext.count, &output, output.count, &produced)
         guard status == kCCSuccess else {
             wipe(&output)
-            throw PEMPrivateKey.Error.wrongPassphrase
+            throw SSHKeyError.wrongPassphrase
         }
         let result = Array(output[0..<produced])
         wipe(&output)

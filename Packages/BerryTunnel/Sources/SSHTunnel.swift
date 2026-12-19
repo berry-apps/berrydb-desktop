@@ -2,7 +2,6 @@ import BerryDriverKit
 // Citadel's SSHClient predates strict concurrency; it is thread-safe in
 // practice (NIO event-loop bound) — treat its Sendable gaps as warnings.
 @preconcurrency import Citadel
-import Crypto
 import Foundation
 import NIOCore
 import NIOPosix
@@ -58,7 +57,7 @@ public final class SSHTunnel: Sendable {
             client = try await SSHClient.connect(
                 host: ssh.host,
                 port: ssh.port,
-                authenticationMethod: try authMethod(for: ssh),
+                authenticationMethod: try await authMethod(for: ssh),
                 hostKeyValidator: .custom(validator),
                 reconnect: .never
             )
@@ -183,15 +182,14 @@ public final class SSHTunnel: Sendable {
 
     // MARK: - Authentication
 
-    static func authMethod(for ssh: SSHConfig) throws -> SSHAuthenticationMethod {
+    static func authMethod(for ssh: SSHConfig) async throws -> SSHAuthenticationMethod {
         if let keyPath = ssh.privateKeyPath, !keyPath.isEmpty {
-            let pem: String
+            let key = try await loadPrivateKey(atPath: keyPath, passphrase: ssh.keyPassphrase)
             do {
-                pem = try String(contentsOfFile: (keyPath as NSString).expandingTildeInPath, encoding: .utf8)
-            } catch {
-                throw DriverError.connectionFailed("SSH: cannot read private key at \(keyPath)")
+                return try CitadelPrivateKey(key).authenticationMethod(username: ssh.username)
+            } catch let error as SSHKeyError {
+                throw DriverError.connectionFailed("SSH: \(error.userMessage)")
             }
-            return try keyAuth(pem: pem, ssh: ssh)
         }
         guard let password = ssh.password else {
             throw DriverError.connectionFailed("SSH: missing password or private key")
@@ -199,86 +197,48 @@ public final class SSHTunnel: Sendable {
         return .passwordBased(username: ssh.username, password: password)
     }
 
-    /// Public-key auth from a private key file. OpenSSH-format keys go through
-    /// Citadel (ed25519, RSA) and `OpenSSHECDSAKey` (unencrypted ECDSA);
-    /// classic PEM keys (PKCS#1, SEC1, PKCS#8, encrypted or not) are read by
-    /// `PEMPrivateKey`, so no other process ever sees the key or passphrase.
-    static func keyAuth(pem rawPEM: String, ssh: SSHConfig) throws -> SSHAuthenticationMethod {
-        // Key files saved by editors or copied from chat tools often start with
-        // a blank line; the armor check below and Citadel both need the BEGIN line first.
-        let pem = rawPEM.trimmingCharacters(in: .whitespacesAndNewlines)
-        let passphrase = ssh.keyPassphrase.flatMap { $0.isEmpty ? nil : Data($0.utf8) }
-        if !pem.hasPrefix("-----BEGIN OPENSSH PRIVATE KEY-----"), pem.contains("PRIVATE KEY-----") {
-            return try pemKeyAuth(pem: pem, ssh: ssh)
-        }
-
-        let keyType: SSHKeyType
-        do {
-            keyType = try SSHKeyDetection.detectPrivateKeyType(from: pem)
-        } catch {
-            throw DriverError.connectionFailed(
-                "SSH: unreadable private key — expected an OpenSSH key "
-                    + "(begins with “-----BEGIN OPENSSH PRIVATE KEY-----”)"
-            )
-        }
-
-        do {
-            if keyType == .ed25519 {
-                let key = try Curve25519.Signing.PrivateKey(sshEd25519: pem, decryptionKey: passphrase)
-                return .ed25519(username: ssh.username, privateKey: key)
-            } else if keyType == .rsa {
-                let key = try Insecure.RSA.PrivateKey(sshRsa: pem, decryptionKey: passphrase)
-                // rsa-sha2-512/256 (RFC 8332) first, falling back to legacy
-                // ssh-rsa (SHA-1) — OpenSSH 8.8+ rejects ssh-rsa by default, so
- // plain.rsa(...) fails against any stock modern server.
-                return .rsaSHA2(username: ssh.username, privateKey: key)
-            } else if keyType == .ecdsaP256 || keyType == .ecdsaP384 || keyType == .ecdsaP521 {
-                // Citadel can't parse OpenSSH ECDSA keys — our own parser
-                // (unencrypted only) feeds its p256/p384/p521 auth methods.
-                switch try OpenSSHECDSAKey.parse(pem: pem) {
-                case .p256(let key): return .p256(username: ssh.username, privateKey: key)
-                case .p384(let key): return .p384(username: ssh.username, privateKey: key)
-                case .p521(let key): return .p521(username: ssh.username, privateKey: key)
-                }
-            } else {
-                throw DriverError.connectionFailed(
-                    "SSH: \(keyType) keys aren't supported yet — use an ed25519, RSA, or ECDSA key"
-                )
+    /// Reads and decodes a private key file (OpenSSH format, or PKCS#1, SEC1
+    /// or PKCS#8 PEM) entirely in this process, so no other process ever
+    /// sees the key or its passphrase. The file is read inside the decoding
+    /// task, which then holds the only reference to its bytes and wipes them.
+    static func loadPrivateKey(atPath keyPath: String, passphrase: String?) async throws -> SSHPrivateKey {
+        let path = (keyPath as NSString).expandingTildeInPath
+        return try await decodeOffTheCallersActor {
+            // A key file is a few kilobytes; a path to anything far larger is
+            // a mistake, and is refused before it is read into memory.
+            if let size = try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int,
+               size > SSHPrivateKey.maximumFileSize {
+                throw SSHKeyError.malformed
             }
-        } catch let error as DriverError {
-            throw error
-        } catch OpenSSHECDSAKey.ParseError.encrypted {
-            throw DriverError.connectionFailed(
-                "SSH: passphrase-protected ECDSA keys aren't supported yet — remove the passphrase or use ed25519/RSA"
-            )
-        } catch {
-            // Usually a wrong/missing passphrase for an encrypted key.
-            throw DriverError.connectionFailed(
-                "SSH: could not load the \(keyType) private key — check the passphrase"
-            )
+            var contents: Data
+            do {
+                contents = try Data(contentsOf: URL(fileURLWithPath: path))
+            } catch {
+                throw DriverError.connectionFailed("SSH: cannot read private key at \(keyPath)")
+            }
+            defer { wipe(&contents) }
+            return try SSHPrivateKey.decode(fileContents: contents, passphrase: passphrase)
         }
     }
 
-    private static func pemKeyAuth(pem: String, ssh: SSHConfig) throws -> SSHAuthenticationMethod {
+    /// Decodes key file contents the caller already holds.
+    static func loadPrivateKey(_ contents: Data, passphrase: String?) async throws -> SSHPrivateKey {
+        try await decodeOffTheCallersActor {
+            try SSHPrivateKey.decode(fileContents: contents, passphrase: passphrase)
+        }
+    }
+
+    /// An encrypted OpenSSH key runs the bcrypt KDF, which takes about a
+    /// quarter of a second at the 32 rounds `ssh-keygen` writes by default
+    /// and more for keys written with a higher `-a`. A detached task keeps
+    /// it off whatever actor the caller is on, the main actor included.
+    private static func decodeOffTheCallersActor(
+        _ decode: @escaping @Sendable () throws -> SSHPrivateKey
+    ) async throws -> SSHPrivateKey {
         do {
-            switch try PEMPrivateKey.parse(pem: pem, passphrase: ssh.keyPassphrase) {
-            case .ed25519(let key):
-                return .ed25519(username: ssh.username, privateKey: key)
-            case .rsa(let key):
-                return .rsaSHA2(username: ssh.username, privateKey: key)
-            case .ecdsa(.p256(let key)):
-                return .p256(username: ssh.username, privateKey: key)
-            case .ecdsa(.p384(let key)):
-                return .p384(username: ssh.username, privateKey: key)
-            case .ecdsa(.p521(let key)):
-                return .p521(username: ssh.username, privateKey: key)
-            }
-        } catch PEMPrivateKey.Error.wrongPassphrase {
-            throw DriverError.connectionFailed("SSH: could not decrypt the private key — check the passphrase")
-        } catch PEMPrivateKey.Error.unsupported(let reason) {
-            throw DriverError.connectionFailed("SSH: \(reason)")
-        } catch {
-            throw DriverError.connectionFailed("SSH: unreadable private key — the PEM file is damaged or not a private key")
+            return try await Task.detached(priority: .userInitiated, operation: decode).value
+        } catch let error as SSHKeyError {
+            throw DriverError.connectionFailed("SSH: \(error.userMessage)")
         }
     }
 }

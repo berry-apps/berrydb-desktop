@@ -207,6 +207,10 @@ cp deploy/third-party-notices/LICENSE-PostgreSQL.txt "$APP/Contents/Resources/LI
 # their BSD licences carry the same notice obligation.
 cp deploy/third-party-notices/LICENSE-lz4.txt "$APP/Contents/Resources/LICENSE-lz4.txt"
 cp deploy/third-party-notices/LICENSE-zstd.txt "$APP/Contents/Resources/LICENSE-zstd.txt"
+# bcrypt_pbkdf and Blowfish, compiled into the app from OpenSSH sources
+# (Packages/BerryTunnel/Sources/CBcryptPBKDF); the 3-clause BSD licence of
+# blowfish.c requires its notice in binary distributions.
+cp deploy/third-party-notices/LICENSE-OpenSSH-bcrypt.txt "$APP/Contents/Resources/LICENSE-OpenSSH-bcrypt.txt"
 
 # Read by macOS once, when the sandboxed app first launches and its container
 # is created: it moves Application Support/BerryDB into the container, where
