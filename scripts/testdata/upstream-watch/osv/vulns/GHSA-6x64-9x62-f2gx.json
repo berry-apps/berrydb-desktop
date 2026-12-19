@@ -1,0 +1,17 @@
+{
+ "id": "GHSA-6x64-9x62-f2gx",
+ "aliases": [
+  "CVE-2026-50159"
+ ],
+ "summary": "Mermaid allows CSS injection applying to sibling elements of the diagram",
+ "modified": "2026-09-10T03:51:13.166807946Z",
+ "database_specific": {
+  "github_reviewed_at": "2026-08-06T19:55:31Z",
+  "nvd_published_at": null,
+  "cwe_ids": [
+   "CWE-94"
+  ],
+  "severity": "MODERATE",
+  "github_reviewed": true
+ }
+}

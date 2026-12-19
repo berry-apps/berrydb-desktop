@@ -1,0 +1,29 @@
+{
+  "acknowledged": [
+    {
+      "id": "GHSA-998x-vgvp-xwpc",
+      "pin": "Wellz26/swift-nio-ssh@0.3.8",
+      "reason": "Tag 0.3.8 of the fork contains commit c4e3357adb, whose change to Sources/NIOSSH/Keys And Signatures/NIOSSHSignature.swift is the same as Apple's fix 31cdc3c (the r and s length check in ECDSASignatureHelper). Package.swift requires 0.3.8 or later."
+    },
+    {
+      "id": "GHSA-p7hq-f8v8-57jp",
+      "pin": "freetds@1.6.5",
+      "reason": "In the v1.6.5 source, tds_process_compute_result in src/tds/token.c returns TDS_FAIL when the server's column count exceeds the count allocated from COMPUTE_NAMES, the check the advisory says was missing."
+    },
+    {
+      "id": "GHSA-ggxg-8qfh-jq86",
+      "pin": "freetds@1.6.5",
+      "reason": "In the v1.6.5 source, the zeroing loop of tds_numeric_change_prec_scale in src/tds/numeric.c starts at (bytes + 3) / 4 and decrements before writing, so precision 75 to 77 writes packet[7] at most, inside the 8-word array."
+    },
+    {
+      "id": "GHSA-xf33-qhj9-w2pc",
+      "pin": "freetds@1.6.5",
+      "reason": "The advisory names a 1.7 development snapshot. In the v1.6.5 source, src/odbc/bcp.c reserves the destination with tds_reserve_bcp_column_data, which grows the buffer to the copy size, before every BCP write."
+    },
+    {
+      "id": "GHSA-x3vm-38hw-55wf",
+      "pin": "mermaid@10.9.3",
+      "reason": "The advisory gives the patched version as 9.1.2; the vendored 10.9.3 is a later release."
+    }
+  ]
+}

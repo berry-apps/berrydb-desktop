@@ -1,0 +1,22 @@
+[
+ {
+  "ghsa_id": "GHSA-998x-vgvp-xwpc",
+  "cve_id": "CVE-2026-43798",
+  "html_url": "https://github.com/apple/swift-nio-ssh/security/advisories/GHSA-998x-vgvp-xwpc",
+  "summary": "Unauthenticated out-of-bounds stack write via oversized ECDSA signature in swift-nio-ssh",
+  "severity": "critical",
+  "published_at": "2026-07-17T17:05:34Z",
+  "updated_at": "2026-07-17T17:05:34Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "swift",
+     "name": "swift-nio-ssh"
+    },
+    "vulnerable_version_range": "<= 0.14.0",
+    "patched_versions": "0.14.1"
+   }
+  ]
+ }
+]

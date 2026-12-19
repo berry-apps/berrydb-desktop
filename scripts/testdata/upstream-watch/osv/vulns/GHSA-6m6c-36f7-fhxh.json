@@ -1,0 +1,17 @@
+{
+ "id": "GHSA-6m6c-36f7-fhxh",
+ "aliases": [
+  "CVE-2026-41150"
+ ],
+ "summary": "Mermaid Gantt Charts are vulnerable to an Infinite Loop DoS",
+ "modified": "2026-09-10T03:50:45.806197285Z",
+ "database_specific": {
+  "cwe_ids": [
+   "CWE-835"
+  ],
+  "severity": "MODERATE",
+  "github_reviewed": true,
+  "github_reviewed_at": "2026-05-11T19:36:55Z",
+  "nvd_published_at": "2026-05-29T15:16:22Z"
+ }
+}

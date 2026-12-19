@@ -1,0 +1,1009 @@
+#!/usr/bin/env python3
+"""Watch upstream security signals for what the app pins and ships.
+
+Run weekly by .github/workflows/upstream-watch.yml. Reads the pins from the
+repository and compares them with what the upstream projects publish:
+
+  - security advisories published on each watched GitHub repository, read
+    from the repository itself (GET /repos/{owner}/{repo}/security-advisories);
+  - tags of each watched repository, for a newer release in the pinned line;
+  - OSV, for every Package.resolved pin and the vendored npm packages;
+  - the Homebrew formula API, for FreeTDS, the OpenSSL it links, lz4 and zstd,
+    which the release build installs from Homebrew at build time.
+
+Repository advisories are read directly because the shared databases missed
+ones that mattered here, checked on 2026-12-19: GET /advisories/GHSA-998x-vgvp-xwpc
+(apple/swift-nio-ssh, critical) and GHSA-rw5q-p75w-q253 (Sparkle) answered 404
+on the global GitHub Advisory Database, OSV returned no match for
+apple/swift-nio-ssh 0.14.0 although the advisory names it, and FreeTDS
+publishes its advisories only on its repository.
+
+Every item found is judged against the pin it applies to. An item needs review
+unless the advisory's own version range provably excludes the pin, or
+deploy/upstream-watch-acknowledged.json records it for that exact pin. A range
+the parser cannot read, a pin that is a fork of the watched repository, and a
+revision-only pin all count as "needs review": the point of this check is that
+advisory metadata has been wrong before, so nothing unreadable is assumed to be
+harmless.
+
+Exit status: 0 nothing needs review, 1 something needs review, 2 the check
+could not complete (configuration, pin or fetch errors). The workflow relies on
+a non-zero status to notify; it opens no issues and posts nothing.
+
+Standard library only. The HTTP opener is injectable so the tests never touch
+a network, and the GitHub token goes to api.github.com and nowhere else.
+"""
+import argparse
+import dataclasses
+import datetime
+import functools
+import hashlib
+import json
+import os
+import pathlib
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from typing import Callable, Mapping, Optional, Sequence, TextIO
+
+GITHUB_API = "https://api.github.com"
+OSV_API = "https://api.osv.dev/v1"
+HOMEBREW_API = "https://formulae.brew.sh/api/formula"
+# GitHub rejects REST requests without a User-Agent:
+# https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#user-agent
+USER_AGENT = "berrydb-desktop-upstream-watch"
+GITHUB_API_VERSION = "2022-11-28"
+
+REQUEST_TIMEOUT = 30  # seconds, per request
+ATTEMPTS = 3  # per request; only server errors and network failures are retried
+MAX_PAGES = 10  # per listing; no watched listing comes near this
+
+DEFAULT_CONFIG = "deploy/upstream-watch.json"
+DEFAULT_ACKNOWLEDGED = "deploy/upstream-watch-acknowledged.json"
+
+REVIEW = "review"
+NOT_AFFECTED = "not-affected"
+ACKNOWLEDGED = "acknowledged"
+
+_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_FORMULA = re.compile(r"^[A-Za-z0-9@._+-]+$")
+_TAG_PREFIX = re.compile(r"^[A-Za-z0-9@._-]*$")
+_ITEM_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_SAFE_URL = re.compile(r"^https://(?:github\.com|osv\.dev|formulae\.brew\.sh)/[A-Za-z0-9._~:/?#@!$&'*+,;=%-]*$")
+
+Opener = Callable[..., object]
+
+
+class ConfigError(Exception):
+    """The configuration, the acknowledgments or a pinned file is unusable."""
+
+
+class FetchError(Exception):
+    """An upstream could not be read. The text never carries the token."""
+
+
+# ---------------------------------------------------------------------------
+# Versions and ranges
+# ---------------------------------------------------------------------------
+
+_VERSION = re.compile(r"^(\d+(?:\.\d+)*)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$")
+
+
+@functools.total_ordering
+@dataclasses.dataclass(frozen=True, eq=False)
+class Version:
+    text: str
+    numbers: tuple
+    pre: Optional[str]
+
+    def _key(self):
+        numbers = list(self.numbers)
+        while len(numbers) > 1 and numbers[-1] == 0:
+            numbers.pop()
+        # A prerelease sorts before the release with the same numbers.
+        pre = tuple((0, int(p)) if p.isdigit() else (1, p) for p in self.pre.split(".")) if self.pre else ()
+        return (tuple(numbers), 0 if self.pre else 1, pre)
+
+    def __eq__(self, other):
+        return isinstance(other, Version) and self._key() == other._key()
+
+    def __lt__(self, other):
+        return self._key() < other._key()
+
+    def __hash__(self):
+        return hash(self._key())
+
+    def __str__(self):
+        return self.text
+
+
+def parse_version(text) -> Optional[Version]:
+    if not isinstance(text, str):
+        return None
+    match = _VERSION.match(text.strip())
+    if not match:
+        return None
+    return Version(text.strip(), tuple(int(n) for n in match.group(1).split(".")), match.group(2))
+
+
+def line_of(version: Version) -> tuple:
+    """The release line a version belongs to: its major version, or for 0.x
+    its minor, since under semantic versioning a 0.x minor may break."""
+    numbers = tuple(version.numbers) + (0,)
+    return (0, numbers[1]) if numbers[0] == 0 else (numbers[0],)
+
+
+_COMPARATOR = re.compile(r"^(<=|>=|<|>|=)?\s*(\S+)$")
+
+
+def range_contains(text, version: Version) -> Optional[bool]:
+    """Whether `version` is inside a GitHub advisory range such as
+    ">= 2.2.0, <= 2.9.5" or a bare "8.13.6". None when the text is not made
+    only of comparators the parser understands: GitHub's field is free text
+    on repository advisories ("All", "8+", "<= 1.5.x and master before the
+    fix" were all seen), and a guess there could hide an affected pin."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    inside = True
+    for part in text.split(","):
+        match = _COMPARATOR.match(part.strip())
+        bound = parse_version(match.group(2)) if match else None
+        if bound is None:
+            return None
+        op = match.group(1) or "="
+        inside = inside and {
+            "<": version < bound,
+            "<=": version <= bound,
+            ">": version > bound,
+            ">=": version >= bound,
+            "=": version == bound,
+        }[op]
+    return inside
+
+
+def advisory_affects(ranges: Sequence, version: Version) -> Optional[bool]:
+    """True when any range contains the version, False only when every range
+    is readable and none does, else None."""
+    verdicts = [range_contains(r, version) for r in ranges]
+    if any(v is True for v in verdicts):
+        return True
+    if verdicts and all(v is False for v in verdicts):
+        return False
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Configuration, pins and acknowledgments
+# ---------------------------------------------------------------------------
+
+
+def _object(value, where, required=(), optional=()):
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where}: expected an object")
+    unknown = sorted(set(value) - set(required) - set(optional))
+    if unknown:
+        raise ConfigError(f"{where}: unknown key {', '.join(unknown)}")
+    missing = [k for k in required if k not in value]
+    if missing:
+        raise ConfigError(f"{where}: missing {', '.join(missing)}")
+    for key, item in value.items():
+        if not isinstance(item, (str, list, dict)):
+            raise ConfigError(f"{where}: {key} has the wrong type")
+    return value
+
+
+def _string(value, where, pattern=None):
+    if not isinstance(value, str) or not value.strip() or (pattern and not pattern.match(value)):
+        raise ConfigError(f"{where}: {value!r} is not a valid value")
+    return value
+
+
+def _regex(value, where):
+    _string(value, where)
+    try:
+        return re.compile(value)
+    except re.error as exc:
+        raise ConfigError(f"{where}: {exc}") from None
+
+
+def _version(value, where) -> Version:
+    version = parse_version(value)
+    if version is None:
+        raise ConfigError(f"{where}: {value!r} is not a version")
+    return version
+
+
+def _relative(value, where) -> str:
+    _string(value, where)
+    path = pathlib.PurePosixPath(value)
+    if path.is_absolute() or ".." in path.parts:
+        raise ConfigError(f"{where}: {value!r} must be a path inside the repository")
+    return value
+
+
+def load_config(path: pathlib.Path) -> dict:
+    where = path.name
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"{path}: {exc}") from None
+    _object(config, where, ("resolved_file", "pin_files", "pins", "github", "homebrew", "osv"))
+    _relative(config["resolved_file"], f"{where}: resolved_file")
+    _relative(config["pin_files"], f"{where}: pin_files")
+
+    if not isinstance(config["pins"], dict) or not config["pins"]:
+        raise ConfigError(f"{where}: pins must be a non-empty object")
+    for name, pin in config["pins"].items():
+        at = f"{where}: pins.{name}"
+        _object(pin, at, optional=("resolved", "repo", "version_file", "asset", "pattern_file", "pattern"))
+        if "resolved" in pin:
+            _object(pin, at, ("resolved",))
+            _string(pin["resolved"], at)
+        elif "version_file" in pin:
+            _object(pin, at, ("repo", "version_file"), ("asset",))
+            _relative(pin["version_file"], at)
+            if "asset" in pin:
+                _relative(pin["asset"], at)
+        else:
+            _object(pin, at, ("repo", "pattern_file", "pattern"))
+            _relative(pin["pattern_file"], at)
+            if _regex(pin["pattern"], at).groups != 1:
+                raise ConfigError(f"{at}: pattern must have exactly one group, the version")
+        if "repo" in pin:
+            _string(pin["repo"], at, _REPO)
+
+    if not isinstance(config["github"], list):
+        raise ConfigError(f"{where}: github must be a list")
+    for i, source in enumerate(config["github"]):
+        at = f"{where}: github[{i}]"
+        _object(source, at, ("repo", "tag_pattern"), ("pin", "tag_prefix", "baseline", "why"))
+        at = f"{where}: github[{i}] ({source['repo']})"
+        _string(source["repo"], at, _REPO)
+        if _regex(source["tag_pattern"], at).groups < 1:
+            raise ConfigError(f"{at}: tag_pattern needs at least one group")
+        if "tag_prefix" in source and not (isinstance(source["tag_prefix"], str) and _TAG_PREFIX.match(source["tag_prefix"])):
+            raise ConfigError(f"{at}: tag_prefix {source['tag_prefix']!r} is not a valid prefix")
+        if "pin" in source and source["pin"] not in config["pins"]:
+            raise ConfigError(f"{at}: no pin named {source['pin']!r}")
+        if "baseline" in source:
+            _version(source["baseline"], at)
+
+    if not isinstance(config["homebrew"], list):
+        raise ConfigError(f"{where}: homebrew must be a list")
+    for i, entry in enumerate(config["homebrew"]):
+        at = f"{where}: homebrew[{i}]"
+        if isinstance(entry, dict) and "dependency_of" in entry:
+            _object(entry, at, ("dependency_of", "dependency_pattern"), ("pin", "baseline", "why"))
+            _string(entry["dependency_of"], at, _FORMULA)
+            _regex(entry["dependency_pattern"], at)
+        else:
+            _object(entry, at, ("formula",), ("pin", "baseline", "why"))
+            _string(entry["formula"], at, _FORMULA)
+        if ("pin" in entry) == ("baseline" in entry):
+            raise ConfigError(f"{at}: needs exactly one of pin and baseline")
+        if "pin" in entry and entry["pin"] not in config["pins"]:
+            raise ConfigError(f"{at}: no pin named {entry['pin']!r}")
+        if "baseline" in entry:
+            _version(entry["baseline"], at)
+
+    _object(config["osv"], f"{where}: osv", ("packages",))
+    if not isinstance(config["osv"]["packages"], list):
+        raise ConfigError(f"{where}: osv.packages must be a list")
+    for i, package in enumerate(config["osv"]["packages"]):
+        at = f"{where}: osv.packages[{i}]"
+        _object(package, at, ("ecosystem", "name", "pin"), ("why",))
+        _string(package["ecosystem"], at)
+        _string(package["name"], at)
+        if package["pin"] not in config["pins"]:
+            raise ConfigError(f"{at}: no pin named {package['pin']!r}")
+    return config
+
+
+@dataclasses.dataclass
+class Pin:
+    label: str  # how items name the pin they were judged against, e.g. freetds@1.6.5
+    repo: Optional[str]  # owner/repo the pinned code comes from, when known
+    version: Optional[Version]
+    revision: Optional[str]
+    source: str  # the repository file it was read from
+    osv_name: Optional[str] = None  # SwiftURL package name, for Package.resolved pins
+
+
+@dataclasses.dataclass
+class PinSet:
+    named: dict  # config pin name -> Pin
+    resolved: list  # every Package.resolved pin
+
+
+def _read_text(root: pathlib.Path, relative: str) -> str:
+    try:
+        return (root / relative).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"{relative}: {exc.strerror if isinstance(exc, OSError) else exc}") from None
+
+
+def _resolved_pins(root: pathlib.Path, relative: str) -> dict:
+    try:
+        data = json.loads(_read_text(root, relative))
+        entries = data["pins"]
+    except (ValueError, KeyError, TypeError):
+        raise ConfigError(f"{relative}: not a Package.resolved file with a pins list") from None
+    pins = {}
+    for entry in entries:
+        try:
+            identity, location, state = entry["identity"], entry["location"], entry["state"]
+        except (KeyError, TypeError):
+            raise ConfigError(f"{relative}: a pin lacks identity, location or state") from None
+        match = re.match(r"^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$", location)
+        repo = match.group(1) if match else None
+        osv_name = re.sub(r"^https?://", "", location)
+        osv_name = osv_name[:-4] if osv_name.endswith(".git") else osv_name
+        version = parse_version(state.get("version")) if state.get("version") else None
+        revision = state.get("revision")
+        if version is None and not (isinstance(revision, str) and re.match(r"^[0-9a-f]{40}$", revision)):
+            raise ConfigError(f"{relative}: {identity} has neither a version nor a revision")
+        label = f"{repo or osv_name}@{version.text if version else revision[:12]}"
+        pins[identity] = Pin(label, repo, version, revision, relative, osv_name)
+    return pins
+
+
+def _version_file(root: pathlib.Path, relative: str) -> list:
+    """The fields of the first line that is neither blank nor a # comment."""
+    for line in _read_text(root, relative).splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            return line.split()
+    raise ConfigError(f"{relative}: no version line")
+
+
+def read_pins(root: pathlib.Path, config: dict) -> PinSet:
+    resolved = _resolved_pins(root, config["resolved_file"])
+    named = {}
+    version_files = set()
+    for name, spec in config["pins"].items():
+        if "resolved" in spec:
+            if spec["resolved"] not in resolved:
+                raise ConfigError(f"pins.{name}: {config['resolved_file']} has no pin {spec['resolved']!r}")
+            named[name] = resolved[spec["resolved"]]
+        elif "version_file" in spec:
+            relative = spec["version_file"]
+            version_files.add(relative)
+            fields = _version_file(root, relative)
+            version = parse_version(fields[0])
+            if version is None:
+                raise ConfigError(f"{relative}: {fields[0]!r} is not a version")
+            if "asset" in spec:
+                digest = fields[1] if len(fields) > 1 else ""
+                if not _SHA256.match(digest):
+                    raise ConfigError(f"{relative}: the line needs the sha256 of {spec['asset']} after the version")
+                try:
+                    actual = hashlib.sha256((root / spec["asset"]).read_bytes()).hexdigest()
+                except OSError as exc:
+                    raise ConfigError(f"{spec['asset']}: {exc.strerror}") from None
+                if actual != digest:
+                    raise ConfigError(
+                        f"{spec['asset']} has sha256 {actual}, but {relative} records {digest}; "
+                        f"a new copy of the file must update the version and digest there"
+                    )
+            named[name] = Pin(f"{name}@{version.text}", spec["repo"], version, None, relative)
+        else:
+            relative = spec["pattern_file"]
+            found = sorted(set(re.findall(spec["pattern"], _read_text(root, relative))))
+            if len(found) != 1 or parse_version(found[0]) is None:
+                raise ConfigError(f"{relative}: expected one version matching {spec['pattern']!r}, found {found or 'none'}")
+            version = parse_version(found[0])
+            named[name] = Pin(f"{name}@{version.text}", spec["repo"], version, None, relative)
+
+    for path in sorted(root.glob(config["pin_files"])):
+        relative = path.relative_to(root).as_posix()
+        if relative not in version_files:
+            raise ConfigError(f"{relative} is a pin file that no pin in {DEFAULT_CONFIG} reads, so nothing would watch it")
+
+    for source in config["github"]:
+        pin = named.get(source.get("pin"))
+        direct = bool(pin and pin.repo and pin.repo.lower() == source["repo"].lower() and pin.version)
+        if direct and "baseline" in source:
+            raise ConfigError(f"{source['repo']}: the pin `{pin.label}` is this repository, so its baseline is unused; remove it")
+        if not direct and "baseline" not in source:
+            reason = f"the pin `{pin.label}` is not a version of this repository" if pin else "nothing pins it"
+            raise ConfigError(f"{source['repo']}: {reason}, so a baseline version is needed to compare its releases with")
+    return PinSet(named, list(resolved.values()))
+
+
+@dataclasses.dataclass
+class Acknowledgment:
+    id: str
+    pin: str
+    reason: str
+    expires: Optional[datetime.date]
+
+
+def load_acknowledged(path: pathlib.Path, shown: Optional[str] = None) -> list:
+    shown = shown or path.name
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"{shown}: {exc}") from None
+    _object(data, shown, ("acknowledged",))
+    if not isinstance(data["acknowledged"], list):
+        raise ConfigError(f"{shown}: acknowledged must be a list")
+    entries, seen = [], set()
+    for i, entry in enumerate(data["acknowledged"]):
+        at = f"{shown}: acknowledged[{i}]"
+        _object(entry, at, ("id", "pin", "reason"), ("expires",))
+        _string(entry["id"], at)
+        _string(entry["pin"], at)
+        _string(entry["reason"], at)
+        expires = None
+        if "expires" in entry:
+            try:
+                expires = datetime.date.fromisoformat(entry["expires"])
+            except (TypeError, ValueError):
+                raise ConfigError(f"{at}: expires {entry['expires']!r} is not a YYYY-MM-DD date") from None
+        key = (entry["id"], entry["pin"])
+        if key in seen:
+            raise ConfigError(f"{at}: {entry['id']} for {entry['pin']} is listed twice")
+        seen.add(key)
+        entries.append(Acknowledgment(entry["id"], entry["pin"], entry["reason"].strip(), expires))
+    return entries
+
+
+# ---------------------------------------------------------------------------
+# HTTP
+# ---------------------------------------------------------------------------
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib re-sends request headers, Authorization included, to a redirect
+    target (see deploy/announce-release.py). Every endpoint used here answers
+    directly; a redirect, such as one from a renamed repository, is reported
+    as an error so the configuration gets updated rather than followed."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def default_opener() -> Opener:
+    return urllib.request.build_opener(_NoRedirect).open
+
+
+def _error_detail(raw: bytes) -> str:
+    text = raw.decode("utf-8", "replace").strip()
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return text
+    if isinstance(data, dict) and isinstance(data.get("message"), str):
+        return data["message"]
+    return text
+
+
+class Client:
+    def __init__(self, opener: Opener, environ: Mapping[str, str], sleep: Callable[[float], None] = time.sleep):
+        self.opener = opener
+        self.token = (environ.get("GH_TOKEN") or "").strip()
+        self.sleep = sleep
+
+    def _scrub(self, text: str) -> str:
+        return text.replace(self.token, "***") if self.token else text
+
+    def request(self, url: str, body: Optional[dict] = None):
+        """The response body and headers. Only a 5xx answer or a network
+        failure is retried: a 4xx, a rate limit included, would answer the
+        same within the few seconds a retry waits."""
+        if not url.startswith("https://"):
+            raise FetchError(f"refused a non-HTTPS URL {url}")
+        headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+        if urllib.parse.urlsplit(url).netloc == "api.github.com":
+            headers["Accept"] = "application/vnd.github+json"
+            headers["X-GitHub-Api-Version"] = GITHUB_API_VERSION
+            if self.token:
+                headers["Authorization"] = f"Bearer {self.token}"
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        for attempt in range(1, ATTEMPTS + 1):
+            request = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
+            try:
+                with self.opener(request, timeout=REQUEST_TIMEOUT) as response:
+                    return response.read(), response.headers
+            except urllib.error.HTTPError as exc:
+                with exc:
+                    detail = _error_detail(exc.read(2000))
+                if exc.code >= 500 and attempt < ATTEMPTS:
+                    self.sleep(2 ** attempt)
+                    continue
+                raise FetchError(self._scrub(f"HTTP {exc.code}: {detail}")[:300]) from None
+            except Exception as exc:  # noqa: BLE001 - any failure is reported, scrubbed
+                if attempt < ATTEMPTS:
+                    self.sleep(2 ** attempt)
+                    continue
+                raise FetchError(self._scrub(f"{type(exc).__name__}: {exc}")[:300]) from None
+        raise AssertionError("unreachable")
+
+    def json(self, url: str, body: Optional[dict] = None):
+        raw, _ = self.request(url, body)
+        try:
+            return json.loads(raw)
+        except ValueError:
+            raise FetchError("the response was not JSON") from None
+
+    def github_list(self, path: str) -> list:
+        """Every page of a GitHub listing, following Link rel="next" while it
+        stays on api.github.com:
+        https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api"""
+        url, items = GITHUB_API + path, []
+        for _ in range(MAX_PAGES):
+            raw, headers = self.request(url)
+            try:
+                page = json.loads(raw)
+            except ValueError:
+                raise FetchError("the response was not JSON") from None
+            if not isinstance(page, list):
+                raise FetchError("expected a JSON array")
+            items.extend(page)
+            link = headers.get("Link") if headers is not None else None
+            following = None
+            for part in (link or "").split(","):
+                match = re.match(r'\s*<([^>]+)>\s*;\s*rel="next"', part)
+                if match:
+                    following = match.group(1)
+            if not following:
+                return items
+            if not following.startswith(GITHUB_API + "/"):
+                raise FetchError("a next-page link pointed outside the GitHub API")
+            url = following
+        raise FetchError(f"more than {MAX_PAGES} pages")
+
+
+# ---------------------------------------------------------------------------
+# Collecting
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class Finding:
+    id: str
+    pin: str  # label of the pin it was judged against
+    title: str
+    why: str
+    status: str
+    url: Optional[str] = None
+    severity: Optional[str] = None
+    aliases: set = dataclasses.field(default_factory=set)
+    sources: set = dataclasses.field(default_factory=set)
+    acknowledgment: Optional[Acknowledgment] = None
+    note: str = ""
+
+
+@dataclasses.dataclass
+class Report:
+    pins: PinSet
+    findings: list = dataclasses.field(default_factory=list)
+    errors: list = dataclasses.field(default_factory=list)
+    newer_lines: list = dataclasses.field(default_factory=list)  # (repo, version, pin label)
+    stale: list = dataclasses.field(default_factory=list)
+
+    def add(self, new: Finding):
+        """Record a finding, merging it into one already found for the same
+        pin under the same id or an alias (a GitHub advisory and its OSV
+        record). The merged item needs review if either source says so."""
+        names = {new.id} | new.aliases
+        for old in self.findings:
+            if old.pin == new.pin and names & ({old.id} | old.aliases):
+                old.aliases |= names - {old.id}
+                old.sources |= new.sources
+                if new.status == REVIEW and old.status != REVIEW:
+                    old.status, old.why = REVIEW, new.why
+                old.url = old.url or new.url
+                old.severity = old.severity or new.severity
+                return
+        self.findings.append(new)
+
+
+def _safe_url(url) -> Optional[str]:
+    return url if isinstance(url, str) and _SAFE_URL.match(url) else None
+
+
+def _item_id(value) -> Optional[str]:
+    return value if isinstance(value, str) and _ITEM_ID.match(value) else None
+
+
+def _github_advisories(source, pin: Optional[Pin], client: Client, report: Report):
+    repo = source["repo"]
+    advisories = client.github_list(f"/repos/{repo}/security-advisories?per_page=100")
+    direct = bool(pin and pin.repo and pin.repo.lower() == repo.lower())
+    for advisory in advisories:
+        if not isinstance(advisory, dict) or advisory.get("withdrawn_at"):
+            continue
+        gid = _item_id(advisory.get("ghsa_id"))
+        if not gid:
+            raise FetchError("an advisory has no usable ghsa_id")
+        vulnerabilities = advisory.get("vulnerabilities") or []
+        ranges = [v.get("vulnerable_version_range") for v in vulnerabilities if isinstance(v, dict)]
+        shown = "; ".join(str(r) for r in ranges if r) or "none given"
+        if pin is None:
+            label, status, why = f"{repo} (not pinned)", REVIEW, "nothing in the repository pins this upstream"
+        elif not direct:
+            label, status = pin.label, REVIEW
+            why = f"the pin is a fork ({pin.repo}), so the range \"{shown}\" cannot be compared with it; check whether the fix is in the pinned code"
+        elif pin.version is None:
+            label, status, why = pin.label, REVIEW, f"the pin is a revision, so the range \"{shown}\" cannot be compared with it"
+        else:
+            label = pin.label
+            verdict = advisory_affects(ranges, pin.version)
+            if verdict is True:
+                status, why = REVIEW, f"{pin.version} is inside the affected range \"{shown}\""
+            elif verdict is False:
+                status, why = NOT_AFFECTED, f"{pin.version} is outside the affected range \"{shown}\""
+            else:
+                status, why = REVIEW, f"the range \"{shown}\" cannot be read, so it is not assumed to exclude {pin.version}"
+        aliases = {a for a in [_item_id(advisory.get("cve_id"))] if a}
+        report.add(Finding(
+            id=gid, pin=label, title=str(advisory.get("summary") or ""), why=why, status=status,
+            url=_safe_url(advisory.get("html_url")), severity=advisory.get("severity") if isinstance(advisory.get("severity"), str) else None,
+            aliases=aliases, sources={f"{repo} advisories"},
+        ))
+
+
+def _github_releases(source, pin: Optional[Pin], client: Client, report: Report):
+    repo = source["repo"]
+    prefix = source.get("tag_prefix", "")
+    path = f"/repos/{repo}/git/matching-refs/tags" + (f"/{urllib.parse.quote(prefix, safe='@')}" if prefix else "")
+    pattern = re.compile(source["tag_pattern"])
+    tags = {}
+    for ref in client.github_list(path):
+        name = ref.get("ref", "") if isinstance(ref, dict) else ""
+        name = name[len("refs/tags/"):] if name.startswith("refs/tags/") else ""
+        match = pattern.match(name)
+        version = parse_version(".".join(g for g in match.groups() if g is not None)) if match else None
+        if version is not None:
+            tags[version] = name
+    if not tags:
+        raise FetchError(f"no tag matches {source['tag_pattern']}")
+    if "baseline" in source:
+        reference, label = parse_version(source["baseline"]), f"{repo} baseline {source['baseline']}"
+    else:
+        reference, label = pin.version, pin.label
+    same_line = [v for v in tags if line_of(v) == line_of(reference)]
+    newest = max(same_line) if same_line else None
+    if newest is not None and newest > reference:
+        report.add(Finding(
+            id=f"{repo}@{newest}", pin=label, title=f"{repo} {newest} is out", status=REVIEW,
+            why=f"a newer release in the line of {reference}",
+            url=_safe_url(f"https://github.com/{repo}/releases/tag/{urllib.parse.quote(tags[newest], safe='@')}"),
+            sources={f"{repo} tags"},
+        ))
+    newest_overall = max(tags)
+    if line_of(newest_overall) > line_of(reference):
+        report.newer_lines.append((repo, str(newest_overall), label))
+
+
+def _osv(config, pins: PinSet, client: Client, report: Report):
+    queries = []
+    for pin in pins.resolved:
+        if pin.version is not None:
+            queries.append(({"package": {"ecosystem": "SwiftURL", "name": pin.osv_name}, "version": pin.version.text}, pin))
+        else:
+            queries.append(({"commit": pin.revision}, pin))
+    for package in config["osv"]["packages"]:
+        pin = pins.named[package["pin"]]
+        queries.append(({"package": {"ecosystem": package["ecosystem"], "name": package["name"]}, "version": pin.version.text}, pin))
+
+    # querybatch answers ids only, and pages each query separately:
+    # https://google.github.io/osv.dev/post-v1-querybatch/
+    hits, pending = [], queries
+    for _ in range(MAX_PAGES):
+        if not pending:
+            break
+        answer = client.json(f"{OSV_API}/querybatch", {"queries": [q for q, _ in pending]})
+        results = answer.get("results") if isinstance(answer, dict) else None
+        if not isinstance(results, list) or len(results) != len(pending):
+            raise FetchError("querybatch answered with a different number of results")
+        following = []
+        for (query, pin), result in zip(pending, results):
+            for vuln in (result or {}).get("vulns") or []:
+                vid = _item_id(vuln.get("id") if isinstance(vuln, dict) else None)
+                if not vid:
+                    raise FetchError("a result has no usable id")
+                hits.append((vid, pin))
+            token = (result or {}).get("next_page_token")
+            if token:
+                base = {k: v for k, v in query.items() if k != "page_token"}
+                following.append(({**base, "page_token": token}, pin))
+        pending = following
+    else:
+        if pending:
+            raise FetchError(f"more than {MAX_PAGES} pages")
+
+    details = {}
+    for vid, pin in hits:
+        if vid not in details:
+            details[vid] = client.json(f"{OSV_API}/vulns/{urllib.parse.quote(vid, safe='')}")
+        vuln = details[vid] if isinstance(details[vid], dict) else {}
+        if vuln.get("withdrawn"):
+            continue
+        severity = (vuln.get("database_specific") or {}).get("severity")
+        report.add(Finding(
+            id=vid, pin=pin.label, title=str(vuln.get("summary") or ""), status=REVIEW,
+            why=f"OSV lists {pin.version or pin.revision[:12]} as affected",
+            url=_safe_url(f"https://osv.dev/vulnerability/{vid}"),
+            severity=severity.lower() if isinstance(severity, str) else None,
+            aliases={a for a in (_item_id(x) for x in vuln.get("aliases") or []) if a},
+            sources={"OSV"},
+        ))
+
+
+def _homebrew(config, pins: PinSet, client: Client, report: Report):
+    formulae = {}
+
+    def formula(name):
+        if name not in formulae:
+            data = client.json(f"{HOMEBREW_API}/{urllib.parse.quote(name, safe='@')}.json")
+            if not isinstance(data, dict):
+                raise FetchError("expected a JSON object")
+            formulae[name] = data
+        return formulae[name]
+
+    for entry in config["homebrew"]:
+        try:
+            if "formula" in entry:
+                name = shown = entry["formula"]
+            else:
+                parent = entry["dependency_of"]
+                matches = [d for d in formula(parent).get("dependencies") or [] if isinstance(d, str) and re.match(entry["dependency_pattern"], d)]
+                if len(matches) != 1 or not _FORMULA.match(matches[0]):
+                    raise FetchError(f"{parent} has {len(matches)} dependencies matching {entry['dependency_pattern']}, expected one")
+                name = matches[0]
+                shown = name.split("@", 1)[0]
+            data = formula(name)
+            stable = (data.get("versions") or {}).get("stable")
+            current = parse_version(stable)
+            if current is None:
+                raise FetchError(f"{name} has no readable stable version")
+            if "pin" in entry:
+                pin = pins.named[entry["pin"]]
+                reference, label = pin.version, pin.label
+            else:
+                reference, label = parse_version(entry["baseline"]), f"homebrew {shown} baseline {entry['baseline']}"
+            url = _safe_url(f"https://formulae.brew.sh/formula/{name}")
+            if current != reference:
+                report.add(Finding(
+                    id=f"homebrew:{name}@{current}", pin=label, title=f"Homebrew {name} is {current}", status=REVIEW,
+                    why=f"the release build installs Homebrew's current {name}, now {current}; the recorded version is {reference}",
+                    url=url, sources={"Homebrew"},
+                ))
+            for state in ("deprecated", "disabled"):
+                if data.get(state):
+                    reason = data.get("deprecation_reason" if state == "deprecated" else "disable_reason")
+                    report.add(Finding(
+                        id=f"homebrew:{name}:{state}", pin=label, title=f"Homebrew {name} is {state}", status=REVIEW,
+                        why=f"Homebrew marks it {state}" + (f" ({reason})" if isinstance(reason, str) and reason else ""),
+                        url=url, sources={"Homebrew"},
+                    ))
+        except FetchError as exc:
+            report.errors.append(f"Homebrew {entry.get('formula') or entry.get('dependency_of')}: {exc}")
+
+
+def collect(config: dict, pins: PinSet, client: Client) -> Report:
+    report = Report(pins)
+    for source in config["github"]:
+        pin = pins.named.get(source.get("pin"))
+        for kind, step in (("advisories", _github_advisories), ("tags", _github_releases)):
+            try:
+                step(source, pin, client, report)
+            except FetchError as exc:
+                report.errors.append(f"{source['repo']} {kind}: {exc}")
+    try:
+        _osv(config, pins, client, report)
+    except FetchError as exc:
+        report.errors.append(f"OSV: {exc}")
+    _homebrew(config, pins, client, report)
+    return report
+
+
+def apply_acknowledged(report: Report, acknowledgments: Sequence[Acknowledgment], today: datetime.date):
+    """Mark every item needing review that an acknowledgment covers: same id
+    or alias, same pin, not expired. An acknowledgment that covers nothing is
+    stale; that is only judged when every source was read, since a source that
+    failed would make every acknowledgment for it look stale."""
+    used = set()
+    for finding in report.findings:
+        if finding.status != REVIEW:
+            continue
+        names = {finding.id} | finding.aliases
+        matching = [a for a in acknowledgments if a.id in names and a.pin == finding.pin]
+        used.update(id(a) for a in matching)
+        valid = [a for a in matching if a.expires is None or a.expires >= today]
+        if valid:
+            finding.status, finding.acknowledgment = ACKNOWLEDGED, valid[0]
+        elif matching:
+            finding.note = f"acknowledgment expired on {matching[0].expires.isoformat()}"
+    report.stale = [] if report.errors else [a for a in acknowledgments if id(a) not in used]
+
+
+# ---------------------------------------------------------------------------
+# Output
+# ---------------------------------------------------------------------------
+
+
+def _plain(text, limit) -> str:
+    text = re.sub(r"[\x00-\x1f\x7f\u2028\u2029\s]+", " ", str(text)).strip()
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _cell(text, limit=300) -> str:
+    """Text made inert for a Markdown table cell: one line, no HTML, and every
+    character that could open a link, an image, emphasis or a code span, or
+    end the cell, escaped. Advisory summaries and ranges are written by third
+    parties, and the job summary renders GitHub Flavored Markdown."""
+    text = _plain(text, limit).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return re.sub(r"([\\`*_~\[\]()!|#])", r"\\\1", text)
+
+
+def _code(text) -> str:
+    """A code span for a pin label or item id. Backslash escapes do not work
+    inside a code span, so a backtick is dropped; a pipe still has to be
+    escaped because the table is split into cells before the span is read."""
+    return "`" + _plain(text, 200).replace("`", "").replace("|", "\\|") + "`"
+
+
+def _item(finding: Finding) -> str:
+    name = f"[{_cell(finding.id)}]({finding.url})" if finding.url else _cell(finding.id)
+    severity = f" ({_cell(finding.severity)})" if finding.severity else ""
+    return f"{name}{severity}: {_cell(finding.title)}"
+
+
+def _count(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def render_markdown(report: Report, acknowledged_file: str, config_file: str) -> str:
+    review = [f for f in report.findings if f.status == REVIEW]
+    acknowledged = [f for f in report.findings if f.status == ACKNOWLEDGED]
+    clear = [f for f in report.findings if f.status == NOT_AFFECTED]
+    lines = ["## Upstream watch", ""]
+    if review:
+        lines.append(f"**{_count(len(review), 'item needs review', 'items need review')}.**")
+    else:
+        lines.append("**Nothing needs review.**")
+    if report.errors:
+        lines.append(f"**{_count(len(report.errors), 'source could not be checked', 'sources could not be checked')}**, so this result is incomplete.")
+    lines += [
+        "",
+        f"An item is resolved by moving the pin past it, or by adding it to `{acknowledged_file}` with the pin it was "
+        f"judged against, the reason it does not apply or is accepted, and optionally an `expires` date. A release newer "
+        f"than a baseline in `{config_file}` is resolved by moving that baseline once the release has been looked at.",
+        "",
+    ]
+    if review:
+        lines += ["### Needs review", "", "| Item | Judged against | Why | Seen in |", "|---|---|---|---|"]
+        for f in review:
+            why = f.why + (f"; {f.note}" if f.note else "")
+            lines.append(f"| {_item(f)} | {_code(f.pin)} | {_cell(why, 500)} | {_cell(', '.join(sorted(f.sources)))} |")
+        lines.append("")
+    if report.errors:
+        lines += ["### Could not check", ""] + [f"- {_cell(e, 500)}" for e in report.errors] + [""]
+    if acknowledged:
+        lines += ["### Acknowledged", "", "| Item | Judged against | Reason | Expires |", "|---|---|---|---|"]
+        for f in acknowledged:
+            a = f.acknowledgment
+            lines.append(f"| {_item(f)} | {_code(f.pin)} | {_cell(a.reason, 500)} | {a.expires.isoformat() if a.expires else ''} |")
+        lines.append("")
+    if clear:
+        lines += [
+            "<details><summary>" + _count(len(clear), "advisory", "advisories") + " outside the affected range they state</summary>",
+            "",
+            "| Item | Judged against | Why |",
+            "|---|---|---|",
+        ]
+        lines += [f"| {_item(f)} | {_code(f.pin)} | {_cell(f.why, 500)} |" for f in clear]
+        lines += ["", "</details>", ""]
+    if report.newer_lines:
+        lines += ["### Newer release lines", ""]
+        lines += [f"- {_cell(repo)} {_cell(version)}, while {_code(label)} follows an older line." for repo, version, label in report.newer_lines]
+        lines.append("")
+    if report.stale:
+        lines += ["### Stale acknowledgments", ""]
+        lines += [f"- {_code(a.id)} for {_code(a.pin)} matched no item that needs review; the entry can be removed." for a in report.stale]
+        lines.append("")
+    lines += ["### Pins", "", "| Pin | Read from |", "|---|---|"]
+    lines += [f"| {_code(p.label)} | {_cell(p.source)} |" for p in _unique_pins(report.pins)]
+    lines += [
+        "",
+        "OSV results are matches only: no record for a pin means no record matched, not that the version is known to be "
+        "safe. The shared advisory databases have missed advisories that the upstream repositories published, which is "
+        "why the repositories are read directly.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _unique_pins(pins: PinSet) -> list:
+    seen, ordered = set(), []
+    for pin in list(pins.named.values()) + pins.resolved:
+        if pin.label not in seen:
+            seen.add(pin.label)
+            ordered.append(pin)
+    return ordered
+
+
+def _inert(text: str) -> str:
+    """`text` between stop-commands markers: the runner executes a workflow
+    command found at the start of a stdout line, and advisory text is written
+    by third parties. GitHub requires the end token to be unique per run:
+    https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#stopping-and-starting-workflow-commands
+    """
+    token = uuid.uuid4().hex
+    return f"::stop-commands::{token}\n{text.rstrip()}\n::{token}::"
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Report upstream advisories and releases that affect the pinned dependencies.")
+    parser.add_argument("--root", default=str(pathlib.Path(__file__).resolve().parent.parent), help="repository root")
+    parser.add_argument("--config", default=DEFAULT_CONFIG, help=f"watch configuration, relative to the root (default {DEFAULT_CONFIG})")
+    parser.add_argument("--acknowledged", default=DEFAULT_ACKNOWLEDGED, help=f"acknowledged items, relative to the root (default {DEFAULT_ACKNOWLEDGED})")
+    parser.add_argument("--summary-file", help="append the Markdown report here (the Actions job summary)")
+    parser.add_argument("--offline", action="store_true", help="only read and check the configuration and pins; no network")
+    return parser
+
+
+def main(
+    argv: Optional[Sequence[str]] = None,
+    environ: Optional[Mapping[str, str]] = None,
+    opener: Optional[Opener] = None,
+    stdout: Optional[TextIO] = None,
+    stderr: Optional[TextIO] = None,
+    today: Optional[datetime.date] = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    args = _parser().parse_args(argv)
+    env = os.environ if environ is None else environ
+    out, err = stdout or sys.stdout, stderr or sys.stderr
+    root = pathlib.Path(args.root)
+
+    try:
+        config_file = _relative(args.config, "--config")
+        acknowledged_file = _relative(args.acknowledged, "--acknowledged")
+        config = load_config(root / config_file)
+        acknowledgments = load_acknowledged(root / acknowledged_file, acknowledged_file)
+        pins = read_pins(root, config)
+    except ConfigError as exc:
+        print(f"✗ {exc}", file=err)
+        return 2
+
+    if args.offline:
+        print(f"✓ {config_file} and {acknowledged_file} are valid; pins read:", file=out)
+        for pin in _unique_pins(pins):
+            print(f"  {pin.label}  ({pin.source})", file=out)
+        return 0
+
+    report = collect(config, pins, Client(opener or default_opener(), env, sleep))
+    apply_acknowledged(report, acknowledgments, today or datetime.datetime.now(datetime.timezone.utc).date())
+    markdown = render_markdown(report, acknowledged_file, config_file)
+    print(_inert(markdown), file=out)
+    if args.summary_file:
+        with open(args.summary_file, "a", encoding="utf-8") as summary:
+            summary.write(markdown)
+
+    review = sum(1 for f in report.findings if f.status == REVIEW)
+    if review:
+        print(f"::error title=Upstream watch::{_count(review, 'item needs review', 'items need review')}; see the job summary.", file=out)
+    if report.errors:
+        print(f"::error title=Upstream watch::{_count(len(report.errors), 'source', 'sources')} could not be checked; see the job summary.", file=out)
+    return 2 if report.errors else 1 if review else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
