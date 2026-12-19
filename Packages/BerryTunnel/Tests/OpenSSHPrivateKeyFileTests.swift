@@ -249,6 +249,36 @@ struct OpenSSHPrivateKeyFileTests {
         #expect(throws: SSHKeyError.malformed) { _ = try decode(otherType.armored()) }
     }
 
+    /// OpenSSH's `private2_uudecode` requires the BEGIN line at the very
+    /// start; text before it is skipped here, as the PEM reader skips it.
+    @Test func skipsTextBeforeTheBeginLine() throws {
+        let key = try Fixtures.unencrypted("ed25519")
+        let original = try decode(key)
+        for prefix in ["comment\n", "a\r\nb\r\n\r\n", "  \t\n# key\n  "] {
+            #expect(try decode(Data(prefix.utf8) + key).publicKeyBlob == original.publicKeyBlob, "\(prefix)")
+            #expect(OpenSSHPrivateKeyFile.isOpenSSHKey(Data(prefix.utf8) + key), "\(prefix)")
+        }
+        // The marker must begin its line.
+        #expect(!OpenSSHPrivateKeyFile.isOpenSSHKey(Data("x".utf8) + key))
+        #expect(throws: SSHKeyError.malformed) { _ = try decode(Data("x".utf8) + key) }
+    }
+
+    /// The RSA key handed to Citadel is re-encoded as an unencrypted
+    /// OpenSSH file; decoding that file gives back the same key.
+    @Test func rsaReencodingRoundTrips() throws {
+        let pem = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/PEMKeys/rsa-pkcs1")
+        for contents in [try Fixtures.unencrypted("rsa"), try Data(contentsOf: pem)] {
+            let key = try SSHPrivateKey.decode(fileContents: contents, passphrase: nil)
+            guard case .rsa(let components) = key.material else {
+                Issue.record("not an RSA key")
+                continue
+            }
+            let file = OpenSSHKeyEncoding.rsaPrivateKeyFile(components)
+            #expect(try decode(Data(file.utf8)).material == key.material)
+        }
+    }
+
     @Test func notAnOpenSSHKeyIsMalformed() {
         for text in [
             "", "not a key",

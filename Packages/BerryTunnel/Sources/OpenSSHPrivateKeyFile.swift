@@ -10,10 +10,20 @@ import Foundation
 /// (https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.key).
 /// The checks follow `private2_uudecode`, `private2_decrypt`,
 /// `sshkey_parse_private2` and the per-type deserializers in OpenSSH 10.6,
-/// so a file is accepted here when OpenSSH accepts it. Two checks go
-/// further and derive the public key from the private one (Ed25519 seed,
-/// ECDSA scalar) instead of only comparing the stored copies, so a damaged
-/// file fails here rather than at the server.
+/// so every file OpenSSH accepts is accepted here. The one difference in the
+/// other direction is text before the BEGIN line, which is skipped here and
+/// refused by OpenSSH (`beginLineOffset`). Two checks go further and derive
+/// the public key from the private one (Ed25519 seed, ECDSA scalar) instead
+/// of only comparing the stored copies, so a damaged file fails here rather
+/// than at the server.
+///
+/// Citadel, the SSH library under the tunnel, has a key loader of its own
+/// that is not used. It refuses keys written with 32 or more bcrypt rounds,
+/// the number `ssh-keygen` 10.6 writes by default
+/// (https://github.com/orlandos-nl/Citadel/issues/124,
+/// https://github.com/orlandos-nl/Citadel/issues/125; fix pending in
+/// https://github.com/orlandos-nl/Citadel/pull/126). It also cannot read
+/// ECDSA keys in this format (https://github.com/orlandos-nl/Citadel/issues/115).
 enum OpenSSHPrivateKeyFile {
     static let beginMarker = "-----BEGIN OPENSSH PRIVATE KEY-----"
     static let endMarker = "-----END OPENSSH PRIVATE KEY-----"
@@ -44,8 +54,27 @@ enum OpenSSHPrivateKeyFile {
     }
 
     static func isOpenSSHKey(_ contents: Data) -> Bool {
-        let leading = contents.prefix { $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }
-        return contents.dropFirst(leading.count).starts(with: Data(beginMarker.utf8))
+        contents.withUnsafeBytes { beginLineOffset(in: $0) } != nil
+    }
+
+    /// Where the BEGIN marker is on the first line that starts with it,
+    /// after any spaces, tabs or carriage returns. Lines before it are
+    /// skipped, as the PEM reader skips them; OpenSSH's `private2_uudecode`
+    /// instead requires the file to begin with the marker. A file with text
+    /// pasted above the key would otherwise reach the PEM reader, which
+    /// would call an OpenSSH key unsupported.
+    private static func beginLineOffset(in bytes: UnsafeRawBufferPointer) -> Int? {
+        let marker = Array(beginMarker.utf8)
+        var index = 0
+        while index < bytes.count {
+            while index < bytes.count, bytes[index] == 0x20 || bytes[index] == 0x09 || bytes[index] == 0x0D {
+                index += 1
+            }
+            if bytes[index...].starts(with: marker) { return index }
+            guard let newline = bytes[index...].firstIndex(of: 0x0A) else { return nil }
+            index = newline + 1
+        }
+        return nil
     }
 
     // MARK: Decoding
@@ -130,16 +159,15 @@ enum OpenSSHPrivateKeyFile {
 
     // MARK: Armor
 
-    /// The base64 body between the BEGIN and END lines, decoded. Like
-    /// `private2_uudecode`, the BEGIN line must come first (after any blank
-    /// lines) and line breaks inside the body are ignored.
+    /// The base64 body between the BEGIN and END lines, decoded. As in
+    /// `private2_uudecode`, line breaks inside the body are ignored.
     private static func unarmor(_ contents: Data) throws -> SecretBytes {
-        guard contents.count <= SSHPrivateKey.maximumFileSize, isOpenSSHKey(contents) else { throw SSHKeyError.malformed }
+        guard contents.count <= SSHPrivateKey.maximumFileSize else { throw SSHKeyError.malformed }
         return try contents.withUnsafeBytes { (file: UnsafeRawBufferPointer) in
-            guard let beginLine = find(Array(beginMarker.utf8), in: file),
-                  let endLine = find(Array(endMarker.utf8), in: file, from: beginLine.upperBound)
+            guard let begin = beginLineOffset(in: file),
+                  let endLine = find(Array(endMarker.utf8), in: file, from: begin + beginMarker.utf8.count)
             else { throw SSHKeyError.malformed }
-            let body = UnsafeRawBufferPointer(rebasing: file[beginLine.upperBound..<endLine.lowerBound])
+            let body = UnsafeRawBufferPointer(rebasing: file[(begin + beginMarker.utf8.count)..<endLine.lowerBound])
             return try Base64.decode(body)
         }
     }

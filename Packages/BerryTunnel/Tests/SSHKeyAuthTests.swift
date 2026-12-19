@@ -38,6 +38,25 @@ struct SSHKeyAuthTests {
         }
     }
 
+    /// Writes `contents` to a key file of its own and loads it the way a
+    /// connection does: by path, through `SSHTunnel.authMethod(for:)`.
+    private func loadKey(_ contents: Data, passphrase: String? = nil) async throws {
+        let directory = try TemporaryDirectory()
+        defer { directory.remove() }
+        let keyPath = directory.path("key")
+        try contents.write(to: URL(fileURLWithPath: keyPath))
+        _ = try await SSHTunnel.authMethod(for: config(keyPath: keyPath, passphrase: passphrase))
+    }
+
+    private func failure(contents: Data, passphrase: String? = nil) async -> String {
+        do {
+            try await loadKey(contents, passphrase: passphrase)
+            return "no error"
+        } catch {
+            return message(of: error)
+        }
+    }
+
     // MARK: Keys that load
 
     @Test(arguments: OpenSSHKeyFixtures.types)
@@ -98,8 +117,18 @@ struct SSHKeyAuthTests {
     }
 
     @Test func toleratesBlankLinesBeforeTheKey() async throws {
-        let contents = Data("\n  \n".utf8) + (try Fixtures.unencrypted("ed25519"))
-        _ = try await SSHTunnel.loadPrivateKey(contents, passphrase: nil)
+        try await loadKey(Data("\n  \n".utf8) + (try Fixtures.unencrypted("ed25519")))
+    }
+
+    /// Text pasted above the BEGIN line is skipped, as the PEM reader skips
+    /// it, instead of sending the key to the PEM reader, which would call an
+    /// OpenSSH key unsupported.
+    @Test(arguments: ["Key for the staging bastion\n", "Comment: copied from the old laptop\r\n\r\n"])
+    func readsAnOpenSSHKeyAfterTextBeforeTheBeginLine(prefix: String) async throws {
+        try await loadKey(Data(prefix.utf8) + (try Fixtures.unencrypted("ed25519")))
+        try await loadKey(
+            Data(prefix.utf8) + (try Fixtures.encrypted(.init(type: "ecdsa-p256", cipher: "aes256-ctr", rounds: 16))),
+            passphrase: Fixtures.passphrase)
     }
 
     // MARK: Messages
@@ -124,50 +153,31 @@ struct SSHKeyAuthTests {
     @Test func damagedKeyIsNotBlamedOnThePassphrase() async throws {
         var parts = try OpenSSHKeyFileParts(armored: try Fixtures.unencrypted("ed25519"))
         parts.payload[parts.payload.count - 1] ^= 0x7F
-        do {
-            _ = try await SSHTunnel.loadPrivateKey(parts.armored(), passphrase: Fixtures.passphrase)
-            Issue.record("expected an error")
-        } catch {
-            let text = message(of: error)
-            #expect(text.contains("damaged"), "\(text)")
-            #expect(!text.contains("passphrase"), "\(text)")
-        }
+        let text = await failure(contents: parts.armored(), passphrase: Fixtures.passphrase)
+        #expect(text.contains("damaged"), "\(text)")
+        #expect(!text.contains("passphrase"), "\(text)")
     }
 
     @Test func unsupportedCipherNamesItAndHowToConvert() async throws {
         var parts = try OpenSSHKeyFileParts(armored: try Fixtures.encrypted(.init(type: "ed25519", cipher: "aes256-ctr", rounds: 16)))
         parts.cipher = "blowfish-cbc"
-        do {
-            _ = try await SSHTunnel.loadPrivateKey(parts.armored(), passphrase: Fixtures.passphrase)
-            Issue.record("expected an error")
-        } catch {
-            let text = message(of: error)
-            #expect(text.contains("blowfish-cbc"), "\(text)")
-            #expect(text.contains("ssh-keygen -p -f"), "\(text)")
-        }
+        let text = await failure(contents: parts.armored(), passphrase: Fixtures.passphrase)
+        #expect(text.contains("blowfish-cbc"), "\(text)")
+        #expect(text.contains("ssh-keygen -p -f"), "\(text)")
     }
 
     @Test func roundsAboveTheLimitAreExplained() async throws {
         var parts = try OpenSSHKeyFileParts(armored: try Fixtures.encrypted(.init(type: "ed25519", cipher: "aes256-ctr", rounds: 16)))
         parts.bcryptRounds = 2_000_000
-        do {
-            _ = try await SSHTunnel.loadPrivateKey(parts.armored(), passphrase: Fixtures.passphrase)
-            Issue.record("expected an error")
-        } catch {
-            let text = message(of: error)
-            #expect(text.contains("2000000") && text.contains("1048576"), "\(text)")
-        }
+        let text = await failure(contents: parts.armored(), passphrase: Fixtures.passphrase)
+        #expect(text.contains("2000000") && text.contains("1048576"), "\(text)")
     }
 
     @Test func securityKeysAreNamedAsUnsupported() async throws {
         var parts = try OpenSSHKeyFileParts(armored: try Fixtures.unencrypted("ed25519"))
         parts.publicKey = OpenSSHKeyFileParts.string(Array("sk-ssh-ed25519@openssh.com".utf8))
-        do {
-            _ = try await SSHTunnel.loadPrivateKey(parts.armored(), passphrase: nil)
-            Issue.record("expected an error")
-        } catch {
-            #expect(message(of: error).contains("security key"), "\(message(of: error))")
-        }
+        let text = await failure(contents: parts.armored())
+        #expect(text.contains("security key"), "\(text)")
     }
 
     @Test func unreadableFileIsReported() async {
@@ -175,12 +185,47 @@ struct SSHKeyAuthTests {
         #expect(text.contains("cannot read private key"), "\(text)")
     }
 
-    @Test func oversizedFileIsRefusedUnread() async throws {
-        let path = NSTemporaryDirectory() + "berry_key_\(UUID().uuidString)"
-        defer { try? FileManager.default.removeItem(atPath: path) }
-        try Data(count: SSHPrivateKey.maximumFileSize + 1).write(to: URL(fileURLWithPath: path))
-        let text = await failure(path)
+    @Test func oversizedFileIsRefused() async throws {
+        let directory = try TemporaryDirectory()
+        defer { directory.remove() }
+        let keyPath = directory.path("key")
+        try Data(count: SSHPrivateKey.maximumFileSize + 1).write(to: URL(fileURLWithPath: keyPath))
+        let text = await failure(keyPath)
         #expect(text.contains("damaged or is not a private key"), "\(text)")
+    }
+
+    /// Dotfile managers often install keys as symbolic links; the size
+    /// limit applies to the file the link points to.
+    @Test func oversizedFileBehindASymbolicLinkIsRefused() async throws {
+        let directory = try TemporaryDirectory()
+        defer { directory.remove() }
+        let target = directory.path("target")
+        try Data(count: SSHPrivateKey.maximumFileSize + 1).write(to: URL(fileURLWithPath: target))
+        try FileManager.default.createSymbolicLink(atPath: directory.path("key"), withDestinationPath: target)
+        let text = await failure(directory.path("key"))
+        #expect(text.contains("damaged or is not a private key"), "\(text)")
+    }
+
+    @Test func keyBehindASymbolicLinkLoads() async throws {
+        let directory = try TemporaryDirectory()
+        defer { directory.remove() }
+        try FileManager.default.createSymbolicLink(
+            atPath: directory.path("key"), withDestinationPath: try path("ed25519", "unencrypted"))
+        _ = try await SSHTunnel.authMethod(for: config(keyPath: directory.path("key")))
+    }
+
+    /// A device or a named pipe has no size to check and may never end; a
+    /// pipe with no writer would block the read for good.
+    @Test func nonRegularFilesAreRefused() async throws {
+        let directory = try TemporaryDirectory()
+        defer { directory.remove() }
+        let pipe = directory.path("pipe")
+        try #require(mkfifo(pipe, 0o600) == 0)
+        try FileManager.default.createSymbolicLink(atPath: directory.path("zero"), withDestinationPath: "/dev/zero")
+        for keyPath in ["/dev/zero", directory.path("zero"), pipe, directory.path("")] {
+            let text = await failure(keyPath)
+            #expect(text.contains("is not a regular file"), "\(keyPath): \(text)")
+        }
     }
 
     // MARK: Password auth
@@ -200,6 +245,25 @@ struct SSHKeyAuthTests {
         } catch {
             #expect(message(of: error).contains("missing password or private key"))
         }
+    }
+}
+
+/// A new empty directory for one test's files. Removed explicitly, in a
+/// `defer`, because ARC may release an object before the end of its scope.
+struct TemporaryDirectory {
+    let url: URL
+
+    init() throws {
+        url = FileManager.default.temporaryDirectory.appendingPathComponent("berry-key-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    func path(_ name: String) -> String {
+        url.appendingPathComponent(name).path
     }
 }
 

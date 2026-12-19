@@ -52,12 +52,15 @@ public final class SSHTunnel: Sendable {
         knownHosts: KnownHostsStore = .standard()
     ) async throws -> SSHTunnel {
         let validator = TOFUHostKeyValidator(store: knownHosts, host: ssh.host, port: ssh.port)
+        // Outside the `do` below, whose generic catch would turn a
+        // cancellation into a connection failure.
+        let authentication = try await authMethod(for: ssh)
         let client: SSHClient
         do {
             client = try await SSHClient.connect(
                 host: ssh.host,
                 port: ssh.port,
-                authenticationMethod: try await authMethod(for: ssh),
+                authenticationMethod: authentication,
                 hostKeyValidator: .custom(validator),
                 reconnect: .never
             )
@@ -199,46 +202,168 @@ public final class SSHTunnel: Sendable {
 
     /// Reads and decodes a private key file (OpenSSH format, or PKCS#1, SEC1
     /// or PKCS#8 PEM) entirely in this process, so no other process ever
-    /// sees the key or its passphrase. The file is read inside the decoding
-    /// task, which then holds the only reference to its bytes and wipes them.
+    /// sees the key or its passphrase.
     static func loadPrivateKey(atPath keyPath: String, passphrase: String?) async throws -> SSHPrivateKey {
         let path = (keyPath as NSString).expandingTildeInPath
         return try await decodeOffTheCallersActor {
-            // A key file is a few kilobytes; a path to anything far larger is
-            // a mistake, and is refused before it is read into memory.
-            if let size = try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int,
-               size > SSHPrivateKey.maximumFileSize {
-                throw SSHKeyError.malformed
+            try withKeyFile(atPath: path, displayPath: keyPath) { bytes in
+                // Borrows the buffer, which is wiped when `withKeyFile` returns.
+                let file = Data(
+                    bytesNoCopy: UnsafeMutableRawPointer(mutating: bytes.baseAddress!),
+                    count: bytes.count, deallocator: .none)
+                return try SSHPrivateKey.decode(fileContents: file, passphrase: passphrase)
             }
-            var contents: Data
-            do {
-                contents = try Data(contentsOf: URL(fileURLWithPath: path))
-            } catch {
-                throw DriverError.connectionFailed("SSH: cannot read private key at \(keyPath)")
-            }
-            defer { wipe(&contents) }
-            return try SSHPrivateKey.decode(fileContents: contents, passphrase: passphrase)
         }
     }
 
-    /// Decodes key file contents the caller already holds.
-    static func loadPrivateKey(_ contents: Data, passphrase: String?) async throws -> SSHPrivateKey {
-        try await decodeOffTheCallersActor {
-            try SSHPrivateKey.decode(fileContents: contents, passphrase: passphrase)
+    /// Reads a key file into a buffer that is wiped when `body` returns,
+    /// refusing anything that cannot be a key file before reading it whole.
+    ///
+    /// The file is opened first and its type checked on the open descriptor,
+    /// so the check applies to what a symbolic link points to and cannot be
+    /// raced by replacing the file. `O_NONBLOCK` keeps the open of a named
+    /// pipe from waiting for a writer (open(2)); for a regular file it has no
+    /// effect. At most one byte more than a key file may hold is read, so a
+    /// file that grows after the size check is still refused without being
+    /// read into memory.
+    static func withKeyFile<Result>(
+        atPath path: String, displayPath: String, _ body: (UnsafeRawBufferPointer) throws -> Result
+    ) throws -> Result {
+        let descriptor = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            throw DriverError.connectionFailed("SSH: cannot read private key at \(displayPath)")
         }
+        defer { Darwin.close(descriptor) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0 else {
+            throw DriverError.connectionFailed("SSH: cannot read private key at \(displayPath)")
+        }
+        guard status.st_mode & S_IFMT == S_IFREG else {
+            throw DriverError.connectionFailed("SSH: the private key path \(displayPath) is not a regular file")
+        }
+        guard status.st_size <= SSHPrivateKey.maximumFileSize else { throw SSHKeyError.malformed }
+
+        var length = 0
+        var readError: Int32 = 0
+        let buffer = SecretBytes(count: SSHPrivateKey.maximumFileSize + 1) { destination in
+            while length < destination.count {
+                let result = Darwin.read(descriptor, destination.baseAddress! + length, destination.count - length)
+                if result > 0 {
+                    length += result
+                } else if result == 0 {
+                    break
+                } else if errno != EINTR {
+                    readError = errno
+                    break
+                }
+            }
+        }
+        guard readError == 0 else {
+            throw DriverError.connectionFailed("SSH: cannot read private key at \(displayPath)")
+        }
+        guard length <= SSHPrivateKey.maximumFileSize else { throw SSHKeyError.malformed }
+        return try buffer.withUnsafeBytes { try body(UnsafeRawBufferPointer(rebasing: $0[0..<length])) }
     }
 
-    /// An encrypted OpenSSH key runs the bcrypt KDF, which takes about a
-    /// quarter of a second at the 32 rounds `ssh-keygen` writes by default
-    /// and more for keys written with a higher `-a`. A detached task keeps
-    /// it off whatever actor the caller is on, the main actor included.
-    private static func decodeOffTheCallersActor(
-        _ decode: @escaping @Sendable () throws -> SSHPrivateKey
-    ) async throws -> SSHPrivateKey {
+    /// Key files are decoded one at a time on this queue.
+    ///
+    /// An encrypted OpenSSH key runs the bcrypt KDF: about a quarter of a
+    /// second at the 32 rounds `ssh-keygen` writes by default, and hours at
+    /// the 2^20 rounds OpenSSH accepts at most. The KDF is C code that cannot
+    /// be interrupted, so it must not run on Swift's cooperative thread pool,
+    /// which has one thread per core and would lose one for as long as the
+    /// KDF runs. A serial queue keeps repeated connection attempts from
+    /// occupying a thread each; the cost is that a key with a very high
+    /// round count delays every key load after it until its KDF ends.
+    private static let keyDecodingQueue = DispatchQueue(label: "dev.berrydb.tunnel.key-decoding", qos: .userInitiated)
+
+    /// Runs `decode` on `keyDecodingQueue`. A cancelled caller returns at once
+    /// with `CancellationError`: work not yet started is skipped, and work
+    /// already running finishes on the queue and its result is dropped,
+    /// which wipes a decoded key's secret buffers.
+    static func decodeOffTheCallersActor<Value: Sendable>(
+        _ decode: @escaping @Sendable () throws -> Value
+    ) async throws -> Value {
+        let job = KeyDecodingJob<Value>()
         do {
-            return try await Task.detached(priority: .userInitiated, operation: decode).value
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    guard job.start(continuation) else { return }
+                    keyDecodingQueue.async {
+                        guard job.isWaiting else { return }
+                        job.complete(Result { try decode() })
+                    }
+                }
+            } onCancel: {
+                job.cancel()
+            }
         } catch let error as SSHKeyError {
             throw DriverError.connectionFailed("SSH: \(error.userMessage)")
+        }
+    }
+}
+
+/// The one-time handoff between a key decode on `keyDecodingQueue` and the
+/// task waiting for it. Whichever of completion and cancellation comes
+/// first resumes the task; the other is ignored. Cancellation can arrive
+/// before the continuation exists, so that case is recorded and the task
+/// resumes as soon as it would have started waiting.
+private final class KeyDecodingJob<Value: Sendable>: @unchecked Sendable {
+    private enum State {
+        case notStarted
+        case cancelledBeforeStart
+        case waiting(CheckedContinuation<Value, any Error>)
+        case finished
+    }
+
+    private let lock = NSLock()
+    private var state = State.notStarted
+
+    /// Returns false, after resuming the continuation with
+    /// `CancellationError`, when the task was cancelled before it got here.
+    func start(_ continuation: CheckedContinuation<Value, any Error>) -> Bool {
+        lock.lock()
+        if case .cancelledBeforeStart = state {
+            state = .finished
+            lock.unlock()
+            continuation.resume(throwing: CancellationError())
+            return false
+        }
+        state = .waiting(continuation)
+        lock.unlock()
+        return true
+    }
+
+    var isWaiting: Bool {
+        lock.withLock {
+            if case .waiting = state { return true }
+            return false
+        }
+    }
+
+    func complete(_ result: Result<Value, any Error>) {
+        lock.lock()
+        guard case .waiting(let continuation) = state else {
+            lock.unlock()
+            return
+        }
+        state = .finished
+        lock.unlock()
+        continuation.resume(with: result)
+    }
+
+    func cancel() {
+        lock.lock()
+        switch state {
+        case .notStarted:
+            state = .cancelledBeforeStart
+            lock.unlock()
+        case .waiting(let continuation):
+            state = .finished
+            lock.unlock()
+            continuation.resume(throwing: CancellationError())
+        case .cancelledBeforeStart, .finished:
+            lock.unlock()
         }
     }
 }
