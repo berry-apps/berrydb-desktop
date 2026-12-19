@@ -250,10 +250,15 @@ else
   fail "a dry run succeeds" "$(cat "$D/out")"
 fi
 SWIFT="$(calls "$D" swift)"
-grep -q -- "build -c release --scratch-path .build-app-store \[BERRYDB_APP_STORE=1\]" <<<"$SWIFT" \
+grep -q -- "build -c release --scratch-path .build-app-store --force-resolved-versions \[BERRYDB_APP_STORE=1\]" <<<"$SWIFT" \
   && ! grep -q -- "-c debug" <<<"$SWIFT" \
   && pass "builds the release configuration of the App Store variant in its own scratch path" \
   || fail "builds the release configuration of the App Store variant in its own scratch path" "swift calls: $SWIFT"
+# Package.resolved decides every package version; a build that resolved
+# afresh could ship versions no pull request reviewed.
+[ -n "$SWIFT" ] && ! grep -v -- "--force-resolved-versions" <<<"$SWIFT" | grep -q . \
+  && pass "every swift invocation resolves packages only from Package.resolved" \
+  || fail "every swift invocation resolves packages only from Package.resolved" "swift calls: $SWIFT"
 grep -qxF "make_app release [BERRYDB_BUILD_DIR=.build-app-store BERRYDB_VERSION=1.2.0 BERRYDB_BUILD=4201 BERRYDB_APP_STORE=1]" <<<"$(calls "$D" make_app)" \
   && pass "packages the release products with the version and build number" \
   || fail "packages the release products with the version and build number" "$(calls "$D" make_app)"

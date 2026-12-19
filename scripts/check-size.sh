@@ -25,9 +25,9 @@ if [ -n "${SKIP_BUILD:-}" ]; then
     [ -d "$APP" ] || { echo "FAIL: $APP does not exist — nothing to check" >&2; exit 1; }
 else
     echo "==> Building release + packaging"
-    swift build -c "$CONFIG" --product BerryApp
+    swift build -c "$CONFIG" --product BerryApp --force-resolved-versions
     # make_app.sh requires the helper; --product above builds only the app.
-    swift build -c "$CONFIG" --product berrydb-mcp
+    swift build -c "$CONFIG" --product berrydb-mcp --force-resolved-versions
     sh scripts/make_app.sh "$CONFIG"
 fi
 

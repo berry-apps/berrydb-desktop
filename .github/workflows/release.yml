@@ -84,7 +84,7 @@ jobs:
         # both pull-request and main CI with the default toolchain.
         run: |
           swift --version
-          swift test
+          swift test --force-resolved-versions
 
       - name: "Discard test build products"
         # The packaging build switches toolchains below. Do not let SwiftPM

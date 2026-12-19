@@ -16,9 +16,15 @@
 # BERRYDB_LICENSE_PUBLIC_KEY (embedded by scripts/make_app.sh).
 #
 # deploy/.env is not read: it holds SU_PUBLIC_ED_KEY for the Developer ID
-# build, which this build refuses. The build rewrites Package.resolved
-# without the Sparkle pin; this script never commits, and a local run is
-# followed by `git checkout Package.resolved`.
+# build, which this build refuses.
+#
+# The build resolves packages only from Package.resolved
+# (--force-resolved-versions), so it ships the versions the repository pins
+# and fails instead of resolving afresh when Package.swift no longer matches
+# them. The App Store variant's manifest leaves Sparkle out; SwiftPM then
+# ignores the Sparkle pin and leaves Package.resolved unchanged, where a
+# build without the flag rewrote it without that pin (both observed with
+# `swift package resolve` and Swift 6.4.4).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -75,7 +81,7 @@ BERRYDB_HELPER_INFO_PLIST="$(scripts/stamp-helper-info-plist.sh "$VERSION" "$BUI
 export BERRYDB_HELPER_INFO_PLIST
 
 echo "▸ Building the App Store variant (release)…"
-swift build -c release --scratch-path "$BERRYDB_BUILD_DIR"
+swift build -c release --scratch-path "$BERRYDB_BUILD_DIR" --force-resolved-versions
 
 echo "▸ Packaging ${APP} (v${VERSION} build ${BUILD})…"
 BERRYDB_VERSION="$VERSION" BERRYDB_BUILD="$BUILD" sh scripts/make_app.sh release
@@ -230,6 +236,3 @@ else
   echo "✓ Validated ${PKG} (v${VERSION} build ${BUILD}); not uploaded (BERRYDB_UPLOAD is not 1)"
 fi
 
-if git rev-parse --is-inside-work-tree >/dev/null 2>&1 && ! git diff --quiet -- Package.resolved 2>/dev/null; then
-  echo "note: the App Store build rewrote Package.resolved; run 'git checkout Package.resolved' before committing" >&2
-fi
