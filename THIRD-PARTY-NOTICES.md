@@ -9,12 +9,13 @@ BerryDB incorporates or links to open-source software packages under various lic
 - **Project URL:** [https://www.freetds.org/](https://www.freetds.org/)
 - **Notice:** BerryDB dynamically links `libsybdb` (FreeTDS DB-Library) at runtime to connect to Microsoft SQL Server. FreeTDS DB-Library is licensed under LGPL-2.1, and is used unmodified. See [`deploy/third-party-notices/LGPL-2.1.txt`](deploy/third-party-notices/LGPL-2.1.txt) and [`deploy/third-party-notices/NOTICE-FreeTDS.txt`](deploy/third-party-notices/NOTICE-FreeTDS.txt).
 - **How LGPL-2.1 section 6 is satisfied:** BerryDB embeds its own copy of `libsybdb` rather than loading one already present on the user's system, and is signed with the macOS hardened runtime, whose library validation refuses a library signed by anyone else. Section 6(b) therefore does not apply. BerryDB relies on **6(a) and 6(d)**: the complete source of the work that uses the library is this repository, published under Apache-2.0, so anyone can modify `libsybdb`, rebuild, and run the result; and the complete source of the exact FreeTDS version shipped is published alongside every release, from the same place as the application download.
-- **Pinned version:** the FreeTDS version is fixed in [`deploy/freetds-version.txt`](deploy/freetds-version.txt). `scripts/check-size.sh` fails the build if the library actually embedded is not that version, so what ships always matches the source offered.
+- **Pinned version:** the FreeTDS version is fixed in [`deploy/freetds-version.txt`](deploy/freetds-version.txt). `scripts/check-size.sh` fails the build if the library actually embedded is not that version, so what ships always matches the source offered. The source tarball's SHA-256 is pinned in [`deploy/freetds-source.sha256`](deploy/freetds-source.sha256), and the release refuses a download or a Homebrew formula that does not match it.
 
 ### 2. sqlite-vec
 - **License:** MIT License
 - **Copyright:** (c) 2024 Alex Garcia
 - **Project URL:** [https://github.com/asg017/sqlite-vec](https://github.com/asg017/sqlite-vec)
+- **Version:** v0.1.9, `sqlite-vec.c` and `sqlite-vec.h` unmodified from the release's amalgamation; their SHA-256 digests are recorded in [`deploy/upstreams.json`](deploy/upstreams.json) and checked in CI.
 - **Notice:** Vendored in `Packages/BerryStore/Sources/CSQLiteVec` for vector search capabilities. Full license text located at [`Packages/BerryStore/Sources/CSQLiteVec/LICENSE`](Packages/BerryStore/Sources/CSQLiteVec/LICENSE).
 
 ### 3. Mermaid.js
@@ -53,16 +54,12 @@ BerryDB incorporates or links to open-source software packages under various lic
 - **License:** MIT License
 - **Copyright:** (c) 2020 Joannis Orlandos
 - **Project URL:** [https://github.com/orlandos-nl/Citadel](https://github.com/orlandos-nl/Citadel)
+- **Source:** BerryDB builds a fork, [quangtaned/Citadel](https://github.com/quangtaned/Citadel): upstream Citadel at `ae8562f` with its pull request [#135](https://github.com/orlandos-nl/Citadel/pull/135) (RFC 8332 rsa-sha2-256/512) applied, pinned to one revision in `Package.swift`. The fork is a temporary exception recorded in [`deploy/upstreams.json`](deploy/upstreams.json).
 
 ### 9. Sparkle Framework
 - **License:** MIT License; the bundled bsdiff and `SUSignatureVerifier.m` are under 2-clause BSD licenses, sais-lite under the MIT License, and the portable Ed25519 implementation under the zlib License, as listed in the project's `LICENSE` file
 - **Copyright:** (c) 2006-2013 Andy Matuschak, (c) 2009-2013 Elgato Systems GmbH, (c) 2011-2014 Kornel Lesiński, (c) 2015-2017 Mayur Pawashe, (c) 2014 C.W. Betts, (c) 2014 Petroules Corporation, (c) 2014 Big Nerd Ranch; bundled code (c) 2003-2005 Colin Percival (bsdiff), (c) 2008-2010 Yuta Mori (sais-lite), (c) 2015 Orson Peters (Ed25519), (c) 2011 Mark Hamlin (`SUSignatureVerifier.m`)
 - **Project URL:** [https://github.com/sparkle-project/Sparkle](https://github.com/sparkle-project/Sparkle)
-
-### 10. Lucide Icons
-- **License:** ISC License
-- **Copyright:** (c) 2022-2024 Lucide Contributors
-- **Project URL:** [https://lucide.dev/](https://lucide.dev/)
 
 ---
 
@@ -71,7 +68,7 @@ BerryDB incorporates or links to open-source software packages under various lic
 Resolved from `Package.resolved` and linked into the application binary. Each is
 listed with the licence its own `LICENSE` file states.
 
-### 11. Apache License 2.0
+### 10. Apache License 2.0
 
 Full text: [https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/licenses/LICENSE-2.0)
 
@@ -96,48 +93,51 @@ Full text: [https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/
 | Swift Service Lifecycle | (c) 2019-2023 The ServiceLifecycle Project | [swift-server/swift-service-lifecycle](https://github.com/swift-server/swift-service-lifecycle) |
 | Swift Distributed Tracing | (c) The Swift Distributed Tracing project authors | [apple/swift-distributed-tracing](https://github.com/apple/swift-distributed-tracing) |
 
-### 12. BigInt
+### 11. BigInt
 - **License:** MIT License
 - **Copyright:** (c) 2016-2017 Károly Lőrentey
 - **Project URL:** [https://github.com/attaswift/BigInt](https://github.com/attaswift/BigInt)
 
-### 13. Model Context Protocol Swift SDK
+### 12. Model Context Protocol Swift SDK
 - **Version:** 0.12.1 (`a0ae212ebf6eab5f754c3129608bc5557637e605`)
 - **License:** Apache License 2.0 and MIT License (upstream licensing transition); upstream documentation is CC-BY-4.0
 - **Copyright:** (c) 2024-2025 Model Context Protocol, a Series of LF Projects, LLC
 - **Project URL:** [https://github.com/modelcontextprotocol/swift-sdk](https://github.com/modelcontextprotocol/swift-sdk)
 
-### 14. EventSource
+### 13. EventSource
 - **Version:** 1.5.1 (`86b5096ac59ab46e66bd1f6377c604bc1dab0bc2`)
 - **License:** MIT License
 - **Copyright:** (c) 2025 Mattt
 - **Project URL:** [https://github.com/mattt/eventsource](https://github.com/mattt/eventsource)
 
-### 15. PostgreSQL client tools (libpq, psql, pg_restore)
+### 14. PostgreSQL client tools (libpq, psql, pg_restore)
 - **License:** PostgreSQL License
 - **Copyright:** (c) 1996-2026 PostgreSQL Global Development Group; (c) 1994 The Regents of the University of California
 - **Project URL:** [https://www.postgresql.org/](https://www.postgresql.org/)
 - **Notice:** BerryDB ships `psql` and `pg_restore` in `Contents/Helpers` and `libpq` in `Contents/Frameworks`, to run SQL files and custom-format dumps without any PostgreSQL installation (the App Sandbox cannot run tools outside the app). The licence text is at [`deploy/third-party-notices/LICENSE-PostgreSQL.txt`](deploy/third-party-notices/LICENSE-PostgreSQL.txt), taken from the `COPYRIGHT` file of the source release.
 - **Build:** `scripts/build-pg-tools.sh` builds them, unmodified, from the source release pinned with its SHA-256 digest in [`deploy/postgresql-version.txt`](deploy/postgresql-version.txt). They are built **without GNU readline, ICU and GSSAPI/Kerberos** (and with LZ4 and Zstandard compression support): Homebrew's `psql` links readline (GPL-3.0), which cannot ship in this app, and `psql` only runs non-interactively here. `scripts/check-size.sh` fails the build if any bundled executable or library links `libreadline` or a Homebrew path.
 
-### 16. OpenSSL
+### 15. OpenSSL
 - **License:** Apache License 2.0
 - **Project URL:** [https://www.openssl.org/](https://www.openssl.org/)
 - **Notice:** `libssl` and `libcrypto` are embedded in `Contents/Frameworks`, linked by both FreeTDS and the PostgreSQL client library (the build uses the copy FreeTDS links). The licence text is at [`deploy/third-party-notices/LICENSE-OpenSSL.txt`](deploy/third-party-notices/LICENSE-OpenSSL.txt).
+- **Pinned version:** [`deploy/openssl-version.txt`](deploy/openssl-version.txt). `scripts/check-size.sh` fails the release build if the embedded `libcrypto` is another release.
 
-### 17. LZ4 (liblz4)
+### 16. LZ4 (liblz4)
 - **License:** BSD 2-Clause License (the `lib` directory of LZ4; its command-line programs are GPL-2.0-or-later and are not shipped)
 - **Copyright:** (c) 2011-2020 Yann Collet
 - **Project URL:** [https://github.com/lz4/lz4](https://github.com/lz4/lz4)
 - **Notice:** `liblz4` is embedded in `Contents/Frameworks` for `pg_restore`, so archives made with `pg_dump -Z lz4` can be restored. Licence text: [`deploy/third-party-notices/LICENSE-lz4.txt`](deploy/third-party-notices/LICENSE-lz4.txt).
+- **Pinned version:** [`deploy/lz4-version.txt`](deploy/lz4-version.txt), checked the same way.
 
-### 18. Zstandard (libzstd)
+### 17. Zstandard (libzstd)
 - **License:** BSD 3-Clause License. Zstandard is dual-licensed under BSD-3-Clause or GPL-2.0; BerryDB uses it under the BSD-3-Clause option.
 - **Copyright:** (c) Meta Platforms, Inc. and affiliates
-- **Project URL:** [https://github.com/facebook/zstd](https://github.com/facebook/zstd)
+- **Project URL:** [https://github.com/meta/zstd](https://github.com/meta/zstd)
 - **Notice:** `libzstd` is embedded in `Contents/Frameworks` for `pg_restore`, so archives made with `pg_dump -Z zstd` can be restored. Licence text: [`deploy/third-party-notices/LICENSE-zstd.txt`](deploy/third-party-notices/LICENSE-zstd.txt).
+- **Pinned version:** [`deploy/zstd-version.txt`](deploy/zstd-version.txt), checked the same way.
 
-### 19. OpenSSH bcrypt_pbkdf and Blowfish
+### 18. OpenSSH bcrypt_pbkdf and Blowfish
 - **Version:** OpenSSH 10.6p2 (tag `V_10_6_P2`, commit `d449e662b6b8b8cb20e852d8084c269af1c5e8f1`)
 - **License:** ISC License (`bcrypt_pbkdf.c`); BSD 3-Clause License (`blowfish.c`, `blf.h`)
 - **Copyright:** (c) 2013 Ted Unangst (`bcrypt_pbkdf.c`); (c) 1997 Niels Provos (`blowfish.c`, `blf.h`)
@@ -150,14 +150,14 @@ Full text: [https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/
 
 These files ship only with the website in `webapp/`, not with the BerryDB app. Each one is served from the site itself; nothing is loaded from another origin. [`webapp/deploy/third-party-assets.tsv`](webapp/deploy/third-party-assets.tsv) records the version, official source, sha256 and upstream integrity check of every one of them, and `webapp/deploy/test-third-party-assets.sh` fails the deploy if a served file differs from that record. Every entry below except GSAP is also committed to this repository.
 
-### 20. Tailwind CSS
+### 19. Tailwind CSS
 - **Version:** 3.4.17
 - **License:** MIT License
 - **Copyright:** (c) Tailwind Labs, Inc.
 - **Project URL:** [https://github.com/tailwindlabs/tailwindcss](https://github.com/tailwindlabs/tailwindcss)
 - **Notice:** The site stylesheet `webapp/public/css/site.*.css` is compiled by Tailwind CSS (with Autoprefixer, MIT, as a build tool only) from the npm package pinned in `webapp/deploy/package-lock.json`, and contains Tailwind's base styles and utilities. Licence text: [`webapp/public/vendor/tailwindcss/3.4.17/LICENSE`](webapp/public/vendor/tailwindcss/3.4.17/LICENSE).
 
-### 21. GSAP and ScrollTrigger
+### 20. GSAP and ScrollTrigger
 - **Version:** 3.12.5
 - **License:** GreenSock's Standard "No Charge" License, as it applied to GSAP 3.12.5 when GreenSock released it in 2024. Each file's header says it is "Subject to the terms at https://gsap.com/standard-license", and the package README calls those terms GreenSock's standard "no charge" license. The licence now published at that address (Webflow, Inc., effective 30 April 2025) says in section VI that earlier versions stay under the terms that applied to them before. **Not open source, and not covered by this repository's Apache-2.0 licence.**
 - **Not redistributed here:** the current licence grants use, reproduction and display of GSAP on websites, not distribution of its files, and requires destroying every copy on termination, which a public repository cannot do for its clones. GSAP is therefore not committed: `.gitignore` excludes `webapp/public/vendor/gsap/`, and only each file's sha256 is recorded. For a deploy, `webapp/deploy/fetch-vendored.sh` downloads the `gsap@3.12.5` tarball from registry.npmjs.org, checks it against the sha512 in `webapp/deploy/package-lock.json`, and checks each extracted file against its recorded sha256. For local work, `npm ci` and `node build-assets.mjs` in `webapp/deploy/` copy the same files from the npm package. The files are served unmodified, so the copyright notice at the top of each stays as published.
@@ -165,21 +165,21 @@ These files ship only with the website in `webapp/`, not with the BerryDB app. E
 - **Project URL:** [https://gsap.com](https://gsap.com)
 - **Notice:** `gsap.min.js` and `ScrollTrigger.min.js` from the npm package `gsap@3.12.5`, served by the website from `/public/vendor/gsap/3.12.5/`, animate the home page.
 
-### 22. Inter
+### 21. Inter
 - **Version:** 4.1
 - **License:** SIL Open Font License 1.1
 - **Copyright:** (c) 2016 The Inter Project Authors
 - **Project URL:** [https://github.com/rsms/inter](https://github.com/rsms/inter)
 - **Notice:** `webapp/public/fonts/inter-4.1/` holds subsets of `InterVariable.woff2` from the v4.1 tag, with the optical-size axis fixed at its default, built by `webapp/deploy/build-fonts.py`. Licence text: [`webapp/public/fonts/inter-4.1/LICENSE.txt`](webapp/public/fonts/inter-4.1/LICENSE.txt).
 
-### 23. JetBrains Mono
+### 22. JetBrains Mono
 - **Version:** 2.304
 - **License:** SIL Open Font License 1.1
 - **Copyright:** (c) 2020 The JetBrains Mono Project Authors
 - **Project URL:** [https://github.com/JetBrains/JetBrainsMono](https://github.com/JetBrains/JetBrainsMono)
 - **Notice:** `webapp/public/fonts/jetbrains-mono-2.304/` holds subsets of `JetBrainsMono[wght].ttf` from the v2.304 tag, built by `webapp/deploy/build-fonts.py`. Licence text: [`webapp/public/fonts/jetbrains-mono-2.304/OFL.txt`](webapp/public/fonts/jetbrains-mono-2.304/OFL.txt).
 
-### 24. Plus Jakarta Sans
+### 23. Plus Jakarta Sans
 - **Version:** 2.7.1
 - **License:** SIL Open Font License 1.1
 - **Copyright:** (c) 2020 The Plus Jakarta Sans Project Authors
