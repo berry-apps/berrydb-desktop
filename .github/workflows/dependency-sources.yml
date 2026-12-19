@@ -38,3 +38,13 @@ jobs:
         run: |
           scripts/test-check-dependency-sources.sh
           scripts/check-dependency-sources.sh --verify-remote
+
+      - name: Install the release upload's Python lock
+        # The release installs deploy/requirements.txt only when it publishes,
+        # after building and notarizing, so a lock that pip refuses (a missing
+        # hash, a package with no wheel, a version conflict) would otherwise
+        # first fail in a real release. This installs it the same way.
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary=:all: -r deploy/requirements.txt
+          "$RUNNER_TEMP/venv/bin/python" -c "import boto3; print('boto3', boto3.__version__)"

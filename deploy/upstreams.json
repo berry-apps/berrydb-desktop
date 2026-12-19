@@ -307,7 +307,7 @@
       "source": "Tailwind Labs' own CDN, which compiles the page's classes in the browser.",
       "pin": "The version in the URL only.",
       "no_integrity": {
-        "reason": "cdn.tailwindcss.com sends no Access-Control-Allow-Origin header, so a browser refuses the script when its tag carries an integrity attribute. No npm package or GitHub release publishes this file with a digest, so it cannot be vendored from a verified source either.",
+        "reason": "cdn.tailwindcss.com sends no Access-Control-Allow-Origin header, so a browser refuses the script when its tag carries an integrity attribute. The file is in neither the tailwindcss 3.4.17 npm package nor the assets of the v3.4.17 GitHub release (the standalone CLI binaries), so it cannot be vendored from a source with a published digest either.",
         "removal_condition": "Remove when the pages use CSS compiled with the Tailwind CLI and served from the site itself."
       }
     },
@@ -321,7 +321,7 @@
       "source": "Google Fonts, which serves each font family's files from fonts.gstatic.com.",
       "pin": "The exact URL only.",
       "no_integrity": {
-        "reason": "fonts.googleapis.com returns a stylesheet tailored to each browser, so no single digest fits every visitor.",
+        "reason": "fonts.googleapis.com returns a different stylesheet depending on the browser's User-Agent (woff2 font files for current browsers, woff for older ones), so no single digest fits every visitor.",
         "removal_condition": "Remove when the font files are served from the site itself."
       }
     }
