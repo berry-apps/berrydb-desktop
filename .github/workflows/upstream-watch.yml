@@ -77,7 +77,10 @@ jobs:
     needs: test
     if: github.event_name != 'pull_request' && github.repository == 'berry-apps/berrydb-desktop'
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    # The OpenSSL CVE records are read one request each: 313 records took
+    # about 200 seconds from a workstation on 2026-12-20, so the whole run
+    # takes a few minutes, and retries with backoff can add more.
+    timeout-minutes: 20
     steps:
       - name: "Checkout source"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

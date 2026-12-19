@@ -14,8 +14,10 @@ Run: python3 scripts/test_upstream_watch.py
 The hyphen in the script's file name makes it unimportable by name, so it is
 loaded by path, the same way deploy/test_announce_release.py loads its script.
 """
+import base64
 import contextlib
 import datetime
+import functools
 import hashlib
 import importlib.util
 import io
@@ -70,6 +72,10 @@ DAY_ONE_REVIEW = {
     "GHSA-xf33-qhj9-w2pc": "freetds@1.6.5",
     "GHSA-ggxg-8qfh-jq86": "freetds@1.6.5",
     "GHSA-p7hq-f8v8-57jp": "freetds@1.6.5",
+    # "<= 1.6" may stand for every 1.6 release, and no fix is named.
+    "GHSA-vw5f-647m-rgx5": "freetds@1.6.5",
+    # Only "8.13.6" is named, and no fix.
+    "GHSA-p3rp-vmj9-gv6v": "mermaid@10.9.3",
     # An Apple advisory judged against the fork the app resolves to.
     "GHSA-998x-vgvp-xwpc": "Wellz26/swift-nio-ssh@0.3.8",
 }
@@ -77,6 +83,13 @@ DAY_ONE_REVIEW = {
 
 def load_fixture(relative):
     return json.loads((FIXTURES / relative).read_text(encoding="utf-8"))
+
+
+@functools.lru_cache(maxsize=None)
+def openssl_records():
+    """The recorded OpenSSL listing and records, read once: every run asks
+    for each of the 313 records. Shared, so callers copy before changing."""
+    return load_fixture("github/openssl_release-metadata.secjson.json")
 
 
 class FakeResponse:
@@ -130,6 +143,13 @@ class FakeOpener:
                 return FakeResponse(load_fixture(f"github/{slug}.advisories.json"))
             if rest.startswith("git/matching-refs/tags"):
                 return FakeResponse(load_fixture(f"github/{slug}.tags.json"))
+            if slug == "openssl_release-metadata" and rest == "contents/secjson" and not parts.query:
+                return FakeResponse(openssl_records()["listing"])
+            if slug == "openssl_release-metadata" and rest.startswith("git/blobs/"):
+                record = openssl_records()["blobs"].get(rest[len("git/blobs/"):])
+                if record is not None:
+                    content = base64.b64encode(json.dumps(record).encode()).decode()
+                    return FakeResponse({"sha": rest[len("git/blobs/"):], "encoding": "base64", "content": content})
         if parts.netloc == "api.osv.dev" and path == "/v1/querybatch":
             queries = json.loads(request.data)["queries"]
             results = []
@@ -263,13 +283,69 @@ class VersionTests(unittest.TestCase):
             (">= 10.9.0-rc.1, < 10.9.4", "10.9.3", True),
             (">=10.6.0, <=10.9.7", "10.9.3", True),
             ("<= 1.6", "1.6", True),
-            ("<= 1.6", "1.6.5", False),
+            ("<= 1.6", "1.6.0", True),
             ("8.13.6", "10.9.3", False),
             ("= 1.2.3", "1.2.3", True),
         ]
         for text, version, expected in cases:
             with self.subTest(range=text, version=version):
                 self.assertIs(watch.range_contains(text, watch.parse_version(version)), expected)
+
+    def test_a_short_bound_that_may_stand_for_a_whole_series_is_undecided(self):
+        # "<= 1.6" in FreeTDS GHSA-vw5f-647m-rgx5 covers 1.6.1 and 1.6.2: the
+        # fix is the commit tagged v1.6.3.
+        cases = [
+            ("<= 1.6", "1.6.2", None),
+            ("<= 1.6", "1.6.5", None),
+            ("= 1.6", "1.6.2", None),
+            ("> 1.6", "1.6.2", None),
+            # Both readings agree for < and >=, and for a version that does
+            # not continue the bound.
+            ("< 1.6", "1.6.2", False),
+            (">= 1.6", "1.6.2", True),
+            ("<= 1.6", "1.7.0", False),
+            ("<= 1.6", "1.5.9", True),
+            # A comparator that excludes the version decides the range.
+            (">= 2.0, <= 1.6", "1.6.2", False),
+        ]
+        for text, version, expected in cases:
+            with self.subTest(range=text, version=version):
+                self.assertIs(watch.range_contains(text, watch.parse_version(version)), expected)
+
+    def test_an_advisory_excludes_a_version_above_its_range_only_with_a_fix_at_or_below_it(self):
+        v = watch.parse_version
+        cases = [
+            # FreeTDS GHSA-vw5f-647m-rgx5 as published.
+            ([("<= 1.6", "none")], "1.6.2", None),
+            ([("<= 1.6", "none")], "1.6.5", None),
+            ([("<= 1.6", "none")], "1.7.0", None),
+            ([("<= 1.6", "1.6.3")], "1.6.5", None),
+            ([("<= 1.6.2", "1.6.3")], "1.6.5", False),
+            ([("<= 1.6.2", "1.6.3")], "1.6.2", True),
+            # Mermaid GHSA-p3rp-vmj9-gv6v as published.
+            ([("8.13.6", "")], "10.9.3", None),
+            ([("8.13.6", None)], "10.9.3", None),
+            # Below a lower bound needs no fix: the version predates the flaw.
+            ([(">=11.1.0, <=11.9.0", "11.10.0")], "10.9.3", False),
+            ([(">= 1.8.3, < 1.11.0", "")], "1.8.2", False),
+            # One fix per release line: the one in the version's line counts.
+            ([("<= 10.9.2", "10.9.3, 11.0.0")], "10.9.3", False),
+            ([("< 1.5.22", "1.5.22, 1.6.3")], "1.6.2", None),
+            ([("< 1.5.22", "1.5.22, 1.6.3")], "1.6.3", False),
+            # No fix in the version's line: it has to be above all of them.
+            ([("<= 9.1.1", "9.1.2")], "10.9.3", False),
+            ([("<= 10.9.2", "11.0.0")], "10.9.3", None),
+            ([("<= 2.10.1", "2.11.0-beta.2")], "2.11.0", False),
+            ([("<= 1.5.21", "master, 1.5.22")], "1.6.0", None),
+            # Every entry has to exclude the version; any entry inside decides.
+            ([("<= 10.9.5", "10.9.6"), (">= 11.0.0-alpha.1, <= 11.14.0", "11.15.0")], "10.9.3", True),
+            ([("<= 10.9.5", "10.9.6"), (">= 11.0.0-alpha.1, <= 11.14.0", "11.15.0")], "10.9.6", False),
+            ([("<= 10.9.5", "10.9.6"), ("All", "11.15.0")], "10.9.6", None),
+            ([], "1.0.0", None),
+        ]
+        for vulnerabilities, version, expected in cases:
+            with self.subTest(vulnerabilities=vulnerabilities, version=version):
+                self.assertIs(watch.advisory_affects(vulnerabilities, v(version)), expected)
 
     def test_ranges_that_cannot_be_decided_are_none(self):
         for text in ("8+", "All", "<= 1.5.x and master before the fix", "1.7.dev (commit 012c42c)", "", None, "< 2 || > 3"):
@@ -298,18 +374,21 @@ class RecordedStateTests(TempCase):
     def test_advisories_outside_the_stated_range_are_reported_without_review(self):
         report, items = review_items(self.sandbox)
         not_affected = {f.id: f.pin for f in report.findings if f.status == watch.NOT_AFFECTED}
-        # <= 10.9.2, >= 11.1.0, <= 11.9.0, and the exact 8.13.6.
-        for gid in ("GHSA-m4gq-x24j-jpmf", "GHSA-8gwm-58g9-j8pw", "GHSA-p3rp-vmj9-gv6v"):
+        # "<= 10.9.2" patched in 10.9.3, and three ranges that start after it.
+        for gid in ("GHSA-m4gq-x24j-jpmf", "GHSA-8gwm-58g9-j8pw", "GHSA-3rrr-jr9j-h3q3", "GHSA-rhh3-jpg6-66xh"):
             self.assertEqual(not_affected.get(gid), "mermaid@10.9.3")
             self.assertNotIn(gid, items)
-        self.assertEqual(not_affected.get("GHSA-vw5f-647m-rgx5"), "freetds@1.6.5")
         self.assertEqual(not_affected.get("GHSA-rw5q-p75w-q253"), "sparkle-project/Sparkle@2.11.0")
+        # An upstream that nothing pins is judged against its baseline.
+        self.assertEqual(not_affected.get("GHSA-mp7c-mfw2-9h8h"), "lz4/lz4 baseline 1.11.1")
+        self.assertNotIn("GHSA-vw5f-647m-rgx5", not_affected)
+        self.assertNotIn("GHSA-p3rp-vmj9-gv6v", not_affected)
 
     def test_the_whole_run_fails_and_says_why(self):
         result = run(self.sandbox)
         self.assertEqual(result.code, 1, result.stderr)
         self.assertEqual(result.opener.unexpected, [])
-        self.assertIn("15 items need review", result.summary)
+        self.assertIn("17 items need review", result.summary)
         self.assertIn("GHSA-998x-vgvp-xwpc", result.summary)
         self.assertIn("`Wellz26/swift-nio-ssh@0.3.8`", result.summary)
         self.assertIn("is a fork", result.summary)
@@ -353,6 +432,16 @@ class PinTests(TempCase):
         # The newest 1.x tag is newer than the pin.
         self.assertEqual(items.get("FreeTDS/freetds@1.6.5"), "freetds@1.6")
 
+    def test_freetds_1_6_2_needs_review_for_the_heap_overflow(self):
+        # The fix, commit b90e181b, is the commit tagged v1.6.3; the advisory
+        # states "<= 1.6" and patched "none".
+        self.sandbox.write("deploy/freetds-version.txt", "1.6.2\n")
+        report, items = review_items(self.sandbox)
+        self.assertEqual(items.get("GHSA-vw5f-647m-rgx5"), "freetds@1.6.2")
+        why = next(f.why for f in report.findings if f.id == "GHSA-vw5f-647m-rgx5")
+        self.assertIn("whole series", why)
+        self.assertEqual(run(self.sandbox).code, 1)
+
     def test_an_acknowledgment_lapses_when_the_pin_moves(self):
         self.sandbox.set_acknowledged([ack("GHSA-ggxg-8qfh-jq86", "freetds@1.6.5")])
         _, items = review_items(self.sandbox)
@@ -366,9 +455,13 @@ class PinTests(TempCase):
         _, items = review_items(self.sandbox, FakeOpener(osv_results=[
             ({"package": {"ecosystem": "npm", "name": "mermaid"}, "version": "10.9.8"}, {}),
         ]))
-        # "8+" stays undecidable, so its acknowledgment has to be renewed for
-        # the new pin; everything else, the 10.9.8 release included, is gone.
-        self.assertEqual({i: p for i, p in items.items() if p.startswith("mermaid@")}, {"GHSA-x3vm-38hw-55wf": "mermaid@10.9.8"})
+        # "8+" stays undecidable, and "8.13.6" names no fix, so their
+        # acknowledgments have to be renewed for the new pin; everything else,
+        # the 10.9.8 release included, is gone.
+        self.assertEqual(
+            {i: p for i, p in items.items() if p.startswith("mermaid@")},
+            {"GHSA-x3vm-38hw-55wf": "mermaid@10.9.8", "GHSA-p3rp-vmj9-gv6v": "mermaid@10.9.8"},
+        )
 
     def test_a_new_postgresql_minor_needs_review_and_a_new_major_does_not(self):
         tags = load_fixture("github/postgres_postgres.tags.json") + [
@@ -394,6 +487,54 @@ class PinTests(TempCase):
         _, items = review_items(self.sandbox, opener())
         self.assertNotIn("apple/swift-nio-ssh@0.15.6", items)
 
+    def test_a_baseline_upstream_release_in_a_new_line_needs_review_too(self):
+        # A 0.x minor is a new release line, and a fix the fork has to take
+        # can ship in one with no advisory published.
+        tags = load_fixture("github/apple_swift-nio-ssh.tags.json") + [{"ref": "refs/tags/0.16.0"}, {"ref": "refs/tags/1.0.0"}]
+        url = "https://api.github.com/repos/apple/swift-nio-ssh/git/matching-refs/tags"
+        opener = lambda: FakeOpener(overrides={url: tags})
+        report, items = review_items(self.sandbox, opener())
+        self.assertEqual(items.get("apple/swift-nio-ssh@1.0.0"), "apple/swift-nio-ssh baseline 0.15.5")
+        self.assertFalse(any(repo == "apple/swift-nio-ssh" for repo, _, _ in report.newer_lines), report.newer_lines)
+        config = self.sandbox.config()
+        next(s for s in config["github"] if s["repo"] == "apple/swift-nio-ssh")["baseline"] = "1.0.0"
+        self.sandbox.set_config(config)
+        _, items = review_items(self.sandbox, opener())
+        self.assertFalse([i for i in items if i.startswith("apple/swift-nio-ssh@")], items)
+
+    def test_a_new_citadel_minor_needs_review(self):
+        tags = load_fixture("github/orlandos-nl_Citadel.tags.json") + [{"ref": "refs/tags/0.13.0"}]
+        url = "https://api.github.com/repos/orlandos-nl/Citadel/git/matching-refs/tags"
+        _, items = review_items(self.sandbox, FakeOpener(overrides={url: tags}))
+        self.assertEqual(items.get("orlandos-nl/Citadel@0.13.0"), "orlandos-nl/Citadel baseline 0.12.1")
+
+    def test_a_pinned_upstream_in_a_new_major_line_is_only_listed(self):
+        report, items = review_items(self.sandbox)
+        self.assertNotIn("mermaid-js/mermaid@13.0.0", items)
+        self.assertIn(("mermaid-js/mermaid", "13.0.0", "mermaid@10.9.3"), report.newer_lines)
+
+    def test_lz4_and_zstd_repository_advisories_and_releases_are_read(self):
+        lz4 = load_fixture("github/lz4_lz4.advisories.json")
+        lz4.append({
+            **lz4[0], "ghsa_id": "GHSA-test-lz4a-0001", "severity": "high",
+            "vulnerabilities": [{"package": {"ecosystem": "other", "name": "lz4"}, "vulnerable_version_range": "<= 1.11.1", "patched_versions": ""}],
+        })
+        zstd_tags = load_fixture("github/meta_zstd.tags.json") + [{"ref": "refs/tags/v1.6.1"}]
+        report, items = review_items(self.sandbox, FakeOpener(overrides={
+            "https://api.github.com/repos/lz4/lz4/security-advisories?per_page=100": lz4,
+            "https://api.github.com/repos/meta/zstd/git/matching-refs/tags/v": zstd_tags,
+        }))
+        self.assertEqual(items.get("GHSA-test-lz4a-0001"), "lz4/lz4 baseline 1.11.1")
+        self.assertEqual(items.get("meta/zstd@1.6.1"), "meta/zstd baseline 1.6.0")
+        self.assertEqual(report.errors, [])
+
+    def test_the_zstd_tag_pattern_ignores_kernel_and_placeholder_tags(self):
+        tags = {t["ref"] for t in load_fixture("github/meta_zstd.tags.json")}
+        self.assertIn("refs/tags/v1.5.7-kernel", tags)
+        self.assertIn("refs/tags/vxyz", tags)
+        _, items = review_items(self.sandbox)
+        self.assertFalse([i for i in items if i.startswith("meta/zstd")], items)
+
     def test_the_openssl_formula_is_the_one_freetds_depends_on(self):
         freetds = load_fixture("homebrew/freetds.json")
         freetds["dependencies"] = ["openssl@5", "unixodbc"]
@@ -411,6 +552,166 @@ class PinTests(TempCase):
         lz4 = {**load_fixture("homebrew/lz4.json"), "deprecated": True, "deprecation_reason": "unmaintained"}
         _, items = review_items(self.sandbox, FakeOpener(overrides={"https://formulae.brew.sh/api/formula/lz4.json": lz4}))
         self.assertEqual(items.get("homebrew:lz4:deprecated"), "homebrew lz4 baseline 1.11.1")
+
+
+# ---------------------------------------------------------------------------
+# CVE records
+# ---------------------------------------------------------------------------
+
+SECJSON = "https://api.github.com/repos/openssl/release-metadata/contents/secjson"
+BLOBS = "https://api.github.com/repos/openssl/release-metadata/git/blobs/"
+
+
+def openssl_record(cve, versions, default="unaffected", product="OpenSSL", state="PUBLISHED", **cna):
+    return {
+        "cveMetadata": {"cveId": cve, "state": state},
+        "containers": {"cna": {
+            "title": f"test-only record {cve}",
+            "affected": [{"vendor": "OpenSSL", "product": product, "defaultStatus": default, "versions": versions}],
+            "metrics": [{"format": "other", "other": {"content": {"text": "Low"}}}],
+            **cna,
+        }},
+    }
+
+
+def affected(start, less_than=None, status="affected", **extra):
+    item = {"version": start, "status": status, "versionType": "semver", **extra}
+    if less_than is not None:
+        item["lessThan"] = less_than
+    return item
+
+
+def with_records(*records, listing=None):
+    """An opener whose OpenSSL record listing holds the recorded records plus
+    `records`, each served as a base64 blob the way the API answers."""
+    entries = list(openssl_records()["listing"]) if listing is None else listing
+    overrides = {}
+    for i, record in enumerate(records):
+        sha = f"{i + 1:040x}"
+        entries.append({"name": record["cveMetadata"]["cveId"] + ".json", "type": "file", "sha": sha})
+        overrides[BLOBS + sha] = {"sha": sha, "encoding": "base64", "content": base64.b64encode(json.dumps(record).encode()).decode()}
+    overrides[SECJSON] = entries
+    return FakeOpener(overrides=overrides)
+
+
+class CveRecordTests(TempCase):
+    def test_every_recorded_openssl_record_is_read_and_none_affects_4_1_1(self):
+        report, items = review_items(self.sandbox)
+        self.assertEqual(report.records, [("OpenSSL CVE records in openssl/release-metadata", 313, 313, "openssl/openssl baseline 4.1.1")])
+        self.assertFalse([i for i in items if i.startswith("CVE-")], items)
+        self.assertIn("313 published records read, 313 of them outside", run(self.sandbox).summary)
+
+    def test_records_fixed_in_4_1_1_need_review_for_4_1_0(self):
+        config = self.sandbox.config()
+        next(s for s in config["github"] if s["repo"] == "openssl/openssl")["baseline"] = "4.1.0"
+        self.sandbox.set_config(config)
+        report, items = review_items(self.sandbox)
+        # CVE-2026-95692: affected from 4.1.0 to before 4.1.1.
+        self.assertEqual(items.get("CVE-2026-95692"), "openssl/openssl baseline 4.1.0")
+        finding = next(f for f in report.findings if f.id == "CVE-2026-95692")
+        self.assertEqual(finding.severity, "low")
+        self.assertEqual(finding.url, "https://github.com/openssl/release-metadata/blob/HEAD/secjson/CVE-2026-95692.json")
+        self.assertIn("AES-GCM-SIV", finding.title)
+        self.assertGreater(report.records[0][1], report.records[0][2])
+
+    def test_a_low_severity_record_published_before_its_release_needs_review(self):
+        # The OpenSSL security policy fixes a Low issue in public and records
+        # it before the release that carries the fix.
+        record = openssl_record("CVE-2026-99001", [affected("4.1.0", "4.1.2"), affected("4.0.0", "4.0.5")])
+        _, items = review_items(self.sandbox, with_records(record))
+        self.assertEqual(items.get("CVE-2026-99001"), "openssl/openssl baseline 4.1.1")
+
+    def test_a_record_that_cannot_be_read_needs_review(self):
+        records = [
+            openssl_record("CVE-2026-99002", [{"version": "4.1.0", "status": "affected", "changes": [{"at": "4.1.2", "status": "unaffected"}], "lessThan": "4.2.0"}]),
+            openssl_record("CVE-2026-99003", [affected("4.x", "4.1.2")]),
+            openssl_record("CVE-2026-99004", [affected("4.0.0", "4.0.5")], product="libcrypto"),
+            openssl_record("CVE-2026-99005", [affected("4.0.0", "4.0.5", status="fixed")]),
+            openssl_record("CVE-2026-99006", [affected("3.0.0", "3.0.9")], default="unknown"),
+        ]
+        report, items = review_items(self.sandbox, with_records(*records))
+        for record in records:
+            cve = record["cveMetadata"]["cveId"]
+            self.assertEqual(items.get(cve), "openssl/openssl baseline 4.1.1", cve)
+            self.assertIn("cannot be read", next(f.why for f in report.findings if f.id == cve))
+
+    def test_rejected_records_and_other_files_are_skipped(self):
+        listing = [{"name": "statements.json", "type": "file", "sha": "f" * 40}, {"name": "README.md", "type": "file", "sha": "e" * 40}]
+        record = openssl_record("CVE-2026-99007", [affected("4.1.0", "4.1.2")], state="REJECTED")
+        accepted = openssl_record("CVE-2026-99008", [affected("3.0.0", "3.0.9")])
+        report, items = review_items(self.sandbox, with_records(record, accepted, listing=listing))
+        self.assertNotIn("CVE-2026-99007", items)
+        self.assertEqual(report.records[0][1:3], (1, 1))
+        self.assertEqual(report.errors, [])
+
+    def test_a_listing_that_may_be_cut_short_is_an_error(self):
+        listing = [{"name": f"CVE-2026-{n:05d}.json", "type": "file", "sha": f"{n:040x}"} for n in range(1000)]
+        report, _ = review_items(self.sandbox, FakeOpener(overrides={SECJSON: listing}))
+        self.assertTrue(any("CVE records" in e and "cut short" in e for e in report.errors), report.errors)
+
+    def test_a_listing_without_records_is_an_error(self):
+        report, _ = review_items(self.sandbox, FakeOpener(overrides={SECJSON: []}))
+        self.assertTrue(any("CVE records" in e and "no published CVE record" in e for e in report.errors), report.errors)
+
+    def test_a_blob_that_is_not_json_is_an_error(self):
+        opener = with_records(openssl_record("CVE-2026-99009", [affected("3.0.0", "3.0.9")]))
+        opener.overrides[BLOBS + f"{1:040x}"] = {"encoding": "base64", "content": base64.b64encode(b"<html>").decode()}
+        report, _ = review_items(self.sandbox, opener)
+        self.assertTrue(any("CVE-2026-99009.json" in e for e in report.errors), report.errors)
+
+    def test_versions_named_in_openssl_records(self):
+        v = watch.parse_version("4.1.1")
+        cases = [
+            ([affected("4.1.0", "4.1.1")], False),
+            ([affected("4.1.0", "4.1.2")], True),
+            ([affected("0", "4.1.2")], True),
+            ([{"version": "3.0.0", "lessThanOrEqual": "4.1.1", "status": "affected", "versionType": "semver"}], True),
+            ([{"version": "3.0.0", "lessThanOrEqual": "4.1.0", "status": "affected", "versionType": "semver"}], False),
+            ([{"version": "4.0.0", "lessThan": "*", "status": "affected", "versionType": "semver"}], True),
+            ([{"version": "4.1.1", "status": "affected"}], True),
+            # Lettered releases sort after their numbers, before higher ones.
+            ([affected("1.0.2", "1.0.2zg"), affected("1.1.1", "1.1.1zb")], False),
+            ([affected("1.1.1a", "1.1.1h")], False),
+            ([{"version": "1.1.1h", "status": "affected"}], False),
+            # The FIPS Object Module's own numbering, CVE-2007-5502.
+            ([affected("fips-1.1.1", "fips-1.1.2")], False),
+            ([{"version": "fips-1.1.1", "status": "affected"}], False),
+            ([affected("fips-1.1.1", "4.2.0")], None),
+            # An unaffected range covering the version decides it.
+            ([affected("4.0.0", "4.2.0", status="unaffected")], False),
+        ]
+        for versions, expected in cases:
+            with self.subTest(versions=versions):
+                self.assertIs(watch.record_affects(openssl_record("CVE-2026-1", versions), "OpenSSL", v), expected)
+        self.assertIs(watch.record_affects(openssl_record("CVE-2026-1", [], default="affected"), "OpenSSL", v), True)
+        self.assertIsNone(watch.record_affects(openssl_record("CVE-2026-1", [], default="unknown"), "OpenSSL", v))
+        self.assertIsNone(watch.record_affects({"containers": {}}, "OpenSSL", v))
+
+    def test_a_record_without_a_title_is_named_by_its_issue_summary(self):
+        record = openssl_record("CVE-2026-99010", [affected("4.1.0", "4.1.2")])
+        del record["containers"]["cna"]["title"]
+        record["containers"]["cna"]["descriptions"] = [{"lang": "en", "value": "Issue summary: test-only first line.\nMore text."}]
+        report, _ = review_items(self.sandbox, with_records(record))
+        self.assertEqual(next(f.title for f in report.findings if f.id == "CVE-2026-99010"), "test-only first line.")
+
+    def test_cve_records_cannot_be_judged_against_a_fork(self):
+        config = self.sandbox.config()
+        source = next(s for s in config["github"] if s["repo"] == "apple/swift-nio-ssh")
+        source["cve_records"] = {"repo": "openssl/release-metadata", "path": "secjson", "product": "OpenSSL"}
+        self.sandbox.set_config(config)
+        result = run(self.sandbox)
+        self.assertEqual(result.code, 2)
+        self.assertIn("cve_records", result.stderr)
+
+    def test_a_cve_records_path_outside_a_plain_directory_name_is_refused(self):
+        for path in ("../secret", "secjson?ref=x", "/abs"):
+            with self.subTest(path=path):
+                config = self.sandbox.config()
+                next(s for s in config["github"] if s["repo"] == "openssl/openssl")["cve_records"]["path"] = path
+                self.sandbox.set_config(config)
+                result = run(self.sandbox)
+                self.assertEqual(result.code, 2)
+                self.assertEqual(result.opener.requests, [])
 
 
 # ---------------------------------------------------------------------------
@@ -440,8 +741,8 @@ class AcknowledgmentTests(TempCase):
         self.assertIn("GHSA-0000-0000-0000", result.summary)
 
     def test_an_acknowledgment_of_an_item_now_outside_the_range_is_stale(self):
-        self.sandbox.set_acknowledged([ack("GHSA-vw5f-647m-rgx5", "freetds@1.6.5")])
-        self.assertIn("GHSA-vw5f-647m-rgx5", run(self.sandbox).summary.split("Stale acknowledgments", 1)[-1])
+        self.sandbox.set_acknowledged([ack("GHSA-rw5q-p75w-q253", "sparkle-project/Sparkle@2.11.0")])
+        self.assertIn("GHSA-rw5q-p75w-q253", run(self.sandbox).summary.split("Stale acknowledgments", 1)[-1])
 
     def test_malformed_acknowledgments_stop_the_run(self):
         bad = [
@@ -671,7 +972,7 @@ class SafetyTests(TempCase):
         self.assertTrue(commands[0].startswith("::stop-commands::"))
         token = commands[0].split("::")[2]
         self.assertEqual(commands[1], f"::{token}::")
-        self.assertEqual(commands[2:], ["::error title=Upstream watch::15 items need review; see the job summary."])
+        self.assertEqual(commands[2:], ["::error title=Upstream watch::17 items need review; see the job summary."])
         row = next(line for line in result.summary.splitlines() if "line one" in line)
         self.assertNotIn("\n::add-mask", result.summary)
         self.assertNotIn("<img", row)
@@ -693,6 +994,50 @@ class SafetyTests(TempCase):
         self.assertNotIn("**now**", row)
         self.assertIsNone(re.search(r"(?<!\\)`", cells[2]), cells[2])
         self.assertNotIn("](", cells[2])
+
+    def test_bare_urls_and_addresses_in_advisory_text_are_not_linked(self):
+        """GitHub links these in rendered text. Checked through the GitHub
+        Markdown API (POST /markdown, mode gfm) on 2026-12-20: a backslash
+        before the colon of a scheme or the dot after www stops the link, and
+        for @ and # only a zero-width space after the character does."""
+        advisories = load_fixture("github/apple_swift-nio-ssh.advisories.json")
+        advisories[0]["summary"] = (
+            "bare https://evil.example/a HTTP://EVIL.EXAMPLE/b ftp://evil.example/c www.evil.example/d "
+            "WWW.evil.example/e x@evil.example xmpp:x@evil.example @someone #123"
+        )
+        url = "https://api.github.com/repos/apple/swift-nio-ssh/security-advisories?per_page=100"
+        summary = run(self.sandbox, FakeOpener(overrides={url: advisories})).summary
+        row = next(line for line in summary.splitlines() if "bare " in line)
+        text = row.split(" | ")[0].split("): ", 1)[1]
+        self.assertNotRegex(text, r"(?i)[a-z]://")
+        self.assertNotRegex(text, r"(?i)www\.")
+        self.assertNotRegex(text, r"[@#][^\u200b]")
+        self.assertIn("https\\://evil.example/a", text)
+        self.assertIn("www\\.evil.example/d", text)
+        self.assertIn("x@\u200bevil.example", text)
+
+    def test_an_item_id_copied_from_the_summary_acknowledges_the_item(self):
+        """Ids are shown without the zero-width space that keeps advisory
+        text from becoming links, so a copied id matches."""
+        summary = run(self.sandbox).summary
+        shown = {}
+        for line in summary.splitlines():
+            match = re.match(r"^\| \[((?:\\.|[^\]])+)\]\(", line) or re.match(r"^\| `([^`]+)`", line)
+            if match:
+                shown[re.sub(r"\\(.)", r"\1", match.group(1))] = line
+        for item in ("mermaid-js/mermaid@10.9.8", "GHSA-vw5f-647m-rgx5"):
+            self.assertIn(item, shown)
+        self.assertNotIn("\u200b", "".join(shown))
+        self.sandbox.set_acknowledged([ack("mermaid-js/mermaid@10.9.8", "mermaid@10.9.3")])
+        self.assertNotIn("mermaid-js/mermaid@10.9.8", review_items(self.sandbox)[1])
+
+    def test_an_item_without_a_link_is_shown_as_code(self):
+        advisories = load_fixture("github/apple_swift-nio-ssh.advisories.json")
+        advisories[0]["html_url"] = "https://evil.example/advisory"
+        url = "https://api.github.com/repos/apple/swift-nio-ssh/security-advisories?per_page=100"
+        summary = run(self.sandbox, FakeOpener(overrides={url: advisories})).summary
+        self.assertIn("| `GHSA-998x-vgvp-xwpc` (critical): ", summary)
+        self.assertNotIn("evil.example", summary)
 
     def test_the_default_opener_refuses_redirects(self):
         handler = watch._NoRedirect()
@@ -721,6 +1066,17 @@ class OfflineTests(TempCase):
         code = watch.main(["--root", str(REPO_ROOT), "--offline"], environ={}, opener=opener, stdout=out, stderr=err, today=TODAY)
         self.assertEqual(code, 0, err.getvalue())
         self.assertEqual(opener.requests, [])
+
+    def test_github_baselines_equal_the_homebrew_ones_they_shadow(self):
+        """The release build ships Homebrew's OpenSSL, lz4 and zstd, so their
+        repositories are judged against the same version Homebrew records."""
+        config = json.loads((REPO_ROOT / "deploy/upstream-watch.json").read_text(encoding="utf-8"))
+        github = {s["repo"]: s.get("baseline") for s in config["github"]}
+        homebrew = {e.get("formula") or e["dependency_of"]: e.get("baseline") for e in config["homebrew"]}
+        self.assertEqual(github["lz4/lz4"], homebrew["lz4"])
+        self.assertEqual(github["meta/zstd"], homebrew["zstd"])
+        openssl = next(e for e in config["homebrew"] if e.get("dependency_of") == "freetds")
+        self.assertEqual(github["openssl/openssl"], openssl["baseline"])
 
     def test_the_fixture_configuration_matches_the_checked_in_one_in_shape(self):
         real = json.loads((REPO_ROOT / "deploy/upstream-watch.json").read_text(encoding="utf-8"))

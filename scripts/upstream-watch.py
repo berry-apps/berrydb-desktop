@@ -6,7 +6,10 @@ repository and compares them with what the upstream projects publish:
 
   - security advisories published on each watched GitHub repository, read
     from the repository itself (GET /repos/{owner}/{repo}/security-advisories);
-  - tags of each watched repository, for a newer release in the pinned line;
+  - tags of each watched repository: a newer release in the pinned line, or
+    for an upstream tracked by a baseline version, any newer release;
+  - CVE records an upstream publishes in a repository instead of as GitHub
+    advisories, which OpenSSL does in openssl/release-metadata;
   - OSV, for every Package.resolved pin and the vendored npm packages;
   - the Homebrew formula API, for FreeTDS, the OpenSSL it links, lz4 and zstd,
     which the release build installs from Homebrew at build time.
@@ -18,10 +21,14 @@ on the global GitHub Advisory Database, OSV returned no match for
 apple/swift-nio-ssh 0.14.0 although the advisory names it, and FreeTDS
 publishes its advisories only on its repository.
 
-Every item found is judged against the pin it applies to. An item needs review
-unless the advisory's own version range provably excludes the pin, or
-deploy/upstream-watch-acknowledged.json records it for that exact pin. A range
-the parser cannot read, a pin that is a fork of the watched repository, and a
+Every item found is judged against the pin it applies to, or against the
+baseline version recorded for an upstream that nothing pins. An item needs
+review unless the advisory provably excludes that version, or
+deploy/upstream-watch-acknowledged.json records it for that exact pin. An
+advisory excludes a version that is below a lower bound of its range, or above
+its range and at or above a fix it names; an upper bound alone is not trusted,
+because advisories have stated ranges that end too early. A range the parser
+cannot read, a pin that is a fork of the watched repository, and a
 revision-only pin all count as "needs review": the point of this check is that
 advisory metadata has been wrong before, so nothing unreadable is assumed to be
 harmless.
@@ -32,8 +39,14 @@ a non-zero status to notify; it opens no issues and posts nothing.
 
 Standard library only. The HTTP opener is injectable so the tests never touch
 a network, and the GitHub token goes to api.github.com and nowhere else.
+
+CVE records are read with one request each, 313 for OpenSSL on 2026-12-20.
+That fits the 1,000 requests an hour allowed to a workflow's GITHUB_TOKEN, but
+not the 60 an hour of a run without a token:
+https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
 """
 import argparse
+import base64
 import dataclasses
 import datetime
 import functools
@@ -61,6 +74,7 @@ GITHUB_API_VERSION = "2022-11-28"
 REQUEST_TIMEOUT = 30  # seconds, per request
 ATTEMPTS = 3  # per request; only server errors and network failures are retried
 MAX_PAGES = 10  # per listing; no watched listing comes near this
+MAX_RECORDS = 1000  # CVE records per source, one request each
 
 DEFAULT_CONFIG = "deploy/upstream-watch.json"
 DEFAULT_ACKNOWLEDGED = "deploy/upstream-watch-acknowledged.json"
@@ -73,6 +87,8 @@ _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _FORMULA = re.compile(r"^[A-Za-z0-9@._+-]+$")
 _TAG_PREFIX = re.compile(r"^[A-Za-z0-9@._-]*$")
 _ITEM_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
+_RECORD_PATH = re.compile(r"^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$")
+_BLOB_SHA = re.compile(r"^[0-9a-f]{40}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _SAFE_URL = re.compile(r"^https://(?:github\.com|osv\.dev|formulae\.brew\.sh)/[A-Za-z0-9._~:/?#@!$&'*+,;=%-]*$")
 
@@ -141,40 +157,220 @@ def line_of(version: Version) -> tuple:
 _COMPARATOR = re.compile(r"^(<=|>=|<|>|=)?\s*(\S+)$")
 
 
-def range_contains(text, version: Version) -> Optional[bool]:
-    """Whether `version` is inside a GitHub advisory range such as
-    ">= 2.2.0, <= 2.9.5" or a bare "8.13.6". None when the text is not made
-    only of comparators the parser understands: GitHub's field is free text
-    on repository advisories ("All", "8+", "<= 1.5.x and master before the
-    fix" were all seen), and a guess there could hide an affected pin."""
+def _comparators(text) -> Optional[list]:
+    """The (operator, bound) pairs of a GitHub advisory range such as
+    ">= 2.2.0, <= 2.9.5" or a bare "8.13.6", or None when the text is not
+    made only of comparators the parser understands. GitHub's field is free
+    text on repository advisories ("All", "8+", "<= 1.5.x and master before
+    the fix" were all seen), and a guess there could hide an affected pin."""
     if not isinstance(text, str) or not text.strip():
         return None
-    inside = True
+    pairs = []
     for part in text.split(","):
         match = _COMPARATOR.match(part.strip())
         bound = parse_version(match.group(2)) if match else None
         if bound is None:
             return None
-        op = match.group(1) or "="
-        inside = inside and {
-            "<": version < bound,
-            "<=": version <= bound,
-            ">": version > bound,
-            ">=": version >= bound,
-            "=": version == bound,
-        }[op]
-    return inside
+        pairs.append((match.group(1) or "=", bound))
+    return pairs
 
 
-def advisory_affects(ranges: Sequence, version: Version) -> Optional[bool]:
-    """True when any range contains the version, False only when every range
-    is readable and none does, else None."""
-    verdicts = [range_contains(r, version) for r in ranges]
-    if any(v is True for v in verdicts):
-        return True
+def _compare(op: str, bound: Version, version: Version) -> Optional[bool]:
+    """One comparator, or None when its answer depends on how a short bound
+    is read. A bound with fewer parts than the version, "<= 1.6" against
+    1.6.2, reads either as 1.6.0 or as the whole 1.6 series. For <=, = and >
+    the two readings disagree whenever the version continues the bound with
+    a part that is not zero, and the author's intent is not recorded: FreeTDS
+    GHSA-vw5f-647m-rgx5 states "<= 1.6" for a flaw that every 1.6 release
+    before 1.6.3 has. For < and >= both readings give the same answer."""
+    width = len(bound.numbers)
+    continues = (
+        bound.pre is None
+        and len(version.numbers) > width
+        and version.numbers[:width] == bound.numbers
+        and any(version.numbers[width:])
+    )
+    if continues and op in ("<=", "=", ">"):
+        return None
+    return {
+        "<": version < bound,
+        "<=": version <= bound,
+        ">": version > bound,
+        ">=": version >= bound,
+        "=": version == bound,
+    }[op]
+
+
+def range_contains(text, version: Version) -> Optional[bool]:
+    """Whether `version` is inside a GitHub advisory range: False when any
+    comparator excludes it, None when the text cannot be read or a
+    comparator cannot be decided, else True."""
+    pairs = _comparators(text)
+    if pairs is None:
+        return None
+    verdicts = [_compare(op, bound, version) for op, bound in pairs]
+    if any(v is False for v in verdicts):
+        return False
+    if any(v is None for v in verdicts):
+        return None
+    return True
+
+
+def _below_range(text, version: Version) -> bool:
+    """Whether a lower bound of the range excludes the version, that is, the
+    version predates the flaw."""
+    return any(
+        op in (">", ">=") and _compare(op, bound, version) is False
+        for op, bound in _comparators(text) or []
+    )
+
+
+def _patched_at_or_below(text, version: Version) -> bool:
+    """Whether the advisory's patched versions name a fix the version
+    already has. The field is free text, like the range: "10.9.3, 11.0.0"
+    lists a fix per release line, and "none", "" and null mean that no fixed
+    release is named. The fix listed for the version's own release line is
+    the one that counts; when no fix is listed for that line, the version has
+    to be at or above every fix listed."""
+    if not isinstance(text, str):
+        return False
+    fixes = [parse_version(part) for part in text.split(",")]
+    if not fixes or any(fix is None for fix in fixes):
+        return False
+    same_line = [fix for fix in fixes if line_of(fix) == line_of(version)]
+    return all(version >= fix for fix in same_line or fixes)
+
+
+def advisory_affects(vulnerabilities: Sequence, version: Version) -> Optional[bool]:
+    """Judge an advisory from its (range, patched versions) pairs, one per
+    affected package entry. True when any range contains the version. False
+    only when every entry excludes it: the version is below a lower bound of
+    the range, or above the range and at or above a fix the entry names.
+    Otherwise None. An upper bound alone is not trusted, because it is the
+    advisory author's own text and has been written too tight: FreeTDS
+    GHSA-vw5f-647m-rgx5 gives "<= 1.6" with patched "none" for a flaw that
+    1.6.1 and 1.6.2 also have, and Mermaid GHSA-p3rp-vmj9-gv6v names only
+    8.13.6 where the GitHub Advisory Database records "< 8.13.8"."""
+    verdicts = []
+    for range_text, patched in vulnerabilities:
+        inside = range_contains(range_text, version)
+        if inside is True:
+            return True
+        excluded = inside is False and (_below_range(range_text, version) or _patched_at_or_below(patched, version))
+        verdicts.append(False if excluded else None)
     if verdicts and all(v is False for v in verdicts):
         return False
     return None
+
+
+# ---------------------------------------------------------------------------
+# CVE records
+# ---------------------------------------------------------------------------
+
+# OpenSSL numbered its releases before 3.0 with letters: 1.1.1, then 1.1.1a
+# to 1.1.1zb in its CVE records. A lettered release sorts after its numbers
+# and before any higher numbers, so it compares with a plain version without
+# reading the letters.
+_LETTERED = re.compile(r"^(\d+(?:\.\d+)*)[a-z]{1,2}$")
+# A version in a separate numbering, such as fips-1.1.1 for the OpenSSL FIPS
+# Object Module in CVE-2007-5502.
+_SCHEME = re.compile(r"^([a-z]+)-\d")
+_RECORD_ID = re.compile(r"^CVE-\d{4}-\d{4,}$")
+
+
+def _record_compare(op: str, text, version: Version) -> Optional[bool]:
+    """`version <op> text` for a version named in a CVE record."""
+    if not isinstance(text, str):
+        return None
+    bound = parse_version(text)
+    if bound is not None:
+        return _compare(op, bound, version)
+    lettered = _LETTERED.match(text)
+    if lettered and op in ("<", "<=", ">", ">="):
+        below = version <= parse_version(lettered.group(1))
+        return below if op in ("<", "<=") else not below
+    if lettered and op == "=":
+        return False
+    return None
+
+
+def _record_range_contains(item: dict, version: Version) -> Optional[bool]:
+    """Whether one entry of a CVE JSON 5 `versions` list covers the version.
+    `version` alone names one version; with `lessThan` or `lessThanOrEqual`
+    it starts a range, and an upper bound of "*" leaves the range open:
+    https://github.com/CVEProject/cve-schema/blob/main/schema/docs/versions.md
+    An entry with `changes` is not judged."""
+    start = item.get("version")
+    if "changes" in item or not isinstance(start, str):
+        return None
+    if "lessThan" in item:
+        upper = ("<", item["lessThan"])
+    elif "lessThanOrEqual" in item:
+        upper = ("<=", item["lessThanOrEqual"])
+    else:
+        return False if _SCHEME.match(start) else _record_compare("=", start, version)
+    if not isinstance(upper[1], str):
+        return None
+    if upper[1] == "*":
+        upper = None
+    scheme = _SCHEME.match(start)
+    if scheme:
+        # A plain version, which is all parse_version accepts, is not a
+        # member of another product line's numbering, provided the range
+        # stays inside that numbering.
+        end = _SCHEME.match(upper[1]) if upper else scheme
+        return False if end and end.group(1) == scheme.group(1) else None
+    verdicts = [_record_compare(">=", start, version)]
+    if upper is not None:
+        verdicts.append(_record_compare(upper[0], upper[1], version))
+    if any(v is False for v in verdicts):
+        return False
+    if any(v is None for v in verdicts):
+        return None
+    return True
+
+
+def record_affects(record, product: str, version: Version) -> Optional[bool]:
+    """Judge a CVE JSON 5 record's `affected` list for `product`. True when
+    an entry lists the version as affected. False when every entry for the
+    product leaves it unaffected, by an `unaffected` range or by a
+    `defaultStatus` of unaffected. Otherwise None, which includes a record
+    that does not name the product at all."""
+    try:
+        affected = record["containers"]["cna"]["affected"]
+    except (KeyError, TypeError):
+        return None
+    if not isinstance(affected, list):
+        return None
+    entries = [a for a in affected if isinstance(a, dict) and str(a.get("product", "")).lower() == product.lower()]
+    if not entries:
+        return None
+    verdict = False
+    for entry in entries:
+        versions = entry.get("versions") or []
+        if not isinstance(versions, list):
+            return None
+        covering = set()
+        for item in versions:
+            status = item.get("status") if isinstance(item, dict) else None
+            if status not in ("affected", "unaffected", "unknown"):
+                return None
+            contains = _record_range_contains(item, version)
+            if contains is None:
+                covering.add(None)
+            elif contains:
+                covering.add(status)
+        if "affected" in covering:
+            return True
+        if None in covering or "unknown" in covering:
+            verdict = None
+        elif "unaffected" not in covering:
+            default = entry.get("defaultStatus")
+            if default == "affected":
+                return True
+            if default != "unaffected":
+                verdict = None
+    return verdict
 
 
 # ---------------------------------------------------------------------------
@@ -261,9 +457,14 @@ def load_config(path: pathlib.Path) -> dict:
         raise ConfigError(f"{where}: github must be a list")
     for i, source in enumerate(config["github"]):
         at = f"{where}: github[{i}]"
-        _object(source, at, ("repo", "tag_pattern"), ("pin", "tag_prefix", "baseline", "why"))
+        _object(source, at, ("repo", "tag_pattern"), ("pin", "tag_prefix", "baseline", "cve_records", "why"))
         at = f"{where}: github[{i}] ({source['repo']})"
         _string(source["repo"], at, _REPO)
+        if "cve_records" in source:
+            records = _object(source["cve_records"], f"{at}: cve_records", ("repo", "path", "product"))
+            _string(records["repo"], f"{at}: cve_records", _REPO)
+            _string(records["path"], f"{at}: cve_records", _RECORD_PATH)
+            _string(records["product"], f"{at}: cve_records")
         if _regex(source["tag_pattern"], at).groups < 1:
             raise ConfigError(f"{at}: tag_pattern needs at least one group")
         if "tag_prefix" in source and not (isinstance(source["tag_prefix"], str) and _TAG_PREFIX.match(source["tag_prefix"])):
@@ -412,6 +613,10 @@ def read_pins(root: pathlib.Path, config: dict) -> PinSet:
         if not direct and "baseline" not in source:
             reason = f"the pin `{pin.label}` is not a version of this repository" if pin else "nothing pins it"
             raise ConfigError(f"{source['repo']}: {reason}, so a baseline version is needed to compare its releases with")
+        if "cve_records" in source and pin and not direct:
+            # Hundreds of records would each need review against a fork or a
+            # revision, which no range can be compared with.
+            raise ConfigError(f"{source['repo']}: cve_records needs the pin to be a version of this repository, or no pin and a baseline")
     return PinSet(named, list(resolved.values()))
 
 
@@ -588,6 +793,7 @@ class Report:
     findings: list = dataclasses.field(default_factory=list)
     errors: list = dataclasses.field(default_factory=list)
     newer_lines: list = dataclasses.field(default_factory=list)  # (repo, version, pin label)
+    records: list = dataclasses.field(default_factory=list)  # (source, read, outside the affected versions, pin label)
     stale: list = dataclasses.field(default_factory=list)
 
     def add(self, new: Finding):
@@ -615,35 +821,61 @@ def _item_id(value) -> Optional[str]:
     return value if isinstance(value, str) and _ITEM_ID.match(value) else None
 
 
+def _judged_against(source, pin: Optional[Pin]):
+    """The label and version a source's advisories are judged against, or
+    the label, None and the reason they cannot be compared. read_pins makes
+    sure that a source without a pin has a baseline."""
+    repo = source["repo"]
+    if pin is None:
+        return f"{repo} baseline {source['baseline']}", parse_version(source["baseline"]), None
+    if not (pin.repo and pin.repo.lower() == repo.lower()):
+        return pin.label, None, f"the pin is a fork ({pin.repo})"
+    if pin.version is None:
+        return pin.label, None, "the pin is a revision"
+    return pin.label, pin.version, None
+
+
+def _undecided_why(vulnerabilities, version: Version, shown: str, patched: str) -> str:
+    ranges = [r for r, _ in vulnerabilities]
+    if not ranges or any(_comparators(r) is None for r in ranges):
+        return f"the range \"{shown}\" cannot be read, so it is not assumed to exclude {version}"
+    if any(range_contains(r, version) is None for r in ranges):
+        return f"the range \"{shown}\" ends at a shorter version that may stand for its whole series, which includes {version}"
+    return (
+        f"{version} is above the affected range \"{shown}\", but the patched versions \"{patched}\" "
+        f"name no fix at or below it, so the range is not trusted to exclude it"
+    )
+
+
 def _github_advisories(source, pin: Optional[Pin], client: Client, report: Report):
     repo = source["repo"]
     advisories = client.github_list(f"/repos/{repo}/security-advisories?per_page=100")
-    direct = bool(pin and pin.repo and pin.repo.lower() == repo.lower())
+    label, version, incomparable = _judged_against(source, pin)
     for advisory in advisories:
         if not isinstance(advisory, dict) or advisory.get("withdrawn_at"):
             continue
         gid = _item_id(advisory.get("ghsa_id"))
         if not gid:
             raise FetchError("an advisory has no usable ghsa_id")
-        vulnerabilities = advisory.get("vulnerabilities") or []
-        ranges = [v.get("vulnerable_version_range") for v in vulnerabilities if isinstance(v, dict)]
-        shown = "; ".join(str(r) for r in ranges if r) or "none given"
-        if pin is None:
-            label, status, why = f"{repo} (not pinned)", REVIEW, "nothing in the repository pins this upstream"
-        elif not direct:
-            label, status = pin.label, REVIEW
-            why = f"the pin is a fork ({pin.repo}), so the range \"{shown}\" cannot be compared with it; check whether the fix is in the pinned code"
-        elif pin.version is None:
-            label, status, why = pin.label, REVIEW, f"the pin is a revision, so the range \"{shown}\" cannot be compared with it"
+        vulnerabilities = [
+            (v.get("vulnerable_version_range"), v.get("patched_versions"))
+            for v in advisory.get("vulnerabilities") or [] if isinstance(v, dict)
+        ]
+        shown = "; ".join(str(r) for r, _ in vulnerabilities if r) or "none given"
+        patched = "; ".join(str(p) for _, p in vulnerabilities if p) or "none given"
+        if incomparable:
+            status = REVIEW
+            why = f"{incomparable}, so the range \"{shown}\" cannot be compared with it"
+            if incomparable.startswith("the pin is a fork"):
+                why += "; check whether the fix is in the pinned code"
         else:
-            label = pin.label
-            verdict = advisory_affects(ranges, pin.version)
+            verdict = advisory_affects(vulnerabilities, version)
             if verdict is True:
-                status, why = REVIEW, f"{pin.version} is inside the affected range \"{shown}\""
+                status, why = REVIEW, f"{version} is inside the affected range \"{shown}\""
             elif verdict is False:
-                status, why = NOT_AFFECTED, f"{pin.version} is outside the affected range \"{shown}\""
+                status, why = NOT_AFFECTED, f"{version} is outside the affected range \"{shown}\" (patched: {patched})"
             else:
-                status, why = REVIEW, f"the range \"{shown}\" cannot be read, so it is not assumed to exclude {pin.version}"
+                status, why = REVIEW, _undecided_why(vulnerabilities, version, shown, patched)
         aliases = {a for a in [_item_id(advisory.get("cve_id"))] if a}
         report.add(Finding(
             id=gid, pin=label, title=str(advisory.get("summary") or ""), why=why, status=status,
@@ -668,21 +900,108 @@ def _github_releases(source, pin: Optional[Pin], client: Client, report: Report)
     if not tags:
         raise FetchError(f"no tag matches {source['tag_pattern']}")
     if "baseline" in source:
+        # A baseline records the last upstream release someone looked at,
+        # for an upstream whose fixes a fork has to take or whose version
+        # nothing in the repository pins. Every newer release needs a look,
+        # whatever its line: apple/swift-nio-ssh fixed GHSA-998x-vgvp-xwpc in
+        # a release that no shared advisory database connected to it.
         reference, label = parse_version(source["baseline"]), f"{repo} baseline {source['baseline']}"
+        candidates, why = list(tags), f"a newer release than the baseline {reference}"
     else:
+        # A pin follows one release line. A newer line is an upgrade
+        # decision rather than a fix, so it is listed without failing the run.
         reference, label = pin.version, pin.label
-    same_line = [v for v in tags if line_of(v) == line_of(reference)]
-    newest = max(same_line) if same_line else None
+        candidates, why = [v for v in tags if line_of(v) == line_of(reference)], f"a newer release in the line of {reference}"
+        newest_overall = max(tags)
+        if line_of(newest_overall) > line_of(reference):
+            report.newer_lines.append((repo, str(newest_overall), label))
+    newest = max(candidates) if candidates else None
     if newest is not None and newest > reference:
         report.add(Finding(
-            id=f"{repo}@{newest}", pin=label, title=f"{repo} {newest} is out", status=REVIEW,
-            why=f"a newer release in the line of {reference}",
+            id=f"{repo}@{newest}", pin=label, title=f"{repo} {newest} is out", status=REVIEW, why=why,
             url=_safe_url(f"https://github.com/{repo}/releases/tag/{urllib.parse.quote(tags[newest], safe='@')}"),
             sources={f"{repo} tags"},
         ))
-    newest_overall = max(tags)
-    if line_of(newest_overall) > line_of(reference):
-        report.newer_lines.append((repo, str(newest_overall), label))
+
+
+def _record_title(cna: dict) -> str:
+    """The record's title, or for records without one, the first line of the
+    English description, which OpenSSL starts with "Issue summary:"."""
+    if isinstance(cna.get("title"), str) and cna["title"].strip():
+        return cna["title"]
+    for description in cna.get("descriptions") or []:
+        if isinstance(description, dict) and isinstance(description.get("value"), str):
+            first = description["value"].strip().split("\n", 1)[0]
+            return re.sub(r"^Issue summary:\s*", "", first)
+    return ""
+
+
+def _record_severity(cna: dict) -> Optional[str]:
+    """OpenSSL states its own severity (Low to Critical) as a metric of
+    format "other"; older records say "unknown"."""
+    for metric in cna.get("metrics") or []:
+        text = (((metric or {}).get("other") or {}).get("content") or {}).get("text") if isinstance(metric, dict) else None
+        if isinstance(text, str) and text.strip() and text.strip().lower() != "unknown":
+            return text.strip().lower()
+    return None
+
+
+def _cve_records(source, pin: Optional[Pin], client: Client, report: Report):
+    """CVE JSON 5 records that an upstream publishes in a repository instead
+    of as GitHub advisories. Every record is read on every run: the listing
+    carries no dates to read only the new ones by, and records are edited
+    after publication (openssl/release-metadata corrected CVE-2026-88822 on
+    2026-11-10)."""
+    spec = source["cve_records"]
+    repo, path, product = spec["repo"], spec["path"], spec["product"]
+    label, version, _ = _judged_against(source, pin)
+    listing = client.json(f"{GITHUB_API}/repos/{repo}/contents/{path}")
+    if not isinstance(listing, list):
+        raise FetchError(f"{path} is not a directory")
+    # The contents API lists at most 1,000 entries of a directory:
+    # https://docs.github.com/en/rest/repos/contents#get-repository-content
+    if len(listing) >= MAX_RECORDS:
+        raise FetchError(f"{path} lists {len(listing)} entries, so the listing may be cut short")
+    read = outside = 0
+    for entry in listing:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not (isinstance(name, str) and name.endswith(".json") and _RECORD_ID.match(name[:-5])):
+            continue
+        sha = entry.get("sha")
+        if not (isinstance(sha, str) and _BLOB_SHA.match(sha)):
+            raise FetchError(f"{name} has no usable blob sha")
+        blob = client.json(f"{GITHUB_API}/repos/{repo}/git/blobs/{sha}")
+        try:
+            record = json.loads(base64.b64decode(blob["content"], validate=False))
+        except (KeyError, TypeError, ValueError):
+            raise FetchError(f"{name} is not a base64 JSON blob") from None
+        metadata = record.get("cveMetadata") if isinstance(record, dict) else None
+        cve = _item_id((metadata or {}).get("cveId"))
+        if not (cve and _RECORD_ID.match(cve)):
+            raise FetchError(f"{name} has no usable cveId")
+        if metadata.get("state") == "REJECTED":
+            continue
+        read += 1
+        containers = record.get("containers")
+        cna = containers.get("cna") if isinstance(containers, dict) else None
+        cna = cna if isinstance(cna, dict) else {}
+        verdict = record_affects(record, product, version)
+        if verdict is False:
+            outside += 1
+            continue
+        why = (
+            f"the record lists {version} as affected" if verdict
+            else f"the record's affected versions for {product} cannot be read, so they are not assumed to exclude {version}"
+        )
+        report.add(Finding(
+            id=cve, pin=label, title=_record_title(cna), why=why, status=REVIEW,
+            url=_safe_url(f"https://github.com/{repo}/blob/HEAD/{path}/{name}"),
+            severity=_record_severity(cna),
+            sources={f"{repo} CVE records"},
+        ))
+    if read == 0:
+        raise FetchError(f"{path} holds no published CVE record")
+    report.records.append((f"{product} CVE records in {repo}", read, outside, label))
 
 
 def _osv(config, pins: PinSet, client: Client, report: Report):
@@ -795,7 +1114,10 @@ def collect(config: dict, pins: PinSet, client: Client) -> Report:
     report = Report(pins)
     for source in config["github"]:
         pin = pins.named.get(source.get("pin"))
-        for kind, step in (("advisories", _github_advisories), ("tags", _github_releases)):
+        steps = [("advisories", _github_advisories), ("tags", _github_releases)]
+        if "cve_records" in source:
+            steps.append(("CVE records", _cve_records))
+        for kind, step in steps:
             try:
                 step(source, pin, client, report)
             except FetchError as exc:
@@ -839,12 +1161,28 @@ def _plain(text, limit) -> str:
 
 
 def _cell(text, limit=300) -> str:
-    """Text made inert for a Markdown table cell: one line, no HTML, and every
-    character that could open a link, an image, emphasis or a code span, or
-    end the cell, escaped. Advisory summaries and ranges are written by third
-    parties, and the job summary renders GitHub Flavored Markdown."""
+    """Text made inert for a Markdown table cell or list item: one line, no
+    HTML, and every character that could open a link, an image, emphasis or a
+    code span, or end the cell, escaped. Advisory summaries and ranges are
+    written by third parties, and the job summary renders GitHub Flavored
+    Markdown, which also turns bare text into links.
+
+    Rendered through the GitHub Markdown API (POST /markdown, mode gfm) on
+    2026-12-20: an escaped colon stops "https://" and any other scheme from
+    becoming a link, and an escaped dot does the same for "www.". An escaped
+    "@" or "#" did not stop an email address, an xmpp: address, a @mention
+    or an issue number from becoming one, since those are linked after the
+    Markdown is parsed; a zero-width space after the character does."""
+    return re.sub(r"([@#])", "\\1\u200b", _escaped(text, limit))
+
+
+def _escaped(text, limit=300) -> str:
+    """`_cell` without the zero-width spaces, for the text of a link the
+    script builds, where no other link can form. An item id shown there
+    stays exactly as typed in the acknowledgments file when copied."""
     text = _plain(text, limit).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    return re.sub(r"([\\`*_~\[\]()!|#])", r"\\\1", text)
+    text = re.sub(r"([\\`*_~\[\]()!|#:])", r"\\\1", text)
+    return re.sub(r"(?i)\b(www)\.", r"\1\\.", text)
 
 
 def _code(text) -> str:
@@ -855,7 +1193,7 @@ def _code(text) -> str:
 
 
 def _item(finding: Finding) -> str:
-    name = f"[{_cell(finding.id)}]({finding.url})" if finding.url else _cell(finding.id)
+    name = f"[{_escaped(finding.id)}]({finding.url})" if finding.url else _code(finding.id)
     severity = f" ({_cell(finding.severity)})" if finding.severity else ""
     return f"{name}{severity}: {_cell(finding.title)}"
 
@@ -898,13 +1236,23 @@ def render_markdown(report: Report, acknowledged_file: str, config_file: str) ->
         lines.append("")
     if clear:
         lines += [
-            "<details><summary>" + _count(len(clear), "advisory", "advisories") + " outside the affected range they state</summary>",
+            "<details><summary>" + _count(len(clear), "advisory excludes", "advisories exclude")
+            + " the version judged: it is below the range stated, or above it and at or above a fix named</summary>",
             "",
             "| Item | Judged against | Why |",
             "|---|---|---|",
         ]
         lines += [f"| {_item(f)} | {_code(f.pin)} | {_cell(f.why, 500)} |" for f in clear]
         lines += ["", "</details>", ""]
+    if report.records:
+        lines += ["### CVE records", ""]
+        for name, read, outside, label in report.records:
+            others = f"; {_count(read - outside, 'other is', 'others are')} listed above" if read > outside else ""
+            lines.append(
+                f"- {_cell(name)}: {_count(read, 'published record', 'published records')} read, {outside} of them "
+                f"outside the versions they list as affected for {_code(label)}{others}."
+            )
+        lines.append("")
     if report.newer_lines:
         lines += ["### Newer release lines", ""]
         lines += [f"- {_cell(repo)} {_cell(version)}, while {_code(label)} follows an older line." for repo, version, label in report.newer_lines]

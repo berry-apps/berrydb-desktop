@@ -82,7 +82,26 @@
       "tag_prefix": "openssl-",
       "tag_pattern": "^openssl-([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
       "baseline": "4.1.1",
-      "why": "Shipped in the app as the Homebrew bottle FreeTDS links; nothing in the repository pins its version."
+      "cve_records": {
+        "repo": "openssl/release-metadata",
+        "path": "secjson",
+        "product": "OpenSSL"
+      },
+      "why": "Shipped in the app as the Homebrew bottle FreeTDS links; nothing in the repository pins its version. OpenSSL publishes no GitHub advisories: its CVE records are in openssl/release-metadata, whose secjson changes deploy the vulnerabilities page of openssl-library.org. A Low severity issue is fixed in public and recorded there before the release that carries the fix, per the OpenSSL security policy. Keep the baseline equal to the Homebrew OpenSSL baseline below."
+    },
+    {
+      "repo": "lz4/lz4",
+      "tag_prefix": "v",
+      "tag_pattern": "^v([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
+      "baseline": "1.11.1",
+      "why": "Shipped in the app as the Homebrew bottle the PostgreSQL tools link. Its repository advisories are read here because the Homebrew version only changes once a fix is released. Keep the baseline equal to the Homebrew lz4 baseline below."
+    },
+    {
+      "repo": "meta/zstd",
+      "tag_prefix": "v",
+      "tag_pattern": "^v([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
+      "baseline": "1.6.0",
+      "why": "Shipped in the app as the Homebrew bottle the PostgreSQL tools link. Its repository advisories are read here because the Homebrew version only changes once a fix is released. The repository moved from facebook/zstd, whose API answers now redirect here. Keep the baseline equal to the Homebrew zstd baseline below."
     },
     {
       "repo": "postgres/postgres",
