@@ -167,7 +167,9 @@ enum ExportPanel {
     ) async -> String? {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "sql")].compactMap(\.self)
-        panel.nameFieldStringValue = "\(table.name).sql"
+        // The table name comes from the server; the suggestion carries no
+        // separator, whatever the panel would make of one.
+        panel.nameFieldStringValue = "\(safeFileComponent(table.name)).sql"
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
         do {
             let count = try await ExportEngine.export(
