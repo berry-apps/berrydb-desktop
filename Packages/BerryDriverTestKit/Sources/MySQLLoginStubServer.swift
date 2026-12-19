@@ -7,14 +7,27 @@ import NIOSSL
 /// connection at the first command. Given a certificate it offers TLS in
 /// its greeting and takes the login over TLS; without one its greeting
 /// lacks CLIENT_SSL. It records each login packet it receives, so a test
-/// can tell whether credentials reached it.
+/// can tell whether credentials reached it, and each connection that
+/// closes, so a test can tell whether a client let go of one.
 public final class MySQLLoginStubServer: Sendable {
+    /// When the server sends its greeting on a new connection.
+    public enum Greeting: Sendable {
+        case immediately
+        /// After the given time, so a client's connect deadline can pass
+        /// while its connect is still in progress.
+        case after(Duration)
+        /// Never: the server accepts the connection and stays silent, as one
+        /// stuck before the handshake does.
+        case never
+    }
+
     public let port: Int
     private let channel: Channel
     private let logins: AsyncStream<Void>
+    private let disconnects: AsyncStream<Void>
     private let loginTally = LoginTally()
 
-    public init(certPath: String? = nil, keyPath: String? = nil) async throws {
+    public init(certPath: String? = nil, keyPath: String? = nil, greeting: Greeting = .immediately) async throws {
         let tls: NIOSSLContext? = if let certPath, let keyPath {
             try NIOSSLContext(configuration: .makeServerConfiguration(
                 certificateChain: try NIOSSLCertificate.fromPEMFile(certPath).map { .certificate($0) },
@@ -25,19 +38,28 @@ public final class MySQLLoginStubServer: Sendable {
         }
         let (logins, continuation) = AsyncStream<Void>.makeStream()
         self.logins = logins
+        let (disconnects, disconnected) = AsyncStream<Void>.makeStream()
+        self.disconnects = disconnects
         let tally = loginTally
+        let delay: TimeAmount? = switch greeting {
+        case .immediately: .zero
+        case .after(let duration): TimeAmount(duration)
+        case .never: nil
+        }
         channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .childChannelInitializer { channel in
-                channel.eventLoop.makeCompletedFuture {
+                channel.closeFuture.whenComplete { _ in disconnected.yield(()) }
+                return channel.eventLoop.makeCompletedFuture {
+                    guard let delay else { return }
                     let login = LoginHandler(report: {
                         tally.add()
                         continuation.yield(())
                     })
                     let sync = channel.pipeline.syncOperations
                     if let tls {
-                        try sync.addHandler(SSLRequestHandler(context: tls, login: login))
+                        try sync.addHandler(SSLRequestHandler(context: tls, login: login, delay: delay))
                     } else {
-                        try sync.addHandler(GreetingHandler())
+                        try sync.addHandler(GreetingHandler(delay: delay))
                         try sync.addHandler(login)
                     }
                 }
@@ -53,11 +75,24 @@ public final class MySQLLoginStubServer: Sendable {
         _ = try await BerryDriverTestKit.within { await logins.first { _ in true } }
     }
 
+    /// Waits for the next connection to close. A connection that stays
+    /// open fails with `DeadlinePassed` instead of hanging the test.
+    public func nextDisconnect() async throws {
+        let disconnects = self.disconnects
+        _ = try await BerryDriverTestKit.within { await disconnects.first { _ in true } }
+    }
+
     /// How many login packets the server has received so far. The stub
     /// counts a login before it answers it, so once a client's connect has
     /// returned, a login that client sent is already counted.
     public var loginsReceived: Int { loginTally.count }
 
+    /// Closes only the listener, never an accepted connection. MySQLNIO
+    /// 1.10.0 does not fail its connect when the connection closes before
+    /// the login completes (`MySQLConnectionHandler.channelInactive` fails
+    /// only queued commands), so closing a connection whose client still
+    /// waits for the greeting would drop that connect's promise unfulfilled,
+    /// which SwiftNIO stops on in debug builds (`EventLoopFuture.deinit`).
     public func stop() async {
         try? await channel.close()
     }
@@ -74,16 +109,33 @@ private final class LoginTally: @unchecked Sendable {
     func add() { lock.withLock { value += 1 } }
 }
 
-/// Sends a greeting without CLIENT_SSL when the connection opens.
+/// Sends a greeting without CLIENT_SSL `delay` after the connection opens.
 private final class GreetingHandler: ChannelInboundHandler {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
 
+    private let delay: TimeAmount
+
+    init(delay: TimeAmount) {
+        self.delay = delay
+    }
+
     func channelActive(context: ChannelHandlerContext) {
-        context.writeAndFlush(
-            wrapOutboundOut(mysqlGreeting(allocator: context.channel.allocator, offersTLS: false)), promise: nil
-        )
+        greet(context, offersTLS: false, after: delay)
         context.fireChannelActive()
+    }
+}
+
+/// Writes the greeting at once for a zero `delay`, otherwise from a task
+/// scheduled on the connection's event loop.
+private func greet(_ context: ChannelHandlerContext, offersTLS: Bool, after delay: TimeAmount) {
+    let greeting = mysqlGreeting(allocator: context.channel.allocator, offersTLS: offersTLS)
+    guard delay > .zero else {
+        context.writeAndFlush(NIOAny(greeting), promise: nil)
+        return
+    }
+    context.eventLoop.assumeIsolated().scheduleTask(in: delay) {
+        context.writeAndFlush(NIOAny(greeting), promise: nil)
     }
 }
 
@@ -97,17 +149,17 @@ private final class SSLRequestHandler: ChannelInboundHandler, RemovableChannelHa
 
     private let context: NIOSSLContext
     private let login: LoginHandler
+    private let delay: TimeAmount
     private var buffered = ByteBuffer()
 
-    init(context: NIOSSLContext, login: LoginHandler) {
+    init(context: NIOSSLContext, login: LoginHandler, delay: TimeAmount) {
         self.context = context
         self.login = login
+        self.delay = delay
     }
 
     func channelActive(context: ChannelHandlerContext) {
-        context.writeAndFlush(
-            wrapOutboundOut(mysqlGreeting(allocator: context.channel.allocator, offersTLS: true)), promise: nil
-        )
+        greet(context, offersTLS: true, after: delay)
         context.fireChannelActive()
     }
 
