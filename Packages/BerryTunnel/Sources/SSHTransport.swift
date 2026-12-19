@@ -45,7 +45,13 @@ protocol SSHTransport: AnyObject, Sendable {
     /// An in-process engine returns an SSH direct-tcpip child channel. An
     /// engine that runs another program can return a socket channel
     /// connected to the local endpoint that program forwards from; the
-    /// contract is the same.
+    /// contract is the same. Such a channel must set
+    /// `ChannelOptions.allowRemoteHalfClosure` to true: without it NIO closes
+    /// a socket channel completely at end of input instead of sending
+    /// `inputClosed`, and a target that half-closes then never receives what
+    /// the client still writes. Citadel sets the option on its direct-tcpip
+    /// channels (`DataToBufferCodec.handlerAdded` at the pinned revision
+    /// aef7eebf).
     func openChannel(initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws
 
     /// Whether the SSH connection is still up. Reading it sends nothing to

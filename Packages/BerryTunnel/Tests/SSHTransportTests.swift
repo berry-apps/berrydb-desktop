@@ -29,6 +29,7 @@ private final class LocalEndpointTransport: SSHTransport, @unchecked Sendable {
         state.withLockedValue { $0.opens += 1 }
         if failsToOpen { throw DriverError.connectionFailed("test transport refuses to open") }
         _ = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
             .channelInitializer(initializer)
             .connect(host: "127.0.0.1", port: endpointPort).get()
     }
@@ -138,6 +139,84 @@ private func exchange(with address: SocketAddress, send message: String, expecte
     return received
 }
 
+/// A target that sends `reply`, then shuts down only its output, the way
+/// mongod ends a connection it will not serve while still reading. Completes
+/// `done` with what it read once its own input ends.
+private final class HalfClosingTarget: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+    let reply: String
+    let done: EventLoopPromise<String>
+    private var received = ""
+    private var finished = false
+
+    init(reply: String, done: EventLoopPromise<String>) {
+        self.reply = reply
+        self.done = done
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        let channel = context.channel
+        context.writeAndFlush(wrapOutboundOut(channel.allocator.buffer(string: reply))).whenComplete { _ in
+            channel.close(mode: .output, promise: nil)
+        }
+        context.fireChannelActive()
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var buffer = unwrapInboundIn(data)
+        received += buffer.readString(length: buffer.readableBytes) ?? ""
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if case ChannelEvent.inputClosed = event { finish() }
+        context.fireUserInboundEventTriggered(event)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        finish()
+    }
+
+    private func finish() {
+        guard !finished else { return }
+        finished = true
+        done.succeed(received)
+    }
+}
+
+/// Completes `endOfInput` with what the client read once its input ends,
+/// whether as a half-closure or a full close; `fullyClosed` says which.
+private final class EndOfInputCollector: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    let endOfInput: EventLoopPromise<(received: String, fullyClosed: Bool)>
+    private var received = ""
+    private var finished = false
+
+    init(endOfInput: EventLoopPromise<(received: String, fullyClosed: Bool)>) {
+        self.endOfInput = endOfInput
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var buffer = unwrapInboundIn(data)
+        received += buffer.readString(length: buffer.readableBytes) ?? ""
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if case ChannelEvent.inputClosed = event { finish(fullyClosed: false) }
+        context.fireUserInboundEventTriggered(event)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        finish(fullyClosed: true)
+    }
+
+    private func finish(fullyClosed: Bool) {
+        guard !finished else { return }
+        finished = true
+        endOfInput.succeed((received, fullyClosed))
+    }
+}
+
 private func hop() -> SSHHop {
     SSHHop(host: "bastion.example", port: 2222, username: "deploy",
            credential: .password("test-only-password"), knownHosts: makeIsolatedKnownHosts())
@@ -176,6 +255,47 @@ struct SSHTransportTests {
             with: try SocketAddress(ipAddress: "127.0.0.1", port: tunnel.localPort), send: "", expected: 11)
         #expect(greeting == "220 ready\r\n")
 
+        await tunnel.close()
+        try await target.close()
+    }
+
+    /// A target that answers and then shuts down only its output still
+    /// reads what the client sends after that. The client sees the reply
+    /// and then the end of input, not a closed connection, and what it
+    /// writes next still reaches the target.
+    @Test func passesOnTheTargetsEndOfInputAndKeepsForwardingTheOtherWay() async throws {
+        let loop = MultiThreadedEventLoopGroup.singleton.next()
+        let targetDone = loop.makePromise(of: String.self)
+        let target = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(HalfClosingTarget(reply: "bye", done: targetDone))
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let transport = LocalEndpointTransport(endpointPort: target.localAddress!.port!)
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(), targetHost: "db.internal", targetPort: 27017, engine: FakeEngine(transport: transport))
+
+        let endOfInput = loop.makePromise(of: (received: String, fullyClosed: Bool).self)
+        let client = try await ClientBootstrap(group: loop)
+            .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .channelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(EndOfInputCollector(endOfInput: endOfInput))
+                }
+            }
+            .connect(host: "127.0.0.1", port: tunnel.localPort).get()
+
+        let (reply, fullyClosed) = try await endOfInput.futureResult.get()
+        #expect(reply == "bye")
+        #expect(!fullyClosed)
+        try? await client.writeAndFlush(client.allocator.buffer(string: "ack")).get()
+        try? await client.close(mode: .output).get()
+        #expect(try await targetDone.futureResult.get() == "ack")
+
+        try? await client.close()
         await tunnel.close()
         try await target.close()
     }
