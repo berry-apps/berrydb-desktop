@@ -26,13 +26,13 @@
 #                        every requirement and every locked package is a listed
 #                        PyPI package; the lock pins each to one version with
 #                        SHA-256 hashes; index options and URLs fail.
-#   webapp/**/*.html     every script and stylesheet loaded from another host
-#                        is listed under web with its exact URL and carries the
-#                        recorded integrity value, or the entry records why it
-#                        cannot; an external <base> or an inline import of an
-#                        external URL fails.
 #   vendored files       each recorded SHA-256 still matches, and each pin file
 #                        exists.
+#
+# The website's files are not read here: webapp/deploy/test-third-party-assets.sh
+# checks them against webapp/deploy/third-party-assets.tsv and
+# webapp/deploy/package-lock.json, and fails when a page loads anything from
+# another origin.
 #
 # Owner and repository names compare case-insensitively and a trailing .git is
 # optional, as on GitHub and in SwiftPM.
@@ -67,7 +67,6 @@ exec python3 -I - "$ROOT" "$VERIFY_REMOTE" <<'PY'
 import collections
 import glob
 import hashlib
-import html.parser
 import json
 import os
 import re
@@ -128,10 +127,14 @@ if upstreams is None or resolved is None:
 
 if upstreams.get("schema") != 1:
     fail(f"deploy/upstreams.json: unsupported schema {upstreams.get('schema')!r}; this check reads schema 1")
-for section in ("swift_packages", "binary_targets", "github_actions", "python_packages", "web", "native"):
+SECTIONS = ("swift_packages", "binary_targets", "github_actions", "python_packages", "native")
+for section in SECTIONS:
     if not isinstance(upstreams.get(section), list):
         fail(f"deploy/upstreams.json: '{section}' must be a list")
         upstreams[section] = []
+# A key this check does not read would record sources that nothing verifies.
+for key in sorted(set(upstreams) - set(SECTIONS) - {"schema", "description"}):
+    fail(f"deploy/upstreams.json: '{key}' is not a section this check reads; record the input under {', '.join(SECTIONS)}")
 
 # --- Swift packages -----------------------------------------------------------
 
@@ -777,204 +780,6 @@ for name in python_allowed:
 if locked and not required:
     fail(f"deploy/requirements.txt locks {', '.join(sorted(locked))}, but deploy/requirements.in requires nothing; regenerate the lock")
 
-# --- Website pages --------------------------------------------------------------
-# Every script and stylesheet a page under webapp/ loads from another host must
-# be listed in "web" with its exact URL. A listed input carries the integrity
-# value its tags must have (with crossorigin, without which the browser does
-# not check it), or a no_integrity record of why it cannot, with the condition
-# that removes it.
-
-web_allowed = {}
-for entry in upstreams["web"]:
-    url = text(entry, "url")
-    require_fields("web", url or "?", entry, ("name", "version", "url", "kind", "upstream", "owner", "source", "pin"))
-    if url in web_allowed:
-        fail(f"deploy/upstreams.json lists web input {url} twice")
-        continue
-    web_allowed[url] = entry
-    if not url.startswith("https://"):
-        fail(f"deploy/upstreams.json web input {url}: url must be an https URL")
-    if text(entry, "kind") not in ("script", "stylesheet"):
-        fail(f"deploy/upstreams.json web input {url}: kind must be script or stylesheet")
-    upstream = github_repo(entry.get("upstream"))
-    if upstream is None or text(entry, "owner").lower() != upstream[0]:
-        fail(f"deploy/upstreams.json web input {url}: upstream must be https://github.com/<owner>/<repo> of the listed owner")
-    integrity = text(entry, "integrity")
-    missing = entry.get("no_integrity")
-    if integrity and missing is not None:
-        fail(f"deploy/upstreams.json web input {url}: records both an integrity value and no_integrity")
-    elif integrity:
-        if not re.fullmatch(r"sha(256|384|512)-[A-Za-z0-9+/]+={0,2}", integrity):
-            fail(f"deploy/upstreams.json web input {url}: integrity {integrity!r} is not a sha256, sha384 or sha512 integrity value")
-    elif isinstance(missing, dict):
-        for key in ("reason", "removal_condition"):
-            if not text(missing, key):
-                fail(f"deploy/upstreams.json web input {url}: no_integrity has no '{key}'")
-        notes.append(f"note: {url} loads without an integrity check ({text(missing, 'reason')} Removal condition: {text(missing, 'removal_condition')})")
-    else:
-        fail(f"deploy/upstreams.json web input {url}: record its integrity value, or no_integrity with a reason and a removal condition")
-
-# A browser parses a URL by the WHATWG URL Standard
-# (https://url.spec.whatwg.org/#concept-basic-url-parser): it removes tab, LF
-# and CR anywhere, trims leading and trailing spaces and control characters,
-# and reads a backslash as a slash in http and https URLs, so `\\host/x.js`,
-# `/\host/x.js` and `ht<tab>tps://host/x.js` all load from another host. Rather
-# than follow those rules, only a plain relative or root-relative path counts
-# as local, and every other value must be a listed URL exactly.
-LOCAL_PATH = re.compile(r"(?!//)[A-Za-z0-9._~/-]+(?:\?[^#]*)?(?:#.*)?")
-LOADING_RELS = {"stylesheet", "preload", "modulepreload", "prefetch", "import"}
-# <script src> in HTML; <script href> and <script xlink:href> in SVG
-# (https://www.w3.org/TR/SVG2/interact.html#ScriptElement).
-SCRIPT_SOURCES = ("src", "href", "xlink:href")
-SKIP = re.compile(r"(?:\s+|/\*.*?\*/)*", re.S)                 # CSS spaces and comments
-SKIP_JS = re.compile(r"(?:\s+|/\*.*?\*/|//[^\n]*)*", re.S)    # JavaScript spaces and comments
-CSS_IMPORT_TARGET = re.compile(r"""(?i:url\()?(?:\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'();]+))""")
-JS_STRING = re.compile(r""""([^"]*)"|'([^']*)'|`([^`]*)`""")
-
-
-def is_local(value):
-    return bool(LOCAL_PATH.fullmatch(value))
-
-
-def shown(value):
-    """The value with control characters written as escapes."""
-    return re.sub(r"[\x00-\x1f\x7f]", lambda match: f"\\x{ord(match.group()):02x}", value)
-
-
-CSS_ESCAPE = re.compile(r"\\(?:([0-9A-Fa-f]{1,6})[ \t\n\r\f]?|(.))", re.S)
-
-
-def css_unescaped(text):
-    """The text with CSS escapes (https://www.w3.org/TR/css-syntax-3/#consume-escaped-code-point)
-    decoded, so `@\69mport` reads as `@import`. An escaped quote, backslash
-    or control character becomes U+FFFD, which no local path contains."""
-    def decode(match):
-        if match.group(1):
-            point = int(match.group(1), 16)
-            char = chr(point) if 0 < point <= 0x10FFFF and not 0xD800 <= point <= 0xDFFF else "\ufffd"
-        else:
-            char = match.group(2)
-        return "\ufffd" if char in "\"'\\" or ord(char) < 0x20 or char == "\x7f" else char
-    return CSS_ESCAPE.sub(decode, text)
-
-
-def css_imports(text):
-    """(target, None) for each @import whose target this check reads, or (None,
-    why not). Every `@import` is read, even one inside a comment or string,
-    so no lexer state can hide one."""
-    text = css_unescaped(text)
-    for match in re.finditer(r"@import", text, re.I):
-        position = SKIP.match(text, match.end()).end()
-        target = CSS_IMPORT_TARGET.match(text, position)
-        value = next((group for group in target.groups() if group is not None), None) if target else None
-        if not value:
-            yield None, "has an @import whose target this check cannot read"
-        else:
-            yield value, None
-
-
-def js_imports(text):
-    """(specifier, None) for each import or re-export of a string literal, or
-    (None, why not) for an import() of anything else. A specifier needs a
-    quote: prose such as "adapted from https://..." in a comment is not an
-    import."""
-    for match in re.finditer(r"\b(import|from)\b", text):
-        position = SKIP_JS.match(text, match.end()).end()
-        dynamic = match.group(1) == "import" and text.startswith("(", position)
-        if dynamic:
-            position = SKIP_JS.match(text, position + 1).end()
-        literal = JS_STRING.match(text, position)
-        if literal:
-            yield next(group for group in literal.groups() if group is not None), None
-        elif dynamic:
-            yield None, "imports a computed URL with import(), which this check cannot read"
-
-
-class PageScan(html.parser.HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.loads = []        # (line, kind, url, attributes)
-        self.problems = []     # (line, message)
-        self.inline = None
-
-    def handle_starttag(self, tag, attribute_list):
-        line = self.getpos()[0]
-        names = collections.Counter(name for name, _ in attribute_list)
-        if tag in ("script", "link", "base", "style"):
-            # The first of two same-named attributes is the one a browser
-            # uses, and a dict would keep the last.
-            for name, count in sorted(names.items()):
-                if count > 1:
-                    self.problems.append((line, f"a <{tag}> tag has more than one {name} attribute"))
-        attributes = {}
-        for name, value in attribute_list:
-            attributes.setdefault(name, value or "")
-        if tag == "base" and "href" in attributes and not is_local(attributes["href"]):
-            self.problems.append((line, f"<base href=\"{shown(attributes['href'])}\"> would load every relative script from another host"))
-        elif tag == "script":
-            if attributes.get("type", "").strip().lower() == "importmap":
-                self.problems.append((line, "an import map can map a module name to any URL, and this check does not read import maps"))
-            for name in SCRIPT_SOURCES:
-                if name in attributes and not is_local(attributes[name]):
-                    self.loads.append((line, "script", attributes[name], attributes))
-        elif tag == "link" and LOADING_RELS & set(attributes.get("rel", "").lower().split()):
-            if "href" in attributes and not is_local(attributes["href"]):
-                self.loads.append((line, "stylesheet" if "stylesheet" in attributes["rel"].lower().split() else "script", attributes["href"], attributes))
-        if tag in ("script", "style"):
-            self.inline = (tag, line)
-
-    def handle_endtag(self, tag):
-        if tag in ("script", "style"):
-            self.inline = None
-
-    def handle_data(self, data):
-        if not self.inline:
-            return
-        tag, line = self.inline
-        for value, problem in (css_imports(data) if tag == "style" else js_imports(data)):
-            if problem:
-                self.problems.append((line, f"an inline <{tag}> {problem}"))
-            elif not is_local(value):
-                self.problems.append((line, f"an inline <{tag}> imports {shown(value)}; load it with a listed <script> or <link> tag instead"))
-
-
-# This is an inventory of what the pages load, not a boundary: an inline
-# script can still add a script element at run time. Only a
-# Content-Security-Policy header sent with the pages would enforce the list.
-used_web = set()
-for path in sorted(glob.glob(os.path.join(root, "webapp", "**", "*.html"), recursive=True)):
-    relative = os.path.relpath(path, root)
-    scan = PageScan()
-    with open(path, encoding="utf-8") as handle:
-        scan.feed(handle.read())
-    scan.close()
-    for line, message in scan.problems:
-        fail(f"{relative}:{line}: {message}")
-    for line, kind, url, attributes in scan.loads:
-        where = f"{relative}:{line}"
-        if url.startswith("//"):
-            fail(f"{where}: {shown(url)} has no scheme; load it from a listed https:// URL")
-            continue
-        entry = web_allowed.get(url)
-        if entry is None:
-            fail(f"{where}: {kind} {shown(url)} is not listed under web in deploy/upstreams.json")
-            continue
-        used_web.add(url)
-        if text(entry, "kind") != kind:
-            fail(f"{where}: {url} is loaded as a {kind}, but deploy/upstreams.json lists it as a {text(entry, 'kind')}")
-        expected = text(entry, "integrity")
-        found = attributes.get("integrity", "").strip()
-        if expected:
-            if found != expected:
-                fail(f"{where}: {url} has integrity {found or 'none'}, but deploy/upstreams.json records {expected}")
-            if attributes.get("crossorigin", None) not in ("", "anonymous"):
-                fail(f"{where}: {url} needs crossorigin=\"anonymous\", or the browser does not check its integrity")
-        elif found:
-            fail(f"{where}: {url} carries an integrity attribute, but deploy/upstreams.json records why it cannot have one")
-for url in web_allowed:
-    if url not in used_web:
-        fail(f"deploy/upstreams.json lists web input {url}, which no page under webapp/ loads; remove the entry")
-
 # --- Inputs outside the package managers ----------------------------------------
 
 for entry in upstreams["native"]:
@@ -1011,7 +816,7 @@ if failures:
 if verify_remote:
     print(f"verified {len(pinned_tags)} action tags against their upstream repositories")
 print(
-    f"OK: {len(allowed)} Swift packages, {len(binary_allowed)} binary targets, {len(actions)} actions, {len(python_allowed)} Python packages, {len(web_allowed)} website scripts and stylesheets "
+    f"OK: {len(allowed)} Swift packages, {len(binary_allowed)} binary targets, {len(actions)} actions, {len(python_allowed)} Python packages "
     f"and {len(upstreams['native'])} other inputs come from the sources deploy/upstreams.json allows"
 )
 PY
