@@ -39,10 +39,15 @@
 #
 # With --verify-remote it also asks each action's upstream repository, with
 # `git ls-remote`, which commit the tag in the version comment names, and fails
-# unless that is the pinned SHA. GitHub serves a commit from any fork of a
-# repository under the parent's name, so a full SHA alone does not show the
-# commit belongs to the listed upstream; its tag there does. This needs
-# network access to github.com; without the option nothing leaves the machine.
+# unless that is the pinned SHA. Commits pushed to any repository in a fork
+# network can be reached from the others in it, the upstream included
+# (https://docs.github.com/en/pull-requests/reference/forks#permissions-of-forks),
+# so a full SHA alone does not show the commit belongs to the listed upstream,
+# and GitHub advises verifying that a pinned SHA is from the action's
+# repository and not a fork
+# (https://docs.github.com/en/actions/reference/security/secure-use#using-third-party-actions).
+# The tag in the upstream repository ties the SHA to it. This needs network
+# access to github.com; without the option nothing leaves the machine.
 #
 # Usage:  scripts/check-dependency-sources.sh [--verify-remote] [REPOSITORY_ROOT]
 # Exit:   0 all sources allowed, 1 a check failed, 2 usage error.

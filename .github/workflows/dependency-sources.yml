@@ -33,8 +33,8 @@ jobs:
 
       - name: Check where every dependency comes from
         # --verify-remote also asks each action's upstream which commit its
-        # tag names: GitHub serves a commit from any fork under the upstream's
-        # name, so a Dependabot pull request that moves a SHA is checked here.
+        # tag names, so a Dependabot pull request that moves a SHA is checked
+        # here; the script's header says why a SHA alone is not enough.
         run: |
           scripts/test-check-dependency-sources.sh
           scripts/check-dependency-sources.sh --verify-remote
