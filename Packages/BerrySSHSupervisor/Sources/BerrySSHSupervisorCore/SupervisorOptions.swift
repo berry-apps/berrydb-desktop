@@ -131,6 +131,11 @@ public struct ChildReport: Equatable, Sendable {
 /// bytes, most significant first, then the key file. The input then stays
 /// open; its end tells the supervisor the app has gone.
 public enum KeyFrame {
+    /// The byte the app writes after the key once ssh has signed in. ssh
+    /// needs the agent for that one signature only, so the supervisor then
+    /// ends the agent.
+    public static let ready = UInt8(ascii: "R")
+
     /// Key files are a few kilobytes; anything far larger is refused.
     public static let maximumLength = 1 << 20
 

@@ -145,6 +145,28 @@ struct SupervisorLifecycleTests {
         #expect(!FileManager.default.fileExists(atPath: sandbox.socket))
     }
 
+    /// ssh signs in with one signature and never asks the agent again
+    /// (`ForwardAgent no`). Once the app reports the tunnel ready, the
+    /// agent and its socket go, so no other process of the user can get a
+    /// signature from the key while the tunnel stays open.
+    @Test func theReadyByteEndsTheAgentAndKeepsSSH() throws {
+        let sandbox = try Sandbox()
+        let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"))
+        supervisor.send(key: sandbox.privateKey)
+        let (agent, ssh) = try supervisor.reported()
+        _ = try sandbox.waitForRecordedSSH()
+
+        supervisor.input.fileHandleForWriting.write(Data([KeyFrame.ready]))
+        try waitUntil { !isAlive(agent) }
+        #expect(!FileManager.default.fileExists(atPath: sandbox.socket))
+        usleep(200_000)
+        #expect(isAlive(ssh) && supervisor.process.isRunning)
+
+        try supervisor.input.fileHandleForWriting.close()
+        #expect(try supervisor.waitForExit() == 0)
+        #expect(!isAlive(ssh))
+    }
+
     @Test func askingSSHGetsThisExecutableAsItsAskpassProgram() throws {
         let sandbox = try Sandbox()
         let supervisor = try start(

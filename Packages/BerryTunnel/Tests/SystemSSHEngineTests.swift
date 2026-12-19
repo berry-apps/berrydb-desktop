@@ -322,12 +322,31 @@ struct SystemSSHEngineTests {
         let processes = log.entries().map(\.process)
         #expect(Set(processes.map { ($0.path as NSString).lastPathComponent })
             == ["berrydb-ssh-supervisor", "ssh-agent", "ssh"])
-        #expect(processes.allSatisfy { $0.isRunning })
+        #expect(processes.filter { !$0.path.hasSuffix("/ssh-agent") }.allSatisfy { $0.isRunning })
 
         await tunnel.close()
         #expect(!tunnel.transport.isConnected)
         #expect(!processes.contains { $0.isRunning })
         #expect(log.entries().isEmpty)
+    }
+
+    /// Once ssh has signed in, the agent holding the decrypted key ends;
+    /// the tunnel goes on carrying new connections without it.
+    @Test func theAgentEndsOnceTheTunnelIsReady() async throws {
+        let server = try LocalSSHServer()
+        let log = makeLog(server)
+        let tunnel = try await SSHTunnel.open(
+            hop: try server.hop(knownHosts: makeIsolatedKnownHosts()), targetHost: "127.0.0.1",
+            targetPort: server.port, engine: engine(log: log))
+        let agent = try #require(log.entries().map(\.process).first { $0.path.hasSuffix("/ssh-agent") })
+        for _ in 0..<250 where agent.isRunning { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(!agent.isRunning)
+
+        for _ in 0..<2 {
+            #expect(try await readGreeting(port: tunnel.localPort).hasPrefix("SSH-2.0-OpenSSH"))
+        }
+        #expect(tunnel.transport.isConnected)
+        await tunnel.close()
     }
 
     /// The supervisor killed outright cannot end its children; the app

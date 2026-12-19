@@ -15,7 +15,8 @@ import NIOPosix
 /// decrypted in this process by the in-house decoder, and only the
 /// decrypted key leaves it, on the supervisor's standard input and from
 /// there through a pipe into ssh-agent; its passphrase never does. ssh
-/// reads the key from the agent, so no private key is written to disk.
+/// reads the key from the agent, so no private key is written to disk,
+/// and the agent ends as soon as ssh has signed in.
 ///
 /// ssh forwards one Unix domain socket, in a folder only this user can
 /// enter, to the target (`LocalForward`). Each channel the tunnel opens is
@@ -40,7 +41,9 @@ struct SystemSSHEngine: SSHTransportEngine {
     }
 
     /// How long the agent keeps the key. Signing in takes one signature;
-    /// ssh never asks the agent again on the same connection.
+    /// ssh never asks the agent again on the same connection, and the
+    /// supervisor ends the agent once the tunnel is ready. This bounds
+    /// the key's life should that never happen.
     static let keyLifetimeSeconds = 120
 
     func connect(to hop: SSHHop, forwardingTo target: SSHForwardTarget) async throws -> any SSHTransport {
@@ -79,6 +82,7 @@ struct SystemSSHEngine: SSHTransportEngine {
 
             do {
                 try await process.waitUntilListening(onSocket: files.forwardSocket, timeout: readinessTimeout)
+                process.sendReady()
                 if check.asks { try Self.recordHostKey(files: files, hop: hop) }
             } catch {
                 await process.stop()
@@ -265,6 +269,12 @@ final class SupervisorProcess: @unchecked Sendable {
     func send(key: SecretBytes) {
         let header = KeyFrame.header(length: key.count)
         _ = header.withUnsafeBytes { writeAll($0) } && key.withUnsafeBytes { writeAll($0) }
+    }
+
+    /// Tells the supervisor ssh has signed in, so it ends the agent that
+    /// holds the decrypted key (`KeyFrame.ready`).
+    func sendReady() {
+        _ = withUnsafeBytes(of: KeyFrame.ready) { writeAll($0) }
     }
 
     private func writeAll(_ bytes: UnsafeRawBufferPointer) -> Bool {

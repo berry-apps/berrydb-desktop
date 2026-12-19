@@ -5,8 +5,9 @@ import Darwin
 // roles share the executable:
 //
 // - `supervise`: started by the app. It runs ssh-agent, loads the key the
-//   app sends on standard input into it with ssh-add, runs ssh, and ends
-//   them when the app goes away. ssh's standard error is this process's,
+//   app sends on standard input into it with ssh-add, runs ssh, ends the
+//   agent when the app reports ssh signed in, and ends what is left when
+//   the app goes away. ssh's standard error is this process's,
 //   which the app reads.
 // - the askpass program: started by ssh, with the prompt as its only
 //   argument and `BERRYDB_SSH_ROLE=askpass` in the environment the
@@ -76,6 +77,8 @@ private struct Children {
 private enum Event {
     case parentGone
     case exited(pid_t, status: Int32)
+    /// The app wrote `KeyFrame.ready`: ssh has signed in.
+    case ready
     case timeout
 }
 
@@ -137,10 +140,39 @@ private final class Supervisor {
                     complain("ssh-agent ended")
                     finish(status: SupervisorExit.setupFailed)
                 }
+            case .ready:
+                endAgent()
             case .timeout:
                 continue
             }
         }
+    }
+
+    /// Ends the agent once ssh has signed in. ssh asks it for one signature
+    /// at sign-in and never again on the same connection (`ForwardAgent
+    /// no`; `pubkey_cleanup()` in sshconnect2.c of OpenSSH closes its
+    /// connection to the agent after authentication), and while the agent
+    /// runs, any process of this user that reaches its socket can get
+    /// signatures from the key: ssh-agent checks only the peer's user ID.
+    /// From here on the agent's exit is no longer an error.
+    func endAgent() {
+        guard let agent = children.agent else { return }
+        children.agent = nil
+        kill(agent, SIGTERM)
+        var status: Int32 = 0
+        var reaped = false
+        for _ in 0..<100 {
+            if waitpid(agent, &status, WNOHANG) == agent {
+                reaped = true
+                break
+            }
+            usleep(20_000)
+        }
+        if !reaped {
+            kill(agent, SIGKILL)
+            waitpid(agent, &status, 0)
+        }
+        unlink(options.agentSocketPath)
     }
 
     /// Reads the key frame. The bytes live in memory this function
@@ -281,7 +313,9 @@ private final class Supervisor {
                 complain("ssh-agent ended")
                 finish(status: SupervisorExit.setupFailed)
             }
-        case .timeout:
+        case .ready, .timeout:
+            // The app writes the ready byte only after ssh has signed in,
+            // which is after this setup.
             break
         }
     }
@@ -317,9 +351,9 @@ private final class Supervisor {
             return .parentGone
         case EVFILT_READ:
             if event.flags & UInt16(EV_EOF) != 0 && event.data == 0 { return .parentGone }
-            var discard = [UInt8](repeating: 0, count: 256)
-            _ = read(0, &discard, discard.count)
-            return .timeout
+            var received = [UInt8](repeating: 0, count: 256)
+            let count = read(0, &received, received.count)
+            return count > 0 && received[..<count].contains(KeyFrame.ready) ? .ready : .timeout
         case EVFILT_PROC:
             let pid = pid_t(event.ident)
             if pid == parent { return .parentGone }
