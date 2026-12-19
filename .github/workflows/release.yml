@@ -266,7 +266,12 @@ jobs:
           # is the supported way to get boto3 here, and it leaves the system
           # Python alone.
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet -r deploy/requirements.txt
+          # The lock pins boto3 and every package it pulls in to one version
+          # and the SHA-256 of each file PyPI publishes for it. This step runs
+          # with the R2 and Cloudflare credentials in its environment, so pip
+          # installs nothing else, and only wheels: an sdist would run its
+          # build code here.
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary=:all: -r deploy/requirements.txt
           # upload-release.py also builds binary deltas (generate_deltas()) from
           # up to the last few prior .dmg releases before writing the appcast:
           # it downloads each old DMG from R2, extracts its .app

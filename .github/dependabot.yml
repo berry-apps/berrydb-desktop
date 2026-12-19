@@ -1,5 +1,6 @@
-# Weekly version updates for the Swift packages in Package.resolved and the
-# actions the workflows pin by commit SHA, each ecosystem grouped into one pull
+# Weekly version updates for the Swift packages in Package.resolved, the
+# actions the workflows pin by commit SHA and the Python packages the release
+# upload locks in deploy/requirements.txt, each ecosystem grouped into one pull
 # request. The groups apply to version updates only, and the cooldown below
 # does not apply to security updates ("The cooldown option is only available
 # for version updates, not security updates",
@@ -47,6 +48,23 @@ updates:
       prefix: "ci(deps)"
     groups:
       github-actions:
+        applies-to: version-updates
+        patterns:
+          - "*"
+
+  # deploy/requirements.txt is pip-compile's hash-locked output for
+  # deploy/requirements.in; Dependabot regenerates it with the options its
+  # header records.
+  - package-ecosystem: pip
+    directory: "/deploy"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      python-packages:
         applies-to: version-updates
         patterns:
           - "*"
