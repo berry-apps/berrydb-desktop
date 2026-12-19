@@ -87,8 +87,7 @@ DAY_ONE_REVIEW = {
 
 
 # The libraries the release build takes from Homebrew, with the versions their
-# pin files hold. The configuration also gives each version as
-# version_if_file_absent, for a tree where the pin file is not added yet.
+# pin files hold.
 HOMEBREW_PINS = {"openssl": "4.1.1", "lz4": "1.11.1", "zstd": "1.6.0"}
 
 
@@ -668,6 +667,16 @@ class PinTests(TempCase):
 
 
 class PinFileFallbackTests(TempCase):
+    def setUp(self):
+        # The checked-in configuration needs no fallback now that every pin
+        # file exists; these tests give one to each Homebrew pin, as a change
+        # that names a pin file before adding it would.
+        super().setUp()
+        config = self.sandbox.config()
+        for name, version in HOMEBREW_PINS.items():
+            config["pins"][name]["version_if_file_absent"] = version
+        self.sandbox.set_config(config)
+
     def remove_homebrew_pin_files(self):
         for name in HOMEBREW_PINS:
             (self.sandbox.root / f"deploy/{name}-version.txt").unlink()
@@ -1320,6 +1329,9 @@ class OfflineTests(TempCase):
         out, err = io.StringIO(), io.StringIO()
         code = watch.main(["--root", str(REPO_ROOT), "--offline"], environ={}, opener=opener, stdout=out, stderr=err, today=TODAY)
         self.assertEqual(code, 0, err.getvalue())
+        # A note, such as a fallback version left behind once its pin file
+        # exists, is something to remove from the configuration.
+        self.assertEqual(err.getvalue(), "")
         self.assertEqual(opener.requests, [])
 
     def test_homebrew_libraries_and_their_repositories_share_one_pin(self):
