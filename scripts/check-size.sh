@@ -25,9 +25,11 @@ if [ -n "${SKIP_BUILD:-}" ]; then
     [ -d "$APP" ] || { echo "FAIL: $APP does not exist — nothing to check" >&2; exit 1; }
 else
     echo "==> Building release + packaging"
-    swift build -c "$CONFIG" --product BerryApp --force-resolved-versions
+    # Only the versions Package.resolved pins (see check-resolved-pins.sh).
+    bash "$(dirname "$0")/check-resolved-pins.sh"
+    swift build -c "$CONFIG" --product BerryApp
     # make_app.sh requires the helper; --product above builds only the app.
-    swift build -c "$CONFIG" --product berrydb-mcp --force-resolved-versions
+    swift build -c "$CONFIG" --product berrydb-mcp
     sh scripts/make_app.sh "$CONFIG"
 fi
 

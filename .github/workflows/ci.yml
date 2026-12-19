@@ -19,6 +19,8 @@ on:
       - "deploy/requirements.txt"
       - "scripts/check-dependency-sources.sh"
       - "scripts/test-check-dependency-sources.sh"
+      - "scripts/check-resolved-pins.sh"
+      - "scripts/test-check-resolved-pins.sh"
       - "deploy/postgresql-version.txt"
       - "deploy/freetds-version.txt"
       - "deploy/freetds-source.sha256"
@@ -53,6 +55,8 @@ on:
       - "deploy/requirements.txt"
       - "scripts/check-dependency-sources.sh"
       - "scripts/test-check-dependency-sources.sh"
+      - "scripts/check-resolved-pins.sh"
+      - "scripts/test-check-resolved-pins.sh"
       - "deploy/postgresql-version.txt"
       - "deploy/freetds-version.txt"
       - "deploy/freetds-source.sha256"
@@ -130,13 +134,15 @@ jobs:
       - name: Bundle guard script tests
         # The release workflow relies on these guards; their tests build tiny
         # Mach-O fixtures with clang and need no FreeTDS or signing identity.
-        # The FreeTDS source download runs against stubs of curl and brew.
+        # The FreeTDS source download runs against stubs of curl and brew,
+        # and the package pin check against a stub of swift.
         # The signing test signs its fixture ad hoc; the App Store test runs
         # deploy/app-store.sh against stubs of the build and Apple tools.
         # The Docker test runner and the release upload run against stubs
         # of docker, swift and S3, with no server and no credentials.
         run: |
           scripts/test-check-size.sh
+          scripts/test-check-resolved-pins.sh
           scripts/test-fetch-freetds-source.sh
           scripts/test-check-bundled-library-versions.sh
           scripts/test-check-embed-source.sh
@@ -191,12 +197,16 @@ jobs:
           security unlock-keychain -p "" ci.keychain
           security list-keychains -d user -s ci.keychain $(security list-keychains -d user | tr -d '"' | tr '\n' ' ')
 
+      - name: Check the package pins
+        # Resolves the packages and fails unless every pin stays as committed
+        # in Package.resolved, so the builds and tests below compile only the
+        # revisions it pins. The script says why this stands in for
+        # --force-resolved-versions on this runner's Swift 6.1.
+        run: scripts/check-resolved-pins.sh
+
       - name: Build BerryDB
-        # --force-resolved-versions on every swift build and test: packages
-        # come only from the revisions Package.resolved pins, and a manifest
-        # that no longer matches them fails instead of resolving afresh.
         run: |
-          swift build -c debug --force-resolved-versions
+          swift build -c debug
 
       - name: Run Test Suite
         # A test process whose output stops for three minutes is sampled
@@ -215,9 +225,9 @@ jobs:
           : > test-output.log
           (
             set +e
-            swift test --force-resolved-versions --skip BerryMCPStdioTests 2>&1 | tee test-output.log
+            swift test --skip BerryMCPStdioTests 2>&1 | tee test-output.log
             main=${PIPESTATUS[0]}
-            swift test --force-resolved-versions --filter BerryMCPStdioTests 2>&1 | tee -a test-output.log
+            swift test --filter BerryMCPStdioTests 2>&1 | tee -a test-output.log
             stdio=${PIPESTATUS[0]}
             if [ "$main" -ne 0 ]; then echo "$main"; else echo "$stdio"; fi > test-exit-code
           ) &
@@ -244,7 +254,8 @@ jobs:
         # existing .build left BerryApp linked against Sparkle.
         run: |
           export BERRYDB_APP_STORE=1 BERRYDB_BUILD_DIR=.build-app-store
-          swift build -c debug --scratch-path "$BERRYDB_BUILD_DIR" --force-resolved-versions
+          scripts/check-resolved-pins.sh --scratch-path "$BERRYDB_BUILD_DIR" --allow-removed sparkle
+          swift build -c debug --scratch-path "$BERRYDB_BUILD_DIR"
           sh scripts/make_app.sh debug
           sh scripts/check-app-store-bundle.sh dist/BerryDB.app
 

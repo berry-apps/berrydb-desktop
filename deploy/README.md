@@ -32,15 +32,16 @@ linked against Sparkle:
 
 ```sh
 export BERRYDB_APP_STORE=1 BERRYDB_BUILD_DIR=.build-app-store
-swift build -c debug --scratch-path "$BERRYDB_BUILD_DIR" --force-resolved-versions
+scripts/check-resolved-pins.sh --scratch-path "$BERRYDB_BUILD_DIR" --allow-removed sparkle
+swift build -c debug --scratch-path "$BERRYDB_BUILD_DIR"
 sh scripts/make_app.sh debug
 sh scripts/check-app-store-bundle.sh dist/BerryDB.app
 ```
 
-With `--force-resolved-versions` the build uses the pins in `Package.resolved`
-and leaves the file alone. Without it, an App Store build rewrites
-`Package.resolved` without the Sparkle pin; do not commit that change, run
-`git checkout Package.resolved` afterwards.
+`scripts/check-resolved-pins.sh` resolves the packages and fails unless every
+pin stays as committed in `Package.resolved`; here it allows only the Sparkle
+pin to go. An App Store build rewrites `Package.resolved` without that pin; do
+not commit that change, run `git checkout Package.resolved` afterwards.
 
 `make_app.sh` refuses a set `SU_PUBLIC_ED_KEY` in this mode and runs
 `check-app-store-bundle.sh` on the finished bundle. That check fails on an embedded `Sparkle.framework`, any `SU*`
@@ -94,7 +95,7 @@ A `v*` tag starts two workflows on the same commit:
 
 `app-store.yml` runs `deploy/app-store.sh <version> <build>`, which:
 
-1. builds the App Store variant (`BERRYDB_APP_STORE=1`, no Sparkle) with `swift build -c release --force-resolved-versions` into `.build-app-store`, after stamping the helper's version as `release.sh` does. The script takes no build configuration: a debug build lets the app's MCP relay admit any local process;
+1. builds the App Store variant (`BERRYDB_APP_STORE=1`, no Sparkle) with `swift build -c release` into `.build-app-store`, after `scripts/check-resolved-pins.sh` confirms that resolving keeps every committed pin but Sparkle's and after stamping the helper's version as `release.sh` does. The script takes no build configuration: a debug build lets the app's MCP relay admit any local process;
 2. packages it with `scripts/make_app.sh release`, checks that the helper embeds the version, writes the build toolchain keys Xcode puts in an app's Info.plist (`DTXcode`, `DTXcodeBuild`, `DTSDKName`, `DTSDKBuild`, `DTPlatformName`, `DTPlatformVersion`, `DTPlatformBuild`, `DTCompiler`, `BuildMachineOSBuild`) from `xcodebuild -version`, `xcrun --sdk macosx` and `sw_vers` of the build machine, which App Store Connect validation reads and `make_app.sh` does not write, and runs `scripts/check-app-store-bundle.sh`;
 3. embeds the Mac App Store profile (`BERRYDB_APPSTORE_PROFILE`), signs with the Apple Distribution identity (`sign_app`), and runs `verify_app` and `verify_profile`, which for this build requires a Mac App Store distribution profile;
 4. runs `scripts/check-size.sh` on the signed bundle;
@@ -107,7 +108,7 @@ A TestFlight upload starts from a `v*` tag push, or from a manual run on `main` 
 
 The workflow looks up the two identity names in the imported keychain by certificate type, so they follow the certificates in the secrets. The Info.plist does not set `ITSAppUsesNonExemptEncryption`; the export compliance questions are answered in App Store Connect for the first build. Review submission stays a manual step in App Store Connect.
 
-Running `deploy/app-store.sh` by hand needs the identities in the login keychain and the variables above in the environment. It does not read `deploy/.env`, which holds the Sparkle key it refuses. It builds with `--force-resolved-versions`, so it uses the pins in `Package.resolved` and leaves the file unchanged. Its tests run with `deploy/test-app-store.sh` and stub every build and Apple tool.
+Running `deploy/app-store.sh` by hand needs the identities in the login keychain and the variables above in the environment. It does not read `deploy/.env`, which holds the Sparkle key it refuses. It checks the pins with `scripts/check-resolved-pins.sh` before building. The build rewrites `Package.resolved` without the Sparkle pin; run `git checkout Package.resolved` afterwards. Its tests run with `deploy/test-app-store.sh` and stub every build and Apple tool.
 
 **Fallback — releasing by hand.** Still supported and unchanged, for when Actions is unavailable:
 
@@ -247,7 +248,7 @@ The script's tests run with `python3 -m unittest deploy/test_announce_release.py
 
 Every third-party input comes from its official upstream. [`deploy/upstreams.json`](upstreams.json) lists each one with its canonical upstream, the owner allowed to supply it and how it is pinned, and `scripts/check-dependency-sources.sh` fails CI when `Package.resolved`, `Package.swift`, a workflow's `uses:` line, `deploy/requirements.in`, its lock `deploy/requirements.txt` or a vendored file names a source the file does not allow, or when the file lists something no longer used. The check runs on every pull request and push to `main` in `.github/workflows/dependency-sources.yml`, which has no path filter, and again at the start of the release and App Store workflows. A fork is allowed only as an exception bound to one package, with the condition that removes it; Citadel and its `swift-nio-ssh` are the only two, until the SSH transport moves to `apple/swift-nio-ssh`.
 
-- **Swift packages.** CI and both release pipelines build with `--force-resolved-versions`, so `Package.resolved` decides every version. Update it with `swift package update` (or a Dependabot pull request) and commit it.
+- **Swift packages.** CI and both release pipelines run `scripts/check-resolved-pins.sh` before they build or test. It runs `swift package resolve` and fails, printing the diff, when a pin would move away from the `Package.resolved` committed at HEAD, so that file decides every version. It stands in for `--force-resolved-versions`, which on Swift 6.1, the default toolchain of the `macos-15` runner, rejects the committed file because a dependency that only an unused package trait needs counts as added ([swiftlang/swift-package-manager#8852](https://github.com/swiftlang/swift-package-manager/pull/8852), fixed in Swift 6.2); the script's header names the pins Swift 6.1 may add or drop and when to return to the flag. Update `Package.resolved` with `swift package update` (or a Dependabot pull request) and commit it.
 - **GitHub Actions.** Pinned by full commit SHA with the release tag in a comment. Dependabot updates both weekly. Each workflow is also parsed as YAML (with Ruby, which macOS and the runners ship), and a `uses` key in any form other than a one-line `- uses:` fails. A local action or reusable workflow that a `uses: ./...` or `uses: $/...` line names is read the same way, wherever it is in the repository. CI, the release and the App Store workflows run the check with `--verify-remote`, which asks each action's upstream with `git ls-remote` which commit the tag in the comment names and fails unless it is the pinned SHA: commits pushed to any repository in a fork network can be reached from the upstream repository ([GitHub: permissions of forks](https://docs.github.com/en/pull-requests/reference/forks#permissions-of-forks)), so the SHA alone does not prove where it came from.
 - **Binary targets.** A `.binaryTarget` in `Package.swift` downloads an archive that `Package.resolved` never records. A remote one must match a `binary_targets` entry by URL and checksum; a local one must be a vendored file listed under `native`. There are none today.
 - **Libraries from Homebrew.** The release and App Store builds fail when the embedded library is not the pinned release, and print the versions they read: FreeTDS against `deploy/freetds-version.txt` (`scripts/check-size.sh`), OpenSSL, LZ4 and Zstd against `deploy/openssl-version.txt`, `deploy/lz4-version.txt` and `deploy/zstd-version.txt` (`scripts/check-bundled-library-versions.sh`). CI prints them without failing. The log also records each embedded file's SHA-256 and LC_UUID. libssl carries no version string and its dylib version names only the major release, so `scripts/make_app.sh` fails unless libssl and libcrypto are copied from the same OpenSSL directory, and whenever two different files with the same name would be embedded (`scripts/check-embed-source.sh`). When Homebrew moves one, review that release's notes and security advisories, then update the pin.

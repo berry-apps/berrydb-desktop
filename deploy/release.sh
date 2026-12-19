@@ -43,10 +43,13 @@ need SU_PUBLIC_ED_KEY
 BERRYDB_HELPER_INFO_PLIST="$(scripts/stamp-helper-info-plist.sh "$VERSION" "$BUILD" "$ROOT/.build/helper-info")"
 export BERRYDB_HELPER_INFO_PLIST
 
+echo "▸ Checking the package pins…"
+# Fails unless resolving keeps every pin committed in Package.resolved, so the
+# build compiles only the versions the repository pins.
+bash scripts/check-resolved-pins.sh
+
 echo "▸ Building release binary…"
-# Only the versions Package.resolved pins; a manifest that no longer matches
-# them fails the build instead of resolving afresh.
-swift build -c release --force-resolved-versions
+swift build -c release
 
 echo "▸ Packaging ${APP} (v${VERSION})…"
 BERRYDB_VERSION="$VERSION" BERRYDB_BUILD="$BUILD" \
@@ -57,7 +60,7 @@ BERRYDB_VERSION="$VERSION" BERRYDB_BUILD="$BUILD" \
 verify_helper_version "$APP" "$VERSION"
 
 # Embed Sparkle; deploy/sign.sh signs it with the rest of the bundle.
-FW="$(swift build -c release --force-resolved-versions --show-bin-path)/Sparkle.framework"
+FW="$(swift build -c release --show-bin-path)/Sparkle.framework"
 if [ -d "$FW" ]; then
   echo "▸ Embedding Sparkle.framework…"
   mkdir -p "$APP/Contents/Frameworks"
