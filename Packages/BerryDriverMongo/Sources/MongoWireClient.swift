@@ -375,7 +375,7 @@ actor MongoWireClient {
         _ = try await runCommand(.object([("create", .string(collection))]), database: database)
     }
 
-    // MARK: - find / aggregate (cursor iteration, N3 batching)
+    // MARK: - find / aggregate (cursor iteration, batched)
 
     struct CursorPage: Sendable {
         let documents: [BerryDocument]
@@ -536,7 +536,7 @@ actor MongoWireClient {
         ]), database: "admin")
     }
 
- // MARK: - User management (Phase C)
+    // MARK: - User management
 
     /// `usersInfo: 1` lists every user scoped to `database` — real MongoDB
     /// admin command, roles come back as `{role, db}` pairs; role names only

@@ -188,7 +188,7 @@ struct RedisConformanceTests {
         #expect(entries.first?.fields == ["field": "streamvalue"])
     }
 
- /// N3: a driver must never buffer a full
+    /// A driver must never buffer a full
     /// result set. Seeds a hash past the driver's 1000-member batch size and
     /// asserts `get()` returns a bounded page, not the full 1500 members —
     /// this is the regression guard for the HGETALL→HSCAN fix; it would fail

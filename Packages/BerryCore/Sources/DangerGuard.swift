@@ -39,7 +39,7 @@ extension DangerReason {
 
 /// Asked before a dangerous statement runs; implemented by the UI layer
 /// (NSAlert) and wired into QueryService at startup — one gate for every SQL
-/// path in the app (principle N1).
+/// path in the app.
 public protocol DangerConfirmer: Sendable {
     func confirm(_ level: DangerLevel, sql: String) async -> Bool
 }

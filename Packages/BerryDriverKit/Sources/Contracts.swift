@@ -17,7 +17,7 @@ public protocol DriverConnection: Actor {
     nonisolated var id: UUID { get }
 
     /// ALWAYS returns a stream — even for DDL/UPDATE (stream has only `.complete`).
-    /// The single SQL execution path (principle N1). `nonisolated` because it only
+    /// The single SQL execution path. `nonisolated` because it only
     /// creates and returns the stream; the real work runs in a Task on the actor.
     nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error>
 

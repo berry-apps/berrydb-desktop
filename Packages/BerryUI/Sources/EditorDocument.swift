@@ -98,7 +98,7 @@ public final class EditorDocument: Identifiable {
         case all
     }
 
-    /// Executes through the single SQL path (N1) — auto-LIMIT, DangerGuard,
+    /// Executes through the single SQL path — auto-LIMIT, DangerGuard,
     /// and history come for free. Statements run sequentially; the run stops
     /// at the first failure (matching every serious SQL tool).
     public func run(_ mode: RunMode, on session: Session, onCompleted: (() -> Void)? = nil) {

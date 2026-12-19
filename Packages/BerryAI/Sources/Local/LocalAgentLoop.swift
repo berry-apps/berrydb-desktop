@@ -46,9 +46,9 @@ public enum LocalAgentOutcome: Sendable, Equatable {
 /// **prompt-based tool-calling**: the tools are described in the prompt and the
 /// model replies with a bare `{"tool","args"}` object we dispatch — the same
 /// shape the backend's `parse_tool_call` fallback understands. Reuses the
-/// existing `AIToolExecutor`s, so tools still run locally under approval (N1).
+/// existing `AIToolExecutor`s, so tools still run locally under approval.
 ///
-/// This is a first pass (P3): single tool per round, no planner/sub-agent.
+/// This is a first pass: single tool per round, no planner/sub-agent.
 @MainActor
 public final class LocalAgentLoop {
     public static let maxRounds = 6

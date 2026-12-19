@@ -593,9 +593,8 @@ public final class BerryStore: Sendable {
             }
         }
         migrator.registerMigration("v17-ai-thread-message") { db in
- // Client-authoritative chat history (Q17,
- // — replaces the old backend-side berry_ai_threads/
- // berry_ai_messages. Schema matches exactly.
+            // Client-authoritative chat history: replaces the old backend-side
+            // berry_ai_threads/berry_ai_messages. Schema matches exactly.
             try db.create(table: "ai_thread") { t in
                 t.primaryKey("id", .blob)
                 t.column("dialect", .text).notNull()
@@ -628,7 +627,7 @@ public final class BerryStore: Sendable {
                 """)
         }
         migrator.registerMigration("v18-ai-thread-summary-cursor") { db in
- // Incremental client-side rolling summaries (Q17). Nil on
+            // Incremental client-side rolling summaries. Nil on
             // existing rows means their old summary coverage is unknown; the
             // client rebuilds it once, then advances this cursor atomically
             // with each successful fold.
@@ -775,11 +774,11 @@ public final class BerryStore: Sendable {
             }
         }
         migrator.registerMigration("v28-ai-thread-connection-key") { db in
- // Threads were scoped by dialect alone (Q17), so switching
+            // Threads were scoped by dialect alone, so switching
             // between two connections sharing a dialect (e.g. two Postgres
             // servers) could surface one connection's chat history under the
             // other's. Nil on existing rows: pre-v28 threads have no known
- // connection and stay dialect-scoped only.
+            // connection and stay dialect-scoped only.
             try db.alter(table: "ai_thread") { t in
                 t.add(column: "connectionKey", .text)
             }
@@ -2198,7 +2197,7 @@ public final class BerryStore: Sendable {
         }
     }
 
- // MARK: - AI chat history (Q17)
+    // MARK: - AI chat history
 
     public func saveAIThread(_ thread: AIThreadRecord) throws {
         try write { db in try thread.save(db) }
@@ -2256,9 +2255,8 @@ public final class BerryStore: Sendable {
     }
 
     // Async counterparts of the four methods above, used on `AISession`'s
- // `@MainActor` send path (perf plan, item A2) so a turn's
-    // SQLite reads/writes run off the main thread instead of blocking UI
-    // during every send. New methods rather than overloads — GRDB's own
+    // `@MainActor` send path so a turn's SQLite reads/writes run off the
+    // main thread instead of blocking UI during every send. New methods rather than overloads — GRDB's own
     // sync/async overload pair needed `@_disfavoredOverload` to disambiguate,
     // which isn't available to this module's simpler call sites.
 
@@ -2334,8 +2332,8 @@ public final class BerryStore: Sendable {
     /// write) and was measurably slow enough on a 200-message thread to
     /// blow through a test's fixed retry budget — every point-lookup is a
     /// full GRDB/SQLite round trip, and `buildContext` calls into this on
- /// every single turn (perf plan — the same "O(n) work
-    /// that compounds" class of bug that plan already fixed once here).
+    /// every single turn, so its cost is O(n) work that compounds per
+    /// message.
     private func walkActivePath(db: Database, threadID: UUID, leafID: UUID?) throws -> [AIMessageRecord] {
         guard leafID != nil else { return [] }
         let all = try AIMessageRecord.filter(Column("threadID") == threadID).fetchAll(db)

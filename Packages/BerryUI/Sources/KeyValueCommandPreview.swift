@@ -1,7 +1,7 @@
 import BerryKeyValueKit
 
 /// Renders a `KeyValueChangeSet` as the literal `redis-cli`-style command it
-/// maps to — always shown to the user before a write runs (N1, mirrors
+/// maps to — always shown to the user before a write runs (mirrors
 /// `DataSourceCommandPreview.render`).
 enum KeyValueCommandPreview {
     static func render(_ change: KeyValueChangeSet) -> String {

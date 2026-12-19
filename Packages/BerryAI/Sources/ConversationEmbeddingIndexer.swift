@@ -7,16 +7,15 @@ import Foundation
 public enum AIConversationPolicy {
     public static let summaryThreshold = 20
     public static let recentWindow = 8
-    /// Backend hard cap on the client-built context sent with `POST
- /// v1/agent/threads/{id}/messages`
- /// 64 messages / 256 KiB. `AISession.buildContext` (Task 7.1) stays
-    /// under this with a margin so the turn's own outgoing text/tool schemas
-    /// still fit.
+    /// Backend hard cap on the client-built context sent with
+    /// `POST v1/agent/threads/{id}/messages`: 64 messages / 256 KiB.
+    /// `AISession.buildContext` stays under this with a margin so the turn's
+    /// own outgoing text/tool schemas still fit.
     public static let contextMessageHardCap = 64
     public static let contextByteHardCap = 256 * 1024
 }
 
-/// Best-effort message indexing for Q17 local RAG.
+/// Best-effort message indexing for local RAG over the chat history.
 ///
 /// New messages are indexed after persistence. Existing local conversations
 /// are backfilled only when `search_conversation` needs their older messages,

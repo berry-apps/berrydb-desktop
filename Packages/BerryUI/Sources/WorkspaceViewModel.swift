@@ -98,12 +98,11 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
     case alterTable(TableDesign)
  /// A Mermaid diagram from the AI chat, opened full-size with zoom.
     case mermaidDiagram(MermaidTabState)
- /// A Mongo collection / Qdrant point-collection tab.
+    /// A Mongo collection / Qdrant point-collection tab.
     case collection(CollectionTabState)
- /// A Mongo shell query tab (item 2) — sibling of
-    /// `.editor` for the NoSQL side.
+    /// A Mongo shell query tab — sibling of `.editor` for the NoSQL side.
     case mongoShell(MongoShellTabState)
- /// A Qdrant query tab — the vector sibling of `.mongoShell`,
+    /// A Qdrant query tab — the vector sibling of `.mongoShell`,
     /// hybrid Form/JSON query surface with scriptable read + upsert/delete.
     case qdrantQuery(QdrantQueryTabState)
  /// An Elasticsearch query tab — the search-engine
@@ -211,8 +210,7 @@ public struct TimelineChange: Identifiable, Sendable, Equatable {
 }
 
 /// ViewModel for one workspace (1 window)
-/// Owns the saved-profile list, the single active session (M1;
-/// multiple concurrent sessions arrive later) and the tab strip.
+/// Owns the saved-profile list, the single active session and the tab strip.
 @MainActor
 @Observable
 public final class WorkspaceViewModel {
@@ -353,7 +351,7 @@ public final class WorkspaceViewModel {
     public private(set) var errorMessage: String?
     public private(set) var isConnecting = false
 
- /// Q15 tier gating: when false, the Database
+    /// License tier gating: when false, the Database
     /// Intelligence layer (DSG harvest, analyzers, Graph Explorer) stays off.
     /// The view keeps this in sync with the license entitlement; defaults on so
     /// tests and profileless quick-open aren't gated.
@@ -809,10 +807,8 @@ public final class WorkspaceViewModel {
         return EditorGroup(id: UUID().uuidString, tabIDs: [tab.id], activeTabID: tab.id)
     }
 
-    /// Move a tab from one pane to another (drag-drop). No-op onto the same
-    /// pane. An emptied source pane is removed afterward.
- /// Where a tab is dropped over a pane (D2, VS Code style): the
-    /// center moves it into the pane; an edge splits a new pane off that side.
+    /// Where a tab is dropped over a pane, VS Code style: the center moves it
+    /// into the pane; an edge splits a new pane off that side.
     public enum DropZone: Sendable, Equatable {
         case center, left, right, top, bottom
     }
@@ -853,6 +849,8 @@ public final class WorkspaceViewModel {
         pruneEmptyGroups()
     }
 
+    /// Move a tab from one pane to another (drag-drop). No-op onto the same
+    /// pane. An emptied source pane is removed afterward.
     public func moveTab(_ tabID: String, from sourceGroupID: String, to targetGroupID: String) {
         guard sourceGroupID != targetGroupID,
               let si = groups.firstIndex(where: { $0.id == sourceGroupID }),
@@ -1687,7 +1685,7 @@ public final class WorkspaceViewModel {
     /// digest is not due again for 20 hours, so the full one would be lost
     /// for the day, while storing nothing lets the next refresh try again.
     public func maybeGenerateDailyReview(now: Date = Date()) async {
-        guard intelligenceEntitled, let profileID = activeProfileID, let store else { return } // Q15 tier gate
+        guard intelligenceEntitled, let profileID = activeProfileID, let store else { return } // license tier gate
         let last = try? store.latestDailyReview(profileID: profileID)
         guard DailyReviewBuilder.isDue(lastGeneratedAt: last?.generatedAt, now: now) else { return }
         // Checked before the analysis too, so a refresh inside a transaction
@@ -1863,18 +1861,17 @@ public final class WorkspaceViewModel {
         }.value
     }
 
-    /// Saves the just-completed run of `sql` as a Query Replay snapshot
- /// user-initiated only ("Save for
-    /// Replay"), distinct from the automatic `query_history` log. Reuses the
-    /// duration already measured by the run that just finished, but also
- /// captures a fresh EXPLAIN ANALYZE plan:
- /// unlike's harvester probe (plain EXPLAIN, never executes),
+    /// Saves the just-completed run of `sql` as a Query Replay snapshot.
+    /// User-initiated only ("Save for Replay"), distinct from the automatic
+    /// `query_history` log. Reuses the duration already measured by the run
+    /// that just finished, but also captures a fresh EXPLAIN ANALYZE plan:
+    /// unlike `PlanHarvester`'s probe (plain EXPLAIN, never executes),
     /// EXPLAIN ANALYZE genuinely runs `sql` again, so it goes through the
-    /// normal `QueryService`/DangerGuard path (N1) like any other statement —
+    /// normal `QueryService`/DangerGuard path like any other statement —
     /// a mutating query re-prompts for confirmation exactly as it would if
     /// the user ran it by hand a second time. Returns how it compares to the
     /// previous saved snapshot of the same query, if any — nil on the first
-    /// save, or when the feature is unavailable (Q15 tier gate / no active
+    /// save, or when the feature is unavailable (license tier gate / no active
     /// profile).
     @discardableResult
     public func saveQueryReplay(sql: String, durationMS: Double) async -> QueryReplayComparator.Comparison? {
@@ -2211,8 +2208,8 @@ public final class WorkspaceViewModel {
         return session.capabilities.processList && session.dialect.processListSQL() != nil
     }
 
- /// Streams the server's process/activity list into a buffer,
-    /// through the single SQL path (N1).
+    /// Streams the server's process/activity list into a buffer,
+    /// through the single SQL path.
     public func loadProcessList(into buffer: ResultBuffer) {
         guard let session, let sql = session.dialect.processListSQL() else { return }
         buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil))
@@ -2241,7 +2238,7 @@ public final class WorkspaceViewModel {
     }
 
     /// A static, read-only note shown in the Users tab in place of real
- /// management (Phase D) — for a connection with no in-DB user
+    /// management — for a connection with no in-DB user
     /// system: DynamoDB (`capabilities.userManagement == true` but no real
     /// `listUsersSQL()` — access is AWS IAM) or Qdrant
     /// (`DataSourceCapabilities.userManagementInfo` — access is an API key).
@@ -2257,9 +2254,9 @@ public final class WorkspaceViewModel {
         return nil
     }
 
- /// Streams the server's user/role list into a buffer, through the
-    /// single SQL path (N1). Columns normalized to: user, host, superuser,
- /// can_login.
+    /// Streams the server's user/role list into a buffer, through the
+    /// single SQL path. Columns normalized to: user, host, superuser,
+    /// can_login.
     public func loadUsers(into buffer: ResultBuffer) {
         guard let session, let sql = session.dialect.listUsersSQL() else { return }
         buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil))
@@ -2300,7 +2297,7 @@ public final class WorkspaceViewModel {
         }
     }
 
- // MARK: - User management, DataSource family (Phase C)
+    // MARK: - User management, DataSource family
     //
     // Mongo's `createUser` command takes its initial role list directly (one
     // round trip), unlike SQL's CREATE USER + N separate GRANT statements —
@@ -2322,7 +2319,7 @@ public final class WorkspaceViewModel {
         }
     }
 
- /// Drops a user (Phase C). Returns an error message on failure, nil
+    /// Drops a user. Returns an error message on failure, nil
     /// on success — same "surface the server's own error" contract as the
     /// SQL side's `dropUser(username:host:)`.
     public func dropDataSourceUser(username: String) async -> String? {
@@ -2343,7 +2340,7 @@ public final class WorkspaceViewModel {
         return design.statements(dialect: session.dialect)
     }
 
-    /// Applies a table design through the single SQL path (N1), then refreshes
+    /// Applies a table design through the single SQL path, then refreshes
     /// the sidebar. Returns an error message on failure, nil on success.
     public func applyTableDesign(_ design: TableDesign) async -> String? {
         guard let session else { return L("No connection") }
@@ -2382,9 +2379,7 @@ public final class WorkspaceViewModel {
         activeTabID = tabID
     }
 
- /// New SQL editor tab (⌘T). Optional initial text — used by the
- /// history viewer's "insert into new tab" action.
- // MARK: - Detached tab windows (D1)
+    // MARK: - Detached tab windows
 
     /// Tabs currently living in their own window — still in `tabs` (their
     /// documents stay alive) but in no pane.
@@ -2983,10 +2978,10 @@ public final class WorkspaceViewModel {
         }
     }
 
- /// Open a saved query as a linked tab: re-opening focuses the
+    /// Open a saved query as a linked tab: re-opening focuses the
     /// existing tab; otherwise a new tab is created carrying the query's name
     /// and the link used by ⌘S. Branches on whether a SQL or Mongo session is
-    /// active (mirrors `newQueryTab()`, Task 8).
+    /// active (mirrors `newQueryTab()`).
     public func openSavedQuery(_ query: SavedQuery) {
         for tab in tabs {
             switch tab {
@@ -3485,7 +3480,7 @@ public final class WorkspaceViewModel {
         }
     }
 
- // MARK: - NoSQL/vector: connect (design decision #1/#2)
+    // MARK: - NoSQL/vector: connect
 
     /// Connect to a Mongo/Qdrant profile — the `DataSourceDriver` sibling of
     /// `connect(profile:)`. One active connection per workspace, SQL XOR
@@ -3678,9 +3673,9 @@ public final class WorkspaceViewModel {
         return (config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort, socketPath: tunnel.localSocketPath), tunnel)
     }
 
- // MARK: - Key-value: browse & write
+    // MARK: - Key-value: browse & write
 
-    /// Cursor-paginated key scan (N3: never `KEYS`) — `cursor: nil` starts a
+    /// Cursor-paginated key scan (never `KEYS`) — `cursor: nil` starts a
     /// fresh scan.
     public func scanKeys(pattern: String, cursor: String?) async throws -> KeyValueScanPage {
         guard let keyValueSession else { throw KeyValueViewModelError.noConnection }
@@ -3712,7 +3707,7 @@ public final class WorkspaceViewModel {
     }
 
     /// Every write is previewed as a literal command string before this is
-    /// ever called (N1, mirrors `applyDataSourceWriteOutcome`) — the caller
+    /// ever called (mirrors `applyDataSourceWriteOutcome`) — the caller
     /// owns confirmation, this just runs it.
     public func writeKeyValue(_ change: KeyValueChangeSet) async -> String? {
         guard let keyValueSession else { return L("No connection") }
@@ -3731,7 +3726,7 @@ public final class WorkspaceViewModel {
         collections = try await dataSourceSession.connection.listCollections()
     }
 
-    // MARK: - NoSQL/vector: tabs (design decision #6)
+    // MARK: - NoSQL/vector: tabs
 
     /// Open (or focus) a collection tab — the `CollectionRef` sibling of
     /// `select(_:)`.
@@ -3782,11 +3777,10 @@ public final class WorkspaceViewModel {
         logWorkspaceAction("tab_opened", description: "Opened Mongo shell tab \"\(state.title)\"")
     }
 
- /// Contextual "New Query" (item 2): SQL when
-    /// connected to a relational session, Mongo shell when connected to a Mongo
-    /// data source, the JSON query surface for Qdrant/Elasticsearch (kept off
-    /// a shell language — see this plan's Global Constraints), and a no-op
-    /// when nothing is connected.
+    /// Contextual "New Query": SQL when connected to a relational session,
+    /// Mongo shell when connected to a Mongo data source, the JSON query
+    /// surface for Qdrant/Elasticsearch (they get no shell language), and a
+    /// no-op when nothing is connected.
     public func newQueryTab() {
         if session != nil {
             newEditorTab()
@@ -3880,11 +3874,12 @@ public final class WorkspaceViewModel {
         }
     }
 
-    // MARK: - NoSQL/vector: write funnel (design decision #8)
+    // MARK: - NoSQL/vector: write funnel
 
-    /// The single call site every `DataSourceChangeSet` write goes through
-    /// (N1 sibling — SQL's equivalent funnel is `QueryService`, which has no
- /// direct analogue for `DataSourceConnection.write`): classify →
+    /// The single call site every `DataSourceChangeSet` write goes through,
+    /// the data-source counterpart of the single SQL path (SQL's funnel is
+    /// `QueryService`, which has no direct analogue for
+    /// `DataSourceConnection.write`): classify →
     /// render the native-command preview → confirm → apply. Returns an error
     /// message on failure, nil on success OR user cancel.
     @discardableResult

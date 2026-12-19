@@ -4,7 +4,7 @@ import SwiftUI
 /// Insight Panel: shows the offline analyzers'
 /// findings grouped by severity. Each finding can reveal its table in the
 /// sidebar, and — when it carries a `suggestedSQL` — open that fix in a new
-/// editor tab, where it still goes through preview + DangerGuard (N1). Nothing
+/// editor tab, where it still goes through preview + DangerGuard. Nothing
 /// runs automatically.
 struct InsightPanelView: View {
     let load: () async -> InsightsReport

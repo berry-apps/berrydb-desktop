@@ -119,13 +119,12 @@ public actor RedisConnection: KeyValueConnection {
         try await client.select(index: index)
     }
 
- /// Batches over the collection-shaped types (N3,:
-    /// "never buffer a full result set" — batches of 500-1000). Applies to
-    /// `get()`'s hash/list/set/sortedSet/stream reads AND to `scan()`'s
-    /// own page size. A key with more members than this shows only the
-    /// first batch — no truncation indicator yet in `KeyValueValue` (v1 gap,
- /// but this is a strict improvement over
-    /// pulling an unbounded collection (a hash/list/set/zset/stream can
+    /// Caps reads over the collection-shaped types so a full result set is
+    /// never buffered: batches of 500-1000. Applies to `get()`'s
+    /// hash/list/set/sortedSet/stream reads AND to `scan()`'s own page size.
+    /// A key with more members than this shows only the first batch, and
+    /// `KeyValueValue` has no truncation indicator yet. That is still better
+    /// than pulling an unbounded collection (a hash/list/set/zset/stream can
     /// hold millions of entries in real Redis usage) into memory in one shot.
     private static let maxCollectionMembers = 1000
 
@@ -170,7 +169,7 @@ public actor RedisConnection: KeyValueConnection {
             guard let bulk = try await client.get(ValkeyKey(key)) else { return .none }
             return .string(String(decoding: bulk, as: UTF8.self))
         case .hash:
-            // HSCAN, not HGETALL (N3, see maxCollectionMembers) — bounded to
+            // HSCAN, not HGETALL (see maxCollectionMembers) — bounded to
             // one page instead of the whole hash.
             let response = try await client.hscan(ValkeyKey(key), cursor: 0, count: Self.maxCollectionMembers)
             let decoded = Dictionary(uniqueKeysWithValues: try response.members.withValues().map {
@@ -178,16 +177,16 @@ public actor RedisConnection: KeyValueConnection {
             })
             return .hash(decoded)
         case .list:
-            // Bounded range, not `0 -1` (N3) — a list can hold millions of
+            // Bounded range, not `0 -1` — a list can hold millions of
             // entries (e.g. an event log).
             let array = try await client.lrange(ValkeyKey(key), start: 0, stop: Self.maxCollectionMembers - 1)
             return .list(try array.decode(as: [String].self))
         case .set:
-            // SSCAN, not SMEMBERS (N3) — same reasoning as hash.
+            // SSCAN, not SMEMBERS — same reasoning as hash.
             let response = try await client.sscan(ValkeyKey(key), cursor: 0, count: Self.maxCollectionMembers)
             return .set(try response.elements.decode(as: [String].self))
         case .sortedSet:
-            // ZSCAN, not `ZRANGE 0 -1` (N3) — same reasoning as hash. Also
+            // ZSCAN, not `ZRANGE 0 -1` — same reasoning as hash. Also
             // sidesteps the RESP3 nested-pair decode entirely: ZSCAN's reply
             // shape is the flat cursor-family shape regardless of protocol
             // version, unlike ZRANGE WITHSCORES.
@@ -197,7 +196,7 @@ public actor RedisConnection: KeyValueConnection {
             }
             return .sortedSet(members)
         case .stream:
-            // Bounded count, not `count: nil` (N3) — a stream used as an
+            // Bounded count, not `count: nil` — a stream used as an
             // event log can hold far more than fits in memory at once.
             let messages = try await client.xrange(
                 ValkeyKey(key), start: "-", end: "+", count: Self.maxCollectionMembers

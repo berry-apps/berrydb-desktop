@@ -47,9 +47,8 @@ let package = Package(
         // (https://github.com/vapor/mysql-nio/pull/140). Earlier releases
         // answer such a greeting with a plaintext login.
         .package(url: "https://github.com/vapor/mysql-nio.git", from: "1.10.0"),
- // Redis/Valkey driver (KV-*). RediStack (the design
-        // doc's original pick) is deprecated by the Swift Server Workgroup in
-        // favor of this: https://forums.swift.org/t/deprecating-redistack-
+        // Redis/Valkey driver. RediStack (the original pick) is deprecated by
+        // the Swift Server Workgroup in favor of this: https://forums.swift.org/t/deprecating-redistack-
         // transitioning-to-valkey-swift/86172. Valkey is the Linux Foundation's
         // wire-compatible fork of Redis (post relicensing); valkey-swift is 1.0,
         // Swift 6 native, and connects to real Redis servers too (compatible up
@@ -226,15 +225,14 @@ let package = Package(
             path: "Packages/BerryDriverDynamoDB/Sources"
         ),
 
- // MARK: SQL Server driver (V2⚠️) — the one
-        // deliberate exception to this app's pure-Swift/no-FFI rule (Q8): TDS
+        // MARK: SQL Server driver
+        // The one deliberate exception to this app's pure-Swift/no-FFI rule: TDS
         // has no REST/JSON surface to reuse the way DynamoDB/Qdrant do, and no
         // production-viable pure-Swift TDS implementation exists yet (both
         // candidates found in research are alpha-stage, evaluated and
- // rejected). Bridges to
-        // FreeTDS's DB-Library C API (`-lsybdb`), LGPL, must stay dynamically
- // linked (NOTICE requirement). Homebrew's
-        // freetds formula ships no pkg-config file, hence the explicit
+        // rejected). Bridges to FreeTDS's DB-Library C API (`-lsybdb`), which
+        // is LGPL and must stay dynamically linked (NOTICE requirement).
+        // Homebrew's freetds formula ships no pkg-config file, hence the explicit
         // include/library search paths instead of `pkgConfig:`.
         .systemLibrary(name: "CFreeTDS", path: "Packages/BerryDriverSQLServer/Sources/CFreeTDS"),
         .target(
@@ -258,9 +256,9 @@ let package = Package(
             ]
         ),
 
- // MARK: Redis/Valkey driver (KV-*) — implements
-        // KeyValueDriver (BerryKeyValueKit), the third contract family, on top
-        // of valkey-swift. @available(macOS 15, *) throughout (see
+        // MARK: Redis/Valkey driver
+        // Implements KeyValueDriver (BerryKeyValueKit), the third contract
+        // family, on top of valkey-swift. @available(macOS 15, *) throughout (see
         // RedisDriver.swift's doc comment).
         .target(
             name: "BerryDriverRedis",
@@ -292,7 +290,7 @@ let package = Package(
             path: "Packages/BerryDriverBootstrap/Sources"
         ),
 
- // MARK: SSH tunnel — local forwarder over Citadel
+        // MARK: SSH tunnel — local forwarder over Citadel
         .target(
             name: "BerryTunnel",
             dependencies: [
@@ -312,11 +310,11 @@ let package = Package(
             path: "Packages/BerryCore/Sources"
         ),
 
-        // MARK: sqlite-vec (vendored C amalgamation, v0.1.9) — statically linked
- // vector-search SQLite extension for local chat-message RAG
- // architecture). SQLITE_CORE links it directly against the
+        // MARK: sqlite-vec (vendored C amalgamation, v0.1.9)
+        // Statically linked vector-search SQLite extension for local
+        // chat-message RAG. SQLITE_CORE links it directly against the
         // system libsqlite3 symbols instead of the loadable-extension API, so
- // it can be registered once via sqlite3_auto_extension without
+        // it can be registered once via sqlite3_auto_extension without
         // shipping/loading a separate .dylib.
         .target(
             name: "CSQLiteVec",
@@ -325,7 +323,7 @@ let package = Package(
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
 
- // MARK: Local persistence — profiles/history/prefs
+        // MARK: Local persistence — profiles/history/prefs
         .target(
             name: "BerryStore",
             dependencies: [
@@ -338,7 +336,7 @@ let package = Package(
             exclude: ["CSQLiteVec"]
         ),
 
- // MARK: Licensing & commercialization client
+        // MARK: Licensing & commercialization client
         // Offline Ed25519 verification + activation/trial/pricing against
         // berrydb-backend. No driver/UI dependencies.
         .target(
@@ -348,24 +346,23 @@ let package = Package(
             swiftSettings: appStoreSettings
         ),
 
- // MARK: Database Intelligence graph — in-memory
-        // DSG + pure-Swift algorithms. Depends only on the driver contracts for
-        // schema types; no module depends on BerryGraph (removing V1.5 leaves
-        // 1.0 intact). Store persistence + harvesters land in later chunks.
+        // MARK: Database Intelligence graph
+        // In-memory schema graph, pure-Swift algorithms over it, and the
+        // harvesters that fill it. Depends on the driver contracts for schema
+        // types, on BerryStore, which persists the graph, and on BerryCore.
         .target(
             name: "BerryGraph",
             dependencies: ["BerryDriverKit", "BerryStore", "BerryCore"],
             path: "Packages/BerryGraph/Sources"
         ),
 
- // MARK: AI agent client — SSE consumer + tool
-        // executor. Tools run through BerryCore (QueryService/SchemaCatalog);
-        // Bearer token comes from BerryLicense. BerryGraph backs the local
- // graph_query tool. BerryStore: local chat history + sqlite-vec
- // RAG (Q17) — already reachable
-        // transitively via BerryGraph, this just makes the edge direct since
-        // AISession/search_conversation use it directly. No module depends on
-        // BerryAI.
+        // MARK: AI agent client
+        // SSE consumer + tool executor. Tools run through BerryCore
+        // (QueryService/SchemaCatalog); the Bearer token comes from
+        // BerryLicense. BerryGraph backs the local graph_query tool.
+        // BerryStore holds the local chat history and the sqlite-vec RAG
+        // index. It is already reachable through BerryGraph; the direct edge
+        // is there because AISession and search_conversation use it directly.
         .target(
             name: "BerryAI",
             dependencies: ["BerryCore", "BerryDriverKit", "BerryLicense", "BerryGraph", "BerryStore"],
@@ -374,7 +371,7 @@ let package = Package(
         ),
 
         // MARK: UI (SwiftUI + AppKit) — never imports drivers directly.
- // BerryGraph backs harvest-on-refresh + the graph_query tool.
+        // BerryGraph backs harvest-on-refresh + the graph_query tool.
         .target(
             name: "BerryUI",
             // BerryDataSourceKit: the Mongo/Qdrant sidebar/tab/grid path
@@ -774,8 +771,9 @@ let package = Package(
             path: "MCP/Tests"
         ),
 
- // MARK: Performance benchmarks (M7) — opt-in
-        // via `make bench` (BERRYDB_BENCH=1 + Docker matrix); skipped otherwise.
+        // MARK: Performance benchmarks
+        // Opt-in via `make bench` (BERRYDB_BENCH=1 + Docker matrix); skipped
+        // otherwise.
         .testTarget(
             name: "BerryBenchmarks",
             // GRDB: the schema graph scale suite writes a store in an earlier

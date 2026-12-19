@@ -34,7 +34,8 @@ public actor SQLServerConnection: DriverConnection {
     /// DBPROCESS then still expects them, so no further command is sent on it.
     private var isBroken = false
 
- /// N3: 500 rows per batch.
+    /// Rows per batch: the low end of the 500–1000 rows per batch that
+    /// `ResultEvent.rows` specifies.
     static let batchSize = 500
 
     public init(config: ConnectionConfig) async throws {

@@ -1,5 +1,5 @@
 /// Renders a create-user call as the literal mongosh-style command it maps
-/// to — always shown to the user before Create runs (N1, mirrors
+/// to — always shown to the user before Create runs (mirrors
 /// `KeyValueCommandPreview`/`DataSourceCommandPreview`). Illustrative text
 /// only, not what's literally sent on the wire (that's a typed BSON
 /// `createUser` admin command, built directly by `MongoConnection`) — same

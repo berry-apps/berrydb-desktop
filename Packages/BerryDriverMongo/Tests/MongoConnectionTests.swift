@@ -64,7 +64,7 @@ struct MongoConnectionTests {
         #expect(stats?.itemsReturned == 2)
     }
 
-    // MARK: mongoFind — multi-page via getMore (N3 batching)
+    // MARK: mongoFind — multi-page via getMore (batched)
 
     @Test func findDrainsCursorAcrossMultipleGetMorePages() async throws {
         let connection = try await makeConnection(handlers: [

@@ -18,10 +18,10 @@ public struct PlanHarvestResult: Sendable {
 /// Harvests execution plans for the recent workload
 /// For each distinct recent SELECT it runs plain `EXPLAIN` — which
 /// estimates the plan WITHOUT executing the query, so no user rows are read
-/// (Q6) — parses the plan, and feeds the Query Analyzer.
+/// — parses the plan, and feeds the Query Analyzer.
 ///
 /// Best-effort: statements that fail to plan (stale schema, dialect quirks) are
-/// skipped. EXPLAIN goes through the single SQL path (N1) but opts out of query
+/// skipped. EXPLAIN goes through the single SQL path but opts out of query
 /// history so plan probes never masquerade as user queries.
 public enum PlanHarvester {
     /// Analyze up to `limit` distinct recent SELECTs from the workload.
@@ -92,7 +92,7 @@ public enum PlanHarvester {
         return QueryPlanParser.parse(rows: rows, dialect: session.config.driver)
     }
 
-    /// Runs a plan probe through the single SQL path (N1) with NO auto-LIMIT
+    /// Runs a plan probe through the single SQL path with NO auto-LIMIT
     /// (it would corrupt the EXPLAIN) and NO history recording. Best-effort —
     /// any error yields no rows and the statement is skipped.
     private static func rows(of sql: String, _ session: Session) async -> [[String: String]] {

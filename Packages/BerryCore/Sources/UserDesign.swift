@@ -5,7 +5,7 @@ import Foundation
 /// Mirrors `TableDesign`'s shape: the
 /// form edits this model, the dialect renders DDL, the SQL preview is ALWAYS
 /// shown before applying, and apply runs through the single QueryService
-/// path (N1).
+/// path.
 ///
 /// v1 scope: create only (no edit-existing-user mode — password rotation and
 /// per-grant revoke are separate per-row actions in the user list, not part
@@ -77,7 +77,7 @@ public struct UserDesign: Sendable, Equatable {
         return result
     }
 
-    /// Runs the generated DDL through the single SQL path (N1), inside a
+    /// Runs the generated DDL through the single SQL path, inside a
     /// transaction when the driver supports it — same shape as
     /// `TableDesign.apply`.
     @discardableResult

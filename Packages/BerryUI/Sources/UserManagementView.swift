@@ -5,7 +5,7 @@ import SwiftUI
 /// Server user/role list: the DBMS's own
 /// users, with a per-row Drop action and a "New User…" sheet. Columns are
 /// normalized by the dialect to user/host/superuser/can_login. Every
-/// statement still goes through the single SQL path (N1).
+/// statement still goes through the single SQL path.
 struct UserManagementView: View {
     let buffer: ResultBuffer
     let driver: DriverID

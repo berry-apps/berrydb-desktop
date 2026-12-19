@@ -4,7 +4,7 @@ import Observation
 
 /// Result buffer for `DocumentGridView` — the `DataSourceEvent` analogue of
 /// `ResultBuffer` (BerryCore): drains the driver's
-/// batched stream (500-1000 items, N3) one MainActor hop per batch.
+/// batched stream (500-1000 items) one MainActor hop per batch.
 @MainActor
 @Observable
 public final class DataSourceResultBuffer {
