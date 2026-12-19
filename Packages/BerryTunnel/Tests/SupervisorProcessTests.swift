@@ -1,0 +1,60 @@
+import BerrySSHSupervisorCore
+import Darwin
+import Foundation
+import Testing
+
+@testable import BerryTunnel
+
+/// `SupervisorProcess` with a shell script in place of the supervisor, for
+/// what the app does around the supervisor's exit.
+@Suite("Supervisor process", .serialized)
+struct SupervisorProcessTests {
+    final class Script {
+        let directory: URL
+        let path: URL
+        var log: SystemSSHProcessLog { SystemSSHProcessLog(fileURL: directory.appendingPathComponent("log")) }
+
+        init(_ body: String) throws {
+            directory = URL(fileURLWithPath: "/tmp/bsp-\(UUID().uuidString.prefix(8))")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            path = directory.appendingPathComponent("supervisor")
+            try "#!/bin/sh\n\(body)\n".write(to: path, atomically: true, encoding: .utf8)
+            chmod(path.path, 0o755)
+        }
+
+        deinit { try? FileManager.default.removeItem(at: directory) }
+
+        func start() throws -> SupervisorProcess {
+            let options = SupervisorOptions(
+                configPath: directory.appendingPathComponent("config").path, alias: "hop0",
+                agentSocketPath: directory.appendingPathComponent("a").path, keyLifetimeSeconds: 30, askpass: nil)
+            return try SupervisorProcess.start(path, options: options, log: log)
+        }
+    }
+
+    /// The supervisor's exit is reported only after its standard error
+    /// ends, here up to two seconds later, since a child of the script
+    /// holds it. Until then `stop` may still signal the supervisor's
+    /// process group, so its PID must not be free for the system to reuse:
+    /// the supervisor stays unreaped, a zombie.
+    @Test func theSupervisorsPIDStaysTakenUntilItsExitIsReported() async throws {
+        let script = try Script("/bin/sleep 3 >/dev/null </dev/null &\nexit 0")
+        let process = try script.start()
+        var sawExitedButUnreported = false
+        for _ in 0..<150 where process.exitStatus == nil {
+            // The supervisor is this process's child: `WNOWAIT` looks at its
+            // exit without reaping it.
+            var info = siginfo_t()
+            let found = waitid(P_PID, id_t(process.pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0
+            if found && info.si_pid == process.pid { sawExitedButUnreported = true }
+            if process.exitStatus == nil && !found {
+                Issue.record("the supervisor was reaped before its exit was reported")
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(sawExitedButUnreported)
+        await process.stop()
+        #expect(process.exitStatus == 0)
+    }
+}

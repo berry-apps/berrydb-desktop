@@ -332,8 +332,12 @@ final class SupervisorProcess: @unchecked Sendable {
             for _ in 0..<(wait / 20) where exitStatus == nil {
                 try? await Task.sleep(for: .milliseconds(20))
             }
-            guard exitStatus == nil else { break }
-            kill(-pid, signal)
+            let signalled = state.withLockedValue { state -> Bool in
+                guard state.exitStatus == nil else { return false }
+                kill(-pid, signal)
+                return true
+            }
+            guard signalled else { break }
         }
         while exitStatus == nil { try? await Task.sleep(for: .milliseconds(20)) }
     }
@@ -399,9 +403,14 @@ final class SupervisorProcess: @unchecked Sendable {
     /// Runs on its own thread: `waitpid` blocks until the supervisor exits.
     /// The supervisor ends its children before it exits, so they leave the
     /// log with it.
+    ///
+    /// The supervisor is reaped only together with recording its status,
+    /// under the lock `stop` signals under. Until then it is a zombie, so
+    /// its PID, which is also its process group ID, cannot be given to
+    /// another process that `stop` would then signal.
     private func reap() {
-        var status: Int32 = 0
-        while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+        var info = siginfo_t()
+        while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) < 0 && errno == EINTR {}
         // Every PID the supervisor reported is read before its survivors are
         // looked for.
         outputRead.wait()
@@ -416,7 +425,11 @@ final class SupervisorProcess: @unchecked Sendable {
         // The exit is reported once ssh's last words are read, so the error
         // of a failed connect can quote them.
         _ = errorsRead.wait(timeout: .now() + 2)
-        state.withLockedValue { $0.exitStatus = status }
+        state.withLockedValue { state in
+            var status: Int32 = 0
+            while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+            state.exitStatus = status
+        }
         log.remove(recorded)
         ended.fire()
     }
