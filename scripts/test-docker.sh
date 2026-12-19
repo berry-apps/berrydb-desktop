@@ -97,6 +97,7 @@ DynamoDB partition query conformance
 Elasticsearch driver conformance
 Elasticsearch family smoke
 Harvest on Postgres
+KnownHosts over a real SSH connection
 libSQL driver conformance
 MCP live reads on MySQL and MariaDB
 MCP live reads on PostgreSQL
