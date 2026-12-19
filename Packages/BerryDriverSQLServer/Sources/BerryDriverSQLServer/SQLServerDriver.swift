@@ -95,21 +95,25 @@ public struct SQLServerDialect: SQLDialect {
     /// brackets, the negated set `[^]` of its Arguments table. A set written
     /// here holds exactly one wildcard, so no `^`, `-` or `]` ever lands
     /// inside one. `!` is ordinary too, since no `ESCAPE` clause names it.
-    /// Built on Unicode scalars, so a `%` followed by a combining mark,
-    /// which `Character` comparison sees as a different character, is still
-    /// escaped.
+    ///
+    /// A set holds the wildcard together with the combining marks after it,
+    /// the whole `Character`. A mark written after the closing bracket
+    /// attaches to the `]` instead: against SQL Server 2022 (16.0.4335.5,
+    /// `SQL_Latin1_General_CP1_CI_AS`), `[%]` followed by U+0301 matched
+    /// `%` and not `%` followed by U+0301, while `[%` U+0301 `]` matched
+    /// only the latter, as `ESCAPE` does.
     public func likePattern(matching text: String) -> (pattern: String, escape: Unicode.Scalar?) {
-        var pattern = String.UnicodeScalarView()
-        for scalar in text.unicodeScalars {
-            if scalar == "%" || scalar == "_" || scalar == "[" {
-                pattern.append("[")
-                pattern.append(scalar)
-                pattern.append("]")
+        var pattern = ""
+        for character in text {
+            if let first = character.unicodeScalars.first, first == "%" || first == "_" || first == "[" {
+                pattern.unicodeScalars.append("[")
+                pattern.unicodeScalars.append(contentsOf: character.unicodeScalars)
+                pattern.unicodeScalars.append("]")
             } else {
-                pattern.append(scalar)
+                pattern.unicodeScalars.append(contentsOf: character.unicodeScalars)
             }
         }
-        return (String(pattern), nil)
+        return (pattern, nil)
     }
 
     public func blobLiteral(_ data: Data) -> String {

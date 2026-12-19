@@ -85,11 +85,23 @@ struct FilterBuilderTests {
     @Test func likeEscapesAWildcardBeforeACombiningMark() throws {
         let sql = try #require(FilterBuilder.render(condition("v", .startsWith, "%\u{0301}"), dialect: dialect))
         #expect(Array(sql.utf8) == Array("\"v\" LIKE '!%\u{0301}%' ESCAPE '!'".utf8))
-        // Outside ASCII, so SQL Server's literal takes the `N` prefix.
-        let sqlServer = try #require(
-            FilterBuilder.render(condition("v", .startsWith, "%\u{0301}"), dialect: SQLServerDriver.dialect)
+    }
+
+    /// SQL Server's bracket set holds the wildcard together with the
+    /// combining marks after it, since a mark after the closing bracket
+    /// would attach to the `]`. Values outside ASCII take the `N` prefix.
+    @Test(arguments: [
+        ("%\u{0301}", "[v] LIKE N'[%\u{0301}]%'"),
+        ("%\u{0301}\u{0302}", "[v] LIKE N'[%\u{0301}\u{0302}]%'"),
+        ("_\u{0301}", "[v] LIKE N'[_\u{0301}]%'"),
+        ("[\u{0301}a", "[v] LIKE N'[[\u{0301}]a%'"),
+        ("a\u{0301}%", "[v] LIKE N'a\u{0301}[%]%'"),
+    ])
+    func sqlServerKeepsCombiningMarksInsideTheBrackets(value: String, expected: String) throws {
+        let sql = try #require(
+            FilterBuilder.render(condition("v", .startsWith, value), dialect: SQLServerDriver.dialect)
         )
-        #expect(Array(sqlServer.utf8) == Array("[v] LIKE N'[%]\u{0301}%'".utf8))
+        #expect(Array(sql.utf8) == Array(expected.utf8))
     }
 
     @Test func nullOperatorsNeedNoValue() {

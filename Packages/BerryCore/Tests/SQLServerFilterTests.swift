@@ -11,13 +11,16 @@ import Testing
 /// SQL Server dialect writes match the typed text and nothing else. Each
 /// value with a wildcard has a decoy row that the pattern would also match
 /// if the wildcard stayed live: `505` for `0%`, `axb` for `a_b`, and every
-/// row holding an `a` for `[a]`.
+/// row holding an `a` for `[a]`, and `%` for `%` followed by U+0301.
 ///
 /// `.serialized`: FreeTDS DB-Library's error and message handlers are
 /// process-global C function pointers.
 @Suite("SQL Server grid filter", .serialized, .enabled(if: TestServer.sqlServer != nil))
 struct SQLServerFilterTests {
-    static let values = ["50%", "505", "a_b", "axb", "[a]", "a", "x]y", "^z", "!q", "%\u{0301}"]
+    static let values = [
+        "50%", "505", "a_b", "axb", "[a]", "a", "x]y", "^z", "!q",
+        "%", "%\u{0301}", "x%\u{0301}y", "[\u{0301}",
+    ]
 
     @Test func likeFiltersMatchTheTypedText() async throws {
         DriverRegistry.register(SQLServerDriver.self)
@@ -42,6 +45,8 @@ struct SQLServerFilterTests {
             try await Self.expect(.startsWith, "^", matches: ["^z"], in: table, on: session)
             try await Self.expect(.contains, "!", matches: ["!q"], in: table, on: session)
             try await Self.expect(.startsWith, "%\u{0301}", matches: ["%\u{0301}"], in: table, on: session)
+            try await Self.expect(.contains, "%\u{0301}", matches: ["%\u{0301}", "x%\u{0301}y"], in: table, on: session)
+            try await Self.expect(.startsWith, "[\u{0301}", matches: ["[\u{0301}"], in: table, on: session)
         } catch {
             failure = error
         }
