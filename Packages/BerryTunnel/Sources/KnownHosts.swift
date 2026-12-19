@@ -1,13 +1,61 @@
 import BerryAppGroup
 import Crypto
 import Foundation
-@preconcurrency import Citadel
 import NIOCore
 import NIOSSH
 
-/// Trust-on-first-use store of SSH host-key fingerprints
+/// A host public key in the SSH wire encoding of RFC 4253 section 6.6: a
+/// length-prefixed algorithm name followed by the key material. The same
+/// bytes, base64-encoded, are the key field of an OpenSSH `known_hosts` line,
+/// so a key kept here can pin the host for any SSH implementation, not only
+/// the one that first saw it.
+public struct SSHHostPublicKey: Hashable, Sendable {
+    /// The key type named inside the blob, e.g. `ssh-ed25519`.
+    public let algorithm: String
+    public let wireBlob: Data
+
+    /// Accepts a blob that starts with a well-formed algorithm name and has
+    /// key material after it. The key material itself is not parsed, so a
+    /// key type this build cannot use for a connection can still be stored.
+    public init?(wireBlob: Data) {
+        guard let algorithm = Self.algorithmName(in: wireBlob) else { return nil }
+        self.algorithm = algorithm
+        self.wireBlob = wireBlob
+    }
+
+    public init?(_ key: NIOSSHPublicKey) {
+        var buffer = ByteBufferAllocator().buffer(capacity: 256)
+        _ = key.write(to: &buffer)
+        self.init(wireBlob: Data(buffer.readableBytesView))
+    }
+
+    /// The fingerprint `KnownHostsStore` pins, in the `SHA256:<base64>` form
+    /// `ssh-keygen -l` prints.
+    public var fingerprint: String { KnownHostsStore.fingerprint(ofWireBlob: wireBlob) }
+
+    /// `<algorithm> <base64>`, as in an OpenSSH public key or known_hosts line.
+    public var openSSHString: String { "\(algorithm) \(wireBlob.base64EncodedString())" }
+
+    /// The leading SSH string of the blob. RFC 4251 section 6 limits
+    /// algorithm names to 64 printable US-ASCII characters without commas or
+    /// whitespace, which also keeps the name safe as a field in the store
+    /// file and in an exported known_hosts line.
+    private static func algorithmName(in blob: Data) -> String? {
+        let bytes = [UInt8](blob)
+        guard bytes.count > 4 else { return nil }
+        let length = bytes[0..<4].reduce(0) { $0 << 8 | Int($1) }
+        guard (1...64).contains(length), bytes.count > 4 + length else { return nil }
+        let name = bytes[4..<(4 + length)]
+        guard name.allSatisfy({ (0x21...0x7E).contains($0) && $0 != UInt8(ascii: ",") }) else { return nil }
+        return String(decoding: name, as: UTF8.self)
+    }
+}
+
+/// Trust-on-first-use store of SSH host keys, keyed by `host:port`.
 /// Host public keys are not secret, so this is a plain file like OpenSSH's
-/// `known_hosts` — never the Keychain. Keyed by `host:port`.
+/// `known_hosts`, never the Keychain. Each host is pinned by its SHA-256
+/// fingerprint; the full key is kept beside it so the pins can be exported as
+/// an OpenSSH `known_hosts` file that enforces the same trust.
 public struct KnownHostsStore: Sendable {
     public enum Decision: Equatable, Sendable {
         /// Presented key matches the stored one.
@@ -38,8 +86,11 @@ public struct KnownHostsStore: Sendable {
     public static func fingerprint(of key: NIOSSHPublicKey) -> String {
         var buffer = ByteBufferAllocator().buffer(capacity: 256)
         _ = key.write(to: &buffer)
-        let bytes = buffer.readBytes(length: buffer.readableBytes) ?? []
-        let digest = SHA256.hash(data: Data(bytes))
+        return fingerprint(ofWireBlob: Data(buffer.readableBytesView))
+    }
+
+    static func fingerprint(ofWireBlob blob: Data) -> String {
+        let digest = SHA256.hash(data: blob)
         let base64 = Data(digest).base64EncodedString().trimmingCharacters(in: CharacterSet(charactersIn: "="))
         return "SHA256:\(base64)"
     }
@@ -51,22 +102,55 @@ public struct KnownHostsStore: Sendable {
         Self.lock.lock()
         defer { Self.lock.unlock() }
         var entries = readEntries()
-        let key = Self.key(host: host, port: port)
-        if let stored = entries[key] {
+        let id = Self.key(host: host, port: port)
+        if let stored = entries[id] {
             return stored.fingerprint == fingerprint ? .trusted : .mismatch(stored: stored.fingerprint)
         }
-        entries[key] = Entry(host: host, port: port, fingerprint: fingerprint)
+        entries[id] = Entry(host: host, port: port, fingerprint: fingerprint, key: nil)
+        writeEntries(entries)
+        return .recordedFirstUse
+    }
+
+    /// TOFU decision for a presented key, pinned by its fingerprint exactly as
+    /// `evaluate(host:port:fingerprint:)` pins it. A pin recorded before full
+    /// keys were stored gains the key here, when the presented key hashes to
+    /// the pinned fingerprint. The fingerprint is a SHA-256 over these exact
+    /// bytes, so storing the key during host-key validation, before the
+    /// connection finishes, trusts nothing the pin did not already trust.
+    public func evaluate(host: String, port: Int, key: SSHHostPublicKey) -> Decision {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        var entries = readEntries()
+        let id = Self.key(host: host, port: port)
+        let presented = key.fingerprint
+        if var stored = entries[id] {
+            guard stored.fingerprint == presented else { return .mismatch(stored: stored.fingerprint) }
+            // Rewrite only to add the missing key: a trusted connect otherwise
+            // leaves the file alone.
+            if stored.key == nil, Self.canWriteKeyLine(host: host) {
+                stored.key = key
+                entries[id] = stored
+                writeEntries(entries)
+            }
+            return .trusted
+        }
+        entries[id] = Entry(host: host, port: port, fingerprint: presented, key: key)
         writeEntries(entries)
         return .recordedFirstUse
     }
 
     /// Overwrites the stored fingerprint — the explicit "trust the changed key"
-    /// action after the user confirms the new key out of band.
+    /// action after the user confirms the new key out of band. A stored full
+    /// key is kept only if it is the key this fingerprint names; otherwise the
+    /// export would still pin the replaced key. The next connect stores the new
+    /// key in full.
     public func trust(host: String, port: Int, fingerprint: String) {
         Self.lock.lock()
         defer { Self.lock.unlock() }
         var entries = readEntries()
-        entries[Self.key(host: host, port: port)] = Entry(host: host, port: port, fingerprint: fingerprint)
+        let id = Self.key(host: host, port: port)
+        let kept = entries[id].flatMap { $0.fingerprint == fingerprint ? $0.key : nil }
+        entries[id] = Entry(host: host, port: port, fingerprint: fingerprint, key: kept)
         writeEntries(entries)
     }
 
@@ -76,34 +160,120 @@ public struct KnownHostsStore: Sendable {
         return readEntries()[Self.key(host: host, port: port)]?.fingerprint
     }
 
-    // MARK: - File format: "host\tport\tfingerprint" per line.
+    /// The pinned hosts as OpenSSH `known_hosts` lines, `<host pattern>
+    /// <algorithm> <base64 key>`, sorted by host and port. The host pattern
+    /// follows `put_host_port()` in OpenSSH's misc.c: the bare host for port
+    /// 22, including a bare IPv6 address, and `[host]:port` for any other
+    /// port (checked with `ssh-keygen -F` from OpenSSH 10.6).
+    ///
+    /// Left out, so that `ssh` with `StrictHostKeyChecking yes` refuses the
+    /// host rather than trusting the wrong key:
+    /// - pins with only a fingerprint, which a known_hosts line cannot hold;
+    /// - hosts that OpenSSH would read as something other than one literal
+    ///   host name, such as a wildcard, a negation, a comma-separated list, an
+    ///   `@` marker, a hashed `|` entry or a second field. Only ASCII letters,
+    ///   digits and `.-_:%` are written; an internationalized name has to be
+    ///   stored in its ASCII (punycode) form to be exported.
+    public func openSSHKnownHostsLines() -> [String] {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        return Self.sorted(readEntries()).compactMap { entry in
+            guard let key = entry.key, let pattern = Self.knownHostsPattern(host: entry.host, port: entry.port) else {
+                return nil
+            }
+            return "\(pattern) \(key.openSSHString)"
+        }
+    }
+
+    // MARK: - File format
+    //
+    // A pin is one line, "host\tport\tfingerprint". Earlier builds split it at
+    // the first two tabs and read everything after them as the fingerprint,
+    // so this line never gains another field: an older build on the same
+    // data folder would see a different fingerprint and report a changed key.
+    //
+    // The full key of a pinned host is a second line,
+    // "host\tkey\tport\talgorithm\tbase64-wire-blob". Its second field is not
+    // a number, so earlier builds skip it, and drop it when they rewrite the
+    // file; the next connect that presents the pinned key adds it back.
+    //
+    // A key line counts only when its algorithm matches the blob and the blob
+    // hashes to the pin's fingerprint. A damaged, stale or orphaned key line
+    // therefore leaves the host pinned by its fingerprint alone and never pins
+    // a host by itself. Lines that parse as neither are skipped, as before, and
+    // every write replaces the whole file atomically.
 
     private struct Entry {
         let host: String
         let port: Int
         let fingerprint: String
+        /// Set only when `key.fingerprint == fingerprint`.
+        var key: SSHHostPublicKey?
     }
+
+    private static let keyLineMarker = "key"
 
     private static func key(host: String, port: Int) -> String { "\(host):\(port)" }
 
     private func readEntries() -> [String: Entry] {
         guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return [:] }
         var out: [String: Entry] = [:]
+        var keys: [String: SSHHostPublicKey] = [:]
         for line in text.split(separator: "\n") {
+            if let (id, key) = Self.parseKeyLine(line) {
+                keys[id] = key
+                continue
+            }
             let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
             guard parts.count == 3, let port = Int(parts[1]) else { continue }
             let host = String(parts[0])
-            out[Self.key(host: host, port: port)] = Entry(host: host, port: port, fingerprint: String(parts[2]))
+            out[Self.key(host: host, port: port)] = Entry(host: host, port: port, fingerprint: String(parts[2]), key: nil)
+        }
+        for (id, key) in keys where out[id]?.fingerprint == key.fingerprint {
+            out[id]?.key = key
         }
         return out
     }
 
+    private static func parseKeyLine(_ line: Substring) -> (id: String, key: SSHHostPublicKey)? {
+        let parts = line.split(separator: "\t", omittingEmptySubsequences: false)
+        guard parts.count == 5, parts[1] == keyLineMarker, let port = Int(parts[2]),
+              let blob = Data(base64Encoded: String(parts[4])),
+              let key = SSHHostPublicKey(wireBlob: blob), key.algorithm == parts[3]
+        else { return nil }
+        return (Self.key(host: String(parts[0]), port: port), key)
+    }
+
+    /// A host with a tab or line break cannot be written back as the same
+    /// host; it keeps its fingerprint pin only.
+    private static func canWriteKeyLine(host: String) -> Bool {
+        !host.isEmpty && !host.contains(where: { $0 == "\t" || $0.isNewline })
+    }
+
+    private static func sorted(_ entries: [String: Entry]) -> [Entry] {
+        entries.values.sorted { ($0.host, $0.port) < ($1.host, $1.port) }
+    }
+
+    private static let literalHostCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:%")
+
+    private static func knownHostsPattern(host: String, port: Int) -> String? {
+        guard !host.isEmpty, host.allSatisfy(literalHostCharacters.contains), (1...65535).contains(port) else {
+            return nil
+        }
+        return port == 22 ? host : "[\(host)]:\(port)"
+    }
+
     private func writeEntries(_ entries: [String: Entry]) {
-        let text = entries.values
-            .sorted { ($0.host, $0.port) < ($1.host, $1.port) }
-            .map { "\($0.host)\t\($0.port)\t\($0.fingerprint)" }
-            .joined(separator: "\n")
-        try? (text + "\n").write(to: fileURL, atomically: true, encoding: .utf8)
+        var lines: [String] = []
+        for entry in Self.sorted(entries) {
+            lines.append("\(entry.host)\t\(entry.port)\t\(entry.fingerprint)")
+            if let key = entry.key, Self.canWriteKeyLine(host: entry.host) {
+                let fields = [entry.host, Self.keyLineMarker, String(entry.port), key.algorithm,
+                              key.wireBlob.base64EncodedString()]
+                lines.append(fields.joined(separator: "\t"))
+            }
+        }
+        try? (lines.joined(separator: "\n") + "\n").write(to: fileURL, atomically: true, encoding: .utf8)
     }
 }
 
@@ -131,7 +301,15 @@ final class TOFUHostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unc
 
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
         let presented = KnownHostsStore.fingerprint(of: hostKey)
-        switch store.evaluate(host: host, port: port, fingerprint: presented) {
+        // NIOSSH always writes a key as a named SSH string followed by key
+        // material, so the key form applies; the fingerprint form keeps the
+        // pin enforced should that ever not hold.
+        let decision = if let key = SSHHostPublicKey(hostKey) {
+            store.evaluate(host: host, port: port, key: key)
+        } else {
+            store.evaluate(host: host, port: port, fingerprint: presented)
+        }
+        switch decision {
         case .trusted, .recordedFirstUse:
             validationCompletePromise.succeed(())
         case let .mismatch(stored):
