@@ -20,6 +20,9 @@ on:
       - "scripts/test-check-dependency-sources.sh"
       - "deploy/postgresql-version.txt"
       - "deploy/freetds-version.txt"
+      - "deploy/freetds-source.sha256"
+      - "scripts/fetch-freetds-source.sh"
+      - "scripts/test-fetch-freetds-source.sh"
       - "scripts/build-pg-tools.sh"
       - "Makefile"
       - "scripts/test-docker.sh"
@@ -43,6 +46,9 @@ on:
       - "scripts/test-check-dependency-sources.sh"
       - "deploy/postgresql-version.txt"
       - "deploy/freetds-version.txt"
+      - "deploy/freetds-source.sha256"
+      - "scripts/fetch-freetds-source.sh"
+      - "scripts/test-fetch-freetds-source.sh"
       - "scripts/build-pg-tools.sh"
       - "scripts/check-comment-hygiene.sh"
       - "scripts/test-check-comment-hygiene.sh"
@@ -108,12 +114,14 @@ jobs:
       - name: Bundle guard script tests
         # The release workflow relies on these guards; their tests build tiny
         # Mach-O fixtures with clang and need no FreeTDS or signing identity.
+        # The FreeTDS source download runs against stubs of curl and brew.
         # The signing test signs its fixture ad hoc; the App Store test runs
         # deploy/app-store.sh against stubs of the build and Apple tools.
         # The Docker test runner and the release upload run against stubs
         # of docker, swift and S3, with no server and no credentials.
         run: |
           scripts/test-check-size.sh
+          scripts/test-fetch-freetds-source.sh
           scripts/test-check-minos.sh
           scripts/test-check-app-store-bundle.sh
           deploy/test-sign.sh

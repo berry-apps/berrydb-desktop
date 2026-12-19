@@ -213,16 +213,10 @@ jobs:
         # so LGPL 6(b) does not apply. 6(a)/6(d) instead oblige us to offer the
         # library's complete source from the same place as the download. The
         # version is pinned, and check-size.sh has already failed the build if the
-        # embedded library is not that version.
-        run: |
-          set -eu
-          VERSION=$(tr -d '[:space:]' < deploy/freetds-version.txt)
-          TARBALL="freetds-${VERSION}.tar.bz2"
-          curl -fsSL -o "dist/$TARBALL" "https://www.freetds.org/files/stable/$TARBALL"
-          # A truncated or error-page download would silently ship a useless
-          # "source offer", so check it is really an archive.
-          tar -tjf "dist/$TARBALL" >/dev/null
-          echo "fetched $TARBALL ($(du -h "dist/$TARBALL" | cut -f1))"
+        # embedded library is not that version. The script refuses a tarball
+        # whose SHA-256 is not the one pinned in deploy/freetds-source.sha256,
+        # or a Homebrew formula that builds libsybdb from another source.
+        run: scripts/fetch-freetds-source.sh dist
 
       - name: "Verify the artifact is signed, notarized and stapled"
         run: |
