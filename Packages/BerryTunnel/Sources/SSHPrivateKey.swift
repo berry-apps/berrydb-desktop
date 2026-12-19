@@ -184,8 +184,12 @@ extension SSHPrivateKey {
     /// Decodes a private key file in the OpenSSH format or one of the
     /// classic PEM formats. Runs the bcrypt KDF for encrypted OpenSSH keys,
     /// which takes a noticeable time, so callers run it off the main actor.
-    static func decode(fileContents contents: Data, passphrase: String?) throws -> SSHPrivateKey {
+    static func decode(fileContents: Data, passphrase: String?) throws -> SSHPrivateKey {
         do {
+            // Some editors start a UTF-8 file with a byte order mark, which
+            // neither reader expects before the BEGIN line. A slice shares the
+            // buffer, so the key bytes are not copied.
+            let contents = fileContents.starts(with: [0xEF, 0xBB, 0xBF]) ? fileContents.dropFirst(3) : fileContents
             guard contents.count <= maximumFileSize else { throw SSHKeyError.malformed }
             if OpenSSHPrivateKeyFile.isOpenSSHKey(contents) {
                 return try OpenSSHPrivateKeyFile.decode(contents, passphrase: passphrase)
