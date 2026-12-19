@@ -90,8 +90,9 @@ struct TransactionControllerTests {
 /// A server can end a transaction on its own, as SQL Server does when an
 /// error aborts it, and then refuse the COMMIT or ROLLBACK that follows.
 /// What the connection reports about the server's transaction decides
-/// whether the controller still shows one open after that refusal.
-@Suite("Transaction controller after a refused COMMIT or ROLLBACK")
+/// whether the controller still shows one open after that refusal, and
+/// whether the next run in manual mode opens a new one.
+@Suite("Transaction controller after the server ended the transaction")
 @MainActor
 struct TransactionControllerRefusedEndTests {
     private static let noTransaction = DriverError.queryFailed(

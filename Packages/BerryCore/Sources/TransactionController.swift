@@ -31,13 +31,13 @@ public final class TransactionController {
     public func beginIfNeeded(session: Session) async -> Bool {
         guard !autoCommit else { return true }
         if isActive {
-            // An error in an earlier run can have ended the transaction on
-            // the server; without a new BEGIN this run's statements would
-            // each commit on their own while Rollback is still offered. The
-            // error that ended it was already shown with that run. Only a
-            // reported `.none` opens a new one: with `.unknown` a BEGIN could
-            // land inside a transaction that is still open, which MySQL
-            // answers by committing it
+            // An earlier run can have ended the transaction on the server,
+            // through an error or a COMMIT typed in the editor; without a
+            // new BEGIN this run's statements would each commit on their own
+            // while Rollback is still offered. Only a reported `.none` opens
+            // a new one: with `.unknown` a BEGIN could land inside a
+            // transaction that is still open, which MySQL answers by
+            // committing it
             // (https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html).
             guard await serverTransactionState(of: session) == .none else { return true }
             isActive = false
