@@ -13,7 +13,8 @@ final class LocalSSHServer: @unchecked Sendable {
     let hostKeyFingerprint: String
     private let process = Process()
 
-    init() throws {
+    /// `extraConfig` is appended to the sshd_config.
+    init(extraConfig: String = "") throws {
         directory = URL(fileURLWithPath: "/tmp/bse-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let hostKey = directory.appendingPathComponent("host_rsa").path
@@ -36,6 +37,7 @@ final class LocalSSHServer: @unchecked Sendable {
             StrictModes no
             AllowTcpForwarding yes
             PidFile \(directory.appendingPathComponent("sshd.pid").path)
+            \(extraConfig)
             """
         let configPath = directory.appendingPathComponent("sshd_config")
         try config.write(to: configPath, atomically: true, encoding: .utf8)
@@ -171,6 +173,15 @@ struct SystemSSHEngineTests {
 
         #expect(try await greeting(server, knownHosts: store, log: log).hasPrefix("SSH-2.0-OpenSSH"))
         #expect(log.entries().isEmpty)
+    }
+
+    /// A server older than OpenSSH 7.2 knows only SHA-1 RSA signatures and
+    /// sends no `server-sig-algs`; this sshd accepts nothing else.
+    @Test func anRSAKeySignsInToAServerThatAcceptsOnlySHA1Signatures() async throws {
+        let server = try LocalSSHServer(extraConfig: "PubkeyAcceptedAlgorithms ssh-rsa")
+        #expect(
+            try await greeting(server, knownHosts: makeIsolatedKnownHosts(), log: makeLog(server))
+                .hasPrefix("SSH-2.0-OpenSSH"))
     }
 
     @Test func aMatchingFingerprintPinConnectsAndGainsTheFullKey() async throws {

@@ -81,6 +81,17 @@ struct SystemSSHConfigTests {
         #expect(options["preferredauthentications"] == ["publickey"])
     }
 
+    /// The RSA/SHA-2 signatures stay first; SHA-1 `ssh-rsa` comes last,
+    /// for a server that names no `server-sig-algs`.
+    @Test func anRSAKeyCanStillSignWithSHA1AsALastResort() throws {
+        let accepted = try #require(try parsed(config())["pubkeyacceptedalgorithms"]?.first)
+            .split(separator: ",").map(String.init)
+        #expect(accepted.last == "ssh-rsa")
+        let sha512 = try #require(accepted.firstIndex(of: "rsa-sha2-512"))
+        let sha256 = try #require(accepted.firstIndex(of: "rsa-sha2-256"))
+        #expect(sha512 < accepted.count - 1 && sha256 < accepted.count - 1)
+    }
+
     @Test func aPinnedKeyIsCheckedStrictlyAndWithoutAsking() throws {
         let pinned = config(hostKeyCheck: .pinnedKey(Self.ed25519Key))
         let options = try parsed(pinned)

@@ -94,6 +94,14 @@ struct SystemSSHConfig: Equatable {
             "  IdentityAgent \(try Self.path(agentSocketPath))",
             "  IdentityFile \(try Self.path(publicKeyPath))",
             "  IdentitiesOnly yes",
+            // The default list of OpenSSH 10.6 (`ssh -G`) has rsa-sha2-512
+            // and rsa-sha2-256 but not SHA-1 `ssh-rsa`. A server older than
+            // OpenSSH 7.2 sends no `server-sig-algs`, so ssh signs with the
+            // key's own name, `ssh-rsa`, and without this skips the key
+            // ("no mutual signature algorithm"; `key_sig_algorithm()` in
+            // sshconnect2.c). Appended last, it is used only then; the
+            // Citadel engine offers it as well (`includeSHA1Fallback`).
+            "  PubkeyAcceptedAlgorithms +ssh-rsa",
             "  AddKeysToAgent no",
             "  ForwardAgent no",
             // Public-key sign-in only: ssh has no password or passphrase to
