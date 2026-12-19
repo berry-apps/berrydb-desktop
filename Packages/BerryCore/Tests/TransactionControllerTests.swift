@@ -1,5 +1,6 @@
 import BerryDriverKit
 import BerryDriverSQLite
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -83,5 +84,212 @@ struct TransactionControllerTests {
 
         let rows = try await exec("SELECT id FROM t", on: session)
         #expect(rows == [[.int(5)]], "switching to auto-commit must commit, not roll back")
+    }
+}
+
+/// A server can end a transaction on its own, as SQL Server does when an
+/// error aborts it, and then refuse the COMMIT or ROLLBACK that follows.
+/// What the connection reports about the server's transaction decides
+/// whether the controller still shows one open after that refusal, and
+/// whether the next run in manual mode opens a new one.
+@Suite("Transaction controller after the server ended the transaction")
+@MainActor
+struct TransactionControllerRefusedEndTests {
+    private static let noTransaction = DriverError.queryFailed(
+        message: "The ROLLBACK TRANSACTION request has no corresponding BEGIN TRANSACTION.", code: 3903
+    )
+    private static let commitRefused = DriverError.queryFailed(
+        message: "The COMMIT TRANSACTION request has no corresponding BEGIN TRANSACTION.", code: 3902
+    )
+    /// A refusal that leaves the transaction open on the server.
+    private static let locked = DriverError.queryFailed(message: "database is locked", code: nil)
+
+    private func session(on connection: RecordedConnection) -> Session {
+        Session(
+            id: UUID(), profileID: nil, isProduction: false,
+            config: ConnectionConfig(driver: .libsql, name: "recorded"),
+            connection: connection,
+            capabilities: Capabilities(transactions: true), dialect: TestSQLDialect(),
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+    }
+
+    /// A controller with a transaction opened on `session`.
+    private func openTransaction(on session: Session) async -> TransactionController {
+        let controller = TransactionController()
+        controller.autoCommit = false
+        #expect(await controller.beginIfNeeded(session: session))
+        #expect(controller.isActive)
+        return controller
+    }
+
+    @Test func refusedRollbackEndsTransactionTheServerNoLongerHolds() async {
+        let connection = RecordedConnection(replies: [
+            .completes("BEGIN"), .fails("ROLLBACK", with: Self.noTransaction),
+        ])
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        await connection.reportServerTransactionState(.open)
+        let controller = await openTransaction(on: session)
+
+        await connection.reportServerTransactionState(.none)
+        let rolledBack = await controller.rollback(session: session)
+        #expect(!rolledBack)
+
+        #expect(!controller.isActive)
+        #expect(controller.lastError == Self.noTransaction.localizedDescription)
+        #expect(!SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+    }
+
+    @Test func refusedRollbackKeepsTransactionTheServerStillHolds() async {
+        let connection = RecordedConnection(replies: [
+            .completes("BEGIN"), .fails("ROLLBACK", with: Self.locked),
+        ])
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        await connection.reportServerTransactionState(.open)
+        let controller = await openTransaction(on: session)
+
+        let rolledBack = await controller.rollback(session: session)
+        #expect(!rolledBack)
+
+        #expect(controller.isActive)
+        #expect(controller.lastError == Self.locked.localizedDescription)
+        #expect(SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+    }
+
+    /// The path of a connection that reports no transaction state.
+    @Test func refusedRollbackWithUnknownServerStateEndsTransaction() async {
+        let connection = RecordedConnection(replies: [
+            .completes("BEGIN"), .fails("ROLLBACK", with: Self.noTransaction),
+        ])
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let controller = await openTransaction(on: session)
+        #expect(SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+
+        let rolledBack = await controller.rollback(session: session)
+        #expect(!rolledBack)
+
+        #expect(!controller.isActive)
+        #expect(controller.lastError == Self.noTransaction.localizedDescription)
+        #expect(!SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+    }
+
+    @Test func refusedCommitEndsTransactionTheServerNoLongerHolds() async {
+        let connection = RecordedConnection(replies: [
+            .completes("BEGIN"), .fails("COMMIT", with: Self.commitRefused),
+        ])
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        await connection.reportServerTransactionState(.open)
+        let controller = await openTransaction(on: session)
+
+        await connection.reportServerTransactionState(.none)
+        let committed = await controller.commit(session: session)
+        #expect(!committed)
+
+        #expect(!controller.isActive)
+        #expect(controller.lastError == Self.commitRefused.localizedDescription, "the failed commit must stay reported")
+        #expect(!SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+    }
+
+    @Test func refusedCommitKeepsTransactionTheServerStillHolds() async {
+        let connection = RecordedConnection(replies: [
+            .completes("BEGIN"), .fails("COMMIT", with: Self.locked),
+        ])
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        await connection.reportServerTransactionState(.open)
+        let controller = await openTransaction(on: session)
+
+        let committed = await controller.commit(session: session)
+        #expect(!committed)
+
+        #expect(controller.isActive)
+        #expect(controller.lastError == Self.locked.localizedDescription)
+    }
+
+    /// A COMMIT can fail and leave the transaction open to be retried, so
+    /// with no report the transaction stays, and a refused ROLLBACK is what
+    /// ends it.
+    @Test func refusedCommitWithUnknownServerStateKeepsTransactionUntilRollback() async {
+        let connection = RecordedConnection(replies: [
+            .completes("BEGIN"), .fails("COMMIT", with: Self.commitRefused),
+            .fails("ROLLBACK", with: Self.noTransaction),
+        ])
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let controller = await openTransaction(on: session)
+
+        let committed = await controller.commit(session: session)
+        #expect(!committed)
+        #expect(controller.isActive)
+        #expect(controller.lastError == Self.commitRefused.localizedDescription)
+
+        let rolledBack = await controller.rollback(session: session)
+        #expect(!rolledBack)
+        #expect(!controller.isActive)
+        #expect(connection.statements == ["BEGIN", "COMMIT", "ROLLBACK"])
+    }
+
+    /// An error can end the transaction on the server between runs. Were
+    /// the next run not to open a new one, its statements would commit one
+    /// by one while the toolbar still offered Rollback.
+    @Test func beginIfNeededOpensNewTransactionAfterTheServerEndedOne() async {
+        let connection = RecordedConnection(replies: [.completes("BEGIN")])
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        await connection.reportServerTransactionState(.open)
+        let controller = await openTransaction(on: session)
+
+        await connection.reportServerTransactionState(.none)
+        #expect(await controller.beginIfNeeded(session: session))
+
+        #expect(controller.isActive)
+        #expect(connection.statements == ["BEGIN", "BEGIN"])
+    }
+
+    @Test func beginIfNeededKeepsTransactionTheServerStillHolds() async {
+        let connection = RecordedConnection(replies: [.completes("BEGIN")])
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        await connection.reportServerTransactionState(.open)
+        let controller = await openTransaction(on: session)
+
+        #expect(await controller.beginIfNeeded(session: session))
+
+        #expect(controller.isActive)
+        #expect(connection.statements == ["BEGIN"])
+    }
+
+    @Test func beginIfNeededWithUnknownServerStateKeepsTransaction() async {
+        let connection = RecordedConnection(replies: [.completes("BEGIN")])
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let controller = await openTransaction(on: session)
+
+        #expect(await controller.beginIfNeeded(session: session))
+
+        #expect(controller.isActive)
+        #expect(connection.statements == ["BEGIN"])
+    }
+
+    /// With auto-commit on, no BEGIN, COMMIT or ROLLBACK runs that could
+    /// clear a failure shown in the toolbar, so switching the mode does.
+    @Test func switchingAutoCommitClearsEarlierFailure() async {
+        let connection = RecordedConnection(replies: [.fails("BEGIN", with: Self.locked)])
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let controller = TransactionController()
+        controller.autoCommit = false
+        let began = await controller.beginIfNeeded(session: session)
+        #expect(!began)
+        #expect(controller.lastError == Self.locked.localizedDescription)
+
+        await controller.setAutoCommit(true, session: session)
+
+        #expect(controller.lastError == nil)
+        #expect(!controller.isActive)
     }
 }
