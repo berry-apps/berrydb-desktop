@@ -149,6 +149,8 @@ SSH tunnel byte probe
 SSH tunnel public-key auth
 Statistics on MySQL
 Statistics on Postgres
+System SSH engine on the RSA-only bastion
+System SSH engine on the three-key bastion
 TLS through an SSH tunnel
 Workspace Mongo data source
 Workspace Qdrant data source

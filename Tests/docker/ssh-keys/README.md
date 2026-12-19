@@ -22,8 +22,9 @@ comment `berrydb-test-host-key-not-secret`.
 Host key fingerprints, as `ssh-keygen -lf host/<key>.pub` prints them.
 `Packages/BerryTunnel/Tests/SSHPublicKeyTunnelTests.swift` checks that
 `KnownHostsStore` records exactly these strings for the ed25519 and ECDSA
-keys. The tunnel's SSH library cannot use an RSA host key, so no test
-records the RSA fingerprint yet.
+keys. The in-process SSH client cannot use an RSA host key, so the RSA
+fingerprint is checked by `SystemSSHBastionTests.swift`, which connects
+through the system ssh.
 
 | Key | Fingerprint |
 |---|---|

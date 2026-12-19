@@ -28,6 +28,8 @@ enum SSHKeyFixtures {
     static let ed25519HostFingerprint = "SHA256:3ElirzsmfOTDvg4Zlnwa5NvYlVCWE6srOd1em9eawXE"
     /// `ssh-keygen -lf host/ssh_host_ecdsa_key.pub` (ECDSA P-256)
     static let ecdsaHostFingerprint = "SHA256:TX14fvMYVfC0ifhqdm9Nm+GqK4QQyW4e4X6Wee6OtBc"
+    /// `ssh-keygen -lf host/ssh_host_rsa_key.pub` (3072 bits)
+    static let rsaHostFingerprint = "SHA256:XsON40g7tZnGYaNrrEQpbVDhSQu+Q11HRd1OXNsSu9M"
 
     static func path(_ name: String) -> String {
         directory.appendingPathComponent(name).path
