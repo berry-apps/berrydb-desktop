@@ -18,10 +18,15 @@ import Testing
 /// `EXPLAIN ANALYZE` runs the statement it plans
 /// (https://www.postgresql.org/docs/current/sql-explain.html). Observed on
 /// PostgreSQL 16: an `INSERT` saved for replay writes its row a second time,
-/// so the row count rises by two over the run and the save. The save runs in a known-issue
-/// block; a row count that rises by exactly one over the run and the save
-/// fails the test with "known issue was not recorded". Connecting, creating
-/// the table and the user's own run stay outside the block.
+/// so the row count rises by two over the run and the save.
+///
+/// The doc comment of `saveQueryReplay` describes that second run as
+/// intended, behind the same confirmation as running the statement again by
+/// hand, so whether a write should be saved this way is not settled. The save
+/// runs in a known-issue block; a row count that rises by exactly one over
+/// the run and the save fails the test with "known issue was not recorded".
+/// Connecting, creating the table and the user's own run stay outside the
+/// block.
 @MainActor
 @Suite("Postgres Save for Replay reproduction", .serialized, .enabled(if: TestServer.postgres != nil))
 struct PostgresSaveForReplayReproductionTests {
