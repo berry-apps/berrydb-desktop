@@ -103,7 +103,8 @@ public struct ChangeSet: Sendable {
 
  // MARK: - Apply
 
-    /// BEGIN → each statement → COMMIT; any failure rolls back and rethrows.
+    /// The dialect's `beginTransactionSQL()` → each statement → COMMIT; any
+    /// failure rolls back and rethrows.
     /// Returns the number of executed statements.
     @discardableResult
     public func apply(on session: Session) async throws -> Int {
