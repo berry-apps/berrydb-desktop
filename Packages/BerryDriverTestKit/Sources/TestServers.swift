@@ -71,6 +71,13 @@ public struct TestServer: Sendable, CustomStringConvertible {
     /// The baseline SQL Server release, then the newest.
     public static let sqlServerFamily = family(["BERRYDB_TEST_SQLSERVER", "BERRYDB_TEST_MSSQL2025"])
     public static let ssh = fromEnv("BERRYDB_TEST_SSH")
+    /// The public-key bastions of `Tests/docker/compose.yml`, which accept
+    /// only the BerryTunnel key fixtures, so the password field is empty.
+    /// `sshKeys` offers the fixed ed25519, ECDSA and RSA host keys,
+    /// `sshECDSAHost` only the ECDSA one, `sshRSAHost` only the RSA one.
+    public static let sshKeys = fromEnv("BERRYDB_TEST_SSH_KEYS")
+    public static let sshECDSAHost = fromEnv("BERRYDB_TEST_SSH_ECDSA_HOST")
+    public static let sshRSAHost = fromEnv("BERRYDB_TEST_SSH_RSA_HOST")
     /// Mongo has real user/password SCRAM auth (unlike Qdrant's API-key-only
     /// shape), so it reuses this general `host:port:user:pass:database`
     /// shape rather than a narrower type — same as Postgres/MySQL

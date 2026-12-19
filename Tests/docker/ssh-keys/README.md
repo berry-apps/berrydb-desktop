@@ -1,0 +1,44 @@
+# SSH test host keys
+
+Throwaway host keys for the public-key bastions of `../compose.yml`
+(`ssh-keys`, `ssh-ecdsa-host`, `ssh-rsa-host`). They are published on purpose
+and protect nothing: every bastion listens on 127.0.0.1 only and exists for
+the length of a test run. Never use them anywhere else. Every file carries the
+comment `berrydb-test-host-key-not-secret`.
+
+## Contents
+
+- `host/`: the host keys the bastions offer. `provision.sh` installs the ones
+  each service names, so the fingerprints are the same on every run.
+- `provision.sh`: the bastions' entrypoint. It also authorizes the client
+  keys, which are the BerryTunnel key fixtures:
+  `Packages/BerryTunnel/Tests/Fixtures/OpenSSHKeys` and `PEMKeys`, each with
+  its own `generate.sh`. Every public key there goes into the bastions'
+  `authorized_keys`.
+
+Host key fingerprints, as `ssh-keygen -lf host/<key>.pub` prints them.
+`Packages/BerryTunnel/Tests/SSHPublicKeyTunnelTests.swift` checks that
+`KnownHostsStore` records exactly these strings for the ed25519 and ECDSA
+keys. The tunnel's SSH library cannot use an RSA host key, so no test
+records the RSA fingerprint yet.
+
+| Key | Fingerprint |
+|---|---|
+| `ssh_host_ed25519_key` | `SHA256:3ElirzsmfOTDvg4Zlnwa5NvYlVCWE6srOd1em9eawXE` |
+| `ssh_host_ecdsa_key` (P-256) | `SHA256:TX14fvMYVfC0ifhqdm9Nm+GqK4QQyW4e4X6Wee6OtBc` |
+| `ssh_host_rsa_key` (3072 bits) | `SHA256:XsON40g7tZnGYaNrrEQpbVDhSQu+Q11HRd1OXNsSu9M` |
+
+## How the keys were made
+
+With `ssh-keygen` from OpenSSH 10.6p1:
+
+```sh
+ssh-keygen -q -t ed25519 -N '' -C berrydb-test-host-key-not-secret -f host/ssh_host_ed25519_key
+ssh-keygen -q -t ecdsa -b 256 -N '' -C berrydb-test-host-key-not-secret -f host/ssh_host_ecdsa_key
+ssh-keygen -q -t rsa -b 3072 -N '' -C berrydb-test-host-key-not-secret -f host/ssh_host_rsa_key
+```
+
+None of them ends in `.pem` or `.key`: the repository ignores those names so
+that a real key is never committed by accident. Replacing a key changes its
+fingerprint, so the table above and the constants in the test must change
+with it.

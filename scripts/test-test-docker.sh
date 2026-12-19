@@ -282,7 +282,7 @@ check "down runs before up" "$([ "$down1" -gt 0 ] && [ "$down1" -lt "$up" ]; ech
 check "no down removes volumes" "$(grep -E 'ARGS=compose .* down' "$STATE/docker.calls" | grep -qE ' -v( |$)|--volumes'; [ $? -ne 0 ]; echo $?)" \
     "$(grep -E ' down' "$STATE/docker.calls")"
 check "up and down carry the same COMPOSE_PROFILES" \
-    "$(grep -E 'ARGS=compose .* (up|down) ' "$STATE/docker.calls" | grep -vc '^COMPOSE_PROFILES=mariadb,kv,libsql,latest ' | grep -qx 0; echo $?)" \
+    "$(grep -E 'ARGS=compose .* (up|down) ' "$STATE/docker.calls" | grep -vc '^COMPOSE_PROFILES=mariadb,kv,libsql,ssh,latest ' | grep -qx 0; echo $?)" \
     "$(grep -E ' (up|down) ' "$STATE/docker.calls")"
 check "up and down carry BERRYDB_TLS_CERTS" \
     "$(grep -E 'ARGS=compose .* (up|down) ' "$STATE/docker.calls" | grep -vc ' CERTS=set ' | grep -qx 0; echo $?)" \
@@ -307,7 +307,8 @@ expected="$(printf '%s\n' BERRYDB_TEST_DYNAMODB BERRYDB_TEST_ELASTICSEARCH BERRY
     BERRYDB_TEST_MONGO BERRYDB_TEST_MONGO_RS BERRYDB_TEST_MYSQL BERRYDB_TEST_POSTGRES BERRYDB_TEST_QDRANT \
     BERRYDB_TEST_REDIS BERRYDB_TEST_SQLSERVER BERRYDB_TEST_SSH BERRYDB_TEST_TLS_CA BERRYDB_TEST_TLS_SSH \
     BERRYDB_TEST_POSTGRES19 BERRYDB_TEST_MYSQL97 BERRYDB_TEST_MYSQL2610 BERRYDB_TEST_MARIADB131 \
-    BERRYDB_TEST_MSSQL2025 BERRYDB_TEST_MONGO9 BERRYDB_TEST_QDRANT120 BERRYDB_TEST_ELASTICSEARCH96 |
+    BERRYDB_TEST_MSSQL2025 BERRYDB_TEST_MONGO9 BERRYDB_TEST_QDRANT120 BERRYDB_TEST_ELASTICSEARCH96 \
+    BERRYDB_TEST_SSH_KEYS BERRYDB_TEST_SSH_ECDSA_HOST BERRYDB_TEST_SSH_RSA_HOST |
     LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 seen="$(awk '/^ARGS=/ { n++ } n == 1 && /^ENV / { sub(/^ENV /, ""); sub(/=.*/, ""); print }' "$STATE/swift.calls" |
     LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
@@ -453,8 +454,19 @@ seen="$(grep -E '^ENV BERRYDB_TEST_' "$STATE/cmd.calls" | sed 's/^ENV //; s/=.*/
 check "--service mysql97 exports only BERRYDB_TEST_MYSQL97, none of the other MySQL family variables" \
     "$([ "$seen" = "BERRYDB_TEST_MYSQL97" ]; echo $?)" "saw: $seen"
 check "--service mysql97 runs with the latest profile enabled" \
-    "$(grep -E 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q '^COMPOSE_PROFILES=mariadb,kv,libsql,latest '; echo $?)" \
+    "$(grep -E 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q '^COMPOSE_PROFILES=mariadb,kv,libsql,ssh,latest '; echo $?)" \
     "$(grep ' up ' "$STATE/docker.calls")"
+
+# The public-key bastions accept no password, so their variables end in an
+# empty password field, which must reach the tests intact.
+setup
+BERRYDB_TEST_SSH=127.0.0.1:1:u:p run --service ssh-rsa-host -- fake-cmd
+check "--service ssh-rsa-host starts only ssh-rsa-host with the ssh profile enabled" \
+    "$(grep -E 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q '^COMPOSE_PROFILES=mariadb,kv,libsql,ssh,latest .*up -d --wait ssh-rsa-host$'; echo $?)" \
+    "$(grep ' up ' "$STATE/docker.calls")"
+seen="$(grep -E '^ENV BERRYDB_TEST_' "$STATE/cmd.calls" | sed 's/^ENV //' | tr '\n' ' ' | sed 's/ $//')"
+check "--service ssh-rsa-host exports only its variable, empty password field included" \
+    "$([ "$seen" = "BERRYDB_TEST_SSH_RSA_HOST=127.0.0.1:22259:berry:" ]; echo $?)" "saw: $seen"
 
 setup
 run --service nosuch -- fake-cmd
