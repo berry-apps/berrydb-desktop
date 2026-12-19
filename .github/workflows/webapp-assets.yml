@@ -8,6 +8,11 @@ name: WebApp Assets
 # what build-fonts.py derives from the upstream releases. Runs on pull
 # requests and before every website deploy (deploy-webapp.yml calls it), on a
 # GitHub-hosted runner, so the deploy runner needs no Node.js or Python.
+#
+# The stylesheet and fonts must rebuild byte for byte, so the runner image,
+# Node.js and Python are pinned rather than taken from whatever the image
+# ships: webapp/deploy/.node-version (also package.json "engines", which npm
+# enforces) and webapp/deploy/.python-version.
 
 on:
   pull_request:
@@ -25,12 +30,20 @@ permissions:
 jobs:
   assets:
     name: "Check third-party assets"
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
 
     steps:
       - name: "Checkout source"
         uses: actions/checkout@v7
+
+      - name: "Install the pinned Node.js"
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: webapp/deploy/.node-version
+          # No dependency cache: npm ci installs from the registry with the
+          # lockfile's integrity hashes every time.
+          package-manager-cache: false
 
       - name: "Install the pinned build tools"
         working-directory: webapp/deploy
@@ -42,8 +55,29 @@ jobs:
           npm ci
           npm audit signatures
 
+      - name: "Fetch the vendored files that are not committed"
+        # GSAP is not redistributed in this repository. The same script fetches
+        # it for the deploy, from the npm tarball, checked against
+        # package-lock.json's sha512 and the recorded sha256.
+        run: bash webapp/deploy/fetch-vendored.sh
+
       - name: "Check and rebuild the assets"
         run: bash webapp/deploy/test-third-party-assets.sh --rebuild
+
+      - name: "Test the checks themselves"
+        # Each case breaks a copy of webapp/ the way the site could regress and
+        # expects the matching check to fail. Pull requests only: these test
+        # the scripts, which a deploy does not change.
+        if: github.event_name == 'pull_request'
+        run: |
+          bash webapp/deploy/test-third-party-assets-mutations.sh
+          bash webapp/deploy/test-fetch-vendored.sh
+
+      - name: "Install the pinned Python"
+        if: github.event_name == 'pull_request'
+        uses: actions/setup-python@v7
+        with:
+          python-version-file: webapp/deploy/.python-version
 
       - name: "Rebuild the fonts from their upstream releases"
         # The sha256 recorded for each font subset is of bytes build-fonts.py

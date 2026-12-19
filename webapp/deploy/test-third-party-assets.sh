@@ -8,22 +8,32 @@
 # and styles of db.berryhub.app, and every visit sent the visitor's address to
 # them. Everything is now served from this repository; this test keeps it so.
 #
+# The pages are every *.html file in webapp/, so a new page is checked too.
+#
 # Checks, in order:
-#   1. no page or stylesheet loads a script, style, font, image or frame from
-#      another origin, and no page carries the in-browser Tailwind compiler;
+#   1. no page or stylesheet names another origin anywhere a browser could
+#      fetch from it (scan-asset-urls.pl lists the contexts that only name a
+#      URL, such as links and metadata; every other absolute URL fails), and
+#      no page carries the in-browser Tailwind compiler;
 #   2. every file listed in third-party-assets.tsv has its recorded sha256, and
-#      every file under public/vendor/ and public/fonts/ is listed;
+#      every file under public/vendor/ and public/fonts/ is listed. Files that
+#      are not committed (GSAP) must have been fetched first;
 #   3. the compiled stylesheet's and every font file's name carries the start
 #      of its own sha256, which is what makes nginx's 30-day "immutable" cache
-#      safe for them;
+#      safe for them; every page links that stylesheet, and loads it and its
+#      scripts from the site root, because nginx answers an unknown path with
+#      index.html and a relative reference would then resolve under that path;
 #   4. package-lock.json resolves every package from registry.npmjs.org with a
 #      sha512 integrity hash;
-#   5. after the real deploy.sh runs against a copy of webapp/, every local file
+#   5. nginx.conf makes browsers revalidate every page, so a cached page never
+#      asks for a stylesheet or font that a later deploy removed, and sends a
+#      Content-Security-Policy whose sources are only the site itself;
+#   6. after the real deploy.sh runs against a copy of webapp/, every local file
 #      a page or stylesheet references exists in the deployed slot, and none of
 #      the build tooling was published. deploy.sh rewrites every "v<x.y.z>" in
 #      the pages, so an asset path spelled that way would deploy as a 404.
 #   With --rebuild (needs `npm ci` in webapp/deploy first):
-#   6. rebuilding the stylesheet and the vendored scripts from package-lock.json
+#   7. rebuilding the stylesheet and the vendored scripts from package-lock.json
 #      reproduces the committed files byte for byte, so the stylesheet cannot
 #      fall behind a class added to a page.
 #
@@ -34,8 +44,9 @@ REBUILD=0
 if [ "${1:-}" = "--rebuild" ]; then REBUILD=1; shift; fi
 WEBAPP="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 WEBAPP="$(cd "$WEBAPP" && pwd)"
-PAGES="index.html docs.html privacy.html"
+SCAN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scan-asset-urls.pl"
 MANIFEST="$WEBAPP/deploy/third-party-assets.tsv"
+NGINX_CONF="$WEBAPP/deploy/nginx.conf"
 
 PASS=0; FAIL=0
 check() { # name expected actual
@@ -57,64 +68,27 @@ sha256_of() {
     fi
 }
 
-# Prints one "kind<TAB>reference<TAB>file" line for every URL in the given HTML
-# or CSS files that makes a browser fetch something. Links that only name a URL
-# (<a href>, rel=canonical, og:image metadata, JSON-LD) are not fetches and are
-# not printed. Tags are matched across line breaks.
-resource_refs() {
-    perl -0777 -ne '
-        my $file = $ARGV;
-        my $text = $_;
-        my $css  = $file =~ /\.css$/;
-        my @styles = $css ? ($text) : ();
-        unless ($css) {
-            while ($text =~ /<style\b[^>]*>(.*?)<\/style>/gsi) { push @styles, $1 }
-            while ($text =~ /\sstyle\s*=\s*"([^"]*)"/gsi)      { push @styles, $1 }
-            while ($text =~ /<script\b([^>]*)>/gsi) {
-                my $attrs = $1;
-                print "script\t$2\t$file\n" if $attrs =~ /\bsrc\s*=\s*(["\x27]?)([^"\x27\s>]+)\1/i;
-            }
-            while ($text =~ /<link\b([^>]*)>/gsi) {
-                my $attrs = $1;
-                my ($rel)  = $attrs =~ /\brel\s*=\s*["\x27]?([^"\x27>]+)/i;
-                my ($href) = $attrs =~ /\bhref\s*=\s*["\x27]?([^"\x27\s>]+)/i;
-                next unless defined $href;
-                $rel = lc($rel // "");
-                next if $rel =~ /^\s*(?:canonical|alternate|author|license|me)\s*$/;
-                print "link:$rel\t$href\t$file\n";
-            }
-            while ($text =~ /<(img|iframe|source|video|audio|embed|track|input)\b([^>]*)>/gsi) {
-                my ($tag, $attrs) = ($1, $2);
-                print "$tag\t$2\t$file\n" if $attrs =~ /\b(?:src|poster)\s*=\s*(["\x27]?)([^"\x27\s>]+)\1/i;
-                if ($attrs =~ /\bsrcset\s*=\s*"([^"]*)"/i) {
-                    for my $c (split /,/, $1) { my ($u) = $c =~ /^\s*(\S+)/; print "$tag:srcset\t$u\t$file\n" if $u }
-                }
-            }
-            while ($text =~ /<object\b[^>]*\bdata\s*=\s*["\x27]?([^"\x27\s>]+)/gsi) { print "object\t$1\t$file\n" }
-        }
-        for my $s (@styles) {
-            while ($s =~ /\burl\(\s*(["\x27]?)([^"\x27)]+)\1\s*\)/gi) { print "css:url\t$2\t$file\n" }
-            while ($s =~ /\@import\s+(?:url\()?\s*["\x27]?([^"\x27)\s;]+)/gi) { print "css:import\t$1\t$file\n" }
-        }
-    ' "$@"
-}
+# Every URL a browser fetches from the given pages and stylesheets, as
+# "kind<TAB>reference<TAB>file" lines.
+resource_refs() { perl "$SCAN" refs "$@"; }
 
 is_remote() { case "$1" in http:*|https:*|//*) return 0 ;; *) return 1 ;; esac; }
 is_inline() { case "$1" in data:*|\#*|about:*) return 0 ;; *) return 1 ;; esac; }
 
 stylesheets() { find "$1/public/css" -type f -name '*.css' 2>/dev/null | sort; }
 
-page_paths() { local p; for p in $PAGES; do printf '%s\n' "$1/$p"; done; }
+page_paths() { find -H "$1" -maxdepth 1 -type f -name '*.html' 2>/dev/null | sort; }
+PAGES="$(page_paths "$WEBAPP" | sed 's|.*/||')"
 
 echo "testing $WEBAPP"
 
 # ── 1. Nothing loads from another origin ──────────────────────────────────────
+check "at least one page found" "yes" "$([ -n "$PAGES" ] && echo yes || echo no)"
 REMOTE=""
 while IFS=$'\t' read -r kind ref file; do
-    [ -n "$ref" ] || continue
-    is_remote "$ref" && REMOTE="$REMOTE${REMOTE:+
+    REMOTE="$REMOTE${REMOTE:+
 }${file#"$WEBAPP"/}: $kind $ref"
-done < <(resource_refs $(page_paths "$WEBAPP") $(stylesheets "$WEBAPP"))
+done < <(perl "$SCAN" remote $(page_paths "$WEBAPP") $(stylesheets "$WEBAPP"))
 check "no page or stylesheet loads from another origin" "" "$REMOTE"
 
 COMPILER=""
@@ -134,7 +108,7 @@ if [ -f "$MANIFEST" ]; then
 $path"
         if [ ! -f "$WEBAPP/$path" ]; then
             WRONG="$WRONG${WRONG:+
-}$path: missing"
+}$path: missing (files not in git come from deploy/fetch-vendored.sh)"
         elif [ "$(sha256_of "$WEBAPP/$path")" != "$sha" ]; then
             WRONG="$WRONG${WRONG:+
 }$path: sha256 $(sha256_of "$WEBAPP/$path"), recorded $sha"
@@ -163,11 +137,22 @@ if [ -n "$SHEETS" ]; then
     SHEET="$(printf '%s\n' "$SHEETS" | head -1)"
     NAME_HASH="$(basename "$SHEET" | sed -E 's/^site\.([0-9a-f]{16})\.css$/\1/')"
     check "stylesheet name matches its content" "$NAME_HASH" "$(sha256_of "$SHEET" | cut -c1-16)"
+    UNLINKED=""
     for p in $PAGES; do
-        check "$p links the compiled stylesheet" "1" \
-            "$(grep -cF "href=\"public/css/$(basename "$SHEET")\"" "$WEBAPP/$p" || true)"
+        [ "$(grep -cF "href=\"/public/css/$(basename "$SHEET")\"" "$WEBAPP/$p" || true)" = 1 ] \
+            || UNLINKED="$UNLINKED${UNLINKED:+ }$p"
     done
+    check "every page links the compiled stylesheet" "" "$UNLINKED"
 fi
+
+RELATIVE=""
+while IFS=$'\t' read -r kind ref file; do
+    case "$kind" in script|link:stylesheet|link:preload|link:modulepreload) ;; *) continue ;; esac
+    { is_remote "$ref" || is_inline "$ref"; } && continue
+    case "$ref" in /*) ;; *) RELATIVE="$RELATIVE${RELATIVE:+
+}${file#"$WEBAPP"/}: $kind $ref" ;; esac
+done < <(resource_refs $(page_paths "$WEBAPP"))
+check "every page loads its stylesheet and scripts from the site root" "" "$RELATIVE"
 
 # The font files change with the subsetting tools, not only with the font
 # version in their directory name, so they carry their own hash too.
@@ -191,7 +176,60 @@ else
     check "package-lock.json exists" "present" "missing"
 fi
 
-# ── 5. After a real deploy, every local reference resolves ────────────────────
+# ── 5. nginx keeps the pages and their assets consistent ──────────────────────
+# Reads the server block that serves the pages (the one with a root). A page
+# location is any location whose try_files names an .html file, or "/".
+# "expires -1" sends Cache-Control: no-cache; an add_header in a location
+# would drop every server-level security header for it, the policy included.
+NGINX_REPORT="$(perl -ne '
+    BEGIN { $depth = 0 }
+    $server_line = $depth == 0 && /^\s*server\s*\{/;
+    if ($depth == 1 && /^\s*root\s/) { $main = 1 }
+    if ($depth == 1 && /^\s*location\s+(.*?)\s*\{/) { $loc = $1; $body = "" }
+    $body .= $_ if defined $loc;
+    if ($depth == 1 && /^\s*add_header\s+(Content-Security-Policy(?:-Report-Only)?)\s+"([^"]*)"/i) { $csp{$.} = $2 }
+    $depth += () = /\{/g; $depth -= () = /\}/g;
+    if (defined $loc && $depth == 1) {
+        if ($loc =~ m{^/\s*$} || $body =~ /try_files[^;]*\.html/) {
+            print "page-location\t$loc\t", ($body =~ /^\s*expires\s+-1\s*;/m ? 1 : 0), "\t", ($body =~ /^\s*add_header\b/m ? 1 : 0), "\n";
+        }
+        undef $loc;
+    }
+    if ($depth == 0 && $main) { print "csp\t$_\n" for values %csp; $main = 0; %csp = () }
+    if ($depth == 0) { %csp = () }
+' "$NGINX_CONF" 2>/dev/null)"
+
+STALE=""
+while IFS=$'\t' read -r what loc expires header; do
+    [ "$what" = page-location ] || continue
+    [ "$expires" = 1 ] || STALE="$STALE${STALE:+
+}location $loc: no \"expires -1;\""
+    [ "$header" = 0 ] || STALE="$STALE${STALE:+
+}location $loc: add_header drops the server-level headers"
+done <<< "$NGINX_REPORT"
+printf '%s\n' "$NGINX_REPORT" | grep -q '^page-location' || STALE="no page location found in nginx.conf"
+check "nginx makes browsers revalidate every page" "" "$STALE"
+
+# Every source in the policy must be the site itself or inline content; a
+# host name, scheme or wildcard would let a page load from another origin.
+CSP="$(printf '%s\n' "$NGINX_REPORT" | sed -n 's/^csp\t//p')"
+CSP_BAD=""
+if [ -z "$CSP" ]; then
+    CSP_BAD="no Content-Security-Policy header at server level"
+else
+    while IFS= read -r policy; do
+        BAD_SOURCES="$(printf '%s\n' "$policy" | tr ';' '\n' | awk '{ for (i = 2; i <= NF; i++) print $i }' \
+            | grep -vxE "'self'|'none'|'unsafe-inline'|data:" || true)"
+        [ -z "$BAD_SOURCES" ] || CSP_BAD="$CSP_BAD${CSP_BAD:+
+}sources other than the site: $(printf '%s' "$BAD_SOURCES" | tr '\n' ' ')"
+        printf '%s\n' "$policy" | grep -qE "(^|;)[[:space:]]*default-src 'self'" \
+            || CSP_BAD="$CSP_BAD${CSP_BAD:+
+}no default-src 'self'"
+    done <<< "$CSP"
+fi
+check "nginx sends a Content-Security-Policy that allows only the site itself" "" "$CSP_BAD"
+
+# ── 6. After a real deploy, every local reference resolves ────────────────────
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 mkdir -p "$SANDBOX/root/deploy" "$SANDBOX/live"
@@ -229,7 +267,7 @@ for f in deploy node_modules package.json package-lock.json tailwind.config.js; 
 done
 check "no build tooling is published" "" "$LEAKED"
 
-# ── 6. The committed build output is reproducible ─────────────────────────────
+# ── 7. The committed build output is reproducible ─────────────────────────────
 if [ "$REBUILD" -eq 1 ]; then
     if [ ! -d "$WEBAPP/deploy/node_modules" ]; then
         check "node_modules installed for --rebuild (run npm ci in webapp/deploy)" "present" "missing"

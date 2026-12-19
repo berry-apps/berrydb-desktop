@@ -1,11 +1,12 @@
 // The configuration each page used to assign to `tailwind.config` for the
 // in-browser compiler, now compiled ahead of time by build-assets.mjs.
-// Classes are collected from the whole page source, including class names in
-// the inline scripts' template strings.
+// Classes are collected from the whole source of every page in webapp/,
+// including class names in the inline scripts' template strings, as the
+// in-browser compiler read whichever page it ran on.
 export default {
   content: {
     relative: true,
-    files: ['../index.html', '../docs.html', '../privacy.html'],
+    files: ['../*.html'],
   },
   darkMode: 'class',
   theme: {

@@ -141,6 +141,21 @@ if [ -L "$DEPLOY_PATH/current" ]; then
     fi
 fi
 
+# Every file third-party-assets.tsv records must be here. The ones git
+# ignores (GSAP, whose licence does not allow redistributing it in this
+# repository) come from fetch-vendored.sh; without them the pages would load
+# scripts that 404.
+ASSET_MANIFEST="$WEBAPP_DIR/deploy/third-party-assets.tsv"
+if [ -f "$ASSET_MANIFEST" ]; then
+    MISSING_ASSETS="$(awk -F'\t' '$1 != "" && $1 !~ /^#/ { print $1 }' "$ASSET_MANIFEST" \
+        | while IFS= read -r asset; do [ -f "$WEBAPP_DIR/$asset" ] || printf '%s\n' "$asset"; done)"
+    if [ -n "$MISSING_ASSETS" ]; then
+        echo "❌ Missing third-party files; run webapp/deploy/fetch-vendored.sh first:"
+        printf '%s\n' "$MISSING_ASSETS"
+        exit 1
+    fi
+fi
+
 TARGET_DIR="$DEPLOY_PATH/$NEXT_SLOT"
 echo "🚀 Syncing webapp static files to slot: $NEXT_SLOT ($TARGET_DIR)..."
 mkdir -p "$TARGET_DIR"

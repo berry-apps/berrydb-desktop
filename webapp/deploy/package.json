@@ -4,6 +4,9 @@
   "description": "Builds the website stylesheet and copies the vendored scripts. Not deployed: deploy.sh excludes webapp/deploy/.",
   "license": "Apache-2.0",
   "type": "module",
+  "engines": {
+    "node": "26.14.0"
+  },
   "scripts": {
     "build": "node build-assets.mjs",
     "test": "bash test-third-party-assets.sh --rebuild"

@@ -101,6 +101,13 @@ jobs:
       - name: "Test version resolution"
         run: bash webapp/deploy/test-deploy-version.sh
 
+      - name: "Fetch the vendored files that are not committed"
+        # GSAP's licence does not allow redistributing it in this repository,
+        # so it comes from its npm tarball, checked against package-lock.json's
+        # sha512 and the sha256 in third-party-assets.tsv. Needs only curl, tar,
+        # base64, od and Perl without modules.
+        run: bash webapp/deploy/fetch-vendored.sh
+
       - name: "Test third-party assets"
         # The checks that need no Node.js, against the exact checkout about to
         # be deployed: recorded sha256 of every vendored file, no other origin,

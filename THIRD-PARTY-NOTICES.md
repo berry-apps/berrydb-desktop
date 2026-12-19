@@ -142,7 +142,7 @@ Full text: [https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/
 
 ## Website (db.berryhub.app)
 
-These files ship only with the website in `webapp/`, not with the BerryDB app. Each one is served from the site itself; nothing is loaded from another origin. [`webapp/deploy/third-party-assets.tsv`](webapp/deploy/third-party-assets.tsv) records the version, official source, sha256 and upstream integrity check of every one of them, and `webapp/deploy/test-third-party-assets.sh` fails the deploy if a served file differs from that record.
+These files ship only with the website in `webapp/`, not with the BerryDB app. Each one is served from the site itself; nothing is loaded from another origin. [`webapp/deploy/third-party-assets.tsv`](webapp/deploy/third-party-assets.tsv) records the version, official source, sha256 and upstream integrity check of every one of them, and `webapp/deploy/test-third-party-assets.sh` fails the deploy if a served file differs from that record. Every entry below except GSAP is also committed to this repository.
 
 ### 20. Tailwind CSS
 - **Version:** 3.4.17
@@ -153,10 +153,11 @@ These files ship only with the website in `webapp/`, not with the BerryDB app. E
 
 ### 21. GSAP and ScrollTrigger
 - **Version:** 3.12.5
-- **License:** GSAP Standard "No Charge" License, [https://gsap.com/standard-license](https://gsap.com/standard-license). **Not open source, and not covered by this repository's Apache-2.0 licence.** Its grant covers using, reproducing and displaying GSAP on any website, and forbids removing or altering its proprietary notices, so the copyright notice at the top of each file stays as published.
+- **License:** GreenSock's Standard "No Charge" License, as it applied to GSAP 3.12.5 when GreenSock released it in 2024. Each file's header says it is "Subject to the terms at https://gsap.com/standard-license", and the package README calls those terms GreenSock's standard "no charge" license. The licence now published at that address (Webflow, Inc., effective 30 April 2025) says in section VI that earlier versions stay under the terms that applied to them before. **Not open source, and not covered by this repository's Apache-2.0 licence.**
+- **Not redistributed here:** the current licence grants use, reproduction and display of GSAP on websites, not distribution of its files, and requires destroying every copy on termination, which a public repository cannot do for its clones. GSAP is therefore not committed: `.gitignore` excludes `webapp/public/vendor/gsap/`, and only each file's sha256 is recorded. For a deploy, `webapp/deploy/fetch-vendored.sh` downloads the `gsap@3.12.5` tarball from registry.npmjs.org, checks it against the sha512 in `webapp/deploy/package-lock.json`, and checks each extracted file against its recorded sha256. For local work, `npm ci` and `node build-assets.mjs` in `webapp/deploy/` copy the same files from the npm package. The files are served unmodified, so the copyright notice at the top of each stays as published.
 - **Copyright:** (c) 2024 GreenSock, as stated in each file's header. The licence page now names Webflow, Inc. as the owner.
 - **Project URL:** [https://gsap.com](https://gsap.com)
-- **Notice:** `webapp/public/vendor/gsap/3.12.5/gsap.min.js` and `ScrollTrigger.min.js`, copied unmodified from the npm package `gsap@3.12.5` pinned in `webapp/deploy/package-lock.json`, animate the home page.
+- **Notice:** `gsap.min.js` and `ScrollTrigger.min.js` from the npm package `gsap@3.12.5`, served by the website from `/public/vendor/gsap/3.12.5/`, animate the home page.
 
 ### 22. Inter
 - **Version:** 4.1

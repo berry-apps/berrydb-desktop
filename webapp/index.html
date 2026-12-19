@@ -71,10 +71,13 @@
   }
   </script>
 
-  <!-- GSAP and ScrollTrigger, served from public/vendor/ by
-       webapp/deploy/build-assets.mjs. -->
-  <script src="public/vendor/gsap/3.12.5/gsap.min.js"></script>
-  <script src="public/vendor/gsap/3.12.5/ScrollTrigger.min.js"></script>
+  <!-- GSAP and ScrollTrigger from the npm package pinned in
+       webapp/deploy/package-lock.json. GSAP is not open source, so the files
+       are not in the repository: webapp/deploy/fetch-vendored.sh downloads
+       them for a deploy. Paths start at the site root because nginx answers
+       an unknown path with this page. -->
+  <script src="/public/vendor/gsap/3.12.5/gsap.min.js"></script>
+  <script src="/public/vendor/gsap/3.12.5/ScrollTrigger.min.js"></script>
 
   <style>
     /* Machined Titanium & Single-Hue Optical Cobalt Three-Layer Tokens */
@@ -352,7 +355,7 @@
        webapp/deploy/build-assets.mjs. Linked after the inline style so that
        utilities win ties with it, as they did when Tailwind's in-browser
        compiler appended its style element to the end of the head. -->
-  <link rel="stylesheet" href="public/css/site.01d76bfdcb1cdcb0.css" />
+  <link rel="stylesheet" href="/public/css/site.01d76bfdcb1cdcb0.css" />
 </head>
 <body class="antialiased selection:bg-blue-600 selection:text-white">
 

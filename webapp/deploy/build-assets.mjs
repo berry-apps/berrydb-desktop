@@ -8,10 +8,18 @@
 // the in-browser compiler ran, and GSAP is served from public/vendor/.
 //
 // The stylesheet is written as public/css/site.<first 16 hex of sha256>.css and
-// the pages are pointed at it: nginx serves css with a 30-day "immutable"
-// cache, so a changed stylesheet must change its URL or returning visitors
-// keep the old one. The vendored files sit in a directory named after their
-// version for the same reason.
+// every page in webapp/ is pointed at it: nginx serves css with a 30-day
+// "immutable" cache, so a changed stylesheet must change its URL or returning
+// visitors keep the old one. The vendored files sit in a directory named
+// after their version for the same reason. The pages reference both from the
+// site root, because nginx answers any unknown path, such as /docs/ or an old
+// link, with index.html, and a relative reference would then resolve under
+// that path and 404.
+//
+// GSAP's licence is not open source and grants use on websites, not
+// redistribution, so its files are ignored by git: this script copies them
+// for local use, and fetch-vendored.sh downloads them for a deploy. Both
+// produce the bytes whose sha256 third-party-assets.tsv records.
 //
 // Usage:  cd webapp/deploy && npm ci && node build-assets.mjs
 // Then run test-third-party-assets.sh --rebuild and commit the result.
@@ -26,7 +34,9 @@ import tailwindcss from 'tailwindcss';
 
 const deployDir = path.dirname(fileURLToPath(import.meta.url));
 const webappDir = path.dirname(deployDir);
-const pages = ['index.html', 'docs.html', 'privacy.html'];
+// Every page, as Tailwind's content setting reads them, so a new page gets
+// its classes compiled and is pointed at the stylesheet.
+const pages = (await readdir(webappDir)).filter((name) => name.endsWith('.html')).sort();
 const manifestPath = path.join(deployDir, 'third-party-assets.tsv');
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -49,8 +59,11 @@ const vendored = [
     pkg: gsap,
     component: 'GSAP',
     // GSAP 3.12.5 ships no licence file; the notice at the top of each
-    // minified file names the terms and must stay unaltered.
-    licence: 'GSAP Standard License https://gsap.com/standard-license (not open source)',
+    // minified file names the terms and must stay unaltered. Its header and
+    // README name GreenSock's Standard "No Charge" License as published for
+    // it; the 2025 licence at the same URL keeps earlier versions under the
+    // terms they were released with.
+    licence: 'GreenSock Standard "No Charge" License for GSAP 3.12.5 https://gsap.com/standard-license (not open source; not redistributed in this repository)',
     files: ['dist/gsap.min.js', 'dist/ScrollTrigger.min.js'],
   },
   {
@@ -62,11 +75,13 @@ const vendored = [
   },
 ];
 
+// Replaces every match of pattern in the page. expected is the number of
+// matches the page must have, or null for any number.
 async function replaceInPage(page, pattern, replacement, expected) {
   const file = path.join(webappDir, page);
   const html = await readFile(file, 'utf8');
   const found = html.match(new RegExp(pattern.source, 'g'))?.length ?? 0;
-  if (found !== expected) {
+  if (expected !== null && found !== expected) {
     throw new Error(`${page}: expected ${expected} reference(s) matching ${pattern}, found ${found}`);
   }
   await writeFile(file, html.replace(new RegExp(pattern.source, 'g'), replacement));
@@ -92,7 +107,9 @@ for (const { pkg, component, licence, files } of vendored) {
     ].join('\t'));
   }
 }
-await replaceInPage('index.html', /public\/vendor\/gsap\/[^/"]+\//, `public/vendor/gsap/${gsap.version}/`, 2);
+for (const page of pages) {
+  await replaceInPage(page, /"\/public\/vendor\/gsap\/[^/"]+\//, `"/public/vendor/gsap/${gsap.version}/`, null);
+}
 
 // ── Stylesheet ──────────────────────────────────────────────────────────────
 // Browserslist's "defaults" no longer includes Safari 17 and older, which still
@@ -117,7 +134,7 @@ for (const old of await readdir(cssDir)) {
 }
 await writeFile(path.join(cssDir, name), result.css);
 for (const page of pages) {
-  await replaceInPage(page, /public\/css\/site\.[0-9a-f]{16}\.css/, `public/css/${name}`, 1);
+  await replaceInPage(page, /"\/public\/css\/site\.[0-9a-f]{16}\.css"/, `"/public/css/${name}"`, 1);
 }
 
 // ── Manifest ────────────────────────────────────────────────────────────────
