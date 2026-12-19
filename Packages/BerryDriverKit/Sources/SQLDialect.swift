@@ -18,6 +18,12 @@ public protocol SQLDialect: Sendable {
     func boolLiteral(_ value: Bool) -> String
     /// Blob literal — X'..' for SQLite/MySQL, '\x..' for Postgres.
     func blobLiteral(_ data: Data) -> String
+    /// String literal for `literal(_:)` and the user-management statements.
+    /// A requirement rather than only an extension method, so a dialect's
+    /// own spelling, such as T-SQL's `N'...'`, reaches callers that hold
+    /// `any SQLDialect`: an extension method is dispatched statically and
+    /// would always run the default.
+    func stringLiteral(_ s: String) -> String
  /// EXPLAIN prefix — "EXPLAIN QUERY PLAN" on SQLite,
     /// "EXPLAIN [ANALYZE]" elsewhere.
     func explainPrefix(analyze: Bool) -> String

@@ -85,6 +85,28 @@ public struct SQLServerDialect: SQLDialect {
         "0x" + data.map { String(format: "%02x", $0) }.joined()
     }
 
+    /// A Unicode string constant, `N'...'`. T-SQL types a literal without the
+    /// `N` as non-Unicode text in the code page of the database's collation,
+    /// so a character outside that code page is replaced before the value
+    /// reaches an `NVARCHAR` column or is compared with a catalog name
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/nchar-and-nvarchar-transact-sql).
+    /// Observed against SQL Server 2022 with the collation
+    /// `SQL_Latin1_General_CP1_CI_AS`: Vietnamese letters written without the
+    /// prefix were stored as "?", and a schema name holding them equalled no
+    /// schema name. The prefix applies to every string this dialect writes,
+    /// including date, time and `uniqueidentifier` values and login
+    /// passwords: a Unicode constant has the format of a character constant
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/constants-transact-sql),
+    /// and the date and time, `uniqueidentifier` and numeric types the
+    /// quoted values are written into convert implicitly from `nvarchar`
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-type-conversion-database-engine).
+    /// Comparing a `varchar` column with it converts the column to
+    /// `nvarchar`, the type of higher precedence
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-type-precedence-transact-sql).
+    public func stringLiteral(_ s: String) -> String {
+        "N'" + s.replacingOccurrences(of: "'", with: "''") + "'"
+    }
+
     /// `SET SHOWPLAN_XML ON` is a session-state toggle applied BEFORE the
     /// statement, not a text prefix on the statement itself the way
     /// `EXPLAIN`/`EXPLAIN ANALYZE` are for Postgres/MySQL/SQLite — SQL
