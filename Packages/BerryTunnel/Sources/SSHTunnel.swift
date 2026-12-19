@@ -66,7 +66,8 @@ public final class SSHTunnel: Sendable {
     ) async throws -> SSHTunnel {
         let hop = try await hop(for: ssh, knownHosts: knownHosts, progress: progress)
         return try await open(
-            hop: hop, targetHost: targetHost, targetPort: targetPort, engine: SSHTransportPolicy.engine(for: hop))
+            hop: hop, targetHost: targetHost, targetPort: targetPort,
+            engine: SSHTransportPolicy.engine(for: hop, target: SSHForwardTarget(host: targetHost, port: targetPort)))
     }
 
     static func open(

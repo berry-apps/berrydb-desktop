@@ -117,13 +117,17 @@ final class DisconnectSignal: Sendable {
 }
 
 /// Chooses the engine for a hop. A hop that signs in with an RSA key runs
-/// on the system ssh when the app has its supervisor; everything else runs
-/// on the Citadel engine.
+/// on the system ssh when the app has its supervisor and the hop's values
+/// can be written into an ssh configuration (`SystemSSHConfig.accepts`);
+/// everything else runs on the Citadel engine, which takes a user name
+/// such as `CORP\alice` or a host name outside ASCII as they are.
 enum SSHTransportPolicy {
     static func engine(
-        for hop: SSHHop, supervisor: URL? = SystemSSHEngine.bundledSupervisor()
+        for hop: SSHHop, target: SSHForwardTarget, supervisor: URL? = SystemSSHEngine.bundledSupervisor()
     ) -> any SSHTransportEngine {
-        if case .privateKey(let key) = hop.credential, case .rsa = key.material, let supervisor {
+        if case .privateKey(let key) = hop.credential, case .rsa = key.material, let supervisor,
+           SystemSSHConfig.accepts(hop, target: target)
+        {
             return SystemSSHEngine(supervisor: supervisor)
         }
         return CitadelTransportEngine()

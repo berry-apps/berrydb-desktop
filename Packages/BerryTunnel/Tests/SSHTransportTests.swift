@@ -232,9 +232,10 @@ private final class EndOfInputCollector: ChannelInboundHandler, @unchecked Senda
 }
 
 private func hop(
-    keepAlive: SSHKeepAlive? = nil, credential: SSHCredential = .password("test-only-password")
+    keepAlive: SSHKeepAlive? = nil, credential: SSHCredential = .password("test-only-password"),
+    host: String = "bastion.example", username: String = "deploy"
 ) -> SSHHop {
-    SSHHop(host: "bastion.example", port: 2222, username: "deploy",
+    SSHHop(host: host, port: 2222, username: username,
            credential: credential, knownHosts: makeIsolatedKnownHosts(),
            keepAlive: keepAlive)
 }
@@ -421,24 +422,44 @@ struct SSHTransportTests {
         #expect(late.value == 1)
     }
 
+    private let target = SSHForwardTarget(host: "db.internal", port: 5432)
+
     @Test func anRSAKeyRunsOnTheSystemSSHWhenTheSupervisorIsThere() throws {
         let supervisor = URL(fileURLWithPath: "/Applications/BerryDB.app/Contents/Helpers/berrydb-ssh-supervisor")
-        let engine = SSHTransportPolicy.engine(for: hop(credential: try fixtureKey("rsa")), supervisor: supervisor)
+        let engine = SSHTransportPolicy.engine(for: hop(credential: try fixtureKey("rsa")), target: target, supervisor: supervisor)
         #expect((engine as? SystemSSHEngine)?.supervisor == supervisor)
-        #expect(SSHTransportPolicy.engine(for: hop(credential: try fixtureKey("rsa")), supervisor: nil)
+        #expect(SSHTransportPolicy.engine(for: hop(credential: try fixtureKey("rsa")), target: target, supervisor: nil)
             is CitadelTransportEngine)
+    }
+
+    /// The system ssh refuses values it cannot write safely into its
+    /// configuration; such a hop stays on the Citadel engine, which takes
+    /// them, rather than failing.
+    @Test(arguments: [
+        ("bastion.example", "CORP\\alice", "db.internal"), ("bastion.example", "deploy user", "db.internal"),
+        ("bastion.example", "dé", "db.internal"), ("bästion.example", "deploy", "db.internal"),
+        ("bastion.example", "deploy", "db internal"),
+    ])
+    func anRSAKeyWithValuesTheSystemSSHRefusesRunsOnTheCitadelEngine(
+        host: String, username: String, targetHost: String
+    ) throws {
+        let supervisor = URL(fileURLWithPath: "/Applications/BerryDB.app/Contents/Helpers/berrydb-ssh-supervisor")
+        let engine = SSHTransportPolicy.engine(
+            for: hop(credential: try fixtureKey("rsa"), host: host, username: username),
+            target: SSHForwardTarget(host: targetHost, port: 5432), supervisor: supervisor)
+        #expect(engine is CitadelTransportEngine)
     }
 
     @Test(arguments: ["ed25519", "ecdsa-p256", "ecdsa-p384", "ecdsa-p521"])
     func anyOtherKeyRunsOnTheCitadelEngine(type: String) throws {
         let supervisor = URL(fileURLWithPath: "/usr/local/libexec/berrydb-ssh-supervisor")
-        #expect(SSHTransportPolicy.engine(for: hop(credential: try fixtureKey(type)), supervisor: supervisor)
+        #expect(SSHTransportPolicy.engine(for: hop(credential: try fixtureKey(type)), target: target, supervisor: supervisor)
             is CitadelTransportEngine)
     }
 
     @Test func aPasswordRunsOnTheCitadelEngine() {
         let supervisor = URL(fileURLWithPath: "/usr/local/libexec/berrydb-ssh-supervisor")
-        #expect(SSHTransportPolicy.engine(for: hop(), supervisor: supervisor) is CitadelTransportEngine)
+        #expect(SSHTransportPolicy.engine(for: hop(), target: target, supervisor: supervisor) is CitadelTransportEngine)
     }
 
     /// `swift test` runs under a test runner, not an app: no supervisor is
