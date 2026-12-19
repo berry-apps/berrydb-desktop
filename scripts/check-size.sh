@@ -143,6 +143,13 @@ fi
 MINOS_FAIL=0
 sh "$(dirname "$0")/check-minos.sh" "$APP" || MINOS_FAIL=1
 
+# --- Embedded OpenSSL, LZ4 and Zstd releases (see check-bundled-library-versions.sh) ---
+# They come from Homebrew bottles that `brew update` moves, so each must be the
+# release pinned in deploy/. The script also prints what it read, which puts
+# the shipped versions in the build log.
+LIBRARY_VERSIONS_FAIL=0
+sh "$(dirname "$0")/check-bundled-library-versions.sh" "$APP" || LIBRARY_VERSIONS_FAIL=1
+
 FAIL=0
 if [ "$SIZE_KB" -gt $(( LIMIT_MB * 1024 )) ]; then
     echo "FAIL: app is ${SIZE_MB} MB, over the ${LIMIT_MB} MB target" >&2
@@ -179,6 +186,10 @@ if [ -n "$FREETDS_MISMATCH" ]; then
 fi
 
 if [ "$MINOS_FAIL" -ne 0 ]; then
+    FAIL=1
+fi
+
+if [ "$LIBRARY_VERSIONS_FAIL" -ne 0 ]; then
     FAIL=1
 fi
 

@@ -24,6 +24,11 @@ on:
       - "scripts/fetch-freetds-source.sh"
       - "scripts/test-fetch-freetds-source.sh"
       - "scripts/build-pg-tools.sh"
+      - "deploy/openssl-version.txt"
+      - "deploy/lz4-version.txt"
+      - "deploy/zstd-version.txt"
+      - "scripts/check-bundled-library-versions.sh"
+      - "scripts/test-check-bundled-library-versions.sh"
       - "Makefile"
       - "scripts/test-docker.sh"
       - "scripts/test-test-docker.sh"
@@ -50,6 +55,11 @@ on:
       - "scripts/fetch-freetds-source.sh"
       - "scripts/test-fetch-freetds-source.sh"
       - "scripts/build-pg-tools.sh"
+      - "deploy/openssl-version.txt"
+      - "deploy/lz4-version.txt"
+      - "deploy/zstd-version.txt"
+      - "scripts/check-bundled-library-versions.sh"
+      - "scripts/test-check-bundled-library-versions.sh"
       - "scripts/check-comment-hygiene.sh"
       - "scripts/test-check-comment-hygiene.sh"
       - "scripts/check-size.sh"
@@ -122,6 +132,7 @@ jobs:
         run: |
           scripts/test-check-size.sh
           scripts/test-fetch-freetds-source.sh
+          scripts/test-check-bundled-library-versions.sh
           scripts/test-check-minos.sh
           scripts/test-check-app-store-bundle.sh
           deploy/test-sign.sh
@@ -226,6 +237,14 @@ jobs:
           swift build -c debug --scratch-path "$BERRYDB_BUILD_DIR"
           sh scripts/make_app.sh debug
           sh scripts/check-app-store-bundle.sh dist/BerryDB.app
+
+      - name: Record the embedded OpenSSL, LZ4 and Zstd releases
+        # The release and App Store workflows fail when these differ from the
+        # releases pinned in deploy/ (scripts/check-size.sh). Here a mismatch
+        # only marks the step, so a Homebrew update shows up before a release
+        # without failing pull requests that did not cause it.
+        continue-on-error: true
+        run: sh scripts/check-bundled-library-versions.sh dist/BerryDB.app
 
       - name: Launch the App Store variant
         # Unit tests never start the app; this catches a crash during launch
