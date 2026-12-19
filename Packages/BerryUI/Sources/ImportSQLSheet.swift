@@ -21,6 +21,15 @@ public struct ImportSQLOptions: Sendable, Equatable {
     var cliScriptOptions: CLIScriptOptions {
         CLIScriptOptions(stopOnError: stopOnError, singleTransaction: wrapInTransaction)
     }
+
+    /// These options as a session with `capabilities` runs them. A driver
+    /// that reports no transaction support is sent no BEGIN, COMMIT or
+    /// ROLLBACK, on either import path, whatever the toggle held.
+    func resolved(for capabilities: Capabilities) -> ImportSQLOptions {
+        var options = self
+        options.wrapInTransaction = wrapInTransaction && capabilities.transactions
+        return options
+    }
 }
 
 public struct ImportSQLSheet: View {
@@ -67,7 +76,9 @@ public struct ImportSQLSheet: View {
                 }
 
                 Toggle(L("Stop on first error"), isOn: $options.stopOnError)
-                Toggle(L("Wrap in single transaction"), isOn: $options.wrapInTransaction)
+                if session.capabilities.transactions {
+                    Toggle(L("Wrap in single transaction"), isOn: $options.wrapInTransaction)
+                }
 
                 if let client = cliClient, Self.showsCLIToggle(useCLIIfAvailable: options.useCLIIfAvailable, fileSize: fileSize) {
                     Toggle(String(format: L("Import with %@"), client.executable.binaryName), isOn: $options.useCLIIfAvailable)
@@ -201,19 +212,115 @@ public struct ImportSQLSheet: View {
         }
     }
 
-    private func runCLIImport(fileURL: URL, executable: CLIExecutable, exeURL: URL) async throws {
+    /// What a direct import has run so far, and how it ended.
+    struct DirectImportResult {
+        var executed = 0
+        var failed = 0
+        var errorMessage: String?
+        /// A statement failed while `stopOnError` was on, so the rest of the
+        /// script did not run.
+        var stoppedOnError = false
+
+        var succeeded: Bool { !stoppedOnError && errorMessage == nil }
+    }
+
+    /// Runs the script at `fileURL` one statement at a time on the session's
+    /// connection, inside a transaction only when the options resolved for
+    /// the session's driver ask for one. `report` gets the result so far,
+    /// for the sheet's progress: every 50 statements, after each failure,
+    /// and once the script has run, before the COMMIT or ROLLBACK.
+    @MainActor
+    static func importDirectly(
+        from fileURL: URL,
+        on session: Session,
+        options requested: ImportSQLOptions,
+        report: (DirectImportResult) -> Void
+    ) async -> DirectImportResult {
+        let options = requested.resolved(for: session.capabilities)
+        var result = DirectImportResult()
+        var transactionStarted = false
+
+        do {
+            if options.wrapInTransaction {
+                try await execute(session.dialect.beginTransactionSQL(), on: session)
+                transactionStarted = true
+            }
+
+            for try await stmt in SQLStreamReader.statements(from: fileURL, syntax: .init(driver: session.config.driver)) {
+                do {
+                    try await execute(stmt.sql, on: session)
+                    result.executed += 1
+                    if result.executed % 50 == 0 { report(result) }
+                } catch {
+                    result.failed += 1
+                    if options.stopOnError || result.errorMessage == nil {
+                        result.errorMessage = failureMessage(error.localizedDescription, line: stmt.lineNumber)
+                    }
+                    report(result)
+                    if options.stopOnError {
+                        result.stoppedOnError = true
+                        break
+                    }
+                }
+            }
+            report(result)
+
+            if transactionStarted {
+                if result.failed > 0 {
+                    try? await execute("ROLLBACK;", on: session)
+                } else {
+                    try await execute("COMMIT;", on: session)
+                }
+            }
+        } catch {
+            result.errorMessage = error.localizedDescription
+            if transactionStarted {
+                try? await execute("ROLLBACK;", on: session)
+            }
+        }
+        return result
+    }
+
+    @MainActor
+    private static func execute(_ sql: String, on session: Session) async throws {
+        for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
+    }
+
+    /// The client run that imports `fileURL` into `session`, and the
+    /// script options it runs with: `requested` resolved for the session's
+    /// driver, so a driver without transactions is never asked for one.
+    nonisolated static func cliImport(
+        of fileURL: URL,
+        into session: Session,
+        executable: CLIExecutable,
+        mysqlClient: MySQLClientFlavor?,
+        options requested: ImportSQLOptions,
+        inheritedEnvironment: [String: String]
+    ) throws -> (invocation: CLIInvocation, scriptOptions: CLIScriptOptions) {
+        let scriptOptions = requested.resolved(for: session.capabilities).cliScriptOptions
+        let invocation = try session.cliInvocation(
+            for: executable,
+            fileURL: fileURL,
+            mysqlClient: mysqlClient,
+            inheritedEnvironment: inheritedEnvironment,
+            scriptOptions: scriptOptions
+        )
+        return (invocation, scriptOptions)
+    }
+
+    private func runCLIImport(fileURL: URL, executable: CLIExecutable, exeURL: URL, options: ImportSQLOptions) async throws {
         let session = session
-        let scriptOptions = options.cliScriptOptions
         try await Task.detached {
             // Off the main actor: exporting the keychain's roots reads every
             // trusted certificate, and identifying the mysql client runs it.
             let mysqlClient = executable == .mysql ? try MySQLClientFlavor.detect(executable: exeURL) : nil
-            let invocation = try session.cliInvocation(
-                for: executable,
-                fileURL: fileURL,
+            let (invocation, scriptOptions) = try Self.cliImport(
+                of: fileURL,
+                into: session,
+                executable: executable,
                 mysqlClient: mysqlClient,
-                inheritedEnvironment: ProcessInfo.processInfo.environment,
-                scriptOptions: scriptOptions
+                options: options,
+                inheritedEnvironment: ProcessInfo.processInfo.environment
             )
             defer { invocation.removeTemporaryFiles() }
             let process = Process()
@@ -274,6 +381,8 @@ public struct ImportSQLSheet: View {
 
     private func startImport() {
         guard let fileURL = selectedFileURL else { return }
+        // Read once: the toggles stay editable while the import runs.
+        let importOptions = options.resolved(for: session.capabilities)
         isRunning = true
         errorMessage = nil
         progressMessage = nil
@@ -290,12 +399,12 @@ public struct ImportSQLSheet: View {
                 return
             }
 
-            if options.useCLIIfAvailable, let (cliExe, exeURL) = cliClient {
+            if importOptions.useCLIIfAvailable, let (cliExe, exeURL) = cliClient {
                 await MainActor.run {
                     progressMessage = String(format: L("Importing via %@…"), cliExe.binaryName)
                 }
                 do {
-                    try await runCLIImport(fileURL: fileURL, executable: cliExe, exeURL: exeURL)
+                    try await runCLIImport(fileURL: fileURL, executable: cliExe, exeURL: exeURL, options: importOptions)
                     await MainActor.run {
                         executedCount = 1
                         progressMessage = nil
@@ -315,73 +424,19 @@ public struct ImportSQLSheet: View {
                 return
             }
 
-            var transactionStarted = false
-            var fatalErrorEncountered = false
-            var localExecuted = 0
-            var localFailed = 0
-
-            do {
-                if options.wrapInTransaction {
-                    for try await _ in QueryService.execute(session.dialect.beginTransactionSQL(), on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
-                    transactionStarted = true
-                }
-
-                for try await stmt in SQLStreamReader.statements(from: fileURL, syntax: .init(driver: session.config.driver)) {
-                    do {
-                        for try await _ in QueryService.execute(stmt.sql, on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
-                        localExecuted += 1
-                        if localExecuted % 50 == 0 {
-                            let count = localExecuted
-                            await MainActor.run { executedCount = count }
-                        }
-                    } catch {
-                        localFailed += 1
-                        let count = localExecuted
-                        let fails = localFailed
-                        let errDesc = Self.failureMessage(error.localizedDescription, line: stmt.lineNumber)
-                        await MainActor.run {
-                            executedCount = count
-                            failureCount = fails
-                            if options.stopOnError || errorMessage == nil {
-                                errorMessage = errDesc
-                            }
-                        }
-                        if options.stopOnError {
-                            fatalErrorEncountered = true
-                            break
-                        }
-                    }
-                }
-
-                let finalExecuted = localExecuted
-                let finalFailed = localFailed
-                await MainActor.run {
-                    executedCount = finalExecuted
-                    failureCount = finalFailed
-                }
-
-                if options.wrapInTransaction && transactionStarted {
-                    if fatalErrorEncountered || localFailed > 0 {
-                        do {
-                            for try await _ in QueryService.execute("ROLLBACK;", on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
-                        } catch {}
-                    } else {
-                        for try await _ in QueryService.execute("COMMIT;", on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
-                    }
-                }
-            } catch {
-                await MainActor.run { errorMessage = error.localizedDescription }
-                if options.wrapInTransaction && transactionStarted {
-                    do {
-                        for try await _ in QueryService.execute("ROLLBACK;", on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
-                    } catch {}
-                }
+            let result = await Self.importDirectly(from: fileURL, on: session, options: importOptions) { progress in
+                executedCount = progress.executed
+                failureCount = progress.failed
+                errorMessage = progress.errorMessage
             }
 
             await MainActor.run {
+                executedCount = result.executed
+                failureCount = result.failed
+                errorMessage = result.errorMessage
                 isRunning = false
                 isFinished = true
-                if !fatalErrorEncountered && errorMessage == nil {
+                if result.succeeded {
                     onSuccess?()
                 }
             }
