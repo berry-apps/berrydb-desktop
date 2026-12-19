@@ -120,6 +120,8 @@ struct MermaidWebView: NSViewRepresentable {
             ? WKWebView(frame: .zero, configuration: config)
             : NonScrollingWKWebView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground") // sit on the SwiftUI surface
+        webView.navigationDelegate = context.coordinator
+        context.coordinator.openURL = context.environment.openURL
         render(webView, context: context)
         return webView
     }
@@ -129,6 +131,7 @@ struct MermaidWebView: NSViewRepresentable {
         // is a fresh closure each time `MermaidTabView.body` re-evaluates,
         // and the coordinator is otherwise only built once per view identity.
         context.coordinator.onZoomChanged = onZoomChanged
+        context.coordinator.openURL = context.environment.openURL
         guard context.coordinator.lastSource != source || context.coordinator.lastDark != isDark else {
             guard zoomable, context.coordinator.lastZoom != zoom else { return }
             context.coordinator.lastZoom = zoom
@@ -303,7 +306,8 @@ struct MermaidWebView: NSViewRepresentable {
             """ : ""
         // The diagram source comes from model output. securityLevel "strict"
         // turns off click callbacks and sanitizes labels; what sanitizing
-        // keeps is held in by the content security policy above.
+        // keeps is held in by the content security policy above and by the
+        // navigation policy in `Coordinator`.
         return """
         <!DOCTYPE html><html><head>
         <meta http-equiv="Content-Security-Policy" content="\(contentSecurityPolicy(nonce: nonce))">
@@ -354,12 +358,56 @@ struct MermaidWebView: NSViewRepresentable {
         """
     }
 
-    final class Coordinator: NSObject, WKScriptMessageHandler {
+    enum NavigationDecision: Equatable {
+        case allow
+        case cancel
+        case openExternally(URL)
+    }
+
+    /// The web view only ever shows the page `render` loads, which
+    /// `loadHTMLString(_:baseURL: nil)` presents as a main-frame navigation
+    /// of type `.other` to `about:blank` (observed in WKWebView). Strict mode
+    /// keeps a working `<a href>` in a label (observed with Mermaid 10.9.3
+    /// and 11.17.2); followed in place, it would replace the diagram with a
+    /// remote page inside the app's window, and that page could post to the
+    /// view's message handlers. A clicked http or https link opens through
+    /// `openURL` instead, as links in the chat transcript do; any other
+    /// scheme could launch another application, so it is dropped.
+    static func navigationDecision(type: WKNavigationType, url: URL?, isMainFrame: Bool) -> NavigationDecision {
+        guard let url else { return .cancel }
+        if type == .other, isMainFrame, url.absoluteString == "about:blank" { return .allow }
+        if type == .linkActivated, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            return .openExternally(url)
+        }
+        return .cancel
+    }
+
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let height: Binding<CGFloat>
         var lastSource = ""
         var lastDark = false
         var lastZoom: Double = 1
         var onZoomChanged: ((Double) -> Void)?
+        var openURL: OpenURLAction?
+
+        func webView(
+            _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+        ) {
+            let decision = MermaidWebView.navigationDecision(
+                type: navigationAction.navigationType, url: navigationAction.request.url,
+                isMainFrame: navigationAction.targetFrame?.isMainFrame ?? false
+            )
+            switch decision {
+            case .allow:
+                decisionHandler(.allow)
+            case .cancel:
+                decisionHandler(.cancel)
+            case .openExternally(let url):
+                decisionHandler(.cancel)
+                openURL?(url)
+            }
+        }
 
         init(height: Binding<CGFloat>) { self.height = height }
 

@@ -12,10 +12,33 @@ import WebKit
 @MainActor
 @Suite("Mermaid rendering of untrusted diagram source")
 struct MermaidRenderingTests {
+    /// URLs the view handed to `openURL`. Every harness installs a handler
+    /// that records instead of opening, so no test launches a browser.
+    @MainActor final class OpenedURLs {
+        var urls: [String] = []
+    }
+
     private struct Harness: View {
         let source: String
+        var opened = OpenedURLs()
         var body: some View {
             MermaidBlock(source: source).frame(width: 500, height: 400)
+                .environment(\.openURL, OpenURLAction { url in
+                    opened.urls.append(url.absoluteString)
+                    return .handled
+                })
+        }
+    }
+
+    private struct TabHarness: View {
+        let source: String
+        var opened = OpenedURLs()
+        var body: some View {
+            MermaidTabView(source: source)
+                .environment(\.openURL, OpenURLAction { url in
+                    opened.urls.append(url.absoluteString)
+                    return .handled
+                })
         }
     }
 
@@ -87,7 +110,7 @@ struct MermaidRenderingTests {
     @Test func tabViewRendersAndAppliesItsZoom() async throws {
         let chain = (0..<14).map { "N\($0)[Table \($0)]" }.joined(separator: " --> ")
         let (hosting, webView) = try await render(
-            MermaidTabView(source: "flowchart LR\n  \(chain)"), size: NSSize(width: 500, height: 300)
+            TabHarness(source: "flowchart LR\n  \(chain)"), size: NSSize(width: 500, height: 300)
         )
         _ = hosting
         #expect(await evaluate("document.querySelectorAll('.mermaid svg .node').length", in: webView) == "14")
@@ -263,6 +286,72 @@ struct MermaidRenderingTests {
         #expect(await evaluate("document.querySelector('.err') && document.querySelector('.err').textContent", in: webView) == "null")
         #expect(await evaluate("document.querySelectorAll('.error-icon').length", in: webView) == "0")
         #expect(await evaluate("JSON.stringify(window.cspViolations)", in: webView) == "[]")
+    }
+
+    // MARK: - Navigation
+
+    @Test func onlyThePageItselfLoadsInTheView() throws {
+        let blank = try #require(URL(string: "about:blank"))
+        let link = try #require(URL(string: "https://example.com/docs"))
+        #expect(MermaidWebView.navigationDecision(type: .other, url: blank, isMainFrame: true) == .allow)
+        #expect(MermaidWebView.navigationDecision(type: .other, url: blank, isMainFrame: false) == .cancel)
+        #expect(MermaidWebView.navigationDecision(type: .other, url: link, isMainFrame: true) == .cancel)
+        #expect(MermaidWebView.navigationDecision(type: .reload, url: blank, isMainFrame: true) == .cancel)
+        #expect(MermaidWebView.navigationDecision(type: .linkActivated, url: blank, isMainFrame: true) == .cancel)
+        #expect(MermaidWebView.navigationDecision(type: .formSubmitted, url: link, isMainFrame: true) == .cancel)
+        #expect(MermaidWebView.navigationDecision(type: .other, url: nil, isMainFrame: true) == .cancel)
+    }
+
+    @Test func onlyAClickedWebLinkOpensExternally() throws {
+        let web = try #require(URL(string: "HTTPS://example.com/docs"))
+        #expect(MermaidWebView.navigationDecision(type: .linkActivated, url: web, isMainFrame: true) == .openExternally(web))
+        #expect(MermaidWebView.navigationDecision(type: .linkActivated, url: web, isMainFrame: false) == .openExternally(web))
+        for other in ["file:///etc/hosts", "mailto:a@example.com", "javascript:void(0)", "data:text/html,x", "ssh://example.com"] {
+            let url = try #require(URL(string: other))
+            #expect(MermaidWebView.navigationDecision(type: .linkActivated, url: url, isMainFrame: true) == .cancel, "\(other)")
+        }
+    }
+
+    /// Strict mode keeps a working `<a href>` in a label (observed with
+    /// 10.9.3 and 11.17.2). A click must not replace the diagram with a
+    /// remote page inside the app's window, where that page could post to
+    /// the view's message handlers; an http or https link opens through
+    /// `openURL` instead, like a link in the chat transcript.
+    @Test(arguments: ["", " target='_blank'"])
+    func linkInADiagramOpensOutsideTheView(target: String) async throws {
+        let server = try await LoopbackHTTPServer.start()
+        defer { server.stop() }
+        let harness = Harness(source: """
+        flowchart LR
+          A["<a id='l'\(target) href='\(server.url("/link"))'>Open docs</a>"] --> B
+        """)
+        let (hosting, webView) = try await render(harness, size: NSSize(width: 600, height: 500))
+        _ = hosting
+        try #require(await evaluate("!!document.getElementById('l')", in: webView) == "true")
+        _ = await evaluate("document.getElementById('l').click()", in: webView)
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        #expect(webView.url?.absoluteString == "about:blank")
+        #expect(await evaluate("!!document.querySelector('.mermaid svg')", in: webView) == "true")
+        #expect(server.requests.isEmpty, "the view loaded the link: \(server.requests)")
+        #expect(harness.opened.urls == [server.url("/link")])
+    }
+
+    @Test func linkInTheTabOpensOutsideTheView() async throws {
+        let server = try await LoopbackHTTPServer.start()
+        defer { server.stop() }
+        let harness = TabHarness(source: """
+        flowchart LR
+          A["<a id='l' href='\(server.url("/link"))'>Open docs</a>"] --> B
+        """)
+        let (hosting, webView) = try await render(harness, size: NSSize(width: 600, height: 500))
+        _ = hosting
+        try #require(await evaluate("!!document.getElementById('l')", in: webView) == "true")
+        _ = await evaluate("document.getElementById('l').click()", in: webView)
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        #expect(webView.url?.absoluteString == "about:blank")
+        #expect(await evaluate("!!document.querySelector('.mermaid svg')", in: webView) == "true")
+        #expect(server.requests.isEmpty, "the view loaded the link: \(server.requests)")
+        #expect(harness.opened.urls == [server.url("/link")])
     }
 
     // MARK: - Page harness
