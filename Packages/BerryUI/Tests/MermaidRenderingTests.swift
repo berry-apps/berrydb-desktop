@@ -9,8 +9,14 @@ import WebKit
 /// from model output, so the page is treated as rendering untrusted input:
 /// the injection cases below are the proofs of concept published with the
 /// upstream advisories that the vendored release must fix.
+///
+/// Serialized because every case loads the 3.5 MB mermaid.min.js into its
+/// own web view on the main actor. Run in parallel, the 64 cases kept the
+/// main actor busy enough that each render test finished only after 5-6.5 s
+/// on a 10-core machine, against 0.5-1.8 s one at a time; on a 3-core CI
+/// runner shared with the rest of the test run, that wait is longer still.
 @MainActor
-@Suite("Mermaid rendering of untrusted diagram source")
+@Suite("Mermaid rendering of untrusted diagram source", .serialized)
 struct MermaidRenderingTests {
     /// URLs the view handed to `openURL`. Every harness installs a handler
     /// that records instead of opening, so no test launches a browser.
@@ -60,6 +66,36 @@ struct MermaidRenderingTests {
         }
     }
 
+    /// Waits until the page has drawn a diagram or shown an error. The limit
+    /// is wall-clock time, not a number of polls: on a loaded runner each
+    /// JavaScript round trip waits for the main actor, so a fixed number of
+    /// polls ends sooner in real time than its nominal budget.
+    private func waitUntilDrawn(_ webView: WKWebView) async throws {
+        let done = "!!document.querySelector('.mermaid svg') || !!document.querySelector('.err')"
+        let deadline = ContinuousClock.now + .seconds(60)
+        var finished = false
+        while !finished, ContinuousClock.now < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            finished = await evaluate(done, in: webView) == "true"
+        }
+        try #require(finished, "the page neither rendered a diagram nor reported an error")
+    }
+
+    /// Clicks the link with id `l` and waits until the view has handed a URL
+    /// to `openURL` or the wall-clock limit passes, so a busy runner does not
+    /// turn a slow navigation decision into a failure. The second after that
+    /// leaves time for a page load the view should not have started to reach
+    /// the server or change the view's URL.
+    private func clickLink(in webView: WKWebView, opened: OpenedURLs) async throws {
+        try #require(await evaluate("!!document.getElementById('l')", in: webView) == "true")
+        _ = await evaluate("document.getElementById('l').click()", in: webView)
+        let deadline = ContinuousClock.now + .seconds(60)
+        while opened.urls.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+    }
+
     /// Renders `source` in the inline chat block.
     private func render(_ source: String) async throws -> (NSHostingView<Harness>, WKWebView) {
         try await render(Harness(source: source), size: NSSize(width: 600, height: 500))
@@ -81,13 +117,7 @@ struct MermaidRenderingTests {
         hosting.layoutSubtreeIfNeeded()
 
         let webView = try #require(findWebView(hosting))
-        let done = "!!document.querySelector('.mermaid svg') || !!document.querySelector('.err')"
-        var finished = false
-        for _ in 0..<200 where !finished {
-            try await Task.sleep(nanoseconds: 50_000_000)
-            finished = await evaluate(done, in: webView) == "true"
-        }
-        try #require(finished, "the page neither rendered a diagram nor reported an error")
+        try await waitUntilDrawn(webView)
         try await Task.sleep(nanoseconds: 500_000_000)
         return (hosting, webView)
     }
@@ -370,9 +400,7 @@ struct MermaidRenderingTests {
         """)
         let (hosting, webView) = try await render(harness, size: NSSize(width: 600, height: 500))
         _ = hosting
-        try #require(await evaluate("!!document.getElementById('l')", in: webView) == "true")
-        _ = await evaluate("document.getElementById('l').click()", in: webView)
-        try await Task.sleep(nanoseconds: 1_000_000_000)
+        try await clickLink(in: webView, opened: harness.opened)
         #expect(webView.url?.absoluteString == "about:blank")
         #expect(await evaluate("!!document.querySelector('.mermaid svg')", in: webView) == "true")
         #expect(server.requests.isEmpty, "the view loaded the link: \(server.requests)")
@@ -388,9 +416,7 @@ struct MermaidRenderingTests {
         """)
         let (hosting, webView) = try await render(harness, size: NSSize(width: 600, height: 500))
         _ = hosting
-        try #require(await evaluate("!!document.getElementById('l')", in: webView) == "true")
-        _ = await evaluate("document.getElementById('l').click()", in: webView)
-        try await Task.sleep(nanoseconds: 1_000_000_000)
+        try await clickLink(in: webView, opened: harness.opened)
         #expect(webView.url?.absoluteString == "about:blank")
         #expect(await evaluate("!!document.querySelector('.mermaid svg')", in: webView) == "true")
         #expect(server.requests.isEmpty, "the view loaded the link: \(server.requests)")
@@ -446,13 +472,7 @@ struct MermaidRenderingTests {
             source: source, isDark: false, zoomable: zoomable, zoom: 1, nonce: MermaidWebView.makeNonce()
         )
         webView.loadHTMLString(html, baseURL: nil)
-        let done = "!!document.querySelector('.mermaid svg') || !!document.querySelector('.err')"
-        var finished = false
-        for _ in 0..<200 where !finished {
-            try await Task.sleep(nanoseconds: 50_000_000)
-            finished = await evaluate(done, in: webView) == "true"
-        }
-        try #require(finished, "the page neither rendered a diagram nor reported an error")
+        try await waitUntilDrawn(webView)
         try await Task.sleep(nanoseconds: 300_000_000)
         return (window, webView)
     }
