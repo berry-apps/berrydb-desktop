@@ -754,6 +754,73 @@ D="$(make_sandbox)"
 add_page "$D" '<script src="http://cdn.example.org/thing.js"></script>'
 expect_fail "a script loaded over plain http fails" "$D" "http://cdn.example.org/thing.js"
 
+D="$(make_sandbox)"
+add_page "$D" "<link rel=\"stylesheet\" href=\"$GSAP_URL\" integrity=\"$GSAP_SRI\" crossorigin=\"anonymous\">"
+expect_fail "a listed script loaded as a stylesheet fails" "$D" "lists it as a script"
+
+# A browser parses URLs by the WHATWG URL Standard: a backslash counts as a
+# slash in http(s) URLs, and tab and newline are removed anywhere. Only a plain
+# relative path counts as local; everything else must be a listed URL.
+D="$(make_sandbox)"
+add_page "$D" '<script src="\\cdn.example.org/thing.js"></script>'
+expect_fail "a script URL starting with two backslashes fails" "$D" 'cdn.example.org/thing.js'
+
+D="$(make_sandbox)"
+add_page "$D" '<script src="/\cdn.example.org/thing.js"></script>'
+expect_fail "a script URL starting with a slash and a backslash fails" "$D" 'cdn.example.org/thing.js'
+
+D="$(make_sandbox)"
+add_page "$D" '<script src="ht&#9;tps://cdn.example.org/thing.js"></script>'
+expect_fail "a script URL with a tab inside its scheme fails" "$D" 'cdn.example.org/thing.js'
+
+D="$(make_sandbox)"
+add_page "$D" '<script src="https://cdn.example.org/thing.js" src="local.js"></script>'
+expect_fail "a script tag with two src attributes fails" "$D" "more than one src"
+
+D="$(make_sandbox)"
+add_page "$D" '<svg><script href="https://cdn.example.org/thing.js"></script></svg>'
+expect_fail "an SVG script loaded through href fails" "$D" "cdn.example.org/thing.js"
+
+D="$(make_sandbox)"
+add_page "$D" '<svg><script xlink:href="https://cdn.example.org/thing.js"></script></svg>'
+expect_fail "an SVG script loaded through xlink:href fails" "$D" "cdn.example.org/thing.js"
+
+D="$(make_sandbox)"
+add_page "$D" '<script src="public/js/site.js?v=2"></script><link rel="stylesheet" href="/public/site.css">'
+expect_pass "a script and a stylesheet loaded by relative path pass" "$D"
+
+D="$(make_sandbox)"
+add_page "$D" '<style>@import url(https://cdn.example.org/thing.css);</style>'
+expect_fail "an inline stylesheet that imports an unquoted external URL fails" "$D" "cdn.example.org/thing.css"
+
+D="$(make_sandbox)"
+add_page "$D" '<style>@import url(//cdn.example.org/thing.css);</style>'
+expect_fail "an inline stylesheet that imports an unquoted protocol-relative URL fails" "$D" "//cdn.example.org/thing.css"
+
+D="$(make_sandbox)"
+add_page "$D" '<style>@IMPORT/* x */"https://cdn.example.org/thing.css";</style>'
+expect_fail "an inline import in upper case after a comment fails" "$D" "cdn.example.org/thing.css"
+
+D="$(make_sandbox)"
+add_page "$D" '<style>.hover\:x { color: red; } @\69mport url(h\74tps://cdn.example.org/thing.css);</style>'
+expect_fail "an inline import spelled with CSS escapes fails" "$D" "https://cdn.example.org/thing.css"
+
+D="$(make_sandbox)"
+add_page "$D" '<script type="module">import(`https://cdn.example.org/thing.mjs`);</script>'
+expect_fail "an inline dynamic import of a template literal fails" "$D" "cdn.example.org/thing.mjs"
+
+D="$(make_sandbox)"
+add_page "$D" '<script type="module">import thing from/* x */"https://cdn.example.org/thing.mjs";</script>'
+expect_fail "an inline import with a comment before its URL fails" "$D" "cdn.example.org/thing.mjs"
+
+D="$(make_sandbox)"
+add_page "$D" '<script type="importmap">{"imports": {"thing": "https://cdn.example.org/thing.mjs"}}</script>'
+expect_fail "an import map fails" "$D" "import map"
+
+D="$(make_sandbox)"
+add_page "$D" '<script>// Adapted from https://example.org/snippet\nconst x = Array.from([1]);</script>'
+expect_pass "a URL in a script comment and Array.from pass" "$D"
+
 # --- Inputs outside SwiftPM ----------------------------------------------------
 
 D="$(make_sandbox)"

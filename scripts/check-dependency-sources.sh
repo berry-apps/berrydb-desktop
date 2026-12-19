@@ -805,9 +805,80 @@ for entry in upstreams["web"]:
     else:
         fail(f"deploy/upstreams.json web input {url}: record its integrity value, or no_integrity with a reason and a removal condition")
 
-EXTERNAL = re.compile(r"^\s*(?:[A-Za-z][A-Za-z0-9+.-]*:|//)")
-INLINE_IMPORT = re.compile(r"""(?:@import\s*(?:url\(\s*)?|\bimport\s*\(\s*|\bfrom\s*|\bimport\s*)["']((?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^"']*)""")
+# A browser parses a URL by the WHATWG URL Standard
+# (https://url.spec.whatwg.org/#concept-basic-url-parser): it removes tab, LF
+# and CR anywhere, trims leading and trailing spaces and control characters,
+# and reads a backslash as a slash in http and https URLs, so `\\host/x.js`,
+# `/\host/x.js` and `ht<tab>tps://host/x.js` all load from another host. Rather
+# than follow those rules, only a plain relative or root-relative path counts
+# as local, and every other value must be a listed URL exactly.
+LOCAL_PATH = re.compile(r"(?!//)[A-Za-z0-9._~/-]+(?:\?[^#]*)?(?:#.*)?")
 LOADING_RELS = {"stylesheet", "preload", "modulepreload", "prefetch", "import"}
+# <script src> in HTML; <script href> and <script xlink:href> in SVG
+# (https://www.w3.org/TR/SVG2/interact.html#ScriptElement).
+SCRIPT_SOURCES = ("src", "href", "xlink:href")
+SKIP = re.compile(r"(?:\s+|/\*.*?\*/)*", re.S)                 # CSS spaces and comments
+SKIP_JS = re.compile(r"(?:\s+|/\*.*?\*/|//[^\n]*)*", re.S)    # JavaScript spaces and comments
+CSS_IMPORT_TARGET = re.compile(r"""(?i:url\()?(?:\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'();]+))""")
+JS_STRING = re.compile(r""""([^"]*)"|'([^']*)'|`([^`]*)`""")
+
+
+def is_local(value):
+    return bool(LOCAL_PATH.fullmatch(value))
+
+
+def shown(value):
+    """The value with control characters written as escapes."""
+    return re.sub(r"[\x00-\x1f\x7f]", lambda match: f"\\x{ord(match.group()):02x}", value)
+
+
+CSS_ESCAPE = re.compile(r"\\(?:([0-9A-Fa-f]{1,6})[ \t\n\r\f]?|(.))", re.S)
+
+
+def css_unescaped(text):
+    """The text with CSS escapes (https://www.w3.org/TR/css-syntax-3/#consume-escaped-code-point)
+    decoded, so `@\69mport` reads as `@import`. An escaped quote, backslash
+    or control character becomes U+FFFD, which no local path contains."""
+    def decode(match):
+        if match.group(1):
+            point = int(match.group(1), 16)
+            char = chr(point) if 0 < point <= 0x10FFFF and not 0xD800 <= point <= 0xDFFF else "\ufffd"
+        else:
+            char = match.group(2)
+        return "\ufffd" if char in "\"'\\" or ord(char) < 0x20 or char == "\x7f" else char
+    return CSS_ESCAPE.sub(decode, text)
+
+
+def css_imports(text):
+    """(target, None) for each @import whose target this check reads, or (None,
+    why not). Every `@import` is read, even one inside a comment or string,
+    so no lexer state can hide one."""
+    text = css_unescaped(text)
+    for match in re.finditer(r"@import", text, re.I):
+        position = SKIP.match(text, match.end()).end()
+        target = CSS_IMPORT_TARGET.match(text, position)
+        value = next((group for group in target.groups() if group is not None), None) if target else None
+        if not value:
+            yield None, "has an @import whose target this check cannot read"
+        else:
+            yield value, None
+
+
+def js_imports(text):
+    """(specifier, None) for each import or re-export of a string literal, or
+    (None, why not) for an import() of anything else. A specifier needs a
+    quote: prose such as "adapted from https://..." in a comment is not an
+    import."""
+    for match in re.finditer(r"\b(import|from)\b", text):
+        position = SKIP_JS.match(text, match.end()).end()
+        dynamic = match.group(1) == "import" and text.startswith("(", position)
+        if dynamic:
+            position = SKIP_JS.match(text, position + 1).end()
+        literal = JS_STRING.match(text, position)
+        if literal:
+            yield next(group for group in literal.groups() if group is not None), None
+        elif dynamic:
+            yield None, "imports a computed URL with import(), which this check cannot read"
 
 
 class PageScan(html.parser.HTMLParser):
@@ -817,17 +888,29 @@ class PageScan(html.parser.HTMLParser):
         self.problems = []     # (line, message)
         self.inline = None
 
-    def handle_starttag(self, tag, attributes):
-        attributes = {name: (value or "") for name, value in attributes}
+    def handle_starttag(self, tag, attribute_list):
         line = self.getpos()[0]
-        if tag == "base" and EXTERNAL.match(attributes.get("href", "")):
-            self.problems.append((line, f"<base href=\"{attributes['href']}\"> would load every relative script from another host"))
-        elif tag == "script" and "src" in attributes:
-            if EXTERNAL.match(attributes["src"]):
-                self.loads.append((line, "script", attributes["src"].strip(), attributes))
+        names = collections.Counter(name for name, _ in attribute_list)
+        if tag in ("script", "link", "base", "style"):
+            # The first of two same-named attributes is the one a browser
+            # uses, and a dict would keep the last.
+            for name, count in sorted(names.items()):
+                if count > 1:
+                    self.problems.append((line, f"a <{tag}> tag has more than one {name} attribute"))
+        attributes = {}
+        for name, value in attribute_list:
+            attributes.setdefault(name, value or "")
+        if tag == "base" and "href" in attributes and not is_local(attributes["href"]):
+            self.problems.append((line, f"<base href=\"{shown(attributes['href'])}\"> would load every relative script from another host"))
+        elif tag == "script":
+            if attributes.get("type", "").strip().lower() == "importmap":
+                self.problems.append((line, "an import map can map a module name to any URL, and this check does not read import maps"))
+            for name in SCRIPT_SOURCES:
+                if name in attributes and not is_local(attributes[name]):
+                    self.loads.append((line, "script", attributes[name], attributes))
         elif tag == "link" and LOADING_RELS & set(attributes.get("rel", "").lower().split()):
-            if EXTERNAL.match(attributes.get("href", "")):
-                self.loads.append((line, "stylesheet" if "stylesheet" in attributes["rel"].lower().split() else "script", attributes["href"].strip(), attributes))
+            if "href" in attributes and not is_local(attributes["href"]):
+                self.loads.append((line, "stylesheet" if "stylesheet" in attributes["rel"].lower().split() else "script", attributes["href"], attributes))
         if tag in ("script", "style"):
             self.inline = (tag, line)
 
@@ -836,11 +919,19 @@ class PageScan(html.parser.HTMLParser):
             self.inline = None
 
     def handle_data(self, data):
-        if self.inline:
-            for match in INLINE_IMPORT.finditer(data):
-                self.problems.append((self.inline[1], f"an inline <{self.inline[0]}> imports {match.group(1)}; load it with a listed <script> or <link> tag instead"))
+        if not self.inline:
+            return
+        tag, line = self.inline
+        for value, problem in (css_imports(data) if tag == "style" else js_imports(data)):
+            if problem:
+                self.problems.append((line, f"an inline <{tag}> {problem}"))
+            elif not is_local(value):
+                self.problems.append((line, f"an inline <{tag}> imports {shown(value)}; load it with a listed <script> or <link> tag instead"))
 
 
+# This is an inventory of what the pages load, not a boundary: an inline
+# script can still add a script element at run time. Only a
+# Content-Security-Policy header sent with the pages would enforce the list.
 used_web = set()
 for path in sorted(glob.glob(os.path.join(root, "webapp", "**", "*.html"), recursive=True)):
     relative = os.path.relpath(path, root)
@@ -853,11 +944,11 @@ for path in sorted(glob.glob(os.path.join(root, "webapp", "**", "*.html"), recur
     for line, kind, url, attributes in scan.loads:
         where = f"{relative}:{line}"
         if url.startswith("//"):
-            fail(f"{where}: {url} has no scheme; load it from a listed https:// URL")
+            fail(f"{where}: {shown(url)} has no scheme; load it from a listed https:// URL")
             continue
         entry = web_allowed.get(url)
         if entry is None:
-            fail(f"{where}: {kind} {url} is not listed under web in deploy/upstreams.json")
+            fail(f"{where}: {kind} {shown(url)} is not listed under web in deploy/upstreams.json")
             continue
         used_web.add(url)
         if text(entry, "kind") != kind:
