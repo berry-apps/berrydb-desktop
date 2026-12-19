@@ -104,6 +104,43 @@ migration that replaces it, and the tables it created, listed children
 before the parents they reference. The `SupersededMigration` doc comment
 says why each field is needed.
 
+## Dependencies come from official sources only
+
+A fork held by an outside person or organisation can change owner, drop
+tags, lag on security fixes or ship code nobody here reviewed. Two such
+forks in the SSH stack are the reason this rule exists: one shipped a fix
+for a pre-authentication memory-safety advisory months after the upstream
+release.
+
+- Every dependency (Swift package, vendored script, C library, downloaded
+  binary) comes from the official repository or registry of its upstream
+  project.
+- Never add a fork held by an outside person or organisation, directly or
+  transitively. A package that itself depends on such a fork is not
+  acceptable either.
+- Before adding or upgrading a dependency, read the `location` of every pin
+  in `Package.resolved`. An owner you do not recognise is a reason to stop
+  and ask the maintainers.
+- When a library must be patched before upstream accepts the fix, fork it
+  into the project owner's GitHub account or organisation, pin it by
+  commit, and read the whole diff before every update.
+
+## Workarounds for upstream bugs
+
+Applies when patching around, forking or reimplementing part of an external
+library.
+
+- Search the upstream repository for an existing issue or pull request
+  first. Link it in a comment beside the workaround; if no fix is merged
+  upstream, propose one.
+- If nothing exists upstream, draft an issue with the library version, a
+  minimal reproduction, and the expected and actual behaviour. Open it only
+  with the maintainers' agreement, since it is posted publicly.
+- The comment beside the workaround names its removal condition, e.g.
+  "remove once a release includes PR #N".
+- When upgrading a dependency, review every workaround linked to its
+  upstream and remove the ones no longer needed.
+
 ## Pull requests
 
 - English only. Title is a conventional commit (`feat(dynamodb): …`). Link
