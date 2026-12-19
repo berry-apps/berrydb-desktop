@@ -1,0 +1,346 @@
+[
+ {
+  "ghsa_id": "GHSA-3rrr-jr9j-h3q3",
+  "cve_id": "CVE-2026-71437",
+  "html_url": "https://github.com/mermaid-js/mermaid/security/advisories/GHSA-3rrr-jr9j-h3q3",
+  "summary": "Mermaid Architecture diagrams are vulnerable to prototype pollution",
+  "severity": "medium",
+  "published_at": "2026-08-04T15:34:51Z",
+  "updated_at": "2026-08-06T19:50:42Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": ">=11.5.0, <=11.16.0",
+    "patched_versions": "11.16.1"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-rhh3-jpg6-66xh",
+  "cve_id": "CVE-2026-71439",
+  "html_url": "https://github.com/mermaid-js/mermaid/security/advisories/GHSA-rhh3-jpg6-66xh",
+  "summary": "Mermaid radar diagrams are vulnerable to DoS",
+  "severity": "medium",
+  "published_at": "2026-08-04T15:49:02Z",
+  "updated_at": "2026-08-06T19:59:47Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": ">=11.6.0, <11.16.1",
+    "patched_versions": "11.16.1"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-2v8p-3f2j-5mp7",
+  "cve_id": "CVE-2026-71436",
+  "html_url": "https://github.com/mermaid-js/mermaid/security/advisories/GHSA-2v8p-3f2j-5mp7",
+  "summary": "Mermaid XY Charts are vulnerable to an infinite loop DoS",
+  "severity": "medium",
+  "published_at": "2026-08-04T15:41:13Z",
+  "updated_at": "2026-08-06T19:46:27Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": ">=10.6.0, <=10.9.7",
+    "patched_versions": "10.9.8"
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": ">= 11.0.0-alpha.1, <= 11.16.0",
+    "patched_versions": "11.16.1"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-c4c3-pg64-4m4v",
+  "cve_id": "CVE-2026-71438",
+  "html_url": "https://github.com/mermaid-js/mermaid/security/advisories/GHSA-c4c3-pg64-4m4v",
+  "summary": "Mermaid configuration APIs allow prototype pollution",
+  "severity": "low",
+  "published_at": "2026-08-04T15:44:13Z",
+  "updated_at": "2026-08-06T19:56:24Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": ">= 11.0.0-alpha.1, <= 11.16.0",
+    "patched_versions": "11.16.1"
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": "<= 10.9.7",
+    "patched_versions": "10.9.8"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-6x64-9x62-f2gx",
+  "cve_id": "CVE-2026-50159",
+  "html_url": "https://github.com/mermaid-js/mermaid/security/advisories/GHSA-6x64-9x62-f2gx",
+  "summary": "Mermaid allows CSS injection applying to sibling elements of the diagram",
+  "severity": "medium",
+  "published_at": "2026-08-04T15:46:59Z",
+  "updated_at": "2026-08-04T15:46:59Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": ">= 11.0.0-alpha.1, <= 11.16.0",
+    "patched_versions": "11.16.1"
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": "<= 10.9.7",
+    "patched_versions": "10.9.8"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-87f9-hvmw-gh4p",
+  "cve_id": "CVE-2026-41159",
+  "html_url": "https://github.com/mermaid-js/mermaid/security/advisories/GHSA-87f9-hvmw-gh4p",
+  "summary": "Improper sanitization of configuration leads to CSS injection",
+  "severity": "medium",
+  "published_at": "2026-05-11T17:38:56Z",
+  "updated_at": "2026-05-11T17:38:56Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": ">= 11.0.0-alpha.1, <= 11.14.0",
+    "patched_versions": "11.15.0"
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": "<= 10.9.5",
+    "patched_versions": "10.9.6"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-ghcm-xqfw-q4vr",
+  "cve_id": "CVE-2026-41149",
+  "html_url": "https://github.com/mermaid-js/mermaid/security/advisories/GHSA-ghcm-xqfw-q4vr",
+  "summary": "Improper sanitization of `classDef` in state diagrams leads to HTML injection",
+  "severity": "medium",
+  "published_at": "2026-05-11T17:37:58Z",
+  "updated_at": "2026-05-11T17:37:59Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": ">= 11.0.0-alpha.1, <= 11.14.0",
+    "patched_versions": "11.15.0"
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": "<= 10.9.5",
+    "patched_versions": "10.9.6"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-6m6c-36f7-fhxh",
+  "cve_id": "CVE-2026-41150",
+  "html_url": "https://github.com/mermaid-js/mermaid/security/advisories/GHSA-6m6c-36f7-fhxh",
+  "summary": "Mermaid Gantt Charts are vulnerable to an Infinite Loop DoS",
+  "severity": "medium",
+  "published_at": "2026-05-11T17:37:35Z",
+  "updated_at": "2026-05-11T17:37:36Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": ">= 11.0.0-alpha.1, <= 11.14.0",
+    "patched_versions": "11.15.0"
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": "<= 10.9.5",
+    "patched_versions": "10.9.6"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-xcj9-5m2h-648r",
+  "cve_id": "CVE-2026-41148",
+  "html_url": "https://github.com/mermaid-js/mermaid/security/advisories/GHSA-xcj9-5m2h-648r",
+  "summary": "Improper sanitization of `classDefs` in diagrams leads to CSS injection",
+  "severity": "medium",
+  "published_at": "2026-05-11T17:37:06Z",
+  "updated_at": "2026-05-11T17:37:06Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": " mermaid"
+    },
+    "vulnerable_version_range": ">= 11.0.0-alpha.1, <= 11.14.0",
+    "patched_versions": "11.15.0"
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": " mermaid"
+    },
+    "vulnerable_version_range": "<= 10.9.5",
+    "patched_versions": "10.9.6"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-8gwm-58g9-j8pw",
+  "cve_id": "CVE-2025-54880",
+  "html_url": "https://github.com/mermaid-js/mermaid/security/advisories/GHSA-8gwm-58g9-j8pw",
+  "summary": "Improper sanitization of architecture diagram iconText leads to XSS",
+  "severity": "critical",
+  "published_at": "2025-08-19T15:03:40Z",
+  "updated_at": "2025-08-20T11:11:21Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": ">=11.1.0, <=11.9.0",
+    "patched_versions": "11.10.0"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-7rqq-prvp-x9jh",
+  "cve_id": "CVE-2025-54881",
+  "html_url": "https://github.com/mermaid-js/mermaid/security/advisories/GHSA-7rqq-prvp-x9jh",
+  "summary": "Improper sanitization of sequence diagram labels leads to XSS",
+  "severity": "critical",
+  "published_at": "2025-08-19T15:03:33Z",
+  "updated_at": "2025-08-19T15:03:33Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": ">= 11.0.0-alpha.1, < 11.10.0",
+    "patched_versions": "11.10.0"
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": ">= 10.9.0-rc.1, < 10.9.4",
+    "patched_versions": "10.9.4"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-m4gq-x24j-jpmf",
+  "cve_id": "CVE-2024-45801",
+  "html_url": "https://github.com/mermaid-js/mermaid/security/advisories/GHSA-m4gq-x24j-jpmf",
+  "summary": "Prototype pollution in bundled version of DOMPurify",
+  "severity": "high",
+  "published_at": "2024-10-22T09:35:18Z",
+  "updated_at": "2024-10-22T09:35:18Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": "<= 10.9.2",
+    "patched_versions": "10.9.3, 11.0.0"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-x3vm-38hw-55wf",
+  "cve_id": "CVE-2022-31108",
+  "html_url": "https://github.com/mermaid-js/mermaid/security/advisories/GHSA-x3vm-38hw-55wf",
+  "summary": "Possible inject arbitrary `CSS` into the generated graph affecting the container HTML",
+  "severity": "medium",
+  "published_at": "2022-06-28T18:10:40Z",
+  "updated_at": "2022-06-28T18:25:03Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": "8+",
+    "patched_versions": "9.1.2"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-p3rp-vmj9-gv6v",
+  "cve_id": "CVE-2021-43861",
+  "html_url": "https://github.com/mermaid-js/mermaid/security/advisories/GHSA-p3rp-vmj9-gv6v",
+  "summary": "Incorrect sanitisation function leads to `XSS`",
+  "severity": "high",
+  "published_at": "2021-12-29T10:31:45Z",
+  "updated_at": "2021-12-29T19:01:53Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "mermaid"
+    },
+    "vulnerable_version_range": "8.13.6",
+    "patched_versions": ""
+   }
+  ]
+ }
+]

@@ -1,0 +1,14 @@
+{
+ "name": "lz4",
+ "versions": {
+  "stable": "1.11.1",
+  "head": "HEAD",
+  "bottle": true
+ },
+ "revision": 0,
+ "dependencies": [],
+ "deprecated": false,
+ "disabled": false,
+ "deprecation_reason": null,
+ "disable_reason": null
+}

@@ -1,0 +1,17 @@
+{
+ "name": "freetds",
+ "versions": {
+  "stable": "1.6.5",
+  "head": "HEAD",
+  "bottle": true
+ },
+ "revision": 0,
+ "dependencies": [
+  "openssl@4",
+  "unixodbc"
+ ],
+ "deprecated": false,
+ "disabled": false,
+ "deprecation_reason": null,
+ "disable_reason": null
+}

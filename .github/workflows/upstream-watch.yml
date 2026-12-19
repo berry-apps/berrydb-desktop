@@ -1,0 +1,96 @@
+name: Upstream Watch
+
+# Weekly check of the security advisories and releases published by the
+# upstreams of what the app pins and ships, compared with the pins in this
+# repository. scripts/upstream-watch.py says what is read and why the upstream
+# repositories are read directly rather than only an advisory database.
+#
+# The report goes to the job summary only: nothing here opens an issue,
+# comments or writes to the repository. A run fails when an item needs review
+# or a source could not be read, and the failure is the notification. GitHub's
+# documentation for the schedule event
+# (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+# states that:
+#  - notifications for scheduled workflows go to the user who last modified
+#    the cron syntax in this file;
+#  - scheduled workflows run on the latest commit of the default branch only;
+#  - in a public repository they are disabled automatically after 60 days
+#    without repository activity, and have to be enabled again by hand;
+#  - the start of every hour is a high-load time, when scheduled runs can be
+#    delayed, which is why the minute below is not 0.
+#
+# On a pull request that touches the script, its configuration or a pinned
+# file, only the tests and an offline read of the pins run, so a pin change
+# that the watch cannot read (a new deploy/*-version.txt, a vendored Mermaid
+# file without its digest) fails there and not a week later.
+
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/upstream-watch.yml"
+      - "scripts/upstream-watch.py"
+      - "scripts/test_upstream_watch.py"
+      - "scripts/testdata/upstream-watch/**"
+      - "deploy/upstream-watch.json"
+      - "deploy/upstream-watch-acknowledged.json"
+      - "deploy/*-version.txt"
+      - "Package.resolved"
+      - "Packages/BerryUI/Sources/Resources/mermaid.min.js"
+      - "Packages/BerryStore/Sources/CSQLiteVec/include/sqlite-vec.h"
+
+# Read-only. Every permission not listed is none; security-events is listed
+# so that the intent is explicit: the watch uploads no code-scanning results.
+permissions:
+  contents: read
+  security-events: none
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: "Watch script tests and offline pin read"
+    # The same Ubuntu image as announce-release.yml, whose python3 (3.14) runs
+    # the standard-library-only script.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: "Checkout source"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Run the script tests on recorded responses"
+        run: python3 scripts/test_upstream_watch.py
+
+      - name: "Read the configuration, the acknowledgments and every pin"
+        run: python3 scripts/upstream-watch.py --offline
+
+  watch:
+    name: "Check upstream advisories and releases"
+    needs: test
+    if: github.event_name != 'pull_request' && github.repository == 'berry-apps/berrydb-desktop'
+    runs-on: ubuntu-26.04
+    # The OpenSSL CVE records are read one request each: 313 records took
+    # about 200 seconds from a workstation on 2026-12-20, so the whole run
+    # takes a few minutes, and retries with backoff can add more.
+    timeout-minutes: 20
+    steps:
+      - name: "Checkout source"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Compare upstreams with the pins"
+        # The token only raises the GitHub API rate limit: every repository
+        # read is public. The script sends it to api.github.com and nowhere
+        # else.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/upstream-watch.py --summary-file "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,17 @@
+{
+ "id": "GHSA-c4c3-pg64-4m4v",
+ "aliases": [
+  "CVE-2026-71438"
+ ],
+ "summary": "Mermaid configuration APIs allow prototype pollution",
+ "modified": "2026-09-10T03:51:13.780856724Z",
+ "database_specific": {
+  "nvd_published_at": null,
+  "cwe_ids": [
+   "CWE-1321"
+  ],
+  "severity": "LOW",
+  "github_reviewed": true,
+  "github_reviewed_at": "2026-08-06T19:59:10Z"
+ }
+}
