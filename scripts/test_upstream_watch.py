@@ -663,14 +663,16 @@ def affected(start, less_than=None, status="affected", **extra):
     return item
 
 
-def with_records(*records, listing=None):
+def with_records(*records, listing=None, names=None):
     """An opener whose OpenSSL record listing holds the recorded records plus
-    `records`, each served as a base64 blob the way the API answers."""
+    `records`, each served as a base64 blob the way the API answers, and
+    listed under its cveId or the matching entry of `names`."""
     entries = list(openssl_records()["listing"]) if listing is None else listing
     overrides = {}
     for i, record in enumerate(records):
         sha = f"{i + 1:040x}"
-        entries.append({"name": record["cveMetadata"]["cveId"] + ".json", "type": "file", "sha": sha})
+        name = names[i] if names else record["cveMetadata"]["cveId"]
+        entries.append({"name": name + ".json", "type": "file", "sha": sha})
         overrides[BLOBS + sha] = {"sha": sha, "encoding": "base64", "content": base64.b64encode(json.dumps(record).encode()).decode()}
     overrides[SECJSON] = entries
     return FakeOpener(overrides=overrides)
@@ -726,6 +728,47 @@ class CveRecordTests(TempCase):
         self.assertEqual(report.records[0][1:3], (1, 1))
         self.assertEqual(report.errors, [])
 
+    def test_a_listing_with_entries_that_are_not_records_is_an_error(self):
+        # A record moved into a subdirectory, or renamed, would otherwise
+        # never be read while the run still passed.
+        for entry in (
+            {"name": "2027", "type": "dir", "sha": "d" * 40},
+            {"name": "CVE-2027-0001", "type": "symlink", "sha": "d" * 40},
+            {"name": "CVE-2027-0001-v2.json", "type": "file", "sha": "d" * 40},
+            {"type": "file", "sha": "d" * 40},
+        ):
+            with self.subTest(entry=entry):
+                listing = list(openssl_records()["listing"]) + [entry]
+                opener = FakeOpener(overrides={SECJSON: listing})
+                report, _ = review_items(self.sandbox, opener)
+                self.assertTrue(any("CVE records" in e for e in report.errors), report.errors)
+                self.assertFalse([u for u in opener.urls() if u.startswith(BLOBS)])
+
+    def test_a_record_of_an_unexpected_shape_is_an_error(self):
+        listed = openssl_record("CVE-2026-99011", [affected("3.0.0", "3.0.9")])
+        listed["cveMetadata"] = [listed["cveMetadata"]]
+        metric = openssl_record("CVE-2026-99012", [affected("4.1.0", "4.1.2")])
+        metric["containers"]["cna"]["metrics"] = 7
+        descriptions = openssl_record("CVE-2026-99013", [affected("4.1.0", "4.1.2")])
+        del descriptions["containers"]["cna"]["title"]
+        descriptions["containers"]["cna"]["descriptions"] = 7
+        for record, name in ((listed, "CVE-2026-99011"), (metric, "CVE-2026-99012"), (descriptions, "CVE-2026-99013")):
+            with self.subTest(record=name):
+                result = run(self.sandbox, with_records(record, names=[name]))
+                self.assertEqual(result.code, 2, result.stderr)
+                self.assertIn("Could not check", result.summary)
+                self.assertIn(f"{name}.json", result.summary)
+                # The other sources are still reported.
+                self.assertIn("GHSA-vw5f-647m-rgx5", result.summary)
+
+    def test_a_severity_of_an_unexpected_shape_is_left_out(self):
+        record = openssl_record("CVE-2026-99014", [affected("4.1.0", "4.1.2")])
+        record["containers"]["cna"]["metrics"] = [{"format": "other", "other": "Low"}, {"other": {"content": ["High"]}}, "Medium"]
+        report, items = review_items(self.sandbox, with_records(record))
+        self.assertEqual(items.get("CVE-2026-99014"), "openssl/openssl baseline 4.1.1")
+        self.assertIsNone(next(f.severity for f in report.findings if f.id == "CVE-2026-99014"))
+        self.assertEqual(report.errors, [])
+
     def test_a_listing_that_may_be_cut_short_is_an_error(self):
         listing = [{"name": f"CVE-2026-{n:05d}.json", "type": "file", "sha": f"{n:040x}"} for n in range(1000)]
         report, _ = review_items(self.sandbox, FakeOpener(overrides={SECJSON: listing}))
@@ -759,6 +802,12 @@ class CveRecordTests(TempCase):
             ([affected("fips-1.1.1", "fips-1.1.2")], False),
             ([{"version": "fips-1.1.1", "status": "affected"}], False),
             ([affected("fips-1.1.1", "4.2.0")], None),
+            # Any other prefix is not known to be a separate numbering.
+            ([affected("openssl-4.1.0", "openssl-4.1.2")], None),
+            ([{"version": "openssl-4.1.1", "status": "affected"}], None),
+            # A range of unknown status that covers the version is not
+            # settled by defaultStatus.
+            ([affected("4.1.0", "4.1.2", status="unknown")], None),
             # An unaffected range covering the version decides it.
             ([affected("4.0.0", "4.2.0", status="unaffected")], False),
         ]

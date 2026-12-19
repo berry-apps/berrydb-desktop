@@ -301,9 +301,19 @@ def advisory_affects(vulnerabilities: Sequence, version: Version, includes: Opti
 # reading the letters.
 _LETTERED = re.compile(r"^(\d+(?:\.\d+)*)[a-z]{1,2}$")
 # A version in a separate numbering, such as fips-1.1.1 for the OpenSSL FIPS
-# Object Module in CVE-2007-5502.
+# Object Module in CVE-2007-5502. Only the prefixes listed are known to be a
+# different product's numbering; any other prefix, "openssl-4.1.0" say, may
+# well name the product judged, so its entry is not read.
 _SCHEME = re.compile(r"^([a-z]+)-\d")
+_OTHER_SCHEMES = {"fips"}
 _RECORD_ID = re.compile(r"^CVE-\d{4}-\d{4,}$")
+# Files beside the records that are known not to be records.
+_NOT_RECORDS = {"statements.json"}
+
+
+def _other_scheme(text) -> Optional[str]:
+    match = _SCHEME.match(text) if isinstance(text, str) else None
+    return match.group(1) if match and match.group(1) in _OTHER_SCHEMES else None
 
 
 def _record_compare(op: str, text, version: Version) -> Optional[bool]:
@@ -336,18 +346,18 @@ def _record_range_contains(item: dict, version: Version) -> Optional[bool]:
     elif "lessThanOrEqual" in item:
         upper = ("<=", item["lessThanOrEqual"])
     else:
-        return False if _SCHEME.match(start) else _record_compare("=", start, version)
+        return False if _other_scheme(start) else _record_compare("=", start, version)
     if not isinstance(upper[1], str):
         return None
     if upper[1] == "*":
         upper = None
-    scheme = _SCHEME.match(start)
+    scheme = _other_scheme(start)
     if scheme:
         # A plain version, which is all parse_version accepts, is not a
         # member of another product line's numbering, provided the range
         # stays inside that numbering.
-        end = _SCHEME.match(upper[1]) if upper else scheme
-        return False if end and end.group(1) == scheme.group(1) else None
+        end = _other_scheme(upper[1]) if upper else scheme
+        return False if end == scheme else None
     verdicts = [_record_compare(">=", start, version)]
     if upper is not None:
         verdicts.append(_record_compare(upper[0], upper[1], version))
@@ -1028,7 +1038,9 @@ def _record_severity(cna: dict) -> Optional[str]:
     """OpenSSL states its own severity (Low to Critical) as a metric of
     format "other"; older records say "unknown"."""
     for metric in cna.get("metrics") or []:
-        text = (((metric or {}).get("other") or {}).get("content") or {}).get("text") if isinstance(metric, dict) else None
+        text = metric
+        for key in ("other", "content", "text"):
+            text = text.get(key) if isinstance(text, dict) else None
         if isinstance(text, str) and text.strip() and text.strip().lower() != "unknown":
             return text.strip().lower()
     return None
@@ -1050,12 +1062,24 @@ def _cve_records(source, pin: Optional[Pin], client: Client, report: Report, tag
     # https://docs.github.com/en/rest/repos/contents#get-repository-content
     if len(listing) >= MAX_RECORDS:
         raise FetchError(f"{path} lists {len(listing)} entries, so the listing may be cut short")
-    read = outside = 0
+    # Every entry is accounted for before any record is read. A record moved
+    # into a subdirectory or renamed would otherwise never be judged, and the
+    # run would still pass on the records left where they were.
+    records = []
     for entry in listing:
         name = entry.get("name") if isinstance(entry, dict) else None
-        if not (isinstance(name, str) and name.endswith(".json") and _RECORD_ID.match(name[:-5])):
+        if not isinstance(name, str):
+            raise FetchError(f"{path} lists an entry without a name")
+        if entry.get("type") != "file":
+            raise FetchError(f"{path}/{name} is not a file, so records may have moved out of {path}")
+        if not name.endswith(".json") or name in _NOT_RECORDS:
             continue
-        sha = entry.get("sha")
+        if not _RECORD_ID.match(name[:-5]):
+            raise FetchError(f"{path}/{name} is named neither as a CVE record nor as a known other file")
+        records.append((name, entry.get("sha")))
+
+    read = outside = 0
+    for name, sha in records:
         if not (isinstance(sha, str) and _BLOB_SHA.match(sha)):
             raise FetchError(f"{name} has no usable blob sha")
         blob = client.json(f"{GITHUB_API}/repos/{repo}/git/blobs/{sha}")
@@ -1063,30 +1087,37 @@ def _cve_records(source, pin: Optional[Pin], client: Client, report: Report, tag
             record = json.loads(base64.b64decode(blob["content"], validate=False))
         except (KeyError, TypeError, ValueError):
             raise FetchError(f"{name} is not a base64 JSON blob") from None
-        metadata = record.get("cveMetadata") if isinstance(record, dict) else None
-        cve = _item_id((metadata or {}).get("cveId"))
-        if not (cve and _RECORD_ID.match(cve)):
-            raise FetchError(f"{name} has no usable cveId")
-        if metadata.get("state") == "REJECTED":
-            continue
-        read += 1
-        containers = record.get("containers")
-        cna = containers.get("cna") if isinstance(containers, dict) else None
-        cna = cna if isinstance(cna, dict) else {}
-        verdict = record_affects(record, product, version)
-        if verdict is False:
-            outside += 1
-            continue
-        why = (
-            f"the record lists {version} as affected" if verdict
-            else f"the record's affected versions for {product} cannot be read, so they are not assumed to exclude {version}"
-        )
-        report.add(Finding(
-            id=cve, pin=label, title=_record_title(cna), why=why, status=REVIEW,
-            url=_safe_url(f"https://github.com/{repo}/blob/HEAD/{path}/{name}"),
-            severity=_record_severity(cna),
-            sources={f"{repo} CVE records"},
-        ))
+        try:
+            metadata = record.get("cveMetadata") if isinstance(record, dict) else None
+            cve = _item_id(metadata.get("cveId")) if isinstance(metadata, dict) else None
+            if not (cve and _RECORD_ID.match(cve)):
+                raise FetchError(f"{name} has no usable cveId")
+            if metadata.get("state") == "REJECTED":
+                continue
+            read += 1
+            containers = record.get("containers")
+            cna = containers.get("cna") if isinstance(containers, dict) else None
+            cna = cna if isinstance(cna, dict) else {}
+            verdict = record_affects(record, product, version)
+            if verdict is False:
+                outside += 1
+                continue
+            why = (
+                f"the record lists {version} as affected" if verdict
+                else f"the record's affected versions for {product} cannot be read, so they are not assumed to exclude {version}"
+            )
+            finding = Finding(
+                id=cve, pin=label, title=_record_title(cna), why=why, status=REVIEW,
+                url=_safe_url(f"https://github.com/{repo}/blob/HEAD/{path}/{name}"),
+                severity=_record_severity(cna),
+                sources={f"{repo} CVE records"},
+            )
+        except (AttributeError, TypeError, KeyError):
+            # The records are third-party JSON: a shape not read above is
+            # reported as a source that could not be checked, not a crash
+            # that would lose every other source's result.
+            raise FetchError(f"{name} has an unexpected shape") from None
+        report.add(finding)
     if read == 0:
         raise FetchError(f"{path} holds no published CVE record")
     report.records.append((f"{product} CVE records in {repo}", read, outside, label))
