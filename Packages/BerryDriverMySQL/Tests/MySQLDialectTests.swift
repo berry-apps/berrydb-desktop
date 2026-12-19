@@ -1,4 +1,5 @@
 import BerryDriverKit
+import Foundation
 import Testing
 
 @testable import BerryDriverMySQL
@@ -40,17 +41,17 @@ struct MySQLDialectTests {
         (#"x\"#, "_utf8mb4 X'785c'"),
         (#"a\'b"#, "_utf8mb4 X'615c2762'"),
         (#"a\b"#, "_utf8mb4 X'615c62'"),
-        ("é\\", "_utf8mb4 X'c3a95c'"),
+        ("\u{00E9}\\", "_utf8mb4 X'c3a95c'"),
         ("\\\u{0301}", "_utf8mb4 X'5ccc81'"),
     ])
-    func textWithBackslashIsWrittenAsUTF8Hex(text: String, expected: String) {
-        #expect(dialect.literal(.text(text)) == expected)
-        #expect(dialect.stringLiteral(text) == expected)
-        #expect(!expected.contains("\\"))
+    func textWithBackslashIsWrittenAsUTF8Hex(_ value: (text: String, expected: String)) {
+        #expect(dialect.literal(.text(value.text)) == value.expected)
+        #expect(dialect.stringLiteral(value.text) == value.expected)
+        #expect(!value.expected.contains("\\"))
     }
 
-    /// JSON escapes a quote with a backslash, and a JSON column refuses a
-    /// binary string, so the introducer must be there.
+    /// JSON escapes a quote with a backslash, so a JSON value takes the same
+    /// form, introducer included: without it the literal is a binary string.
     @Test func jsonWithBackslashIsAUTF8MB4String() {
         #expect(dialect.literal(.json(#"{"a":"x\"y"}"#)) == "_utf8mb4 X'7b2261223a22785c2279227d'")
         #expect(dialect.literal(.json(#"{"a":1}"#)) == #"'{"a":1}'"#)

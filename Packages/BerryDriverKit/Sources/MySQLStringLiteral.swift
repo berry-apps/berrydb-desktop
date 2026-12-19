@@ -14,14 +14,15 @@
 /// then keeps. Text with a backslash is therefore written as a hexadecimal
 /// literal of its UTF-8 bytes with a `_utf8mb4` introducer, which holds no
 /// backslash and no quote to escape. Without the introducer a hexadecimal
-/// literal is a binary string, which a JSON column refuses and which compares
-/// bytewise; with it the value is a utf8mb4 character string, coerced like
-/// any other literal (MySQL:
-/// https://dev.mysql.com/doc/refman/8.4/en/hexadecimal-literals.html and
-/// https://dev.mysql.com/doc/refman/8.4/en/charset-collation-coercibility.html;
+/// literal is a binary string, not text in a character set; with it the
+/// value is a utf8mb4 character string (MySQL:
+/// https://dev.mysql.com/doc/refman/8.4/en/hexadecimal-literals.html;
 /// MariaDB lists `_utf8mb3 X'61'` as "a character string literal with an
 /// introducer with hex notation" at
-/// https://mariadb.com/kb/en/setting-character-sets-and-collations/).
+/// https://mariadb.com/kb/en/setting-character-sets-and-collations/). The
+/// server-backed `MySQLBackslashWritePathTests` check that it fills a JSON
+/// column and matches a `utf8mb4_bin` and a `latin1` column the way a
+/// quoted literal does, under both modes.
 ///
 /// Text without a backslash keeps the readable `'…'` form with `'` doubled,
 /// which reads the same in every mode. Both forms are built from UTF-8 bytes,

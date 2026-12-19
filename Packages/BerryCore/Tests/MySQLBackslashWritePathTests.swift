@@ -23,7 +23,8 @@ import Testing
 /// without NO_BACKSLASH_ESCAPES whatever the session's mode.
 /// `MySQLDialect.stringLiteral` writes a value with a backslash as a
 /// hexadecimal utf8mb4 literal instead; every path must store the bytes it
-/// was given, in both modes.
+/// was given, in both modes, and the literal must compare and fill a JSON
+/// column the way a quoted one does.
 ///
 /// Values are read back with `HEX(v)`, which carries no literal of its own,
 /// so the read does not depend on how a literal is escaped.
@@ -124,6 +125,63 @@ struct MySQLBackslashWritePathTests {
         } catch {
             failure = error
         }
+        await fixture.close()
+        if let failure { throw failure }
+    }
+
+    /// Grid updates and deletes, the filter builder and the foreign key
+    /// lookup compare a column with the dialect's literal rather than store
+    /// it. The hexadecimal form must match like a quoted literal against a
+    /// column of another collation and of another character set, and a JSON
+    /// column must take it as text.
+    @Test(arguments: TestServer.mysqlFamily, Mode.allCases)
+    func literalComparesAndFillsJSONLikeAQuotedString(server: TestServer, mode: Mode) async throws {
+        let fixture = try await fixture(server, mode)
+        let dialect = fixture.session.dialect
+        let table = fixture.table + "_cmp"
+        var failure: (any Error)?
+        do {
+            _ = try await MySQLBackslash.rows(
+                """
+                CREATE TABLE `\(table)` (
+                    id INT PRIMARY KEY,
+                    b VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+                    l VARCHAR(100) CHARACTER SET latin1,
+                    j JSON
+                )
+                """,
+                on: fixture.session
+            )
+            for (index, value) in Self.values.enumerated() {
+                let hex = MySQLBackslash.hex(value)
+                _ = try await MySQLBackslash.rows(
+                    """
+                    INSERT INTO `\(table)` (id, b, l) VALUES
+                    (\(index + 1), CONVERT(X'\(hex)' USING utf8mb4), CONVERT(X'\(hex)' USING latin1))
+                    """,
+                    on: fixture.session
+                )
+                let literal = dialect.literal(.text(value))
+                let matches = try await MySQLBackslash.rows(
+                    "SELECT COUNT(*) FROM `\(table)` WHERE id = \(index + 1) AND b = \(literal) AND l = \(literal)",
+                    on: fixture.session
+                )
+                #expect(matches.first?.first?.displayString == "1", "\(server.label) \(mode): \(literal) for \(value)")
+            }
+
+            // `{"a":"x\"y\\z"}`: the value of `a` is x"y\z.
+            let json = #"{"a":"x\"y\\z"}"#
+            _ = try await MySQLBackslash.rows(
+                "INSERT INTO `\(table)` (id, j) VALUES (100, \(dialect.literal(.json(json))))", on: fixture.session
+            )
+            let member = try await MySQLBackslash.rows(
+                "SELECT HEX(JSON_UNQUOTE(JSON_EXTRACT(j, '$.a'))) FROM `\(table)` WHERE id = 100", on: fixture.session
+            )
+            #expect(member.first?.first?.displayString == MySQLBackslash.hex(#"x"y\z"#), "\(server.label) \(mode)")
+        } catch {
+            failure = error
+        }
+        _ = try? await MySQLBackslash.rows("DROP TABLE IF EXISTS `\(table)`", on: fixture.session)
         await fixture.close()
         if let failure { throw failure }
     }
