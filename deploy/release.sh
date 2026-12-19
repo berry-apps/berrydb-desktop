@@ -44,7 +44,9 @@ BERRYDB_HELPER_INFO_PLIST="$(scripts/stamp-helper-info-plist.sh "$VERSION" "$BUI
 export BERRYDB_HELPER_INFO_PLIST
 
 echo "▸ Building release binary…"
-swift build -c release
+# Only the versions Package.resolved pins; a manifest that no longer matches
+# them fails the build instead of resolving afresh.
+swift build -c release --force-resolved-versions
 
 echo "▸ Packaging ${APP} (v${VERSION})…"
 BERRYDB_VERSION="$VERSION" BERRYDB_BUILD="$BUILD" \
@@ -55,7 +57,7 @@ BERRYDB_VERSION="$VERSION" BERRYDB_BUILD="$BUILD" \
 verify_helper_version "$APP" "$VERSION"
 
 # Embed Sparkle; deploy/sign.sh signs it with the rest of the bundle.
-FW="$(swift build -c release --show-bin-path)/Sparkle.framework"
+FW="$(swift build -c release --force-resolved-versions --show-bin-path)/Sparkle.framework"
 if [ -d "$FW" ]; then
   echo "▸ Embedding Sparkle.framework…"
   mkdir -p "$APP/Contents/Frameworks"

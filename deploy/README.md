@@ -32,13 +32,15 @@ linked against Sparkle:
 
 ```sh
 export BERRYDB_APP_STORE=1 BERRYDB_BUILD_DIR=.build-app-store
-swift build -c debug --scratch-path "$BERRYDB_BUILD_DIR"
+swift build -c debug --scratch-path "$BERRYDB_BUILD_DIR" --force-resolved-versions
 sh scripts/make_app.sh debug
 sh scripts/check-app-store-bundle.sh dist/BerryDB.app
 ```
 
-An App Store build rewrites `Package.resolved` (it drops the Sparkle pin).
-Do not commit that change; run `git checkout Package.resolved` afterwards.
+With `--force-resolved-versions` the build uses the pins in `Package.resolved`
+and leaves the file alone. Without it, an App Store build rewrites
+`Package.resolved` without the Sparkle pin; do not commit that change, run
+`git checkout Package.resolved` afterwards.
 
 `make_app.sh` refuses a set `SU_PUBLIC_ED_KEY` in this mode and runs
 `check-app-store-bundle.sh` on the finished bundle. That check fails on an embedded `Sparkle.framework`, any `SU*`
@@ -105,7 +107,7 @@ A TestFlight upload starts from a `v*` tag push, or from a manual run on `main` 
 
 The workflow looks up the two identity names in the imported keychain by certificate type, so they follow the certificates in the secrets. The Info.plist does not set `ITSAppUsesNonExemptEncryption`; the export compliance questions are answered in App Store Connect for the first build. Review submission stays a manual step in App Store Connect.
 
-Running `deploy/app-store.sh` by hand needs the identities in the login keychain and the variables above in the environment. It does not read `deploy/.env`, which holds the Sparkle key it refuses. The build rewrites `Package.resolved` without the Sparkle pin; run `git checkout Package.resolved` afterwards. Its tests run with `deploy/test-app-store.sh` and stub every build and Apple tool.
+Running `deploy/app-store.sh` by hand needs the identities in the login keychain and the variables above in the environment. It does not read `deploy/.env`, which holds the Sparkle key it refuses. It builds with `--force-resolved-versions`, so it uses the pins in `Package.resolved` and leaves the file unchanged. Its tests run with `deploy/test-app-store.sh` and stub every build and Apple tool.
 
 **Fallback — releasing by hand.** Still supported and unchanged, for when Actions is unavailable:
 
