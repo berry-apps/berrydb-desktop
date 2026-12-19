@@ -9,7 +9,9 @@
 # shipped binary:
 #   - Homebrew's freetds formula, whose bottle is the libsybdb the app embeds,
 #     must build this version from the same freetds.org URL with the same
-#     digest (`brew info --json=v2 freetds`);
+#     digest (`brew info --json=v2 freetds`), and apply no patch to it: a
+#     patched bottle's complete source would be the tarball plus the patch.
+#     The formula revision is printed into the log;
 #   - the downloaded file must have the pinned digest and be a bzip2 tar.
 # The file is written under a temporary name and renamed only after both, so a
 # refused download never sits in the release directory.
@@ -54,6 +56,22 @@ print(formula["versions"]["stable"], stable["url"], stable["checksum"])
 ')" || fail "cannot parse Homebrew's freetds formula"
 [ "$BREW" = "$VERSION $URL $PINNED" ] \
     || fail "Homebrew's freetds formula builds '$BREW', not '$VERSION $URL $PINNED'; the shipped libsybdb would not come from the source this release publishes"
+# `patches` lists patches fetched from a URL or inline; `local_patch_checksums`
+# those kept in Homebrew's own repository. Both must be present and empty.
+PATCHES="$(printf '%s' "$FORMULA" | python3 -I -c '
+import json, sys
+formula = json.load(sys.stdin)["formulae"][0]
+if "patches" not in formula or "local_patch_checksums" not in formula:
+    print("unknown: the formula description has no patches or local_patch_checksums field")
+elif formula["patches"] or formula["local_patch_checksums"]:
+    print(json.dumps({"patches": formula["patches"], "local_patch_checksums": formula["local_patch_checksums"]}))
+')" || fail "cannot parse Homebrew's freetds formula"
+[ -z "$PATCHES" ] \
+    || fail "Homebrew's freetds formula patches the source ($PATCHES); the tarball alone would not be the complete source of the shipped libsybdb, so the patches must be published with it"
+REVISION="$(printf '%s' "$FORMULA" | python3 -I -c '
+import json, sys
+print(json.load(sys.stdin)["formulae"][0].get("revision", "unknown"))
+')" || fail "cannot parse Homebrew's freetds formula"
 
 PARTIAL="$DEST/$TARBALL.partial"
 trap 'rm -f "$PARTIAL"' EXIT
@@ -64,4 +82,4 @@ ACTUAL="$(shasum -a 256 "$PARTIAL" | awk '{print $1}')"
     || fail "$TARBALL from $URL has SHA-256 $ACTUAL, not the pinned $PINNED"
 tar -tjf "$PARTIAL" >/dev/null 2>&1 || fail "$TARBALL is not a bzip2 tar archive"
 mv "$PARTIAL" "$DEST/$TARBALL"
-echo "fetched $TARBALL ($(du -h "$DEST/$TARBALL" | cut -f1)), SHA-256 $ACTUAL, the pinned digest and the one Homebrew's formula builds"
+echo "fetched $TARBALL ($(du -h "$DEST/$TARBALL" | cut -f1)), SHA-256 $ACTUAL, the pinned digest and the one Homebrew's formula builds (formula revision $REVISION, no patches)"

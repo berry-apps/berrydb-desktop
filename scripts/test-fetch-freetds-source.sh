@@ -56,8 +56,16 @@ STUB
 #!/bin/bash
 echo "brew $*" >> "$CALLS"
 [ "$*" = "info --json=v2 freetds" ] || exit 1
-printf '{"formulae":[{"name":"freetds","versions":{"stable":"%s"},"urls":{"stable":{"url":"%s","checksum":"%s"}}}],"casks":[]}\n' \
-  "$FAKE_BREW_VERSION" "$FAKE_BREW_URL" "$FAKE_BREW_SHA"
+if [ -n "${FAKE_BREW_NO_PATCH_KEYS:-}" ]; then
+  extra=""
+else
+  patches="${FAKE_BREW_PATCHES:-[]}"
+  local_patches="${FAKE_BREW_LOCAL_PATCHES:-}"
+  [ -n "$local_patches" ] || local_patches='{}'
+  extra=",\"patches\":$patches,\"local_patch_checksums\":$local_patches"
+fi
+printf '{"formulae":[{"name":"freetds","versions":{"stable":"%s"},"urls":{"stable":{"url":"%s","checksum":"%s"}},"revision":%s%s}],"casks":[]}\n' \
+  "$FAKE_BREW_VERSION" "$FAKE_BREW_URL" "$FAKE_BREW_SHA" "${FAKE_BREW_REVISION:-0}" "$extra"
 STUB
     chmod +x "$dir/bin/curl" "$dir/bin/brew"
 }
@@ -155,6 +163,26 @@ expect_refused "a Homebrew formula of another version is refused" "$D" "9.9.8"
 D="$TMP/brewurl"; make_sandbox "$D"
 run_fetch "$D" FAKE_BREW_URL="https://mirror.example.org/$TARBALL"
 expect_refused "a Homebrew formula built from another URL is refused" "$D" "mirror.example.org"
+
+# Homebrew builds the bottle from the tarball plus any patches the formula
+# applies; the published tarball alone would then not be the complete source.
+D="$TMP/patched"; make_sandbox "$D"
+run_fetch "$D" FAKE_BREW_PATCHES='[{"strip":"p1","url":"https://example.org/fix.diff","sha256":"00"}]'
+expect_refused "a Homebrew formula that patches the source is refused" "$D" "patch"
+
+D="$TMP/localpatch"; make_sandbox "$D"
+run_fetch "$D" FAKE_BREW_LOCAL_PATCHES='{"Patches/freetds/fix.diff":"00"}'
+expect_refused "a Homebrew formula with a patch kept in Homebrew is refused" "$D" "patch"
+
+D="$TMP/nopatchkeys"; make_sandbox "$D"
+run_fetch "$D" FAKE_BREW_NO_PATCH_KEYS=1
+expect_refused "a formula description that does not say whether it patches is refused" "$D" "patches"
+
+D="$TMP/revision"; make_sandbox "$D"
+run_fetch "$D" FAKE_BREW_REVISION=3
+[ "$CODE" -eq 0 ] && [[ "$OUT" == *"revision 3"* ]] \
+    && pass "the formula revision is recorded in the log" \
+    || fail "the formula revision is recorded in the log" "exit=$CODE out: $OUT"
 
 D="$TMP/curlfail"; make_sandbox "$D"
 run_fetch "$D" FAKE_CURL_FAIL=1
