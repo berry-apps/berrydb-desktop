@@ -16,6 +16,13 @@
 #   BERRYDB_TEST_LIBSQL=127.0.0.1:18080
 #   BERRYDB_TEST_TLS_SSH and BERRYDB_TEST_TLS_CA, see tls-tunnel/compose.yml
 #
+# and, for the public-key SSH bastions (profile `ssh`), with an empty
+# password field because they accept only the test key fixtures:
+#
+#   BERRYDB_TEST_SSH_KEYS=127.0.0.1:22239:berry:
+#   BERRYDB_TEST_SSH_ECDSA_HOST=127.0.0.1:22249:berry:
+#   BERRYDB_TEST_SSH_RSA_HOST=127.0.0.1:22259:berry:
+#
 # and, for the newest release of each engine (profile `latest`):
 #
 #   BERRYDB_TEST_POSTGRES19=127.0.0.1:54339:berry:berrypass:berrydb_test
@@ -321,6 +328,87 @@ services:
     ports: ["127.0.0.1:18080:8080"]
     tmpfs:
       - /var/lib/sqld
+    networks:
+      - berry-test-net
+
+  # Bastions for public-key authentication. ssh-keys/provision.sh installs
+  # the fixed host keys of ssh-keys/ each one names (see ssh-keys/README.md),
+  # so every run sees the same host key fingerprints, and authorizes the
+  # public keys of the BerryTunnel key fixtures mounted at /client-keys.
+  # Password login is off, and no Docker mod is loaded: the entrypoint
+  # enables TCP forwarding itself, so start-up downloads nothing. Each suite
+  # needs only its own bastion: it tunnels to that bastion's sshd by service
+  # name. The image is the one of `sshd`.
+  ssh-keys:
+    # Offers the fixed ed25519, ECDSA P-256 and RSA host keys: the three
+    # types `ssh-keygen -A` makes in this image (OpenSSH 10.3p1), which the
+    # image's init script runs on a first start without host keys. The suite
+    # checks which one the client picks, so a client that came to prefer RSA
+    # or ECDSA would fail it instead of recording another fingerprint for
+    # every server it has already recorded.
+    image: lscr.io/linuxserver/openssh-server:latest@sha256:8cdd15198d23b44b2d5f2c229927f02f02a4cdce2e11cb430d0ef406160fb210
+    profiles: [ssh]
+    ports: ["127.0.0.1:22239:2222"]
+    environment:
+      USER_NAME: berry
+      PASSWORD_ACCESS: "false"
+    entrypoint: ["sh", "/fixtures/provision.sh", "ed25519", "ecdsa", "rsa"]
+    volumes:
+      - ./ssh-keys:/fixtures:ro
+      - ../../Packages/BerryTunnel/Tests/Fixtures:/client-keys:ro
+    tmpfs:
+      - /config
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "2222"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - berry-test-net
+
+  ssh-ecdsa-host:
+    # Offers only the ECDSA P-256 host key of `ssh-keys`, so a handshake
+    # records its fingerprint.
+    image: lscr.io/linuxserver/openssh-server:latest@sha256:8cdd15198d23b44b2d5f2c229927f02f02a4cdce2e11cb430d0ef406160fb210
+    profiles: [ssh]
+    ports: ["127.0.0.1:22249:2222"]
+    environment:
+      USER_NAME: berry
+      PASSWORD_ACCESS: "false"
+    entrypoint: ["sh", "/fixtures/provision.sh", "ecdsa"]
+    volumes:
+      - ./ssh-keys:/fixtures:ro
+      - ../../Packages/BerryTunnel/Tests/Fixtures:/client-keys:ro
+    tmpfs:
+      - /config
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "2222"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - berry-test-net
+
+  ssh-rsa-host:
+    # Offers only the fixed RSA host key, so the suite records how the tunnel
+    # handles a server with no ed25519 or ECDSA host key.
+    image: lscr.io/linuxserver/openssh-server:latest@sha256:8cdd15198d23b44b2d5f2c229927f02f02a4cdce2e11cb430d0ef406160fb210
+    profiles: [ssh]
+    ports: ["127.0.0.1:22259:2222"]
+    environment:
+      USER_NAME: berry
+      PASSWORD_ACCESS: "false"
+    entrypoint: ["sh", "/fixtures/provision.sh", "rsa"]
+    volumes:
+      - ./ssh-keys:/fixtures:ro
+      - ../../Packages/BerryTunnel/Tests/Fixtures:/client-keys:ro
+    tmpfs:
+      - /config
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "2222"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     networks:
       - berry-test-net
 

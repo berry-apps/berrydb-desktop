@@ -46,7 +46,7 @@ MIN_FREE_MIB="${BERRYDB_DOCKER_TEST_MIN_FREE_MIB:-10240}"
 # newest release of each engine. Exported once, so `down` sees them too:
 # without the profile it would leave those containers running
 # (https://docs.docker.com/compose/how-tos/profiles/).
-export COMPOSE_PROFILES=mariadb,kv,libsql,latest
+export COMPOSE_PROFILES=mariadb,kv,libsql,ssh,latest
 
 # Service, variable, value. A service may export more than one variable; a
 # service with none (the TLS servers behind the bastion) is absent.
@@ -64,6 +64,9 @@ valkey92 BERRYDB_TEST_REDIS 127.0.0.1:63799
 sqld BERRYDB_TEST_LIBSQL 127.0.0.1:18080
 tls-bastion BERRYDB_TEST_TLS_SSH 127.0.0.1:27341:berry:berrypass
 tls-bastion BERRYDB_TEST_TLS_CA @CERTS@/ca.pem
+ssh-keys BERRYDB_TEST_SSH_KEYS 127.0.0.1:22239:berry:
+ssh-ecdsa-host BERRYDB_TEST_SSH_ECDSA_HOST 127.0.0.1:22249:berry:
+ssh-rsa-host BERRYDB_TEST_SSH_RSA_HOST 127.0.0.1:22259:berry:
 postgres19 BERRYDB_TEST_POSTGRES19 127.0.0.1:54339:berry:berrypass:berrydb_test
 mysql97 BERRYDB_TEST_MYSQL97 127.0.0.1:33089:root:berrypass:berrydb_test
 mysql2610 BERRYDB_TEST_MYSQL2610 127.0.0.1:33099:root:berrypass:berrydb_test
@@ -139,8 +142,11 @@ SQL Server session smoke
 SQL Server statement reproduction
 SQL Server Unicode through FreeTDS
 SSH key login
+SSH server with only an ECDSA host key
+SSH server with only an RSA host key
 SSH tunnel
 SSH tunnel byte probe
+SSH tunnel public-key auth
 Statistics on MySQL
 Statistics on Postgres
 TLS through an SSH tunnel
@@ -436,6 +442,8 @@ version_of() {
             compose exec -T "$1" sh -c 'valkey-cli --tls --cacert /certs/ca.pem --sni valkey -h valkey INFO server 2>/dev/null || valkey-cli INFO server' | grep '^valkey_version' ;;
         sqld)
             compose exec -T sqld /bin/sqld --version ;;
+        sshd|tls-bastion|ssh-keys|ssh-ecdsa-host|ssh-rsa-host)
+            compose exec -T "$1" ssh -V ;;
         *)
             return 1 ;;
     esac
