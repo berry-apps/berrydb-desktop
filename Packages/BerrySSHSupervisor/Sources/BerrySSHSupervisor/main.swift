@@ -177,11 +177,14 @@ private final class Supervisor {
         buffer.deallocate()
     }
 
-    func start(_ path: String, _ arguments: [String], environment: [String: String], stdin: Spawn.Stream) -> pid_t {
+    func start(
+        _ path: String, _ arguments: [String], environment: [String: String], stdin: Spawn.Stream,
+        stderr: Spawn.Stream = .inherit
+    ) -> pid_t {
         do {
             let pid = try Spawn.start(
                 path, arguments: arguments, environment: environment, stdin: stdin, stdout: .devNull,
-                stderr: .inherit, newSession: false)
+                stderr: stderr, newSession: false)
             _ = watchExit(of: pid)
             return pid
         } catch {
@@ -192,12 +195,15 @@ private final class Supervisor {
 
     /// ssh-agent in the foreground (`-D`), so it stays this process's
     /// child. Its socket is in the app's container; ssh-agent removes it
-    /// when it ends on a signal, and `finish` removes it in any case.
+    /// when it ends on a signal, and `finish` removes it in any case. Its
+    /// standard error is dropped: the last line the app reads from a failed
+    /// connect must be ssh's, not the agent's "exiting on signal 15" as
+    /// `finish` stops it, and an agent that cannot start is reported below.
     func startAgent() {
         unlink(options.agentSocketPath)
         let pid = start(
             options.sshAgentPath, ["ssh-agent", "-D", "-a", options.agentSocketPath], environment: environment,
-            stdin: .devNull)
+            stdin: .devNull, stderr: .devNull)
         children.agent = pid
         report(.init(role: .agent, pid: pid))
 
