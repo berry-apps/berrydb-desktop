@@ -305,7 +305,7 @@ struct SupervisorLifecycleTests {
         #expect(try supervisor.waitForExit() == SupervisorExit.setupFailed)
         #expect(supervisor.stderr.contains("ssh-add could not load the key"))
         let agent = try #require(
-            supervisor.stdout.split(separator: "\n").compactMap(ChildReport.init(line:)).first)
+            supervisor.stdout.split(separator: "\n").compactMap(ChildReport.init(line:)).first { $0.role == .agent })
         #expect(!isAlive(agent.pid))
         #expect(!FileManager.default.fileExists(atPath: sandbox.recorded.path))
     }

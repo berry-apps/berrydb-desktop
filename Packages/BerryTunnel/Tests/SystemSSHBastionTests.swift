@@ -160,7 +160,9 @@ struct SystemSSHRSABastionTests {
 
         var reports: [ChildReport] = []
         var text = ""
-        for _ in 0..<500 where reports.count < 2 {
+        // The supervisor reports its stopped group member, the agent and
+        // then ssh.
+        for _ in 0..<500 where !reports.contains(where: { $0.role == .ssh }) {
             text += String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
             reports = text.split(separator: "\n").compactMap(ChildReport.init(line:))
         }
