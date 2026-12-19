@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "description": "Where every third-party input of BerryDB comes from. scripts/check-dependency-sources.sh fails when Package.resolved, a Package.swift dependency or binary target, a workflow, deploy/requirements.txt or a vendored file names a source this file does not allow, or when this file lists something no longer used. An entry whose location is not its canonical upstream must carry an exception with the condition that removes it.",
+  "description": "Where every third-party input of BerryDB comes from. scripts/check-dependency-sources.sh fails when Package.resolved, a Package.swift dependency or binary target, a workflow, deploy/requirements.in or its lock deploy/requirements.txt, or a vendored file names a source this file does not allow, or when this file lists something no longer used. An entry whose location is not its canonical upstream must carry an exception with the condition that removes it.",
   "swift_packages": [
     {
       "identity": "bigint",
@@ -229,7 +229,49 @@
       "index": "https://pypi.org/simple",
       "upstream": "https://github.com/boto/boto3",
       "owner": "boto",
-      "pin": "Lower bound only, in deploy/requirements.txt. The release workflow installs the newest boto3 and its dependencies from PyPI."
+      "pin": "Exact version and the SHA-256 of each file PyPI publishes for it, in deploy/requirements.txt (pip-compile --generate-hashes from deploy/requirements.in). The release installs with pip install --require-hashes --only-binary=:all:."
+    },
+    {
+      "name": "botocore",
+      "index": "https://pypi.org/simple",
+      "upstream": "https://github.com/boto/botocore",
+      "owner": "boto",
+      "pin": "Exact version and the SHA-256 of each file PyPI publishes for it, in deploy/requirements.txt (pip-compile --generate-hashes from deploy/requirements.in). The release installs with pip install --require-hashes --only-binary=:all:."
+    },
+    {
+      "name": "jmespath",
+      "index": "https://pypi.org/simple",
+      "upstream": "https://github.com/jmespath/jmespath.py",
+      "owner": "jmespath",
+      "pin": "Exact version and the SHA-256 of each file PyPI publishes for it, in deploy/requirements.txt (pip-compile --generate-hashes from deploy/requirements.in). The release installs with pip install --require-hashes --only-binary=:all:."
+    },
+    {
+      "name": "python-dateutil",
+      "index": "https://pypi.org/simple",
+      "upstream": "https://github.com/dateutil/dateutil",
+      "owner": "dateutil",
+      "pin": "Exact version and the SHA-256 of each file PyPI publishes for it, in deploy/requirements.txt (pip-compile --generate-hashes from deploy/requirements.in). The release installs with pip install --require-hashes --only-binary=:all:."
+    },
+    {
+      "name": "s3transfer",
+      "index": "https://pypi.org/simple",
+      "upstream": "https://github.com/boto/s3transfer",
+      "owner": "boto",
+      "pin": "Exact version and the SHA-256 of each file PyPI publishes for it, in deploy/requirements.txt (pip-compile --generate-hashes from deploy/requirements.in). The release installs with pip install --require-hashes --only-binary=:all:."
+    },
+    {
+      "name": "tzdata",
+      "index": "https://pypi.org/simple",
+      "upstream": "https://github.com/python/tzdata",
+      "owner": "python",
+      "pin": "Exact version and the SHA-256 of each file PyPI publishes for it, in deploy/requirements.txt (pip-compile --generate-hashes from deploy/requirements.in). The release installs with pip install --require-hashes --only-binary=:all:."
+    },
+    {
+      "name": "urllib3",
+      "index": "https://pypi.org/simple",
+      "upstream": "https://github.com/urllib3/urllib3",
+      "owner": "urllib3",
+      "pin": "Exact version and the SHA-256 of each file PyPI publishes for it, in deploy/requirements.txt (pip-compile --generate-hashes from deploy/requirements.in). The release installs with pip install --require-hashes --only-binary=:all:."
     }
   ],
   "native": [

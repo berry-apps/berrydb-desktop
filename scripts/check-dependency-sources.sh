@@ -20,9 +20,10 @@
 #                        a trailing comment (the form Dependabot updates). Each
 #                        file is also parsed as YAML (with Ruby's Psych), and a
 #                        `uses` key in any other form fails.
-#   deploy/requirements.txt
-#                        every requirement is a listed PyPI package; package
-#                        index options and URL requirements fail.
+#   deploy/requirements.in, deploy/requirements.txt
+#                        every requirement and every locked package is a listed
+#                        PyPI package; the lock pins each to one version with
+#                        SHA-256 hashes; index options and URLs fail.
 #   vendored files       each recorded SHA-256 still matches, and each pin file
 #                        exists.
 #
@@ -520,45 +521,121 @@ if verify_remote:
                 )
 
 # --- Python packages ----------------------------------------------------------
+# deploy/requirements.in names what the release needs; deploy/requirements.txt
+# is pip-compile's lock of it and everything it pulls in, each at an exact
+# version with the SHA-256 of every file PyPI publishes for that version. The
+# release installs with `pip install --require-hashes`, and pip is what
+# refuses a package or file outside the lock. This check makes sure every
+# locked package is listed here, so each has a recorded upstream, and that
+# neither file names another index or a URL.
+
+
+def normalize(name):
+    return re.sub(r"[-_.]+", "-", name.lower())
+
 
 python_allowed = {}
 for entry in upstreams["python_packages"]:
-    name = re.sub(r"[-_.]+", "-", text(entry, "name").lower())
+    name = normalize(text(entry, "name"))
     require_fields("python_packages", name or "?", entry, ("name", "index", "upstream", "owner", "pin"))
     if text(entry, "index") != "https://pypi.org/simple":
         fail(f"deploy/upstreams.json python package '{name}': index must be https://pypi.org/simple")
+    upstream = github_repo(entry.get("upstream"))
+    if upstream is None or text(entry, "owner").lower() != upstream[0]:
+        fail(f"deploy/upstreams.json python package '{name}': upstream must be https://github.com/<owner>/<repo> of the listed owner")
     if entry.get("exception") is not None:
         fail(f"deploy/upstreams.json python package '{name}': exceptions are not allowed for Python packages")
+    if name in python_allowed:
+        fail(f"deploy/upstreams.json lists Python package '{name}' twice")
     python_allowed[name] = entry
+
+
+def read_lines(relative):
+    try:
+        with open(os.path.join(root, relative), encoding="utf-8") as handle:
+            return handle.read().splitlines()
+    except OSError as error:
+        fail(f"{relative}: cannot read it ({error})")
+        return []
+
+
+def requirement_name(requirement, where):
+    """The normalized package name, or None after reporting why not."""
+    if "://" in requirement or re.search(r"\s@\s|^(git|hg|svn|bzr)\+", requirement):
+        fail(f"{where}: '{requirement}' names a URL; packages come from PyPI only")
+        return None
+    match = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
+    if not match:
+        fail(f"{where}: cannot read a package name from '{requirement}'")
+        return None
+    return normalize(match.group(1))
+
+
 required = set()
-try:
-    with open(os.path.join(root, "deploy", "requirements.txt"), encoding="utf-8") as handle:
-        requirement_lines = handle.read().splitlines()
-except OSError as error:
-    fail(f"deploy/requirements.txt: cannot read it ({error})")
-    requirement_lines = []
-for number, line in enumerate(requirement_lines, 1):
+for number, line in enumerate(read_lines("deploy/requirements.in"), 1):
     requirement = re.sub(r"(^|\s)#.*$", "", line).strip()
-    where = f"deploy/requirements.txt:{number}"
+    where = f"deploy/requirements.in:{number}"
     if not requirement:
         continue
     if requirement.startswith("-"):
         fail(f"{where}: option '{requirement}' is not allowed; packages come from PyPI only")
         continue
-    if "://" in requirement or re.search(r"\s@\s|^(git|hg|svn|bzr)\+", requirement):
-        fail(f"{where}: '{requirement}' names a URL; packages come from PyPI only")
+    name = requirement_name(requirement, where)
+    if name is not None:
+        required.add(name)
+
+# The lock: comment lines, and one entry per package joined across its
+# backslash continuations, `name==version --hash=sha256:<digest> ...`.
+locked = {}
+entries = []
+current = None
+for number, line in enumerate(read_lines("deploy/requirements.txt"), 1):
+    stripped = line.strip()
+    if current is None:
+        if not stripped or stripped.startswith("#"):
+            continue
+        current = [number, ""]
+    content = re.sub(r"(^|\s)#.*$", "", stripped)
+    continued = content.endswith("\\")
+    current[1] += " " + content.rstrip("\\").strip()
+    if not continued:
+        entries.append(current)
+        current = None
+if current is not None:
+    entries.append(current)
+for number, entry_text in entries:
+    where = f"deploy/requirements.txt:{number}"
+    words = entry_text.split()
+    requirement = words[0]
+    options = words[1:]
+    if requirement.startswith("-"):
+        fail(f"{where}: option '{entry_text.strip()}' is not allowed; the lock holds only `name==version --hash=sha256:...` entries")
         continue
-    match = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
-    if not match:
-        fail(f"{where}: cannot read a package name from '{requirement}'")
+    name = requirement_name(entry_text.strip(), where)
+    if name is None:
         continue
-    name = re.sub(r"[-_.]+", "-", match.group(1).lower())
-    required.add(name)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9.+!_-]+", requirement):
+        fail(f"{where}: '{requirement}' is not pinned to one exact version (name==version)")
+    hashes = [option for option in options if re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", option)]
+    others = [option for option in options if option not in hashes]
+    if others:
+        fail(f"{where}: {name} carries {' '.join(others)}; only --hash=sha256:<digest> options are allowed")
+    if not hashes:
+        fail(f"{where}: {name} has no --hash=sha256 digest; regenerate the lock with pip-compile --generate-hashes")
+    if name in locked:
+        fail(f"{where}: {name} is locked twice (also at deploy/requirements.txt:{locked[name]})")
+        continue
+    locked[name] = number
     if name not in python_allowed:
-        fail(f"{where}: Python package '{name}' is not listed in deploy/upstreams.json")
+        fail(f"{where}: Python package '{name}' is not listed in deploy/upstreams.json; add it with its canonical upstream")
+for name in sorted(required):
+    if name not in locked:
+        fail(f"deploy/requirements.in requires '{name}', which deploy/requirements.txt does not lock; regenerate the lock")
 for name in python_allowed:
-    if name not in required:
-        fail(f"deploy/upstreams.json lists Python package '{name}', which deploy/requirements.txt no longer requires; remove the entry")
+    if name not in locked:
+        fail(f"deploy/upstreams.json lists Python package '{name}', which deploy/requirements.txt no longer locks; remove the entry")
+if locked and not required:
+    fail(f"deploy/requirements.txt locks {', '.join(sorted(locked))}, but deploy/requirements.in requires nothing; regenerate the lock")
 
 # --- Inputs outside the package managers ----------------------------------------
 

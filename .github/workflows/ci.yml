@@ -15,6 +15,7 @@ on:
       # `uses:` lines.
       - ".github/workflows/**"
       - "deploy/upstreams.json"
+      - "deploy/requirements.in"
       - "deploy/requirements.txt"
       - "scripts/check-dependency-sources.sh"
       - "scripts/test-check-dependency-sources.sh"
@@ -48,6 +49,7 @@ on:
       - "Package.swift"
       - ".github/workflows/**"
       - "deploy/upstreams.json"
+      - "deploy/requirements.in"
       - "deploy/requirements.txt"
       - "scripts/check-dependency-sources.sh"
       - "scripts/test-check-dependency-sources.sh"

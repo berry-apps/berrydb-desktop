@@ -6,7 +6,7 @@ Reads deploy/last-release.json (written by deploy/release.sh) and appends it to
 releases.json IN R2, which is the source of truth for the appcast. The tracked
 deploy/releases.json only seeds the very first run and is frozen after that —
 editing it changes nothing. Secrets come from deploy/.env (gitignored) — see
-deploy/.env.example. Requires boto3 (see requirements.txt).
+deploy/.env.example. Requires boto3 (see requirements.in; install the hash-locked requirements.txt).
 
 Nothing here signs the build; the
 EdDSA signature is produced by release.sh and carried in last-release.json.

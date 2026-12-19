@@ -2,8 +2,8 @@
 # Tests for scripts/check-dependency-sources.sh. The first cases run the real
 # script against this repository. Every other case runs it against a throwaway
 # copy of the files it reads (Package.resolved, Package.swift,
-# deploy/upstreams.json, deploy/requirements.txt, the workflows and the
-# vendored files), with one thing changed, so each failure is caused by that
+# deploy/upstreams.json, deploy/requirements.in and requirements.txt, the
+# workflows and the vendored files), with one thing changed, so each failure is caused by that
 # change alone. Nothing here reaches the network.
 set -eu
 
@@ -47,7 +47,7 @@ make_sandbox() {
     rm -rf "$dir"
     mkdir -p "$dir/deploy" "$dir/.github/workflows"
     cp "$ROOT/Package.resolved" "$ROOT/Package.swift" "$dir/"
-    cp "$ROOT/deploy/upstreams.json" "$ROOT/deploy/requirements.txt" "$dir/deploy/"
+    cp "$ROOT/deploy/upstreams.json" "$ROOT/deploy/requirements.in" "$ROOT/deploy/requirements.txt" "$dir/deploy/"
     cp "$ROOT"/.github/workflows/*.yml "$dir/.github/workflows/"
     while IFS= read -r path; do
         mkdir -p "$dir/$(dirname "$path")"
@@ -498,23 +498,68 @@ CODE=$?
 set -e
 [ "$CODE" -eq 2 ] && pass "an unknown option is a usage error" || fail "an unknown option is a usage error" "exit=$CODE out: $OUT"
 
-# --- deploy/requirements.txt ---------------------------------------------------
+# --- deploy/requirements.in and the hash-locked deploy/requirements.txt -------
 
 D="$(make_sandbox)"
-printf 'requests>=2\n' >> "$D/deploy/requirements.txt"
+printf 'requests>=2\n' >> "$D/deploy/requirements.in"
 expect_fail "a Python requirement missing from upstreams.json fails" "$D" "requests"
 
 D="$(make_sandbox)"
-printf '%s\n' '--extra-index-url https://pypi.example.org/simple' >> "$D/deploy/requirements.txt"
+printf '%s\n' '--extra-index-url https://pypi.example.org/simple' >> "$D/deploy/requirements.in"
 expect_fail "an extra package index fails" "$D" "extra-index-url"
 
 D="$(make_sandbox)"
-printf 'boto3 @ git+https://github.com/someone/boto3.git\n' > "$D/deploy/requirements.txt"
+printf 'boto3 @ git+https://github.com/someone/boto3.git\n' > "$D/deploy/requirements.in"
 expect_fail "a requirement fetched from a repository URL fails" "$D" "git+https"
 
 D="$(make_sandbox)"
-printf '# no requirements\n' > "$D/deploy/requirements.txt"
-expect_fail "an upstreams.json Python package no longer required fails" "$D" "boto3"
+printf '# no requirements\n' > "$D/deploy/requirements.in"
+expect_fail "a locked package nothing requires any more fails" "$D" "boto3"
+
+HASH="$(printf 'c%.0s' $(seq 64))"
+D="$(make_sandbox)"
+printf 'requests==2.32.0 \\\n    --hash=sha256:%s\n' "$HASH" >> "$D/deploy/requirements.txt"
+expect_fail "a locked package missing from upstreams.json fails" "$D" "requests"
+
+D="$(make_sandbox)"
+python3 -I -c '
+import re, sys
+path = sys.argv[1]
+text = open(path).read()
+text = re.sub(r"(urllib3==\S+) \\\n(\s+--hash=sha256:[0-9a-f]{64}( \\\n)?)+", r"\1\n", text)
+open(path, "w").write(text)
+' "$D/deploy/requirements.txt"
+expect_fail "a locked package without a hash fails" "$D" "urllib3"
+
+D="$(make_sandbox)"
+sed -i '' 's/^urllib3==/urllib3>=/' "$D/deploy/requirements.txt"
+expect_fail "a locked package without an exact version fails" "$D" "urllib3"
+
+D="$(make_sandbox)"
+printf '%s\n' '--index-url https://pypi.example.org/simple' >> "$D/deploy/requirements.txt"
+expect_fail "a package index option in the lock fails" "$D" "index-url"
+
+D="$(make_sandbox)"
+printf 'thing @ https://example.org/thing.whl \\\n    --hash=sha256:%s\n' "$HASH" >> "$D/deploy/requirements.txt"
+expect_fail "a locked URL requirement fails" "$D" "example.org"
+
+D="$(make_sandbox)"
+printf 'boto3==1.0.0 \\\n    --hash=sha256:%s\n' "$HASH" >> "$D/deploy/requirements.txt"
+expect_fail "a package locked twice fails" "$D" "boto3"
+
+D="$(make_sandbox)"
+python3 -I -c '
+import re, sys
+path = sys.argv[1]
+text = open(path).read()
+text = re.sub(r"(?m)^tzdata==\S+ \\\n(\s+--hash=\S+( \\\n)?)+(\s+# .*\n)*", "", text)
+open(path, "w").write(text)
+' "$D/deploy/requirements.txt"
+expect_fail "an upstreams.json Python package the lock no longer holds fails" "$D" "tzdata"
+
+D="$(make_sandbox)"
+rm "$D/deploy/requirements.txt"
+expect_fail "a missing lock file fails" "$D" "deploy/requirements.txt"
 
 # --- Inputs outside SwiftPM ----------------------------------------------------
 
