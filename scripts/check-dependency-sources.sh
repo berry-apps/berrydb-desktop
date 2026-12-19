@@ -196,6 +196,11 @@ for identity in allowed:
 # skipping them cannot hide code. Each declaration is found by its constructor
 # name wherever it appears, whatever the spacing before its arguments, and an
 # argument list this check cannot read in full fails rather than passing.
+# SwiftPM reads Package@swift-<version>.swift instead of Package.swift when one
+# matches the running toolchain, so such a file would declare dependencies this
+# check never reads.
+for path in sorted(glob.glob(os.path.join(root, "Package@swift*.swift"))):
+    fail(f"{os.path.basename(path)}: SwiftPM would read this manifest instead of Package.swift; keep every declaration in Package.swift")
 try:
     with open(os.path.join(root, "Package.swift"), encoding="utf-8") as handle:
         manifest = "\n".join("" if line.lstrip().startswith("//") else line for line in handle.read().splitlines())
@@ -242,17 +247,17 @@ def literal_arguments(arguments):
     return values
 
 
-def calls(name, member_only=False):
+def calls(name, allowed_other_use=None):
     """(position, argument text or None) for every use of the constructor.
-    The argument text is None unless the use reads `.name(...)`. With
-    member_only, a use without a leading dot is not reported: `package` is
-    also an argument label of .product(name:package:)."""
+    The argument text is None unless the use reads `.name(...)`. A use
+    without a leading dot is not reported when allowed_other_use(position)
+    says it is not a declaration at all."""
     found = []
     for match in re.finditer(r"\b" + name + r"\b", manifest):
         before = manifest[:match.start()].rstrip()
         after = len(manifest) - len(manifest[match.end():].lstrip())
         if not before.endswith("."):
-            if not member_only:
+            if allowed_other_use is None or not allowed_other_use(match.start(), match.end()):
                 found.append((match.start(), None))
         elif manifest[after:after + 1] != "(":
             found.append((match.start(), None))
@@ -265,7 +270,16 @@ def line_of(position):
     return manifest.count("\n", 0, position) + 1
 
 
-for position, arguments in calls("package", member_only=True):
+def package_word_is_not_a_declaration(start, end):
+    """`package:` (the label of .product(name:package:)) and
+    `let package = Package(`. Any other use of the word fails, so a quoted or
+    commented spelling cannot hide a dependency."""
+    if re.match(r"\s*:", manifest[end:]):
+        return True
+    return bool(re.search(r"\blet\s+$", manifest[:start])) and bool(re.match(r"\s*=\s*Package\s*\(", manifest[end:]))
+
+
+for position, arguments in calls("package", package_word_is_not_a_declaration):
     if arguments is None:
         fail(f"Package.swift line {line_of(position)}: cannot read this use of `package`; declare dependencies as .package(url: \"https://github.com/<owner>/<repo>.git\", ...)")
         continue
