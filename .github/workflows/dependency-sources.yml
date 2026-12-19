@@ -1,0 +1,49 @@
+name: Dependency Sources
+
+# Checks that every third-party input comes from the source
+# deploy/upstreams.json allows: Swift packages and binary targets, actions,
+# the release upload's Python lock and vendored files. It has no path filter,
+# unlike ci.yml, so a pull request that changes only a workflow is checked
+# too, and it takes about a minute. The scripts use the BSD tools of macOS,
+# as the other guard scripts do.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sources:
+    name: Dependency sources
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check where every dependency comes from
+        # --verify-remote also asks each action's upstream which commit its
+        # tag names, so a Dependabot pull request that moves a SHA is checked
+        # here; the script's header says why a SHA alone is not enough.
+        run: |
+          scripts/test-check-dependency-sources.sh
+          scripts/check-dependency-sources.sh --verify-remote
+
+      - name: Install the release upload's Python lock
+        # The release installs deploy/requirements.txt only when it publishes,
+        # after building and notarizing, so a lock that pip refuses (a missing
+        # hash, a package with no wheel, a version conflict) would otherwise
+        # first fail in a real release. This installs it the same way.
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary=:all: -r deploy/requirements.txt
+          "$RUNNER_TEMP/venv/bin/python" -c "import boto3; print('boto3', boto3.__version__)"

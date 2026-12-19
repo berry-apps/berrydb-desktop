@@ -1,0 +1,397 @@
+{
+  "schema": 1,
+  "description": "Where every third-party input of BerryDB comes from. scripts/check-dependency-sources.sh fails when Package.resolved, a Package.swift dependency or binary target, a workflow, deploy/requirements.in or its lock deploy/requirements.txt, or a vendored file names a source this file does not allow, or when this file lists something no longer used. An entry whose location is not its canonical upstream must carry an exception with the condition that removes it. The website's files are recorded in webapp/deploy/third-party-assets.tsv, webapp/deploy/package-lock.json and webapp/deploy/requirements-fonts.txt instead, and checked by .github/workflows/webapp-assets.yml.",
+  "swift_packages": [
+    {
+      "identity": "bigint",
+      "location": "https://github.com/attaswift/BigInt.git",
+      "upstream": "https://github.com/attaswift/BigInt",
+      "owner": "attaswift",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "citadel",
+      "location": "https://github.com/quangtaned/Citadel.git",
+      "upstream": "https://github.com/orlandos-nl/Citadel",
+      "owner": "quangtaned",
+      "pin": "Package.resolved revision; Package.swift requires that exact revision.",
+      "exception": {
+        "reason": "orlandos-nl/Citadel at ae8562f plus its unmerged pull request #135 (RFC 8332 rsa-sha2-256/512). OpenSSH 8.8 and later refuse the SHA-1 ssh-rsa signatures that upstream Citadel sends.",
+        "tracking": "https://github.com/orlandos-nl/Citadel/pull/135",
+        "removal_condition": "Remove when the SSH transport moves to apple/swift-nio-ssh and Citadel leaves Package.resolved."
+      }
+    },
+    {
+      "identity": "eventsource",
+      "location": "https://github.com/mattt/eventsource.git",
+      "upstream": "https://github.com/mattt/eventsource",
+      "owner": "mattt",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "grdb.swift",
+      "location": "https://github.com/groue/GRDB.swift.git",
+      "upstream": "https://github.com/groue/GRDB.swift",
+      "owner": "groue",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "mysql-nio",
+      "location": "https://github.com/vapor/mysql-nio.git",
+      "upstream": "https://github.com/vapor/mysql-nio",
+      "owner": "vapor",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "postgres-nio",
+      "location": "https://github.com/vapor/postgres-nio.git",
+      "upstream": "https://github.com/vapor/postgres-nio",
+      "owner": "vapor",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "sparkle",
+      "location": "https://github.com/sparkle-project/Sparkle.git",
+      "upstream": "https://github.com/sparkle-project/Sparkle",
+      "owner": "sparkle-project",
+      "pin": "Package.resolved revision. The Sparkle binary target that revision downloads is verified by SwiftPM against the checksum in Sparkle's own Package.swift."
+    },
+    {
+      "identity": "swift-algorithms",
+      "location": "https://github.com/apple/swift-algorithms.git",
+      "upstream": "https://github.com/apple/swift-algorithms",
+      "owner": "apple",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "swift-asn1",
+      "location": "https://github.com/apple/swift-asn1.git",
+      "upstream": "https://github.com/apple/swift-asn1",
+      "owner": "apple",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "swift-async-algorithms",
+      "location": "https://github.com/apple/swift-async-algorithms.git",
+      "upstream": "https://github.com/apple/swift-async-algorithms",
+      "owner": "apple",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "swift-atomics",
+      "location": "https://github.com/apple/swift-atomics.git",
+      "upstream": "https://github.com/apple/swift-atomics",
+      "owner": "apple",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "swift-collections",
+      "location": "https://github.com/apple/swift-collections.git",
+      "upstream": "https://github.com/apple/swift-collections",
+      "owner": "apple",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "swift-configuration",
+      "location": "https://github.com/apple/swift-configuration.git",
+      "upstream": "https://github.com/apple/swift-configuration",
+      "owner": "apple",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "swift-crypto",
+      "location": "https://github.com/apple/swift-crypto.git",
+      "upstream": "https://github.com/apple/swift-crypto",
+      "owner": "apple",
+      "pin": "Package.resolved revision; Package.swift also declares it directly, for _CryptoExtras."
+    },
+    {
+      "identity": "swift-distributed-tracing",
+      "location": "https://github.com/apple/swift-distributed-tracing.git",
+      "upstream": "https://github.com/apple/swift-distributed-tracing",
+      "owner": "apple",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "swift-log",
+      "location": "https://github.com/apple/swift-log.git",
+      "upstream": "https://github.com/apple/swift-log",
+      "owner": "apple",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "swift-metrics",
+      "location": "https://github.com/apple/swift-metrics.git",
+      "upstream": "https://github.com/apple/swift-metrics",
+      "owner": "apple",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "swift-nio",
+      "location": "https://github.com/apple/swift-nio.git",
+      "upstream": "https://github.com/apple/swift-nio",
+      "owner": "apple",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "swift-nio-ssh",
+      "location": "https://github.com/Wellz26/swift-nio-ssh.git",
+      "upstream": "https://github.com/apple/swift-nio-ssh",
+      "owner": "Wellz26",
+      "pin": "Package.resolved revision.",
+      "exception": {
+        "reason": "Citadel depends on this fork of apple/swift-nio-ssh (by way of Joannis/swift-nio-ssh), so SwiftPM cannot resolve Apple's package in its place. 0.3.8 carries the backported fix for GHSA-998x-vgvp-xwpc.",
+        "tracking": "https://github.com/apple/swift-nio-ssh/security/advisories/GHSA-998x-vgvp-xwpc",
+        "removal_condition": "Remove when the SSH transport moves to apple/swift-nio-ssh."
+      }
+    },
+    {
+      "identity": "swift-nio-ssl",
+      "location": "https://github.com/apple/swift-nio-ssl.git",
+      "upstream": "https://github.com/apple/swift-nio-ssl",
+      "owner": "apple",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "swift-nio-transport-services",
+      "location": "https://github.com/apple/swift-nio-transport-services.git",
+      "upstream": "https://github.com/apple/swift-nio-transport-services",
+      "owner": "apple",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "swift-numerics",
+      "location": "https://github.com/apple/swift-numerics.git",
+      "upstream": "https://github.com/apple/swift-numerics",
+      "owner": "apple",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "swift-sdk",
+      "location": "https://github.com/modelcontextprotocol/swift-sdk.git",
+      "upstream": "https://github.com/modelcontextprotocol/swift-sdk",
+      "owner": "modelcontextprotocol",
+      "pin": "Package.resolved revision; Package.swift requires an exact release."
+    },
+    {
+      "identity": "swift-service-context",
+      "location": "https://github.com/apple/swift-service-context.git",
+      "upstream": "https://github.com/apple/swift-service-context",
+      "owner": "apple",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "swift-service-lifecycle",
+      "location": "https://github.com/swift-server/swift-service-lifecycle.git",
+      "upstream": "https://github.com/swift-server/swift-service-lifecycle",
+      "owner": "swift-server",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "swift-system",
+      "location": "https://github.com/apple/swift-system.git",
+      "upstream": "https://github.com/apple/swift-system",
+      "owner": "apple",
+      "pin": "Package.resolved revision."
+    },
+    {
+      "identity": "valkey-swift",
+      "location": "https://github.com/valkey-io/valkey-swift.git",
+      "upstream": "https://github.com/valkey-io/valkey-swift",
+      "owner": "valkey-io",
+      "pin": "Package.resolved revision."
+    }
+  ],
+  "binary_targets": [],
+  "github_actions": [
+    {
+      "repository": "actions/cache",
+      "owner": "actions",
+      "upstream": "https://github.com/actions/cache",
+      "pin": "Full commit SHA on every uses: line, with the release tag in a trailing comment."
+    },
+    {
+      "repository": "actions/checkout",
+      "owner": "actions",
+      "upstream": "https://github.com/actions/checkout",
+      "pin": "Full commit SHA on every uses: line, with the release tag in a trailing comment."
+    },
+    {
+      "repository": "actions/setup-node",
+      "owner": "actions",
+      "upstream": "https://github.com/actions/setup-node",
+      "pin": "Full commit SHA on every uses: line, with the release tag in a trailing comment."
+    },
+    {
+      "repository": "actions/setup-python",
+      "owner": "actions",
+      "upstream": "https://github.com/actions/setup-python",
+      "pin": "Full commit SHA on every uses: line, with the release tag in a trailing comment."
+    },
+    {
+      "repository": "actions/upload-artifact",
+      "owner": "actions",
+      "upstream": "https://github.com/actions/upload-artifact",
+      "pin": "Full commit SHA on every uses: line, with the release tag in a trailing comment."
+    }
+  ],
+  "python_packages": [
+    {
+      "name": "boto3",
+      "index": "https://pypi.org/simple",
+      "upstream": "https://github.com/boto/boto3",
+      "owner": "boto",
+      "pin": "Exact version and the SHA-256 of each file PyPI publishes for it, in deploy/requirements.txt (pip-compile --generate-hashes from deploy/requirements.in). The release installs with pip install --require-hashes --only-binary=:all:."
+    },
+    {
+      "name": "botocore",
+      "index": "https://pypi.org/simple",
+      "upstream": "https://github.com/boto/botocore",
+      "owner": "boto",
+      "pin": "Exact version and the SHA-256 of each file PyPI publishes for it, in deploy/requirements.txt (pip-compile --generate-hashes from deploy/requirements.in). The release installs with pip install --require-hashes --only-binary=:all:."
+    },
+    {
+      "name": "jmespath",
+      "index": "https://pypi.org/simple",
+      "upstream": "https://github.com/jmespath/jmespath.py",
+      "owner": "jmespath",
+      "pin": "Exact version and the SHA-256 of each file PyPI publishes for it, in deploy/requirements.txt (pip-compile --generate-hashes from deploy/requirements.in). The release installs with pip install --require-hashes --only-binary=:all:."
+    },
+    {
+      "name": "python-dateutil",
+      "index": "https://pypi.org/simple",
+      "upstream": "https://github.com/dateutil/dateutil",
+      "owner": "dateutil",
+      "pin": "Exact version and the SHA-256 of each file PyPI publishes for it, in deploy/requirements.txt (pip-compile --generate-hashes from deploy/requirements.in). The release installs with pip install --require-hashes --only-binary=:all:."
+    },
+    {
+      "name": "s3transfer",
+      "index": "https://pypi.org/simple",
+      "upstream": "https://github.com/boto/s3transfer",
+      "owner": "boto",
+      "pin": "Exact version and the SHA-256 of each file PyPI publishes for it, in deploy/requirements.txt (pip-compile --generate-hashes from deploy/requirements.in). The release installs with pip install --require-hashes --only-binary=:all:."
+    },
+    {
+      "name": "tzdata",
+      "index": "https://pypi.org/simple",
+      "upstream": "https://github.com/python/tzdata",
+      "owner": "python",
+      "pin": "Exact version and the SHA-256 of each file PyPI publishes for it, in deploy/requirements.txt (pip-compile --generate-hashes from deploy/requirements.in). The release installs with pip install --require-hashes --only-binary=:all:."
+    },
+    {
+      "name": "urllib3",
+      "index": "https://pypi.org/simple",
+      "upstream": "https://github.com/urllib3/urllib3",
+      "owner": "urllib3",
+      "pin": "Exact version and the SHA-256 of each file PyPI publishes for it, in deploy/requirements.txt (pip-compile --generate-hashes from deploy/requirements.in). The release installs with pip install --require-hashes --only-binary=:all:."
+    }
+  ],
+  "native": [
+    {
+      "name": "FreeTDS (libsybdb)",
+      "upstream": "https://github.com/FreeTDS/freetds",
+      "owner": "FreeTDS",
+      "source": "Homebrew formula freetds, built from https://www.freetds.org/files/stable/freetds-<version>.tar.bz2. The same tarball is published with each release.",
+      "pin": "deploy/freetds-version.txt, compared with the embedded libsybdb by scripts/check-size.sh. deploy/freetds-source.sha256, compared with the downloaded tarball and with Homebrew's formula by scripts/fetch-freetds-source.sh.",
+      "pin_files": [
+        "deploy/freetds-version.txt",
+        "deploy/freetds-source.sha256"
+      ]
+    },
+    {
+      "name": "OpenSSL (libssl, libcrypto)",
+      "upstream": "https://github.com/openssl/openssl",
+      "owner": "openssl",
+      "source": "Homebrew formula openssl@4: the copy FreeTDS's libsybdb links, which scripts/build-pg-tools.sh also builds libpq against.",
+      "pin": "deploy/openssl-version.txt, compared with the version string in the embedded libcrypto by scripts/check-bundled-library-versions.sh, which also logs the SHA-256 and LC_UUID of libssl and libcrypto. libssl has no version string; scripts/make_app.sh fails unless it is copied from the same OpenSSL directory as libcrypto (scripts/check-embed-source.sh).",
+      "pin_files": [
+        "deploy/openssl-version.txt"
+      ]
+    },
+    {
+      "name": "LZ4 (liblz4)",
+      "upstream": "https://github.com/lz4/lz4",
+      "owner": "lz4",
+      "source": "Homebrew formula lz4, linked by pg_restore.",
+      "pin": "deploy/lz4-version.txt, compared with the embedded library's version by scripts/check-bundled-library-versions.sh.",
+      "pin_files": [
+        "deploy/lz4-version.txt"
+      ]
+    },
+    {
+      "name": "Zstandard (libzstd)",
+      "upstream": "https://github.com/meta/zstd",
+      "owner": "meta",
+      "source": "Homebrew formula zstd, linked by pg_restore.",
+      "pin": "deploy/zstd-version.txt, compared with the embedded library's version by scripts/check-bundled-library-versions.sh.",
+      "pin_files": [
+        "deploy/zstd-version.txt"
+      ]
+    },
+    {
+      "name": "PostgreSQL client tools (libpq, psql, pg_restore)",
+      "upstream": "https://git.postgresql.org/gitweb/?p=postgresql.git",
+      "owner": "PostgreSQL Global Development Group",
+      "source": "https://ftp.postgresql.org/pub/source/v<version>/postgresql-<version>.tar.bz2, built by scripts/build-pg-tools.sh.",
+      "pin": "deploy/postgresql-version.txt: the version and the tarball's SHA-256, which scripts/build-pg-tools.sh verifies before building.",
+      "pin_files": [
+        "deploy/postgresql-version.txt"
+      ]
+    },
+    {
+      "name": "sqlite-vec",
+      "upstream": "https://github.com/asg017/sqlite-vec",
+      "owner": "asg017",
+      "source": "sqlite-vec.c and sqlite-vec.h from sqlite-vec-0.1.9-amalgamation.tar.gz of release v0.1.9 (SHA-256 3acd67cb4aff080c7050926fd3cf8227905fe5b7ee3829d8ee5024ab1283cf61, the digest GitHub records for the asset). LICENSE is LICENSE-MIT at tag v0.1.9.",
+      "pin": "The SHA-256 of each vendored file, recomputed by scripts/check-dependency-sources.sh.",
+      "files": [
+        {
+          "path": "Packages/BerryStore/Sources/CSQLiteVec/sqlite-vec.c",
+          "sha256": "ba081a47fa02eadc3cf6b16c314b695b84081269349aac722b4efa338fe8fd85"
+        },
+        {
+          "path": "Packages/BerryStore/Sources/CSQLiteVec/include/sqlite-vec.h",
+          "sha256": "8e4d7bfcd779c89bd19a6b2959fce24ee391b2eaf79a85a979377a36627cb060"
+        },
+        {
+          "path": "Packages/BerryStore/Sources/CSQLiteVec/LICENSE",
+          "sha256": "6ce72bbe12d975bd5286e5ab0a064c069693300c47bccbc57bec18485f1621ea"
+        }
+      ]
+    },
+    {
+      "name": "OpenSSH bcrypt_pbkdf and Blowfish",
+      "upstream": "https://github.com/openssh/openssh-portable",
+      "owner": "openssh",
+      "source": "openbsd-compat/bcrypt_pbkdf.c, openbsd-compat/blowfish.c and openbsd-compat/blf.h at tag V_10_6_P2 (OpenSSH 10.6p2, commit d449e662b6b8b8cb20e852d8084c269af1c5e8f1), each checked against its git blob in that commit's tree. The other files in the directory are written for BerryDB and listed in its README.md.",
+      "pin": "The SHA-256 of each vendored file, recomputed by scripts/check-dependency-sources.sh.",
+      "files": [
+        {
+          "path": "Packages/BerryTunnel/Sources/CBcryptPBKDF/bcrypt_pbkdf.c",
+          "sha256": "37eb9b8c19d1090a144fcd601360038a56d5379a8f51d0f7d091d74a727a5e4c"
+        },
+        {
+          "path": "Packages/BerryTunnel/Sources/CBcryptPBKDF/blowfish.c",
+          "sha256": "c1ce17befab237bb2e360dd0cf58f0123f27ac4d2458b8db4cc27775c9db403c"
+        },
+        {
+          "path": "Packages/BerryTunnel/Sources/CBcryptPBKDF/blf.h",
+          "sha256": "8c110caed5a31a330c8f60d942e9a4fbf42860ec575484c5ad509379d09379f6"
+        }
+      ]
+    },
+    {
+      "name": "Mermaid",
+      "upstream": "https://github.com/mermaid-js/mermaid",
+      "owner": "mermaid-js",
+      "source": "package/dist/mermaid.min.js from https://registry.npmjs.org/mermaid/-/mermaid-11.17.2.tgz, whose SHA-512 equals the integrity value the npm registry publishes for mermaid 11.17.2. Packages/BerryUI/Sources/Resources/mermaid-version.txt records the tarball and its integrity value; deploy/third-party-notices/NOTICE-Mermaid.txt lists the packages bundled into the file.",
+      "pin": "The SHA-256 of the vendored file, recomputed by scripts/check-dependency-sources.sh.",
+      "files": [
+        {
+          "path": "Packages/BerryUI/Sources/Resources/mermaid.min.js",
+          "sha256": "581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390eb8"
+        }
+      ]
+    }
+  ]
+}

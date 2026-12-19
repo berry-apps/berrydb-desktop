@@ -32,13 +32,15 @@ linked against Sparkle:
 
 ```sh
 export BERRYDB_APP_STORE=1 BERRYDB_BUILD_DIR=.build-app-store
-swift build -c debug --scratch-path "$BERRYDB_BUILD_DIR"
+swift build -c debug --scratch-path "$BERRYDB_BUILD_DIR" --force-resolved-versions
 sh scripts/make_app.sh debug
 sh scripts/check-app-store-bundle.sh dist/BerryDB.app
 ```
 
-An App Store build rewrites `Package.resolved` (it drops the Sparkle pin).
-Do not commit that change; run `git checkout Package.resolved` afterwards.
+With `--force-resolved-versions` the build uses the pins in `Package.resolved`
+and leaves the file alone. Without it, an App Store build rewrites
+`Package.resolved` without the Sparkle pin; do not commit that change, run
+`git checkout Package.resolved` afterwards.
 
 `make_app.sh` refuses a set `SU_PUBLIC_ED_KEY` in this mode and runs
 `check-app-store-bundle.sh` on the finished bundle. That check fails on an embedded `Sparkle.framework`, any `SU*`
@@ -92,7 +94,7 @@ A `v*` tag starts two workflows on the same commit:
 
 `app-store.yml` runs `deploy/app-store.sh <version> <build>`, which:
 
-1. builds the App Store variant (`BERRYDB_APP_STORE=1`, no Sparkle) with `swift build -c release` into `.build-app-store`, after stamping the helper's version as `release.sh` does. The script takes no build configuration: a debug build lets the app's MCP relay admit any local process;
+1. builds the App Store variant (`BERRYDB_APP_STORE=1`, no Sparkle) with `swift build -c release --force-resolved-versions` into `.build-app-store`, after stamping the helper's version as `release.sh` does. The script takes no build configuration: a debug build lets the app's MCP relay admit any local process;
 2. packages it with `scripts/make_app.sh release`, checks that the helper embeds the version, writes the build toolchain keys Xcode puts in an app's Info.plist (`DTXcode`, `DTXcodeBuild`, `DTSDKName`, `DTSDKBuild`, `DTPlatformName`, `DTPlatformVersion`, `DTPlatformBuild`, `DTCompiler`, `BuildMachineOSBuild`) from `xcodebuild -version`, `xcrun --sdk macosx` and `sw_vers` of the build machine, which App Store Connect validation reads and `make_app.sh` does not write, and runs `scripts/check-app-store-bundle.sh`;
 3. embeds the Mac App Store profile (`BERRYDB_APPSTORE_PROFILE`), signs with the Apple Distribution identity (`sign_app`), and runs `verify_app` and `verify_profile`, which for this build requires a Mac App Store distribution profile;
 4. runs `scripts/check-size.sh` on the signed bundle;
@@ -105,15 +107,17 @@ A TestFlight upload starts from a `v*` tag push, or from a manual run on `main` 
 
 The workflow looks up the two identity names in the imported keychain by certificate type, so they follow the certificates in the secrets. The Info.plist does not set `ITSAppUsesNonExemptEncryption`; the export compliance questions are answered in App Store Connect for the first build. Review submission stays a manual step in App Store Connect.
 
-Running `deploy/app-store.sh` by hand needs the identities in the login keychain and the variables above in the environment. It does not read `deploy/.env`, which holds the Sparkle key it refuses. The build rewrites `Package.resolved` without the Sparkle pin; run `git checkout Package.resolved` afterwards. Its tests run with `deploy/test-app-store.sh` and stub every build and Apple tool.
+Running `deploy/app-store.sh` by hand needs the identities in the login keychain and the variables above in the environment. It does not read `deploy/.env`, which holds the Sparkle key it refuses. It builds with `--force-resolved-versions`, so it uses the pins in `Package.resolved` and leaves the file unchanged. Its tests run with `deploy/test-app-store.sh` and stub every build and Apple tool.
 
 **Fallback — releasing by hand.** Still supported and unchanged, for when Actions is unavailable:
+
+The lock needs Python 3.11 or later: python-dateutil 4.0.0 declares `Requires-Python >=3.11`, and boto3, botocore, s3transfer and urllib3 at their locked versions declare `>=3.10`. The `/usr/bin/python3` that Xcode and its Command Line Tools provide was 3.9.6 when this was checked, and on it pip finds no matching distribution for `boto3==1.45.5`; check `python3 --version`, and use Homebrew's `python3` when it is older.
 
 ```sh
 # One-time. A venv, not a global install: a Homebrew-managed python3 refuses
 # the latter under PEP 668.
 python3 -m venv .venv-release
-.venv-release/bin/pip install -r deploy/requirements.txt
+.venv-release/bin/pip install --require-hashes --only-binary=:all: -r deploy/requirements.txt
 
 make release 1.1.0
 .venv-release/bin/python deploy/upload-release.py
@@ -238,3 +242,17 @@ None of this has been tested against a real Page or app. The statements about Me
 6. **Confirm it is public.** After the first announcement, open the post on the Page in a browser where you are logged out of Facebook, such as a private window. If the post is not visible there, it is not public, whatever the workflow reported.
 
 The script's tests run with `python3 -m unittest deploy/test_announce_release.py` and never touch the network. To see what the next announcement would look like without posting anything: `GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=berry-apps/berrydb-desktop python3 deploy/announce-release.py --tag v1.0.8 --preview`, optionally with `--only telegram` or `--only facebook`.
+
+## 9. Third-Party Sources and Pins
+
+Every third-party input comes from its official upstream. [`deploy/upstreams.json`](upstreams.json) lists each one with its canonical upstream, the owner allowed to supply it and how it is pinned, and `scripts/check-dependency-sources.sh` fails CI when `Package.resolved`, `Package.swift`, a workflow's `uses:` line, `deploy/requirements.in`, its lock `deploy/requirements.txt` or a vendored file names a source the file does not allow, or when the file lists something no longer used. The check runs on every pull request and push to `main` in `.github/workflows/dependency-sources.yml`, which has no path filter, and again at the start of the release and App Store workflows. A fork is allowed only as an exception bound to one package, with the condition that removes it; Citadel and its `swift-nio-ssh` are the only two, until the SSH transport moves to `apple/swift-nio-ssh`.
+
+- **Swift packages.** CI and both release pipelines build with `--force-resolved-versions`, so `Package.resolved` decides every version. Update it with `swift package update` (or a Dependabot pull request) and commit it.
+- **GitHub Actions.** Pinned by full commit SHA with the release tag in a comment. Dependabot updates both weekly. Each workflow is also parsed as YAML (with Ruby, which macOS and the runners ship), and a `uses` key in any form other than a one-line `- uses:` fails. A local action or reusable workflow that a `uses: ./...` or `uses: $/...` line names is read the same way, wherever it is in the repository. CI, the release and the App Store workflows run the check with `--verify-remote`, which asks each action's upstream with `git ls-remote` which commit the tag in the comment names and fails unless it is the pinned SHA: commits pushed to any repository in a fork network can be reached from the upstream repository ([GitHub: permissions of forks](https://docs.github.com/en/pull-requests/reference/forks#permissions-of-forks)), so the SHA alone does not prove where it came from.
+- **Binary targets.** A `.binaryTarget` in `Package.swift` downloads an archive that `Package.resolved` never records. A remote one must match a `binary_targets` entry by URL and checksum; a local one must be a vendored file listed under `native`. There are none today.
+- **Libraries from Homebrew.** The release and App Store builds fail when the embedded library is not the pinned release, and print the versions they read: FreeTDS against `deploy/freetds-version.txt` (`scripts/check-size.sh`), OpenSSL, LZ4 and Zstd against `deploy/openssl-version.txt`, `deploy/lz4-version.txt` and `deploy/zstd-version.txt` (`scripts/check-bundled-library-versions.sh`). CI prints them without failing. The log also records each embedded file's SHA-256 and LC_UUID. libssl carries no version string and its dylib version names only the major release, so `scripts/make_app.sh` fails unless libssl and libcrypto are copied from the same OpenSSL directory, and whenever two different files with the same name would be embedded (`scripts/check-embed-source.sh`). When Homebrew moves one, review that release's notes and security advisories, then update the pin.
+- **FreeTDS source.** A FreeTDS update also needs a line in `deploy/freetds-source.sha256`: the SHA-256 of `https://www.freetds.org/files/stable/freetds-<version>.tar.bz2`, which must equal the `checksum` that `brew info --json=v2 freetds` reports. `scripts/fetch-freetds-source.sh` refuses the release's source download otherwise, and also when the formula applies a patch (its `patches` or `local_patch_checksums` is not empty), because the tarball alone would then not be the complete source of the shipped library. It prints the formula revision into the release log.
+- **Python packages.** `deploy/requirements.in` names what the release upload needs (boto3); `deploy/requirements.txt` locks it and everything it pulls in to one version each, with the SHA-256 of every file PyPI publishes for that version. The release installs it with `pip install --require-hashes --only-binary=:all:`, so pip refuses any other package or file. Every locked package is listed in `deploy/upstreams.json`. Dependabot updates the lock weekly; to regenerate it by hand, install pip-tools in a virtual environment and run `pip-compile --allow-unsafe --generate-hashes --no-emit-index-url --output-file=deploy/requirements.txt --strip-extras deploy/requirements.in` from the repository root, then list any new package in `deploy/upstreams.json`.
+- **PostgreSQL client tools.** Built from the source release and SHA-256 in `deploy/postgresql-version.txt` (`scripts/build-pg-tools.sh`).
+- **Website files.** The website loads nothing from another origin, so `deploy/upstreams.json` lists none of its files. [`webapp/deploy/third-party-assets.tsv`](../webapp/deploy/third-party-assets.tsv) records the source and SHA-256 of every third-party file it serves, `webapp/deploy/package-lock.json` pins its build tools with their sha512, and `webapp/deploy/requirements-fonts.txt` pins the font tools with the hashes PyPI publishes. `webapp/deploy/test-third-party-assets.sh` fails when a served file differs from its record, when a package in the npm lock resolves from anywhere but registry.npmjs.org, or when a page loads anything from another host. `.github/workflows/webapp-assets.yml` runs it on pull requests that change `webapp/` and before every website deploy, and installs the font tools with `pip install --require-hashes`. The actions in that workflow are pinned and checked like every other workflow's.
+- **Vendored files.** sqlite-vec, Mermaid and the OpenSSH `bcrypt_pbkdf.c`, `blowfish.c` and `blf.h` are copied unmodified from an upstream release; `deploy/upstreams.json` records where from and each file's SHA-256. Replace them only with files from an upstream release, and update the entry in the same change, together with the records the Swift tests and the upstream watch compare them with: `Packages/BerryUI/Sources/Resources/mermaid-version.txt` and `deploy/mermaid-version.txt` for Mermaid, `Packages/BerryTunnel/Sources/CBcryptPBKDF/README.md` for the OpenSSH files.
