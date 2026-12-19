@@ -98,11 +98,11 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
     case alterTable(TableDesign)
  /// A Mermaid diagram from the AI chat, opened full-size with zoom.
     case mermaidDiagram(MermaidTabState)
- /// A Mongo collection / Qdrant point-collection tab.
+    /// A Mongo collection / Qdrant point-collection tab.
     case collection(CollectionTabState)
     /// A Mongo shell query tab — sibling of `.editor` for the NoSQL side.
     case mongoShell(MongoShellTabState)
- /// A Qdrant query tab — the vector sibling of `.mongoShell`,
+    /// A Qdrant query tab — the vector sibling of `.mongoShell`,
     /// hybrid Form/JSON query surface with scriptable read + upsert/delete.
     case qdrantQuery(QdrantQueryTabState)
  /// An Elasticsearch query tab — the search-engine
@@ -2978,7 +2978,7 @@ public final class WorkspaceViewModel {
         }
     }
 
- /// Open a saved query as a linked tab: re-opening focuses the
+    /// Open a saved query as a linked tab: re-opening focuses the
     /// existing tab; otherwise a new tab is created carrying the query's name
     /// and the link used by ⌘S. Branches on whether a SQL or Mongo session is
     /// active (mirrors `newQueryTab()`).
@@ -3673,7 +3673,7 @@ public final class WorkspaceViewModel {
         return (config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort, socketPath: tunnel.localSocketPath), tunnel)
     }
 
- // MARK: - Key-value: browse & write
+    // MARK: - Key-value: browse & write
 
     /// Cursor-paginated key scan (never `KEYS`) — `cursor: nil` starts a
     /// fresh scan.

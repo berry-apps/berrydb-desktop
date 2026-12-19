@@ -2332,8 +2332,8 @@ public final class BerryStore: Sendable {
     /// write) and was measurably slow enough on a 200-message thread to
     /// blow through a test's fixed retry budget — every point-lookup is a
     /// full GRDB/SQLite round trip, and `buildContext` calls into this on
- /// every single turn (perf plan — the same "O(n) work
-    /// that compounds" class of bug that plan already fixed once here).
+    /// every single turn, so its cost is O(n) work that compounds per
+    /// message.
     private func walkActivePath(db: Database, threadID: UUID, leafID: UUID?) throws -> [AIMessageRecord] {
         guard leafID != nil else { return [] }
         let all = try AIMessageRecord.filter(Column("threadID") == threadID).fetchAll(db)

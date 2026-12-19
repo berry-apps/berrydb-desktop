@@ -256,7 +256,7 @@ public actor MongoConnection: DataSourceConnection {
         return DataSourceWriteResult(affectedCount: count)
     }
 
- // MARK: - User management (Phase C)
+    // MARK: - User management
 
     public func listUsers() async throws -> [DataSourceUserInfo] {
         guard !isClosed else { throw DataSourceError.notConnected }

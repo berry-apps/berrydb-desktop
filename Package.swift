@@ -347,9 +347,9 @@ let package = Package(
         ),
 
         // MARK: Database Intelligence graph
-        // In-memory schema graph, pure-Swift algorithms over it, its store
-        // persistence and the harvesters that fill it. Depends on the driver
-        // contracts for schema types, BerryStore and BerryCore.
+        // In-memory schema graph, pure-Swift algorithms over it, and the
+        // harvesters that fill it. Depends on the driver contracts for schema
+        // types, on BerryStore, which persists the graph, and on BerryCore.
         .target(
             name: "BerryGraph",
             dependencies: ["BerryDriverKit", "BerryStore", "BerryCore"],

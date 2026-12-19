@@ -97,19 +97,19 @@ public struct WorkspaceView: View {
  /// Collapsed schema-tree groups — expanded by default.
     @State private var collapsedKinds: Set<SchemaObjectKind> = []
     @State private var collapsedGroupKeys: Set<String> = []
- /// Object whose DDL is being shown.
+    /// Object whose DDL is being shown.
     @State private var ddlObject: SchemaObject?
- /// Object whose quick-info stats are being shown.
+    /// Object whose quick-info stats are being shown.
     @State private var statsObject: SchemaObject?
     /// The pane a tab is currently being dragged over, for its drop highlight.
     @State private var dropTargetGroup: String?
- /// ⌘S save-query prompt.
+    /// ⌘S save-query prompt.
     @State private var showSaveSQL = false
     @State private var saveSQLName = ""
- /// Soft data-deletion warnings switch — persisted; production
- /// rules are unaffected.
+    /// Soft data-deletion warnings switch — persisted; production
+    /// rules are unaffected.
     @AppStorage("berry.warnDataDeletion") private var warnDataDeletion = true
- /// Label mode for the icon action buttons: show titles next to
+    /// Label mode for the icon action buttons: show titles next to
     /// the icons in the header and exec clusters.
     @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
     /// Opens detached-tab windows.
@@ -533,7 +533,7 @@ public struct WorkspaceView: View {
             // Detached-tab windows resolve their tab through this workspace.
             DetachedWorkspace.shared.viewModel = viewModel
             syncIntelligenceEntitlement()
- // Apply the persisted data-deletion-warning switch.
+            // Apply the persisted data-deletion-warning switch.
             QueryService.confirmsDataDeletion = warnDataDeletion
             // Pull a subscription the backend already granted this device (e.g. a
             // Paddle payment whose post-checkout poll had timed out) so AI unlocks

@@ -536,7 +536,7 @@ actor MongoWireClient {
         ]), database: "admin")
     }
 
- // MARK: - User management (Phase C)
+    // MARK: - User management
 
     /// `usersInfo: 1` lists every user scoped to `database` — real MongoDB
     /// admin command, roles come back as `{role, db}` pairs; role names only

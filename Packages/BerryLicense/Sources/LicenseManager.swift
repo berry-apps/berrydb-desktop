@@ -42,7 +42,7 @@ public struct PendingDeletion: Equatable, Sendable {
 /// Named paid capabilities carried in the license blob's `entitlements`
 /// Strings match what berrydb-backend signs.
 public enum LicenseFeature {
- /// AI agent.
+    /// AI agent.
     public static let ai = "ai"
     /// Database Intelligence — DSG harvest, analyzers, Graph Explorer.
     public static let intelligence = "intelligence"

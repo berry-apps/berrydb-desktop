@@ -212,7 +212,7 @@ public struct TableDesign: Sendable, Equatable {
             && index.columns.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
     }
 
- // MARK: - Apply
+    // MARK: - Apply
 
     /// Runs the generated DDL through the single SQL path, inside a
     /// transaction when the driver supports it. Returns statements executed.
