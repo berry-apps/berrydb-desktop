@@ -3,10 +3,11 @@ name: WebApp Assets
 # Checks the website's self-hosted third-party files: nothing loads from
 # another origin, every vendored file has the sha256 recorded in
 # webapp/deploy/third-party-assets.tsv, every npm package was published by the
-# registry with a valid signature, and the committed stylesheet is exactly what
-# the pinned Tailwind compiles from the pages. Runs on pull requests and before
-# every website deploy (deploy-webapp.yml calls it), on a GitHub-hosted runner,
-# so the deploy runner needs no Node.js.
+# registry with a valid signature, the committed stylesheet is exactly what the
+# pinned Tailwind compiles from the pages, and the committed fonts are exactly
+# what build-fonts.py derives from the upstream releases. Runs on pull
+# requests and before every website deploy (deploy-webapp.yml calls it), on a
+# GitHub-hosted runner, so the deploy runner needs no Node.js or Python.
 
 on:
   pull_request:
@@ -43,3 +44,23 @@ jobs:
 
       - name: "Check and rebuild the assets"
         run: bash webapp/deploy/test-third-party-assets.sh --rebuild
+
+      - name: "Rebuild the fonts from their upstream releases"
+        # The sha256 recorded for each font subset is of bytes build-fonts.py
+        # produced, so this re-derives them: it downloads each source again,
+        # checks it against its tag's git blob id and pinned sha256, and fails
+        # if the subsets, fonts.css or the manifest come out different. Pull
+        # requests only, so a deploy does not depend on raw.githubusercontent.com.
+        if: github.event_name == 'pull_request'
+        run: |
+          python3 --version
+          python3 -m venv "$RUNNER_TEMP/fonts-venv"
+          "$RUNNER_TEMP/fonts-venv/bin/pip" install --require-hashes --no-deps \
+            -r webapp/deploy/requirements-fonts.txt
+          "$RUNNER_TEMP/fonts-venv/bin/python" -I webapp/deploy/build-fonts.py
+          if [ -n "$(git status --porcelain -- webapp)" ]; then
+            git status --short -- webapp
+            git diff --stat -- webapp
+            echo "::error::build-fonts.py output differs from the committed fonts"
+            exit 1
+          fi

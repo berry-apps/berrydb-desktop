@@ -43,7 +43,11 @@ with the same tools leaves the tree unchanged. The Latin subsets come out about
 a fifth larger than the ones Google Fonts serves. Neither hinting nor the
 extra features explain it (each adds under 2% to JetBrains Mono's, measured
 with pyftsubset); Google serves its own builds of these families, such as
-JetBrains Mono 2.211, with fewer glyphs.
+JetBrains Mono 2.211, with fewer glyphs. Google's build of Plus Jakarta Sans
+also has a taller ascender (1038 against the release's 972 units), so an
+element whose height comes from that font's line box, such as an inline span
+in a heading, is up to 3 px shorter; every other position, size and colour on
+the three pages matched in a layout comparison in headless Chrome.
 """
 
 import hashlib
@@ -251,8 +255,13 @@ def main():
                 codepoints = parse_unicode_range(SUBSET_RANGES[name])
                 if not codepoints & set(cmap):
                     sys.exit("%s has no glyph in the %s subset" % (spec["family"], name))
-                out_path = out_dir / ("%s-%s.woff2" % (spec["slug"], name))
-                build_subset(source, codepoints, out_path)
+                # The name carries the file's own hash: nginx caches woff2 as
+                # immutable, and a new fontTools release or subsetting option
+                # changes the bytes without changing the font version.
+                built = download_dir / ("%s-%s.woff2" % (spec["slug"], name))
+                build_subset(source, codepoints, built)
+                out_path = out_dir / ("%s-%s.%s.woff2" % (spec["slug"], name, sha256_file(built)[:16]))
+                shutil.move(str(built), str(out_path))
                 rel = out_path.relative_to(WEBAPP_DIR).as_posix()
                 pinned = "".join("; %s pinned at %s" % kv for kv in spec["pin_axes"].items())
                 rows.append("\t".join([

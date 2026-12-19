@@ -13,8 +13,9 @@
 #      another origin, and no page carries the in-browser Tailwind compiler;
 #   2. every file listed in third-party-assets.tsv has its recorded sha256, and
 #      every file under public/vendor/ and public/fonts/ is listed;
-#   3. the compiled stylesheet's name carries the start of its own sha256, which
-#      is what makes nginx's 30-day "immutable" cache safe for it;
+#   3. the compiled stylesheet's and every font file's name carries the start
+#      of its own sha256, which is what makes nginx's 30-day "immutable" cache
+#      safe for them;
 #   4. package-lock.json resolves every package from registry.npmjs.org with a
 #      sha512 integrity hash;
 #   5. after the real deploy.sh runs against a copy of webapp/, every local file
@@ -167,6 +168,17 @@ if [ -n "$SHEETS" ]; then
             "$(grep -cF "href=\"public/css/$(basename "$SHEET")\"" "$WEBAPP/$p" || true)"
     done
 fi
+
+# The font files change with the subsetting tools, not only with the font
+# version in their directory name, so they carry their own hash too.
+MISNAMED=""
+while IFS= read -r f; do
+    name="$(basename "$f")"
+    want="$(sha256_of "$f" | cut -c1-16)"
+    case "$name" in *".$want.woff2") ;; *) MISNAMED="$MISNAMED${MISNAMED:+
+}${f#"$WEBAPP"/} (sha256 starts $want)" ;; esac
+done < <(find "$WEBAPP/public/fonts" -type f -name '*.woff2' 2>/dev/null | sort)
+check "every font file name carries its content hash" "" "$MISNAMED"
 
 # ── 4. The lockfile only names the official registry ──────────────────────────
 LOCK="$WEBAPP/deploy/package-lock.json"
