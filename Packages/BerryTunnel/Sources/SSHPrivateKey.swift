@@ -181,19 +181,6 @@ extension SSHPrivateKey {
     /// OpenSSH writes, takes about 12 KiB); anything far larger is not a key.
     static let maximumFileSize = 1 << 20
 
-    /// Decodes a private key file in the OpenSSH format or one of the
-    /// classic PEM formats. Runs the bcrypt KDF for encrypted OpenSSH keys,
-    /// which can take hours. `SSHTunnel.loadPrivateKey` instead runs
-    /// `prepare` and the KDF as separate jobs on `KeyDecodingPool`.
-    static func decode(fileContents: Data, passphrase: String?) throws -> SSHPrivateKey {
-        switch try prepare(fileContents: fileContents, passphrase: passphrase) {
-        case .decoded(let key):
-            return key
-        case .needsKeyDerivation(let envelope):
-            return try decode(envelope, passphrase: passphrase)
-        }
-    }
-
     /// A key file read as far as it goes without the bcrypt KDF.
     enum PreparedFile: Sendable {
         case decoded(SSHPrivateKey)
@@ -202,8 +189,10 @@ extension SSHPrivateKey {
         case needsKeyDerivation(OpenSSHPrivateKeyFile.Envelope)
     }
 
-    /// Decodes everything but an encrypted OpenSSH key's private section,
-    /// which needs the bcrypt KDF. A PEM key's KDF runs here: PBKDF2 is
+    /// Decodes a private key file in the OpenSSH format or one of the
+    /// classic PEM formats, all but an encrypted OpenSSH key's private
+    /// section, which needs the bcrypt KDF and its own job on
+    /// `KeyDecodingPool` (`SSHTunnel.loadPrivateKey`). A PEM key's KDF runs here: PBKDF2 is
     /// capped at 2,000,000 iterations (`PEMDecryption`), and the classic
     /// PEM derivation is a single MD5 pass.
     static func prepare(fileContents: Data, passphrase: String?) throws -> PreparedFile {

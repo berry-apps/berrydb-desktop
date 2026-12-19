@@ -269,8 +269,9 @@ struct OpenSSHPrivateKeyFileTests {
         let pem = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("Fixtures/PEMKeys/rsa-pkcs1")
         for contents in [try Fixtures.unencrypted("rsa"), try Data(contentsOf: pem)] {
-            let key = try SSHPrivateKey.decode(fileContents: contents, passphrase: nil)
-            guard case .rsa(let components) = key.material else {
+            guard case .decoded(let key) = try SSHPrivateKey.prepare(fileContents: contents, passphrase: nil),
+                  case .rsa(let components) = key.material
+            else {
                 Issue.record("not an RSA key")
                 continue
             }
@@ -295,7 +296,7 @@ struct OpenSSHPrivateKeyFileTests {
         let key = try Fixtures.unencrypted("ed25519")
         let padded = key + Data(repeating: 0x0A, count: SSHPrivateKey.maximumFileSize)
         #expect(throws: SSHKeyError.malformed) { _ = try decode(padded) }
-        #expect(throws: SSHKeyError.malformed) { _ = try SSHPrivateKey.decode(fileContents: padded, passphrase: nil) }
+        #expect(throws: SSHKeyError.malformed) { _ = try SSHPrivateKey.prepare(fileContents: padded, passphrase: nil) }
     }
 
     // MARK: Damaged files never crash

@@ -58,7 +58,7 @@ struct ConnectionManagerSSHProgressTests {
         } catch {
             #expect(error.localizedDescription.contains("passphrase is wrong"), "\(error)")
         }
-        #expect(events.all == [.unlockingKey])
+        #expect(events.all == [.unlockingKey, .unlockingKeyEnded])
     }
 }
 

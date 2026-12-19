@@ -207,6 +207,14 @@ struct SSHKeyAuthTests {
         try await loadKey(byteOrderMark + Data(contentsOf: URL(fileURLWithPath: try path("pem", "rsa-pkcs1"))))
     }
 
+    /// A sparse file of 4 GiB, which takes no disk space.
+    private func makeSparseFile(at path: String) throws {
+        try #require(FileManager.default.createFile(atPath: path, contents: nil))
+        let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+        try handle.truncate(atOffset: 4 << 30)
+        try handle.close()
+    }
+
     @Test func oversizedFileIsRefused() async throws {
         let directory = try TemporaryDirectory()
         defer { directory.remove() }
@@ -214,21 +222,18 @@ struct SSHKeyAuthTests {
         try Data(count: SSHPrivateKey.maximumFileSize + 1).write(to: URL(fileURLWithPath: keyPath))
         let text = await failure(keyPath)
         #expect(text.contains("damaged or is not a private key"), "\(text)")
+        try makeSparseFile(at: keyPath)
         try expectRefusedUnread(keyPath)
     }
 
     /// Dotfile managers often install keys as symbolic links; the size
-    /// limit applies to the file the link points to. The target is a sparse
-    /// file of 4 GiB, which a check of the link itself would let through
-    /// to be read whole.
+    /// limit applies to the file the link points to, which a check of the
+    /// link itself would let through to be read whole.
     @Test func oversizedFileBehindASymbolicLinkIsRefused() async throws {
         let directory = try TemporaryDirectory()
         defer { directory.remove() }
         let target = directory.path("target")
-        try #require(FileManager.default.createFile(atPath: target, contents: nil))
-        let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: target))
-        try handle.truncate(atOffset: 4 << 30)
-        try handle.close()
+        try makeSparseFile(at: target)
         try FileManager.default.createSymbolicLink(atPath: directory.path("key"), withDestinationPath: target)
         let text = await failure(directory.path("key"))
         #expect(text.contains("damaged or is not a private key"), "\(text)")
@@ -237,7 +242,7 @@ struct SSHKeyAuthTests {
 
     /// The file is refused before it reaches the decoder, whose own size
     /// check would reject it too, but only after it was read whole. Reading
-    /// the 4 GiB sparse target whole took 0.85 s on an Apple M1 Pro;
+    /// a 4 GiB sparse file whole took 0.85 s on an Apple M1 Pro;
     /// refusing it takes microseconds.
     private func expectRefusedUnread(_ keyPath: String) throws {
         var bodyRan = false
@@ -310,7 +315,7 @@ struct SSHKeyAuthTests {
         } catch {
             #expect(message(of: error).contains("passphrase is wrong"), "\(error)")
         }
-        #expect(events.all == [.unlockingKey])
+        #expect(events.all == [.unlockingKey, .unlockingKeyEnded])
 
         events.removeAll()
         _ = try await SSHTunnel.loadPrivateKey(
@@ -344,8 +349,10 @@ struct SSHKeyAuthTests {
         let cancelled = clock.now
         task.cancel()
         await #expect(throws: CancellationError.self) { _ = try await task.value }
-        // The derivation itself takes about a second in an optimised build.
-        #expect(clock.now - cancelled < .milliseconds(500))
+        // The derivation, about a second even in an optimised build, was
+        // still running when the caller returned.
+        #expect(pool.abandonedKeyDerivations == 1)
+        #expect(clock.now - cancelled < .seconds(1))
     }
 
     /// Neither a key derivation in progress nor a pool that refuses new

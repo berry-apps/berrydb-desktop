@@ -354,8 +354,9 @@ public final class WorkspaceViewModel {
             if !isConnecting { isUnlockingSSHKey = false }
         }
     }
-    /// The SSH tunnel of the attempt in progress is deriving its private
-    /// key's passphrase, which takes a second or more (`SSHTunnelProgress`).
+    /// The SSH tunnel of the attempt in progress is deriving the key from
+    /// its private key's passphrase, which takes a second or more
+    /// (`SSHTunnelProgress`).
     public private(set) var isUnlockingSSHKey = false
     /// Counts `beginConnect` calls, so a progress report that arrives after
     /// its attempt ended is recognised.
@@ -1123,15 +1124,24 @@ public final class WorkspaceViewModel {
     /// progress. The tunnel reports from its own task, and the hop to the
     /// main actor can land after the attempt ended or another began, so a
     /// report applies only while the attempt that made the handler lasts.
+    /// The hop goes through the main queue, which runs blocks in the order
+    /// they were submitted, so the end of an unlock never overtakes its
+    /// start; separate `Task`s would not keep that order.
     func sshProgressHandler() -> @Sendable (SSHTunnelProgress) -> Void {
         let attempt = connectAttempt
         return { [weak self] progress in
-            Task { @MainActor [weak self] in
-                guard let self, self.isConnecting, self.connectAttempt == attempt else { return }
-                switch progress {
-                case .unlockingKey: self.isUnlockingSSHKey = true
-                }
+            guard let self else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.apply(progress, attempt: attempt) }
             }
+        }
+    }
+
+    private func apply(_ progress: SSHTunnelProgress, attempt: Int) {
+        guard isConnecting, connectAttempt == attempt else { return }
+        switch progress {
+        case .unlockingKey: isUnlockingSSHKey = true
+        case .unlockingKeyEnded: isUnlockingSSHKey = false
         }
     }
 

@@ -66,12 +66,28 @@ struct WorkspaceViewModelConnectTests {
         let vm = try makeViewModel()
         #expect(vm.connectingStatus == L("Connecting…"))
         #expect(vm.beginConnect())
-        vm.sshProgressHandler()(.unlockingKey)
+        let report = vm.sshProgressHandler()
+        report(.unlockingKey)
         await settle { vm.isUnlockingSSHKey }
         #expect(vm.isUnlockingSSHKey)
         #expect(vm.connectingStatus == L("Unlocking the SSH key…"))
 
-        // The attempt ends; the status goes with it.
+        // The key is unlocked; the attempt goes on connecting.
+        report(.unlockingKeyEnded)
+        await settle { !vm.isUnlockingSSHKey }
+        #expect(vm.isConnecting)
+        #expect(vm.connectingStatus == L("Connecting…"))
+
+        // Reports arrive in the order they were made.
+        report(.unlockingKey)
+        report(.unlockingKeyEnded)
+        await settle()
+        #expect(!vm.isUnlockingSSHKey)
+
+        // The attempt ends during an unlock; the status goes with it.
+        report(.unlockingKey)
+        await settle { vm.isUnlockingSSHKey }
+        #expect(vm.isUnlockingSSHKey)
         await vm.connect(profile: ConnectionProfile(driverID: "not-a-real-driver", name: "x"), alreadyBegun: true)
         #expect(!vm.isConnecting)
         #expect(!vm.isUnlockingSSHKey)

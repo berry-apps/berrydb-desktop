@@ -21,6 +21,9 @@ public enum SSHTunnelProgress: Sendable, Equatable {
     /// that takes about a second or more. It is reported from the task
     /// opening the tunnel, before the derivation starts.
     case unlockingKey
+    /// The derivation reported by `unlockingKey` has ended, whether the key
+    /// opened or not, or the caller was cancelled.
+    case unlockingKeyEnded
 }
 
 /// SSH tunnel: connects to a bastion via
@@ -217,7 +220,8 @@ public final class SSHTunnel: Sendable {
     /// job on `pool`, and an OpenSSH key's bcrypt KDF runs in another
     /// (`KeyDecodingPool` says why), so a key that needs no KDF never waits
     /// for one and is never refused. `progress` hears `.unlockingKey`
-    /// before a KDF that takes about a second or more.
+    /// before a KDF that takes about a second or more, and
+    /// `.unlockingKeyEnded` after it.
     static func loadPrivateKey(
         atPath keyPath: String, passphrase: String?, pool: KeyDecodingPool = .shared,
         progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
@@ -237,9 +241,9 @@ public final class SSHTunnel: Sendable {
             case .decoded(let key):
                 return key
             case .needsKeyDerivation(let envelope):
-                if envelope.keyDerivationBlockRounds >= slowKeyDerivationBlockRounds {
-                    progress?(.unlockingKey)
-                }
+                let reported = envelope.keyDerivationBlockRounds >= slowKeyDerivationBlockRounds
+                if reported { progress?(.unlockingKey) }
+                defer { if reported { progress?(.unlockingKeyEnded) } }
                 return try await pool.runKeyDerivation { try SSHPrivateKey.decode(envelope, passphrase: passphrase) }
             }
         } catch let error as SSHKeyError {
