@@ -115,15 +115,26 @@ struct MermaidRenderingTests {
     /// `about:blank` makes the image fail without any network request; the
     /// advisory's `src="x"` never fires `error` in a page loaded with a nil
     /// base URL (observed in WKWebView), which would hide the injection.
+    /// The page's content security policy now refuses inline handlers on any
+    /// Mermaid release, so the first half checks both defenses together. The
+    /// second half watches the document for an element carrying an `on…`
+    /// attribute at any moment: with 10.9.3 the unsanitized label is inserted
+    /// while it is measured and this records it, with 11.17.2 nothing is, so
+    /// the Mermaid fix itself stays under test.
     @Test func sequenceLabelWithMathCannotRunScript() async throws {
-        let (hosting, webView) = try await render(#"""
+        let source = #"""
         sequenceDiagram
           participant A as Alice<img src="about:blank" onerror="document.documentElement.dataset.injected=1">$$\text{Alice}$$
           A->>John: Hello John
-        """#)
+        """#
+        let (hosting, webView) = try await render(source)
         _ = hosting
         #expect(await evaluate("!!document.querySelector('.mermaid svg')", in: webView) == "true")
         #expect(await evaluate("document.documentElement.dataset.injected === undefined", in: webView) == "true")
+
+        let (window, page) = try await renderPage(source, zoomable: false)
+        _ = window
+        #expect(await evaluate("JSON.stringify(window.inlineHandlers)", in: page) == "[]")
     }
 
     /// GHSA-ghcm-xqfw-q4vr: a state diagram `classDef` could close the
@@ -153,5 +164,164 @@ struct MermaidRenderingTests {
         _ = hosting
         #expect(await evaluate("document.querySelector('.err').textContent.includes('<img')", in: webView) == "true")
         #expect(await evaluate("document.querySelectorAll('img').length", in: webView) == "0")
+    }
+
+    // MARK: - Content security policy
+
+    /// Strict mode keeps an `<img>` with a remote `src` and a `style`
+    /// attribute with a remote `url()` in a label (observed with 10.9.3 and
+    /// 11.17.2). Without a content security policy both load as soon as the
+    /// diagram renders, so a diagram could carry data it was given out in
+    /// the URL. The `@import` is stripped by Mermaid's sanitizer today and is
+    /// kept here in case that changes.
+    @Test func diagramCannotLoadRemoteResources() async throws {
+        let server = try await LoopbackHTTPServer.start()
+        defer { server.stop() }
+        let (hosting, webView) = try await render("""
+        flowchart LR
+          A["<img src='\(server.url("/label-image"))'>"] --> B[Plain]
+          C["<span style='background-image:url(\(server.url("/span-bg")))'>x</span>"]
+          D["<style>@import url(\(server.url("/import")));</style>y"]
+        """)
+        _ = hosting
+        try await Task.sleep(nanoseconds: 500_000_000)
+        #expect(await evaluate("!!document.querySelector('.mermaid svg')", in: webView) == "true")
+        #expect(server.requests.isEmpty, "the page reached the network: \(server.requests)")
+    }
+
+    /// Same check on the page itself, with violations recorded: the image
+    /// is still in the diagram and the policy is what stops it.
+    @Test func remoteImageIsBlockedByThePolicy() async throws {
+        let server = try await LoopbackHTTPServer.start()
+        defer { server.stop() }
+        let (window, webView) = try await renderPage("""
+        flowchart LR
+          A["<img src='\(server.url("/label-image"))'>"] --> B[Plain]
+        """, zoomable: false)
+        _ = window
+        try await Task.sleep(nanoseconds: 500_000_000)
+        #expect(await evaluate("document.querySelectorAll('.mermaid img').length", in: webView) == "1")
+        #expect(await evaluate("window.cspViolations.some(v => v.startsWith('img-src'))", in: webView) == "true")
+        #expect(server.requests.isEmpty, "the page reached the network: \(server.requests)")
+    }
+
+    @Test func everyScriptOnThePageCarriesTheNonce() throws {
+        let nonce = MermaidWebView.makeNonce()
+        let html = MermaidWebView.html(source: "flowchart LR\n A --> B", isDark: false, zoomable: true, zoom: 1, nonce: nonce)
+        let policy = try #require(html.range(of: "<meta http-equiv=\"Content-Security-Policy\""))
+        let firstScript = try #require(html.range(of: "<script"))
+        #expect(policy.lowerBound < firstScript.lowerBound)
+        #expect(html.contains("script-src 'nonce-\(nonce)'"))
+        let scripts = html.components(separatedBy: "<script").count - 1
+        #expect(scripts == 2)
+        #expect(html.components(separatedBy: "<script nonce=\"\(nonce)\">").count - 1 == scripts)
+    }
+
+    @Test func eachRenderGetsAFreshNonce() {
+        let nonces = Set((0..<32).map { _ in MermaidWebView.makeNonce() })
+        #expect(nonces.count == 32)
+        // 16 random bytes in base64.
+        #expect(nonces.allSatisfy { $0.count == 24 && Data(base64Encoded: $0)?.count == 16 })
+    }
+
+    /// One source for each of 22 diagram types, the established ones and the
+    /// newer grammar-based ones (packet, architecture, radar, treemap), plus
+    /// a KaTeX label: each must still render once the page refuses inline
+    /// event handlers, scripts without the nonce, `eval` and every remote
+    /// load, and must not trip the policy on the way.
+    nonisolated static let diagramTypes: [String] = [
+        "flowchart TD\n  A[Orders] --> B{Paid?}\n  B -->|yes| C[Ship]",
+        "flowchart LR\n  A[\"$$x^2 + y^2$$\"] --> B",
+        "sequenceDiagram\n  App->>DB: SELECT 1\n  DB-->>App: 1 row",
+        "classDiagram\n  class Order {\n    +int id\n    +ship()\n  }\n  Customer \"1\" --> \"*\" Order",
+        "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Running : start\n  Running --> [*]",
+        "erDiagram\n  USER ||--o{ ORDER : places\n  USER {\n    int id\n    string email\n  }",
+        "gantt\n  dateFormat YYYY-MM-DD\n  section Schema\n  Add column :a1, 2026-01-01, 3d\n  Backfill :after a1, 2d",
+        "pie title Rows\n  \"orders\" : 40\n  \"users\" : 25",
+        "mindmap\n  root((Database))\n    Tables\n      orders\n    Views",
+        "gitGraph\n  commit\n  branch feature\n  commit\n  checkout main\n  merge feature",
+        "journey\n  title Checkout\n  section Cart\n    Add item: 5: Shopper",
+        "timeline\n  title Releases\n  2025 : First\n  2026 : Second",
+        "quadrantChart\n  x-axis Low reads --> High reads\n  y-axis Low writes --> High writes\n  orders: [0.8, 0.3]",
+        "xychart-beta\n  x-axis [jan, feb]\n  y-axis \"Rows\" 0 --> 100\n  bar [40, 70]",
+        "sankey-beta\n\norders,users,10\norders,items,5",
+        "block-beta\n  columns 2\n  a b",
+        "packet-beta\n  0-15: \"Source Port\"\n  16-31: \"Destination Port\"",
+        "architecture-beta\n  group api(cloud)[API]\n  service db(database)[Database] in api\n  service web(server)[Server] in api\n  db:L -- R:web",
+        "radar-beta\n  axis a[\"A\"], b[\"B\"], c[\"C\"]\n  curve x[\"X\"]{1, 2, 3}",
+        "treemap-beta\n\"Tables\"\n    \"orders\": 40\n    \"users\": 25",
+        "kanban\n  todo[Todo]\n    t1[Add index]\n  done[Done]\n    t2[Backfill]",
+        "requirementDiagram\n  requirement r1 {\n    id: 1\n    text: rows are kept\n    risk: low\n    verifymethod: test\n  }\n  element e1 {\n    type: table\n  }\n  e1 - satisfies -> r1",
+        "C4Context\n  Person(user, \"User\")\n  System(app, \"App\")\n  Rel(user, app, \"Uses\")",
+    ]
+
+    @Test(arguments: diagramTypes, [false, true])
+    func diagramTypeRendersUnderThePolicy(source: String, zoomable: Bool) async throws {
+        let (window, webView) = try await renderPage(source, zoomable: zoomable)
+        _ = window
+        #expect(await evaluate("!!document.querySelector('.mermaid svg')", in: webView) == "true")
+        #expect(await evaluate("document.querySelector('.err') && document.querySelector('.err').textContent", in: webView) == "null")
+        #expect(await evaluate("document.querySelectorAll('.error-icon').length", in: webView) == "0")
+        #expect(await evaluate("JSON.stringify(window.cspViolations)", in: webView) == "[]")
+    }
+
+    // MARK: - Page harness
+
+    private final class IgnoredMessages: NSObject, WKScriptMessageHandler {
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {}
+    }
+
+    /// Loads the page `MermaidWebView` builds into a web view that also runs
+    /// a script before the page's own and records every content security
+    /// policy violation in `window.cspViolations`, as
+    /// "<directive> <blocked URI>". The window is returned so the caller
+    /// keeps it alive.
+    private func renderPage(_ source: String, zoomable: Bool) async throws -> (NSWindow, WKWebView) {
+        let config = WKWebViewConfiguration()
+        config.userContentController.addUserScript(WKUserScript(source: """
+            window.cspViolations = [];
+            document.addEventListener('securitypolicyviolation', (e) => {
+              window.cspViolations.push(e.violatedDirective + ' ' + e.blockedURI);
+            });
+            window.inlineHandlers = [];
+            const recordHandlers = (node) => {
+              if (node.nodeType !== Node.ELEMENT_NODE) return;
+              for (const el of [node, ...node.querySelectorAll('*')]) {
+                for (const attr of el.attributes) {
+                  if (attr.name.toLowerCase().startsWith('on')) {
+                    window.inlineHandlers.push(el.tagName + ' ' + attr.name);
+                  }
+                }
+              }
+            };
+            new MutationObserver((records) => {
+              for (const record of records) {
+                if (record.type === 'attributes') recordHandlers(record.target);
+                record.addedNodes.forEach(recordHandlers);
+              }
+            }).observe(document, { subtree: true, childList: true, attributes: true });
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        config.userContentController.add(IgnoredMessages(), name: "sizeChanged")
+        config.userContentController.add(IgnoredMessages(), name: "zoomChanged")
+        let size = NSSize(width: 600, height: 500)
+        let webView = WKWebView(frame: NSRect(origin: .zero, size: size), configuration: config)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.contentView = webView
+        let html = MermaidWebView.html(
+            source: source, isDark: false, zoomable: zoomable, zoom: 1, nonce: MermaidWebView.makeNonce()
+        )
+        webView.loadHTMLString(html, baseURL: nil)
+        let done = "!!document.querySelector('.mermaid svg') || !!document.querySelector('.err')"
+        var finished = false
+        for _ in 0..<200 where !finished {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            finished = await evaluate(done, in: webView) == "true"
+        }
+        try #require(finished, "the page neither rendered a diagram nor reported an error")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        return (window, webView)
     }
 }

@@ -91,7 +91,7 @@ private final class NonScrollingWKWebView: WKWebView {
     }
 }
 
-private struct MermaidWebView: NSViewRepresentable {
+struct MermaidWebView: NSViewRepresentable {
     let source: String
     let isDark: Bool
     @Binding var height: CGFloat
@@ -148,7 +148,8 @@ private struct MermaidWebView: NSViewRepresentable {
         context.coordinator.lastDark = isDark
         context.coordinator.lastZoom = zoom
         context.coordinator.onZoomChanged = onZoomChanged
-        webView.loadHTMLString(Self.html(source: source, isDark: isDark, zoomable: zoomable, zoom: zoom), baseURL: nil)
+        let html = Self.html(source: source, isDark: isDark, zoomable: zoomable, zoom: zoom, nonce: Self.makeNonce())
+        webView.loadHTMLString(html, baseURL: nil)
     }
 
     /// mermaid.min.js read once and reused; empty if the resource is missing.
@@ -164,7 +165,36 @@ private struct MermaidWebView: NSViewRepresentable {
             .replacingOccurrences(of: ">", with: "&gt;")
     }
 
-    private static func html(source: String, isDark: Bool, zoomable: Bool, zoom: Double) -> String {
+    /// A fresh value for every page, so diagram source written before the
+    /// page was built cannot carry a script tag that matches it. 16 bytes
+    /// from `SystemRandomNumberGenerator`, which Swift documents as
+    /// cryptographically secure on Apple platforms (it reads
+    /// `arc4random_buf`), and cannot fail the way `SecRandomCopyBytes` can.
+    static func makeNonce() -> String {
+        var generator = SystemRandomNumberGenerator()
+        let bytes = (0..<16).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
+        return Data(bytes).base64EncodedString()
+    }
+
+    /// The page may run only its own two scripts, the ones carrying `nonce`.
+    /// Everything else stays inside the page: no remote image, font, style
+    /// sheet, frame or fetch, and no inline event handler. Mermaid documents
+    /// strict mode as encoding HTML tags in labels
+    /// (https://mermaid.js.org/config/usage.html#securitylevel), yet a label
+    /// `<img>` with a remote `src` stays an element (observed with 10.9.3
+    /// and 11.17.2); it would load as soon as the diagram renders and could
+    /// carry data out in its URL. Inline styles stay allowed because Mermaid
+    /// writes a `<style>` element and `style` attributes into every SVG.
+    /// Images and fonts, `data:` URLs included, need no exception: every
+    /// diagram type in MermaidRenderingTests renders under this policy
+    /// without a violation. `form-action` and `base-uri` are listed because
+    /// `default-src` does not cover them.
+    static func contentSecurityPolicy(nonce: String) -> String {
+        "default-src 'none'; script-src 'nonce-\(nonce)'; style-src 'unsafe-inline'; "
+            + "form-action 'none'; base-uri 'none'"
+    }
+
+    static func html(source: String, isDark: Bool, zoomable: Bool, zoom: Double, nonce: String) -> String {
  // the tab preview pans by dragging the diagram itself instead
         // of scrolling the page — overflow stays hidden (no scrollbar
         // chrome) in both modes, and `.mermaid` is absolutely centered so
@@ -271,10 +301,13 @@ private struct MermaidWebView: NSViewRepresentable {
               }
             }
             """ : ""
-        // securityLevel:strict — the diagram source comes from the model, so no
-        // click handlers / raw HTML in labels.
+        // The diagram source comes from model output. securityLevel "strict"
+        // turns off click callbacks and sanitizes labels; what sanitizing
+        // keeps is held in by the content security policy above.
         return """
-        <!DOCTYPE html><html><head><meta charset="utf-8">
+        <!DOCTYPE html><html><head>
+        <meta http-equiv="Content-Security-Policy" content="\(contentSecurityPolicy(nonce: nonce))">
+        <meta charset="utf-8">
         <style>
           html,body { margin:0; padding:8px; background:transparent;
                       \(bodyStyle)
@@ -283,10 +316,10 @@ private struct MermaidWebView: NSViewRepresentable {
           \(svgStyle)
           .err { color:#e5534b; font:12px/1.4 ui-monospace,monospace; white-space:pre-wrap; }
         </style>
-        <script>\(mermaidJS)</script>
+        <script nonce="\(nonce)">\(mermaidJS)</script>
         </head><body>
         <div class="mermaid">\(htmlEscape(source))</div>
-        <script>
+        <script nonce="\(nonce)">
           let zoomLevel = \(zoom);
           const el = document.querySelector('.mermaid');
           \(interactionScript)
