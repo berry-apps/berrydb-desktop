@@ -87,6 +87,11 @@ public struct TestServer: Sendable, CustomStringConvertible {
     /// key exchange after every megabyte either way and reaches the echo
     /// server `ssh-rekey-echo` on port 7000. Public-key only, like `sshKeys`.
     public static let sshRekey = fromEnv("BERRYDB_TEST_SSH_REKEY")
+    /// The bastion `ssh-old-openssh` of `Tests/docker/compose.yml`, an sshd
+    /// older than OpenSSH 7.2 that accepts an RSA key's sign-in only with
+    /// a SHA-1 `ssh-rsa` signature and offers only the fixed RSA host key.
+    /// Public-key only, like `sshKeys`; its own sshd listens on port 22.
+    public static let sshOldOpenSSH = fromEnv("BERRYDB_TEST_SSH_OLD_OPENSSH")
     /// Mongo has real user/password SCRAM auth (unlike Qdrant's API-key-only
     /// shape), so it reuses this general `host:port:user:pass:database`
     /// shape rather than a narrower type — same as Postgres/MySQL
