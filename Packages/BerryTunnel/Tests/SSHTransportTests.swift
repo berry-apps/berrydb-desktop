@@ -551,7 +551,10 @@ struct SSHTransportTests {
 
         // The tunnel closes each connection as it accepts it, so neither
         // stays up for long; one that waited for a channel would stay up
-        // until the test's time limit.
+        // until the test's time limit, and `openCount` shows no channel was
+        // asked for. The bound is loose: both times are taken on event
+        // loops, but with the BerryTunnel suites running next to the Docker
+        // test servers the socket connection's span once reached 3.9 s.
         let portLifetime = ConnectionLifetime()
         let socketLifetime = ConnectionLifetime()
         let viaPort = try await exchange(
@@ -563,8 +566,8 @@ struct SSHTransportTests {
         #expect(viaPort.isEmpty && viaSocket.isEmpty)
         let portSpan = try #require(portLifetime.span)
         let socketSpan = try #require(socketLifetime.span)
-        #expect(portSpan < .seconds(2))
-        #expect(socketSpan < .seconds(2))
+        #expect(portSpan < .seconds(30))
+        #expect(socketSpan < .seconds(30))
         #expect(transport.openCount == 0)
 
         await tunnel.close()
