@@ -329,30 +329,36 @@ struct SSHKeyAuthTests {
 
     /// A connection attempt cancelled during a long key derivation returns
     /// at once; the derivation finishes on its own thread.
+    ///
+    /// The derivation's thread is held before the KDF until the caller has
+    /// returned. A real KDF of about a second ended before the cancel in a
+    /// full test run on a 3-core runner, where the test waited longer than
+    /// that for a cooperative thread.
     @Test func cancellingDuringASlowKeyDerivationReturnsPromptly() async throws {
         let directory = try TemporaryDirectory()
         defer { directory.remove() }
         let keyPath = try keyFile(rounds: UInt32(SSHTunnel.slowKeyDerivationBlockRounds / 2), in: directory)
-        let pool = KeyDecodingPool(maximumAbandoned: 1)
-        let unlocking = DispatchSemaphore(value: 0)
+        let held = BlockedJob()
+        let pool = KeyDecodingPool(maximumAbandoned: 1, beforeKeyDerivation: { held.run(returning: ()) })
+        let unlocking = Counter()
         let task = Task {
             try await SSHTunnel.loadPrivateKey(
-                atPath: keyPath, passphrase: Fixtures.passphrase, pool: pool, progress: { _ in unlocking.signal() })
+                atPath: keyPath, passphrase: Fixtures.passphrase, pool: pool,
+                progress: { if $0 == .unlockingKey { unlocking.enter() } })
         }
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global().async {
-                _ = unlocking.wait(timeout: .now() + 10)
-                continuation.resume()
-            }
-        }
-        let clock = ContinuousClock()
-        let cancelled = clock.now
+        await held.waitUntilStarted()
+        #expect(unlocking.total == 1)
         task.cancel()
         await #expect(throws: CancellationError.self) { _ = try await task.value }
-        // The derivation, about a second even in an optimised build, was
-        // still running when the caller returned.
+        #expect(!held.hasReturned)
         #expect(pool.abandonedKeyDerivations == 1)
-        #expect(clock.now - cancelled < .seconds(1))
+
+        held.release()
+        let deadline = ContinuousClock.now + .seconds(loadAllowance)
+        while pool.abandonedKeyDerivations != 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(pool.abandonedKeyDerivations == 0)
     }
 
     /// Neither a key derivation in progress nor a pool that refuses new
@@ -368,12 +374,12 @@ struct SSHKeyAuthTests {
         abandonedTask.cancel()
         _ = try? await abandonedTask.value
 
-        let clock = ContinuousClock()
-        let started = clock.now
         for (type, name) in [("ed25519", "unencrypted"), ("pem", "rsa-pkcs1"), ("pem", "rsa-pkcs1-encrypted")] {
             _ = try await SSHTunnel.loadPrivateKey(atPath: try path(type, name), passphrase: Fixtures.passphrase, pool: pool)
         }
-        #expect(clock.now - started < .seconds(5))
+        // Both derivations stay blocked until released below, so keys that
+        // loaded before then did not wait for either.
+        #expect(!running.hasReturned && !abandoned.hasReturned)
 
         do {
             _ = try await SSHTunnel.loadPrivateKey(

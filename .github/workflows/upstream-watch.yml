@@ -41,6 +41,7 @@ on:
       - "deploy/*-version.txt"
       - "Package.resolved"
       - "Packages/BerryUI/Sources/Resources/mermaid.min.js"
+      - "Packages/BerryUI/Sources/Resources/mermaid-version.txt"
       - "Packages/BerryStore/Sources/CSQLiteVec/include/sqlite-vec.h"
 
 # Read-only. Every permission not listed is none; security-events is listed

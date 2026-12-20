@@ -3,8 +3,10 @@
 # unmodified. The tarball was checked against the registry's integrity value
 # and its registry signature before extraction. sha256 is the digest of
 # mermaid.min.js itself. MermaidVendoredScriptTests reads this file and fails
-# when the script or the version disagree with it. Excluded from the BerryUI
-# resource bundle in Package.swift.
+# when the script or the version disagree with it;
+# scripts/check-dependency-sources.sh and scripts/upstream-watch.py read the
+# version and digest from it too, so it is the only record of either. Excluded
+# from the BerryUI resource bundle in Package.swift.
 version 11.17.2
 source https://registry.npmjs.org/mermaid/-/mermaid-11.17.2.tgz
 integrity sha512-V6K3C8EBdEsPFZXSKMJe6ppQOENxuHARr9GvHX4hh47lAbhMRD9qf4oEK7LoaRQxULMa80/qt5gHO73aCleBBg==

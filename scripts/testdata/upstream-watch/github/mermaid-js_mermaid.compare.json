@@ -1,0 +1,14 @@
+{
+  "v10.9.3...mermaid@11.17.2": {"status": "diverged"},
+  "v10.9.8...mermaid@11.17.2": {"status": "diverged"},
+  "v11.0.0...mermaid@11.17.2": {"status": "ahead"},
+  "mermaid@11.10.0...mermaid@11.17.2": {"status": "ahead"},
+  "mermaid@11.15.0...mermaid@11.17.2": {"status": "ahead"},
+  "mermaid@11.16.1...mermaid@11.17.2": {"status": "ahead"},
+  "9.1.2...mermaid@11.17.2": {"status": "ahead"},
+  "8.13.8...mermaid@11.17.2": {"status": "ahead"},
+  "9.1.2...v10.9.3": {"status": "ahead"},
+  "8.13.8...v10.9.3": {"status": "ahead"},
+  "9.1.2...v10.9.8": {"status": "ahead"},
+  "8.13.8...v10.9.8": {"status": "ahead"}
+}

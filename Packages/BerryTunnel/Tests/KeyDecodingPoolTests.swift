@@ -11,6 +11,12 @@ import Testing
 ///
 /// Every test that blocks a job also releases it from a watchdog, so a
 /// regression fails the test late instead of leaving it waiting forever.
+/// The watchdogs and waits allow `loadAllowance`, far longer than any of
+/// these tests needs on its own: in a full test run on a 3-core runner, a
+/// task waited more than 30 seconds for a cooperative thread, and a
+/// 10-second watchdog released a job before the test cancelled its caller.
+/// No test asserts wall-clock latency for the same reason; a caller that
+/// returns while its job is still blocked proves it did not wait for it.
 @Suite("Key decoding pool")
 struct KeyDecodingPoolTests {
     @Test func cancellingTheCallerReturnsWithoutWaitingForTheJob() async throws {
@@ -18,11 +24,9 @@ struct KeyDecodingPoolTests {
         let blocked = BlockedJob()
         let task = Task { try await pool.runKeyDerivation { blocked.run(returning: 1) } }
         await blocked.waitUntilStarted()
-        let clock = ContinuousClock()
-        let cancelled = clock.now
         task.cancel()
         await #expect(throws: CancellationError.self) { _ = try await task.value }
-        #expect(clock.now - cancelled < .seconds(5))
+        #expect(!blocked.hasReturned)
         #expect(pool.abandonedKeyDerivations == 1)
 
         blocked.release()
@@ -54,11 +58,9 @@ struct KeyDecodingPoolTests {
         let slow = Task { try await pool.runKeyDerivation { blocked.run(returning: 1) } }
         await blocked.waitUntilStarted()
 
-        let clock = ContinuousClock()
-        let started = clock.now
         #expect(try await pool.runKeyDerivation { 2 } == 2)
         #expect(try await pool.run { 3 } == 3)
-        #expect(clock.now - started < .seconds(5))
+        #expect(!blocked.hasReturned)
 
         blocked.release()
         #expect(try await slow.value == 1)
@@ -87,7 +89,7 @@ struct KeyDecodingPoolTests {
         let pool = KeyDecodingPool(maximumAbandoned: 1)
         let counter = Counter()
         let release = DispatchSemaphore(value: 0)
-        DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + loadAllowance) {
             for _ in 0..<4 { release.signal() }
         }
         try await withThrowingTaskGroup(of: Int.self) { group in
@@ -110,29 +112,38 @@ struct KeyDecodingPoolTests {
         #expect(counter.maximumConcurrent == 4)
     }
 
-    /// Polls `condition` for up to ten seconds without holding a thread.
+    /// Polls `condition` for up to `loadAllowance` without holding a thread.
     private func waitUntil(_ condition: () -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(loadAllowance)
         while !condition(), ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(5))
         }
     }
 }
 
+/// How long a watchdog or a wait in these tests allows before giving up.
+let loadAllowance: Double = 120
+
 /// A job that blocks its thread until released, and is released anyway
-/// after ten seconds.
-final class BlockedJob: Sendable {
+/// after `loadAllowance`.
+final class BlockedJob: @unchecked Sendable {
     private let started = DispatchSemaphore(value: 0)
     private let released = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var returned = false
 
     init() {
         let released = released
-        DispatchQueue.global().asyncAfter(deadline: .now() + 10) { released.signal() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + loadAllowance) { released.signal() }
     }
+
+    /// Whether `run` has returned, by release or by the watchdog.
+    var hasReturned: Bool { lock.withLock { returned } }
 
     func run<Value>(returning value: Value) -> Value {
         started.signal()
         released.wait()
+        lock.withLock { returned = true }
         return value
     }
 
@@ -140,13 +151,13 @@ final class BlockedJob: Sendable {
         released.signal()
     }
 
-    /// Waits up to ten seconds for the job to start, without holding a
+    /// Waits up to `loadAllowance` for the job to start, without holding a
     /// cooperative thread.
     func waitUntilStarted() async {
         let started = started
         await withCheckedContinuation { continuation in
             DispatchQueue.global().async {
-                _ = started.wait(timeout: .now() + 10)
+                _ = started.wait(timeout: .now() + loadAllowance)
                 continuation.resume()
             }
         }

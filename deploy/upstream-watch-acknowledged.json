@@ -39,6 +39,11 @@
       "id": "GHSA-gmj2-gq3j-vqmj",
       "pin": "sparkle-project/Sparkle@2.11.0",
       "reason": "Fixed in 2.9.5 by 77669ea (Harden patching delta file against symbolic link at destination path). Its change on the main branch, 4a84bf2 (#2891), has the same patch ID and is an ancestor of the 2.11.0 tag. In the 2.11.0 source, Autoupdate/SUBinaryDeltaApply.m decides writability with lstat, rejecting a symbolic link, before access(W_OK), so the destination is removed first; Vendor/bsdiff/bspatch.c opens the output with O_NOFOLLOW and is unchanged since 2.9.6; and Autoupdate/SPUSparkleDeltaArchive.m rejects an item index past the path table (SPARKLE_DELTA_ARCHIVE_ERROR_CODE_BAD_ITEM_INDEX)."
+    },
+    {
+      "id": "GHSA-gcjm-h3jh-p2vc",
+      "pin": "sparkle-project/Sparkle@2.11.0",
+      "reason": "The flaw is in Sparkle's package (.pkg) installer, which has no downgrade check. Releases ship only a DMG holding the .app (deploy/release.sh signs and publishes the DMG as the update), and scripts/make_app.sh sets SUAllowsPackageUpdates to false in every build that carries the updater key. With the key false, Sparkle 2.11.0 rejects a feed item that is not an application update (Sparkle/SUAppcastDriver.m lines 270 to 279) and its installer refuses to install one (Autoupdate/AppInstaller.m lines 478 to 481). The advisory states the range \"All\"."
     }
   ]
 }
