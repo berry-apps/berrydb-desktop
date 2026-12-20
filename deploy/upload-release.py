@@ -85,8 +85,9 @@ FEED_VERIFIER = SCRIPTS / "sparkle-feed-signature.swift"
 HTTP_TIMEOUT = 60
 USER_AGENT = "berrydb-release-prepare"
 # What publish uploads is named BerryDB-<version>.dmg, BerryDB-<a>-<b>.delta or
-# releases.json. Anything else in the history is refused before it becomes a
-# URL or a local path.
+# releases.json. Every name prepare requests or creates on disk must match:
+# the file it fetches, and the extracted app and the delta it names after the
+# versions in the history. A delta's name is also its key on R2.
 _BARE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
@@ -259,8 +260,11 @@ def _build_one_delta(
     old: dict, last: dict,
 ) -> dict:
     old_file = old["file"]
-    if not _BARE_NAME.fullmatch(old_file):
-        raise ValueError(f"not a bare file name: {old_file!r}")
+    app_name = f"old-{old['version']}.app"
+    delta_name = f"BerryDB-{old['version']}-{last['version']}.delta"
+    for name in (old_file, app_name, delta_name):
+        if not _BARE_NAME.fullmatch(name):
+            raise ValueError(f"not a bare file name: {name!r}")
     old_dmg = work_dir / old_file
     downloads.download(old_file, old_dmg)
     # The history records the size publish uploaded. A copy of another size is
@@ -268,7 +272,7 @@ def _build_one_delta(
     if "length" in old and old_dmg.stat().st_size != int(old["length"]):
         raise RuntimeError(f"{old_file} is {old_dmg.stat().st_size} bytes; the history records {old['length']}")
 
-    old_app = work_dir / f"old-{old['version']}.app"
+    old_app = work_dir / app_name
     extract = subprocess.run(
         [str(scripts_dir / "extract-app-from-dmg.sh"), str(old_dmg), str(old_app)],
         capture_output=True, text=True,
@@ -276,7 +280,6 @@ def _build_one_delta(
     if extract.returncode != 0:
         raise RuntimeError(f"could not extract .app from {old_file}: {extract.stderr.strip()}")
 
-    delta_name = f"BerryDB-{old['version']}-{last['version']}.delta"
     delta_path = deltas_dir / delta_name
     built = subprocess.run(
         [str(scripts_dir / "build-delta.sh"), str(old_app), str(new_app), str(delta_path)],

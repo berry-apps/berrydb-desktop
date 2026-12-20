@@ -494,6 +494,31 @@ result = upload_release.generate_deltas(http.downloads(), new_app, LAST, odd,
 check("a history file name with a path is skipped without a request",
       result == [] and http.requested == [], f"got {result}, requested {http.requested}")
 
+# 10g. A version is part of the extracted app's path and of the delta's name,
+#      which becomes a local path, a signing input and an R2 key. One that
+#      is not a bare name is skipped before any request, and nothing is
+#      created outside the work directory. The work directory is placed under
+#      this test's temp directory, so the escape the check guards against
+#      stays inside it.
+for label, old_version, new_version in [("an old", "1.0.5/../../escaped", "1.0.6"),
+                                        ("the new", "1.0.5", "1.0.6/../../escaped")]:
+    tmp = tempfile.mkdtemp()
+    scripts_dir = make_stub_scripts(tmp)
+    new_app = make_new_app(tmp)
+    http = FakeHTTP(dmgs("1.0.5"))
+    new = dict(LAST, version=new_version)
+    odd = [new, {"version": old_version, "file": "BerryDB-1.0.5.dmg", "path": "x"}]
+    saved_tempdir, tempfile.tempdir = tempfile.tempdir, tmp
+    try:
+        result = upload_release.generate_deltas(http.downloads(), new_app, new, odd,
+                                               pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir)
+    finally:
+        tempfile.tempdir = saved_tempdir
+    escaped = sorted(p.name for p in pathlib.Path(tmp).iterdir() if p.name.startswith("escaped"))
+    check(f"{label} version with a path is skipped without a request",
+          result == [] and http.requested == [] and escaped == [],
+          f"got {result}, requested {http.requested}, created {escaped}")
+
 # 11. BinaryDelta itself is unavailable (exit code 2, per build-delta.sh):
 #     every remaining candidate is abandoned rather than retried one-by-one --
 #     the tool being missing is a global fact, not a per-pair one.
