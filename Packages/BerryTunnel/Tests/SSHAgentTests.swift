@@ -128,9 +128,16 @@ private func userauthRequest(
     return data
 }
 
+// The wire messages are built one part at a time: a single chain of `+`
+// over byte arrays exceeds the type checker's time limit on Swift 6.1.
 private func sessionBind(hostKey: [UInt8], session: [UInt8], signature: [UInt8], forwarding: Bool = false) -> [UInt8] {
-    [27] + string("session-bind@openssh.com") + SSHWire.string(hostKey) + SSHWire.string(session)
-        + SSHWire.string(signature) + [forwarding ? 1 : 0]
+    var data: [UInt8] = [27]
+    data += string("session-bind@openssh.com")
+    data += SSHWire.string(hostKey)
+    data += SSHWire.string(session)
+    data += SSHWire.string(signature)
+    data.append(forwarding ? 1 : 0)
+    return data
 }
 
 private func signRequest(keyBlob: [UInt8], data: [UInt8], flags: Int = 0) -> [UInt8] {
@@ -422,29 +429,42 @@ struct SSHAgentSessionTests {
     @Test func aPayloadOtherThanAUserauthRequestIsRefused() throws {
         let agent = makeSession()
         #expect(try bind(agent) == [6])
-        let refused: [[UInt8]] = [
-            Array("not a userauth request".utf8),
-            // Another session.
-            userauthRequest(session: session.reversed(), user: "berry", algorithm: "ssh-ed25519", keyBlob: key.publicKeyBlob),
-            // Another user.
-            userauthRequest(session: session, user: "root", algorithm: "ssh-ed25519", keyBlob: key.publicKeyBlob),
-            // Another service.
-            userauthRequest(session: session, user: "berry", algorithm: "ssh-ed25519", keyBlob: key.publicKeyBlob, service: "x"),
-            // Another key named in the payload.
-            userauthRequest(session: session, user: "berry", algorithm: "ssh-ed25519", keyBlob: try decodedKey("ecdsa-p256").publicKeyBlob),
-            // An algorithm that is not the key's.
-            userauthRequest(session: session, user: "berry", algorithm: "ecdsa-sha2-nistp256", keyBlob: key.publicKeyBlob),
-            // Bound to another host key.
-            userauthRequest(session: session, user: "berry", algorithm: "ssh-ed25519", keyBlob: key.publicKeyBlob,
-                            hostBoundTo: TestHostKey.ed25519(Curve25519.Signing.PrivateKey()).blob),
-            // Bytes after the request.
-            validRequest() + [0],
-            // Another method.
-            SSHWire.string(session) + [50] + string("berry") + string("ssh-connection") + string("password") + [0] + string("x"),
-            // A query of whether the key would be accepted, which carries no signature.
-            SSHWire.string(session) + [50] + string("berry") + string("ssh-connection") + string("publickey") + [0]
-                + string("ssh-ed25519") + SSHWire.string(key.publicKeyBlob),
-        ]
+        let request = SSHWire.string(session) + [50] + string("berry") + string("ssh-connection")
+        var passwordMethod: [UInt8] = request
+        passwordMethod += string("password") + [0]
+        passwordMethod += string("x")
+        var keyQuery: [UInt8] = request
+        keyQuery += string("publickey") + [0]
+        keyQuery += string("ssh-ed25519")
+        keyQuery += SSHWire.string(key.publicKeyBlob)
+        let otherHost: [UInt8] = TestHostKey.ed25519(Curve25519.Signing.PrivateKey()).blob
+        let otherKey: [UInt8] = try decodedKey("ecdsa-p256").publicKeyBlob
+        var refused: [[UInt8]] = [Array("not a userauth request".utf8)]
+        // Another session.
+        refused.append(userauthRequest(
+            session: session.reversed(), user: "berry", algorithm: "ssh-ed25519", keyBlob: key.publicKeyBlob))
+        // Another user.
+        refused.append(userauthRequest(
+            session: session, user: "root", algorithm: "ssh-ed25519", keyBlob: key.publicKeyBlob))
+        // Another service.
+        refused.append(userauthRequest(
+            session: session, user: "berry", algorithm: "ssh-ed25519", keyBlob: key.publicKeyBlob, service: "x"))
+        // Another key named in the payload.
+        refused.append(userauthRequest(
+            session: session, user: "berry", algorithm: "ssh-ed25519", keyBlob: otherKey))
+        // An algorithm that is not the key's.
+        refused.append(userauthRequest(
+            session: session, user: "berry", algorithm: "ecdsa-sha2-nistp256", keyBlob: key.publicKeyBlob))
+        // Bound to another host key.
+        refused.append(userauthRequest(
+            session: session, user: "berry", algorithm: "ssh-ed25519", keyBlob: key.publicKeyBlob,
+            hostBoundTo: otherHost))
+        // Bytes after the request.
+        refused.append(validRequest() + [0])
+        // Another method.
+        refused.append(passwordMethod)
+        // A query of whether the key would be accepted, which carries no signature.
+        refused.append(keyQuery)
         for data in refused {
             #expect(agent.response(to: signRequest(keyBlob: key.publicKeyBlob, data: data)) == [5])
         }
