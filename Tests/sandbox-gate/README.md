@@ -124,10 +124,11 @@ through itself. While each tunnel is open, the run checks the following.
 
 A gate that reports nothing in time (90 seconds for a connect, 45 for the
 agent socket, 30 to end the agent check's connect) is killed and counted
-as a failure; its processes are recorded first, so a child that does not
-end with it is ended with the rest of the run. When the run ends, it kills what it started and left running,
-but only a process whose PID and start time are those it recorded, so a PID
-the system has given to another process since is left alone.
+as a failure. Its processes are recorded before the kill, so a child of
+the gate that keeps running after it is still known to the run. When the
+run ends, it kills each process it started and left running, but only one
+whose PID and start time are those it recorded, so a PID the system has
+given to another process since is left alone.
 
 The route set:
 
