@@ -735,6 +735,8 @@
 "The local AI capability set is invalid." = "The local AI capability set is invalid.";
 "An AI capability is not available." = "An AI capability is not available.";
 "AI capability negotiation failed." = "AI capability negotiation failed.";
+"The AI Server is temporarily unavailable (HTTP %lld). Please try again in a moment." = "The AI Server is temporarily unavailable (HTTP %lld). Please try again in a moment.";
+"AI Server returned an unexpected status (HTTP %lld)." = "AI Server returned an unexpected status (HTTP %lld).";
 "Your response may have been received, so BerryDB will not send it again automatically." = "Your response may have been received, so BerryDB will not send it again automatically.";
 "The result may have been received, so BerryDB stopped safely instead of sending it twice." = "The result may have been received, so BerryDB stopped safely instead of sending it twice.";
 "The AI interaction could not be verified." = "The AI interaction could not be verified.";
