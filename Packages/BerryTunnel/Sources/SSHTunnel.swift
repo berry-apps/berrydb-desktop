@@ -1,5 +1,6 @@
 import BerryDriverKit
 import Foundation
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOPosix
 
@@ -34,11 +35,32 @@ public enum SSHTunnelProgress: Sendable, Equatable {
 /// Host keys are pinned trust-on-first-use: the first
 /// key seen for a bastion is recorded; a later mismatch hard-fails the connect
 /// (`DriverError.sshHostKeyChanged`) as MITM protection.
+///
+/// When the SSH connection ends other than through `close()`, the tunnel
+/// ends with it (`end`, `onEnd`): it does not reconnect, and every local
+/// connection made after that is closed at once. The listeners stay bound
+/// until `close()`, so a later tunnel cannot be given the same port while
+/// a driver of this one may still dial it.
 public final class SSHTunnel: Sendable {
     let transport: any SSHTransport
     private let serverChannel: Channel
     private let socketChannel: Channel
     private let socketDirectory: String
+    private let ending = NIOLockedValueBox(Ending())
+
+    private struct Ending {
+        var end: SSHTunnelEnd?
+        /// `close()` has started; the transport's end that follows is not
+        /// reported.
+        var closing = false
+        var handlers: [@Sendable (SSHTunnelEnd) -> Void] = []
+        /// The end's handlers are running; one added now waits in `late`
+        /// for the thread running them, so it cannot overtake them.
+        var reporting = false
+        /// Handlers added after the end while `reporting`. `close()` leaves
+        /// them: the end they are added for has already happened.
+        var late: [@Sendable (SSHTunnelEnd) -> Void] = []
+    }
 
     /// Local endpoint drivers should connect to.
     public let localPort: Int
@@ -89,14 +111,21 @@ public final class SSHTunnel: Sendable {
     ) async throws -> SSHTunnel {
         let transport = try await engine.connect(
             through: jumps, to: hop, forwardingTo: SSHForwardTarget(host: targetHost, port: targetPort))
-        transport.onDisconnect { tunnelTrace("SSH connection ended") }
 
         // Local listeners on an ephemeral port and a Unix domain socket;
         // each accepted connection gets its own forwarded channel glued to
         // it. The local glue attaches synchronously on accept rather than
         // gating reads during setup: bytes that arrive early are buffered by
-        // the remote glue until its channel opens.
+        // the remote glue until its channel opens. Once the SSH connection
+        // has ended, a failed initializer makes the bootstrap close the
+        // accepted connection at once (`AcceptHandler` in NIOPosix), so a
+        // driver reads the end of input instead of waiting for a channel
+        // that cannot open.
         let forward: @Sendable (Channel) -> EventLoopFuture<Void> = { localChannel in
+            guard transport.isConnected else {
+                tunnelTrace("refused a local connection: the SSH connection has ended")
+                return localChannel.eventLoop.makeFailedFuture(SSHConnectionEnded())
+            }
             tunnelTrace("accepted local connection, opening a forwarded channel…")
             let (localGlue, remoteGlue) = GlueHandler.matchedPair()
             localGlue.label = "local"
@@ -153,10 +182,75 @@ public final class SSHTunnel: Sendable {
             await transport.close()
             throw DriverError.connectionFailed("SSH tunnel socket bind failed: \(error)")
         }
-        return SSHTunnel(
+        let tunnel = SSHTunnel(
             transport: transport, serverChannel: serverChannel, localPort: localPort,
             socketChannel: socketChannel, socketDirectory: socketDirectory
         )
+        // Weak: the transport holds the handler until it ends, and the
+        // tunnel holds the transport. A transport that ended while the
+        // listeners were being bound runs the handler here, at once.
+        transport.onDisconnect { [weak tunnel] in tunnel?.transportEnded() }
+        return tunnel
+    }
+
+    /// Why the tunnel ended on its own; nil while it is up, and when
+    /// `close()` ended it.
+    public var end: SSHTunnelEnd? { ending.withLockedValue { $0.end } }
+
+    /// Runs `handler` once, with the reason, when the SSH connection ends
+    /// other than through `close()`; when it already has, even after
+    /// `close()`, without waiting for another end. An end that `close()`
+    /// causes is never reported: a handler added before any end and still
+    /// waiting when `close()` starts is dropped, and one added after
+    /// `close()` with no end never runs. A handler added after the end
+    /// runs whether or not `close()` has started, including one queued
+    /// while the end's handlers still run.
+    ///
+    /// Handlers run one at a time, in the order they were added, on
+    /// whatever thread saw the end, an event loop for the in-process engine,
+    /// so a handler must not block. A handler added after the end runs on
+    /// the caller's thread before `onEnd` returns once every earlier handler
+    /// has returned; while one still runs, it runs after them on that
+    /// thread instead, and `onEnd` returns at once. A handler that adds
+    /// another therefore sees it run after every handler added before it,
+    /// not inside its own call.
+    public func onEnd(_ handler: @escaping @Sendable (SSHTunnelEnd) -> Void) {
+        let ended = ending.withLockedValue { state -> SSHTunnelEnd? in
+            guard let end = state.end else {
+                if !state.closing { state.handlers.append(handler) }
+                return nil
+            }
+            if state.reporting {
+                state.late.append(handler)
+                return nil
+            }
+            return end
+        }
+        if let ended { handler(ended) }
+    }
+
+    /// Runs the end's handlers outside the lock, then those added while
+    /// they ran, until none is left.
+    private func transportEnded() {
+        let reason = transport.endReason
+        let first = ending.withLockedValue { state -> [@Sendable (SSHTunnelEnd) -> Void]? in
+            guard !state.closing, state.end == nil else { return nil }
+            state.end = reason
+            state.reporting = true
+            defer { state.handlers = [] }
+            return state.handlers
+        }
+        guard var handlers = first else { return }
+        tunnelTrace("SSH connection ended: \(reason)")
+        // At least one pass, so `reporting` ends even with no handler.
+        repeat {
+            for handler in handlers { handler(reason) }
+            handlers = ending.withLockedValue { state in
+                defer { state.late = [] }
+                if state.late.isEmpty { state.reporting = false }
+                return state.late
+            }
+        } while !handlers.isEmpty
     }
 
     /// Ends the ssh and supervisor processes an earlier run of
@@ -168,6 +262,10 @@ public final class SSHTunnel: Sendable {
     }
 
     public func close() async {
+        ending.withLockedValue {
+            $0.closing = true
+            $0.handlers = []
+        }
         try? await serverChannel.close()
         try? await socketChannel.close()
         try? FileManager.default.removeItem(atPath: socketDirectory)
@@ -193,6 +291,9 @@ public final class SSHTunnel: Sendable {
     static func socketPath(in directory: String) -> String {
         (directory as NSString).appendingPathComponent("s")
     }
+
+    /// A local connection arrived after the SSH connection ended.
+    struct SSHConnectionEnded: Error {}
 
     // MARK: - Authentication
 

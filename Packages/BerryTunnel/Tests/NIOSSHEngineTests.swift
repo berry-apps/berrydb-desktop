@@ -362,7 +362,8 @@ struct NIOSSHEngineTests {
 
     /// Keepalives go out while the server is idle and are answered; once
     /// the server stops answering, the connection ends after the allowed
-    /// number of missed replies and says so through `onDisconnect`.
+    /// number of missed replies and says so through `onDisconnect`, with
+    /// the missed keepalives as the reason.
     @Test func keepalivesKeepAnIdleConnectionAndEndADeadOne() async throws {
         let server = try await LoopbackSSHServer.start()
         defer { Task { await server.close() } }
@@ -381,6 +382,7 @@ struct NIOSSHEngineTests {
         try await waitUntil { ended.withLockedValue { $0 } == 1 }
         #expect(ended.withLockedValue { $0 } == 1)
         #expect(!transport.isConnected)
+        #expect(transport.endReason == .keepAliveUnanswered)
         await transport.close()
         #expect(ended.withLockedValue { $0 } == 1)
     }
@@ -435,6 +437,7 @@ struct NIOSSHEngineTests {
         try await waitUntil { ended.withLockedValue { $0 } == 1 }
         #expect(ended.withLockedValue { $0 } == 1)
         #expect(!transport.isConnected)
+        #expect(transport.endReason == .connectionClosed)
         await transport.close()
     }
 

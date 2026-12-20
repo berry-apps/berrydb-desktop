@@ -289,40 +289,11 @@ public struct WorkspaceView: View {
                 }
             )
         }
-        .alert(
-            L("SSH host key changed"),
-            isPresented: Binding(
-                get: { viewModel.hostKeyChange != nil },
-                set: { if !$0 { viewModel.dismissHostKeyChange() } }
-            )
-        ) {
-            Button(L("Cancel"), role: .cancel) { viewModel.dismissHostKeyChange() }
-            Button(L("Trust New Key & Reconnect"), role: .destructive) {
-                guard let profile = viewModel.admitTrustChangedHostKey() else { return }
-                Task { await viewModel.connect(profile: profile) }
-            }
-        } message: {
-            if let change = viewModel.hostKeyChange {
-                Text(hostKeyChangeMessage(change))
-            }
-        }
-        .alert(
-            viewModel.legacyAlgorithmRequest?.title ?? L("Allow an Outdated Algorithm?"),
-            isPresented: Binding(
-                get: { viewModel.legacyAlgorithmRequest != nil },
-                set: { if !$0 { viewModel.dismissLegacyAlgorithmRequest() } }
-            )
-        ) {
-            Button(L("Cancel"), role: .cancel) { viewModel.dismissLegacyAlgorithmRequest() }
-            Button(L("Allow & Reconnect")) {
-                guard let profile = viewModel.admitLegacyAlgorithms() else { return }
-                Task { await viewModel.connect(profile: profile) }
-            }
-        } message: {
-            if let request = viewModel.legacyAlgorithmRequest {
-                Text(request.message)
-            }
-        }
+        .modifier(SSHConnectionAlerts(
+            viewModel: viewModel,
+            hostKeyChangeMessage: hostKeyChangeMessage,
+            reconnectAfterTunnelEnd: reconnectAfterTunnelEnd
+        ))
         .alert(L("Save SQL"), isPresented: $showSaveSQL) {
             TextField(L("Name"), text: $saveSQLName)
             Button(L("Save")) {
@@ -2123,6 +2094,62 @@ public struct WorkspaceView: View {
     private var detail: some View {
         detailContent
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) { tunnelEndNotice }
+    }
+
+    /// Keeps a connection whose SSH tunnel ended visibly dead after its
+    /// alert is closed: every statement on it fails until a reconnect.
+    @ViewBuilder
+    private var tunnelEndNotice: some View {
+        if viewModel.showsTunnelEndNotice, let ended = viewModel.tunnelEnd {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Label(L("SSH Connection Ended"), systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(ended.message)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .help(ended.message)
+                    Spacer(minLength: 8)
+                    Button(L("Reconnect")) { reconnectAfterTunnelEnd() }
+                }
+                .font(.callout)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.12))
+                Divider()
+            }
+        }
+    }
+
+    /// Reconnects the profile whose SSH tunnel ended, from the alert or
+    /// the notice. A reconnect closes every tab, so changes it would drop
+    /// are confirmed first, the way closing tabs confirms them. The
+    /// confirmation starts on the next main-queue turn, once the alert
+    /// whose button ran this has been dismissed, so the two are never up
+    /// together; Cancel there leaves the notice.
+    private func reconnectAfterTunnelEnd() {
+        guard let profile = viewModel.admitReconnectAfterTunnelEnd() else { return }
+        let unsavedCount = viewModel.tabsLosingChangesOnReconnect
+        guard unsavedCount > 0 else {
+            reconnect(to: profile)
+            return
+        }
+        DispatchQueue.main.async {
+            confirmDiscardingUnsavedChanges(
+                message: String(
+                    localized: "There are \(unsavedCount) tab(s) with unsaved changes. Reconnecting closes them and discards the changes.",
+                    bundle: berryModuleBundle
+                ),
+                confirmTitle: String(localized: "Reconnect Anyway", bundle: berryModuleBundle),
+                action: { reconnect(to: profile) }
+            )
+        }
+    }
+
+    private func reconnect(to profile: ConnectionProfile) {
+        guard viewModel.beginConnect() else { return }
+        Task { await viewModel.connect(profile: profile, alreadyBegun: true) }
     }
 
     @ViewBuilder
@@ -2512,14 +2539,27 @@ public struct WorkspaceView: View {
             action()
             return
         }
+        confirmDiscardingUnsavedChanges(
+            message: String(
+                localized: "There are \(unsavedCount) tab(s) with unsaved changes. Are you sure you want to close them?",
+                bundle: berryModuleBundle
+            ),
+            confirmTitle: String(localized: "Close Anyway", bundle: berryModuleBundle),
+            action: action
+        )
+    }
+
+    /// Asks before unsaved changes are dropped: a sheet on the key window,
+    /// or a modal alert when no window is key. `action` runs only on
+    /// `confirmTitle`.
+    private func confirmDiscardingUnsavedChanges(
+        message: String, confirmTitle: String, action: @escaping () -> Void
+    ) {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = String(localized: "Unsaved Changes", bundle: berryModuleBundle)
-        alert.informativeText = String(
-            localized: "There are \(unsavedCount) tab(s) with unsaved changes. Are you sure you want to close them?",
-            bundle: berryModuleBundle
-        )
-        alert.addButton(withTitle: String(localized: "Close Anyway", bundle: berryModuleBundle))
+        alert.informativeText = message
+        alert.addButton(withTitle: confirmTitle)
         alert.addButton(withTitle: String(localized: "Cancel", bundle: berryModuleBundle))
         if let window = NSApp.keyWindow ?? NSApp.mainWindow {
             alert.beginSheetModal(for: window) { response in
@@ -2808,6 +2848,66 @@ private enum ConnectionSheetTarget: Identifiable {
         case .new: return nil
         case .edit(let profile): return profile
         }
+    }
+}
+
+/// The questions and notices about the SSH tunnel: a changed host key, a
+/// tunnel that ended on its own, and an outdated algorithm a server needs.
+/// They are kept out of `WorkspaceView.body` so the compiler type-checks them
+/// as a separate expression.
+private struct SSHConnectionAlerts: ViewModifier {
+    let viewModel: WorkspaceViewModel
+    let hostKeyChangeMessage: (WorkspaceViewModel.HostKeyChange) -> String
+    let reconnectAfterTunnelEnd: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                L("SSH host key changed"),
+                isPresented: Binding(
+                    get: { viewModel.hostKeyChange != nil },
+                    set: { if !$0 { viewModel.dismissHostKeyChange() } }
+                )
+            ) {
+                Button(L("Cancel"), role: .cancel) { viewModel.dismissHostKeyChange() }
+                Button(L("Trust New Key & Reconnect"), role: .destructive) {
+                    guard let profile = viewModel.admitTrustChangedHostKey() else { return }
+                    Task { await viewModel.connect(profile: profile) }
+                }
+            } message: {
+                if let change = viewModel.hostKeyChange {
+                    Text(hostKeyChangeMessage(change))
+                }
+            }
+            .alert(
+                L("SSH Connection Ended"),
+                isPresented: Binding(
+                    get: { viewModel.isTunnelEndAlertPresented },
+                    set: { if !$0 { viewModel.dismissTunnelEndAlert() } }
+                )
+            ) {
+                Button(L("Cancel"), role: .cancel) { viewModel.dismissTunnelEndAlert() }
+                Button(L("Reconnect")) { reconnectAfterTunnelEnd() }
+            } message: {
+                Text(viewModel.tunnelEnd?.message ?? "")
+            }
+            .alert(
+                viewModel.legacyAlgorithmRequest?.title ?? L("Allow an Outdated Algorithm?"),
+                isPresented: Binding(
+                    get: { viewModel.legacyAlgorithmRequest != nil },
+                    set: { if !$0 { viewModel.dismissLegacyAlgorithmRequest() } }
+                )
+            ) {
+                Button(L("Cancel"), role: .cancel) { viewModel.dismissLegacyAlgorithmRequest() }
+                Button(L("Allow & Reconnect")) {
+                    guard let profile = viewModel.admitLegacyAlgorithms() else { return }
+                    Task { await viewModel.connect(profile: profile) }
+                }
+            } message: {
+                if let request = viewModel.legacyAlgorithmRequest {
+                    Text(request.message)
+                }
+            }
     }
 }
 

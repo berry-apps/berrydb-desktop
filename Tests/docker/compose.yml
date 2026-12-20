@@ -516,7 +516,10 @@ services:
   # (OpenSSH 10.3p1) started: `ssh -v` of OpenSSH 10.6p1 logged
   # "SSH2_MSG_KEXINIT received" 21 times. Data a client drops while one
   # runs shows up as a short or different echo. `ssh-rekey` depends on the echo server, so
-  # `scripts/test-docker.sh --service ssh-rekey` starts both.
+  # `scripts/test-docker.sh --service ssh-rekey` starts both. It is also on
+  # `jump-edge-net`, so a route can reach it through `ssh-jump-edge`, the
+  # case of a server that rekeys behind a jump host; that route needs
+  # `--service ssh-jump-edge --service ssh-rekey`.
   ssh-rekey:
     image: lscr.io/linuxserver/openssh-server:latest@sha256:8cdd15198d23b44b2d5f2c229927f02f02a4cdce2e11cb430d0ef406160fb210
     profiles: [ssh]
@@ -541,6 +544,7 @@ services:
         condition: service_healthy
     networks:
       - rekey-net
+      - jump-edge-net
 
   ssh-rekey-echo:
     # BusyBox nc of the bastions' image: with -lk and -e it runs `cat` on

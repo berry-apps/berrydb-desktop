@@ -21,6 +21,52 @@ struct SSHKeepAlive: Sendable, Equatable {
     let maxMissed: Int
 }
 
+/// Why an open tunnel's SSH connection ended other than through
+/// `SSHTunnel.close()`. There is no reconnect: every local connection made
+/// after the end is closed at once, and a new tunnel has to be opened.
+public enum SSHTunnelEnd: Sendable, Equatable {
+    /// The server started a key exchange after the sign-in, which the
+    /// in-process engine refuses (`InitialKeyExchangeOnly` says why).
+    case serverStartedKeyExchange
+    /// The server answered none of the last keepalives (`SSHKeepAlive`).
+    case keepAliveUnanswered
+    /// The server or the network closed the connection, the connection
+    /// broke, or the system ssh exited.
+    case connectionClosed
+
+    /// A sentence for the person using the tunnel, saying what ended it and
+    /// what to do, in English. The app's workspace shows its own localized
+    /// sentences; this one is for an owner without them, such as the MCP
+    /// helper, which opens tunnels of its own.
+    public var message: String {
+        switch self {
+        case .serverStartedKeyExchange:
+            "The SSH server started a new key exchange, which this connection does not support yet; "
+                + "reconnect to continue."
+        case .keepAliveUnanswered:
+            "The SSH server stopped answering keepalive messages, so the connection was closed; "
+                + "reconnect to continue."
+        case .connectionClosed:
+            "The SSH server or the network closed the connection; reconnect to continue."
+        }
+    }
+}
+
+/// What ended a connection on its own, recorded by the part of the pipeline
+/// that ends it, before it closes the connection, so the reason is there
+/// when `SSHTransport.onDisconnect` runs. The first record wins: a jump
+/// host's connection that ends takes the connections behind it down too,
+/// and those ends are its consequence. One recorder belongs to one route.
+final class SSHConnectionEndRecorder: Sendable {
+    private let reason = NIOLockedValueBox<SSHTunnelEnd?>(nil)
+
+    func record(_ end: SSHTunnelEnd) {
+        reason.withLockedValue { if $0 == nil { $0 = end } }
+    }
+
+    var recorded: SSHTunnelEnd? { reason.withLockedValue { $0 } }
+}
+
 /// The SSH server a transport connects to, with what it signs in with and
 /// the store that pins the server's host key.
 struct SSHHop: Sendable {
@@ -77,6 +123,10 @@ protocol SSHTransport: AnyObject, Sendable {
     /// A handler added after the end runs at once. An engine that runs
     /// another program reports that program exiting here.
     func onDisconnect(_ handler: @escaping @Sendable () -> Void)
+
+    /// Why the connection ended, read once `onDisconnect` has run for an
+    /// end `close()` did not cause.
+    var endReason: SSHTunnelEnd { get }
 
     func close() async
 }

@@ -155,6 +155,7 @@ SSH tunnel across key exchanges the server starts
 SSH tunnel byte probe
 SSH tunnel public-key auth
 SSH tunnel through a jump host
+SSH tunnel through a jump host across key exchanges the server starts
 SSH tunnel to the bastion itself
 Statistics on MySQL
 Statistics on Postgres
@@ -174,6 +175,9 @@ mysqlMetadataStatementsLeaveTheSessionUnbounded()
 pgDumpInsertsOutputImports()
 postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn()
 routinesTriggersAndRawBinaryValuesImport()
+tunnelEndOnTheDataSourceConnectPath()
+tunnelEndOnTheKeyValueConnectPath()
+tunnelEndOnTheSQLConnectPath()
 \"Through a real SSH tunnel psql dials the tunnel's local port and reaches the server\""
 
 usage() {

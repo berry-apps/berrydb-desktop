@@ -1048,3 +1048,17 @@
 "These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again." = "These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again.";
 "Allow SHA-1 RSA Sign-In?" = "Allow SHA-1 RSA Sign-In?";
 "This server accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, and allowing them weakens the sign-in to this server only." = "This server accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, and allowing them weakens the sign-in to this server only.";
+
+/* An SSH tunnel that ended on its own */
+"SSH Connection Ended" = "SSH Connection Ended";
+"Reconnect" = "Reconnect";
+"The SSH server started a new key exchange, which this connection does not support yet; reconnect to continue." = "The SSH server started a new key exchange, which this connection does not support yet; reconnect to continue.";
+"The SSH server stopped answering keepalive messages, so the connection was closed; reconnect to continue." = "The SSH server stopped answering keepalive messages, so the connection was closed; reconnect to continue.";
+"The SSH server or the network closed the connection; reconnect to continue." = "The SSH server or the network closed the connection; reconnect to continue.";
+
+/* Asking before a reconnect or a tab close drops unsaved changes */
+"Unsaved Changes" = "Unsaved Changes";
+"Close Anyway" = "Close Anyway";
+"There are %lld tab(s) with unsaved changes. Are you sure you want to close them?" = "There are %lld tab(s) with unsaved changes. Are you sure you want to close them?";
+"Reconnect Anyway" = "Reconnect Anyway";
+"There are %lld tab(s) with unsaved changes. Reconnecting closes them and discards the changes." = "There are %lld tab(s) with unsaved changes. Reconnecting closes them and discards the changes.";

@@ -883,6 +883,10 @@ final class SystemSSHTransport: SSHTransport {
         process.onExit(handler)
     }
 
+    /// ssh ends the connection on its own only for a reason this process
+    /// does not learn: it handles key exchanges the server starts itself.
+    var endReason: SSHTunnelEnd { .connectionClosed }
+
     func openChannel(initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws {
         let bootstrap = ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)

@@ -45,10 +45,11 @@ struct NIOSSHEngine: SSHTransportEngine {
         // Outermost first: each next connection runs over a channel of the
         // one before it.
         var channels: [Channel] = []
+        let ends = SSHConnectionEndRecorder()
         for (index, server) in route.enumerated() {
             let label = SSHRoute.label(index: index, count: route.count, hop: server)
             let validator = TOFUHostKeyValidator(store: server.knownHosts, host: server.host, port: server.port)
-            let keyExchanges = InitialKeyExchangeOnly(validator)
+            let keyExchanges = InitialKeyExchangeOnly(validator, ends: ends)
             do {
                 let channel: Channel
                 if let previous = channels.last {
@@ -61,7 +62,7 @@ struct NIOSSHEngine: SSHTransportEngine {
                 }
                 channels.append(channel)
                 if let keepAlive = server.keepAlive {
-                    try await Self.startKeepAlive(keepAlive, on: channel)
+                    try await Self.startKeepAlive(keepAlive, on: channel, ends: ends)
                 }
             } catch {
                 await Self.close(channels)
@@ -82,7 +83,7 @@ struct NIOSSHEngine: SSHTransportEngine {
                 throw SSHRoute.naming(Self.connectError(error, hop: server), label: label)
             }
         }
-        return NIOSSHTransport(channels: channels, target: target)
+        return NIOSSHTransport(channels: channels, target: target, ends: ends)
     }
 
     /// `fallback`, when the whole route can go to it: the system ssh signs
@@ -117,10 +118,14 @@ struct NIOSSHEngine: SSHTransportEngine {
     /// `ServerAliveInterval` and `ServerAliveCountMax` do in ssh
     /// (`server_alive_check` in clientloop.c of OpenSSH 10.6p1). Each
     /// server of a route gets its own, as each ssh of `ssh -J` runs its own.
-    static func startKeepAlive(_ keepAlive: SSHKeepAlive, on channel: Channel) async throws {
+    /// A connection it ends is recorded in `ends` as
+    /// `SSHTunnelEnd.keepAliveUnanswered`.
+    static func startKeepAlive(
+        _ keepAlive: SSHKeepAlive, on channel: Channel, ends: SSHConnectionEndRecorder
+    ) async throws {
         try await channel.eventLoop.submit {
             let ssh = try channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
-            let probe = KeepAliveHandler(keepAlive: keepAlive)
+            let probe = KeepAliveHandler(keepAlive: keepAlive, ends: ends)
             try channel.pipeline.syncOperations.addHandler(probe, position: .before(ssh))
         }.get()
     }
@@ -582,19 +587,34 @@ final class CloseOnErrorHandler: ChannelInboundHandler, RemovableChannelHandler 
 /// key exchange ends, and failing the check ends it without NEWKEYS:
 /// `CloseOnErrorHandler` closes the connection on the error. The target
 /// therefore receives what was written before the key exchange, then the
-/// end of the connection, never a stream with a gap. The cost is the
-/// connection: every key exchange the server starts after the sign-in ends
-/// it, which with OpenSSH depends on the server's `RekeyLimit`
-/// (sshd_config(5)). Remove this class once a swift-nio-ssh release holds
-/// channel messages during a key exchange and re-sends refused window
-/// adjustments, and expect the whole echo from the in-process engine in
-/// `SSHRekeyDockerTests`.
+/// end of the connection, never a stream with a gap. The refusal is
+/// recorded as `SSHTunnelEnd.serverStartedKeyExchange`, which `SSHTunnel`
+/// reports to its owner.
+///
+/// The cost is the connection: every key exchange the server starts after
+/// the sign-in ends it. OpenSSH's sshd starts one by default after 2^32
+/// cipher blocks of 16 bytes, 64 GiB, in either direction for the AES-GCM
+/// ciphers this engine offers (2^30 bytes, 1 GiB, for chacha20-poly1305,
+/// which it does not), or after 2^31 packets, and never on a timer
+/// (`ssh_set_newkeys`, `ssh_packet_check_rekey_blocklimit` and
+/// `ssh_packet_need_rekeying` in packet.c of OpenSSH 10.3p1, the same in
+/// 10.6p1). `sshd -T` prints `rekeylimit 0 0`, the defaults, for the
+/// configuration of the bastions in Tests/docker that set no `RekeyLimit`
+/// (OpenSSH 10.3p1), and `rekeylimit 1048576 0` for `ssh-rekey`. A server
+/// whose `RekeyLimit` (sshd_config(5)) sets a smaller amount ends the
+/// connection after that much data, and one that sets a time ends it after
+/// that time even when idle. Remove this class once a swift-nio-ssh
+/// release holds channel messages during a key exchange and re-sends
+/// refused window adjustments, and expect the whole echo from the
+/// in-process engine in `SSHRekeyDockerTests`.
 final class InitialKeyExchangeOnly: NIOSSHClientServerAuthenticationDelegate, Sendable {
     private let validator: TOFUHostKeyValidator
+    private let ends: SSHConnectionEndRecorder
     private let afterSignIn = NIOLockedValueBox(false)
 
-    init(_ validator: TOFUHostKeyValidator) {
+    init(_ validator: TOFUHostKeyValidator, ends: SSHConnectionEndRecorder) {
         self.validator = validator
+        self.ends = ends
     }
 
     /// Called on the connection's event loop as the sign-in succeeds, so a
@@ -606,6 +626,7 @@ final class InitialKeyExchangeOnly: NIOSSHClientServerAuthenticationDelegate, Se
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
         guard !afterSignIn.withLockedValue({ $0 }) else {
             tunnelTrace("the server started a key exchange after the sign-in; ending the SSH connection")
+            ends.record(.serverStartedKeyExchange)
             validationCompletePromise.fail(KeyExchangeAfterSignInRefused())
             return
         }
@@ -623,6 +644,7 @@ final class NIOSSHTransport: SSHTransport {
     /// Outermost first; the last one carries the forwarded channels.
     private let channels: [Channel]
     private let target: SSHForwardTarget
+    private let ends: SSHConnectionEndRecorder
     private let disconnect = DisconnectSignal()
 
     private var channel: Channel { channels[channels.count - 1] }
@@ -631,10 +653,11 @@ final class NIOSSHTransport: SSHTransport {
     /// with them the connections behind it, so the last connection ends
     /// whichever one goes first; once it does, the jump hosts' connections
     /// are closed too.
-    init(channels: [Channel], target: SSHForwardTarget) {
+    init(channels: [Channel], target: SSHForwardTarget, ends: SSHConnectionEndRecorder) {
         precondition(!channels.isEmpty)
         self.channels = channels
         self.target = target
+        self.ends = ends
         let disconnect = disconnect
         channels[channels.count - 1].closeFuture.whenComplete { _ in
             for jump in channels.dropLast() { jump.close(promise: nil) }
@@ -647,6 +670,11 @@ final class NIOSSHTransport: SSHTransport {
     func onDisconnect(_ handler: @escaping @Sendable () -> Void) {
         disconnect.observe(handler)
     }
+
+    /// The keepalive and the key exchange check record why they closed the
+    /// connection before closing it; any other end is the server, the
+    /// network, or a broken stream (`CloseOnErrorHandler`).
+    var endReason: SSHTunnelEnd { ends.recorded ?? .connectionClosed }
 
     func openChannel(initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws {
         let channel = channel
@@ -728,12 +756,14 @@ final class KeepAliveHandler: ChannelDuplexHandler, RemovableChannelHandler {
     typealias OutboundOut = ByteBuffer
 
     private let keepAlive: SSHKeepAlive
+    private let ends: SSHConnectionEndRecorder
     private var heardSinceLastCheck = false
     private var missed = 0
     private var timer: Scheduled<Void>?
 
-    init(keepAlive: SSHKeepAlive) {
+    init(keepAlive: SSHKeepAlive, ends: SSHConnectionEndRecorder) {
         self.keepAlive = keepAlive
+        self.ends = ends
     }
 
     private var interval: TimeAmount {
@@ -775,6 +805,7 @@ final class KeepAliveHandler: ChannelDuplexHandler, RemovableChannelHandler {
             missed = 0
         } else if missed >= keepAlive.maxMissed {
             tunnelTrace("no reply to \(missed) keepalives; closing the SSH connection")
+            ends.record(.keepAliveUnanswered)
             context.close(promise: nil)
             return
         } else {
