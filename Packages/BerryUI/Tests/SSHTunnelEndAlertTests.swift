@@ -10,7 +10,12 @@ struct SSHTunnelEndAlertTests {
         let path = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj"))
         let bundle = try #require(Bundle(path: path))
         let reasons = [SSHTunnelEnd.serverStartedKeyExchange, .keepAliveUnanswered, .connectionClosed].map(\.message)
-        for key in ["SSH Connection Ended", "Reconnect"] + reasons {
+        let unsavedChanges = [
+            "Unsaved Changes", "Close Anyway", "Reconnect Anyway",
+            "There are %lld tab(s) with unsaved changes. Are you sure you want to close them?",
+            "There are %lld tab(s) with unsaved changes. Reconnecting closes them and discards the changes.",
+        ]
+        for key in ["SSH Connection Ended", "Reconnect"] + reasons + unsavedChanges {
             let missing = "\u{0}missing"
             #expect(bundle.localizedString(forKey: key, value: missing, table: nil) != missing, "no entry for \(key)")
         }

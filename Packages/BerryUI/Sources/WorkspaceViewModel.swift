@@ -1120,7 +1120,7 @@ public final class WorkspaceViewModel {
         connectAttempt += 1
         errorMessage = nil
         fileChoiceRequest = nil
-        tunnelEnd = nil
+        tunnelWatch = nil
         return true
     }
 
@@ -1199,6 +1199,15 @@ public final class WorkspaceViewModel {
     /// items of their own, so no test writes to the login keychain.
     var secretReader: StoredProfileSecrets.Reader = StoredProfileSecrets.keychain
 
+    /// Opens and closes the SQL sessions. A test that tunnels gives this
+    /// and `tunnelKnownHosts` a host key store of its own, so the host keys
+    /// of its throwaway SSH servers are not pinned in the app's store.
+    var connectionManager: ConnectionManager = .shared
+
+    /// Where the data source and key-value tunnels pin host keys; nil is
+    /// the app's store, the one `ConnectionManager.shared` uses.
+    var tunnelKnownHosts: KnownHostsStore?
+
     /// Quick open for a SQLite file (⌘O) without saving a profile.
     public func openSQLiteFile(at url: URL, alreadyBegun: Bool = false) async {
         await open(config: ConnectionConfig.sqlite(path: url.path), profileID: nil, alreadyBegun: alreadyBegun)
@@ -1260,10 +1269,11 @@ public final class WorkspaceViewModel {
     ) async {
         guard alreadyBegun || beginConnect() else { return }
         defer { isConnecting = false }
+        forgetTunnel()
         do {
             if let old = session {
                 stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-                await ConnectionManager.shared.close(old.id)
+                await connectionManager.close(old.id)
             }
             // One active connection per workspace, SQL XOR NoSQL XOR key-value
  //
@@ -1278,7 +1288,7 @@ public final class WorkspaceViewModel {
                 await old.tunnel?.close()
                 keyValueSession = nil
             }
-            let newSession = try await ConnectionManager.shared.open(
+            let newSession = try await connectionManager.open(
                 config, profileID: profileID, isProduction: isProduction,
                 recordHistory: recordHistory, progress: sshProgressHandler()
             )
@@ -1404,47 +1414,91 @@ public final class WorkspaceViewModel {
     }
 
     /// Non-nil once the active connection's SSH tunnel has ended on its
-    /// own; drives the alert that offers to reconnect.
+    /// own, until the session is replaced or closed: the session stays up
+    /// to then, dead, so it drives the alert and, once that is closed, the
+    /// workspace's notice with a Reconnect button.
     public private(set) var tunnelEnd: TunnelEnd?
+    /// Whether the alert about `tunnelEnd` is up.
+    public private(set) var isTunnelEndAlertPresented = false
+
+    /// The notice shows the end the alert no longer shows, and steps aside
+    /// while a connect runs.
+    public var showsTunnelEndNotice: Bool {
+        tunnelEnd != nil && !isTunnelEndAlertPresented && !isConnecting
+    }
+
+    /// The number of the watch on the active connection's tunnel; nil while
+    /// a connect runs and while no tunnel is active. The session a connect
+    /// replaces stays referenced while its close is awaited, and its tunnel
+    /// can end then, so whether a tunnel is still a session's says nothing;
+    /// only an end reported under this number is the active connection's.
+    private(set) var tunnelWatch: Int?
+    private var tunnelWatchCount = 0
 
     /// Watches the SSH tunnel of a connection that has just opened. A
     /// tunnel does not reconnect, so once it ends every statement of the
     /// connection fails; the alert says why and offers to reconnect, which
     /// opens a new tunnel. The session itself is left as it is until then,
     /// so open tabs and unsaved edits stay. The tunnel reports its end on
-    /// an event loop, so the report hops to the main queue. Only the
-    /// tunnel's identity is captured: the tunnel keeps its handlers.
-    private func watchTunnel(_ tunnel: SSHTunnel?, profileID: UUID?) {
+    /// an event loop, so the report hops to the main queue. Only the watch
+    /// number is captured: the tunnel keeps its handlers.
+    func watchTunnel(_ tunnel: SSHTunnel?, profileID: UUID?) {
         guard let tunnel, let profileID else { return }
-        let tunnelID = ObjectIdentifier(tunnel)
+        tunnelWatchCount += 1
+        let watch = tunnelWatchCount
+        tunnelWatch = watch
         tunnel.onEnd { [weak self] end in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    self?.tunnelEnded(end, tunnelID: tunnelID, profileID: profileID)
+                    self?.tunnelEnded(end, watch: watch, profileID: profileID)
                 }
             }
         }
     }
 
-    /// Reports `end` only while the tunnel is still the active
-    /// connection's: one a later connect replaced has been closed already.
-    private func tunnelEnded(_ end: SSHTunnelEnd, tunnelID: ObjectIdentifier, profileID: UUID) {
-        guard let active = session?.tunnel ?? dataSourceSession?.tunnel ?? keyValueSession?.tunnel,
-              ObjectIdentifier(active) == tunnelID else { return }
+    private func tunnelEnded(_ end: SSHTunnelEnd, watch: Int, profileID: UUID) {
+        guard watch == tunnelWatch else { return }
         tunnelEnd = TunnelEnd(profileID: profileID, message: TunnelEnd.message(for: end))
+        isTunnelEndAlertPresented = true
+    }
+
+    /// The active session and its tunnel are being replaced or closed.
+    private func forgetTunnel() {
+        tunnelWatch = nil
+        tunnelEnd = nil
+        isTunnelEndAlertPresented = false
     }
 
     /// Closes the alert on the button tap's call stack, as
     /// `admitTrustChangedHostKey` does, and returns the profile to
-    /// reconnect to.
+    /// reconnect to. The end itself goes once the connect closes the dead
+    /// session, which every connect path does before it can fail.
     public func admitReconnectAfterTunnelEnd() -> ConnectionProfile? {
         guard let ended = tunnelEnd else { return nil }
-        tunnelEnd = nil
+        isTunnelEndAlertPresented = false
         return profiles.first { $0.id == ended.profileID }
     }
 
-    public func dismissTunnelEnd() {
-        tunnelEnd = nil
+    /// Cancel: the alert closes and the notice takes its place.
+    public func dismissTunnelEndAlert() {
+        isTunnelEndAlertPresented = false
+    }
+
+    /// Open tabs whose changes a reconnect drops. Every connect path closes
+    /// all tabs; only an editor's own text comes back, from the store, and
+    /// only on the SQL path (`restoreEditorSessions`).
+    var tabsLosingChangesOnReconnect: Int {
+        tabs.filter { tab in
+            switch tab {
+            case .table(let state):
+                state.pendingCount > 0
+            case .editor(let document):
+                document.results.contains { $0.editing.pendingCount > 0 }
+                    || (document.isDirty && (session == nil || !Self.storeKeepsText(of: document)))
+            default:
+                false
+            }
+        }.count
     }
 
     // MARK: - Outdated SSH algorithms
@@ -1503,7 +1557,7 @@ public final class WorkspaceViewModel {
         case .redis:
             return await testKeyValueConnection(config)
         default:
-            return await ConnectionManager.shared.testReport(config)
+            return await connectionManager.testReport(config)
         }
     }
 
@@ -1615,7 +1669,7 @@ public final class WorkspaceViewModel {
             let tx = transaction
             Task {
                 if tx.isActive { _ = await tx.rollback(session: old) }
-                await ConnectionManager.shared.close(old.id)
+                await connectionManager.close(old.id)
                 // The rollback runs through QueryService, which records the
                 // session again after `stopGraphWork` forgot it.
                 SessionStateTracker.shared.forget(sessionID: old.id)
@@ -1639,7 +1693,7 @@ public final class WorkspaceViewModel {
         session = nil
         dataSourceSession = nil
         keyValueSession = nil
-        tunnelEnd = nil
+        forgetTunnel()
         fileAccessTokens = []
         activeProfileID = nil
         catalog = nil
@@ -2807,10 +2861,15 @@ public final class WorkspaceViewModel {
 
  // MARK: - Editor session persistence
 
+    /// Files on disk (fileURL != nil) stay on disk and must not duplicate
+    /// their content in store.sqlite, and a document over 512 KB stays out
+    /// of the store so the app relaunches at once.
+    static func storeKeepsText(of document: EditorDocument) -> Bool {
+        document.fileURL == nil && document.text.utf8.count <= 512 * 1024
+    }
+
     public func persistEditor(_ document: EditorDocument) {
-        // Files on disk (fileURL != nil) stay on disk and must not duplicate their content in store.sqlite.
-        // Also avoid writing huge documents (>512 KB) into the local SQLite store so app relaunch stays instantaneous.
-        guard document.fileURL == nil && document.text.utf8.count <= 512 * 1024 else { return }
+        guard Self.storeKeepsText(of: document) else { return }
         try? store?.saveEditorSession(EditorSessionRecord(
             id: document.id,
             profileID: activeProfileID,
@@ -3657,10 +3716,11 @@ public final class WorkspaceViewModel {
     public func connectDataSource(profile: ConnectionProfile, alreadyBegun: Bool = false) async {
         guard alreadyBegun || beginConnect() else { return }
         defer { isConnecting = false }
+        forgetTunnel()
 
         if let old = session {
             stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-            await ConnectionManager.shared.close(old.id)
+            await connectionManager.close(old.id)
         }
         if let old = dataSourceSession {
             await old.connection.close()
@@ -3738,7 +3798,8 @@ public final class WorkspaceViewModel {
         }
         let targetPort = config.port ?? (config.driver == .qdrant ? 6333 : config.driver == .elasticsearch ? 9200 : 27017)
         let tunnel = try await SSHTunnel.open(
-            ssh, targetHost: targetHost, targetPort: targetPort, progress: sshProgressHandler())
+            ssh, targetHost: targetHost, targetPort: targetPort, knownHosts: tunnelKnownHosts ?? .standard(),
+            progress: sshProgressHandler())
         return (config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort, socketPath: tunnel.localSocketPath), tunnel)
     }
 
@@ -3762,10 +3823,11 @@ public final class WorkspaceViewModel {
     public func connectKeyValue(profile: ConnectionProfile, alreadyBegun: Bool = false) async {
         guard alreadyBegun || beginConnect() else { return }
         defer { isConnecting = false }
+        forgetTunnel()
 
         if let old = session {
             stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-            await ConnectionManager.shared.close(old.id)
+            await connectionManager.close(old.id)
         }
         if let old = dataSourceSession {
             await old.connection.close()
@@ -3837,7 +3899,8 @@ public final class WorkspaceViewModel {
         }
         let targetPort = config.port ?? 6379
         let tunnel = try await SSHTunnel.open(
-            ssh, targetHost: targetHost, targetPort: targetPort, progress: sshProgressHandler())
+            ssh, targetHost: targetHost, targetPort: targetPort, knownHosts: tunnelKnownHosts ?? .standard(),
+            progress: sshProgressHandler())
         return (config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort, socketPath: tunnel.localSocketPath), tunnel)
     }
 

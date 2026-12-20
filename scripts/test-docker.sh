@@ -173,6 +173,9 @@ mysqlMetadataStatementsLeaveTheSessionUnbounded()
 pgDumpInsertsOutputImports()
 postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn()
 routinesTriggersAndRawBinaryValuesImport()
+tunnelEndOnTheDataSourceConnectPath()
+tunnelEndOnTheKeyValueConnectPath()
+tunnelEndOnTheSQLConnectPath()
 \"Through a real SSH tunnel psql dials the tunnel's local port and reaches the server\""
 
 usage() {

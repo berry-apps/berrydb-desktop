@@ -1,0 +1,291 @@
+import BerryCore
+import BerryCredentials
+import BerryDataSourceKit
+import BerryDriverKit
+import BerryDriverPostgres
+import BerryDriverQdrant
+import BerryDriverRedis
+import BerryDriverTestKit
+import BerryKeyValueKit
+import BerryStore
+import BerryTunnel
+import Foundation
+import Testing
+
+@testable import BerryUI
+
+/// A host key store under the temporary directory, so the throwaway keys
+/// of `LoopbackSSHServer` are never pinned in the app's own store.
+private struct TemporaryKnownHosts {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("berry-kh-\(UUID().uuidString)")
+    var store: KnownHostsStore { KnownHostsStore(fileURL: url) }
+    func remove() { try? FileManager.default.removeItem(at: url) }
+}
+
+/// Returns once the main queue has run what the tunnel's earlier end
+/// handlers queued there: `onEnd` runs handlers in the order they were
+/// added, and the main queue runs blocks in the order they were submitted,
+/// so the workspace's handler, added first, has run by then.
+@MainActor
+private func endReachedTheMainQueue(_ tunnel: SSHTunnel) async {
+    await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+        tunnel.onEnd { _ in DispatchQueue.main.async { resume.resume() } }
+    }
+}
+
+private func openTunnel(to server: LoopbackSSHServer, knownHosts: KnownHostsStore) async throws -> SSHTunnel {
+    try await SSHTunnel.open(
+        SSHConfig(
+            host: "127.0.0.1", port: server.port,
+            username: LoopbackSSHServer.username, password: LoopbackSSHServer.password),
+        targetHost: "db.test", targetPort: 5432, knownHosts: knownHosts)
+}
+
+@MainActor
+@Suite("SSH tunnel end in the workspace", .timeLimit(.minutes(1)))
+struct SSHTunnelEndWorkspaceTests {
+    private func makeViewModel(_ store: TemporaryStoreFile) throws -> (WorkspaceViewModel, ConnectionProfile) {
+        let vm = try WorkspaceViewModel(storePath: store.path)
+        let profile = ConnectionProfile(driverID: DriverID.postgres.rawValue, name: "tunneled", host: "db.test")
+        vm.save(profile: profile, secrets: ConnectionSecrets())
+        return (vm, profile)
+    }
+
+    @Test func anEndOfTheWatchedTunnelOpensTheAlertAndReconnectReturnsTheProfile() async throws {
+        let store = TemporaryStoreFile()
+        let knownHosts = TemporaryKnownHosts()
+        defer { store.remove(); knownHosts.remove() }
+        let (vm, profile) = try makeViewModel(store)
+        let server = try await LoopbackSSHServer.start()
+        let tunnel = try await openTunnel(to: server, knownHosts: knownHosts.store)
+
+        vm.watchTunnel(tunnel, profileID: profile.id)
+        await server.close()
+        await endReachedTheMainQueue(tunnel)
+
+        #expect(vm.tunnelEnd == WorkspaceViewModel.TunnelEnd(
+            profileID: profile.id, message: WorkspaceViewModel.TunnelEnd.message(for: .connectionClosed)))
+        #expect(vm.isTunnelEndAlertPresented)
+        #expect(!vm.showsTunnelEndNotice)
+        #expect(vm.admitReconnectAfterTunnelEnd()?.id == profile.id)
+        #expect(!vm.isTunnelEndAlertPresented)
+        await tunnel.close()
+    }
+
+    /// Cancel closes the alert only: the session is still dead, so the
+    /// notice with its Reconnect button stays until a reconnect or a
+    /// disconnect.
+    @Test func cancelLeavesTheNoticeUntilDisconnect() async throws {
+        let store = TemporaryStoreFile()
+        let knownHosts = TemporaryKnownHosts()
+        defer { store.remove(); knownHosts.remove() }
+        let (vm, profile) = try makeViewModel(store)
+        let server = try await LoopbackSSHServer.start()
+        let tunnel = try await openTunnel(to: server, knownHosts: knownHosts.store)
+        vm.watchTunnel(tunnel, profileID: profile.id)
+        await server.close()
+        await endReachedTheMainQueue(tunnel)
+
+        vm.dismissTunnelEndAlert()
+        #expect(!vm.isTunnelEndAlertPresented)
+        #expect(vm.tunnelEnd?.profileID == profile.id)
+        #expect(vm.showsTunnelEndNotice)
+        #expect(vm.admitReconnectAfterTunnelEnd()?.id == profile.id)
+
+        vm.disconnect()
+        #expect(vm.tunnelEnd == nil)
+        #expect(!vm.showsTunnelEndNotice)
+        await tunnel.close()
+    }
+
+    @Test func anEndOfAReplacedTunnelIsIgnored() async throws {
+        let store = TemporaryStoreFile()
+        let knownHosts = TemporaryKnownHosts()
+        defer { store.remove(); knownHosts.remove() }
+        let (vm, profile) = try makeViewModel(store)
+        let replacedServer = try await LoopbackSSHServer.start()
+        let activeServer = try await LoopbackSSHServer.start()
+        let replaced = try await openTunnel(to: replacedServer, knownHosts: knownHosts.store)
+        let active = try await openTunnel(to: activeServer, knownHosts: knownHosts.store)
+
+        vm.watchTunnel(replaced, profileID: profile.id)
+        vm.watchTunnel(active, profileID: profile.id)
+        await replacedServer.close()
+        await endReachedTheMainQueue(replaced)
+        #expect(vm.tunnelEnd == nil)
+
+        await activeServer.close()
+        await endReachedTheMainQueue(active)
+        #expect(vm.tunnelEnd?.profileID == profile.id)
+        await replaced.close()
+        await active.close()
+    }
+
+    /// A connect in progress closes the session it replaces; that tunnel's
+    /// end, reported while the close is awaited, says nothing about the
+    /// connection being opened.
+    @Test func anEndDuringAConnectIsIgnored() async throws {
+        let store = TemporaryStoreFile()
+        let knownHosts = TemporaryKnownHosts()
+        defer { store.remove(); knownHosts.remove() }
+        let (vm, profile) = try makeViewModel(store)
+        let server = try await LoopbackSSHServer.start()
+        let tunnel = try await openTunnel(to: server, knownHosts: knownHosts.store)
+        vm.watchTunnel(tunnel, profileID: profile.id)
+
+        #expect(vm.beginConnect())
+        await server.close()
+        await endReachedTheMainQueue(tunnel)
+        #expect(vm.tunnelEnd == nil)
+        await tunnel.close()
+    }
+
+    @Test func anEndAfterDisconnectIsIgnored() async throws {
+        let store = TemporaryStoreFile()
+        let knownHosts = TemporaryKnownHosts()
+        defer { store.remove(); knownHosts.remove() }
+        let (vm, profile) = try makeViewModel(store)
+        let server = try await LoopbackSSHServer.start()
+        let tunnel = try await openTunnel(to: server, knownHosts: knownHosts.store)
+        vm.watchTunnel(tunnel, profileID: profile.id)
+
+        vm.disconnect()
+        await server.close()
+        await endReachedTheMainQueue(tunnel)
+        #expect(vm.tunnelEnd == nil)
+        await tunnel.close()
+    }
+
+    /// A file's editor keeps its text on disk only once saved, and every
+    /// connect path closes all tabs.
+    @Test func aChangedFileTabIsLostOnReconnect() async throws {
+        let store = TemporaryStoreFile()
+        defer { store.remove() }
+        let vm = try WorkspaceViewModel(storePath: store.path)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-reconnect-\(UUID().uuidString).sql")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try "SELECT 1;".write(to: file, atomically: true, encoding: .utf8)
+
+        let document = try #require(try await vm.openSQLFile(at: file, bypassLargeCheck: true))
+        #expect(vm.tabsLosingChangesOnReconnect == 0)
+        document.text = "SELECT 2;"
+        #expect(vm.tabsLosingChangesOnReconnect == 1)
+    }
+}
+
+/// Each connect path, through an SSH server in this process that relays to
+/// a database server of `Tests/docker/compose.yml`: the tunnel's end is
+/// reported for the active connection and not for one that a connect in
+/// progress is replacing.
+@MainActor
+@Suite("SSH tunnel end on each connect path", .serialized, .timeLimit(.minutes(2)))
+struct SSHTunnelEndConnectPathTests {
+    private static let target = "db.test"
+
+    private func activeTunnel(_ vm: WorkspaceViewModel) -> SSHTunnel? {
+        vm.session?.tunnel ?? vm.dataSourceSession?.tunnel ?? vm.keyValueSession?.tunnel
+    }
+
+    /// Connects, ends the tunnel, reconnects, then ends the new tunnel
+    /// while another reconnect is under way.
+    private func exercise(
+        _ base: ConnectionProfile, targetPort: Int, databasePort: Int, databasePassword: String?,
+        whileConnected: (WorkspaceViewModel) async throws -> Void = { _ in }
+    ) async throws {
+        let store = TemporaryStoreFile()
+        let knownHosts = TemporaryKnownHosts()
+        defer { store.remove(); knownHosts.remove() }
+        let vm = try WorkspaceViewModel(storePath: store.path)
+        vm.connectionManager = ConnectionManager(knownHosts: knownHosts.store)
+        vm.tunnelKnownHosts = knownHosts.store
+        vm.secretReader = { kind, _ in
+            switch kind {
+            case .database: databasePassword
+            case .ssh: LoopbackSSHServer.password
+            default: nil
+            }
+        }
+        let routes = ["\(Self.target):\(targetPort)": databasePort]
+        func through(_ server: LoopbackSSHServer) -> ConnectionProfile {
+            var profile = base
+            profile.sshEnabled = true
+            profile.sshHost = "127.0.0.1"
+            profile.sshPort = server.port
+            profile.sshUsername = LoopbackSSHServer.username
+            return profile
+        }
+        vm.save(profile: base, secrets: ConnectionSecrets())
+
+        let first = try await LoopbackSSHServer.start(routes: routes)
+        await vm.connect(profile: through(first))
+        #expect(vm.errorMessage == nil)
+        let firstTunnel = try #require(activeTunnel(vm))
+        try await whileConnected(vm)
+        await first.close()
+        await endReachedTheMainQueue(firstTunnel)
+        #expect(vm.tunnelEnd?.profileID == base.id)
+        #expect(vm.admitReconnectAfterTunnelEnd()?.id == base.id)
+
+        let second = try await LoopbackSSHServer.start(routes: routes)
+        await vm.connect(profile: through(second))
+        #expect(vm.errorMessage == nil)
+        #expect(vm.tunnelEnd == nil)
+        let secondTunnel = try #require(activeTunnel(vm))
+        #expect(secondTunnel !== firstTunnel)
+
+        // The tunnel ends after the Reconnect tap began the attempt but
+        // before the attempt closed the old session.
+        #expect(vm.beginConnect())
+        await second.close()
+        await endReachedTheMainQueue(secondTunnel)
+        let third = try await LoopbackSSHServer.start(routes: routes)
+        await vm.connect(profile: through(third), alreadyBegun: true)
+        #expect(vm.errorMessage == nil)
+        #expect(activeTunnel(vm) !== secondTunnel)
+        #expect(vm.tunnelEnd == nil)
+        #expect(!vm.showsTunnelEndNotice)
+
+        vm.disconnect()
+        await third.close()
+    }
+
+    @Test(.enabled(if: TestServer.postgres != nil))
+    func tunnelEndOnTheSQLConnectPath() async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let server = try #require(TestServer.postgres)
+        let profile = ConnectionProfile(
+            driverID: DriverID.postgres.rawValue, name: "tunneled-postgres", host: Self.target, port: 5432,
+            username: server.username, database: server.database, tlsMode: TLSMode.disable.rawValue)
+        try await exercise(profile, targetPort: 5432, databasePort: server.port, databasePassword: server.password) { vm in
+            // The SQL path restores an editor's own text from the store,
+            // so only the changed file tab counts.
+            vm.newQueryTab()
+            guard case .editor(let scratch) = vm.activeTab else {
+                Issue.record("no editor tab opened")
+                return
+            }
+            scratch.text = "SELECT 1;"
+            #expect(vm.tabsLosingChangesOnReconnect == 0)
+        }
+    }
+
+    @Test(.enabled(if: QdrantTestServer.qdrant != nil))
+    func tunnelEndOnTheDataSourceConnectPath() async throws {
+        DataSourceRegistry.register(QdrantDriver.self)
+        let server = try #require(QdrantTestServer.qdrant)
+        let profile = ConnectionProfile(
+            driverID: DriverID.qdrant.rawValue, name: "tunneled-qdrant", host: Self.target, port: 6333,
+            tlsMode: TLSMode.disable.rawValue)
+        try await exercise(profile, targetPort: 6333, databasePort: server.port, databasePassword: nil)
+    }
+
+    @Test(.enabled(if: RedisTestServer.redis != nil))
+    func tunnelEndOnTheKeyValueConnectPath() async throws {
+        KeyValueRegistry.register(RedisDriver.self)
+        let server = try #require(RedisTestServer.redis)
+        let profile = ConnectionProfile(
+            driverID: DriverID.redis.rawValue, name: "tunneled-redis", host: Self.target, port: 6379,
+            tlsMode: TLSMode.disable.rawValue)
+        try await exercise(profile, targetPort: 6379, databasePort: server.port, databasePassword: nil)
+    }
+}
