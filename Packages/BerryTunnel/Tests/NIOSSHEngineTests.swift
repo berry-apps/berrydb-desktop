@@ -225,7 +225,11 @@ private func connectionFailure(_ body: () async throws -> Void) async -> String?
     }
 }
 
-private func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool) async throws {
+/// Polls `condition` until it holds or `timeout` has passed. The timeout
+/// only ends a wait that would otherwise never end: on a 3-vCPU CI runner,
+/// with the whole suite in one process, the work a condition waits for can
+/// itself wait 40 s or more for a thread of the cooperative pool.
+private func waitUntil(timeout: Duration = .seconds(60), _ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + timeout
     while !condition(), ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(20))
@@ -317,7 +321,7 @@ struct NIOSSHEngineTests {
             hop: hop(port: server.port), targetHost: target.host, targetPort: target.port, engine: NIOSSHEngine())
         let payload = String(repeating: "0123456789abcdef", count: 512 * 1024)
         _ = try await readToEndThenReply(port: tunnel.localPort, reply: payload)
-        try await waitUntil(timeout: .seconds(20)) { server.receivedData.utf8.count == payload.utf8.count }
+        try await waitUntil { server.receivedData.utf8.count == payload.utf8.count }
         #expect(server.receivedData == payload)
         await tunnel.close()
     }
@@ -704,7 +708,7 @@ struct NIOSSHJumpHostTests {
             targetHost: target.host, targetPort: target.port, engine: NIOSSHEngine())
         let payload = String(repeating: "0123456789abcdef", count: 512 * 1024)
         _ = try await readToEndThenReply(port: tunnel.localPort, reply: payload)
-        try await waitUntil(timeout: .seconds(30)) { chain.final.receivedData.utf8.count == payload.utf8.count }
+        try await waitUntil { chain.final.receivedData.utf8.count == payload.utf8.count }
         #expect(chain.final.receivedData == payload)
         await tunnel.close()
     }
@@ -788,7 +792,7 @@ struct NIOSSHJumpHostTests {
         let label = nextIsAJumpHost ? "jump host 2" : "SSH host"
         #expect(message == "SSH, \(label) (middle.internal:22): connecting to middle.internal:22 timed out")
         #expect(edge.requestedTargets == ["middle.internal:22"])
-        try await waitUntil(timeout: .seconds(30)) { edge.openConnections == 0 }
+        try await waitUntil { edge.openConnections == 0 }
         #expect(edge.openConnections == 0)
     }
 
@@ -954,7 +958,7 @@ struct NIOSSHJumpHostTests {
         // keepalives and replies too. When the three timers drift so that
         // inner traffic lands in every interval of the edge, the edge asks
         // later, so the wait is for the asks rather than a fixed time.
-        try await waitUntil(timeout: .seconds(30)) {
+        try await waitUntil {
             chain.edge.cancelForwardRequests >= 1 && chain.final.cancelForwardRequests >= 1
         }
         #expect(chain.edge.cancelForwardRequests >= 1)
@@ -962,7 +966,7 @@ struct NIOSSHJumpHostTests {
         #expect(transport.isConnected)
 
         await chain.edge.stopResponding()
-        try await waitUntil(timeout: .seconds(30)) { ended.withLockedValue { $0 } == 1 }
+        try await waitUntil { ended.withLockedValue { $0 } == 1 }
         #expect(ended.withLockedValue { $0 } == 1)
         await transport.close()
     }

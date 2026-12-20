@@ -366,7 +366,11 @@ private func hop(
         credential: .password(LoopbackSSHServer.password), knownHosts: knownHosts)
 }
 
-private func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool) async throws {
+/// Polls `condition` until it holds or `timeout` has passed. The timeout
+/// only ends a wait that would otherwise never end: on a 3-vCPU CI runner,
+/// with the whole suite in one process, the work a condition waits for can
+/// itself wait 40 s or more for a thread of the cooperative pool.
+private func waitUntil(timeout: Duration = .seconds(60), _ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + timeout
     while !condition(), ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(20))
