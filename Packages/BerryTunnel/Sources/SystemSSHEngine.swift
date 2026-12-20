@@ -44,6 +44,9 @@ struct SystemSSHEngine: SSHTransportEngine {
     var readinessTimeout: Duration = .seconds(60)
     /// Where each connection's folder is made.
     var socketBase: String = NSTemporaryDirectory()
+    /// The servers found to refuse an RSA key for a reason other than
+    /// SHA-1, shared by every engine of the app.
+    var signInDiagnoses: SSHSignInDiagnoses = .shared
     /// Told of the steps of each connect in the order they happen, so tests
     /// can check when the agent stops serving.
     var steps: (@Sendable (ConnectStep) -> Void)?
@@ -152,6 +155,7 @@ struct SystemSSHEngine: SSHTransportEngine {
     ) async throws -> any SSHTransport {
         let name = SSHLegacyAlgorithm.rsaSHA1SignIn
         guard case .rsa = keys[denied.server].material, !legacy[denied.server].contains(name),
+              !signInDiagnoses.needsNoSHA1(route: route, server: denied.server),
               SSHAlgorithmSupport.system().supports(name)
         else { throw denied.error }
         let diagnosed: DiagnosedExit
@@ -165,7 +169,15 @@ struct SystemSSHEngine: SSHTransportEngine {
             throw Self.signInDiagnosisError(error, denied: denied)
         }
         guard SSHSignInFailure.needsSHA1(stderr: diagnosed.standardError, publicKeyPath: diagnosed.publicKeyPath)
-        else { throw denied.error }
+        else {
+            // Only a run the same server refused again shows that SHA-1 is
+            // not the reason; one that ended sooner, on a network error or
+            // a changed host key, shows nothing.
+            if diagnosed.refusedBy == denied.server {
+                signInDiagnoses.recordNoSHA1Need(route: route, server: denied.server)
+            }
+            throw denied.error
+        }
         let server = route[denied.server]
         throw DriverError.sshLegacyAlgorithmsRequired(host: server.host, port: server.port, algorithms: [name])
     }
@@ -205,10 +217,12 @@ struct SystemSSHEngine: SSHTransportEngine {
     /// A diagnosing connect that failed, with ssh's standard error, read for
     /// nothing but `SSHNegotiationFailure` or `SSHSignInFailure`, and the
     /// public key file of the server diagnosed, which ssh names when it
-    /// skips the key.
+    /// skips the key. `refusedBy` is the server of the route ssh had not
+    /// signed in to, when ssh printed that a server refused the key.
     struct DiagnosedExit: Error {
         let standardError: String
         let publicKeyPath: String
+        let refusedBy: Int?
     }
 
     /// The server of the route ssh had not signed in to when it exited:
@@ -324,22 +338,24 @@ struct SystemSSHEngine: SSHTransportEngine {
                 await process.stop()
                 steps?(.supervisorStopped)
                 if case SupervisorProcess.Failure.exited = error {
-                    if let diagnosing {
-                        throw DiagnosedExit(
-                            standardError: process.standardError, publicKeyPath: files.publicKey(at: diagnosing))
-                    }
                     let signedIn = jumps.indices.map {
                         FileManager.default.fileExists(atPath: files.signedIn(alias: SystemSSHConfig.alias($0)))
                     }
                     let server = Self.firstNotSignedIn(signedIn: signedIn, count: route.count)
                     let stderr = process.standardError
+                    let denied = stderr.split(whereSeparator: \.isNewline)
+                        .contains { $0.contains(": Permission denied (") }
+                    if let diagnosing {
+                        throw DiagnosedExit(
+                            standardError: stderr, publicKeyPath: files.publicKey(at: diagnosing),
+                            refusedBy: denied ? server : nil)
+                    }
                     if stderr.allSatisfy(\.isWhitespace) {
                         throw SilentExit(
                             error: Self.connectError(error, process: process, route: route, checks: checks, files: files),
                             server: server)
                     }
-                    let lines = stderr.split(whereSeparator: \.isNewline)
-                    if lines.contains(where: { $0.contains(": Permission denied (") }) {
+                    if denied {
                         throw DeniedExit(
                             error: Self.connectError(error, process: process, route: route, checks: checks, files: files),
                             server: server)
@@ -1004,5 +1020,42 @@ enum SystemSSHError {
         var candidate = lines[index + 1]
         if candidate.hasSuffix(".") { candidate = candidate.dropLast() }
         return Askpass.isSHA256Fingerprint(candidate) ? String(candidate) : nil
+    }
+}
+
+/// The servers that a run diagnosing a refused RSA key showed refuse it
+/// for a reason other than SHA-1 (`SSHSignInFailure`): a key or a user the
+/// server does not authorize, or a server that accepts no RSA signature.
+/// Each diagnosis costs the server a second failed sign-in, which sshd logs
+/// and penalises like any other (`PerSourcePenalties authfail` in
+/// sshd_config(5) of OpenSSH 10.6p1) and which tools that ban an address
+/// after failed sign-ins count; a server found so is not diagnosed again
+/// while the app runs, so each later refused connect fails once.
+///
+/// A server is known by the address of every server of the route up to it:
+/// the same address behind another jump host may be another machine. The
+/// lock is held only to read or change the set, never across a connect.
+final class SSHSignInDiagnoses: Sendable {
+    static let shared = SSHSignInDiagnoses()
+
+    private struct Server: Hashable {
+        let host: String
+        let port: Int
+    }
+
+    private let noSHA1Need = NIOLockedValueBox(Set<[Server]>())
+
+    private static func path(_ route: [SSHHop], to server: Int) -> [Server] {
+        route.prefix(server + 1).map { Server(host: $0.host, port: $0.port) }
+    }
+
+    func needsNoSHA1(route: [SSHHop], server: Int) -> Bool {
+        let path = Self.path(route, to: server)
+        return noSHA1Need.withLockedValue { $0.contains(path) }
+    }
+
+    func recordNoSHA1Need(route: [SSHHop], server: Int) {
+        let path = Self.path(route, to: server)
+        noSHA1Need.withLockedValue { _ = $0.insert(path) }
     }
 }

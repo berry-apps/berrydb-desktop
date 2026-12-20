@@ -20,7 +20,7 @@ struct SystemSSHLegacyAlgorithmTests {
             supervisor: SystemSSHEngineTests.supervisor,
             processLog: SystemSSHProcessLog(
                 fileURL: server.directory.appendingPathComponent("ssh-processes-\(UUID().uuidString)")),
-            readinessTimeout: .seconds(20))
+            readinessTimeout: .seconds(20), signInDiagnoses: SSHSignInDiagnoses())
     }
 
     private func failure(_ body: () async throws -> Void) async -> (any Error)? {
@@ -381,6 +381,92 @@ struct SystemSSHLegacyAlgorithmTests {
             return
         }
         #expect(steps.all.filter { $0 == .supervisorStopped }.count == 1)
+    }
+
+    /// A server whose refusal of an RSA key a second run showed has nothing
+    /// to do with SHA-1 is not run against twice again while the app runs:
+    /// each later refused connect costs the server one failed sign-in.
+    @Test func aServerFoundToNeedNoSHA1SignInIsNotDiagnosedAgain() async throws {
+        let server = try LocalSSHServer(extraConfig: "PubkeyAcceptedAlgorithms ssh-ed25519")
+        let hop = try server.hop(knownHosts: makeIsolatedKnownHosts())
+        let steps = ConnectSteps()
+        var engine = engine(server)
+        engine.steps = steps.record
+        let runs = { steps.all.filter { $0 == .supervisorStopped }.count }
+        for expected in [2, 3, 4] {
+            let refused = await failure {
+                _ = try await engine.connect(
+                    through: [], to: hop, forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+            }
+            guard case DriverError.connectionFailed(let message)? = refused else {
+                Issue.record("expected ssh's own error, got \(String(describing: refused))")
+                return
+            }
+            #expect(message.hasSuffix("Permission denied (publickey)."), "\(message)")
+            #expect(runs() == expected)
+        }
+
+        // Another engine of the app shares what was found out.
+        var again = self.engine(server)
+        again.signInDiagnoses = engine.signInDiagnoses
+        again.steps = steps.record
+        _ = await failure {
+            _ = try await again.connect(
+                through: [], to: hop, forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+        }
+        #expect(runs() == 5)
+    }
+
+    /// A second run that ends before the server refuses the key shows
+    /// nothing about SHA-1, so the next refused connect runs twice again.
+    @Test func aDiagnosisThatEndsBeforeTheRefusalIsNotRemembered() async throws {
+        let server = try LocalSSHServer(extraConfig: "PubkeyAcceptedAlgorithms ssh-ed25519")
+        let other = try LocalSSHServer()
+        let store = makeIsolatedKnownHosts()
+        store.trust(host: "127.0.0.1", port: server.port, fingerprint: server.hostKeyFingerprint)
+        let port = server.port
+        let otherFingerprint = other.hostKeyFingerprint
+        let steps = ConnectSteps()
+        var engine = engine(server)
+        engine.steps = { step in
+            steps.record(step)
+            // The second run meets a pin that is not the server's key.
+            if step == .supervisorStopped, steps.all.filter({ $0 == .supervisorStopped }).count == 1 {
+                store.trust(host: "127.0.0.1", port: port, fingerprint: otherFingerprint)
+            }
+        }
+        let hop = try server.hop(knownHosts: store)
+        _ = await failure {
+            _ = try await engine.connect(
+                through: [], to: hop, forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+        }
+        #expect(steps.all.filter { $0 == .supervisorStopped }.count == 2)
+
+        store.trust(host: "127.0.0.1", port: server.port, fingerprint: server.hostKeyFingerprint)
+        _ = await failure {
+            _ = try await engine.connect(
+                through: [], to: hop, forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+        }
+        #expect(steps.all.filter { $0 == .supervisorStopped }.count == 4)
+    }
+
+    /// What is found out about a server holds for the route that reached
+    /// it: the same address behind a jump host may be another machine.
+    @Test func aServerFoundToNeedNoSHA1SignInIsRememberedForItsRoute() throws {
+        let store = makeIsolatedKnownHosts()
+        let credential = try LocalSSHServer.fixtureRSAKey()
+        func hop(_ host: String, _ port: Int) -> SSHHop {
+            SSHHop(host: host, port: port, username: "berry", credential: credential, knownHosts: store, keepAlive: .standard)
+        }
+        let diagnoses = SSHSignInDiagnoses()
+        let edge = hop("edge.example", 22), inner = hop("10.0.0.2", 22)
+        diagnoses.recordNoSHA1Need(route: [edge, inner], server: 1)
+        #expect(diagnoses.needsNoSHA1(route: [edge, inner], server: 1))
+        #expect(diagnoses.needsNoSHA1(route: [edge, inner, hop("db.example", 22)], server: 1))
+        #expect(!diagnoses.needsNoSHA1(route: [inner], server: 0))
+        #expect(!diagnoses.needsNoSHA1(route: [hop("edge.example", 2222), inner], server: 1))
+        #expect(!diagnoses.needsNoSHA1(route: [edge, inner], server: 0))
+        #expect(!SSHSignInDiagnoses().needsNoSHA1(route: [edge, inner], server: 1))
     }
 
     /// A connect cancelled while ssh runs a second time to find out why the
