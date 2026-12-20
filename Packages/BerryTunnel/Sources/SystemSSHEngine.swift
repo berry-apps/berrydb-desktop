@@ -288,7 +288,10 @@ struct SystemSSHEngine: SSHTransportEngine {
             let steps = steps
             let agent = try SSHAgentServer(
                 hops: route.indices.map { index in
-                    SSHAgentHop(username: route[index].username, key: keys[index]) { presented in
+                    SSHAgentHop(
+                        username: route[index].username, key: keys[index],
+                        allowsSHA1SignIn: legacy[index].contains(SSHLegacyAlgorithm.rsaSHA1SignIn)
+                    ) { presented in
                         Self.trusts(presented, check: checks[index], hop: route[index], index: index, files: files)
                     }
                 },

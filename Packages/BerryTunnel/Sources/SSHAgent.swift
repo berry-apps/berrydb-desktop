@@ -116,8 +116,10 @@ enum SSHAgentSigner {
     /// with SHA-256 or SHA-512 when a flag says so (RFC 8332 section 3.1),
     /// and with SHA-1 (`ssh-rsa`, RFC 4253 section 6.6) when none does,
     /// which is what ssh asks for from a server that sends no
-    /// `server-sig-algs`. No other key type takes flags. nil for anything
-    /// else, two hash flags at once included.
+    /// `server-sig-algs`. `SSHAgentSession` signs with SHA-1 only for a
+    /// server allowed SHA-1 sign-in (`SSHAgentHop.allowsSHA1SignIn`). No
+    /// other key type takes flags. nil for anything else, two hash flags at
+    /// once included.
     static func algorithm(for key: SSHPrivateKey, flags: UInt32) -> String? {
         switch key.material {
         case .rsa:
@@ -298,11 +300,18 @@ enum SSHHostKeySignature {
 // MARK: - Session
 
 /// The server of the route one agent socket serves: the user ssh signs in
-/// as there, the key it signs in with, and whether a host key is the one
-/// pinned for that server.
+/// as there, the key it signs in with, whether it may sign in with a SHA-1
+/// RSA signature, and whether a host key is the one pinned for that server.
 struct SSHAgentHop: Sendable {
     let username: String
     let key: SSHPrivateKey
+    /// Whether the user allowed SHA-1 `ssh-rsa` sign-in for this server
+    /// (`SSHLegacyAlgorithm.rsaSHA1SignIn`). ssh asks for such a signature
+    /// only when the configuration lists `ssh-rsa` for the server; the
+    /// agent refuses one without the consent all the same, so a
+    /// configuration that listed it by mistake still signs nothing with
+    /// SHA-1.
+    var allowsSHA1SignIn = false
     /// Called with the plain host key ssh reports in `session-bind`.
     let trustsHostKey: @Sendable (SSHHostPublicKey) -> Bool
 }
@@ -371,6 +380,7 @@ final class SSHAgentSession {
               let blob = reader.string(), let data = reader.string(), let flags = reader.uint32(), reader.isAtEnd,
               blob == keyBlob,
               let algorithm = SSHAgentSigner.algorithm(for: hop.key, flags: flags),
+              algorithm != "ssh-rsa" || hop.allowsSHA1SignIn,
               let method = userauthMethod(of: data, algorithm: algorithm, bound: bound),
               let signature = try? SSHAgentSigner.signature(of: data, with: hop.key, flags: flags)
         else {
