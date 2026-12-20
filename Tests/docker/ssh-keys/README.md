@@ -2,9 +2,12 @@
 
 Throwaway host keys for the public-key bastions of `../compose.yml`
 (`ssh-keys`, `ssh-ecdsa-host`, `ssh-rsa-host` and the three `ssh-jump-*`
-servers of the jump host route). They are published on purpose
-and protect nothing: every bastion listens on 127.0.0.1 only and exists for
-the length of a test run. Never use them anywhere else. Every file carries the
+servers of the jump host route). They are published on purpose and protect
+nothing: these bastions exist for the length of a test run. `ssh-keys`,
+`ssh-ecdsa-host`, `ssh-rsa-host` and `ssh-jump-edge` are published on
+127.0.0.1 only. `ssh-jump-inner` and `ssh-jump-target` publish no port and
+are reachable only on their Docker networks (`jump-edge-net` and
+`jump-inner-net`). Never use them anywhere else. Every file carries the
 comment `berrydb-test-host-key-not-secret`.
 
 ## Contents
