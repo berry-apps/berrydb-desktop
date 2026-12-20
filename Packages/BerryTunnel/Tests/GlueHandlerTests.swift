@@ -26,8 +26,10 @@ private final class CaptureHandler: ChannelInboundHandler {
 /// DIFFERENT event loops" (GlueHandler.swift's own doc comment). This wires
 /// exactly that topology — local side on one single-threaded group, remote
 /// side on another — so every request to the partner is a genuine
-/// cross-loop call, reproducing's `NIOLoopBound` precondition crash deterministically
-/// rather than depending on MultiThreadedEventLoopGroup's thread assignment.
+/// cross-loop call. A `NIOLoopBound` made before such a hop fails its
+/// precondition (`CrossLoopTransfer` says why), and this topology makes
+/// that failure certain instead of leaving it to
+/// MultiThreadedEventLoopGroup's thread assignment.
 @Suite("GlueHandler cross-event-loop pump")
 struct GlueHandlerTests {
     @Test func forwardsDataWhenTheTwoSidesLiveOnDifferentEventLoops() async throws {
@@ -153,13 +155,15 @@ struct GlueHandlerTests {
         try await remoteGroup.shutdownGracefully()
     }
 
-    /// The client ends its output first and starts reading only after the
-    /// reply has filled the socket buffers, so writes queue on the local
-    /// connection, and the client's end of input has to reach the remote
-    /// peer before it replies at all. Whether writes are still queued when
-    /// the remote side's end of input arrives depends on timing; the
-    /// `EmbeddedChannel` tests in `GlueHandlerHalfCloseTests` pin that order
-    /// down. This one runs the same path over real sockets.
+    /// The client ends its output first and reads slower than the reply
+    /// comes, so writes are still queued on the local connection when the
+    /// remote side's end of input arrives; the client's end of input has to
+    /// reach the remote peer before it replies at all. NIO turns an output
+    /// close after the end of input into a full close, which drops queued
+    /// writes (`BaseStreamSocketChannel.close0` in swift-nio 2.101.3).
+    /// Closing the local side that way, the client read 5453356 to 7643768
+    /// of the 8388608 bytes in three runs. The `EmbeddedChannel` tests in
+    /// `GlueHandlerHalfCloseTests` pin the same order down without timing.
     @Test func aReplyQueuedForASlowClientWhoEndedItsOutputArrivesWhole() async throws {
         let localGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let remoteGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
@@ -221,7 +225,7 @@ struct GlueHandlerTests {
     }
 
     /// Connects, shuts the writing side down, waits so the reply piles up
-    /// in the tunnel, then counts bytes until the end of input.
+    /// in the tunnel, then counts bytes slowly until the end of input.
     private static func halfCloseThenReadSlowly(port: Int) throws -> Int {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         defer { close(fd) }
@@ -240,8 +244,11 @@ struct GlueHandlerTests {
         shutdown(fd, SHUT_WR)
         usleep(500_000)
         var total = 0
-        var buffer = [UInt8](repeating: 0, count: 64 << 10)
+        var buffer = [UInt8](repeating: 0, count: 16 << 10)
         while true {
+            // Small reads with a pause keep the reader slower than the
+            // reply for the whole transfer, not only at its start.
+            usleep(200)
             let count = read(fd, &buffer, buffer.count)
             if count == 0 { return total }
             guard count > 0 else { return total }
