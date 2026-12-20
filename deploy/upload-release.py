@@ -128,18 +128,39 @@ def r2_client():
 HISTORY_KEY = "releases.json"
 
 
+class _HttpsOnlyRedirects(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to another https:// URL.
+
+    The stock handler follows a redirect to http:// or ftp:// as well
+    (HTTPRedirectHandler.http_error_302, Python 3.12.16), so one CDN rule
+    answering with such a redirect would serve the history, or an old DMG that
+    prepare then mounts, over plain HTTP. The refusal is an HTTPError with the
+    redirect's 3xx code: read() treats only a 404 as no history, so a refused
+    redirect stops prepare instead of seeding from the tracked file.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme != "https":
+            raise urllib.error.HTTPError(
+                newurl, code, f"{msg} - refusing a redirect to a non-https URL: {newurl}", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 class PublicDownloads:
     """Reads files publish put in the bucket, over HTTPS from the download
     base URL, with the standard library and no credential.
 
-    `urlopen` is urllib.request.urlopen; the tests pass a stand-in.
+    `urlopen` defaults to an opener that follows redirects only to https://
+    URLs; the tests pass a stand-in.
     """
 
-    def __init__(self, base_url: str, urlopen=urllib.request.urlopen):
+    def __init__(self, base_url: str, urlopen=None):
         if not base_url.startswith("https://"):
             sys.exit(f"✗ DOWNLOAD_BASE_URL must be an https:// URL, got {base_url!r}")
         self.base = base_url.rstrip("/")
-        self._urlopen = urlopen
+        # A subclass of HTTPRedirectHandler passed to build_opener replaces
+        # the stock one.
+        self._urlopen = urlopen or urllib.request.build_opener(_HttpsOnlyRedirects).open
 
     def _open(self, name: str):
         if not _BARE_NAME.fullmatch(name):

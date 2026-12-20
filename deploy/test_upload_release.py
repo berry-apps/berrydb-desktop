@@ -20,6 +20,7 @@ step are covered by scripts/test-appcast-signing.sh against real signatures.
 This file checks the order of writes to R2: nothing before the feed and the
 history are checked, the feed last.
 """
+import email.message
 import importlib.util
 import io
 import json
@@ -29,6 +30,8 @@ import stat
 import sys
 import tempfile
 import urllib.error
+import urllib.request
+import urllib.response
 
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -219,6 +222,65 @@ for name in ("../secret.dmg", "sub/BerryDB.dmg", ".hidden.dmg", "", "a b.dmg"):
     check(f"the file name {name!r} is refused before any request",
           raises(lambda: http.downloads().read(name), ValueError) and http.requested == [],
           f"requested: {http.requested}")
+
+# 5e. A redirect to anything but https:// is refused. urllib's stock redirect
+#     handler (Python 3.12, HTTPRedirectHandler.http_error_302) follows a
+#     redirect to http:// or ftp://, so a CDN rule answering 302 to http://
+#     would otherwise serve the history or an old DMG, which is then mounted,
+#     over plain HTTP. This drives the opener PublicDownloads builds when no
+#     urlopen is passed, with the network replaced by two local handlers.
+class _RedirectingHTTPS(urllib.request.BaseHandler):
+    """Answers every https:// request with a 302 to `location`."""
+    handler_order = 100  # ahead of the stock HTTPSHandler (500)
+
+    def __init__(self, location):
+        self.location = location
+
+    def https_open(self, req):
+        headers = email.message.Message()
+        headers["Location"] = self.location
+        response = urllib.response.addinfourl(io.BytesIO(b""), headers, req.full_url, 302)
+        response.msg = "Found"
+        return response
+
+
+class _RecordingHTTP(urllib.request.BaseHandler):
+    """Answers every http:// and ftp:// request with a body, and records it."""
+    handler_order = 100
+
+    def __init__(self):
+        self.opened = []
+
+    def _answer(self, req):
+        self.opened.append(req.full_url)
+        response = urllib.response.addinfourl(io.BytesIO(b"[]"), email.message.Message(), req.full_url, 200)
+        response.msg = "OK"
+        return response
+
+    http_open = ftp_open = _answer
+
+
+for target in ("http://dl.example.com/releases.json", "ftp://dl.example.com/releases.json"):
+    downloads = upload_release.PublicDownloads(BASE)
+    plain = _RecordingHTTP()
+    opener = downloads._urlopen.__self__
+    opener.add_handler(_RedirectingHTTPS(target))
+    opener.add_handler(plain)
+    error = None
+    try:
+        downloads.read("releases.json")
+    except urllib.error.HTTPError as exc:
+        error = exc
+    check(f"a redirect to {target.split(':')[0]}:// is refused, not followed",
+          plain.opened == [] and error is not None and error.code == 302,
+          f"followed to {plain.opened}, error {error!r}")
+
+request = urllib.request.Request(f"{BASE}/releases.json")
+followed = upload_release._HttpsOnlyRedirects().redirect_request(
+    request, io.BytesIO(b""), 302, "Found", email.message.Message(), "https://cdn.example.com/releases.json")
+check("a redirect to another https:// URL is still followed",
+      followed is not None and followed.full_url == "https://cdn.example.com/releases.json",
+      f"got {followed!r}")
 
 
 # ---- build_appcast: sparkle:deltaFrom items --------------------------------
