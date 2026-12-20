@@ -121,7 +121,13 @@ struct SystemSSHEngine: SSHTransportEngine {
                     "SSH: \(server.host) offers no \(failure.family.failureWords) the ssh of this Mac supports; it "
                         + "offers \(failure.offer.prefix(8).joined(separator: ", "))"), label: label)
             }
-            guard !server.knownHosts.legacyAlgorithms(host: server.host, port: server.port).isEmpty else {
+            // A consent covers the algorithms the user was shown. A family
+            // the server newly needs is added under it, but another name in
+            // a family already allowed would replace the one consented to
+            // (the record keeps one per family), so that asks again.
+            let allowed = server.knownHosts.legacyAlgorithms(host: server.host, port: server.port)
+            let sameFamily = allowed.contains { SSHLegacyAlgorithm.family(of: $0) == failure.family && $0 != name }
+            guard !allowed.isEmpty, !sameFamily else {
                 throw DriverError.sshLegacyAlgorithmsRequired(host: server.host, port: server.port, algorithms: [name])
             }
             guard !legacy[suspect].contains(name), added < SSHLegacyAlgorithmFamily.allCases.count else { throw first }

@@ -86,6 +86,32 @@ struct SystemSSHLegacyAlgorithmTests {
         }
     }
 
+    /// A consent covers the algorithm the user saw. When the server later
+    /// offers only another algorithm of a family already allowed, the user
+    /// is asked again and the record is left as it was.
+    @Test func anotherAlgorithmOfAnAllowedFamilyIsAskedAbout() async throws {
+        let server = try LocalSSHServer(extraConfig: Self.oldKexAndHostKey + "\nCiphers aes128-cbc")
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+        let allowed = ["diffie-hellman-group14-sha1", "ssh-rsa", "aes256-cbc"]
+        store.allowLegacyAlgorithms(allowed, host: "127.0.0.1", port: server.port)
+
+        let refused = await failure { try await open(to: server, target: target, store: store) }
+        guard case DriverError.sshLegacyAlgorithmsRequired(let host, let port, let algorithms)? = refused else {
+            Issue.record("expected the other cipher to be asked about, got \(String(describing: refused))")
+            return
+        }
+        #expect(host == "127.0.0.1" && port == server.port && algorithms == ["aes128-cbc"])
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port) == allowed)
+        #expect(target.connections == 0)
+
+        store.allowLegacyAlgorithms(algorithms, host: host, port: port)
+        try await open(to: server, target: target, store: store)
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port)
+            == ["diffie-hellman-group14-sha1", "ssh-rsa", "aes128-cbc"])
+        #expect(target.connections == 1)
+    }
+
     /// Allowing `ssh-rsa` changes nothing about the pin: another RSA key on
     /// the same server is still refused as a changed key.
     @Test func aChangedHostKeyIsStillRefused() async throws {
