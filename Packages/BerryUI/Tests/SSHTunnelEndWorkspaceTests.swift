@@ -312,8 +312,7 @@ struct SSHTunnelEndWorkspaceTests {
     }
 
     /// A connect that opened its session and then failed reading the schema
-    /// closes that session and its tunnel, as the data source and key-value
-    /// paths close theirs.
+    /// closes that session and its tunnel.
     @Test func aFailedSQLConnectLeavesNoOpenSession() async throws {
         let store = TemporaryStoreFile()
         let knownHosts = TemporaryKnownHosts()
