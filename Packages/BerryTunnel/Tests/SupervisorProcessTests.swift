@@ -184,4 +184,24 @@ struct SupervisorProcessTests {
         #expect(!handedOver.withLockedValue { $0 })
         await process.stop()
     }
+
+    /// The callback holds the agent, with its decoded keys. A supervisor
+    /// that exits before it reports a group never calls it, and the
+    /// process object can outlive the exit, so the exit releases it.
+    @Test func aSupervisorThatExitsBeforeReportingAGroupReleasesTheCallback() async throws {
+        final class Held: Sendable {}
+        let script = try Script("exit 3")
+        weak var held: Held?
+        let process: SupervisorProcess
+        do {
+            let object = Held()
+            held = object
+            process = try script.start { _ in _ = object }
+        }
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            process.onExit { done.resume() }
+        }
+        #expect(held == nil, "the callback outlived the supervisor's exit")
+        await process.stop()
+    }
 }
