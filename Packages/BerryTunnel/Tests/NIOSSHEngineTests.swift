@@ -476,10 +476,15 @@ struct NIOSSHEngineTests {
     /// the server stops answering, the connection ends after the allowed
     /// number of missed replies and says so through `onDisconnect`, with
     /// the missed keepalives as the reason.
+    ///
+    /// Ten keepalives may go unanswered, so the connection survives the
+    /// server's event loop pausing for up to a second: with two, a run of
+    /// the BerryTunnel suites next to the Docker test servers ended the
+    /// live connection after a pause of a few hundred milliseconds.
     @Test func keepalivesKeepAnIdleConnectionAndEndADeadOne() async throws {
         let server = try await LoopbackSSHServer.start()
         defer { Task { await server.close() } }
-        let keepAlive = SSHKeepAlive(interval: .milliseconds(100), maxMissed: 2)
+        let keepAlive = SSHKeepAlive(interval: .milliseconds(100), maxMissed: 10)
         let transport = try await NIOSSHEngine().connect(
             to: hop(port: server.port, keepAlive: keepAlive), forwardingTo: target)
         let ended = NIOLockedValueBox(0)
