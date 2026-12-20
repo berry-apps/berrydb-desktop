@@ -966,7 +966,7 @@ public final class WorkspaceViewModel {
         }
     }
 
-    /// In-flight Keychain clones from `duplicate` — awaited by `connect`.
+    /// In-flight Keychain clones from `duplicate`, awaited by `storedSecrets(of:)`.
     private var pendingSecretClones: [UUID: Task<Void, Never>] = [:]
 
  /// Manually re-read the live schema — clears the per-session cache
@@ -1165,30 +1165,10 @@ public final class WorkspaceViewModel {
             await connectKeyValue(profile: profile, alreadyBegun: true)
             return
         }
-        // A freshly duplicated profile may still be cloning its secrets in the
-        // background — wait so the first connect doesn't miss the password.
-        if let clone = pendingSecretClones[profile.id] {
-            await clone.value
-        }
-        // Read Keychain secrets off the main actor to avoid blocking the UI runloop
-        // or triggering modal delegate reentrancy if macOS prompts for authorization.
-        let (password, sshPassword, sshPassphrase, jumpHostSecrets) = await Task.detached {
-            (
-                KeychainService.readPassword(kind: .database, profileID: profile.id),
-                KeychainService.readPassword(kind: .ssh, profileID: profile.id),
-                KeychainService.readPassword(kind: .sshPassphrase, profileID: profile.id),
-                profile.sshJumpHosts.isEmpty
-                    ? nil : KeychainService.readPassword(kind: .sshJumpHosts, profileID: profile.id)
-            )
-        }.value
+        let secrets = await storedSecrets(of: profile)
         guard let opened = openFiles(of: profile) else { return }
         let previousTokens = fileAccessTokens
-        let config = opened.profile.makeConfig(
-            password: password,
-            sshPassword: sshPassword,
-            sshPassphrase: sshPassphrase,
-            jumpHostSecrets: SSHJumpHostSecret.decode(jumpHostSecrets)
-        )
+        let config = secrets.config(for: opened.profile)
         await open(
             config: config,
             profileID: profile.id,
@@ -1199,6 +1179,24 @@ public final class WorkspaceViewModel {
         fileAccessTokens = session == nil ? [] : opened.tokens
         withExtendedLifetime(previousTokens) {}
     }
+
+    /// The profile's Keychain secrets, for every connect path. A freshly
+    /// duplicated profile may still be cloning its secrets in the
+    /// background, so the read waits for that first; the data source and
+    /// key-value paths start before `connect(profile:)` would have waited.
+    /// The read runs off the main actor so a slow Keychain or an
+    /// authorization prompt neither blocks the run loop nor reenters it.
+    func storedSecrets(of profile: ConnectionProfile) async -> StoredProfileSecrets {
+        if let clone = pendingSecretClones[profile.id] {
+            await clone.value
+        }
+        let reader = secretReader
+        return await Task.detached { StoredProfileSecrets.read(for: profile, using: reader) }.value
+    }
+
+    /// Where `storedSecrets(of:)` reads; tests replace the Keychain with
+    /// items of their own, so no test writes to the login keychain.
+    var secretReader: StoredProfileSecrets.Reader = StoredProfileSecrets.keychain
 
     /// Quick open for a SQLite file (⌘O) without saving a profile.
     public func openSQLiteFile(at url: URL, alreadyBegun: Bool = false) async {
@@ -3562,18 +3560,10 @@ public final class WorkspaceViewModel {
             errorMessage = "Driver \(profile.driverID) is not registered"
             return
         }
-        let (password, elasticsearchAPIKey) = await Task.detached {
-            (
-                KeychainService.readPassword(kind: .database, profileID: profile.id),
-                KeychainService.readPassword(kind: .elasticsearchAPIKey, profileID: profile.id)
-            )
-        }.value
+        let secrets = await storedSecrets(of: profile)
         guard let opened = openFiles(of: profile) else { return }
         fileAccessTokens = opened.tokens
-        let config = opened.profile.makeConfig(
-            password: password,
-            elasticsearchAPIKey: elasticsearchAPIKey
-        )
+        let config = secrets.config(for: opened.profile)
         do {
             let (effectiveConfig, tunnel) = try await prepareDataSourceEndpoint(config)
             do {
@@ -3670,14 +3660,10 @@ public final class WorkspaceViewModel {
             errorMessage = "Driver \(profile.driverID) is not registered"
             return
         }
-        let password = await Task.detached {
-            KeychainService.readPassword(kind: .database, profileID: profile.id)
-        }.value
+        let secrets = await storedSecrets(of: profile)
         guard let opened = openFiles(of: profile) else { return }
         fileAccessTokens = opened.tokens
-        let config = opened.profile.makeConfig(
-            password: password
-        )
+        let config = secrets.config(for: opened.profile)
         do {
             let (effectiveConfig, tunnel) = try await prepareKeyValueEndpoint(config)
             do {
