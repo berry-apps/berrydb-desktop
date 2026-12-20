@@ -224,6 +224,63 @@ struct GlueHandlerTests {
         try await remoteGroup.shutdownGracefully()
     }
 
+    /// `SystemSSHTransport.openChannel` adds the forwarded side's glue in a
+    /// `ClientBootstrap` channel initializer, before the socket connects. A
+    /// client that ends its output before that, with no bytes before it,
+    /// still has its end of input reach the target once the socket is
+    /// connected. NIO shuts a socket down for writing at once when no write
+    /// is queued (`BaseStreamSocketChannel.close0` in swift-nio 2.101.3),
+    /// which on a socket still connecting sends nothing.
+    @Test func anEndOfInputBeforeTheForwardedSocketConnectsReachesTheTarget() async throws {
+        let localGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let remoteGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let (localGlue, remoteGlue) = GlueHandler.matchedPair()
+        let localEnded = EndOfInputBox()
+        let targetEnded = EndOfInputBox()
+
+        let target = try await ServerBootstrap(group: remoteGroup)
+            .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(EndOfInputObserver(box: targetEnded))
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let localServer = try await ServerBootstrap(group: localGroup)
+            .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers(
+                        localGlue, EndOfInputObserver(box: localEnded))
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+
+        let client = try await ClientBootstrap(group: localGroup)
+            .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .connect(host: "127.0.0.1", port: localServer.localAddress!.port!).get()
+        try await client.close(mode: .output).get()
+        // The local glue has passed the end of input on before the
+        // forwarded socket exists, as when the client is quicker than ssh.
+        #expect(await localEnded.ends(within: .seconds(5)) == .endOfInput)
+
+        let forwarded = try await ClientBootstrap(group: remoteGroup)
+            .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .channelInitializer { channel in
+                channel.pipeline.addHandler(remoteGlue)
+            }
+            .connect(host: "127.0.0.1", port: target.localAddress!.port!).get()
+
+        #expect(await targetEnded.ends(within: .seconds(5)) == .endOfInput)
+
+        try? await client.close()
+        try? await forwarded.close()
+        try? await localServer.close()
+        try? await target.close()
+        try await localGroup.shutdownGracefully()
+        try await remoteGroup.shutdownGracefully()
+    }
+
     /// Connects, shuts the writing side down, waits so the reply piles up
     /// in the tunnel, then counts bytes slowly until the end of input.
     private static func halfCloseThenReadSlowly(port: Int) throws -> Int {
@@ -310,5 +367,48 @@ private final class ReplyOnEndOfInput: ChannelInboundHandler {
             }
         }
         context.fireUserInboundEventTriggered(event)
+    }
+}
+
+/// How a channel's input ended, as `EndOfInputObserver` saw it first.
+private final class EndOfInputBox: Sendable {
+    enum End: Equatable {
+        case endOfInput
+        case closed
+    }
+
+    private let box = NIOLockedValueBox<End?>(nil)
+
+    func record(_ end: End) {
+        box.withLockedValue { if $0 == nil { $0 = end } }
+    }
+
+    /// What ended the input within `limit`, or nil if nothing did.
+    func ends(within limit: Duration) async -> End? {
+        let (seconds, _) = limit.components
+        for _ in 0..<(seconds * 100) {
+            if let end = box.withLockedValue({ $0 }) { return end }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return box.withLockedValue { $0 }
+    }
+}
+
+private final class EndOfInputObserver: ChannelInboundHandler {
+    typealias InboundIn = NIOAny
+    private let box: EndOfInputBox
+
+    init(box: EndOfInputBox) {
+        self.box = box
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if case ChannelEvent.inputClosed = event { box.record(.endOfInput) }
+        context.fireUserInboundEventTriggered(event)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        box.record(.closed)
+        context.fireChannelInactive()
     }
 }

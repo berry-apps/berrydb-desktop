@@ -20,8 +20,14 @@ private struct CrossLoopTransfer<Value>: @unchecked Sendable {
 /// synchronously on accept, while the SSH side only exists after the
 /// direct-tcpip channel opens (~ms later). What the local side asks of the
 /// SSH side before then (writes, the end of its output, a close) is kept
-/// in order and done on attach — this is what lets the listener run with
-/// plain autoRead instead of fragile read-gating during setup.
+/// in order and done once that channel is active — this is what lets the
+/// listener run with plain autoRead instead of fragile read-gating during
+/// setup. Being added is not enough: both engines add the glue before the
+/// channel is active, in swift-nio-ssh's child channel initializer or in a
+/// `ClientBootstrap` initializer before the socket connects, and NIO shuts
+/// a socket that is still connecting down for writing at once without
+/// sending anything (`BaseStreamSocketChannel.close0` in swift-nio
+/// 2.101.3), so an end of output asked for then would be lost.
 ///
 /// The channels usually live on DIFFERENT event loops: all cross-channel
 /// state lives in lock-protected boxes and every channel operation hops onto
@@ -51,7 +57,8 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     }
 
     private enum Attachment {
-        /// Not attached yet: requests wait here, in order.
+        /// Not added yet, or added to a channel not active yet: requests
+        /// wait here, in order.
         case waiting([Request])
         case attached(ChannelHandlerContext)
         /// Removed from its channel: requests are dropped.
@@ -227,6 +234,18 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
 
     func handlerAdded(context: ChannelHandlerContext) {
         writableCache.withLockedValue { $0 = context.channel.isWritable }
+        if context.channel.isActive {
+            attach(context: context)
+        }
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        attach(context: context)
+        context.fireChannelActive()
+    }
+
+    /// Does the requests kept while the channel was not active, in order.
+    private func attach(context: ChannelHandlerContext) {
         let queued = attachment.withLockedValue { state -> [Request] in
             guard case .waiting(let queue) = state else { return [] }
             state = .attached(context)
