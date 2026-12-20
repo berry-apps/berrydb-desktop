@@ -665,8 +665,11 @@ struct NIOSSHJumpHostTests {
         }
         try await waitUntil(timeout: .seconds(30)) { outcome.withLockedValue { $0 } != nil }
         if outcome.withLockedValue({ $0 }) == nil {
-            Issue.record("the connect did not end within 30 seconds")
-            // Ends the wait, so the test does not run into the time limit.
+            // Ends a connect that never times out, so the test does not run
+            // into the time limit; its message then names the closed edge.
+            // A connect the timeout already ended keeps its message: the
+            // timeout failed the sign-in on the event loop, and only the
+            // report of it can still wait for a pool thread.
             await edge.close()
         }
         await attempt.value

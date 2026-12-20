@@ -159,7 +159,7 @@ private final class Collector: ChannelInboundHandler, @unchecked Sendable {
 
 /// How long a client connection stayed up, from its connect to its close,
 /// as its event loop saw them. Neither end waits for Swift's cooperative
-/// pool, so the span holds on a test process whose pool is saturated, where
+/// pool, so the span holds on a test process whose pool is starved, where
 /// a time taken around `await`s is mostly the wait for a pool thread.
 private final class ConnectionLifetime: Sendable {
     private let times = NIOLockedValueBox<(connected: NIODeadline?, closed: NIODeadline?)>((nil, nil))
@@ -558,8 +558,10 @@ struct SSHTransportTests {
             with: try SocketAddress(unixDomainSocketPath: tunnel.localSocketPath), send: "ping", expected: 4,
             lifetime: socketLifetime)
         #expect(viaPort.isEmpty && viaSocket.isEmpty)
-        #expect(try #require(portLifetime.span) < .seconds(2))
-        #expect(try #require(socketLifetime.span) < .seconds(2))
+        let portSpan = try #require(portLifetime.span)
+        let socketSpan = try #require(socketLifetime.span)
+        #expect(portSpan < .seconds(2))
+        #expect(socketSpan < .seconds(2))
         #expect(transport.openCount == 0)
 
         await tunnel.close()
