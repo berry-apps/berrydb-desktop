@@ -18,6 +18,9 @@
 # enable TCP forwarding: a mod is downloaded, unpinned, on every start, and
 # sshd may not listen yet when compose reports the container as started.
 #
+# REKEY_LIMIT, when set, becomes the server's RekeyLimit (sshd_config(5)),
+# so a short transfer runs through many key exchanges the server starts.
+#
 # The image's init script runs `ssh-keygen -A` only when
 # /config/ssh_host_keys does not exist, and its sshd service passes `-h` for
 # every /config/ssh_host_keys/ssh_host_*_key, so a host key installed here is
@@ -73,5 +76,8 @@ AllowTcpForwarding yes
 PerSourcePenalties no
 MaxStartups 100
 EOF
+if [ -n "${REKEY_LIMIT:-}" ]; then
+    echo "RekeyLimit $REKEY_LIMIT" >> /config/sshd/sshd_config.d/test-bastion.conf
+fi
 
 exec /init

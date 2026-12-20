@@ -28,6 +28,11 @@
 #
 #   BERRYDB_TEST_SSH_JUMP=127.0.0.1:22269:berry:
 #
+# and, for the bastion that starts a key exchange after every megabyte
+# (profile `ssh`), with the same empty password:
+#
+#   BERRYDB_TEST_SSH_REKEY=127.0.0.1:22279:berry:
+#
 # and, for the newest release of each engine (profile `latest`):
 #
 #   BERRYDB_TEST_POSTGRES19=127.0.0.1:54339:berry:berrypass:berrydb_test
@@ -499,6 +504,58 @@ services:
     networks:
       - jump-inner-net
 
+  # A bastion that starts a key exchange after every megabyte either way
+  # (`RekeyLimit 1M`), and an echo server behind it, reachable only on
+  # `rekey-net`, which it shares with the bastion. 16 MiB echoed through
+  # `ssh -W ssh-rekey-echo:7000` crossed 21 key exchanges this server
+  # (OpenSSH 10.3p1) started: `ssh -v` of OpenSSH 10.6p1 logged
+  # "SSH2_MSG_KEXINIT received" 21 times. Data a client drops while one
+  # runs shows up as a short or different echo. `ssh-rekey` depends on the echo server, so
+  # `scripts/test-docker.sh --service ssh-rekey` starts both.
+  ssh-rekey:
+    image: lscr.io/linuxserver/openssh-server:latest@sha256:8cdd15198d23b44b2d5f2c229927f02f02a4cdce2e11cb430d0ef406160fb210
+    profiles: [ssh]
+    ports: ["127.0.0.1:22279:2222"]
+    environment:
+      USER_NAME: berry
+      PASSWORD_ACCESS: "false"
+      REKEY_LIMIT: 1M
+    entrypoint: ["sh", "/fixtures/provision.sh", "ed25519"]
+    volumes:
+      - ./ssh-keys:/fixtures:ro
+      - ../../Packages/BerryTunnel/Tests/Fixtures:/client-keys:ro
+    tmpfs:
+      - /config
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "2222"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      ssh-rekey-echo:
+        condition: service_healthy
+    networks:
+      - rekey-net
+
+  ssh-rekey-echo:
+    # BusyBox nc of the bastions' image: with -lk and -e it runs `cat` on
+    # every connection it accepts, as many at a time as arrive, and `cat`
+    # ends, closing the connection, after the client's end of input.
+    # Verified with that image (BusyBox 1.37.0): two connections at once,
+    # and 10 MB echoed with the same SHA-256.
+    image: lscr.io/linuxserver/openssh-server:latest@sha256:8cdd15198d23b44b2d5f2c229927f02f02a4cdce2e11cb430d0ef406160fb210
+    profiles: [ssh]
+    entrypoint: ["busybox", "nc", "-lk", "-p", "7000", "-e", "cat"]
+    tmpfs:
+      - /config
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "7000"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - rekey-net
+
   # The newest release of each engine. Same settings as the service of the
   # baseline release above it unless a comment says otherwise; every port is
   # published on loopback only.
@@ -666,4 +723,6 @@ networks:
   jump-edge-net:
     driver: bridge
   jump-inner-net:
+    driver: bridge
+  rekey-net:
     driver: bridge

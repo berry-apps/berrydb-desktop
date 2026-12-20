@@ -83,6 +83,10 @@ public struct TestServer: Sendable, CustomStringConvertible {
     /// the route published; the others are reached through it by service
     /// name.
     public static let sshJump = fromEnv("BERRYDB_TEST_SSH_JUMP")
+    /// The bastion `ssh-rekey` of `Tests/docker/compose.yml`, which starts a
+    /// key exchange after every megabyte either way and reaches the echo
+    /// server `ssh-rekey-echo` on port 7000. Public-key only, like `sshKeys`.
+    public static let sshRekey = fromEnv("BERRYDB_TEST_SSH_REKEY")
     /// Mongo has real user/password SCRAM auth (unlike Qdrant's API-key-only
     /// shape), so it reuses this general `host:port:user:pass:database`
     /// shape rather than a narrower type — same as Postgres/MySQL
