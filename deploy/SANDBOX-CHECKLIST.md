@@ -62,6 +62,8 @@ Install it from the DMG by dragging it into Applications.
 | 19 | Sparkle update: point a test build at a local appcast with a newer signed version and choose Check for Updates. | The update downloads, installs and relaunches as the new version, without a denial. |
 | 19a | On the owner's machine, after the first launch of a release that embeds the provisioning profile: `security find-generic-password -s dev.berrydb.db.<uuid>` for a saved connection, then connect with each saved connection. | The command no longer finds the legacy login-keychain item, because the secret moved to the data-protection keychain, and every saved connection connects with no Keychain prompt. |
 
+`scripts/sandbox-gate.sh` runs the tunnel part of rows 11 to 11b without the app: a sandboxed, Developer ID signed tool that links BerryTunnel starts the bundled supervisor against the Docker bastions. `Tests/sandbox-gate/README.md` lists what it checks and what only the app can show (keys chosen in the open panel, quit and relaunch, the Mac App Store build). A passing gate does not replace these rows.
+
 ## Mac App Store build
 
 Build with `BERRYDB_APP_STORE=1` (see `deploy/README.md`), sign it with
