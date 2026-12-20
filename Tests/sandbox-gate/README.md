@@ -101,13 +101,14 @@ through itself. While each tunnel is open, the run checks the following.
   key it decrypts to: `/usr/bin/openssl` reads the passphrase from a
   descriptor and writes the key to a pipe, never to a file. They are the
   PEM lines that hold its private scalar, the scalar's base64 at each byte
-  alignment, and its hexadecimal. Like every pattern, they are written
-  only to the run's private work folder (mode 0700, pattern files 0600), removed
-  when the run ends. A pattern that a public key fixture holds is dropped, and a
-  key left with none stops the run. The supervisor's `PATH=/usr/bin:/bin`
-  must be visible in the same output, as proof that `ps` can read the
-  environment at all. `lsof` shows no file of the fixtures open. No file of the container
-  holds any of those strings. The file scan must also have read the known
+  alignment, and its hexadecimal in lower and upper case. Like every
+  pattern, they are written only to the run's private work folder (mode
+  0700, pattern files 0600), removed when the run ends. A pattern that a
+  public key fixture holds is dropped, and a key left with none stops the
+  run. The supervisor's `PATH=/usr/bin:/bin` must be visible in the same
+  output, as proof that `ps` can read the environment at all. `lsof` shows
+  no file of the fixtures open. No file of the container holds any of
+  those strings. The file scan must also have read the known
   hosts store and, on the system engine, the connection folder's `id0.pub`.
   The patterns would miss a key written in another encoding, so the
   container may hold only known files: the known hosts stores,
@@ -164,6 +165,9 @@ no denial other than that deliberate one counts as a check only when the
 same query shows the deliberate one. On macOS 27.3 it showed no line even
 for that denial, so the run prints a note instead of counting the log: a
 quiet log proves nothing there. A denial the log does show fails the run.
+The counted branch, where the log shows the deliberate denial, has not
+been seen on a real log: only `scripts/test-sandbox-gate.sh` runs it, on
+log lines written for the test.
 
 ## Not covered
 

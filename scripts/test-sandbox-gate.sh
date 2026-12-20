@@ -150,8 +150,19 @@ t_expect "the patterns find the same key as unwrapped base64 of its SEC1 form" \
     | awk '/^priv:/ { on = 1; next } /^pub:/ { on = 0 } on' | tr -d ' :\n' | sed 's/^\(00\)*//' > "$TMP/decrypted/scalar.hex"
 t_expect "the patterns find the key's private scalar in hexadecimal" \
     grep -q -F -f "$WORK/secrets" "$TMP/decrypted/scalar.hex"
+tr a-f A-F < "$TMP/decrypted/scalar.hex" > "$TMP/decrypted/scalar-uppercase.hex"
+t_expect "the patterns find the key's private scalar in uppercase hexadecimal" \
+    grep -q -F -f "$WORK/secrets" "$TMP/decrypted/scalar-uppercase.hex"
 public_matches="$(find "$FIXTURES" -name '*.pub' -exec grep -l -F -f "$WORK/secrets" {} +)"
 t_expect "no public key fixture matches a pattern${public_matches:+ ($public_matches)}" test -z "$public_matches"
+
+# With no public key fixture the list of them is empty, which bash 3.2 under
+# set -u takes for an unbound variable and exits on.
+mkdir -p "$TMP/no-public/fixtures" "$TMP/no-public/work"
+result="$(FIXTURES="$TMP/no-public/fixtures" WORK="$TMP/no-public/work" && : > "$WORK/secrets" \
+    && printf 'a-private-line\n' > "$WORK/candidates" && add_private_patterns probe 2>&1 && cat "$WORK/secrets")"
+t_expect "add_private_patterns keeps every candidate when no public key fixture exists ($result)" \
+    test "$result" = "a-private-line"
 
 # ---- a gate that never reports -----------------------------------------------
 

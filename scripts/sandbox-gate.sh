@@ -219,8 +219,9 @@ write_secret_patterns() {
 add_private_patterns() {
     local public=() file kept
     while IFS= read -r file; do public+=("$file"); done < <(find "$FIXTURES" -name '*.pub' | sort)
+    # bash 3.2 under set -u takes an empty array for an unbound variable.
     kept="$(awk 'FILENAME != "-" { held = held $0 "\n"; next } length($0) > 0 && !index(held, $0)' \
-        "${public[@]}" - < "$WORK/candidates")"
+        ${public[@]+"${public[@]}"} - < "$WORK/candidates")"
     [ -n "$kept" ] || die "no leak pattern for $1"
     printf '%s\n' "$kept" >> "$WORK/secrets"
 }
@@ -238,7 +239,7 @@ add_private_patterns() {
 #   of the private scalar (each line encodes 48 bytes of the DER);
 # - the scalar's base64 at each of the three byte alignments, which an
 #   unwrapped base64 of any encoding of the key contains;
-# - the scalar in hexadecimal.
+# - the scalar in lowercase and in uppercase hexadecimal.
 pkcs8_ec_patterns() {
     /usr/bin/openssl pkcs8 -in "$1" -passin fd:3 3<<<"$PASSPHRASE" 2>/dev/null | python3 -I -c '
 import base64, sys
@@ -280,6 +281,7 @@ for offset in range(3):
     part = scalar[offset:]
     print(base64.b64encode(part[:len(part) // 3 * 3]).decode())
 print(scalar.hex())
+print(scalar.hex().upper())
 '
 }
 
@@ -339,7 +341,9 @@ def tokens(arguments):
 
 mode, arguments = sys.argv[1], sys.argv[2:]
 if mode == "identify":
-    print(" ".join("%d:%s" % (pid, started(pid)) for pid in map(int, arguments) if started(pid)))
+    # One start time per PID, so the token is the one checked to exist.
+    starts = ((pid, started(pid)) for pid in map(int, arguments))
+    print(" ".join("%d:%s" % (pid, start) for pid, start in starts if start))
 elif mode == "running":
     print(" ".join(str(pid) for pid, start in tokens(arguments) if started(pid) == start))
 elif mode == "kill":
