@@ -343,9 +343,16 @@ if mode == "identify":
 elif mode == "running":
     print(" ".join(str(pid) for pid, start in tokens(arguments) if started(pid) == start))
 elif mode == "kill":
+    # The process can end between the check and the kill, or the kill be
+    # refused; either way the kills of the other tokens still run.
     for pid, start in tokens(arguments):
         if started(pid) == start:
-            os.kill(pid, signal.SIGKILL)
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError as error:
+                print("sandbox-gate: cannot kill %d: %s" % (pid, error.strerror), file=sys.stderr)
 elif mode == "sandbox":
     check = libc.sandbox_check
     check.restype = ctypes.c_int

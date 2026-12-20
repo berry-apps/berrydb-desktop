@@ -257,6 +257,43 @@ t_expect "running lists a recorded process only while its PID and start time mat
     test -z "$(running "$reused:1.000000")" -a "$(running "$(identify "$reused")")" = "$reused"
 kill -9 "$reused" 2>/dev/null
 
+# A process can end between the start time check and the kill, and a kill
+# can be refused; neither may stop the kills after it. Real processes cannot
+# be made to do either on cue, so this python3 wrapper makes os.kill raise
+# ProcessLookupError for the PID $GONE and PermissionError for $REFUSED, and
+# runs the script's code unchanged after that.
+python3() {
+    if [ "$1" = -I ] && [ "$2" = -c ]; then
+        local code="$3"
+        shift 3
+        command python3 -I -c "import os
+_kill = os.kill
+def _faulty_kill(pid, sig):
+    if pid == $GONE:
+        raise ProcessLookupError(3, 'No such process')
+    if pid == $REFUSED:
+        raise PermissionError(1, 'Operation not permitted')
+    _kill(pid, sig)
+os.kill = _faulty_kill
+$code" "$@"
+    else
+        command python3 "$@"
+    fi
+}
+sleep 600 &
+GONE=$!
+sleep 600 &
+REFUSED=$!
+sleep 600 &
+last=$!
+printf '%s\n' "$GONE" "$REFUSED" "$last" >> "$STUB_PIDS"
+processes kill $(identify "$GONE" "$REFUSED" "$last") 2> "$TMP/kill.err"
+unset -f python3
+sleep 0.2
+t_expect "processes kill goes on after a process gone and a kill refused" fails kill -0 "$last" 2>/dev/null
+t_expect "processes kill ends without a traceback" test -z "$(grep Traceback "$TMP/kill.err")"
+kill -9 "$GONE" "$REFUSED" 2>/dev/null
+
 echo
 if [ "$TEST_FAILURES" -eq 0 ]; then
     echo "test-sandbox-gate: all cases passed"
