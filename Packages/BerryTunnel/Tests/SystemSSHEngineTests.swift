@@ -226,6 +226,44 @@ func descendantProcesses(of root: pid_t) -> [ProcessIdentity] {
     childProcesses(of: root).flatMap { [$0] + descendantProcesses(of: $0.pid) }
 }
 
+/// Records the name of every process under each supervisor in `log`, every
+/// few milliseconds on its own thread, until stopped.
+final class ProcessTreeWatcher: @unchecked Sendable {
+    private let log: SystemSSHProcessLog
+    private let lock = NSLock()
+    private var names = Set<String>()
+    private var stopped = false
+    private let done = DispatchSemaphore(value: 0)
+
+    init(log: SystemSSHProcessLog) { self.log = log }
+
+    func start() {
+        Thread { [self] in
+            while !lock.withLock({ stopped }) {
+                look()
+                usleep(2_000)
+            }
+            look()
+            done.signal()
+        }.start()
+    }
+
+    private func look() {
+        for entry in log.entries() where entry.process.path.hasSuffix("/berrydb-ssh-supervisor") {
+            let found = descendantProcesses(of: entry.process.pid).map { ($0.path as NSString).lastPathComponent }
+            lock.withLock { names.formUnion(found) }
+        }
+    }
+
+    /// Stops the watch after one last look and returns every name seen.
+    @discardableResult
+    func stop() -> Set<String> {
+        lock.withLock { stopped = true }
+        done.wait()
+        return lock.withLock { names }
+    }
+}
+
 /// The system SSH engine end to end: the built supervisor, the real ssh of
 /// /usr/bin signing in through the agent of this process, and a local sshd.
 @Suite("System SSH engine against a local sshd", .serialized)
@@ -440,8 +478,7 @@ struct SystemSSHEngineTests {
     }
 
     /// The decrypted key never leaves this process: no ssh-agent or ssh-add
-    /// runs anywhere under the supervisor, and the supervisor's own
-    /// descriptors carry no key (it is given none).
+    /// runs anywhere under the supervisor, while ssh signs in or after.
     @Test(arguments: ["rsa", "ed25519"])
     func noSSHAgentOrSSHAddEverRuns(type: String) async throws {
         let server = try LocalSSHServer()
@@ -449,29 +486,22 @@ struct SystemSSHEngineTests {
         guard case .decoded(let key) = try SSHPrivateKey.prepare(
             fileContents: try OpenSSHKeyFixtures.unencrypted(type), passphrase: nil)
         else { throw SSHKeyError.malformed }
-        let connecting = Task {
-            try await SSHTunnel.open(
+        let watcher = ProcessTreeWatcher(log: log)
+        watcher.start()
+        let tunnel: SSHTunnel
+        do {
+            tunnel = try await SSHTunnel.open(
                 hop: try server.hop(credential: .privateKey(key), knownHosts: makeIsolatedKnownHosts()),
                 targetHost: "127.0.0.1", targetPort: server.port, engine: engine(log: log))
+        } catch {
+            watcher.stop()
+            throw error
         }
-        // Watches the tree while ssh signs in, and once it is up.
-        var seen = Set<String>()
-        while true {
-            for entry in log.entries() where entry.process.path.hasSuffix("/berrydb-ssh-supervisor") {
-                for process in descendantProcesses(of: entry.process.pid) {
-                    seen.insert((process.path as NSString).lastPathComponent)
-                }
-            }
-            if !seen.isEmpty, seen.contains("ssh") { break }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        let tunnel = try await connecting.value
-        for entry in log.entries() where entry.process.path.hasSuffix("/berrydb-ssh-supervisor") {
-            for process in descendantProcesses(of: entry.process.pid) {
-                seen.insert((process.path as NSString).lastPathComponent)
-            }
-        }
-        #expect(seen.isSubset(of: ["sleep", "ssh"]), "\(seen)")
+        let seen = watcher.stop()
+        #expect(seen.contains("ssh"), "the watch never saw ssh: \(seen)")
+        // On first use ssh runs the supervisor's own executable as its
+        // askpass program, to answer the host key question.
+        #expect(seen.isSubset(of: ["sleep", "ssh", "berrydb-ssh-supervisor"]), "\(seen)")
         #expect(try await readGreeting(port: tunnel.localPort).hasPrefix("SSH-2.0-OpenSSH"))
         await tunnel.close()
     }
