@@ -14,7 +14,10 @@ comment `berrydb-test-host-key-not-secret`.
   keys, which are the BerryTunnel key fixtures:
   `Packages/BerryTunnel/Tests/Fixtures/OpenSSHKeys` and `PEMKeys`, each with
   its own `generate.sh`. Every public key there goes into the bastions'
-  `authorized_keys`.
+  `authorized_keys`. The password bastions (`sshd` of `../compose.yml` and
+  `tls-bastion` of `../tls-tunnel/compose.yml`) run it as
+  `provision.sh password`: they get the same sshd settings, but no fixed
+  host key and no authorized key, so their host keys are new on every start.
 
 Host key fingerprints, as `ssh-keygen -lf host/<key>.pub` prints them.
 `Packages/BerryTunnel/Tests/SSHPublicKeyTunnelTests.swift` checks that

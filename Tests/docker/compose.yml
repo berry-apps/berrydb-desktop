@@ -249,17 +249,30 @@ services:
       - berry-test-net
 
   sshd:
-    # Bastion for SSH-tunnel conformance tests. The mod enables
-    # AllowTcpForwarding; the tunnel targets service DNS names (postgres16).
+    # Bastion for the password SSH-tunnel suites; the tunnel targets service
+    # DNS names (postgres16). ssh-keys/provision.sh enables TCP forwarding
+    # and leaves the host keys to the image, which generates new ones on
+    # every start: KnownHostsConnectionTests learns the key through a first
+    # connect. The healthcheck waits for sshd's greeting, not only an open
+    # port: before this service had one, `compose up --wait` returned while
+    # the image was still applying a Docker mod, and a test connection was
+    # accepted and closed before sign-in.
     image: lscr.io/linuxserver/openssh-server:latest@sha256:8cdd15198d23b44b2d5f2c229927f02f02a4cdce2e11cb430d0ef406160fb210
     ports: ["22229:2222"]
     environment:
       PASSWORD_ACCESS: "true"
       USER_NAME: berry
       USER_PASSWORD: berrypass
-      DOCKER_MODS: linuxserver/mods:openssh-server-ssh-tunnel
+    entrypoint: ["sh", "/fixtures/provision.sh", "password"]
+    volumes:
+      - ./ssh-keys:/fixtures:ro
     tmpfs:
       - /config
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/2222 && head -c 7 <&3 | grep -qx SSH-2.0"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     networks:
       - berry-test-net
 
@@ -324,10 +337,10 @@ services:
   # the fixed host keys of ssh-keys/ each one names (see ssh-keys/README.md),
   # so every run sees the same host key fingerprints, and authorizes the
   # public keys of the BerryTunnel key fixtures mounted at /client-keys.
-  # Password login is off, and no Docker mod is loaded: the entrypoint
-  # enables TCP forwarding itself, so start-up downloads nothing. Each suite
-  # needs only its own bastion: it tunnels to that bastion's sshd by service
-  # name. The image is the one of `sshd`.
+  # Password login is off, and, as for `sshd`, no Docker mod is loaded: the
+  # entrypoint enables TCP forwarding itself, so start-up downloads nothing.
+  # Each suite needs only its own bastion: it tunnels to that bastion's sshd
+  # by service name. The image is the one of `sshd`.
   ssh-keys:
     # Offers the fixed ed25519, ECDSA P-256 and RSA host keys: the three
     # types `ssh-keygen -A` makes in this image (OpenSSH 10.3p1), which the
