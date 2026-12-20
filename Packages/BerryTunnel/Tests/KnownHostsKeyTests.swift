@@ -326,6 +326,37 @@ struct KnownHostsKeyTests {
         #expect(rejecting.mismatch?.presented == TestHostKeys.ecdsaP256Fingerprint)
         #expect(store.openSSHKnownHostsLines() == ["bastion \(TestHostKeys.ed25519)"])
     }
+
+    /// A host key whose wire encoding cannot be read is refused, whether or
+    /// not the host is pinned, and nothing is recorded for it: its
+    /// fingerprint would be that of no key at all.
+    @Test(arguments: [false, true])
+    func validatorRefusesAHostKeyItCannotRead(pinned: Bool) async throws {
+        let url = temporaryStoreURL()
+        let store = KnownHostsStore(fileURL: url)
+        if pinned {
+            #expect(store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key) == .recordedFirstUse)
+        }
+        let before = (try? contents(url)) ?? ""
+        let loop = MultiThreadedEventLoopGroup.singleton.next()
+
+        let validator = TOFUHostKeyValidator(store: store, host: "bastion", port: 22)
+        let result = loop.makePromise(of: Void.self)
+        validator.validate(SSHHostPublicKey(wireBlob: Data()), promise: result)
+        await #expect(throws: (any Error).self) { try await result.futureResult.get() }
+        #expect(validator.mismatch == nil)
+        #expect(validator.unreadableKey)
+        #expect(((try? contents(url)) ?? "") == before)
+        #expect(store.storedFingerprint(host: "bastion", port: 22) == (pinned ? TestHostKeys.ed25519Fingerprint : nil))
+    }
+
+    /// The wire encoding is read back from the OpenSSH public key line
+    /// SwiftNIO SSH writes; a line without a readable, non-empty second
+    /// field gives none.
+    @Test(arguments: ["ssh-ed25519", "ssh-ed25519 ", "ssh-ed25519 !!!", "ssh-ed25519 ="])
+    func noWireBlobFromAnUnreadableLine(line: String) {
+        #expect(SSHHostPublicKey.wireBlob(fromOpenSSHLine: line) == nil)
+    }
 }
 
 @Suite("KnownHostsStore OpenSSH export")

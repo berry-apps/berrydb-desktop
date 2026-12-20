@@ -23,8 +23,10 @@ public struct SSHHostPublicKey: Hashable, Sendable {
         self.wireBlob = wireBlob
     }
 
+    /// nil when the key's wire encoding cannot be read (`wireBlob(of:)`).
     public init?(_ key: NIOSSHPublicKey) {
-        self.init(wireBlob: Self.wireBlob(of: key))
+        guard let blob = Self.wireBlob(of: key) else { return nil }
+        self.init(wireBlob: blob)
     }
 
     /// The key's SSH wire encoding. SwiftNIO SSH 0.15.5 makes it public only
@@ -33,12 +35,16 @@ public struct SSHHostPublicKey: Hashable, Sendable {
     /// `writeSSHHostKey` its key exchange signs over), so it is read back
     /// from there. The fingerprints of the ed25519 and ECDSA host key
     /// fixtures match `ssh-keygen -lf` through this path
-    /// (`SSHHostKeyFingerprintTests`). A line that did not hold a second
-    /// base64 field would give an empty blob, which no pin and no stored
-    /// key matches.
-    static func wireBlob(of key: NIOSSHPublicKey) -> Data {
-        let fields = String(openSSHPublicKey: key).split(separator: " ")
-        guard fields.count >= 2, let blob = Data(base64Encoded: String(fields[1])) else { return Data() }
+    /// (`SSHHostKeyFingerprintTests`). nil when the line holds no second
+    /// field that decodes to at least one byte: there is then no key to
+    /// check, and the host key check fails.
+    static func wireBlob(of key: NIOSSHPublicKey) -> Data? {
+        wireBlob(fromOpenSSHLine: String(openSSHPublicKey: key))
+    }
+
+    static func wireBlob(fromOpenSSHLine line: String) -> Data? {
+        let fields = line.split(separator: " ")
+        guard fields.count >= 2, let blob = Data(base64Encoded: String(fields[1])), !blob.isEmpty else { return nil }
         return blob
     }
 
@@ -161,9 +167,9 @@ public struct KnownHostsStore: Sendable {
     }
 
     /// OpenSSH-style SHA-256 fingerprint of a host key: `SHA256:<base64>` over
-    /// the key's SSH wire encoding.
-    public static func fingerprint(of key: NIOSSHPublicKey) -> String {
-        fingerprint(ofWireBlob: SSHHostPublicKey.wireBlob(of: key))
+    /// the key's SSH wire encoding, nil when that cannot be read.
+    public static func fingerprint(of key: NIOSSHPublicKey) -> String? {
+        SSHHostPublicKey.wireBlob(of: key).map(fingerprint(ofWireBlob:))
     }
 
     static func fingerprint(ofWireBlob blob: Data) -> String {
@@ -520,6 +526,16 @@ final class TOFUHostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unc
         self.port = port
     }
 
+    private var capturedUnreadableKey = false
+
+    /// Whether the server presented a host key whose wire encoding could
+    /// not be read, which fails the check.
+    var unreadableKey: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return capturedUnreadableKey
+    }
+
     var mismatch: (stored: String, presented: String)? {
         lock.lock()
         defer { lock.unlock() }
@@ -527,21 +543,27 @@ final class TOFUHostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unc
     }
 
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
-        let presented = KnownHostsStore.fingerprint(of: hostKey)
-        // NIOSSH always writes a key as a named SSH string followed by key
-        // material, so the key form applies; the fingerprint form keeps the
-        // pin enforced should that ever not hold.
-        let decision = if let key = SSHHostPublicKey(hostKey) {
-            store.evaluate(host: host, port: port, key: key)
-        } else {
-            store.evaluate(host: host, port: port, fingerprint: presented)
+        validate(SSHHostPublicKey(hostKey), promise: validationCompletePromise)
+    }
+
+    /// The check of a presented key, nil when its wire encoding could not
+    /// be read. Such a key fails the check without touching the store: a
+    /// fingerprint of no bytes would be recorded as a first-use pin, or
+    /// reported as a changed key, for a key that was never seen.
+    func validate(_ key: SSHHostPublicKey?, promise validationCompletePromise: EventLoopPromise<Void>) {
+        guard let key else {
+            lock.lock()
+            capturedUnreadableKey = true
+            lock.unlock()
+            validationCompletePromise.fail(UnreadableHostKey())
+            return
         }
-        switch decision {
+        switch store.evaluate(host: host, port: port, key: key) {
         case .trusted, .recordedFirstUse:
             validationCompletePromise.succeed(())
         case let .mismatch(stored):
             lock.lock()
-            capturedMismatch = (stored, presented)
+            capturedMismatch = (stored, key.fingerprint)
             lock.unlock()
             validationCompletePromise.fail(HostKeyMismatch())
         }
@@ -549,3 +571,4 @@ final class TOFUHostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unc
 }
 
 private struct HostKeyMismatch: Error {}
+private struct UnreadableHostKey: Error {}

@@ -660,7 +660,7 @@ struct NIOSSHJumpHostTests {
         let chain = try await Chain.start()
         defer { Task { await chain.close() } }
         let knownHosts = makeIsolatedKnownHosts()
-        let other = KnownHostsStore.fingerprint(of: NIOSSHPrivateKey(ed25519Key: .init()).publicKey)
+        let other = try #require(KnownHostsStore.fingerprint(of: NIOSSHPrivateKey(ed25519Key: .init()).publicKey))
         knownHosts.trust(host: "middle.internal", port: 22, fingerprint: other)
         do {
             _ = try await NIOSSHEngine().connect(

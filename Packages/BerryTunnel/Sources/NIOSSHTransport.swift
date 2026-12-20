@@ -68,6 +68,11 @@ struct NIOSSHEngine: SSHTransportEngine {
                     throw DriverError.sshHostKeyChanged(
                         host: server.host, port: server.port, stored: mismatch.stored, presented: mismatch.presented)
                 }
+                if validator.unreadableKey {
+                    throw SSHRoute.naming(DriverError.connectionFailed(
+                        "SSH: \(server.host):\(server.port) presented a host key that could not be read, so it "
+                            + "was not trusted"), label: label)
+                }
                 if (error as? NIOSSHError)?.type == .keyExchangeNegotiationFailure {
                     let fallback = try fallbackEngine(route: route, failed: index)
                     tunnelTrace("no algorithm in common with \(server.host); connecting through the system ssh")

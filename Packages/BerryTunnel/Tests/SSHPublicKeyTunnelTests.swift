@@ -288,7 +288,7 @@ struct SSHHostKeyFingerprintTests {
         let line = try String(contentsOfFile: SSHKeyFixtures.path(file), encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let key = try NIOSSHPublicKey(openSSHPublicKey: line)
-        let fingerprint = KnownHostsStore.fingerprint(of: key)
+        let fingerprint = try #require(KnownHostsStore.fingerprint(of: key))
         #expect(fingerprint == expected)
         // The bytes the fingerprint hashes are the key blob of the file,
         // byte for byte, so a stored full key matches what ssh exports.
