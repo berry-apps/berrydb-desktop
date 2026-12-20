@@ -157,8 +157,9 @@ struct SystemSSHConfigTests {
     }
 
     /// Each name is refused with the reason: a value that would end the
-    /// line or the quoted value, a `%` or `${` that ssh would expand, or a
-    /// character OpenSSH 10.0 refuses in any configured user name.
+    /// line or the quoted value, a `%` or `${` that ssh would expand, a
+    /// character OpenSSH 10.0 refuses in any configured user name, or one
+    /// that would make the name in a message differ from its bytes.
     @Test(arguments: [
         ("", "it is empty"), ("-l", "it starts with -"), (" -l", "it has - after white space"),
         ("a -b", "it has - after white space"), ("deploy\"", "it contains \","), ("o'brien", "it contains ',"),
@@ -169,7 +170,13 @@ struct SystemSSHConfigTests {
         ("100%", "it contains %"), ("CORP\\", "it ends with \\"), ("deploy\nProxyCommand sh", "a control character"),
         ("a\tb", "a control character"), ("a\r\nb", "a control character"), ("a\u{0}b", "a control character"),
         ("a\u{7F}b", "a control character"), ("a\u{85}b", "a control character"),
-        ("a\u{2028}b", "a control character"), (String(repeating: "a", count: 256), "longer than 255 bytes"),
+        ("a\u{2028}b", "it contains a line or paragraph separator"),
+        ("a\u{2029}b", "it contains a line or paragraph separator"),
+        ("a\u{202E}b", "it contains an invisible formatting character"),
+        ("a\u{200B}b", "it contains an invisible formatting character"),
+        ("\u{FEFF}alice", "it contains an invisible formatting character"),
+        ("a\u{AD}b", "it contains an invisible formatting character"),
+        (String(repeating: "a", count: 256), "longer than 255 bytes"),
         (String(repeating: "é", count: 128), "longer than 255 bytes"),
     ])
     func aUserNameThatCouldChangeTheConfigurationIsRefused(username: String, reason: String) {
@@ -188,7 +195,8 @@ struct SystemSSHConfigTests {
         ("o'brien", #""o'brien""#), ("CORP\\", #""CORP\""#), ("deploy\"", #""deploy"""#),
         ("deploy\nProxyCommand sh", #""deploy\nProxyCommand sh""#), ("a\tb", #""a\tb""#),
         ("a\r\nb", #""a\r\nb""#), ("a\u{0}b", #""a\0b""#), ("a\u{7F}b", #""a\u{7F}b""#),
-        ("dé\u{85}", #""dé\u{85}""#),
+        ("dé\u{85}", #""dé\u{85}""#), ("a\u{2028}b", #""a\u{2028}b""#), ("a\u{202E}lice", #""a\u{202E}lice""#),
+        ("\u{FEFF}alice", #""\u{FEFF}alice""#),
     ])
     func aRefusedUserNameIsQuotedAsTyped(username: String, quoted: String) {
         let error = #expect(throws: DriverError.self) { try config(username: username).render() }

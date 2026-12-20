@@ -306,6 +306,13 @@ struct SystemSSHConfig: Equatable {
     ///
     /// Refused, with the reason in the error:
     /// - a control character, which could end the line or hide text;
+    /// - a line or paragraph separator (U+2028, U+2029), which ends the
+    ///   line of an error message;
+    /// - a format character (Unicode category Cf, e.g. U+202E, U+200B,
+    ///   U+FEFF, U+00AD), which is not seen or reorders the text around
+    ///   it, so the name an error shows would differ from the bytes the
+    ///   server is sent. This also refuses U+200C and U+200D, which some
+    ///   scripts and emoji sequences use;
     /// - `%`: OpenSSH 10.0 and later expand `%` tokens and `${…}` in `User`
     ///   (release-10.0, bz#3477) and read `%%` as `%`, while 9.8 and 9.9,
     ///   the ssh of macOS 15, expand nothing, so no spelling reaches both
@@ -325,10 +332,12 @@ struct SystemSSHConfig: Equatable {
         guard !bytes.isEmpty else { throw refuse("it is empty") }
         guard bytes.count <= 255 else { throw refuse("it is longer than 255 bytes") }
         guard bytes[0] != UInt8(ascii: "-") else { throw refuse("it starts with -, \(refusedByOpenSSH10)") }
-        let breaking: Set<Unicode.GeneralCategory> = [.control, .lineSeparator, .paragraphSeparator]
-        if user.unicodeScalars.contains(where: { breaking.contains($0.properties.generalCategory) }) {
-            throw refuse("it contains a control character")
+        let categories = user.unicodeScalars.map(\.properties.generalCategory)
+        if categories.contains(.control) { throw refuse("it contains a control character") }
+        if categories.contains(.lineSeparator) || categories.contains(.paragraphSeparator) {
+            throw refuse("it contains a line or paragraph separator")
         }
+        if categories.contains(.format) { throw refuse("it contains an invisible formatting character") }
         if bytes.contains(UInt8(ascii: "%")) {
             throw refuse(
                 "it contains %, which OpenSSH 10.0 and later expand as a token and OpenSSH 9.8 and 9.9 (the ssh of "
