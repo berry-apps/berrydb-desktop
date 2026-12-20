@@ -146,6 +146,9 @@ SQL Server statement reproduction
 SQL Server Unicode through FreeTDS
 SSH server with only an ECDSA host key
 SSH server with only an RSA host key
+SSH sign-in matrix in process
+SSH sign-in matrix on the system ssh
+SSH sign-in matrix with a password
 SSH tunnel
 SSH tunnel across key exchanges the server starts
 SSH tunnel byte probe
