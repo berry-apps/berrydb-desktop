@@ -160,6 +160,28 @@ public final class LoopbackSSHServer: Sendable {
         }.get()
     }
 
+    /// Runs `body` on the event loop of the first connection accepted, with
+    /// that connection and its SSH handler, and returns what the future it
+    /// returns gives. A test reaches SwiftNIO SSH's internal API through it,
+    /// such as `NIOSSHHandler._rekey()`, which starts a key exchange from the
+    /// server: only a test target imports NIOSSH with `@testable`, since a
+    /// release build compiles NIOSSH without testability.
+    public func withSSHHandler<Value: Sendable>(
+        _ body: @escaping @Sendable (NIOSSHHandler, Channel) throws -> EventLoopFuture<Value>
+    ) async throws -> Value {
+        guard let connection = state.box.withLockedValue({ $0.connections.first }) else {
+            throw ServerError.noConnection
+        }
+        return try await connection.eventLoop.flatSubmit { () -> EventLoopFuture<Value> in
+            do {
+                let ssh = try connection.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                return try body(ssh, connection)
+            } catch {
+                return connection.eventLoop.makeFailedFuture(error)
+            }
+        }.get()
+    }
+
     public func close() async {
         let connections = state.box.withLockedValue { $0.connections }
         for connection in connections {

@@ -25,9 +25,6 @@ struct SSHKeepAlive: Sendable, Equatable {
 /// `SSHTunnel.close()`. There is no reconnect: every local connection made
 /// after the end is closed at once, and a new tunnel has to be opened.
 public enum SSHTunnelEnd: Sendable, Equatable {
-    /// The server started a key exchange after the sign-in, which the
-    /// in-process engine refuses (`InitialKeyExchangeOnly` says why).
-    case serverStartedKeyExchange
     /// The server answered none of the last keepalives (`SSHKeepAlive`).
     case keepAliveUnanswered
     /// The server or the network closed the connection, the connection
@@ -40,9 +37,6 @@ public enum SSHTunnelEnd: Sendable, Equatable {
     /// helper, which opens tunnels of its own.
     public var message: String {
         switch self {
-        case .serverStartedKeyExchange:
-            "The SSH server started a new key exchange, which this connection does not support yet; "
-                + "reconnect to continue."
         case .keepAliveUnanswered:
             "The SSH server stopped answering keepalive messages, so the connection was closed; "
                 + "reconnect to continue."

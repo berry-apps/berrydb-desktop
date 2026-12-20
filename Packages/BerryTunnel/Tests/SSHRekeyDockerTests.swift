@@ -15,11 +15,12 @@ import Testing
 /// instead of chosen by `SSHTransportPolicy`, so each case runs on the
 /// engine it is named after.
 ///
-/// The system ssh echoes every byte. The in-process engine ends its
-/// connection at the first key exchange the server starts after the
-/// sign-in (`InitialKeyExchangeOnly` says why), so its transfers end early
-/// and at once, what came back must be exactly the start of what was sent,
-/// and the tunnel ends with `SSHTunnelEnd.serverStartedKeyExchange`.
+/// Both engines echo every byte, in order, across the key exchanges the
+/// server starts, and the tunnel stays up. For the in-process engine this
+/// rests on SwiftNIO SSH holding channel writes and window adjustments back
+/// during a key exchange and sending them after it, which the pinned
+/// revision of swift-nio-ssh does; 0.15.5 dropped them, and the echo
+/// stalled or came back different.
 @Suite(
     "SSH tunnel across key exchanges the server starts", .enabled(if: TestServer.sshRekey != nil),
     .serialized, .timeLimit(.minutes(2)))
@@ -70,76 +71,36 @@ struct SSHRekeyDockerTests {
         }
         let elapsed = ContinuousClock.now - started
         let stillConnected = tunnel.transport.isConnected
-        let end = engine == .inProcess ? await tunnel.waitForEnd() : tunnel.end
+        let end = tunnel.end
         await tunnel.close()
 
         print("SSHRekeyDockerTests \(engine): \(results.count) x \(Self.bytesPerConnection) bytes each way in \(elapsed)")
+        #expect(results.count == Self.connections)
         for result in results {
             print("SSHRekeyDockerTests \(engine): \(result)")
-            #expect(result.firstDifference == nil, "\(engine): \(result)")
-            switch engine {
-            case .systemSSH:
-                #expect(result.failure == nil, "\(engine): \(result)")
-                #expect(result.sent == Self.bytesPerConnection, "\(engine): \(result)")
-                #expect(result.received == result.sent, "\(engine): \(result)")
-                #expect(result.receivedDigest == result.sentDigest, "\(engine): \(result)")
-            case .inProcess:
-                #expect(result.failure != nil, "\(engine): \(result)")
-                #expect(!result.stalled, "\(engine): \(result)")
-                #expect(result.received < result.sent, "\(engine): \(result)")
-            }
+            #expect(result.isWholeEcho(of: Self.bytesPerConnection), "\(engine): \(result)")
         }
-        if engine == .inProcess {
-            #expect(elapsed < .seconds(EchoTransfer.stallTimeout))
-            #expect(!stillConnected)
-            #expect(end == .serverStartedKeyExchange)
-        } else {
-            #expect(end == nil)
-        }
-    }
-
-    /// After a key exchange ended an in-process tunnel, opening the same
-    /// route again gives a tunnel that works: less than the server's
-    /// `RekeyLimit` comes back whole through it.
-    @Test func aTunnelOpenedAfterTheEndWorks() async throws {
-        let server = TestServer.sshRekey!
-        let config = SSHKeyFixtures.config(server, key: .plain("OpenSSHKeys/ed25519/unencrypted"))
-        let knownHosts = makeIsolatedKnownHosts()
-        let hop = try await SSHTunnel.hop(for: config, knownHosts: knownHosts)
-        let ended = try await SSHTunnel.open(
-            hop: hop, targetHost: Self.echo.host, targetPort: Self.echo.port, engine: NIOSSHEngine())
-        let cut = await EchoTransfer.run(to: .port(ended.localPort), bytes: EchoTransfer.pastRekeyLimit)
-        #expect(cut.failure != nil && cut.firstDifference == nil, "\(cut)")
-        #expect(await ended.waitForEnd() == .serverStartedKeyExchange)
-
-        let next = try await SSHTunnel.open(
-            hop: hop, targetHost: Self.echo.host, targetPort: Self.echo.port, engine: NIOSSHEngine())
-        let whole = await EchoTransfer.run(to: .port(next.localPort), bytes: EchoTransfer.underRekeyLimit)
-        #expect(next.end == nil)
-        await next.close()
-        await ended.close()
-        #expect(whole.failure == nil, "\(whole)")
-        #expect(whole.received == EchoTransfer.underRekeyLimit, "\(whole)")
-        #expect(whole.receivedDigest == whole.sentDigest, "\(whole)")
+        #expect(stillConnected)
+        #expect(end == nil)
     }
 }
 
 /// A route whose SSH host rekeys: `ssh-jump-edge` (`BERRYDB_TEST_SSH_JUMP`),
 /// then `ssh-rekey`, which it reaches on `jump-edge-net`, then
 /// `ssh-rekey-echo` behind it (Tests/docker/compose.yml). The SSH host is
-/// signed in to over a channel of the jump host, so its sign-in runs
-/// through `NIOSSHEngine.signIn(through:…)`, which has its own hook telling
-/// `InitialKeyExchangeOnly` that the sign-in is over; without it the key
-/// exchange would go ahead, and the transfer would stall or come back
-/// changed instead of ending the tunnel with that reason.
+/// signed in to over a channel of the jump host, so its key exchanges run
+/// over that channel, and its own channel writes wait out each one inside
+/// the inner connection while the outer one carries the key exchange
+/// messages.
 @Suite(
     "SSH tunnel through a jump host across key exchanges the server starts",
     .enabled(if: TestServer.sshJump != nil && TestServer.sshRekey != nil),
     .serialized, .timeLimit(.minutes(2)))
 struct SSHJumpRekeyDockerTests {
     static let rekey = (host: "ssh-rekey", port: 2222)
+    static let bytes = 32 << 20
 
-    @Test func aKeyExchangeOfTheSSHHostEndsTheTunnelAndTheNextOpenWorks() async throws {
+    @Test func everyByteComesBackThroughTheJumpHost() async throws {
         let edge = TestServer.sshJump!
         let key = SSHKeyFixtures.clientPath("OpenSSHKeys/ed25519/unencrypted")
         let config = SSHConfig(
@@ -150,38 +111,18 @@ struct SSHJumpRekeyDockerTests {
         let hop = try await SSHTunnel.hop(for: config, knownHosts: knownHosts)
         let echo = SSHRekeyDockerTests.echo
 
-        let ended = try await SSHTunnel.open(
+        let tunnel = try await SSHTunnel.open(
             jumps: jumps, hop: hop, targetHost: echo.host, targetPort: echo.port, engine: NIOSSHEngine())
         let started = ContinuousClock.now
-        let cut = await EchoTransfer.run(to: .port(ended.localPort), bytes: EchoTransfer.pastRekeyLimit)
-        let end = await ended.waitForEnd()
+        let result = await EchoTransfer.run(to: .port(tunnel.localPort), bytes: Self.bytes)
         let elapsed = ContinuousClock.now - started
-        print("SSHJumpRekeyDockerTests: \(cut), ended \(String(describing: end)) after \(elapsed)")
-        #expect(end == .serverStartedKeyExchange)
-        #expect(cut.failure != nil && !cut.stalled, "\(cut)")
-        #expect(cut.firstDifference == nil, "\(cut)")
-        #expect(cut.received < cut.sent, "\(cut)")
-
-        let next = try await SSHTunnel.open(
-            jumps: jumps, hop: hop, targetHost: echo.host, targetPort: echo.port, engine: NIOSSHEngine())
-        let whole = await EchoTransfer.run(to: .port(next.localPort), bytes: EchoTransfer.underRekeyLimit)
-        #expect(next.end == nil)
-        await next.close()
-        await ended.close()
-        #expect(whole.failure == nil, "\(whole)")
-        #expect(whole.receivedDigest == whole.sentDigest, "\(whole)")
-    }
-}
-
-extension SSHTunnel {
-    /// The tunnel's end, or nil when it has not ended within `limit`.
-    func waitForEnd(within limit: Duration = .seconds(5)) async -> SSHTunnelEnd? {
-        let deadline = ContinuousClock.now + limit
-        while ContinuousClock.now < deadline {
-            if let end { return end }
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-        return end
+        let stillConnected = tunnel.transport.isConnected
+        let end = tunnel.end
+        await tunnel.close()
+        print("SSHJumpRekeyDockerTests: \(result) in \(elapsed)")
+        #expect(result.isWholeEcho(of: Self.bytes), "\(result)")
+        #expect(stillConnected)
+        #expect(end == nil)
     }
 }
 
@@ -222,12 +163,12 @@ struct EchoTransfer: Sendable, CustomStringConvertible {
     }
 
     static let stallTimeout = 15
-    /// Well past the `RekeyLimit 1M` of `ssh-rekey`, so the server starts a
-    /// key exchange during the transfer.
-    static let pastRekeyLimit = 8 << 20
-    /// Well under it in each direction, which sshd counts apart, with the
-    /// sign-in and the packet overhead added, so the server starts none.
-    static let underRekeyLimit = 64 << 10
+
+    /// All `bytes` went out and came back, byte for byte, without an error.
+    func isWholeEcho(of bytes: Int) -> Bool {
+        failure == nil && firstDifference == nil && sent == bytes && received == bytes
+            && receivedDigest == sentDigest
+    }
 
     enum Endpoint: Sendable, CustomStringConvertible {
         case port(Int)

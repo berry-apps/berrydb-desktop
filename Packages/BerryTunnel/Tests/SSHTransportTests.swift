@@ -542,12 +542,12 @@ struct SSHTransportTests {
         tunnel.onEnd { early.record($0) }
         #expect(tunnel.end == nil)
 
-        transport.drop(.serverStartedKeyExchange)
-        #expect(tunnel.end == .serverStartedKeyExchange)
-        #expect(early.ends == [.serverStartedKeyExchange])
+        transport.drop(.keepAliveUnanswered)
+        #expect(tunnel.end == .keepAliveUnanswered)
+        #expect(early.ends == [.keepAliveUnanswered])
         let late = EndRecorder()
         tunnel.onEnd { late.record($0) }
-        #expect(late.ends == [.serverStartedKeyExchange])
+        #expect(late.ends == [.keepAliveUnanswered])
 
         // The tunnel closes each connection as it accepts it, so neither
         // stays up for long; one that waited for a channel would stay up
@@ -568,8 +568,8 @@ struct SSHTransportTests {
         #expect(transport.openCount == 0)
 
         await tunnel.close()
-        #expect(early.ends == [.serverStartedKeyExchange])
-        #expect(late.ends == [.serverStartedKeyExchange])
+        #expect(early.ends == [.keepAliveUnanswered])
+        #expect(late.ends == [.keepAliveUnanswered])
     }
 
     /// A handler added from inside an earlier one runs after every handler
@@ -673,7 +673,6 @@ struct SSHTransportTests {
         let recorder = SSHConnectionEndRecorder()
         #expect(recorder.recorded == nil)
         recorder.record(.keepAliveUnanswered)
-        recorder.record(.serverStartedKeyExchange)
         recorder.record(.connectionClosed)
         #expect(recorder.recorded == .keepAliveUnanswered)
     }
