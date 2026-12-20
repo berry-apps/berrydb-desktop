@@ -258,7 +258,7 @@ services:
     # the image was still applying a Docker mod, and a test connection was
     # accepted and closed before sign-in.
     image: lscr.io/linuxserver/openssh-server:latest@sha256:8cdd15198d23b44b2d5f2c229927f02f02a4cdce2e11cb430d0ef406160fb210
-    ports: ["22229:2222"]
+    ports: ["127.0.0.1:22229:2222"]
     environment:
       PASSWORD_ACCESS: "true"
       USER_NAME: berry
