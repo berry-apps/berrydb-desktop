@@ -62,6 +62,7 @@ struct SystemSSHEngine: SSHTransportEngine {
             throw DriverError.connectionFailed(
                 "SSH: the system ssh engine connects through at most \(KeyFrame.maximumCount - 1) jump hosts")
         }
+        try SSHRoute.refuseZonesBehindJumps(route)
         // A password would have to reach ssh through its askpass program,
         // another process, which a secret never does.
         var keys: [SSHPrivateKey] = []

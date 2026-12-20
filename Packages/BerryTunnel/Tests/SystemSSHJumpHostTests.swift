@@ -232,6 +232,26 @@ struct SystemSSHJumpHostTests {
         #expect(!FileManager.default.fileExists(atPath: processLog.fileURL.path))
     }
 
+    @Test func aZoneBehindAJumpHostIsRefusedBeforeAnyProcessStarts() async throws {
+        let jump = try LocalSSHServer()
+        let processLog = log(jump)
+        let knownHosts = makeIsolatedKnownHosts()
+        let error = await failure {
+            _ = try await engine(processLog).connect(
+                through: [try jump.hop(knownHosts: knownHosts)],
+                to: SSHHop(host: "fe80::1%en0", port: 22, username: NSUserName(),
+                           credential: try LocalSSHServer.fixtureRSAKey(), knownHosts: knownHosts),
+                forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: jump.port))
+        }
+        guard case DriverError.connectionFailed(let message)? = error as? DriverError else {
+            Issue.record("got \(String(describing: error))")
+            return
+        }
+        #expect(message == "SSH, SSH host (fe80::1%en0:22): the interface zone %en0 means something only on "
+            + "this Mac, and jump host 1 (127.0.0.1:\(jump.port)) connects to this address; remove the zone")
+        #expect(!FileManager.default.fileExists(atPath: processLog.fileURL.path))
+    }
+
     @Test func aRouteLongerThanTheSupervisorTakesIsRefusedBeforeAnyProcessStarts() async throws {
         let server = try LocalSSHServer()
         let processLog = log(server)

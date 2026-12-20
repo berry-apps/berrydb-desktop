@@ -143,7 +143,9 @@ struct SystemSSHConfig: Equatable {
         index: Int, host: String, port: Int, username: String, hostKeyCheck: HostKeyCheck, publicKeyPath: String,
         interval: Int64
     ) throws -> [String] {
-        let hostName = try Self.hostName(host)
+        // Every server after the first is connected to by `ssh -W` on the
+        // server before it, where a zone of this Mac means nothing.
+        let hostName = try Self.hostName(host, allowsZone: index == 0)
         let user = try Self.username(username)
         guard (1...65535).contains(port) else { throw Self.refused("the SSH port \(port)") }
         let asks = hostKeyCheck.asks
@@ -208,12 +210,12 @@ struct SystemSSHConfig: Equatable {
     private static let pathCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/.-_+@ ")
 
     /// A host name, IPv4 or IPv6 address, with an IPv6 zone after `%`
-    /// allowed. `HostName` expands `%h` and `%%` (ssh_config(5), TOKENS), so
-    /// the zone's `%` is written as `%%`.
-    static func hostName(_ host: String) throws -> String {
+    /// allowed when `allowsZone`. `HostName` expands `%h` and `%%`
+    /// (ssh_config(5), TOKENS), so the zone's `%` is written as `%%`.
+    static func hostName(_ host: String, allowsZone: Bool = true) throws -> String {
         let parts = host.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false)
         guard let address = parts.first, isPlainHost(address),
-              parts.count == 1 || (address.contains(":") && isZone(parts[1]))
+              parts.count == 1 || (allowsZone && address.contains(":") && isZone(parts[1]))
         else { throw refused("the SSH host \(host.debugDescription)") }
         return "\"" + host.replacingOccurrences(of: "%", with: "%%") + "\""
     }

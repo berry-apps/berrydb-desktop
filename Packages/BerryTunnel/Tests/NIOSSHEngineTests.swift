@@ -624,6 +624,23 @@ struct NIOSSHJumpHostTests {
         #expect(edge.openConnections == 0)
     }
 
+    /// The jump host opens the connection to the next server, so an
+    /// interface zone of this Mac on that server's address is refused
+    /// before anything connects: the jump host here does not even listen.
+    @Test func aZoneBehindAJumpHostIsRefusedBeforeAnythingConnects() async throws {
+        let unused = try await ScriptedServer(sending: [])
+        let closedPort = unused.port
+        await unused.close()
+        let knownHosts = makeIsolatedKnownHosts()
+        let message = await connectionFailure {
+            _ = try await NIOSSHEngine().connect(
+                through: [hop(port: closedPort, knownHosts: knownHosts)],
+                to: hop(host: "fe80::1%en0", port: 22, knownHosts: knownHosts), forwardingTo: target)
+        }
+        #expect(message == "SSH, SSH host (fe80::1%en0:22): the interface zone %en0 means something only on "
+            + "this Mac, and jump host 1 (127.0.0.1:\(closedPort)) connects to this address; remove the zone")
+    }
+
     /// The pin of each hop is its own: a changed key behind the first jump
     /// host reports that host, and the first host's pin is kept.
     @Test func aChangedKeyBehindAJumpHostNamesThatHost() async throws {

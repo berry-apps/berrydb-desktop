@@ -119,6 +119,26 @@ enum SSHRoute {
         return index == count - 1 ? "SSH host (\(address))" : "jump host \(index + 1) (\(address))"
     }
 
+    /// Refuses an IPv6 interface zone (`fe80::1%en0`) on any server after
+    /// the first. The server before it opens the connection to it, with
+    /// `ssh -W` of the system ssh or a direct-tcpip channel of the
+    /// in-process engine, and a zone names an interface of this Mac, which
+    /// means nothing there; the forwarding target is refused one for the
+    /// same reason (`SystemSSHConfig.forwardTarget`).
+    static func refuseZonesBehindJumps(_ route: [SSHHop]) throws {
+        for index in route.indices.dropFirst() {
+            let server = route[index]
+            guard let percent = server.host.firstIndex(of: "%") else { continue }
+            let zone = server.host[percent...]
+            let before = label(index: index - 1, count: route.count, hop: route[index - 1]) ?? ""
+            throw naming(
+                DriverError.connectionFailed(
+                    "SSH: the interface zone \(zone) means something only on this Mac, and \(before) connects to "
+                        + "this address; remove the zone"),
+                label: label(index: index, count: route.count, hop: server))
+        }
+    }
+
     /// `error` with its "SSH: " message prefixed by `label`, as
     /// "SSH, jump host 2 (edge.example:22): …". Other errors, among them
     /// `sshHostKeyChanged`, which names the host and port itself, pass

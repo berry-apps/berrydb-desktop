@@ -33,6 +33,7 @@ struct NIOSSHEngine: SSHTransportEngine {
         through jumps: [SSHHop], to hop: SSHHop, forwardingTo target: SSHForwardTarget
     ) async throws -> any SSHTransport {
         let route = jumps + [hop]
+        try SSHRoute.refuseZonesBehindJumps(route)
         var offers: [NIOSSHUserAuthenticationOffer.Offer] = []
         for (index, server) in route.enumerated() {
             do {

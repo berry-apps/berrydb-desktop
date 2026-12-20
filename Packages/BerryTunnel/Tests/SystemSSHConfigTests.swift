@@ -235,6 +235,18 @@ struct SystemSSHConfigTests {
         #expect(throws: DriverError.self) { try config(jumps: [jump(publicKeyPath: "/tmp/" + host + "%d")]).render() }
     }
 
+    /// The server before a hop opens the connection to it, where an
+    /// interface zone of this Mac means nothing; only the first server of
+    /// the route, which this Mac connects to, may have one.
+    @Test func onlyTheFirstServerOfTheRouteMayHaveAnIPv6Zone() throws {
+        #expect(throws: DriverError.self) { try config(host: "fe80::1%en0", jumps: [jump()]).render() }
+        #expect(throws: DriverError.self) {
+            try config(jumps: [jump(), jump(host: "fe80::1%en0")]).render()
+        }
+        let options = try parsed(config(jumps: [jump(host: "fe80::1%en0")]), alias: SystemSSHConfig.alias(0))
+        #expect(options["hostname"] == ["fe80::1%en0"])
+    }
+
     @Test(arguments: [0, 65536])
     func aJumpHostPortOutsideTheTCPRangeIsRefused(port: Int) {
         #expect(throws: DriverError.self) { try config(jumps: [jump(port: port)]).render() }
