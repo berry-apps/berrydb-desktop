@@ -329,13 +329,16 @@ struct KnownHostsKeyTests {
 
     /// The key exchange of the sign-in goes to the pin check; any later one
     /// is refused, even for the pinned key and with the store unchanged, so
-    /// the connection ends before SwiftNIO SSH would send NEWKEYS.
+    /// the connection ends before SwiftNIO SSH would send NEWKEYS, and the
+    /// refusal is recorded as the reason the connection ends.
     @Test func aKeyExchangeAfterTheSignInIsRefusedWithoutAPinCheck() async throws {
         let url = temporaryStoreURL()
         let store = KnownHostsStore(fileURL: url)
         let loop = MultiThreadedEventLoopGroup.singleton.next()
         let key = try NIOSSHPublicKey(openSSHPublicKey: TestHostKeys.ed25519)
-        let keyExchanges = InitialKeyExchangeOnly(TOFUHostKeyValidator(store: store, host: "bastion", port: 22))
+        let ends = SSHConnectionEndRecorder()
+        let keyExchanges = InitialKeyExchangeOnly(
+            TOFUHostKeyValidator(store: store, host: "bastion", port: 22), ends: ends)
 
         let first = loop.makePromise(of: Void.self)
         keyExchanges.validateHostKey(hostKey: key, validationCompletePromise: first)
@@ -346,6 +349,7 @@ struct KnownHostsKeyTests {
         let beforeSignIn = loop.makePromise(of: Void.self)
         keyExchanges.validateHostKey(hostKey: key, validationCompletePromise: beforeSignIn)
         try await beforeSignIn.futureResult.get()
+        #expect(ends.recorded == nil)
 
         keyExchanges.signedIn()
         let pinned = try contents(url)
@@ -353,6 +357,7 @@ struct KnownHostsKeyTests {
         keyExchanges.validateHostKey(hostKey: key, validationCompletePromise: afterSignIn)
         await #expect(throws: KeyExchangeAfterSignInRefused.self) { try await afterSignIn.futureResult.get() }
         #expect(try contents(url) == pinned)
+        #expect(ends.recorded == .serverStartedKeyExchange)
     }
 
     /// A host key whose wire encoding cannot be read is refused, whether or

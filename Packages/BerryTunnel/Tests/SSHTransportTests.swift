@@ -14,7 +14,7 @@ import Testing
 private final class LocalEndpointTransport: SSHTransport, @unchecked Sendable {
     let endpointPort: Int
     let failsToOpen: Bool
-    private let state = NIOLockedValueBox((closes: 0, connected: true, opens: 0))
+    private let state = NIOLockedValueBox((closes: 0, connected: true, opens: 0, end: SSHTunnelEnd.connectionClosed))
     private let disconnect = DisconnectSignal()
 
     init(endpointPort: Int, failsToOpen: Bool = false) {
@@ -25,6 +25,7 @@ private final class LocalEndpointTransport: SSHTransport, @unchecked Sendable {
     var closeCount: Int { state.withLockedValue { $0.closes } }
     var openCount: Int { state.withLockedValue { $0.opens } }
     var isConnected: Bool { state.withLockedValue { $0.connected } }
+    var endReason: SSHTunnelEnd { state.withLockedValue { $0.end } }
 
     func openChannel(initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws {
         state.withLockedValue { $0.opens += 1 }
@@ -39,9 +40,12 @@ private final class LocalEndpointTransport: SSHTransport, @unchecked Sendable {
         disconnect.observe(handler)
     }
 
-    /// The server or the network ends the connection.
-    func drop() {
-        state.withLockedValue { $0.connected = false }
+    /// The server or the network ends the connection, for `reason`.
+    func drop(_ reason: SSHTunnelEnd = .connectionClosed) {
+        state.withLockedValue {
+            $0.connected = false
+            $0.end = reason
+        }
         disconnect.fire()
     }
 
@@ -55,10 +59,20 @@ private final class LocalEndpointTransport: SSHTransport, @unchecked Sendable {
 }
 
 private struct FakeEngine: SSHTransportEngine {
-    let transport: LocalEndpointTransport?
+    /// Each connect takes the first transport left; the last one is kept
+    /// for every connect after it.
+    let transports: NIOLockedValueBox<[LocalEndpointTransport]>
     var error: (any Error)?
     let connects = NIOLockedValueBox([String]())
     let keepAlives = NIOLockedValueBox([SSHKeepAlive?]())
+
+    init(transport: LocalEndpointTransport?) {
+        transports = NIOLockedValueBox(transport.map { [$0] } ?? [])
+    }
+
+    init(transports: [LocalEndpointTransport]) {
+        self.transports = NIOLockedValueBox(transports)
+    }
 
     /// Records the route as `user@host:port > … -> target`, jump hosts
     /// first.
@@ -69,7 +83,7 @@ private struct FakeEngine: SSHTransportEngine {
         connects.withLockedValue { $0.append("\(route) -> \(target.host):\(target.port)") }
         keepAlives.withLockedValue { $0 += (jumps + [hop]).map(\.keepAlive) }
         if let error { throw error }
-        return transport!
+        return transports.withLockedValue { $0.count > 1 ? $0.removeFirst() : $0[0] }
     }
 }
 
@@ -251,6 +265,13 @@ private func fixtureKey(_ type: String) throws -> SSHCredential {
     return .privateKey(key)
 }
 
+/// Every end a tunnel reported to one observer, in order.
+private final class EndRecorder: Sendable {
+    private let box = NIOLockedValueBox([SSHTunnelEnd]())
+    var ends: [SSHTunnelEnd] { box.withLockedValue { $0 } }
+    func record(_ end: SSHTunnelEnd) { box.withLockedValue { $0.append(end) } }
+}
+
 private final class DisconnectCounter: Sendable {
     private let box = NIOLockedValueBox(0)
     var value: Int { box.withLockedValue { $0 } }
@@ -423,6 +444,89 @@ struct SSHTransportTests {
         await tunnel.close()
         #expect(early.value == 1)
         #expect(late.value == 1)
+    }
+
+    /// A connection that ends without `close()` ends the tunnel: the owner
+    /// hears why, once, an observer added after the end hears it at once,
+    /// and a local connection made after the end is closed at once, through
+    /// the port and the socket, without asking the transport for a channel.
+    @Test func aTransportThatEndsOnItsOwnEndsTheTunnelWithItsReason() async throws {
+        let transport = LocalEndpointTransport(endpointPort: 9)
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(), targetHost: "db.internal", targetPort: 5432, engine: FakeEngine(transport: transport))
+        let early = EndRecorder()
+        tunnel.onEnd { early.record($0) }
+        #expect(tunnel.end == nil)
+
+        transport.drop(.serverStartedKeyExchange)
+        #expect(tunnel.end == .serverStartedKeyExchange)
+        #expect(early.ends == [.serverStartedKeyExchange])
+        let late = EndRecorder()
+        tunnel.onEnd { late.record($0) }
+        #expect(late.ends == [.serverStartedKeyExchange])
+
+        let started = ContinuousClock.now
+        let viaPort = try await exchange(
+            with: try SocketAddress(ipAddress: "127.0.0.1", port: tunnel.localPort), send: "ping", expected: 4)
+        let viaSocket = try await exchange(
+            with: try SocketAddress(unixDomainSocketPath: tunnel.localSocketPath), send: "ping", expected: 4)
+        #expect(viaPort.isEmpty && viaSocket.isEmpty)
+        #expect(ContinuousClock.now - started < .seconds(2))
+        #expect(transport.openCount == 0)
+
+        await tunnel.close()
+        #expect(early.ends == [.serverStartedKeyExchange])
+        #expect(late.ends == [.serverStartedKeyExchange])
+    }
+
+    /// `close()` is the owner ending the tunnel, which it needs no report of.
+    @Test func closingTheTunnelReportsNoEnd() async throws {
+        let transport = LocalEndpointTransport(endpointPort: 9)
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(), targetHost: "db.internal", targetPort: 5432, engine: FakeEngine(transport: transport))
+        let ends = EndRecorder()
+        tunnel.onEnd { ends.record($0) }
+
+        await tunnel.close()
+        #expect(transport.closeCount == 1)
+        #expect(tunnel.end == nil)
+        #expect(ends.ends.isEmpty)
+
+        let late = EndRecorder()
+        tunnel.onEnd { late.record($0) }
+        #expect(late.ends.isEmpty)
+    }
+
+    /// Opening again after an end connects a new transport behind new
+    /// listeners; the ended tunnel keeps refusing.
+    @Test func theNextOpenAfterAnEndGetsANewWorkingTunnel() async throws {
+        let target = try await startTarget()
+        let first = LocalEndpointTransport(endpointPort: target.localAddress!.port!)
+        let second = LocalEndpointTransport(endpointPort: target.localAddress!.port!)
+        let engine = FakeEngine(transports: [first, second])
+        let ended = try await SSHTunnel.open(hop: hop(), targetHost: "db.internal", targetPort: 5432, engine: engine)
+        first.drop(.keepAliveUnanswered)
+        #expect(ended.end == .keepAliveUnanswered)
+
+        let next = try await SSHTunnel.open(hop: hop(), targetHost: "db.internal", targetPort: 5432, engine: engine)
+        #expect(next !== ended)
+        #expect(next.localPort != ended.localPort)
+        #expect(next.localSocketPath != ended.localSocketPath)
+        #expect(next.end == nil)
+        #expect(engine.connects.withLockedValue { $0 }.count == 2)
+
+        let viaNext = try await exchange(
+            with: try SocketAddress(ipAddress: "127.0.0.1", port: next.localPort), send: "ping", expected: 4)
+        let viaEnded = try await exchange(
+            with: try SocketAddress(ipAddress: "127.0.0.1", port: ended.localPort), send: "ping", expected: 4)
+        #expect(viaNext == "ping")
+        #expect(viaEnded.isEmpty)
+        #expect(first.openCount == 0)
+        #expect(second.openCount == 1)
+
+        await ended.close()
+        await next.close()
+        try await target.close()
     }
 
     private let target = SSHForwardTarget(host: "db.internal", port: 5432)
