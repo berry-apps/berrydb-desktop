@@ -74,11 +74,14 @@ extension SSHHostPublicKey {
     /// Whether OpenSSH can load this key from a known_hosts line. `ssh` skips
     /// a line it cannot load ("parse error in hostkeys file"), so such a line
     /// pins nothing for `ssh`. The rules follow `sshkey_from_blob()` in
-    /// OpenSSH's sshkey.c and were checked case by case against `ssh-keygen -l`
-    /// from OpenSSH 10.6: ssh-ed25519 with a 32-byte key; ecdsa-sha2-nistp256,
-    /// -nistp384 and -nistp521 whose curve name matches and whose point is on
-    /// that curve; ssh-rsa with a modulus of 1024 to 16384 bits
-    /// (`sshkey_check_rsa_length()`); in every case no bytes after the key.
+    /// sshkey.c of OpenSSH 10.6p1 and were checked case by case against
+    /// `ssh-keygen -l` from OpenSSH 10.6: ssh-ed25519 with a 32-byte key;
+    /// ecdsa-sha2-nistp256, -nistp384 and -nistp521 whose curve name matches
+    /// and whose point is on that curve; ssh-rsa with a modulus of at least
+    /// 1024 bits (`sshkey_check_rsa_length()` in sshkey.c) and at most 16384
+    /// bits (`SSHBUF_MAX_BIGNUM`, applied by
+    /// `sshbuf_get_bignum2_bytes_direct()` in sshbuf-getput-basic.c); in
+    /// every case no bytes after the key.
     /// Any other key type is reported as not loadable, which can only leave a
     /// line out of the export.
     var isLoadableByOpenSSH: Bool {
