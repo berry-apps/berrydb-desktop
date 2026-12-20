@@ -317,6 +317,64 @@ struct GlueHandlerHalfCloseTests {
         #expect(remote.isActive)
     }
 
+    /// What the local side reads before the forwarded channel is active is
+    /// kept in memory. Once the forwarded side's glue is added, the local
+    /// side holds its reads back until the channel is active, so the bytes
+    /// kept stay within the read already under way, however much the client
+    /// sends while the channel opens.
+    @Test func theLocalSideStopsReadingUntilTheForwardedChannelIsActive() throws {
+        let (localGlue, remoteGlue) = GlueHandler.matchedPair()
+        let localRecorder = ChannelRecorder()
+        let local = GluedPair.connected([localRecorder, localGlue])
+        local.pipeline.read()
+        #expect(localRecorder.events == [.read])
+
+        // Both engines add the glue before the channel is active.
+        let remoteRecorder = ChannelRecorder()
+        let remote = EmbeddedChannel(handlers: [remoteRecorder])
+        try remote.pipeline.syncOperations.addHandler(remoteGlue)
+        GluedPair.receive("early", on: local)
+        local.pipeline.read()
+        local.pipeline.read()
+        local.embeddedEventLoop.run()
+        #expect(localRecorder.events == [.read])
+        #expect(remoteRecorder.operations.isEmpty)
+
+        try remote.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).wait()
+        #expect(remoteRecorder.operations == [.write("early")])
+        local.embeddedEventLoop.run()
+        #expect(localRecorder.events == [.read, .read])
+    }
+
+    /// A forwarded channel that becomes active while it is not writable
+    /// resumes the local side's reads only once it is, and a writability
+    /// change it reports before it is active resumes nothing.
+    @Test func theLocalSideReadsOnceTheActiveForwardedChannelIsWritable() throws {
+        let (localGlue, remoteGlue) = GlueHandler.matchedPair()
+        let localRecorder = ChannelRecorder()
+        let local = GluedPair.connected([localRecorder, localGlue])
+
+        let remote = EmbeddedChannel(handlers: [ChannelRecorder()])
+        try remote.pipeline.syncOperations.addHandler(remoteGlue)
+        local.pipeline.read()
+        remote.isWritable = false
+        remote.pipeline.fireChannelWritabilityChanged()
+        remote.isWritable = true
+        remote.pipeline.fireChannelWritabilityChanged()
+        local.embeddedEventLoop.run()
+        #expect(!localRecorder.events.contains(.read))
+
+        remote.isWritable = false
+        try remote.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).wait()
+        local.embeddedEventLoop.run()
+        #expect(!localRecorder.events.contains(.read))
+
+        remote.isWritable = true
+        remote.pipeline.fireChannelWritabilityChanged()
+        local.embeddedEventLoop.run()
+        #expect(localRecorder.events == [.read])
+    }
+
     /// A client that closes before the forwarded channel opens leaves no
     /// forwarded channel behind.
     @Test func aCloseBeforeTheForwardedChannelOpensClosesIt() throws {

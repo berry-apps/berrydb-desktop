@@ -281,6 +281,72 @@ struct GlueHandlerTests {
         try await remoteGroup.shutdownGracefully()
     }
 
+    /// `SystemSSHTransport.openChannel` adds the forwarded side's glue before
+    /// the socket connects, and the connect can take as long as ssh takes to
+    /// accept it. The glue keeps what it is asked to write until then, in
+    /// memory, so the local side reads no more than one read's worth from a
+    /// client that sends far more in that time, and passes it all on once
+    /// the socket is connected.
+    @Test func theLocalSideHoldsItsReadsWhileTheForwardedSocketConnects() async throws {
+        let localGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let remoteGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let (localGlue, remoteGlue) = GlueHandler.matchedPair()
+        let localRead = ByteCount()
+        let targetRead = ByteCount()
+        let gate = ConnectGate(loop: remoteGroup.next())
+        let sent = 16 << 20
+        // NIO's defaults for an accepted socket, set here so the bound holds:
+        // one read is at most 4 reads of at most 64 KiB.
+        let oneRead = 4 * 65536
+
+        let target = try await ServerBootstrap(group: remoteGroup)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(ByteCounter(count: targetRead))
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let localServer = try await ServerBootstrap(group: localGroup)
+            .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .childChannelOption(ChannelOptions.maxMessagesPerRead, value: 4)
+            .childChannelOption(
+                ChannelOptions.recvAllocator,
+                value: AdaptiveRecvByteBufferAllocator(minimum: 64, initial: 2048, maximum: 65536))
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers(ByteCounter(count: localRead), localGlue)
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+
+        let forwarded = ClientBootstrap(group: remoteGroup)
+            .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .channelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers(remoteGlue, gate)
+                }
+            }
+            .connect(host: "127.0.0.1", port: target.localAddress!.port!)
+        try await gate.held.get()
+
+        let client = try await ClientBootstrap(group: localGroup)
+            .connect(host: "127.0.0.1", port: localServer.localAddress!.port!).get()
+        client.writeAndFlush(ByteBuffer(repeating: 0x2A, count: sent), promise: nil)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        #expect(localRead.value <= oneRead, "read \(localRead.value) bytes before the forwarded socket connected")
+
+        gate.release()
+        let forwardedChannel = try await forwarded.get()
+        #expect(await targetRead.reaches(sent, within: .seconds(10)), "the target read \(targetRead.value) bytes")
+
+        try? await client.close()
+        try? await forwardedChannel.close()
+        try? await localServer.close()
+        try? await target.close()
+        try await localGroup.shutdownGracefully()
+        try await remoteGroup.shutdownGracefully()
+    }
+
     /// Connects, shuts the writing side down, waits so the reply piles up
     /// in the tunnel, then counts bytes slowly until the end of input.
     private static func halfCloseThenReadSlowly(port: Int) throws -> Int {
@@ -410,5 +476,65 @@ private final class EndOfInputObserver: ChannelInboundHandler {
     func channelInactive(context: ChannelHandlerContext) {
         box.record(.closed)
         context.fireChannelInactive()
+    }
+}
+
+/// Bytes a `ByteCounter` has seen.
+private final class ByteCount: Sendable {
+    private let box = NIOLockedValueBox(0)
+    var value: Int { box.withLockedValue { $0 } }
+    func add(_ count: Int) { box.withLockedValue { $0 += count } }
+
+    /// Whether the count reaches `total` within `limit`.
+    func reaches(_ total: Int, within limit: Duration) async -> Bool {
+        let (seconds, _) = limit.components
+        for _ in 0..<(seconds * 100) {
+            if value >= total { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return value >= total
+    }
+}
+
+/// Counts the bytes its channel reads and passes them on.
+private final class ByteCounter: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+    private let count: ByteCount
+
+    init(count: ByteCount) {
+        self.count = count
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        count.add(unwrapInboundIn(data).readableBytes)
+        context.fireChannelRead(data)
+    }
+}
+
+/// Holds its channel's connect until `release()`, as a forwarded socket
+/// waits while ssh accepts it.
+private final class ConnectGate: ChannelOutboundHandler, Sendable {
+    typealias OutboundIn = NIOAny
+    private let heldPromise: EventLoopPromise<Void>
+    private let releasePromise: EventLoopPromise<Void>
+
+    /// Succeeds once the connect is held, after the handlers are added.
+    var held: EventLoopFuture<Void> { heldPromise.futureResult }
+
+    init(loop: EventLoop) {
+        heldPromise = loop.makePromise()
+        releasePromise = loop.makePromise()
+    }
+
+    func connect(context: ChannelHandlerContext, to address: SocketAddress, promise: EventLoopPromise<Void>?) {
+        let context = NIOLoopBound(context, eventLoop: context.eventLoop)
+        releasePromise.futureResult.hop(to: context.value.eventLoop).whenComplete { _ in
+            context.value.connect(to: address, promise: promise)
+        }
+        heldPromise.succeed(())
+    }
+
+    func release() {
+        releasePromise.succeed(())
     }
 }

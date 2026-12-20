@@ -93,16 +93,18 @@ public final class SSHTunnel: Sendable {
 
         // Local listeners on an ephemeral port and a Unix domain socket;
         // each accepted connection gets its own forwarded channel glued to
-        // it. The local glue attaches synchronously on accept rather than
-        // gating reads during setup: bytes that arrive early are buffered by
-        // the remote glue until its channel opens. The accepted connections
-        // allow half-closure: without it NIO closes a connection completely
-        // at the client's end of input, and the rest of the reply is lost.
-        // A client that wrote several channel windows of bytes to an echo
-        // server and then shut its writing side down got only part of the
-        // echo back, through the in-process engine and through the system
-        // ssh alike: the system ssh forwards from its own socket, which the
-        // glue closed the same way (`SSHHalfCloseDockerTests`).
+        // it. The local glue attaches synchronously on accept: bytes that
+        // arrive before the forwarded channel is active are kept by the
+        // remote glue, which, from the moment the engine adds it, holds the
+        // local side's further reads back until then. The accepted
+        // connections allow half-closure: without it NIO closes a connection
+        // completely at the client's end of input, and the rest of the reply
+        // is lost. A client that wrote several channel windows
+        // of bytes to an echo server and then shut its writing side down got
+        // only part of the echo back, through the in-process engine and
+        // through the system ssh alike: the system ssh forwards from its own
+        // socket, which the glue closed the same way
+        // (`SSHHalfCloseDockerTests`).
         let forward: @Sendable (Channel) -> EventLoopFuture<Void> = { localChannel in
             tunnelTrace("accepted local connection, opening a forwarded channel…")
             let (localGlue, remoteGlue) = GlueHandler.matchedPair()

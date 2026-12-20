@@ -20,14 +20,18 @@ private struct CrossLoopTransfer<Value>: @unchecked Sendable {
 /// synchronously on accept, while the SSH side only exists after the
 /// direct-tcpip channel opens (~ms later). What the local side asks of the
 /// SSH side before then (writes, the end of its output, a close) is kept
-/// in order and done once that channel is active — this is what lets the
-/// listener run with plain autoRead instead of fragile read-gating during
-/// setup. Being added is not enough: both engines add the glue before the
-/// channel is active, in swift-nio-ssh's child channel initializer or in a
+/// in order and done once that channel is active. Being added is not
+/// enough: both engines add the glue before the channel is active, in
+/// swift-nio-ssh's child channel initializer, which runs before the
+/// CHANNEL_OPEN is sent (`SSHChildChannel.configure` in 0.15.5), or in a
 /// `ClientBootstrap` initializer before the socket connects, and NIO shuts
 /// a socket that is still connecting down for writing at once without
 /// sending anything (`BaseStreamSocketChannel.close0` in swift-nio
-/// 2.101.3), so an end of output asked for then would be lost.
+/// 2.101.3), so an end of output asked for then would be lost. From the
+/// moment the SSH side's glue is added until its channel is active, the
+/// local side reads no further than the read already under way, as while
+/// the SSH side is not writable, so the bytes kept while the channel opens
+/// stay within one read however fast the client sends.
 ///
 /// The channels usually live on DIFFERENT event loops: all cross-channel
 /// state lives in lock-protected boxes and every channel operation hops onto
@@ -95,6 +99,13 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
 
     private var partner: GlueHandler?
     private let attachment = NIOLockedValueBox(Attachment.waiting([]))
+    /// Whether the partner may read: this side's channel is writable and,
+    /// once added, active. Requests made before the channel is active are
+    /// kept in memory with nothing else to bound them, so `handlerAdded`
+    /// clears it for a channel not active yet and the partner holds its
+    /// reads back; `attach` sets it from the channel and resumes the
+    /// partner's reads. A writability change counts only once the side is
+    /// attached, so nothing resumes reads before then.
     private let writableCache = NIOLockedValueBox(true)
     /// The forwarded side: an SSH child channel on the in-process engine, a
     /// socket on the system ssh. `endOutput` keeps the swift-nio-ssh EOF
@@ -330,9 +341,10 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     // MARK: ChannelDuplexHandler (all on our own event loop)
 
     func handlerAdded(context: ChannelHandlerContext) {
-        writableCache.withLockedValue { $0 = context.channel.isWritable }
         if context.channel.isActive {
             attach(context: context)
+        } else {
+            writableCache.withLockedValue { $0 = false }
         }
     }
 
@@ -353,6 +365,17 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
         }
         for request in queued {
             perform(request, context: context)
+        }
+        updateWritability(context: context)
+    }
+
+    /// Publishes the channel's writability to the partner, and resumes the
+    /// partner's reads when it is writable.
+    private func updateWritability(context: ChannelHandlerContext) {
+        let writable = context.channel.isWritable
+        writableCache.withLockedValue { $0 = writable }
+        if writable {
+            partner?.partnerBecameWritable()
         }
     }
 
@@ -415,10 +438,8 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     }
 
     func channelWritabilityChanged(context: ChannelHandlerContext) {
-        let writable = context.channel.isWritable
-        writableCache.withLockedValue { $0 = writable }
-        if writable {
-            partner?.partnerBecameWritable()
+        if case .attached = attachment.withLockedValue({ $0 }) {
+            updateWritability(context: context)
         }
         context.fireChannelWritabilityChanged()
     }
