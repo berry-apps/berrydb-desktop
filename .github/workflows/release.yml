@@ -280,7 +280,9 @@ jobs:
       #            and the feed and verifies both with SU_PUBLIC_ED_KEY.
       #   publish  R2 and Cloudflare credentials, no key; refuses a feed that
       #            does not verify, uploads, and puts appcast.xml up last.
-      #   verify   no secret; fetches the live feed after the CDN purge.
+      #   verify   no secret; fetches the live feed after the CDN purge. A
+      #            failure here fails the job only after the GitHub Release
+      #            exists.
       # A failure before publish leaves R2 untouched; deploy/README.md has
       # the runbook for a failure after it.
       - name: "Prepare the appcast inputs (dry run, no R2)"
@@ -367,7 +369,14 @@ jobs:
         run: '"$RUNNER_TEMP/venv/bin/python" deploy/upload-release.py publish'
 
       - name: "Verify the live appcast"
+        id: live_appcast
         if: steps.version.outputs.dry_run != 'true'
+        # The DMG and the feed are already live once publish has run. A check
+        # that times out (CDN lag, a fetch error) must not keep the GitHub
+        # Release from being created, and rerunning the job to get one would
+        # rebuild and overwrite the DMG on R2. The verdict is applied by the
+        # last step instead.
+        continue-on-error: true
         env:
           SU_PUBLIC_ED_KEY: ${{ vars.SU_PUBLIC_ED_KEY }}
           SU_FEED_URL: ${{ vars.SU_FEED_URL }}
@@ -386,6 +395,16 @@ jobs:
             "dist/freetds-${VERSION}.tar.bz2" \
             --title "BerryDB ${{ steps.version.outputs.version }}" \
             --generate-notes
+
+      - name: "Fail the job if the live appcast check failed"
+        # outcome, not conclusion: under continue-on-error a failed step's
+        # conclusion is success. The failed job also holds back
+        # deploy-webapp; deploy/README.md has the recovery, which does not
+        # rerun this job.
+        if: steps.live_appcast.outcome == 'failure'
+        run: |
+          echo "The live appcast did not verify after publishing; see the step 'Verify the live appcast'." >&2
+          exit 1
 
   deploy-webapp:
     name: "Update the website version"

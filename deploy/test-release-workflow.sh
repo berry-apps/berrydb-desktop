@@ -68,13 +68,40 @@ check("the dry-run prepare step uses no R2", prepare_local["run"].to_s.include?(
 check("the key is checked before release.sh builds anything",
       (k = build["run"].to_s.index("check-key")) && (r = build["run"].to_s.index("deploy/release.sh")) && k < r,
       build["run"].to_s)
-check("prepare, sign, publish and verify run in that order",
+gh_release = step.("Create the GitHub Release")
+live_failed = step.("Fail the job if the live appcast check failed")
+check("prepare, sign, publish, verify, the GitHub Release and the live check's verdict run in that order",
       [index.(prepare_local["name"]), index.(prepare["name"])].max < index.(sign["name"]) &&
-        index.(sign["name"]) < index.(publish["name"]) && index.(publish["name"]) < index.(live["name"]),
+        index.(sign["name"]) < index.(publish["name"]) && index.(publish["name"]) < index.(live["name"]) &&
+        index.(live["name"]) < index.(gh_release["name"]) && index.(gh_release["name"]) < index.(live_failed["name"]),
       names.inspect)
+# Once publish has run, the DMG and the feed are live. A live check that times
+# out must not keep the GitHub Release from being created, and rerunning the
+# job to get it would rebuild and overwrite the DMG on R2.
+check("a failed live check does not stop the GitHub Release",
+      live["continue-on-error"] == true && !live["id"].to_s.empty?, live.inspect)
+check("the job still fails when the live check failed",
+      !live["id"].to_s.empty? &&
+        live_failed["if"].to_s.include?("steps.#{live["id"]}.outcome == 'failure'") &&
+        live_failed["run"].to_s.include?("exit 1"),
+      live_failed.inspect)
+check("the live check's verdict step holds no secret", !text.(live_failed).include?("secrets."), text.(live_failed))
 check("the live feed check holds no secret", !text.(live).include?("secrets."), text.(live))
 check("the live feed check compares with the signed file",
       live["run"].to_s.include?("verify-live-appcast.sh") && live["run"].to_s.include?("dist/appcast/appcast.xml"), live["run"].to_s)
+
+# ci.yml runs the signing tests after `swift build`, where the real
+# sign_update must exist: with REQUIRE_REAL_SIGN_UPDATE=1 a missing binary
+# fails instead of skipping the cases that sign with it. appcast-watch.yml's
+# pull request job builds nothing, so it must not require it.
+ci_steps = YAML.load_file(File.join(root, ".github/workflows/ci.yml")).fetch("jobs").values.flat_map { |j| j.fetch("steps", []) }
+signing_tests = ci_steps.find { |s| s["run"].to_s.include?("scripts/test-appcast-signing.sh") }
+build_index = ci_steps.index { |s| s["run"].to_s.include?("swift build") }
+check("ci.yml requires the real sign_update in the signing tests",
+      signing_tests && signing_tests.fetch("env", {})["REQUIRE_REAL_SIGN_UPDATE"].to_s == "1",
+      signing_tests.inspect)
+check("ci.yml runs the signing tests after swift build",
+      signing_tests && build_index && build_index < ci_steps.index(signing_tests), "")
 
 watch_path = File.join(root, ".github/workflows/appcast-watch.yml")
 watch_text = File.read(watch_path)
@@ -88,6 +115,8 @@ check("appcast-watch uses no secret", !watch_text.include?("secrets."), "")
 uses = watch_text.scan(/uses:\s*(\S+)/).flatten
 check("appcast-watch pins every action by full SHA",
       !uses.empty? && uses.all? { |u| u =~ /@[0-9a-f]{40}\z/ }, uses.inspect)
+check("appcast-watch does not require a built sign_update",
+      !watch_text.include?("REQUIRE_REAL_SIGN_UPDATE"), "")
 check("appcast-watch reads the public key from the repository variable",
       watch_text.include?("SU_PUBLIC_ED_KEY: ${{ vars.SU_PUBLIC_ED_KEY }}"), "")
 

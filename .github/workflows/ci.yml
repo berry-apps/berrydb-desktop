@@ -232,7 +232,11 @@ jobs:
         # sign_update and the cases that sign with the real binary run
         # instead of being skipped; a stand-in cannot show that the verifier
         # reads what sign_update writes. Every key is a throwaway one the
-        # test generates.
+        # test generates. REQUIRE_REAL_SIGN_UPDATE makes a sign_update
+        # missing from the path the release step's SPARKLE_BIN names fail
+        # here instead of skipping those cases.
+        env:
+          REQUIRE_REAL_SIGN_UPDATE: "1"
         run: |
           scripts/test-sign-update.sh
           scripts/test-appcast-signing.sh

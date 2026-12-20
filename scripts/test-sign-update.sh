@@ -11,6 +11,17 @@ FAILURES=0
 pass() { echo "ok   - $1"; }
 fail() { echo "FAIL - $1"; echo "       $2"; FAILURES=$((FAILURES + 1)); }
 
+# The real sign_update, for the last cases. Without it they print "skip" and
+# the run still passes, which is right on a checkout that has not been built.
+# ci.yml runs this after `swift build` and sets REQUIRE_REAL_SIGN_UPDATE=1, so
+# that a binary missing from the expected path (the release step's SPARKLE_BIN)
+# fails there instead of leaving those cases unrun.
+REAL="${SPARKLE_REAL_SIGN_UPDATE:-.build/artifacts/sparkle/Sparkle/bin/sign_update}"
+if [ "${REQUIRE_REAL_SIGN_UPDATE:-}" = 1 ] && [ ! -x "$REAL" ]; then
+  echo "FAIL - REQUIRE_REAL_SIGN_UPDATE=1 but no executable sign_update at $REAL"
+  exit 1
+fi
+
 DMG="$TMP/BerryDB-1.0.0.dmg"
 echo "not really a dmg" > "$DMG"
 
@@ -184,7 +195,6 @@ set -e
 #     bogus key is enough to tell "option removed" from "key rejected".
 #     SPARKLE_REAL_SIGN_UPDATE points at another build's binary when this
 #     checkout has not been built.
-REAL="${SPARKLE_REAL_SIGN_UPDATE:-.build/artifacts/sparkle/Sparkle/bin/sign_update}"
 if [ -x "$REAL" ]; then
   set +e
   printf 'not-a-real-key\n' | "$REAL" --ed-key-file - -p "$DMG" >/dev/null 2>"$TMP/real"

@@ -25,6 +25,18 @@ FAILURES=0
 pass() { echo "ok   - $1"; }
 fail() { echo "FAIL - $1"; echo "       $2"; FAILURES=$((FAILURES + 1)); }
 
+# The real sign_update, for the last cases. Without it they print "skip" and
+# the run still passes, which is right where nothing has been built, such as
+# appcast-watch.yml's pull request job. ci.yml runs this after `swift build`
+# and sets REQUIRE_REAL_SIGN_UPDATE=1, so that a binary missing from the
+# expected path (the release step's SPARKLE_BIN) fails there, before a minute
+# of compiling, instead of leaving those cases unrun.
+REAL="${SPARKLE_REAL_SIGN_UPDATE:-$REPO/.build/artifacts/sparkle/Sparkle/bin/sign_update}"
+if [ "${REQUIRE_REAL_SIGN_UPDATE:-}" = 1 ] && [ ! -x "$REAL" ]; then
+  echo "FAIL - REQUIRE_REAL_SIGN_UPDATE=1 but no executable sign_update at $REAL"
+  exit 1
+fi
+
 # ---- tools -------------------------------------------------------------------
 
 cat > "$TMP/keytool.swift" <<'EOF'
@@ -361,7 +373,6 @@ live "$TMP/no-such-file" \
 
 # ---- against the real sign_update --------------------------------------------
 
-REAL="${SPARKLE_REAL_SIGN_UPDATE:-$REPO/.build/artifacts/sparkle/Sparkle/bin/sign_update}"
 if [ -x "$REAL" ]; then
   new_root real
   if run_sign "$REAL" "$SEED"; then
