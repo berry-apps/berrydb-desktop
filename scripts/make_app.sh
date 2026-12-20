@@ -341,12 +341,25 @@ fi
 # With the key false, Sparkle 2.11.0 rejects a package item in the feed and its
 # installer refuses one (SUAppcastDriver.m and AppInstaller.m at that tag;
 # https://sparkle-project.org/documentation/customization/).
+# SUVerifyUpdateBeforeExtraction makes Sparkle check the download's EdDSA
+# signature before it extracts anything from it, so a tampered archive is
+# refused before its contents are unpacked. A full update whose EdDSA check
+# fails is still accepted when the DMG's Developer ID team matches the
+# installed app's, which is how the EdDSA key can be rotated; a delta never
+# is (Autoupdate/AppInstaller.m and Sparkle/SUUpdateValidator.m at 2.11.0).
+# Every DMG is signed with the EdDSA key after stapling (deploy/release.sh),
+# and every delta in the feed is too (scripts/sign-appcast.sh). It is set only beside
+# SUPublicEDKey: with no EdDSA public key, Sparkle 2.11.0 refuses to start
+# the updater when the key is set (SPUUpdater.m,
+# checkIfConfiguredProperlyAndRequireFeedURL:, at that tag).
+# scripts/test-make-app-sparkle-keys.sh checks this block.
 SPARKLE_KEYS=""
 if [ -n "$SU_PUBLIC_ED_KEY" ]; then
     SPARKLE_KEYS="    <key>SUFeedURL</key><string>${SU_FEED_URL}</string>
     <key>SUPublicEDKey</key><string>${SU_PUBLIC_ED_KEY}</string>
     <key>SUEnableInstallerLauncherService</key><true/>
-    <key>SUAllowsPackageUpdates</key><false/>"
+    <key>SUAllowsPackageUpdates</key><false/>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>"
 fi
 
 # Load local dev env if available (.env.prod as a base, .env wins for
