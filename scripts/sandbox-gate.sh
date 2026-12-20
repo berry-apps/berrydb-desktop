@@ -186,8 +186,15 @@ server_of() {
 # The PKCS#8 ECDSA key has three base64 lines, too few for that rule, and is
 # under test only encrypted: its patterns come from the key the encrypted
 # fixture decrypts to (`pkcs8_ec_patterns`).
+#
+# The patterns are private key material, so their files are created under
+# umask 077. The caller's umask is restored afterwards, since the gate, and
+# the supervisor and ssh it starts, inherit it: under 077 a file the tunnel
+# creates with too wide a mode would still come out 0600 and pass unseen.
 write_secret_patterns() {
-    local file lines count
+    local file lines count mask
+    mask="$(umask)"
+    umask 077
     : > "$WORK/secrets"
     : > "$WORK/candidates"
     chmod 600 "$WORK/secrets" "$WORK/candidates"
@@ -203,6 +210,7 @@ write_secret_patterns() {
     pkcs8_ec_patterns "$FIXTURES/$file" > "$WORK/candidates" || die "cannot derive the patterns of $file"
     add_private_patterns "$file"
     rm -f "$WORK/candidates"
+    umask "$mask"
 }
 
 # Appends the lines of $WORK/candidates that no public key fixture holds;
@@ -222,7 +230,7 @@ add_private_patterns() {
 # decrypted key to a pipe, so the key itself is never in an argument, the
 # environment or a file. The patterns, which include the whole scalar, are
 # written only to the run's work folder: created by mktemp -d (mode 0700),
-# its files 0600 under the run's umask, and removed when the run ends.
+# its pattern files 0600, and removed when the run ends.
 # Its PEM output is PKCS#8 ("BEGIN PRIVATE KEY"),
 # while its DER output was the SEC1 form (LibreSSL 3.3.6), so the PEM is
 # read. Printed:
@@ -735,18 +743,21 @@ cleanup_run() {
     [ -z "$WORK" ] || rm -rf "$WORK"
 }
 
+# The run's work folder (mktemp -d makes it 0700) and its leak patterns.
+prepare_work() {
+    WORK="$(mktemp -d -t berrydb-sandbox-gate)"
+    trap cleanup_run EXIT
+    write_secret_patterns
+}
+
 run() {
     [ -x "$GATE" ] || die "run scripts/sandbox-gate.sh build first"
     [ -n "${BERRYDB_TEST_SSH_KEYS:-}" ] && [ -n "${BERRYDB_TEST_SSH_RSA_HOST:-}" ] \
         || die "BERRYDB_TEST_SSH_KEYS and BERRYDB_TEST_SSH_RSA_HOST are not set; run through scripts/test-docker.sh"
-    # The work folder holds the leak patterns, private key material.
-    umask 077
-    WORK="$(mktemp -d -t berrydb-sandbox-gate)"
-    trap cleanup_run EXIT
-    write_secret_patterns
+    prepare_work
     local started
     started="$(date '+%Y-%m-%d %H:%M:%S')"
-    say "macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion)), $(/usr/bin/ssh -V 2>&1)"
+    say "macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion)), $(/usr/bin/ssh -V 2>&1), umask $(umask)"
     say "gate signed by: $(codesign -dvv "$APP" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
     # A run starts from empty stores and no connection folders, so the first
     # connect to each bastion records its host key.

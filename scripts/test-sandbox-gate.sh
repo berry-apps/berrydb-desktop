@@ -114,6 +114,16 @@ t_expect "another denial beside the deliberate one fails" eval '[[ "$result" == 
 result="$(denial_case "$other"$'\n')"
 t_expect "a denial still fails when the log misses the deliberate one" eval '[[ "$result" == "checks=1 failures=1"* ]]'
 
+# ---- the run's umask -----------------------------------------------------------
+
+# The gate, and so the supervisor and ssh, inherit the run's umask, so the
+# run must not leave the 077 it derives the patterns under in place. The
+# subshell's EXIT trap, set by prepare_work, removes its work folder.
+result="$(umask 022 && prepare_work && printf '%s %s %s' "$(umask)" "$(stat -f %Lp "$WORK")" \
+    "$(stat -f %Lp "$WORK/secrets")")"
+t_expect "prepare_work keeps the caller's umask 022, with its folder 700 and patterns 600 ($result)" \
+    test "$result" = "0022 700 600"
+
 # ---- the leak patterns of the encrypted PKCS#8 ECDSA key ---------------------
 
 WORK="$TMP/patterns"

@@ -102,7 +102,7 @@ through itself. While each tunnel is open, the run checks the following.
   descriptor and writes the key to a pipe, never to a file. They are the
   PEM lines that hold its private scalar, the scalar's base64 at each byte
   alignment, and its hexadecimal. Like every pattern, they are written
-  only to the run's private work folder (mode 0700, files 0600), removed
+  only to the run's private work folder (mode 0700, pattern files 0600), removed
   when the run ends. A pattern that a public key fixture holds is dropped, and a
   key left with none stops the run. The supervisor's `PATH=/usr/bin:/bin`
   must be visible in the same output, as proof that `ps` can read the
