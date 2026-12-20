@@ -529,6 +529,18 @@ struct SSHTransportTests {
         try await target.close()
     }
 
+    /// The connection that ends first records the reason; a jump host's
+    /// end then closes the connections behind it, and their later records
+    /// must not replace it.
+    @Test func theEndRecorderKeepsTheFirstReason() {
+        let recorder = SSHConnectionEndRecorder()
+        #expect(recorder.recorded == nil)
+        recorder.record(.keepAliveUnanswered)
+        recorder.record(.serverStartedKeyExchange)
+        recorder.record(.connectionClosed)
+        #expect(recorder.recorded == .keepAliveUnanswered)
+    }
+
     private let target = SSHForwardTarget(host: "db.internal", port: 5432)
 
     @Test func anRSAKeyRunsOnTheSystemSSHWhenTheSupervisorIsThere() throws {
