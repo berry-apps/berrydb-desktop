@@ -112,22 +112,31 @@ echo "testing $SCRIPT"
 
 expect_pass "the repository's dependencies all come from allowed sources" "$ROOT"
 
-# Every source is its canonical upstream: no package is an exception.
+# Every source is its canonical upstream but one: swift-nio-ssh, from the
+# project owner's fork, pinned by commit, with the condition that removes it.
 EXCEPTIONS="$(python3 -I -c '
 import json, sys
 d = json.load(open(sys.argv[1]))
 for e in d["swift_packages"]:
     x = e.get("exception")
     if x:
-        print(e["identity"], e["owner"], bool(x.get("removal_condition", "").strip()))
+        print(e["identity"], e["owner"], x.get("revision"), bool(x.get("removal_condition", "").strip()))
 for section in ("github_actions", "python_packages", "native"):
     for e in d[section]:
         if e.get("exception"):
             print(section, e.get("repository") or e.get("name"))
 ' "$ROOT/deploy/upstreams.json")"
-[ -z "$EXCEPTIONS" ] \
-    && pass "no source is an exception to its official upstream" \
-    || fail "no source is an exception to its official upstream" "$EXCEPTIONS"
+[ "$EXCEPTIONS" = "swift-nio-ssh quangtaned 4466f6e7717a8bd5e48b09bced52fa62d84220cd True" ] \
+    && pass "the only exception to an official upstream is the swift-nio-ssh fork, pinned by commit" \
+    || fail "the only exception to an official upstream is the swift-nio-ssh fork, pinned by commit" "$EXCEPTIONS"
+
+D="$(make_sandbox)"
+edit_json "$D/Package.resolved" "$(pin swift-nio-ssh)['state'] = {'revision': '5' * 40}"
+expect_fail "the swift-nio-ssh fork resolved at another commit fails" "$D" "5555555555"
+
+D="$(make_sandbox)"
+sed -i.bak 's/revision: "4466f6e7717a8bd5e48b09bced52fa62d84220cd"/branch: "berrydb\/0.15.5-patched"/' "$D/Package.swift"
+expect_fail "the swift-nio-ssh fork declared by its branch fails" "$D" "branch"
 
 D="$(make_sandbox)"
 fork_with_exception "$D"

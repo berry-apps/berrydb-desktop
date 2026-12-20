@@ -39,6 +39,11 @@
       "id": "GHSA-gcjm-h3jh-p2vc",
       "pin": "sparkle-project/Sparkle@2.11.0",
       "reason": "The flaw is in Sparkle's package (.pkg) installer, which has no downgrade check. Releases ship only a DMG holding the .app (deploy/release.sh signs and publishes the DMG as the update), and scripts/make_app.sh sets SUAllowsPackageUpdates to false in every build that carries the updater key. With the key false, Sparkle 2.11.0 rejects a feed item that is not an application update (Sparkle/SUAppcastDriver.m lines 270 to 279) and its installer refuses to install one (Autoupdate/AppInstaller.m lines 478 to 481). The advisory states the range \"All\"."
+    },
+    {
+      "id": "GHSA-998x-vgvp-xwpc",
+      "pin": "quangtaned/swift-nio-ssh@4466f6e7717a",
+      "reason": "The pin is a fork of apple/swift-nio-ssh 0.15.5. The advisory names <= 0.14.0 and the fix 0.14.1, and the 0.14.1 tag of apple/swift-nio-ssh is an ancestor of 4466f6e7717a8bd5e48b09bced52fa62d84220cd (git merge-base --is-ancestor 0.14.1 4466f6e). The fork changes only Sources/NIOSSH/Child Channels, Sources/NIOSSH/Connection State Machine/SSHConnectionStateMachine.swift and Sources/NIOSSH/NIOSSHHandler.swift over 0.15.5, none of the ECDSA signature parsing the advisory concerns."
     }
   ]
 }

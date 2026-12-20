@@ -295,6 +295,24 @@ class Sandbox:
     def set_config(self, config):
         self.write("deploy/upstream-watch.json", json.dumps(config, indent=1))
 
+    def use_the_repositorys_swift_nio_ssh_pin(self):
+        """Pins swift-nio-ssh as the repository's Package.resolved does, and
+        gives its upstream the baseline the repository's configuration
+        records, which a pin that is not a version of the upstream needs."""
+        real = json.loads((REPO_ROOT / "Package.resolved").read_text(encoding="utf-8"))
+        pin = next(p for p in real["pins"] if p["identity"] == "swift-nio-ssh")
+        resolved = json.loads((self.root / "Package.resolved").read_text(encoding="utf-8"))
+        resolved["pins"] = [pin if p["identity"] == "swift-nio-ssh" else p for p in resolved["pins"]]
+        self.write("Package.resolved", json.dumps(resolved, indent=2))
+        real_config = json.loads((REPO_ROOT / "deploy/upstream-watch.json").read_text(encoding="utf-8"))
+        real_source = next(s for s in real_config["github"] if s["repo"] == "apple/swift-nio-ssh")
+        config = self.config()
+        source = next(s for s in config["github"] if s["repo"] == "apple/swift-nio-ssh")
+        source.pop("baseline", None)
+        if "baseline" in real_source:
+            source["baseline"] = real_source["baseline"]
+        self.set_config(config)
+
     def use_forked_ssh_stack(self):
         """Pins swift-nio-ssh and Citadel from forks, and watches the forks
         and their upstreams. A forked pin needs a baseline for the upstream
@@ -588,7 +606,9 @@ class RecordedStateTests(TempCase):
     def test_every_checked_in_acknowledgment_covers_a_recorded_item(self):
         """A typo in an id or pin would leave the item needing review and the
         acknowledgment stale; the recorded data shows both. Judged with the
-        Mermaid release the repository pins, which the acknowledgments name."""
+        Mermaid release and the swift-nio-ssh pin the repository has, which
+        the acknowledgments name."""
+        self.sandbox.use_the_repositorys_swift_nio_ssh_pin()
         self.sandbox.write(
             "deploy/upstream-watch-acknowledged.json",
             (REPO_ROOT / "deploy/upstream-watch-acknowledged.json").read_text(encoding="utf-8"),
@@ -764,6 +784,20 @@ class PinTests(TempCase):
         self.sandbox.set_config(config)
         _, items = review_items(self.sandbox, opener())
         self.assertFalse([i for i in items if i.startswith("apple/swift-nio-ssh@")], items)
+
+    def test_any_swift_nio_ssh_release_after_the_repositorys_fork_needs_review(self):
+        """The repository pins a fork of apple/swift-nio-ssh 0.15.5 by
+        commit. Any newer release, in the 0.15 line or a later one, may
+        include the pull requests the fork adds, so it needs a look."""
+        self.sandbox.use_the_repositorys_swift_nio_ssh_pin()
+        url = "https://api.github.com/repos/apple/swift-nio-ssh/git/matching-refs/tags"
+        recorded = load_fixture("github/apple_swift-nio-ssh.tags.json")
+        _, items = review_items(self.sandbox, FakeOpener(overrides={url: recorded}))
+        self.assertFalse([i for i in items if i.startswith("apple/swift-nio-ssh@")], items)
+        for release in ("0.15.6", "0.16.0"):
+            tags = recorded + [{"ref": f"refs/tags/{release}"}]
+            _, items = review_items(self.sandbox, FakeOpener(overrides={url: tags}))
+            self.assertEqual(items.get(f"apple/swift-nio-ssh@{release}"), "apple/swift-nio-ssh baseline 0.15.5")
 
     def test_a_new_citadel_minor_needs_review(self):
         self.sandbox.use_forked_ssh_stack()
