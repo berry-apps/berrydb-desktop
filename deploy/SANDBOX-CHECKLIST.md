@@ -24,9 +24,8 @@ Developer ID build and once for the Mac App Store build.
 
   Use `/usr/bin/log`: in zsh, a plain `log` can resolve to a shell builtin.
   The stream also shows other processes; a denial naming BerryDB, psql,
-  pg_restore, berrydb-mcp, berrydb-ssh-supervisor, ssh, ssh-agent,
-  ssh-add, sleep, sqlite3, Autoupdate, Updater, env, node or
-  python is a failure. A quiet log is not proof of success: a sandboxed test
+  pg_restore, berrydb-mcp, berrydb-ssh-supervisor, ssh, sleep, sqlite3,
+  Autoupdate, Updater, env, node or python is a failure. A quiet log is not proof of success: a sandboxed test
   app was denied its SQLite side files with nothing printed in this stream.
   The expected result of each item decides.
 
@@ -48,8 +47,8 @@ Install it from the DMG by dragging it into Applications.
 | 9 | Open the SQLite connection the unsandboxed build saved (its bookmark was made outside the sandbox). | It opens without asking for the file again. |
 | 10 | Quit, rename that SQLite file in the Finder, reopen the connection. | It opens the renamed file. The profile shows the new path. A sealed MCP live-read grant on it shows as needing to be saved again. |
 | 11 | SSH tunnel with each of these keys: an unencrypted OpenSSH key; an Ed25519 key with a passphrase from `ssh-keygen -t ed25519` 10.6 or later (32 bcrypt rounds by default); an ECDSA key with a passphrase from `ssh-keygen -t ecdsa`; an encrypted PEM key. Then one of the passphrase-protected keys with a wrong passphrase. | Each key connects through the tunnel. The wrong passphrase reports "The key passphrase is wrong." |
-| 11a | SSH tunnel with an RSA key (a passphrase-protected OpenSSH key, then an encrypted PEM key) to a new bastion, once more to the same bastion, and to a server that offers only an RSA host key. While a tunnel is open, `ps -o pid,ppid,pgid,stat,command -U "$USER" \| grep -e berrydb-ssh -e ssh-agent -e "ssh -N" -e "sleep 2147483647"`; then quit the app; then reopen it, connect, and `kill -9` the app. | Each connects. While connected, ps lists the supervisor, one ssh and one stopped (`T`) `sleep 2147483647` in the ssh's process group, and no ssh-agent: it ends once ssh has signed in. After a quit, and within a few seconds of the kill, none of them remains. |
-| 11b | Connect an RSA-key tunnel, note the supervisor's PID with the ps command of 11a, then `kill -9` the supervisor and the app in one command: `kill -9 <supervisor> <app>`. Run the ps command again, relaunch the app and run it once more. | Within a few seconds of the kill, and after the relaunch, no ssh, ssh-agent, supervisor or `sleep 2147483647` remains. |
+| 11a | SSH tunnel with an RSA key (a passphrase-protected OpenSSH key, then an encrypted PEM key) to a new bastion, once more to the same bastion, and to a server that offers only an RSA host key. Repeat the first with an Ed25519 key through a jump host that offers only an RSA host key. While a tunnel is open, `ps -o pid,ppid,pgid,stat,command -U "$USER" \| grep -e berrydb-ssh -e ssh-agent -e ssh-add -e "ssh -" -e "sleep 2147483647"` and `ls -l ~/Library/Containers/dev.berrydb.app/Data/tmp/bs-*`; then quit the app; then reopen it, connect, and `kill -9` the app. | Each connects: ssh signs in through the app's own agent, which checks that the peer is Apple's ssh in the tunnel's process group, so a Sandbox denial or a "Permission denied (publickey)" here means that check or the agent socket failed in the sandbox. While connected, ps lists the supervisor, one ssh per server of the route and one stopped (`T`) `sleep 2147483647` in the ssh's process group, and never an ssh-agent or ssh-add. The connection folder holds no `a0` or `a1` socket once the tunnel is open. After a quit, and within a few seconds of the kill, none of them remains. |
+| 11b | Connect an RSA-key tunnel, note the supervisor's PID with the ps command of 11a, then `kill -9` the supervisor and the app in one command: `kill -9 <supervisor> <app>`. Run the ps command again, relaunch the app and run it once more. | Within a few seconds of the kill, and after the relaunch, no ssh, supervisor or `sleep 2147483647` remains. |
 | 12 | TLS with a CA certificate, then with a client certificate and key. | Both connect. |
 | 13 | Import a CSV file. Import a SQL file with "use the command-line client" on, then off. | All three imports complete. With the toggle on, the bundled or system client runs without a denial. |
 | 14 | Restore a PostgreSQL dump (custom format, and one compressed with lz4 or zstd). | The bundled `pg_restore` runs and the restore completes. |
