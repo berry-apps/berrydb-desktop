@@ -23,7 +23,7 @@ struct SSHLegacyAlgorithmConsentTests {
             host: "old.example", port: 2222, algorithms: ["ssh-rsa"])
         let message = request.message
         #expect(message.hasPrefix(L(
-            "This server only offers an outdated algorithm. Allowing it weakens the connection to this server only.")))
+            "This server only offers an outdated algorithm, and allowing it weakens the connection to this server only.")))
         #expect(message.contains("old.example:2222"))
         #expect(message.contains("ssh-rsa"))
     }
@@ -58,7 +58,7 @@ struct SSHLegacyAlgorithmConsentTests {
         let bundle = try #require(Bundle(path: path))
         for key in [
             "Allow an Outdated Algorithm?", "Allow & Reconnect", "Algorithm:",
-            "This server only offers an outdated algorithm. Allowing it weakens the connection to this server only.",
+            "This server only offers an outdated algorithm, and allowing it weakens the connection to this server only.",
             "Outdated Algorithms", "Revoke", "Revoke the outdated algorithms allowed for %@",
             "These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again.",
         ] {

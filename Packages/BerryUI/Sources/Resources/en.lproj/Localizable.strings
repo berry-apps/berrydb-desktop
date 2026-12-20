@@ -1041,7 +1041,7 @@
 "Allow an Outdated Algorithm?" = "Allow an Outdated Algorithm?";
 "Allow & Reconnect" = "Allow & Reconnect";
 "Algorithm:" = "Algorithm:";
-"This server only offers an outdated algorithm. Allowing it weakens the connection to this server only." = "This server only offers an outdated algorithm. Allowing it weakens the connection to this server only.";
+"This server only offers an outdated algorithm, and allowing it weakens the connection to this server only." = "This server only offers an outdated algorithm, and allowing it weakens the connection to this server only.";
 "Outdated Algorithms" = "Outdated Algorithms";
 "Revoke" = "Revoke";
 "Revoke the outdated algorithms allowed for %@" = "Revoke the outdated algorithms allowed for %@";

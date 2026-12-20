@@ -1402,7 +1402,7 @@ public final class WorkspaceViewModel {
         /// The question's text: one sentence on what allowing does, then the
         /// server and the algorithm.
         public var message: String {
-            L("This server only offers an outdated algorithm. Allowing it weakens the connection to this server only.")
+            L("This server only offers an outdated algorithm, and allowing it weakens the connection to this server only.")
                 + "\n\n\(host):\(port)\n" + L("Algorithm:") + " " + algorithms.joined(separator: ", ")
         }
     }

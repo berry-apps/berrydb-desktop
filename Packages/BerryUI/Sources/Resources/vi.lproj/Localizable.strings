@@ -1041,7 +1041,7 @@
 "Allow an Outdated Algorithm?" = "Cho phép thuật toán lỗi thời?";
 "Allow & Reconnect" = "Cho phép & Kết nối lại";
 "Algorithm:" = "Thuật toán:";
-"This server only offers an outdated algorithm. Allowing it weakens the connection to this server only." = "Server này chỉ hỗ trợ một thuật toán đã lỗi thời. Cho phép thuật toán này sẽ làm kết nối tới riêng server này kém an toàn hơn.";
+"This server only offers an outdated algorithm, and allowing it weakens the connection to this server only." = "Server này chỉ hỗ trợ một thuật toán đã lỗi thời, và cho phép thuật toán này sẽ làm kết nối tới riêng server này kém an toàn hơn.";
 "Outdated Algorithms" = "Thuật toán lỗi thời";
 "Revoke" = "Thu hồi";
 "Revoke the outdated algorithms allowed for %@" = "Thu hồi các thuật toán lỗi thời đã cho phép với %@";
