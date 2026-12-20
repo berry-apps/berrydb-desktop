@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerrySSHSupervisorCore
 import Foundation
 import Testing
 
@@ -145,6 +146,24 @@ struct SystemSSHJumpHostTests {
         }
         #expect(message == "SSH, jump host 1 (127.0.0.1:\(jump.port)): the system ssh engine signs in with a "
             + "private key only")
+        #expect(!FileManager.default.fileExists(atPath: processLog.fileURL.path))
+    }
+
+    @Test func aRouteLongerThanTheSupervisorTakesIsRefusedBeforeAnyProcessStarts() async throws {
+        let server = try LocalSSHServer()
+        let processLog = log(server)
+        let knownHosts = makeIsolatedKnownHosts()
+        let jumps = try (0..<KeyFrame.maximumCount).map { _ in try server.hop(knownHosts: knownHosts) }
+        let error = await failure {
+            _ = try await engine(processLog).connect(
+                through: jumps, to: try server.hop(knownHosts: knownHosts),
+                forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+        }
+        guard case DriverError.connectionFailed(let message)? = error as? DriverError else {
+            Issue.record("got \(String(describing: error))")
+            return
+        }
+        #expect(message == "SSH: the system ssh engine connects through at most 15 jump hosts")
         #expect(!FileManager.default.fileExists(atPath: processLog.fileURL.path))
     }
 

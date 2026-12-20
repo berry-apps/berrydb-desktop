@@ -58,6 +58,10 @@ struct SystemSSHEngine: SSHTransportEngine {
         through jumps: [SSHHop], to hop: SSHHop, forwardingTo target: SSHForwardTarget
     ) async throws -> any SSHTransport {
         let route = jumps + [hop]
+        guard route.count <= KeyFrame.maximumCount else {
+            throw DriverError.connectionFailed(
+                "SSH: the system ssh engine connects through at most \(KeyFrame.maximumCount - 1) jump hosts")
+        }
         // A password would have to reach ssh through its askpass program,
         // another process, which a secret never does.
         var keys: [SSHPrivateKey] = []
