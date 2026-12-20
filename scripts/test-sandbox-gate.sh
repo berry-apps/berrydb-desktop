@@ -129,6 +129,12 @@ t_expect "prepare_work keeps the caller's umask 022, with its folder 700 and pat
 # and the EXIT trap prepare_work set removes the work folder. The call is a
 # function: bash 3.2.57 ran no EXIT trap set under `eval ... &`, and the
 # work folder was left behind.
+#
+# The case records the path mktemp prints and checks that path. Setting
+# TMPDIR does not move the folder: `mktemp -t` takes its folder from
+# _CS_DARWIN_USER_TEMP_DIR first and falls back to TMPDIR only when that is
+# not available (man mktemp). With TMPDIR set, the folder was still made in
+# the per-user folder `getconf DARWIN_USER_TEMP_DIR` prints.
 cat > "$TMP/umask-gate" <<'UMASK_GATE'
 #!/bin/bash
 umask > "$UMASK_SEEN"
@@ -136,19 +142,20 @@ exit 1
 UMASK_GATE
 chmod +x "$TMP/umask-gate"
 export UMASK_SEEN="$TMP/umask-seen"
-mkdir -p "$TMP/umask-run-tmp"
 run_under_umask_022() {
+    mktemp() { command mktemp "$@" | tee "$TMP/umask-work"; }
     umask 022
     GATE="$TMP/umask-gate" RECORDED=""
-    export TMPDIR="$TMP/umask-run-tmp"
     BERRYDB_TEST_SSH_KEYS=unused BERRYDB_TEST_SSH_RSA_HOST=unused
     run
 }
 bounded 30 "$TMP/umask-run.out" run_under_umask_022
 seen="$(cat "$UMASK_SEEN" 2>/dev/null)"
+work="$(cat "$TMP/umask-work" 2>/dev/null)"
 t_expect "run starts the gate with the caller's umask 022 (seen ${seen:-nothing})" test "$seen" = 0022
-t_expect "run removes its work folder when it dies at the gate's first start" \
-    test -z "$(ls -A "$TMP/umask-run-tmp")"
+# shellcheck disable=SC2016
+t_expect "run removes its work folder when it dies at the gate's first start (${work:-no folder made})" \
+    eval '[ -n "$work" ] && [ ! -e "$work" ]'
 # A umask set in run after that first start would reach every later gate,
 # so no function of the script but write_secret_patterns may set one. A
 # fresh shell sources it, so the functions of this file are not scanned.
