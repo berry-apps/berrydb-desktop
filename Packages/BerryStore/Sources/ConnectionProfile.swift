@@ -61,6 +61,11 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     public var sshKeyPath: String?
     /// Security-scoped bookmark for `sshKeyPath`.
     public var sshKeyBookmark: Data?
+    /// The servers the tunnel passes through before `sshHost`, in the order
+    /// it reaches them (`SSHConfig.jumpHosts`). Stored as JSON in one
+    /// column; their secrets are in the Keychain under the profile, keyed
+    /// by each host's `id` (`SSHJumpHostSecret`).
+    public var sshJumpHosts: [SSHJumpHostProfile]
 
     public var createdAt: Date
  /// Whether executed statements are logged to query history.
@@ -90,6 +95,7 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
         sshPort: Int? = nil,
         sshUsername: String? = nil,
         sshKeyPath: String? = nil,
+        sshJumpHosts: [SSHJumpHostProfile] = [],
         createdAt: Date = Date(),
         historyEnabled: Bool = true
     ) {
@@ -116,6 +122,7 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
         self.sshPort = sshPort
         self.sshUsername = sshUsername
         self.sshKeyPath = sshKeyPath
+        self.sshJumpHosts = sshJumpHosts
         self.createdAt = createdAt
         self.historyEnabled = historyEnabled
     }
@@ -128,7 +135,8 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
         password: String?,
         sshPassword: String? = nil,
         sshPassphrase: String? = nil,
-        elasticsearchAPIKey: String? = nil
+        elasticsearchAPIKey: String? = nil,
+        jumpHostSecrets: [UUID: SSHJumpHostSecret] = [:]
     ) -> ConnectionConfig {
         var ssh: SSHConfig?
         if sshEnabled, let sshHost, let sshUsername {
@@ -138,7 +146,13 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
                 username: sshUsername,
                 password: sshPassword,
                 privateKeyPath: sshKeyPath,
-                keyPassphrase: sshPassphrase
+                keyPassphrase: sshPassphrase,
+                jumpHosts: sshJumpHosts.map { jump in
+                    SSHJumpHost(
+                        host: jump.host, port: jump.port, username: jump.username,
+                        password: jumpHostSecrets[jump.id]?.password, privateKeyPath: jump.keyPath,
+                        keyPassphrase: jumpHostSecrets[jump.id]?.keyPassphrase)
+                }
             )
         }
         // DynamoDB has no username/password/database — the connection sheet
@@ -177,6 +191,65 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
             mongoReplicaSet: driver == .mongodb ? mongoReplicaSet : nil,
             elasticsearchAPIKey: (driver == .elasticsearch && elasticsearchAPIKeyEnabled) ? elasticsearchAPIKey : nil
         )
+    }
+}
+
+/// One server of `ConnectionProfile.sshJumpHosts`. No secret: its password
+/// or key passphrase is an `SSHJumpHostSecret` in the Keychain.
+public struct SSHJumpHostProfile: Identifiable, Hashable, Codable, Sendable {
+    /// Keys the host's secrets, so they follow it when the list is
+    /// reordered.
+    public var id: UUID
+    public var host: String
+    public var port: Int
+    public var username: String
+    /// A private key file; when set it wins over the password.
+    public var keyPath: String?
+    /// Security-scoped bookmark for `keyPath`.
+    public var keyBookmark: Data?
+
+    public init(
+        id: UUID = UUID(), host: String, port: Int = 22, username: String, keyPath: String? = nil,
+        keyBookmark: Data? = nil
+    ) {
+        self.id = id
+        self.host = host
+        self.port = port
+        self.username = username
+        self.keyPath = keyPath
+        self.keyBookmark = keyBookmark
+    }
+}
+
+/// The password and key passphrase of one jump host. A profile keeps those
+/// of all its jump hosts in one Keychain item, as the JSON `encode` writes,
+/// so deleting or duplicating a profile covers them with its other secrets.
+public struct SSHJumpHostSecret: Codable, Equatable, Sendable {
+    public var password: String?
+    public var keyPassphrase: String?
+
+    public init(password: String? = nil, keyPassphrase: String? = nil) {
+        self.password = password
+        self.keyPassphrase = keyPassphrase
+    }
+
+    /// The Keychain text for `secrets`, keyed by each jump host's ID.
+    public static func encode(_ secrets: [UUID: SSHJumpHostSecret]) throws -> String {
+        let keyed = Dictionary(uniqueKeysWithValues: secrets.map { ($0.key.uuidString.lowercased(), $0.value) })
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return String(decoding: try encoder.encode(keyed), as: UTF8.self)
+    }
+
+    /// The secrets in Keychain text `encode` wrote; empty for nil or for
+    /// text it cannot read.
+    public static func decode(_ text: String?) -> [UUID: SSHJumpHostSecret] {
+        guard let text,
+              let keyed = try? JSONDecoder().decode([String: SSHJumpHostSecret].self, from: Data(text.utf8))
+        else { return [:] }
+        return Dictionary(uniqueKeysWithValues: keyed.compactMap { key, value in
+            UUID(uuidString: key).map { ($0, value) }
+        })
     }
 }
 

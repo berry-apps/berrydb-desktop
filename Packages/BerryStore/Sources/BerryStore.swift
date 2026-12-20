@@ -1098,6 +1098,14 @@ public final class BerryStore: Sendable {
                 t.add(column: "sshKeyBookmark", .blob)
             }
         }
+        migrator.registerMigration("v39-ssh-jump-hosts") { db in
+            // The jump hosts of a profile's SSH tunnel, as the JSON array
+            // GRDB writes for `ConnectionProfile.sshJumpHosts`. Existing
+            // rows get an empty list and connect as before.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "sshJumpHosts", .text).notNull().defaults(to: "[]")
+            }
+        }
         return migrator
     }
 
