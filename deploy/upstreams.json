@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "description": "Where every third-party input of BerryDB comes from. scripts/check-dependency-sources.sh fails when Package.resolved, a Package.swift dependency or binary target, a workflow, deploy/requirements.in or its lock deploy/requirements.txt, or a vendored file names a source this file does not allow, or when this file lists something no longer used. An entry whose location is not its canonical upstream must carry an exception with the condition that removes it. The website's files are recorded in webapp/deploy/third-party-assets.tsv, webapp/deploy/package-lock.json and webapp/deploy/requirements-fonts.txt instead, and checked by .github/workflows/webapp-assets.yml.",
-  "fork_owners": ["quangtaned"],
+  "fork_owners": ["quangtaned", "berry-apps"],
   "swift_packages": [
     {
       "identity": "eventsource",

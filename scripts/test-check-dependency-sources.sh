@@ -276,8 +276,8 @@ D="$(make_sandbox)"
 printf '\nlet extra: [Package.Dependency] = [.package(url: "https://github.com/apple/swift-log.git", branch: "main")]\n' >> "$D/Package.swift"
 expect_fail "a canonical package declared by a branch in Package.swift fails" "$D" "branch"
 
-# A fork is allowed only in the project owner's account, whatever the
-# exception in upstreams.json says.
+# A fork is allowed only in the project owner's account or organisation,
+# whatever upstreams.json says.
 D="$(make_sandbox)"
 fork_with_exception "$D"
 move_fork_to "$D" someone
@@ -286,7 +286,7 @@ expect_fail "a fork held by an outside owner fails even with an exception" "$D" 
 D="$(make_sandbox)"
 fork_with_exception "$D"
 move_fork_to "$D" berry-apps
-expect_fail "a fork in the organisation that publishes the app fails" "$D" "berry-apps"
+expect_pass "a fork in the project's organisation passes" "$D"
 
 D="$(make_sandbox)"
 edit_json "$D/deploy/upstreams.json" "d['fork_owners'] = []"
