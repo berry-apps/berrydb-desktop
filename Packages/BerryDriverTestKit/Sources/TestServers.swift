@@ -75,6 +75,8 @@ public struct TestServer: Sendable, CustomStringConvertible {
     /// only the BerryTunnel key fixtures, so the password field is empty.
     /// `sshKeys` offers the fixed ed25519, ECDSA and RSA host keys,
     /// `sshECDSAHost` only the ECDSA one, `sshRSAHost` only the RSA one.
+    /// `sshKeys` also reaches the echo server `ssh-rekey-echo` on port 7000,
+    /// without the key exchanges `sshRekey` starts.
     public static let sshKeys = fromEnv("BERRYDB_TEST_SSH_KEYS")
     public static let sshECDSAHost = fromEnv("BERRYDB_TEST_SSH_ECDSA_HOST")
     public static let sshRSAHost = fromEnv("BERRYDB_TEST_SSH_RSA_HOST")

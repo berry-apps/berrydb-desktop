@@ -153,6 +153,7 @@ SSH sign-in matrix with a password
 SSH tunnel
 SSH tunnel across key exchanges the server starts
 SSH tunnel byte probe
+SSH tunnel half-close
 SSH tunnel public-key auth
 SSH tunnel through a jump host
 SSH tunnel through a jump host across key exchanges the server starts

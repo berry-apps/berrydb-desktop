@@ -112,15 +112,23 @@ public final class SSHTunnel: Sendable {
         let transport = try await engine.connect(
             through: jumps, to: hop, forwardingTo: SSHForwardTarget(host: targetHost, port: targetPort))
 
-        // Local listeners on an ephemeral port and a Unix domain socket;
-        // each accepted connection gets its own forwarded channel glued to
-        // it. The local glue attaches synchronously on accept rather than
-        // gating reads during setup: bytes that arrive early are buffered by
-        // the remote glue until its channel opens. Once the SSH connection
-        // has ended, a failed initializer makes the bootstrap close the
-        // accepted connection at once (`AcceptHandler` in NIOPosix), so a
-        // driver reads the end of input instead of waiting for a channel
-        // that cannot open.
+        // Local listeners on an ephemeral port and a Unix domain socket; each
+        // accepted connection gets its own forwarded channel glued to it. The
+        // local glue attaches synchronously on accept and reads nothing until
+        // the forwarded channel is active: the remote glue reports itself not
+        // writable from its creation until then. A forwarded channel that fails
+        // to open fails `openChannel`, and the local connection is closed, so it
+        // does not hold its reads for ever. Once the SSH connection has ended, a
+        // failed initializer makes the bootstrap close the accepted connection
+        // at once (`AcceptHandler` in NIOPosix), so a driver reads the end of
+        // input instead of waiting for a channel that cannot open. The accepted
+        // connections allow half-closure: without it NIO closes a connection
+        // completely at the client's end of input, and the rest of the reply is
+        // lost. A client that wrote several channel windows of bytes to an echo
+        // server and then shut its writing side down got only part of the echo
+        // back, through the in-process engine and through the system ssh alike:
+        // the system ssh forwards from its own socket, which the glue closed the
+        // same way (`SSHHalfCloseDockerTests`).
         let forward: @Sendable (Channel) -> EventLoopFuture<Void> = { localChannel in
             guard transport.isConnected else {
                 tunnelTrace("refused a local connection: the SSH connection has ended")
@@ -154,6 +162,7 @@ public final class SSHTunnel: Sendable {
         do {
             serverChannel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
                 .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+                .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
                 .childChannelInitializer(forward)
                 .bind(host: "127.0.0.1", port: 0).get()
         } catch {
@@ -171,6 +180,7 @@ public final class SSHTunnel: Sendable {
             socketDirectory = try makeSocketDirectory()
             do {
                 socketChannel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                    .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
                     .childChannelInitializer(forward)
                     .bind(unixDomainSocketPath: socketPath(in: socketDirectory)).get()
             } catch {

@@ -399,6 +399,26 @@ struct SSHTransportTests {
         await tunnel.close()
     }
 
+    /// The forwarded side's glue holds the local side's reads until its
+    /// channel is active. A channel that fails after the glue is added, here
+    /// a socket whose connect is refused, never becomes active, so the local
+    /// connection is closed instead of being left holding its reads.
+    @Test func closesTheLocalConnectionWhenTheForwardedSocketCannotConnect() async throws {
+        let closedServer = try await startTarget()
+        let refusedPort = closedServer.localAddress!.port!
+        try await closedServer.close()
+        let transport = LocalEndpointTransport(endpointPort: refusedPort)
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(), targetHost: "db.internal", targetPort: 5432, engine: FakeEngine(transport: transport))
+
+        let received = try await exchange(
+            with: try SocketAddress(ipAddress: "127.0.0.1", port: tunnel.localPort), send: "ping", expected: 1)
+        #expect(received.isEmpty)
+        #expect(transport.openCount == 1)
+
+        await tunnel.close()
+    }
+
     @Test func aConnectErrorReachesTheCallerUnchanged() async throws {
         var engine = FakeEngine(transport: nil)
         engine.error = DriverError.sshHostKeyChanged(
