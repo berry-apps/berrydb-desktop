@@ -42,7 +42,15 @@ plist_for() {
 }
 
 # value <plist> <key>: the key's value as plutil prints it, or MISSING.
-value() { plutil -extract "$2" raw -o - "$1" 2>/dev/null || echo MISSING; }
+# Some plutil versions report a missing key on standard output with exit
+# status 0, so the message is matched as well as the status.
+value() {
+    out=$(plutil -extract "$2" raw -o - "$1" 2>/dev/null) || { echo MISSING; return; }
+    case "$out" in
+        *"Could not extract value"*) echo MISSING ;;
+        *) printf '%s\n' "$out" ;;
+    esac
+}
 
 plist_for "dGVzdC1wdWJsaWMta2V5LXRlc3QtcHVibGljLWtleSE=" "$TMP/release.plist"
 plutil -lint "$TMP/release.plist" >/dev/null \
