@@ -26,17 +26,6 @@ updates:
         applies-to: version-updates
         patterns:
           - "*"
-    ignore:
-      # The SSH stack is the one temporary exception to official sources
-      # (deploy/upstreams.json) and goes away when the SSH transport moves to
-      # apple/swift-nio-ssh. Citadel is pinned to one reviewed revision of a
-      # fork, which no version update can replace.
-      - dependency-name: "github.com/quangtaned/citadel"
-      # The fork's 0.4.0 tag is older than 0.3.8 and lacks the fix for
-      # GHSA-998x-vgvp-xwpc, so Package.swift stays below 0.4.0.
-      - dependency-name: "github.com/wellz26/swift-nio-ssh"
-        versions:
-          - ">= 0.4.0"
 
   - package-ecosystem: github-actions
     directory: "/"

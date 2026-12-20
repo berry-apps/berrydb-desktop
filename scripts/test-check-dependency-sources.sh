@@ -82,14 +82,21 @@ entry() { # python expression selecting the swift_packages entry with identity $
     printf 'next(e for e in d["swift_packages"] if e["identity"] == "%s")' "$1"
 }
 
+# Makes the sandbox $1 resolve swift-numerics, which Package.swift does not
+# name, from a fork, recorded in upstreams.json as an exception with the
+# condition that removes it: the shape any future exception must take.
+fork_with_exception() { # fork_with_exception <sandbox>
+    edit_json "$1/Package.resolved" "$(pin swift-numerics)['location'] = 'https://github.com/quangtaned/swift-numerics.git'"
+    edit_json "$1/deploy/upstreams.json" "e = $(entry swift-numerics); e['location'] = 'https://github.com/quangtaned/swift-numerics.git'; e['owner'] = 'quangtaned'; e['exception'] = {'reason': 'A fix not yet released upstream.', 'tracking': 'https://github.com/apple/swift-numerics/pull/1', 'removal_condition': 'Remove when a release includes the fix.'}"
+}
+
 echo "testing $SCRIPT"
 
 # --- The repository as committed ---------------------------------------------
 
 expect_pass "the repository's dependencies all come from allowed sources" "$ROOT"
 
-# The only sources that are not the canonical upstream are the two SSH forks,
-# each bound to its own package and carrying the condition that removes it.
+# Every source is its canonical upstream: no package is an exception.
 EXCEPTIONS="$(python3 -I -c '
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -102,14 +109,17 @@ for section in ("github_actions", "python_packages", "native"):
         if e.get("exception"):
             print(section, e.get("repository") or e.get("name"))
 ' "$ROOT/deploy/upstreams.json")"
-[ "$EXCEPTIONS" = "citadel quangtaned True
-swift-nio-ssh Wellz26 True" ] \
-    && pass "only quangtaned/Citadel and Wellz26/swift-nio-ssh are exceptions, each with a removal condition" \
-    || fail "only quangtaned/Citadel and Wellz26/swift-nio-ssh are exceptions, each with a removal condition" "$EXCEPTIONS"
+[ -z "$EXCEPTIONS" ] \
+    && pass "no source is an exception to its official upstream" \
+    || fail "no source is an exception to its official upstream" "$EXCEPTIONS"
 
+D="$(make_sandbox)"
+fork_with_exception "$D"
+expect_pass "a fork recorded as an exception with a removal condition passes" "$D"
 case "$OUT" in
-    *citadel*quangtaned/Citadel*orlandos-nl/Citadel*) pass "the log names each temporary exception and its upstream" ;;
-    *) fail "the log names each temporary exception and its upstream" "$OUT" ;;
+    *swift-numerics*quangtaned/swift-numerics*apple/swift-numerics*"Remove when a release includes the fix."*)
+        pass "the log names each temporary exception, its upstream and its removal condition" ;;
+    *) fail "the log names each temporary exception, its upstream and its removal condition" "$OUT" ;;
 esac
 
 # --- Package.resolved ----------------------------------------------------------
@@ -123,9 +133,10 @@ expect_fail "a pin resolved from a fork of its upstream fails" "$D" "mysql-nio"
 [[ "$OUT" == *"quangtaned/mysql-nio"* ]] \
     && pass "the failure names the fork" || fail "the failure names the fork" "$OUT"
 
-# An exception belongs to one package: Citadel's owner is no licence for any
-# other package from that owner.
+# An exception belongs to one package: its owner is no licence for any other
+# package from that owner.
 D="$(make_sandbox)"
+fork_with_exception "$D"
 edit_json "$D/Package.resolved" "$(pin swift-log)['location'] = 'https://github.com/quangtaned/swift-log.git'"
 expect_fail "an exception's owner is not allowed for another package" "$D" "swift-log"
 
@@ -134,8 +145,8 @@ edit_json "$D/Package.resolved" "d['pins'].append({'identity': 'left-pad', 'kind
 expect_fail "a pin missing from upstreams.json fails" "$D" "left-pad"
 
 D="$(make_sandbox)"
-edit_json "$D/Package.resolved" "d['pins'] = [p for p in d['pins'] if p['identity'] != 'bigint']"
-expect_fail "an upstreams.json entry no longer resolved fails" "$D" "bigint"
+edit_json "$D/Package.resolved" "d['pins'] = [p for p in d['pins'] if p['identity'] != 'swift-numerics']"
+expect_fail "an upstreams.json entry no longer resolved fails" "$D" "swift-numerics"
 
 D="$(make_sandbox)"
 edit_json "$D/Package.resolved" "$(pin swift-nio)['location'] = 'https://gitlab.com/apple/swift-nio.git'"
@@ -178,12 +189,14 @@ expect_pass "owner case and a missing .git suffix name the same repository" "$D"
 # --- deploy/upstreams.json -----------------------------------------------------
 
 D="$(make_sandbox)"
-edit_json "$D/deploy/upstreams.json" "del $(entry citadel)['exception']['removal_condition']"
+fork_with_exception "$D"
+edit_json "$D/deploy/upstreams.json" "del $(entry swift-numerics)['exception']['removal_condition']"
 expect_fail "an exception without a removal condition fails" "$D" "removal_condition"
 
 D="$(make_sandbox)"
-edit_json "$D/deploy/upstreams.json" "del $(entry swift-nio-ssh)['exception']"
-expect_fail "a non-canonical source without an exception fails" "$D" "swift-nio-ssh"
+fork_with_exception "$D"
+edit_json "$D/deploy/upstreams.json" "del $(entry swift-numerics)['exception']"
+expect_fail "a non-canonical source without an exception fails" "$D" "swift-numerics"
 
 D="$(make_sandbox)"
 edit_json "$D/deploy/upstreams.json" "$(entry swift-log)['exception'] = {'reason': 'x', 'removal_condition': 'y'}"

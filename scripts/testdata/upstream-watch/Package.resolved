@@ -2,23 +2,6 @@
   "originHash" : "07c1dbcfb3cf9894ab35bbefb218d64dc418cf300229c27671a68feda0f9c5bc",
   "pins" : [
     {
-      "identity" : "bigint",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/attaswift/BigInt.git",
-      "state" : {
-        "revision" : "e07e00fa1fd435143a2dcf8b7eec9a7710b2fdfe",
-        "version" : "5.7.0"
-      }
-    },
-    {
-      "identity" : "citadel",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/quangtaned/Citadel.git",
-      "state" : {
-        "revision" : "aef7eebf90860a6abca4580c31e85b88ab9ce832"
-      }
-    },
-    {
       "identity" : "eventsource",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/mattt/eventsource.git",
@@ -165,10 +148,10 @@
     {
       "identity" : "swift-nio-ssh",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/Wellz26/swift-nio-ssh.git",
+      "location" : "https://github.com/apple/swift-nio-ssh.git",
       "state" : {
-        "revision" : "053c2aaa300c8c5bca0f3ed39b2eacfa6de07615",
-        "version" : "0.3.8"
+        "revision" : "e5c5ca7f3a57d8a5361e8c773c9ef98d8db3ca7e",
+        "version" : "0.15.5"
       }
     },
     {
