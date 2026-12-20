@@ -339,7 +339,11 @@ struct SystemSSHConfig: Equatable {
             throw refuse("it ends with \\, which OpenSSH 10.0 refuses in a user name")
         }
         // Control characters are refused above, so the space is the only
-        // byte `isspace()` holds for in the C locale ssh runs in.
+        // byte `isspace()` holds for in the C locale: `msetlocale()` in
+        // utf8.c of OpenSSH 10.0p1 calls `setlocale(LC_CTYPE, "")`, and the
+        // supervisor passes ssh no locale variable (`SupervisorEnvironment`).
+        // With LANG=en_US.UTF-8 macOS's `iscntrl()` holds for bytes 0x80 to
+        // 0x9F as well, which a name outside ASCII contains.
         if zip(bytes, bytes.dropFirst()).contains(where: { $0 == UInt8(ascii: " ") && $1 == UInt8(ascii: "-") }) {
             throw refuse("it has - after white space, which OpenSSH 10.0 refuses in a user name")
         }

@@ -276,8 +276,8 @@ struct SystemSSHConfigTests {
 
     /// A jump host's user name is escaped as the SSH host's is.
     @Test func aJumpHostUserNameIsReadBackAsWritten() throws {
-        let route = config(jumps: [jump(username: "CORP\\alice dé")])
-        #expect(try parsed(route, alias: SystemSSHConfig.alias(0))["user"] == ["CORP\\alice dé"])
+        let route = config(jumps: [jump(username: "CORP\\\\alice dé")])
+        #expect(try parsed(route, alias: SystemSSHConfig.alias(0))["user"] == ["CORP\\\\alice dé"])
     }
 
     /// The server before a hop opens the connection to it, where an

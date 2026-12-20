@@ -55,6 +55,28 @@ struct SystemSSHUserNameTests {
         #expect(written >= 30)
     }
 
+    /// Longer random names over characters that are each accepted alone,
+    /// weighted toward the backslash, the space and `-`, whose runs and
+    /// order decide whether a name is written and how it is escaped.
+    @Test func longerNamesOfAcceptedCharactersAreRefusedOrReadBackAsWritten() throws {
+        let alphabet: [Character] = [
+            "\\", "\\", "\\", " ", " ", "-", "-", "a", "é", "#", "$", "@", "=", "\u{A0}",
+        ]
+        var random = SplitMix64(seed: 0xBAC_5_1A5)
+        var written = 0
+        for _ in 0..<200 {
+            let length = Int(random.next() % 16) + 2
+            let name = String((0..<length).map { _ in alphabet[Int(random.next() % UInt64(alphabet.count))] })
+            #expect(
+                ((try? SystemSSHConfig.username(name)) != nil) == OpenSSH10_0.acceptsConfiguredUser(Array(name.utf8)),
+                "\(name.debugDescription)")
+            guard (try? SystemSSHConfig.username(name)) != nil else { continue }
+            written += 1
+            #expect(try Self.userReadBySSH(name) == Array(name.utf8), "\(name.debugDescription)")
+        }
+        #expect(written >= 50)
+    }
+
     /// The bytes `ssh -G` prints on its `user` line for a configuration
     /// whose SSH host signs in as `name`, run as the supervisor runs ssh:
     /// in the folder holding the file, with only the variables it passes.
