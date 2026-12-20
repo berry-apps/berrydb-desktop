@@ -11,7 +11,9 @@
 # step runs on dry runs too; and the daily appcast check needs no secret,
 # reads only, and pins its actions by full SHA. A workflow edit that moves a
 # secret or an install into the wrong step passes every other check, so it is
-# tested here. The files are parsed with Ruby's Psych, as
+# tested here. So is the step that starts the signed ssh supervisor in the
+# App Sandbox, which must follow the sandbox check and run on dry runs. The
+# files are parsed with Ruby's Psych, as
 # scripts/check-dependency-sources.sh does.
 set -eu
 
@@ -137,6 +139,36 @@ ci_triggers = ci["on"] || ci[true]
 end
 check("ci.yml runs scripts/test-build-delta.sh",
       ci_steps.any? { |s| s["run"].to_s.lines.map(&:strip).include?("scripts/test-build-delta.sh") }, "")
+
+# The signed supervisor is started in the App Sandbox and runs ssh -G on the
+# fixture of the longest route, right after the sandbox entitlements are
+# checked and on dry runs too, so a release is not the first run of ssh
+# under the sandbox on the oldest macOS CI has.
+sandboxed = step.("Check the app, the helper and the tools are sandboxed")
+ssh_check = step.("Check the signed supervisor starts ssh in the App Sandbox")
+check("the sandboxed ssh check follows the sandbox entitlement check",
+      index.(ssh_check["name"]) == index.(sandboxed["name"]) + 1, names.inspect)
+check("the sandboxed ssh check runs on dry runs too", !ssh_check.key?("if"), ssh_check["if"].inspect)
+check("the sandboxed ssh check holds no secret and no environment",
+      !ssh_check.key?("env") && !text.(ssh_check).include?("secrets."), text.(ssh_check))
+fixture = "Packages/BerryTunnel/Tests/Fixtures/SystemSSHConfig"
+check("the sandboxed ssh check runs the script on the signed bundle and the route fixture",
+      ssh_check["run"].to_s.include?("scripts/check-sandboxed-ssh.sh dist/BerryDB.app") &&
+        ssh_check["run"].to_s.include?(fixture) && ssh_check["run"].to_s.include?("route.config") &&
+        ssh_check["run"].to_s.include?("route.expected"),
+      ssh_check["run"].to_s)
+check("release.yml runs on macos-15, the oldest macOS the app supports",
+      release.fetch("jobs").fetch("release")["runs-on"] == "macos-15", release.fetch("jobs").fetch("release")["runs-on"].inspect)
+
+%w[scripts/check-sandboxed-ssh.sh scripts/sandboxed-ssh-launcher.swift scripts/test-check-sandboxed-ssh.sh].each do |path|
+  %w[push pull_request].each do |event|
+    filter = ci_triggers.fetch(event).fetch("paths")
+    check("ci.yml #{event} paths include #{path}", filter.include?(path), filter.inspect)
+  end
+end
+sandbox_tests = ci_steps.find { |s| s["run"].to_s.lines.map(&:strip).include?("scripts/test-check-sandboxed-ssh.sh") }
+check("ci.yml runs scripts/test-check-sandboxed-ssh.sh after swift build, which makes the supervisor it signs",
+      sandbox_tests && build_index && build_index < ci_steps.index(sandbox_tests), "")
 
 watch_path = File.join(root, ".github/workflows/appcast-watch.yml")
 watch_text = File.read(watch_path)
