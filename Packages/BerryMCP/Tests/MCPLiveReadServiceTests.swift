@@ -130,22 +130,18 @@ struct MCPLiveReadServiceTests {
     @Test func aConnectionThatNeverOpensTimesOut() async throws {
         let gate = AsyncGate()
         let harness = Harness(openBudget: .milliseconds(200), open: { await gate.wait() })
-        let clock = ContinuousClock()
-        let started = clock.now
         let error = await harness.failure("SELECT 1")
-        let waited = clock.now - started
         // The statement never ran, so the text names the connection, not the
         // query: an agent must not shorten its SQL to fix a network problem.
         #expect(error == .openTimedOut(seconds: 1))
         #expect(error?.description == "BerryDB could not open a connection to this database within 1 seconds.")
         // Without the open budget the 30 s request limit would apply, and that
         // limit reports a different error, so the equality checks above are
-        // what show the open budget fired. This bound only catches a hang.
-        // The whole suite runs in parallel on shared CI runners, where this
-        // 200 ms deadline has been observed to fire after 8 s and then after
-        // 29 s, so the bound sits well above that and below the 60 s guards
-        // used for the cleanup below.
-        #expect(waited < .seconds(55))
+        // what show the open budget fired; the 60 s guard of `read` catches a
+        // hang. No time is taken: the budget's timer and every step after it
+        // wait for a thread of Swift's cooperative pool, and with the whole
+        // suite running at once on a 3-core CI runner this 200 ms budget has
+        // been observed to end the read after 8 s, 29 s and 58 s.
         // The abandoned request still closes what it opens once the open returns.
         await gate.open()
         let tracker = harness.tracker
