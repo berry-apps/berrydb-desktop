@@ -18,8 +18,10 @@ private struct RecordingFallback: SSHTransportEngine {
 
     struct Reached: Error {}
 
-    func connect(to hop: SSHHop, forwardingTo target: SSHForwardTarget) async throws -> any SSHTransport {
-        hops.withLockedValue { $0.append("\(hop.host):\(hop.port)") }
+    func connect(
+        through jumps: [SSHHop], to hop: SSHHop, forwardingTo target: SSHForwardTarget
+    ) async throws -> any SSHTransport {
+        hops.withLockedValue { $0 += (jumps + [hop]).map { "\($0.host):\($0.port)" } }
         throw Reached()
     }
 }
@@ -460,5 +462,281 @@ struct NIOSSHEngineTests {
         try await waitUntil { ended.withLockedValue { $0 } == 1 }
         #expect(!transport.isConnected)
         #expect(ended.withLockedValue { $0 } == 1)
+    }
+}
+
+/// Three in-process servers in a row: `edge` is reached over TCP, routes
+/// `middle.internal:22` to `middle`, which routes `final.internal:22` to
+/// `final`, whose direct-tcpip channels stand in for the target.
+private struct Chain {
+    let edge: LoopbackSSHServer
+    let middle: LoopbackSSHServer
+    let final: LoopbackSSHServer
+
+    static func start(authorizedKeys: [NIOSSHPublicKey] = [], middlePort: Int? = nil) async throws -> Chain {
+        let final = try await LoopbackSSHServer.start(authorizedKeys: authorizedKeys)
+        let middle = try await LoopbackSSHServer.start(
+            authorizedKeys: authorizedKeys, routes: ["final.internal:22": final.port])
+        let edge = try await LoopbackSSHServer.start(
+            authorizedKeys: authorizedKeys, routes: ["middle.internal:22": middlePort ?? middle.port])
+        return Chain(edge: edge, middle: middle, final: final)
+    }
+
+    func close() async {
+        await edge.close()
+        await middle.close()
+        await final.close()
+    }
+}
+
+/// The in-process engine through jump hosts: each next server's SSH
+/// session runs over a direct-tcpip channel of the server before it.
+@Suite("SwiftNIO SSH engine through jump hosts", .timeLimit(.minutes(1)))
+struct NIOSSHJumpHostTests {
+    private func jumps(
+        _ chain: Chain, credential: SSHCredential = .password(LoopbackSSHServer.password),
+        knownHosts: KnownHostsStore
+    ) -> [SSHHop] {
+        [
+            hop(port: chain.edge.port, credential: credential, knownHosts: knownHosts),
+            hop(host: "middle.internal", port: 22, credential: credential, knownHosts: knownHosts),
+        ]
+    }
+
+    private func finalHop(
+        credential: SSHCredential = .password(LoopbackSSHServer.password), knownHosts: KnownHostsStore
+    ) -> SSHHop {
+        hop(host: "final.internal", port: 22, credential: credential, knownHosts: knownHosts)
+    }
+
+    @Test func twoJumpHostsReachTheTargetAndEachHostKeyIsPinnedOnItsOwn() async throws {
+        let chain = try await Chain.start()
+        defer { Task { await chain.close() } }
+        let knownHosts = makeIsolatedKnownHosts()
+        let tunnel = try await SSHTunnel.open(
+            jumps: jumps(chain, knownHosts: knownHosts), hop: finalHop(knownHosts: knownHosts),
+            targetHost: target.host, targetPort: target.port, engine: NIOSSHEngine())
+
+        let greeting = try await readToEndThenReply(port: tunnel.localPort, reply: "ack")
+        #expect(greeting == LoopbackSSHServer.greeting(host: "db.internal", port: 5432))
+        try await waitUntil { chain.final.receivedData == "ack" }
+        #expect(chain.final.receivedData == "ack")
+        #expect(chain.edge.requestedTargets == ["middle.internal:22"])
+        #expect(chain.middle.requestedTargets == ["final.internal:22"])
+        #expect(chain.final.requestedTargets == ["db.internal:5432"])
+        #expect(knownHosts.storedKey(host: "127.0.0.1", port: chain.edge.port)
+            == SSHHostPublicKey(chain.edge.hostKey.publicKey))
+        #expect(knownHosts.storedKey(host: "middle.internal", port: 22)
+            == SSHHostPublicKey(chain.middle.hostKey.publicKey))
+        #expect(knownHosts.storedKey(host: "final.internal", port: 22)
+            == SSHHostPublicKey(chain.final.hostKey.publicKey))
+        await tunnel.close()
+    }
+
+    /// Each hop's channel window is replenished on its own, so megabytes
+    /// cross only if every nested window keeps moving.
+    @Test func megabytesCrossTwoJumpHostsIntact() async throws {
+        let chain = try await Chain.start()
+        defer { Task { await chain.close() } }
+        let knownHosts = makeIsolatedKnownHosts()
+        let tunnel = try await SSHTunnel.open(
+            jumps: jumps(chain, knownHosts: knownHosts), hop: finalHop(knownHosts: knownHosts),
+            targetHost: target.host, targetPort: target.port, engine: NIOSSHEngine())
+        let payload = String(repeating: "0123456789abcdef", count: 512 * 1024)
+        _ = try await readToEndThenReply(port: tunnel.localPort, reply: payload)
+        try await waitUntil(timeout: .seconds(30)) { chain.final.receivedData.utf8.count == payload.utf8.count }
+        #expect(chain.final.receivedData == payload)
+        await tunnel.close()
+    }
+
+    @Test func aKeySignsInToEveryHop() async throws {
+        let key = try decodedKey("ed25519")
+        let chain = try await Chain.start(authorizedKeys: [try NIOSSHEngine.signingKey(key).publicKey])
+        defer { Task { await chain.close() } }
+        let knownHosts = makeIsolatedKnownHosts()
+        let transport = try await NIOSSHEngine().connect(
+            through: jumps(chain, credential: .privateKey(key), knownHosts: knownHosts),
+            to: finalHop(credential: .privateKey(key), knownHosts: knownHosts), forwardingTo: target)
+        #expect(transport.isConnected)
+        await transport.close()
+    }
+
+    @Test func aRefusedSignInNamesTheHostAndClosesTheHopsBeforeIt() async throws {
+        let chain = try await Chain.start()
+        defer { Task { await chain.close() } }
+        let knownHosts = makeIsolatedKnownHosts()
+        let message = await connectionFailure {
+            _ = try await NIOSSHEngine().connect(
+                through: jumps(chain, knownHosts: knownHosts),
+                to: finalHop(credential: .password("wrong"), knownHosts: knownHosts), forwardingTo: target)
+        }
+        #expect(message == "SSH, SSH host (final.internal:22): the server did not accept the password for tester")
+        try await waitUntil { chain.edge.openConnections == 0 }
+        #expect(chain.edge.openConnections == 0)
+    }
+
+    @Test func aHostTheJumpHostCannotReachIsNamed() async throws {
+        let unused = try await ScriptedServer(sending: [])
+        let closedPort = unused.port
+        await unused.close()
+        let chain = try await Chain.start(middlePort: closedPort)
+        defer { Task { await chain.close() } }
+        let knownHosts = makeIsolatedKnownHosts()
+        let message = await connectionFailure {
+            _ = try await NIOSSHEngine().connect(
+                through: jumps(chain, knownHosts: knownHosts), to: finalHop(knownHosts: knownHosts),
+                forwardingTo: target)
+        }
+        #expect(message == "SSH, jump host 2 (middle.internal:22): jump host 1 (127.0.0.1:\(chain.edge.port)) "
+            + "could not open a connection to it")
+        try await waitUntil { chain.edge.openConnections == 0 }
+        #expect(chain.edge.openConnections == 0)
+    }
+
+    /// The pin of each hop is its own: a changed key behind the first jump
+    /// host reports that host, and the first host's pin is kept.
+    @Test func aChangedKeyBehindAJumpHostNamesThatHost() async throws {
+        let chain = try await Chain.start()
+        defer { Task { await chain.close() } }
+        let knownHosts = makeIsolatedKnownHosts()
+        let other = KnownHostsStore.fingerprint(of: NIOSSHPrivateKey(ed25519Key: .init()).publicKey)
+        knownHosts.trust(host: "middle.internal", port: 22, fingerprint: other)
+        do {
+            _ = try await NIOSSHEngine().connect(
+                through: jumps(chain, knownHosts: knownHosts), to: finalHop(knownHosts: knownHosts),
+                forwardingTo: target)
+            Issue.record("connected through a changed host key")
+        } catch let DriverError.sshHostKeyChanged(host, port, stored, presented) {
+            #expect(host == "middle.internal" && port == 22)
+            #expect(stored == other)
+            #expect(presented == KnownHostsStore.fingerprint(of: chain.middle.hostKey.publicKey))
+        }
+        #expect(knownHosts.storedKey(host: "127.0.0.1", port: chain.edge.port)
+            == SSHHostPublicKey(chain.edge.hostKey.publicKey))
+        #expect(knownHosts.storedFingerprint(host: "middle.internal", port: 22) == other)
+        try await waitUntil { chain.edge.openConnections == 0 }
+        #expect(chain.edge.openConnections == 0)
+    }
+
+    /// A server in the middle of the route with no algorithm in common
+    /// sends the whole route to the system ssh, which connects every hop
+    /// again itself.
+    @Test func aHopWithNoAlgorithmInCommonSendsTheWholeRouteToTheFallback() async throws {
+        let key = try decodedKey("ed25519")
+        let legacy = try await ScriptedServer(sending: ScriptedServer.rsaOnlyHandshake())
+        defer { Task { await legacy.close() } }
+        let edge = try await LoopbackSSHServer.start(
+            authorizedKeys: [try NIOSSHEngine.signingKey(key).publicKey], routes: ["legacy.internal:22": legacy.port])
+        defer { Task { await edge.close() } }
+        let fallback = RecordingFallback()
+        let knownHosts = makeIsolatedKnownHosts()
+        await #expect(throws: RecordingFallback.Reached.self) {
+            _ = try await NIOSSHEngine(fallback: fallback).connect(
+                through: [hop(port: edge.port, credential: .privateKey(key), knownHosts: knownHosts)],
+                to: hop(host: "legacy.internal", port: 22, credential: .privateKey(key), knownHosts: knownHosts),
+                forwardingTo: target)
+        }
+        #expect(fallback.hops.withLockedValue { $0 } == ["127.0.0.1:\(edge.port)", "legacy.internal:22"])
+        try await waitUntil { edge.openConnections == 0 }
+        #expect(edge.openConnections == 0)
+    }
+
+    /// The system ssh never signs in with a password, so a route with one
+    /// stays on the in-process engine and says which host needs a key.
+    @Test func aHopWithNoAlgorithmInCommonOnARouteWithAPasswordSaysWhichHost() async throws {
+        let key = try decodedKey("ed25519")
+        let legacy = try await ScriptedServer(sending: ScriptedServer.rsaOnlyHandshake())
+        defer { Task { await legacy.close() } }
+        let edge = try await LoopbackSSHServer.start(routes: ["legacy.internal:22": legacy.port])
+        defer { Task { await edge.close() } }
+        let fallback = RecordingFallback()
+        let knownHosts = makeIsolatedKnownHosts()
+        let message = await connectionFailure {
+            _ = try await NIOSSHEngine(fallback: fallback).connect(
+                through: [hop(port: edge.port, knownHosts: knownHosts)],
+                to: hop(host: "legacy.internal", port: 22, credential: .privateKey(key), knownHosts: knownHosts),
+                forwardingTo: target)
+        }
+        #expect(message?.hasPrefix("SSH, SSH host (legacy.internal:22): legacy.internal offers no key exchange") == true,
+                "got \(String(describing: message))")
+        #expect(message?.hasSuffix(
+            "The system ssh signs in with private keys only, and jump host 1 (127.0.0.1:\(edge.port)) signs in with a password.")
+            == true, "got \(String(describing: message))")
+        #expect(fallback.hops.withLockedValue { $0 }.isEmpty)
+    }
+
+    @Test func closingEndsEveryHopAndSignalsOnce() async throws {
+        let chain = try await Chain.start()
+        defer { Task { await chain.close() } }
+        let knownHosts = makeIsolatedKnownHosts()
+        let transport = try await NIOSSHEngine().connect(
+            through: jumps(chain, knownHosts: knownHosts), to: finalHop(knownHosts: knownHosts), forwardingTo: target)
+        let ended = NIOLockedValueBox(0)
+        transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
+        #expect(chain.edge.openConnections == 1)
+        await transport.close()
+        try await waitUntil { ended.withLockedValue { $0 } == 1 && chain.edge.openConnections == 0 }
+        #expect(ended.withLockedValue { $0 } == 1)
+        #expect(chain.edge.openConnections == 0)
+        #expect(!transport.isConnected)
+    }
+
+    /// The last server dropping its connection ends the tunnel, and the
+    /// jump hosts' connections with it.
+    @Test func theLastServerDroppingEndsTheJumpConnectionsToo() async throws {
+        let chain = try await Chain.start()
+        defer { Task { await chain.close() } }
+        let knownHosts = makeIsolatedKnownHosts()
+        let transport = try await NIOSSHEngine().connect(
+            through: jumps(chain, knownHosts: knownHosts), to: finalHop(knownHosts: knownHosts), forwardingTo: target)
+        let ended = NIOLockedValueBox(0)
+        transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
+        await chain.final.close()
+        try await waitUntil { ended.withLockedValue { $0 } == 1 && chain.edge.openConnections == 0 }
+        #expect(ended.withLockedValue { $0 } == 1)
+        #expect(chain.edge.openConnections == 0)
+        #expect(!transport.isConnected)
+    }
+
+    /// The first jump host dropping ends the tunnel as well.
+    @Test func theFirstJumpHostDroppingEndsTheTunnel() async throws {
+        let chain = try await Chain.start()
+        defer { Task { await chain.close() } }
+        let knownHosts = makeIsolatedKnownHosts()
+        let transport = try await NIOSSHEngine().connect(
+            through: jumps(chain, knownHosts: knownHosts), to: finalHop(knownHosts: knownHosts), forwardingTo: target)
+        let ended = NIOLockedValueBox(0)
+        transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
+        await chain.edge.close()
+        try await waitUntil { ended.withLockedValue { $0 } == 1 }
+        #expect(ended.withLockedValue { $0 } == 1)
+        #expect(!transport.isConnected)
+    }
+
+    /// Keepalives run on every hop: a jump host that stops answering ends
+    /// the tunnel even while the servers behind it are still there.
+    @Test func aSilentJumpHostEndsTheTunnelThroughItsKeepalives() async throws {
+        let chain = try await Chain.start()
+        defer { Task { await chain.close() } }
+        let knownHosts = makeIsolatedKnownHosts()
+        let keepAlive = SSHKeepAlive(interval: .milliseconds(100), maxMissed: 2)
+        let transport = try await NIOSSHEngine().connect(
+            through: [
+                hop(port: chain.edge.port, knownHosts: knownHosts, keepAlive: keepAlive),
+                hop(host: "middle.internal", port: 22, knownHosts: knownHosts, keepAlive: keepAlive),
+            ],
+            to: hop(host: "final.internal", port: 22, knownHosts: knownHosts, keepAlive: keepAlive),
+            forwardingTo: target)
+        let ended = NIOLockedValueBox(0)
+        transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(chain.edge.cancelForwardRequests >= 1)
+        #expect(chain.final.cancelForwardRequests >= 1)
+        #expect(transport.isConnected)
+
+        await chain.edge.stopResponding()
+        try await waitUntil { ended.withLockedValue { $0 } == 1 }
+        #expect(ended.withLockedValue { $0 } == 1)
+        await transport.close()
     }
 }

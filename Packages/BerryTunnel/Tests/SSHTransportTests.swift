@@ -60,11 +60,14 @@ private struct FakeEngine: SSHTransportEngine {
     let connects = NIOLockedValueBox([String]())
     let keepAlives = NIOLockedValueBox([SSHKeepAlive?]())
 
-    func connect(to hop: SSHHop, forwardingTo target: SSHForwardTarget) async throws -> any SSHTransport {
-        connects.withLockedValue {
-            $0.append("\(hop.username)@\(hop.host):\(hop.port) -> \(target.host):\(target.port)")
-        }
-        keepAlives.withLockedValue { $0.append(hop.keepAlive) }
+    /// Records the route as `user@host:port > … -> target`, jump hosts
+    /// first.
+    func connect(
+        through jumps: [SSHHop], to hop: SSHHop, forwardingTo target: SSHForwardTarget
+    ) async throws -> any SSHTransport {
+        let route = (jumps + [hop]).map { "\($0.username)@\($0.host):\($0.port)" }.joined(separator: " > ")
+        connects.withLockedValue { $0.append("\(route) -> \(target.host):\(target.port)") }
+        keepAlives.withLockedValue { $0 += (jumps + [hop]).map(\.keepAlive) }
         if let error { throw error }
         return transport!
     }
@@ -466,6 +469,74 @@ struct SSHTransportTests {
         #expect((native.fallback as? SystemSSHEngine)?.supervisor == supervisor)
         let alone = SSHTransportPolicy.engine(for: hop(credential: try fixtureKey(type)), target: target, supervisor: nil)
         #expect((alone as? NIOSSHEngine)?.fallback == nil)
+    }
+
+    /// The system ssh carries the whole route or none of it, so an RSA key
+    /// on any jump host sends the route there.
+    @Test func anRSAKeyOnAJumpHostSendsTheRouteToTheSystemSSH() throws {
+        let supervisor = URL(fileURLWithPath: "/Applications/BerryDB.app/Contents/Helpers/berrydb-ssh-supervisor")
+        let engine = SSHTransportPolicy.engine(
+            for: hop(credential: try fixtureKey("ed25519")), jumps: [hop(), hop(credential: try fixtureKey("rsa"))],
+            target: target, supervisor: supervisor)
+        #expect((engine as? SystemSSHEngine)?.supervisor == supervisor)
+        let inProcess = SSHTransportPolicy.engine(
+            for: hop(credential: try fixtureKey("rsa")), jumps: [], target: target, supervisor: nil)
+        #expect(inProcess is NIOSSHEngine)
+    }
+
+    @Test func aRouteWithoutAnRSAKeyRunsInProcess() throws {
+        let supervisor = URL(fileURLWithPath: "/usr/local/libexec/berrydb-ssh-supervisor")
+        let engine = SSHTransportPolicy.engine(
+            for: hop(), jumps: [hop(credential: try fixtureKey("ecdsa-p256")), hop()], target: target,
+            supervisor: supervisor)
+        #expect(engine is NIOSSHEngine)
+    }
+
+    /// Each jump host is signed in to with its own credential, loaded here
+    /// like the SSH host's, and keeps its place in the list.
+    @Test func theConfigurationsJumpHostsBecomeHopsInOrder() async throws {
+        let keyPath = try OpenSSHKeyFixtures.directory.appendingPathComponent("ed25519/unencrypted").path
+        let ssh = SSHConfig(
+            host: "bastion.internal", username: "deploy", password: "bastion-password",
+            jumpHosts: [
+                SSHJumpHost(host: "edge.example", port: 2200, username: "ops", password: "edge-password"),
+                SSHJumpHost(host: "inner.internal", username: "relay", password: "unused", privateKeyPath: keyPath),
+            ])
+        let store = makeIsolatedKnownHosts()
+        let jumps = try await SSHTunnel.jumps(for: ssh, knownHosts: store)
+        #expect(jumps.map(\.host) == ["edge.example", "inner.internal"])
+        #expect(jumps.map(\.port) == [2200, 22])
+        #expect(jumps.map(\.username) == ["ops", "relay"])
+        #expect(jumps.allSatisfy { $0.keepAlive == .standard })
+        guard case .password(let password) = jumps[0].credential, case .privateKey(let key) = jumps[1].credential else {
+            Issue.record("expected a password, then a key")
+            return
+        }
+        #expect(password == "edge-password")
+        #expect(key.keyType == "ssh-ed25519")
+    }
+
+    @Test func aJumpHostWithoutAnyCredentialIsNamed() async throws {
+        let ssh = SSHConfig(
+            host: "bastion.internal", username: "deploy", password: "bastion-password",
+            jumpHosts: [SSHJumpHost(host: "edge.example", username: "ops")])
+        do {
+            _ = try await SSHTunnel.jumps(for: ssh, knownHosts: makeIsolatedKnownHosts())
+            Issue.record("loaded a jump host with no credential")
+        } catch DriverError.connectionFailed(let message) {
+            #expect(message == "SSH, jump host 1 (edge.example:22): missing password or private key")
+        }
+    }
+
+    @Test func aTunnelThroughJumpHostsHandsTheEngineTheWholeRoute() async throws {
+        let transport = LocalEndpointTransport(endpointPort: 9)
+        let engine = FakeEngine(transport: transport)
+        let tunnel = try await SSHTunnel.open(
+            jumps: [hop(host: "edge.example", username: "ops"), hop(host: "inner.internal", username: "relay")],
+            hop: hop(), targetHost: "db.internal", targetPort: 5432, engine: engine)
+        #expect(engine.connects.withLockedValue { $0 }
+            == ["ops@edge.example:2222 > relay@inner.internal:2222 > deploy@bastion.example:2222 -> db.internal:5432"])
+        await tunnel.close()
     }
 
     @Test func aPasswordRunsInProcess() {

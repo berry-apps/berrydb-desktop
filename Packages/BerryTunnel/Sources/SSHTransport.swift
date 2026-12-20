@@ -83,11 +83,51 @@ protocol SSHTransport: AnyObject, Sendable {
 
 /// Connects transports of one kind.
 protocol SSHTransportEngine: Sendable {
-    /// Connects and signs in to `hop`, checking its host key against
-    /// `hop.knownHosts`, for channels to `target`. Throws `DriverError`:
-    /// `sshHostKeyChanged` when the key differs from the pinned one,
-    /// `connectionFailed` otherwise.
-    func connect(to hop: SSHHop, forwardingTo target: SSHForwardTarget) async throws -> any SSHTransport
+    /// Connects and signs in to each of `jumps` in order and then to `hop`,
+    /// for channels to `target`: the first server is reached over TCP from
+    /// this machine, and each next one through a direct-tcpip channel of
+    /// the one before, as OpenSSH's `ProxyJump` does. Each server's host
+    /// key is checked against its own `knownHosts` entry, under the host
+    /// and port that server is reached at. Throws `DriverError`:
+    /// `sshHostKeyChanged` when a key differs from the pinned one,
+    /// `connectionFailed` otherwise, its message naming the server that
+    /// failed when there are jump hosts (`SSHRoute`).
+    func connect(
+        through jumps: [SSHHop], to hop: SSHHop, forwardingTo target: SSHForwardTarget
+    ) async throws -> any SSHTransport
+}
+
+extension SSHTransportEngine {
+    /// Connects to `hop` directly, with no jump host.
+    func connect(to hop: SSHHop, forwardingTo target: SSHForwardTarget) async throws -> any SSHTransport {
+        try await connect(through: [], to: hop, forwardingTo: target)
+    }
+}
+
+/// How errors name the servers of a route with jump hosts. A route without
+/// any names no server, so its messages read as they always have.
+enum SSHRoute {
+    /// "jump host 2 (edge.example:22)", or "SSH host (bastion:22)" for the
+    /// last server; nil when `count` is 1.
+    static func label(index: Int, count: Int, hop: SSHHop) -> String? {
+        label(index: index, count: count, host: hop.host, port: hop.port)
+    }
+
+    static func label(index: Int, count: Int, host: String, port: Int) -> String? {
+        guard count > 1 else { return nil }
+        let address = "\(host):\(port)"
+        return index == count - 1 ? "SSH host (\(address))" : "jump host \(index + 1) (\(address))"
+    }
+
+    /// `error` with its "SSH: " message prefixed by `label`, as
+    /// "SSH, jump host 2 (edge.example:22): …". Other errors, among them
+    /// `sshHostKeyChanged`, which names the host and port itself, pass
+    /// unchanged.
+    static func naming(_ error: any Error, label: String?) -> any Error {
+        guard let label, case DriverError.connectionFailed(let message) = error else { return error }
+        let detail = message.hasPrefix("SSH: ") ? String(message.dropFirst("SSH: ".count)) : message
+        return DriverError.connectionFailed("SSH, \(label): \(detail)")
+    }
 }
 
 /// Runs each handler once when a connection ends, handlers added after the
@@ -114,18 +154,26 @@ final class DisconnectSignal: Sendable {
     }
 }
 
-/// Chooses the engine for a hop. SwiftNIO SSH, in this process, is the
-/// default. A hop that signs in with an RSA key, which SwiftNIO SSH cannot
-/// sign with, runs on the system ssh; so does a hop that signs in with
-/// another key when the server turns out to share no algorithm with
-/// SwiftNIO SSH (`NIOSSHEngine.fallback`). Without the supervisor, the case
-/// of a build that does not bundle it, both fail with an error saying so.
+/// Chooses the engine for a route. SwiftNIO SSH, in this process, is the
+/// default. A route where any server signs in with an RSA key, which
+/// SwiftNIO SSH cannot sign with, runs on the system ssh as a whole; so
+/// does a route that signs in with keys only when one of its servers turns
+/// out to share no algorithm with SwiftNIO SSH (`NIOSSHEngine.fallback`).
+/// Without the supervisor, the case of a build that does not bundle it,
+/// both fail with an error saying so. The system ssh signs in with keys
+/// only, so a route that mixes an RSA key with a password fails there,
+/// naming the server with the password.
 enum SSHTransportPolicy {
     static func engine(
-        for hop: SSHHop, target: SSHForwardTarget, supervisor: URL? = SystemSSHEngine.bundledSupervisor()
+        for hop: SSHHop, jumps: [SSHHop] = [], target: SSHForwardTarget,
+        supervisor: URL? = SystemSSHEngine.bundledSupervisor()
     ) -> any SSHTransportEngine {
         let system = supervisor.map { SystemSSHEngine(supervisor: $0) }
-        if case .privateKey(let key) = hop.credential, case .rsa = key.material, let system {
+        let needsSystem = (jumps + [hop]).contains { hop in
+            if case .privateKey(let key) = hop.credential, case .rsa = key.material { return true }
+            return false
+        }
+        if needsSystem, let system {
             return system
         }
         return NIOSSHEngine(fallback: system)

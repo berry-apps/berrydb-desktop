@@ -64,17 +64,31 @@ public final class SSHTunnel: Sendable {
         knownHosts: KnownHostsStore = .standard(),
         progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
     ) async throws -> SSHTunnel {
-        let hop = try await hop(for: ssh, knownHosts: knownHosts, progress: progress)
+        let jumps = try await jumps(for: ssh, knownHosts: knownHosts, progress: progress)
+        let hop: SSHHop
+        do {
+            hop = try await self.hop(for: ssh, knownHosts: knownHosts, progress: progress)
+        } catch {
+            let count = jumps.count + 1
+            throw SSHRoute.naming(error, label: SSHRoute.label(index: count - 1, count: count, host: ssh.host, port: ssh.port))
+        }
+        let target = SSHForwardTarget(host: targetHost, port: targetPort)
         return try await open(
-            hop: hop, targetHost: targetHost, targetPort: targetPort,
-            engine: SSHTransportPolicy.engine(for: hop, target: SSHForwardTarget(host: targetHost, port: targetPort)))
+            jumps: jumps, hop: hop, targetHost: targetHost, targetPort: targetPort,
+            engine: SSHTransportPolicy.engine(for: hop, jumps: jumps, target: target))
     }
 
     static func open(
         hop: SSHHop, targetHost: String, targetPort: Int, engine: any SSHTransportEngine
     ) async throws -> SSHTunnel {
+        try await open(jumps: [], hop: hop, targetHost: targetHost, targetPort: targetPort, engine: engine)
+    }
+
+    static func open(
+        jumps: [SSHHop], hop: SSHHop, targetHost: String, targetPort: Int, engine: any SSHTransportEngine
+    ) async throws -> SSHTunnel {
         let transport = try await engine.connect(
-            to: hop, forwardingTo: SSHForwardTarget(host: targetHost, port: targetPort))
+            through: jumps, to: hop, forwardingTo: SSHForwardTarget(host: targetHost, port: targetPort))
         transport.onDisconnect { tunnelTrace("SSH connection ended") }
 
         // Local listeners on an ephemeral port and a Unix domain socket;
@@ -194,14 +208,47 @@ public final class SSHTunnel: Sendable {
             keepAlive: .standard)
     }
 
+    /// The jump hosts of `ssh`, in order, each with its credential loaded
+    /// as `hop(for:)` loads the SSH host's. An error names the jump host.
+    static func jumps(
+        for ssh: SSHConfig, knownHosts: KnownHostsStore,
+        progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
+    ) async throws -> [SSHHop] {
+        var hops: [SSHHop] = []
+        for jump in ssh.jumpHosts {
+            let credential: SSHCredential
+            do {
+                credential = try await self.credential(
+                    keyPath: jump.privateKeyPath, passphrase: jump.keyPassphrase, password: jump.password,
+                    progress: progress)
+            } catch {
+                let label = SSHRoute.label(
+                    index: hops.count, count: ssh.jumpHosts.count + 1, host: jump.host, port: jump.port)
+                throw SSHRoute.naming(error, label: label)
+            }
+            hops.append(SSHHop(
+                host: jump.host, port: jump.port, username: jump.username, credential: credential,
+                knownHosts: knownHosts, keepAlive: .standard))
+        }
+        return hops
+    }
+
     /// A configured private key wins over a password.
     static func credential(
         for ssh: SSHConfig, progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
     ) async throws -> SSHCredential {
-        if let keyPath = ssh.privateKeyPath, !keyPath.isEmpty {
-            return .privateKey(try await loadPrivateKey(atPath: keyPath, passphrase: ssh.keyPassphrase, progress: progress))
+        try await credential(
+            keyPath: ssh.privateKeyPath, passphrase: ssh.keyPassphrase, password: ssh.password, progress: progress)
+    }
+
+    private static func credential(
+        keyPath: String?, passphrase: String?, password: String?,
+        progress: (@Sendable (SSHTunnelProgress) -> Void)?
+    ) async throws -> SSHCredential {
+        if let keyPath, !keyPath.isEmpty {
+            return .privateKey(try await loadPrivateKey(atPath: keyPath, passphrase: passphrase, progress: progress))
         }
-        guard let password = ssh.password else {
+        guard let password else {
             throw DriverError.connectionFailed("SSH: missing password or private key")
         }
         return .password(password)

@@ -15,6 +15,13 @@ import NIOSSH
 /// server that speaks first and closes its side does. It answers
 /// cancel-tcpip-forward requests with a failure, as OpenSSH answers one
 /// for a forward that does not exist, and counts them.
+///
+/// A target listed in `routes` is reached for real instead: the server
+/// connects to the listed port of 127.0.0.1 and relays the channel to it,
+/// so another server can stand behind this one as the next server of a
+/// chain. A routed target that does not accept the connection is refused
+/// with CHANNEL_OPEN_FAILURE, as OpenSSH refuses a direct-tcpip channel it
+/// cannot connect.
 public final class LoopbackSSHServer: Sendable {
     public static let username = "tester"
     public static let password = "loopback-only"
@@ -32,7 +39,8 @@ public final class LoopbackSSHServer: Sendable {
 
     public static func start(
         hostKey: NIOSSHPrivateKey = NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey()),
-        authorizedKeys: [NIOSSHPublicKey] = []
+        authorizedKeys: [NIOSSHPublicKey] = [],
+        routes: [String: Int] = [:]
     ) async throws -> LoopbackSSHServer {
         let state = State(authorizedKeys: authorizedKeys)
         let channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
@@ -49,6 +57,10 @@ public final class LoopbackSSHServer: Sendable {
                         inboundChildChannelInitializer: { channel, type in
                             guard case .directTCPIP(let request) = type else {
                                 return channel.eventLoop.makeFailedFuture(ServerError.unsupportedChannel)
+                            }
+                            let target = "\(request.targetHost):\(request.targetPort)"
+                            if let port = routes[target] {
+                                return relay(channel, toPort: port, target: target, state: state)
                             }
                             return channel.eventLoop.makeCompletedFuture {
                                 try channel.syncOptions?.setOption(ChannelOptions.allowRemoteHalfClosure, value: true)
@@ -81,6 +93,9 @@ public final class LoopbackSSHServer: Sendable {
 
     /// Everything the clients of direct-tcpip channels sent, in order.
     public var receivedData: String { state.box.withLockedValue { $0.received } }
+
+    /// The connections accepted so far that are still open.
+    public var openConnections: Int { state.box.withLockedValue { $0.connections.filter(\.isActive).count } }
 
     /// The cancel-tcpip-forward requests answered so far.
     public var cancelForwardRequests: Int { state.box.withLockedValue { $0.cancelRequests } }
@@ -140,6 +155,59 @@ public final class LoopbackSSHServer: Sendable {
             try? await connection.close()
         }
         try? await channel.close()
+    }
+
+    /// Connects to `port` of 127.0.0.1 and relays `channel` to it both ways.
+    private static func relay(
+        _ channel: Channel, toPort port: Int, target: String, state: State
+    ) -> EventLoopFuture<Void> {
+        ClientBootstrap(group: channel.eventLoop)
+            .connect(host: "127.0.0.1", port: port)
+            .flatMap { socket in
+                state.box.withLockedValue { $0.targets.append(target) }
+                return channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(ChannelToSocket(socket: socket))
+                    try socket.pipeline.syncOperations.addHandler(SocketToChannel(channel: channel))
+                }
+            }
+    }
+
+    private final class ChannelToSocket: ChannelInboundHandler {
+        typealias InboundIn = SSHChannelData
+        let socket: Channel
+
+        init(socket: Channel) {
+            self.socket = socket
+        }
+
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            guard case .byteBuffer(let bytes) = unwrapInboundIn(data).data else { return }
+            socket.writeAndFlush(bytes, promise: nil)
+        }
+
+        func channelInactive(context: ChannelHandlerContext) {
+            socket.close(promise: nil)
+            context.fireChannelInactive()
+        }
+    }
+
+    private final class SocketToChannel: ChannelInboundHandler {
+        typealias InboundIn = ByteBuffer
+        let channel: Channel
+
+        init(channel: Channel) {
+            self.channel = channel
+        }
+
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            let bytes = unwrapInboundIn(data)
+            channel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(bytes)), promise: nil)
+        }
+
+        func channelInactive(context: ChannelHandlerContext) {
+            channel.close(promise: nil)
+            context.fireChannelInactive()
+        }
     }
 
     private enum ServerError: Error {

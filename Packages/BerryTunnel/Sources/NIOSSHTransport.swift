@@ -29,39 +29,109 @@ struct NIOSSHEngine: SSHTransportEngine {
     /// failure instead.
     var fallback: (any SSHTransportEngine)? = nil
 
-    func connect(to hop: SSHHop, forwardingTo target: SSHForwardTarget) async throws -> any SSHTransport {
-        let offer = try Self.offer(for: hop.credential)
-        let validator = TOFUHostKeyValidator(store: hop.knownHosts, host: hop.host, port: hop.port)
-        let channel: Channel
-        do {
-            channel = try await signIn(hop: hop, offer: offer, validator: validator)
-        } catch {
-            if let mismatch = validator.mismatch {
-                throw DriverError.sshHostKeyChanged(
-                    host: hop.host, port: hop.port, stored: mismatch.stored, presented: mismatch.presented)
+    func connect(
+        through jumps: [SSHHop], to hop: SSHHop, forwardingTo target: SSHForwardTarget
+    ) async throws -> any SSHTransport {
+        let route = jumps + [hop]
+        var offers: [NIOSSHUserAuthenticationOffer.Offer] = []
+        for (index, server) in route.enumerated() {
+            do {
+                offers.append(try Self.offer(for: server.credential))
+            } catch {
+                throw SSHRoute.naming(error, label: SSHRoute.label(index: index, count: route.count, hop: server))
             }
-            if (error as? NIOSSHError)?.type == .keyExchangeNegotiationFailure {
-                let unsupported = "SSH: \(hop.host) offers no key exchange, host key or cipher algorithm the "
-                    + "built-in SSH supports, such as a server with only an RSA host key."
-                guard case .privateKey = hop.credential else {
-                    throw DriverError.connectionFailed(
-                        unsupported + " Sign in with a private key to connect through the system ssh instead.")
+        }
+        // Outermost first: each next connection runs over a channel of the
+        // one before it.
+        var channels: [Channel] = []
+        for (index, server) in route.enumerated() {
+            let label = SSHRoute.label(index: index, count: route.count, hop: server)
+            let validator = TOFUHostKeyValidator(store: server.knownHosts, host: server.host, port: server.port)
+            do {
+                let channel: Channel
+                if let previous = channels.last {
+                    let previousLabel = SSHRoute.label(index: index - 1, count: route.count, hop: route[index - 1])
+                    channel = try await signIn(
+                        through: previous, previousLabel: previousLabel ?? "", hop: server, offer: offers[index],
+                        validator: validator)
+                } else {
+                    channel = try await signIn(hop: server, offer: offers[index], validator: validator)
                 }
-                guard let fallback else {
-                    throw DriverError.connectionFailed(
-                        unsupported + " The system ssh could connect, but this build does not include "
-                            + "\(SystemSSHEngine.executableName).")
+                channels.append(channel)
+                if let keepAlive = server.keepAlive {
+                    try await Self.startKeepAlive(keepAlive, on: channel)
                 }
-                tunnelTrace("no algorithm in common with \(hop.host); connecting through the system ssh")
-                return try await fallback.connect(to: hop, forwardingTo: target)
+            } catch {
+                await Self.close(channels)
+                if let mismatch = validator.mismatch {
+                    throw DriverError.sshHostKeyChanged(
+                        host: server.host, port: server.port, stored: mismatch.stored, presented: mismatch.presented)
+                }
+                if (error as? NIOSSHError)?.type == .keyExchangeNegotiationFailure {
+                    let fallback = try fallbackEngine(route: route, failed: index)
+                    tunnelTrace("no algorithm in common with \(server.host); connecting through the system ssh")
+                    return try await fallback.connect(through: jumps, to: hop, forwardingTo: target)
+                }
+                throw SSHRoute.naming(Self.connectError(error, hop: server), label: label)
             }
-            throw Self.connectError(error, hop: hop)
         }
-        let transport = NIOSSHTransport(channel: channel, target: target)
-        if let keepAlive = hop.keepAlive {
-            try await transport.startKeepAlive(keepAlive)
+        return NIOSSHTransport(channels: channels, target: target)
+    }
+
+    /// `fallback`, when the whole route can go to it: the system ssh signs
+    /// in with private keys only. Throws otherwise, naming the server at
+    /// `failed`.
+    private func fallbackEngine(route: [SSHHop], failed: Int) throws -> any SSHTransportEngine {
+        let server = route[failed]
+        let label = SSHRoute.label(index: failed, count: route.count, hop: server)
+        let unsupported = "SSH: \(server.host) offers no key exchange, host key or cipher algorithm the "
+            + "built-in SSH supports, such as a server with only an RSA host key."
+        if route.count == 1, case .password = server.credential {
+            throw DriverError.connectionFailed(
+                unsupported + " Sign in with a private key to connect through the system ssh instead.")
         }
-        return transport
+        if let password = route.firstIndex(where: { if case .password = $0.credential { true } else { false } }) {
+            let passwordLabel = SSHRoute.label(index: password, count: route.count, hop: route[password]) ?? ""
+            throw SSHRoute.naming(DriverError.connectionFailed(
+                unsupported + " The system ssh signs in with private keys only, and \(passwordLabel) signs in "
+                    + "with a password."), label: label)
+        }
+        guard let fallback else {
+            throw SSHRoute.naming(DriverError.connectionFailed(
+                unsupported + " The system ssh could connect, but this build does not include "
+                    + "\(SystemSSHEngine.executableName)."), label: label)
+        }
+        return fallback
+    }
+
+    /// Starts asking the server of `channel` whether it is there after
+    /// every `interval` in which nothing arrived from it, and closes the
+    /// connection after `maxMissed` unanswered asks in a row, as
+    /// `ServerAliveInterval` and `ServerAliveCountMax` do in ssh
+    /// (`server_alive_check` in clientloop.c of OpenSSH). Each server of a
+    /// route gets its own, as each ssh of `ssh -J` runs its own.
+    static func startKeepAlive(_ keepAlive: SSHKeepAlive, on channel: Channel) async throws {
+        try await channel.eventLoop.submit {
+            let ssh = try channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+            let probe = KeepAliveHandler(keepAlive: keepAlive)
+            try channel.pipeline.syncOperations.addHandler(probe, position: .before(ssh))
+        }.get()
+    }
+
+    /// Closes the connections of a route by closing the first one, the TCP
+    /// connection all the others run over. That ends every channel over it
+    /// at once (`SSHChildChannel.parentChannelInactive` at 0.15.5), where
+    /// closing a channel on its own waits for the server's CHANNEL_CLOSE
+    /// (RFC 4254 section 5.3), which a jump host that stopped answering
+    /// never sends. With swift-nio-ssh 0.15.5, awaiting the close of a
+    /// channel whose handshake had just failed was also seen not to return
+    /// against an in-process server that did answer.
+    static func close(_ channels: [Channel]) async {
+        guard let first = channels.first else { return }
+        try? await first.close()
+        for channel in channels.dropFirst() {
+            try? await channel.closeFuture.get()
+        }
     }
 
     /// The offer the sign-in makes, built before anything connects.
@@ -164,6 +234,80 @@ struct NIOSSHEngine: SSHTransportEngine {
         }
     }
 
+    /// Opens a direct-tcpip channel of `parent` to `hop` and runs the SSH
+    /// handshake to `hop` over it, up to a successful sign-in, as `ssh -J`
+    /// runs the next server's session over `ssh -W` of the one before. The
+    /// channel stands in for the TCP connection of `signIn(hop:…)`, so the
+    /// same handlers run on it behind `SSHChannelDataCodec`. The server
+    /// before connects to `hop` only when asked to open the channel, so the
+    /// open has the connect timeout and the sign-in the login timeout.
+    private func signIn(
+        through parent: Channel, previousLabel: String, hop: SSHHop, offer: NIOSSHUserAuthenticationOffer.Offer,
+        validator: TOFUHostKeyValidator
+    ) async throws -> Channel {
+        let username = hop.username
+        let timeouts = (connect: connectTimeout, login: loginTimeout)
+        let signedIn = NIOLockedValueBox<EventLoopFuture<Void>?>(nil)
+        let originator = try SocketAddress(ipAddress: "127.0.0.1", port: 0)
+        let type = SSHChannelType.directTCPIP(.init(
+            targetHost: hop.host, targetPort: hop.port, originatorAddress: originator))
+        let channel: Channel
+        do {
+            channel = try await parent.eventLoop.flatSubmit { () -> EventLoopFuture<Channel> in
+                let opened = parent.eventLoop.makePromise(of: Channel.self)
+                do {
+                    let ssh = try parent.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                    ssh.createChannel(opened, channelType: type) { child, _ in
+                        child.eventLoop.makeCompletedFuture {
+                            let promise = child.eventLoop.makePromise(of: Void.self)
+                            signedIn.withLockedValue { $0 = promise.futureResult }
+                            let configuration = SSHClientConfiguration(
+                                userAuthDelegate: SingleOfferAuthentication(username: username, offer: offer),
+                                serverAuthDelegate: validator)
+                            do {
+                                try child.pipeline.syncOperations.addHandlers([
+                                    SSHChannelDataCodec(),
+                                    NIOSSHHandler(
+                                        role: .client(configuration), allocator: child.allocator,
+                                        inboundChildChannelInitializer: Self.refuseChannelFromServer),
+                                    SignInHandler(
+                                        signedIn: promise, timeout: timeouts.login, connectTimeout: timeouts.connect),
+                                    CloseOnErrorHandler(),
+                                ])
+                            } catch {
+                                promise.fail(error)
+                                throw error
+                            }
+                        }
+                    }
+                } catch {
+                    opened.fail(error)
+                }
+                return opened.futureResult
+            }.get()
+        } catch let error as NIOSSHError where error.type == .channelSetupRejected {
+            throw DriverError.connectionFailed("SSH: \(previousLabel) could not open a connection to it")
+        } catch {
+            // A connect timeout closes the channel before it opens, which
+            // fails the open with the channel's own error; the sign-in
+            // result says why.
+            if let result = signedIn.withLockedValue({ $0 }) {
+                try await result.get()
+            }
+            throw error
+        }
+        do {
+            guard let result = signedIn.withLockedValue({ $0 }) else { throw SignInConnectionClosed() }
+            try await result.get()
+            return channel
+        } catch {
+            // Not awaited: the caller closes the connection this channel
+            // runs over, which ends the channel without the server's reply.
+            channel.close(promise: nil)
+            throw error
+        }
+    }
+
     private struct SignInAttempt: Sendable {
         let channel: Channel
         let signedIn: EventLoopFuture<Void>
@@ -194,7 +338,7 @@ struct NIOSSHEngine: SSHTransportEngine {
         // wrote, such as its identification line, resets the connection.
         case let error as IOError where error.errnoCode == ECONNRESET || error.errnoCode == EPIPE:
             return closedEarly(hop)
-        case ChannelError.connectTimeout:
+        case is SignInConnectTimedOut, ChannelError.connectTimeout:
             return DriverError.connectionFailed("SSH: connecting to \(hop.host):\(hop.port) timed out")
         default:
             return DriverError.connectionFailed("SSH: \(error)")
@@ -228,6 +372,7 @@ struct SSHSignInRefused: Error, Equatable {
 }
 
 struct SignInTimedOut: Error {}
+struct SignInConnectTimedOut: Error {}
 struct SignInConnectionClosed: Error {}
 struct ChannelFromServerRefused: Error {}
 
@@ -280,28 +425,44 @@ final class SingleOfferAuthentication: NIOSSHClientUserAuthenticationDelegate, @
 ///
 /// The timeout starts at `channelActive`, which `NIOSSHHandler` passes on
 /// once it has written its identification line: the handler is added
-/// before the TCP connect, which has a timeout of its own.
+/// before the TCP connect, which has a timeout of its own. A channel that
+/// has none, a direct-tcpip channel to the next server of a route, passes
+/// `connectTimeout`, which runs from when the handler is added to
+/// `channelActive`.
 final class SignInHandler: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundIn = Any
 
     private let signedIn: EventLoopPromise<Void>
     private let timeout: TimeAmount
+    private let connectTimeout: TimeAmount?
     private var timer: Scheduled<Void>?
     private var completed = false
 
-    init(signedIn: EventLoopPromise<Void>, timeout: TimeAmount) {
+    init(signedIn: EventLoopPromise<Void>, timeout: TimeAmount, connectTimeout: TimeAmount? = nil) {
         self.signedIn = signedIn
         self.timeout = timeout
+        self.connectTimeout = connectTimeout
+    }
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        if let connectTimeout, !context.channel.isActive {
+            schedule(SignInConnectTimedOut(), in: connectTimeout, context: context)
+        }
     }
 
     func channelActive(context: ChannelHandlerContext) {
         if !completed {
-            let loopBoundContext = NIOLoopBound(context, eventLoop: context.eventLoop)
-            timer = context.eventLoop.assumeIsolated().scheduleTask(in: timeout) { [self] in
-                fail(SignInTimedOut(), context: loopBoundContext.value)
-            }
+            timer?.cancel()
+            schedule(SignInTimedOut(), in: timeout, context: context)
         }
         context.fireChannelActive()
+    }
+
+    private func schedule(_ error: any Error & Sendable, in delay: TimeAmount, context: ChannelHandlerContext) {
+        let loopBoundContext = NIOLoopBound(context, eventLoop: context.eventLoop)
+        timer = context.eventLoop.assumeIsolated().scheduleTask(in: delay) { [self] in
+            fail(error, context: loopBoundContext.value)
+        }
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
@@ -357,37 +518,35 @@ final class CloseOnErrorHandler: ChannelInboundHandler, RemovableChannelHandler 
     }
 }
 
-/// A signed-in SwiftNIO SSH connection.
+/// A signed-in SwiftNIO SSH connection, the last of a route's connections
+/// when it has jump hosts.
 final class NIOSSHTransport: SSHTransport {
-    private let channel: Channel
+    /// Outermost first; the last one carries the forwarded channels.
+    private let channels: [Channel]
     private let target: SSHForwardTarget
     private let disconnect = DisconnectSignal()
 
-    init(channel: Channel, target: SSHForwardTarget) {
-        self.channel = channel
+    private var channel: Channel { channels[channels.count - 1] }
+
+    /// A jump host's connection that ends closes every channel of it, and
+    /// with them the connections behind it, so the last connection ends
+    /// whichever one goes first; once it does, the jump hosts' connections
+    /// are closed too.
+    init(channels: [Channel], target: SSHForwardTarget) {
+        precondition(!channels.isEmpty)
+        self.channels = channels
         self.target = target
         let disconnect = disconnect
-        channel.closeFuture.whenComplete { _ in disconnect.fire() }
+        channels[channels.count - 1].closeFuture.whenComplete { _ in
+            for jump in channels.dropLast() { jump.close(promise: nil) }
+            disconnect.fire()
+        }
     }
 
     var isConnected: Bool { channel.isActive }
 
     func onDisconnect(_ handler: @escaping @Sendable () -> Void) {
         disconnect.observe(handler)
-    }
-
-    /// Starts asking the server whether it is there after every `interval`
-    /// in which nothing arrived from it, and closes the connection after
-    /// `maxMissed` unanswered asks in a row, as `ServerAliveInterval` and
-    /// `ServerAliveCountMax` do in ssh (`server_alive_check` in clientloop.c
-    /// of OpenSSH).
-    func startKeepAlive(_ keepAlive: SSHKeepAlive) async throws {
-        let channel = channel
-        try await channel.eventLoop.submit {
-            let ssh = try channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
-            let probe = KeepAliveHandler(keepAlive: keepAlive)
-            try channel.pipeline.syncOperations.addHandler(probe, position: .before(ssh))
-        }.get()
     }
 
     func openChannel(initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws {
@@ -422,7 +581,7 @@ final class NIOSSHTransport: SSHTransport {
     }
 
     func close() async {
-        try? await channel.close()
+        await NIOSSHEngine.close(channels)
     }
 }
 

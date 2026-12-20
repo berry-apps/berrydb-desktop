@@ -51,7 +51,12 @@ struct SystemSSHEngine: SSHTransportEngine {
     /// the key's life should that never happen.
     static let keyLifetimeSeconds = 120
 
-    func connect(to hop: SSHHop, forwardingTo target: SSHForwardTarget) async throws -> any SSHTransport {
+    func connect(
+        through jumps: [SSHHop], to hop: SSHHop, forwardingTo target: SSHForwardTarget
+    ) async throws -> any SSHTransport {
+        guard jumps.isEmpty else {
+            throw DriverError.connectionFailed("SSH: the system ssh does not connect through jump hosts yet")
+        }
         // A password would have to reach ssh through its askpass program,
         // another process, which a secret never does.
         guard case .privateKey(let key) = hop.credential else {
