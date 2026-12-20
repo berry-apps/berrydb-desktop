@@ -148,9 +148,13 @@ verify_build() {
 FAILURES=0
 CHECKS=0
 WORK=""
-RECORDED_PIDS=""
+# Every process the run has seen, as pid:start tokens (`identify`).
+RECORDED=""
 STALE_FOLDERS=""
 KEY3=/dev/null PASS4="" KEY5=/dev/null PASS6=""
+# How long the gate may take to report: a tunnel open or failed, the agent
+# socket probed, the connect ended after the agent check releases it.
+REPORT_SECONDS=90 PROBE_SECONDS=45 RELEASE_SECONDS=30
 
 pass() { CHECKS=$((CHECKS + 1)); say "  ok    $*"; }
 fail() { CHECKS=$((CHECKS + 1)); FAILURES=$((FAILURES + 1)); say "  FAIL  $*"; }
@@ -166,22 +170,104 @@ server_of() {
     IFS=: read -r SERVER_HOST SERVER_PORT SERVER_USER _ <<<"$value"
 }
 
-# The private parts of the decrypted keys under test: the second half of the
-# base64 lines of each unencrypted copy, past the public key that the start
-# of an OpenSSH or PEM private key file also encodes, so that the public key
-# files of a connection folder cannot match. With the passphrase and the PEM
-# armour, any of these lines found in a process's arguments or environment,
-# or in a file of the container, is a key or passphrase that leaked.
+# The private parts of the decrypted keys under test. With the passphrase and
+# the PEM armour, any of these lines found in a process's arguments or
+# environment, or in a file of the container, is a key or passphrase that
+# leaked.
+#
+# For the OpenSSH and PKCS#1 keys: the second half of the base64 lines of
+# each unencrypted copy, past the public key that the start of such a file
+# also encodes. The OpenSSH format repeats the public key inside its private
+# section, so a line of that half can still be public: ecdsa-p256's
+# "Czl/2+7G..." line is a substring of its key.pub. Every line a public key
+# fixture holds is dropped, so the public key files of a connection folder
+# cannot match.
+#
+# The PKCS#8 ECDSA key has three base64 lines, too few for that rule, and is
+# under test only encrypted: its patterns come from the key the encrypted
+# fixture decrypts to (`pkcs8_ec_patterns`).
 write_secret_patterns() {
     local file lines count
     : > "$WORK/secrets"
     printf '%s\n' "$PASSPHRASE" "PRIVATE KEY" >> "$WORK/secrets"
     for file in OpenSSHKeys/rsa/unencrypted OpenSSHKeys/ed25519/unencrypted OpenSSHKeys/ecdsa-p256/unencrypted \
-        OpenSSHKeys/pem/rsa-pkcs1 PEMKeys/named-prime256v1-pkcs8; do
+        OpenSSHKeys/pem/rsa-pkcs1; do
         lines="$(grep -v -e '-----' "$FIXTURES/$file")"
         count="$(wc -l <<<"$lines")"
-        tail -n "$((count / 2))" <<<"$lines" | sed '$d' | awk 'length($0) >= 40' >> "$WORK/secrets"
+        tail -n "$((count / 2))" <<<"$lines" | sed '$d' | awk 'length($0) >= 40' > "$WORK/candidates"
+        add_private_patterns "$file"
     done
+    file=PEMKeys/named-prime256v1-pkcs8-encrypted
+    pkcs8_ec_patterns "$FIXTURES/$file" > "$WORK/candidates" || die "cannot derive the patterns of $file"
+    add_private_patterns "$file"
+    rm -f "$WORK/candidates"
+}
+
+# Appends the lines of $WORK/candidates that no public key fixture holds;
+# fails the run when none is left for the key $1, which the scan would then
+# not look for.
+add_private_patterns() {
+    local public=() file kept
+    while IFS= read -r file; do public+=("$file"); done < <(find "$FIXTURES" -name '*.pub' | sort)
+    kept="$(awk 'FILENAME != "-" { held = held $0 "\n"; next } length($0) > 0 && !index(held, $0)' \
+        "${public[@]}" - < "$WORK/candidates")"
+    [ -n "$kept" ] || die "no leak pattern for $1"
+    printf '%s\n' "$kept" >> "$WORK/secrets"
+}
+
+# The patterns of an encrypted PKCS#8 ECDSA key, from the key it decrypts to.
+# /usr/bin/openssl reads the passphrase from descriptor 3 and writes the
+# decrypted key to a pipe, so the key is never in an argument, the
+# environment or a file. Its PEM output is PKCS#8 ("BEGIN PRIVATE KEY"),
+# while its DER output was the SEC1 form (LibreSSL 3.3.6), so the PEM is
+# read. Printed:
+# - the base64 lines of its unencrypted PEM form that hold at least 8 bytes
+#   of the private scalar (each line encodes 48 bytes of the DER);
+# - the scalar's base64 at each of the three byte alignments, which an
+#   unwrapped base64 of any encoding of the key contains;
+# - the scalar in hexadecimal.
+pkcs8_ec_patterns() {
+    /usr/bin/openssl pkcs8 -in "$1" -passin fd:3 3<<<"$PASSPHRASE" 2>/dev/null | python3 -I -c '
+import base64, sys
+pem = sys.stdin.read().split("\n")
+if "-----BEGIN PRIVATE KEY-----" not in pem:
+    sys.exit("not an unencrypted PKCS#8 PEM key")
+der = base64.b64decode("".join(line for line in pem if line and not line.startswith("-----")))
+
+def element(at):
+    tag, length = der[at], der[at + 1]
+    at += 2
+    if length & 0x80:
+        size = length & 0x7F
+        length = int.from_bytes(der[at:at + size], "big")
+        at += size
+    return tag, at, at + length
+
+# PrivateKeyInfo (RFC 5208): version, algorithm, privateKey; privateKey holds
+# an ECPrivateKey (RFC 5915): version, then the scalar as an OCTET STRING.
+if len(der) < 2 or der[0] != 0x30:
+    sys.exit("not a DER PrivateKeyInfo")
+_, at, _ = element(0)
+_, _, at = element(at)
+_, _, at = element(at)
+tag, at, _ = element(at)
+if tag != 0x04:
+    sys.exit("no privateKey OCTET STRING")
+_, at, _ = element(at)
+_, _, at = element(at)
+tag, start, end = element(at)
+if tag != 0x04 or end - start < 16:
+    sys.exit("no EC private scalar")
+scalar = der[start:end].lstrip(b"\0")
+start = end - len(scalar)
+for chunk in range(0, len(der), 48):
+    if min(end, chunk + 48) - max(start, chunk) >= 8:
+        print(base64.b64encode(der[chunk:chunk + 48]).decode())
+for offset in range(3):
+    part = scalar[offset:]
+    print(base64.b64encode(part[:len(part) // 3 * 3]).decode())
+print(scalar.hex())
+'
 }
 
 # Every process descended from $1, $1 included.
@@ -201,24 +287,94 @@ tree_of() {
 
 comma() { tr -s ' ' ',' <<<"$1" | sed 's/^,//; s/,$//'; }
 
-alive() { # the PIDs of $1 still running
-    [ -n "$(comma "$1")" ] || return 0
-    ps -o pid= -p "$(comma "$1")" 2>/dev/null | tr -s ' \n' ' ' | sed 's/^ //; s/ $//'
-}
-
-# 1 for each PID in the App Sandbox, 0 otherwise. sandbox_check(3) with no
-# operation answers whether the process is sandboxed at all; it is not in
-# the SDK headers, but libsystem_sandbox exports it, and ctypes calls it
-# from outside the sandbox.
-sandboxed() {
+# A process is named by its PID and its start time, as pid:seconds.microseconds,
+# so that a PID the system has since given to another process is not taken
+# for it. The start time comes from proc_pidinfo(PROC_PIDTBSDINFO), whose
+# struct proc_bsdinfo is laid out in <sys/proc_info.h>; it is read only for
+# processes of this user, the only ones the run starts.
+#   processes identify PID...   the tokens of the PIDs that are running
+#   processes running TOKEN...  the PIDs whose process is still the one named
+#   processes kill TOKEN...     kill -9 of those, checked right before each
+#   processes sandbox TOKEN...  one "pid flag" line per token; see sandbox_flags
+processes() {
     python3 -I -c '
-import ctypes, sys
-check = ctypes.CDLL(None).sandbox_check
-check.restype = ctypes.c_int
-check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
-print(" ".join(str(check(int(pid), None, 0)) for pid in sys.argv[1:]))
+import ctypes, os, signal, sys
+
+libc = ctypes.CDLL(None)
+
+class BSDInfo(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint32) for name in (
+        "flags", "status", "xstatus", "pid", "ppid", "uid", "gid", "ruid", "rgid", "svuid", "svgid", "rfu")] + [
+        ("comm", ctypes.c_char * 16), ("name", ctypes.c_char * 32)] + [(name, ctypes.c_uint32) for name in (
+        "nfiles", "pgid", "pjobc", "tdev", "tpgid")] + [
+        ("nice", ctypes.c_int32), ("start_sec", ctypes.c_uint64), ("start_usec", ctypes.c_uint64)]
+
+libc.proc_pidinfo.restype = ctypes.c_int
+libc.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+PROC_PIDTBSDINFO = 3
+
+def started(pid):
+    info = BSDInfo()
+    if libc.proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, ctypes.byref(info), ctypes.sizeof(info)) != ctypes.sizeof(info):
+        return None
+    return "%d.%06d" % (info.start_sec, info.start_usec)
+
+def tokens(arguments):
+    for token in arguments:
+        pid, _, start = token.partition(":")
+        yield int(pid), start
+
+mode, arguments = sys.argv[1], sys.argv[2:]
+if mode == "identify":
+    print(" ".join("%d:%s" % (pid, started(pid)) for pid in map(int, arguments) if started(pid)))
+elif mode == "running":
+    print(" ".join(str(pid) for pid, start in tokens(arguments) if started(pid) == start))
+elif mode == "kill":
+    for pid, start in tokens(arguments):
+        if started(pid) == start:
+            os.kill(pid, signal.SIGKILL)
+elif mode == "sandbox":
+    check = libc.sandbox_check
+    check.restype = ctypes.c_int
+    check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+    for pid, start in tokens(arguments):
+        before = started(pid)
+        flag = check(pid, None, 0)
+        print(pid, flag if before == start and started(pid) == start else "gone")
 ' "$@"
 }
+
+identify() { [ "$#" -eq 0 ] || processes identify "$@"; }
+running() { [ "$#" -eq 0 ] || processes running "$@"; }
+
+# The PIDs $@ as the run's own processes, for the clean-up and the log search.
+record_processes() {
+    RECORDED="$RECORDED $(identify "$@")"
+}
+
+# One "pid flag" line per process token (`identify`): 1 in the App Sandbox, 0
+# not, "gone" when the PID did not hold the process the token names both
+# before and after the check. sandbox_check(3) with no operation answers
+# whether the process is sandboxed at all; it is not in the SDK headers, but
+# libsystem_sandbox exports it, and ctypes calls it from outside the
+# sandbox. On macOS 27.3 it returned 1 for a PID that no process held, so
+# its answer counts only for the process named, running throughout.
+sandbox_flags() { processes sandbox "$@"; }
+
+# Whether the "pid flag" lines $2 hold exactly one line for each PID of $1,
+# with the flag 1, and no other line.
+sandbox_verdict() {
+    [ -n "$(comma "$1")" ] || return 1
+    awk -v pids="$1" '
+        BEGIN { count = split(pids, list, " "); for (i = 1; i <= count; i++) wanted[list[i]] = 1 }
+        NF != 2 || !($1 in wanted) || ($1 in seen) || $2 != "1" { bad = 1 }
+        { seen[$1] = 1 }
+        END { for (pid in wanted) if (!(pid in seen)) bad = 1; exit bad }' <<<"$2"
+}
+
+# The control: sandbox_check must report this unsandboxed script as 0, or
+# its 1 for the tunnel's processes proves nothing.
+control_verdict() { [ "$1" = "$$ 0" ]; }
 
 wait_for_line() { # file, extended pattern, seconds
     local tries=$(($3 * 10))
@@ -258,8 +414,8 @@ start_gate() {
     BERRYDB_TUNNEL_DEBUG=1 "$GATE" connect "$@" --scan-fd 7 <"$WORK/control" >"$OUT" 2>"$ERR" \
         3<"$KEY3" 4<<<"$PASS4" 5<"$KEY5" 6<<<"$PASS6" 7<"$WORK/secrets" &
     GATE_PID=$!
+    record_processes "$GATE_PID"
     exec 9>"$WORK/control"
-    RECORDED_PIDS="$RECORDED_PIDS $GATE_PID"
 }
 
 stop_gate() {
@@ -267,13 +423,28 @@ stop_gate() {
     wait "$GATE_PID" 2>/dev/null
 }
 
+# Waits up to $2 seconds for a line of the gate's output matching $1. A gate
+# that prints none is killed and the wait counts as a failure ($3 names what
+# was awaited): until the connect returns, the gate reads no line of its
+# input, so stop_gate alone would wait for as long as the connect hangs.
+await_gate() {
+    wait_for_line "$OUT" "$1" "$2" && return 0
+    fail "$NAME: $3 within $2 s"
+    sed 's/^/        /' "$OUT" "$ERR" | tail -20
+    kill -9 "$GATE_PID" 2>/dev/null
+    stop_gate
+    return 1
+}
+
 # The checks of a tunnel that is open: $1 is the engine expected, system or
 # in-process; $2 the number of servers of the route; $3 the name of its
 # known hosts store.
 inspect_open_tunnel() {
-    local engine="$1" servers="$2" store="$3" tree table supervisor ssh_pids sleep_line sentinel_group
+    local engine="$1" servers="$2" store="$3" tree tree_processes table supervisor ssh_pids sleep_line sentinel_group
     tree="$(tree_of "$GATE_PID")"
-    RECORDED_PIDS="$RECORDED_PIDS $tree"
+    # shellcheck disable=SC2086
+    tree_processes="$(identify $tree)"
+    RECORDED="$RECORDED $tree_processes"
     table="$WORK/$NAME.ps"
     ps -ww -o pid=,ppid=,pgid=,stat=,command= -p "$(comma "$tree")" > "$table"
     sed 's/^/        /' "$table"
@@ -308,11 +479,16 @@ inspect_open_tunnel() {
     expect "no ssh-agent or ssh-add under the gate" \
         test -z "$(awk '$5 ~ /(^|\/)ssh-(agent|add)$/' "$table")"
 
-    local flags
+    # A PID of the tree that held no process when it was identified has no
+    # token, so no flag, and fails the verdict.
+    local flags control
     # shellcheck disable=SC2086
-    flags="$(sandboxed $tree)"
-    say "        sandbox_check of $tree: $flags; of this script: $(sandboxed $$)"
-    expect "every process of the tunnel is in the App Sandbox" test -z "$(tr -d ' 1' <<<"$flags")"
+    flags="$(sandbox_flags $tree_processes)"
+    control="$(sandbox_flags "$(identify $$)")"
+    say "        sandbox_check of $tree: $(tr '\n' ',' <<<"$flags" | sed 's/,$//'); of this script: $control"
+    expect "sandbox_check reports this unsandboxed script as 0, the control" control_verdict "$control"
+    expect "every process of the tunnel is running and in the App Sandbox, one flag each" \
+        sandbox_verdict "$tree" "$flags"
 
     # Arguments and environment, as ps shows them to this user. The PATH the
     # gate gives the supervisor shows that ps can read its environment at
@@ -376,8 +552,10 @@ inspect_open_tunnel() {
 # Stops the tunnel as $1 says (close, kill-gate or kill-both) and checks that
 # nothing it started remains.
 end_tunnel() {
-    local how="$1" tree supervisor remaining tries
+    local how="$1" tree processes_of_tunnel supervisor remaining tries
     tree="$(tree_of "$GATE_PID")"
+    # shellcheck disable=SC2086
+    processes_of_tunnel="$(identify $tree)"
     supervisor="$(ps -o pid=,command= -p "$(comma "$tree")" | awk '$2 ~ /berrydb-ssh-supervisor$/ { print $1 }')"
     case "$how" in
         close)
@@ -396,11 +574,13 @@ end_tunnel() {
             ;;
     esac
     tries=50
-    remaining="$(alive "$tree")"
+    # shellcheck disable=SC2086
+    remaining="$(running $processes_of_tunnel)"
     while [ -n "$remaining" ] && [ "$tries" -gt 0 ]; do
         sleep 0.1
         tries=$((tries - 1))
-        remaining="$(alive "$tree")"
+        # shellcheck disable=SC2086
+        remaining="$(running $processes_of_tunnel)"
     done
     expect "after $how, within 5 s no process of the tunnel remains" test -z "$remaining"
     [ -z "$remaining" ] || ps -o pid=,ppid=,pgid=,stat=,command= -p "$(comma "$remaining")" | sed 's/^/        left: /'
@@ -415,13 +595,7 @@ tunnel() {
     say ""
     say "== $NAME ($engine engine, $servers server(s), then $how)"
     start_gate "$NAME" "$@" --known-hosts "$store"
-    if ! wait_for_line "$OUT" '^(ready|failed)' 90; then
-        fail "$NAME: the gate reported nothing within 90 s"
-        sed 's/^/        /' "$OUT" "$ERR"
-        kill -9 "$GATE_PID" 2>/dev/null
-        stop_gate
-        return
-    fi
+    await_gate '^(ready|failed)' "$REPORT_SECONDS" "the gate reported nothing" || return
     if grep -q '^failed' "$OUT"; then
         fail "$NAME: $(grep '^failed' "$OUT")"
         sed 's/^/        stderr: /' "$ERR" | tail -20
@@ -444,7 +618,7 @@ refused_connect() {
     say ""
     say "== $NAME (expected to fail)"
     start_gate "$NAME" "$@"
-    wait_for_line "$OUT" '^(ready|failed)' 90
+    await_gate '^(ready|failed)' "$REPORT_SECONDS" "the gate reported nothing" || return
     if grep -q '^ready' "$OUT"; then printf 'close\n' >&9; fi
     stop_gate
     expect "the connect fails with \"$expected\" ($(grep '^failed' "$OUT" | cut -c1-160))" \
@@ -466,15 +640,11 @@ agent_peer_check() {
     start_gate "$NAME" \
         --tarpit --user "$SERVER_USER" --key /dev/fd/3 --passphrase-fd 4 --target 127.0.0.1:1 \
         --known-hosts agent-peer-check
-    if ! wait_for_line "$OUT" '^probe-agent ' 45; then
-        fail "the gate never found the agent socket: $(cat "$OUT" "$ERR" | tr '\n' ' ' | cut -c1-300)"
-        kill -9 "$GATE_PID" 2>/dev/null
-        stop_gate
-        return
-    fi
+    await_gate '^probe-agent ' "$PROBE_SECONDS" "the gate never found the agent socket" || return
     local socket_path probe_status
     socket_path="$(field "$OUT" agent-socket path)"
-    RECORDED_PIDS="$RECORDED_PIDS $(tree_of "$GATE_PID")"
+    # shellcheck disable=SC2046
+    record_processes $(tree_of "$GATE_PID")
     say "        $(grep '^probe-agent' "$OUT")"
     expect "another sandboxed process is refused by the agent" grep -q '^probe-agent .*result=refused' "$OUT"
 
@@ -490,7 +660,7 @@ agent_peer_check() {
     say "        Apple's ssh outside the group: status $probe_status, $(tr '\n' ' ' < "$WORK/$NAME.ssh")"
     expect "Apple's ssh outside the tunnel's process group does not sign in" test "$probe_status" -ne 0
     printf 'release\n' >&9
-    wait_for_line "$OUT" '^(failed|ready)' 30
+    await_gate '^(failed|ready)' "$RELEASE_SECONDS" "the gate did not end the connect after the release" || return
     stop_gate
     local refusals
     refusals="$(grep -c "refused a connection from a process that is not this tunnel's ssh" "$ERR")"
@@ -498,7 +668,8 @@ agent_peer_check() {
     expect "the agent signed nothing" test -z "$(grep 'ssh agent: signed a' "$ERR")"
     local remaining
     sleep 2
-    remaining="$(alive "$RECORDED_PIDS")"
+    # shellcheck disable=SC2086
+    remaining="$(running $RECORDED)"
     expect "no process of the connect remains" test -z "$remaining"
 }
 
@@ -521,30 +692,41 @@ sandbox_denials() {
     /usr/bin/log show --start "$1" --style compact --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "deny"' \
         2>/dev/null > "$WORK/sandbox.log"
     local pids pattern
-    pids="$(tr -s ' ' '\n' <<<"$RECORDED_PIDS" | sed '/^$/d' | sort -u | tr '\n' '|' | sed 's/|$//')"
+    pids="$(tr -s ' ' '\n' <<<"$RECORDED" | sed -n 's/:.*//p' | sort -u | tr '\n' '|' | sed 's/|$//')"
     pattern="BerryDBSandboxGate|berrydb-ssh-supervisor"
     [ -z "$pids" ] || pattern="$pattern|\\(($pids)\\)"
     grep -E "$pattern" "$WORK/sandbox.log" > "$WORK/sandbox-ours.log"
     sed 's/^/        /' "$WORK/sandbox-ours.log" | head -40
-    # On macOS 27.3 the log showed no line at all for the gate's denied
-    # read, while it did for a system policy denial of `ls`; the
-    # checklist's note that a quiet log proves nothing applies here too. A
-    # denial seen still fails the run.
-    if grep -q "BerryDBSandboxGate.*deny.*outside-probe" "$WORK/sandbox-ours.log"; then
-        pass "the log shows the denied read outside the container"
-    else
-        say "        note: the log shows not even the denied read outside the container, so its silence proves nothing"
-    fi
-    expect "no other Sandbox denial in the log names the gate, the supervisor or a process of a tunnel" \
-        test -z "$(grep -v 'outside-probe' "$WORK/sandbox-ours.log")"
+    judge_denials
 }
 
+# Judges $WORK/sandbox-ours.log, the Sandbox denials naming the run's
+# processes. The absence of other denials counts as a check only when the
+# same log shows the denial outside_read caused: on macOS 27.3 the log
+# showed no line at all for that read, while it did for a system policy
+# denial of `ls`, so an empty result there proves nothing and is reported
+# as a note. A denial the log does show fails the run either way.
+judge_denials() {
+    local others
+    others="$(grep -v 'outside-probe' "$WORK/sandbox-ours.log")"
+    if grep -q "BerryDBSandboxGate.*deny.*outside-probe" "$WORK/sandbox-ours.log"; then
+        pass "the log shows the denied read outside the container"
+        expect "no other Sandbox denial in the log names the gate, the supervisor or a process of a tunnel" \
+            test -z "$others"
+    elif [ -n "$others" ]; then
+        fail "the log shows a Sandbox denial naming the gate, the supervisor or a process of a tunnel"
+    else
+        say "        note: the log shows not even the denied read outside the container, so finding no other denial there proves nothing and is not counted as a check"
+    fi
+}
+
+# Kills what the run started and left running. Only a process whose PID and
+# start time are those recorded is killed, so a PID the system has given to
+# another process since is left alone.
 cleanup_run() {
     exec 9>&- 2>/dev/null
-    local remaining
-    remaining="$(alive "$RECORDED_PIDS")"
     # shellcheck disable=SC2086
-    [ -z "$remaining" ] || kill -9 $remaining 2>/dev/null
+    [ -z "${RECORDED// /}" ] || processes kill $RECORDED
     [ -z "$WORK" ] || rm -rf "$WORK"
 }
 
@@ -631,9 +813,12 @@ clean() {
     fi
 }
 
-case "${1:-}" in
-    build) build ;;
-    run) run ;;
-    clean) clean ;;
-    *) die "usage: scripts/sandbox-gate.sh build | run | clean" ;;
-esac
+# scripts/test-sandbox-gate.sh sources this file to test its checks.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    case "${1:-}" in
+        build) build ;;
+        run) run ;;
+        clean) clean ;;
+        *) die "usage: scripts/sandbox-gate.sh build | run | clean" ;;
+    esac
+fi

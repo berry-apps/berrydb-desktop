@@ -52,6 +52,8 @@ on:
       - "scripts/check-sandboxed-ssh.sh"
       - "scripts/sandboxed-ssh-launcher.swift"
       - "scripts/test-check-sandboxed-ssh.sh"
+      - "scripts/sandbox-gate.sh"
+      - "scripts/test-sandbox-gate.sh"
   pull_request:
     branches:
       - main
@@ -119,6 +121,8 @@ on:
       - "scripts/check-sandboxed-ssh.sh"
       - "scripts/sandboxed-ssh-launcher.swift"
       - "scripts/test-check-sandboxed-ssh.sh"
+      - "scripts/sandbox-gate.sh"
+      - "scripts/test-sandbox-gate.sh"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -168,6 +172,8 @@ jobs:
         # of docker, swift, S3 and the HTTPS downloads, with no server and no
         # credentials, and the delta builder against a stub of BinaryDelta.
         # The workflow test reads release.yml, ci.yml and appcast-watch.yml.
+        # The sandbox gate's checks run on broken input and a stub gate,
+        # without signing, Docker or a bastion.
         run: |
           scripts/test-check-size.sh
           scripts/test-check-resolved-pins.sh
@@ -185,6 +191,7 @@ jobs:
           scripts/test-build-delta.sh
           scripts/test-make-app-sparkle-keys.sh
           deploy/test-release-workflow.sh
+          scripts/test-sandbox-gate.sh
 
       - name: Install FreeTDS dependency
         # Same FreeTDS as the release build, whatever runner image the job

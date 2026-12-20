@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Tests for the checks of scripts/sandbox-gate.sh that can be fed broken input
+# without a signed gate, Docker or a bastion. The script is sourced, so each
+# case calls the real function; a stub stands in for the gate where a case
+# needs one. `scripts/sandbox-gate.sh run` itself needs the signed gate and
+# the Docker bastions, and is not run here.
+set -u
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/sandbox-gate.sh
+. "$ROOT/scripts/sandbox-gate.sh"
+set +e
+
+TMP="$(mktemp -d -t berrydb-test-sandbox-gate)"
+STUB_PIDS="$TMP/stub-pids"
+export STUB_PIDS
+: > "$STUB_PIDS"
+end_tests() {
+    local pid
+    while read -r pid; do kill -9 "$pid" 2>/dev/null; done < "$STUB_PIDS"
+    rm -rf "$TMP"
+}
+trap end_tests EXIT
+TEST_FAILURES=0
+
+t_pass() { echo "ok   - $1"; }
+t_fail() { echo "FAIL - $1"; echo "       ${2:-}"; TEST_FAILURES=$((TEST_FAILURES + 1)); }
+t_expect() { # description, then a command that succeeds when the case holds
+    local description="$1"
+    shift
+    if "$@"; then t_pass "$description"; else t_fail "$description"; fi
+}
+fails() { ! "$@"; }
+
+# A PID that no process holds: one of a process that has just exited.
+dead_pid() {
+    sleep 0 &
+    local pid=$!
+    wait "$pid"
+    echo "$pid"
+}
+
+# Runs a command in the background for at most $1 seconds, its output in $2.
+# Status 124 when it had to be stopped, as timeout(1) reports.
+bounded() {
+    local seconds="$1" output="$2" pid tries
+    shift 2
+    "$@" > "$output" 2>&1 &
+    pid=$!
+    tries=$((seconds * 10))
+    while kill -0 "$pid" 2>/dev/null && [ "$tries" -gt 0 ]; do
+        sleep 0.1
+        tries=$((tries - 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        kill -9 "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+        return 124
+    fi
+    wait "$pid"
+}
+
+# ---- every process of the tunnel is in the App Sandbox ----------------------
+
+dead="$(dead_pid)"
+t_expect "identify names no process for a PID that no process holds" test -z "$(identify "$dead")"
+t_expect "sandbox_flags reports a PID that no process holds as gone" \
+    test "$(sandbox_flags "$dead:$(date +%s).000000")" = "$dead gone"
+t_expect "sandbox_flags reports a running PID with another start time as gone" \
+    test "$(sandbox_flags "$$:1.000000")" = "$$ gone"
+t_expect "sandbox_flags reports 0 for this unsandboxed script" test "$(sandbox_flags "$(identify $$)")" = "$$ 0"
+t_expect "a dead PID fails the sandbox verdict" fails sandbox_verdict "$dead" "$(sandbox_flags $(identify "$dead"))"
+t_expect "a dead PID among live ones fails the sandbox verdict" \
+    fails sandbox_verdict "$$ $dead" "$$ 1"
+t_expect "an empty flag list fails the sandbox verdict" fails sandbox_verdict "101 102" ""
+t_expect "no PID at all fails the sandbox verdict" fails sandbox_verdict "" ""
+t_expect "a PID with no flag fails the sandbox verdict" fails sandbox_verdict "101 102" "101 1"
+t_expect "two flags for one PID fail the sandbox verdict" fails sandbox_verdict "101" $'101 1\n101 1'
+t_expect "a flag for a PID outside the tunnel fails the sandbox verdict" fails sandbox_verdict "101" $'101 1\n103 1'
+t_expect "an unsandboxed process fails the sandbox verdict" fails sandbox_verdict "101 102" $'101 1\n102 0'
+t_expect "a process gone during the check fails the sandbox verdict" fails sandbox_verdict "101" "101 gone"
+t_expect "one flag 1 for each PID passes the sandbox verdict" sandbox_verdict "101 102" $'102 1\n101 1'
+t_expect "the control passes when this script is reported unsandboxed" control_verdict "$(sandbox_flags "$(identify $$)")"
+t_expect "the control fails when this script is reported sandboxed" fails control_verdict "$$ 1"
+t_expect "the control fails when it reports nothing" fails control_verdict ""
+
+# ---- the Sandbox denials in the log ------------------------------------------
+
+WORK="$TMP/denials"
+mkdir -p "$WORK"
+denial_case() { # log contents; prints the checks and failures it added, then its output
+    local checks=$CHECKS failures=$FAILURES
+    printf '%s' "$1" > "$WORK/sandbox-ours.log"
+    judge_denials > "$WORK/out"
+    echo "checks=$((CHECKS - checks)) failures=$((FAILURES - failures))"
+    cat "$WORK/out"
+}
+probe='2026-12-20 10:00:00.000 E  kernel[0:1] (Sandbox) Sandbox: BerryDBSandboxGate(4242) deny(1) file-read-data /private/var/folders/x/outside-probe'
+other='2026-12-20 10:00:01.000 E  kernel[0:1] (Sandbox) Sandbox: berrydb-ssh-supervisor(4343) deny(1) file-read-data /etc/master.passwd'
+result="$(denial_case "")"
+t_expect "a log that misses the deliberate denial counts no check and prints a note" \
+    eval '[[ "$result" == "checks=0 failures=0"*note:* ]]'
+result="$(denial_case "$probe"$'\n')"
+t_expect "a log that shows only the deliberate denial passes two checks" \
+    eval '[[ "$result" == "checks=2 failures=0"* ]]'
+result="$(denial_case "$probe"$'\n'"$other"$'\n')"
+t_expect "another denial beside the deliberate one fails" eval '[[ "$result" == "checks=2 failures=1"* ]]'
+result="$(denial_case "$other"$'\n')"
+t_expect "a denial still fails when the log misses the deliberate one" eval '[[ "$result" == "checks=1 failures=1"* ]]'
+
+# ---- the leak patterns of the encrypted PKCS#8 ECDSA key ---------------------
+
+WORK="$TMP/patterns"
+mkdir -p "$WORK"
+write_secret_patterns
+t_expect "the pattern list has no empty line, which grep -F -f would match everywhere" \
+    test -z "$(grep -n '^$' "$WORK/secrets")"
+t_expect "deriving the patterns leaves no decrypted key in the work folder" \
+    test "$(find "$WORK" -type f | sed "s|^$WORK/||")" = secrets
+mkdir -m 700 "$TMP/decrypted"
+( umask 077 && /usr/bin/openssl pkcs8 -in "$FIXTURES/PEMKeys/named-prime256v1-pkcs8-encrypted" -passin fd:3 \
+    -out "$TMP/decrypted/pkcs8.pem" 3<<<"$PASSPHRASE" )
+# The decrypted key as a file would hold it without its armour, which the
+# "PRIVATE KEY" pattern alone would already catch.
+grep -v -e '-----' "$TMP/decrypted/pkcs8.pem" > "$TMP/decrypted/pkcs8.body"
+t_expect "the patterns find the decrypted PKCS#8 ECDSA key written without its armour" \
+    grep -q -F -f "$WORK/secrets" "$TMP/decrypted/pkcs8.body"
+/usr/bin/openssl ec -in "$TMP/decrypted/pkcs8.pem" -outform DER 2>/dev/null | base64 > "$TMP/decrypted/sec1.base64"
+t_expect "the patterns find the same key as unwrapped base64 of its SEC1 form" \
+    grep -q -F -f "$WORK/secrets" "$TMP/decrypted/sec1.base64"
+/usr/bin/openssl ec -in "$TMP/decrypted/pkcs8.pem" -text -noout 2>/dev/null \
+    | awk '/^priv:/ { on = 1; next } /^pub:/ { on = 0 } on' | tr -d ' :\n' | sed 's/^\(00\)*//' > "$TMP/decrypted/scalar.hex"
+t_expect "the patterns find the key's private scalar in hexadecimal" \
+    grep -q -F -f "$WORK/secrets" "$TMP/decrypted/scalar.hex"
+public_matches="$(find "$FIXTURES" -name '*.pub' -exec grep -l -F -f "$WORK/secrets" {} +)"
+t_expect "no public key fixture matches a pattern${public_matches:+ ($public_matches)}" test -z "$public_matches"
+
+# ---- a gate that never reports -----------------------------------------------
+
+# Prints nothing, or with --tarpit the lines of a gate probing its agent,
+# then waits without reading its standard input, so closing it does not end
+# the stub: only a kill does.
+STUB="$TMP/stub-gate"
+cat > "$STUB" <<'STUB'
+#!/bin/bash
+echo $$ >> "$STUB_PIDS"
+case " $* " in
+    *" --tarpit "*) printf 'agent-socket path=/nonexistent/agent\nprobe-agent result=refused\n' ;;
+esac
+exec sleep 600
+STUB
+chmod +x "$STUB"
+GATE="$STUB"
+REPORT_SECONDS=1 PROBE_SECONDS=5 RELEASE_SECONDS=1
+BERRYDB_TEST_SSH_RSA_HOST=127.0.0.1:1:berry
+
+WORK="$TMP/refused"
+mkdir -p "$WORK"
+: > "$WORK/secrets"
+bounded 20 "$TMP/refused.out" refused_connect silent-gate "The key passphrase is wrong." --host 127.0.0.1
+status=$?
+t_expect "refused_connect returns when the gate reports nothing (status $status)" test "$status" -ne 124
+t_expect "refused_connect counts a gate that reports nothing as a failure" grep -q 'FAIL' "$TMP/refused.out"
+
+WORK="$TMP/agent"
+mkdir -p "$WORK"
+: > "$WORK/secrets"
+bounded 30 "$TMP/agent.out" agent_peer_check
+status=$?
+t_expect "agent_peer_check returns when the gate never ends after the release (status $status)" test "$status" -ne 124
+t_expect "agent_peer_check counts a gate that never ends as a failure" \
+    grep -q 'FAIL.*did not end' "$TMP/agent.out"
+left="$(while read -r pid; do kill -0 "$pid" 2>/dev/null && echo "$pid"; done < "$STUB_PIDS")"
+t_expect "no stub gate is left running" test -z "$left"
+
+# ---- the clean-up kills only the run's own processes -------------------------
+
+WORK="$TMP/cleanup"
+mkdir -p "$WORK"
+RECORDED=""
+sleep 600 &
+ours=$!
+echo "$ours" >> "$STUB_PIDS"
+record_processes "$ours"
+sleep 600 &
+reused=$!
+echo "$reused" >> "$STUB_PIDS"
+# The record of an earlier process that held this PID: same PID, another
+# start time, as after the PID is reused.
+RECORDED="$RECORDED $reused:1.000000"
+cleanup_run
+sleep 0.2
+t_expect "cleanup_run kills a recorded process still running" fails kill -0 "$ours" 2>/dev/null
+t_expect "cleanup_run leaves alone a process that holds a recorded PID but started at another time" \
+    kill -0 "$reused"
+t_expect "running lists a recorded process only while its PID and start time match" \
+    test -z "$(running "$reused:1.000000")" -a "$(running "$(identify "$reused")")" = "$reused"
+kill -9 "$reused" 2>/dev/null
+
+echo
+if [ "$TEST_FAILURES" -eq 0 ]; then
+    echo "test-sandbox-gate: all cases passed"
+else
+    echo "test-sandbox-gate: $TEST_FAILURES case(s) failed"
+    exit 1
+fi
