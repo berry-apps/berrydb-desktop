@@ -337,7 +337,7 @@ struct GlueHandlerHalfCloseTests {
         try remote.close().wait()
         let wait = try #require(localGlue.closeWait)
         var outcome: Result<Void, Error>?
-        wait.futureResult.whenComplete { outcome = $0 }
+        wait.futureResult.assumeIsolated().whenComplete { outcome = $0 }
 
         try local.close().wait()
         local.embeddedEventLoop.run()
