@@ -359,13 +359,25 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
         }
     }
 
+    /// The writability is published on the next turn of the event loop, not
+    /// here: swift-nio-ssh 0.15.5 makes a child channel active while it
+    /// still reports itself writable and only afterwards, in the same call,
+    /// reports that it is not (`SSHChildChannel.performActivation` calls
+    /// `notifyChannelActive()` and then `changeWritability(to: false)`,
+    /// SSHChildChannel.swift lines 476-479). Published here, the stale true
+    /// would let the partner, on its own loop, take one read the channel
+    /// cannot take yet.
     func channelActive(context: ChannelHandlerContext) {
-        attach(context: context)
+        attach(context: context, publishingWritability: false)
+        context.eventLoop.assumeIsolated().execute { [self] in
+            guard case .attached = attachment.withLockedValue({ $0 }) else { return }
+            updateWritability(context: context)
+        }
         context.fireChannelActive()
     }
 
     /// Does the requests kept while the channel was not active, in order.
-    private func attach(context: ChannelHandlerContext) {
+    private func attach(context: ChannelHandlerContext, publishingWritability: Bool = true) {
         let queued = attachment.withLockedValue { state -> [Request] in
             guard case .waiting(let queue) = state else { return [] }
             state = .attached(context)
@@ -377,7 +389,9 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
         for request in queued {
             perform(request, context: context)
         }
-        updateWritability(context: context)
+        if publishingWritability {
+            updateWritability(context: context)
+        }
     }
 
     /// Publishes the channel's writability to the partner, and resumes the

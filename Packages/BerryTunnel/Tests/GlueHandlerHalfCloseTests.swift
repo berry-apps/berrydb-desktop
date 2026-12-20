@@ -423,6 +423,33 @@ struct GlueHandlerHalfCloseTests {
         #expect(remoteRecorder.operations == [.write("early"), .closeOutput])
     }
 
+    /// swift-nio-ssh 0.15.5 makes a child channel active while it still
+    /// reports itself writable, and only then reports that it is not:
+    /// `SSHChildChannel.performActivation` calls `notifyChannelActive()`
+    /// and then `changeWritability(to: false)` (SSHChildChannel.swift lines
+    /// 476-479). The local side resumes its reads only for the writability
+    /// the channel has once both have run.
+    @Test func aForwardedChannelNotWritableRightAfterItIsActiveResumesNoRead() throws {
+        let (localGlue, remoteGlue) = GlueHandler.matchedPair()
+        let localRecorder = ChannelRecorder()
+        let local = GluedPair.connected([localRecorder, localGlue])
+        let remote = EmbeddedChannel(handlers: [ChannelRecorder()])
+        try remote.pipeline.syncOperations.addHandler(remoteGlue)
+        local.pipeline.read()
+
+        try remote.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).wait()
+        remote.isWritable = false
+        remote.pipeline.fireChannelWritabilityChanged()
+        remote.embeddedEventLoop.run()
+        local.embeddedEventLoop.run()
+        #expect(!localRecorder.events.contains(.read))
+
+        remote.isWritable = true
+        remote.pipeline.fireChannelWritabilityChanged()
+        local.embeddedEventLoop.run()
+        #expect(localRecorder.events == [.read])
+    }
+
     /// A forwarded channel that becomes active while it is not writable
     /// resumes the local side's reads only once it is, and a writability
     /// change it reports before it is active resumes nothing.
