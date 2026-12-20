@@ -595,30 +595,43 @@ struct NIOSSHJumpHostTests {
 
     /// A jump host that has not answered the open of the channel to the
     /// next server, as sshd does not until its own connect completes, is
-    /// held to the connect timeout like a TCP connect.
-    @Test func aJumpHostThatNeverAnswersTheOpenTimesOut() async throws {
+    /// held to the connect timeout like a TCP connect, whether that next
+    /// server is another jump host or the SSH host.
+    @Test(arguments: [true, false])
+    func aJumpHostThatNeverAnswersTheOpenTimesOut(nextIsAJumpHost: Bool) async throws {
         let edge = try await LoopbackSSHServer.start(unansweredRoutes: ["middle.internal:22"])
         defer { Task { await edge.close() } }
         let knownHosts = makeIsolatedKnownHosts()
         let engine = NIOSSHEngine(connectTimeout: .milliseconds(200))
+        let first = hop(port: edge.port, knownHosts: knownHosts)
+        let middle = hop(host: "middle.internal", port: 22, knownHosts: knownHosts)
         let outcome = NIOLockedValueBox<String??>(nil)
+        let started = ContinuousClock.now
         let attempt = Task {
             let message = await connectionFailure {
-                _ = try await engine.connect(
-                    through: [hop(port: edge.port, knownHosts: knownHosts)],
-                    to: hop(host: "middle.internal", port: 22, knownHosts: knownHosts), forwardingTo: target)
+                if nextIsAJumpHost {
+                    _ = try await engine.connect(
+                        through: [first, middle], to: finalHop(knownHosts: knownHosts), forwardingTo: target)
+                } else {
+                    _ = try await engine.connect(through: [first], to: middle, forwardingTo: target)
+                }
             }
             outcome.withLockedValue { $0 = .some(message) }
         }
         try await waitUntil { outcome.withLockedValue { $0 } != nil }
+        let elapsed = ContinuousClock.now - started
         if outcome.withLockedValue({ $0 }) == nil {
             Issue.record("the connect did not end within 5 seconds")
             // Ends the wait, so the test does not run into the time limit.
             await edge.close()
         }
         await attempt.value
+        let label = nextIsAJumpHost ? "jump host 2" : "SSH host"
         #expect(outcome.withLockedValue { $0 } == .some(
-            "SSH, SSH host (middle.internal:22): connecting to middle.internal:22 timed out"))
+            "SSH, \(label) (middle.internal:22): connecting to middle.internal:22 timed out"))
+        // The sign-in to the edge and the 200 ms timeout, with room for a
+        // loaded machine, far below the 5 seconds the wait allows.
+        #expect(elapsed < .seconds(3))
         #expect(edge.requestedTargets == ["middle.internal:22"])
         try await waitUntil { edge.openConnections == 0 }
         #expect(edge.openConnections == 0)
