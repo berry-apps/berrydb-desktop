@@ -30,8 +30,9 @@ private struct CrossLoopTransfer<Value>: @unchecked Sendable {
 /// 2.101.3), so an end of output asked for then would be lost. From the
 /// moment the SSH side's glue is added until its channel is active, the
 /// local side reads no further than the read already under way, as while
-/// the SSH side is not writable, so the bytes kept while the channel opens
-/// stay within one read however fast the client sends.
+/// the SSH side is not writable, so what is kept beyond the bytes read
+/// before the glue was added stays within one read however fast the
+/// client sends.
 ///
 /// The channels usually live on DIFFERENT event loops: all cross-channel
 /// state lives in lock-protected boxes and every channel operation hops onto
