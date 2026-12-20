@@ -142,6 +142,11 @@ struct SystemSSHEngine: SSHTransportEngine {
     /// ssh that still supports it. Any other refusal is `denied`'s error.
     /// The question comes after any about the key exchange, the host key
     /// and the cipher, which ssh negotiates before it signs in.
+    ///
+    /// The second run can sign in, when the server now accepts the key: its
+    /// tunnel is returned as it is, with that server's ssh left at
+    /// `LogLevel DEBUG`. Nothing reads ssh's standard error once the tunnel
+    /// is up, and `SupervisorProcess` keeps only its last 64 KiB.
     private func diagnoseSignIn(
         _ denied: DeniedExit, route: [SSHHop], keys: [SSHPrivateKey], target: SSHForwardTarget, legacy: [[String]]
     ) async throws -> any SSHTransport {
@@ -157,12 +162,27 @@ struct SystemSSHEngine: SSHTransportEngine {
         } catch let exit as DiagnosedExit {
             diagnosed = exit
         } catch {
-            throw denied.error
+            throw Self.signInDiagnosisError(error, denied: denied)
         }
         guard SSHSignInFailure.needsSHA1(stderr: diagnosed.standardError, publicKeyPath: diagnosed.publicKeyPath)
         else { throw denied.error }
         let server = route[denied.server]
         throw DriverError.sshLegacyAlgorithmsRequired(host: server.host, port: server.port, algorithms: [name])
+    }
+
+    /// The error a connect ends with when the run diagnosing `denied` threw
+    /// `error` instead of exiting. A cancelled connect stays cancelled, and
+    /// a host key that no longer matches its pin, found once ssh signed in,
+    /// is reported as one; anything else says nothing about the first
+    /// refusal, which stands. A diagnosing run that ssh exits is read for
+    /// nothing but `SSHSignInFailure`: at `LogLevel DEBUG` its standard
+    /// error holds text the server chose, such as its banner, which must
+    /// not pass for ssh's changed-key warning.
+    static func signInDiagnosisError(_ error: any Error, denied: DeniedExit) -> any Error {
+        switch error {
+        case is CancellationError, DriverError.sshHostKeyChanged: error
+        default: denied.error
+        }
     }
 
     /// A connect that failed with ssh printing nothing at `LogLevel ERROR`,

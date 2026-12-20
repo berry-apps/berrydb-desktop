@@ -383,6 +383,61 @@ struct SystemSSHLegacyAlgorithmTests {
         #expect(steps.all.filter { $0 == .supervisorStopped }.count == 1)
     }
 
+    /// A connect cancelled while ssh runs a second time to find out why the
+    /// RSA key was refused ends as cancelled, not with the first refusal.
+    @Test func aConnectCancelledDuringTheSignInDiagnosisEndsCancelled() async throws {
+        let server = try LocalSSHServer(extraConfig: "PubkeyAcceptedAlgorithms ssh-ed25519")
+        let hop = try server.hop(knownHosts: makeIsolatedKnownHosts())
+        let pending = PendingTask()
+        var cancelling = engine(server)
+        cancelling.steps = { step in
+            if step == .supervisorStopped { pending.cancel() }
+        }
+        let engine = cancelling
+        let task = Task {
+            _ = try await engine.connect(
+                through: [], to: hop, forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+        }
+        pending.set(task)
+        let error = await failure { try await task.value }
+        #expect(error is CancellationError, "got \(String(describing: error))")
+    }
+
+    /// A host key that changes while ssh runs a second time to find out why
+    /// the RSA key was refused is reported as a changed key. The key is
+    /// authorized only after the first run, so the second signs in; the
+    /// pin changes once it has, before the engine records the key ssh was
+    /// shown.
+    @Test func aHostKeyChangedDuringTheSignInDiagnosisIsReportedAsSuch() async throws {
+        let server = try LocalSSHServer()
+        let other = try LocalSSHServer()
+        let authorized = server.directory.appendingPathComponent("authorized_keys")
+        let keys = try Data(contentsOf: authorized)
+        try Data().write(to: authorized)
+        let store = makeIsolatedKnownHosts()
+        store.trust(host: "127.0.0.1", port: server.port, fingerprint: server.hostKeyFingerprint)
+        let port = server.port
+        let otherFingerprint = other.hostKeyFingerprint
+        var engine = engine(server)
+        engine.steps = { step in
+            switch step {
+            case .supervisorStopped: try? keys.write(to: authorized)
+            case .listening: store.trust(host: "127.0.0.1", port: port, fingerprint: otherFingerprint)
+            default: break
+            }
+        }
+        let refused = await failure {
+            _ = try await engine.connect(
+                through: [], to: try server.hop(knownHosts: store),
+                forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+        }
+        guard case DriverError.sshHostKeyChanged(_, let changed, let stored, let presented)? = refused else {
+            Issue.record("expected a changed host key, got \(String(describing: refused))")
+            return
+        }
+        #expect(changed == server.port && stored == other.hostKeyFingerprint && presented == server.hostKeyFingerprint)
+    }
+
     /// A key SwiftNIO SSH signs with goes to the system ssh when the server
     /// shares no algorithm with SwiftNIO SSH, and the question comes from
     /// there.
@@ -412,5 +467,28 @@ extension Data {
     fileprivate func openSSHBlob() throws -> Data {
         let fields = String(decoding: self, as: UTF8.self).split(separator: " ")
         return try #require(fields.count >= 2 ? Data(base64Encoded: String(fields[1])) : nil)
+    }
+}
+
+/// A task a connect step can cancel once it has been created.
+final class PendingTask: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Void, any Error>?
+    private var cancelled = false
+
+    func set(_ task: Task<Void, any Error>) {
+        let cancel = lock.withLock { () -> Bool in
+            self.task = task
+            return cancelled
+        }
+        if cancel { task.cancel() }
+    }
+
+    func cancel() {
+        let task = lock.withLock { () -> Task<Void, any Error>? in
+            cancelled = true
+            return self.task
+        }
+        task?.cancel()
     }
 }
