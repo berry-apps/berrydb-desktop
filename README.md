@@ -68,7 +68,7 @@ Connect to SQL, NoSQL, Key-Value, and Vector databases all in a unified native w
 
 ### 🔒 Keychain & Connection Security
 - **Keychain secrets**: Passwords, API keys, SSH passwords, and SSH key passphrases are stored in the macOS Keychain. SSH private keys stay in their own files; BerryDB stores only the path.
-- **Built-in SSH Tunneling**: Powered by Apple's SwiftNIO SSH in-process, with the macOS system `ssh` for RSA keys and servers with older algorithms, for secure bastion jump hosts without relying on external terminal sessions.
+- **Built-in SSH Tunneling**: Powered by Apple's SwiftNIO SSH in-process, with the macOS system `ssh` for RSA keys and servers with older algorithms, so no external terminal session is needed. A tunnel can pass through any number of jump hosts before the SSH host (like OpenSSH's `ProxyJump`); each server signs in with its own password or private key and has its own pinned host key, and an error names the server it came from whenever the message identifies one. The system `ssh` signs in with private keys only, so a route that needs it (an RSA key, or a server with only older algorithms, anywhere on the route) cannot use a password on any of its servers, and it takes at most 15 jump hosts.
 - **TLS/SSL Encryption**: Verify modes, a custom CA, and client certificates for PostgreSQL and MySQL; TLS on/off with system trust for MongoDB, Redis, Elasticsearch, Qdrant, and DynamoDB.
 
 ### 🤖 Intelligent AI SQL Copilot
@@ -180,7 +180,7 @@ make run
 1. Click **New Connection** (⇧⌘N) or select the `+` button in the sidebar.
 2. Choose your database type (PostgreSQL, MySQL, SQLite, Redis, MongoDB, SQL Server, etc.).
 3. Enter your connection credentials (Host, Port, User, Password, Database).
-   - *Optional*: Toggle **SSH Tunnel** to route traffic through a jump server.
+   - *Optional*: Toggle **SSH Tunnel** to route traffic through an SSH server. Under **Jump Hosts** on the same tab, add the servers to pass through on the way, in order; the arrows reorder them.
    - *Optional*: Toggle **SSL/TLS** for secure encrypted connections.
 4. Click **Test Connection** to verify connectivity, then click **Save**. Passwords are encrypted securely in your macOS Keychain.
 
