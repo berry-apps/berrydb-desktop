@@ -72,6 +72,89 @@ struct SystemSSHJumpHostTests {
         #expect(target.connections == 2)
     }
 
+    /// Every process started under `root`, children first, by walking
+    /// `proc_listchildpids` down the tree.
+    private func descendants(of root: pid_t) -> [ProcessIdentity] {
+        children(of: root).flatMap { [$0] + descendants(of: $0.pid) }
+    }
+
+    private func openThrough(
+        _ jumps: [LocalSSHServer], to host: LocalSSHServer, target: Int, knownHosts: KnownHostsStore,
+        processLog: SystemSSHProcessLog
+    ) async throws -> SSHTunnel {
+        try await SSHTunnel.open(
+            jumps: try jumps.map { try $0.hop(knownHosts: knownHosts) },
+            hop: try host.hop(knownHosts: knownHosts), targetHost: "127.0.0.1", targetPort: target,
+            engine: engine(processLog))
+    }
+
+    /// With two jump hosts, the ssh that `ProxyJump` starts for the second
+    /// one starts another itself for the first, from the same `-F` file
+    /// and with the same askpass program. The whole tree signs in, records
+    /// each server's key under its own host and port, and ends on close.
+    @Test func twoJumpHostsReachTheTargetAndTheWholeProcessTreeEndsOnClose() async throws {
+        let first = try LocalSSHServer()
+        let second = try LocalSSHServer()
+        let host = try LocalSSHServer()
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+        let processLog = log(first)
+
+        let tunnel = try await openThrough(
+            [first, second], to: host, target: target.port, knownHosts: store, processLog: processLog)
+        #expect(try await readGreeting(port: tunnel.localPort) == "target")
+        for server in [first, second, host] {
+            #expect(store.storedFingerprint(host: "127.0.0.1", port: server.port) == server.hostKeyFingerprint)
+        }
+        let supervisor = try #require(
+            processLog.entries().map(\.process).first { $0.path.hasSuffix("/berrydb-ssh-supervisor") })
+        let tree = descendants(of: supervisor.pid)
+        #expect(tree.filter { $0.path.hasSuffix("/ssh") }.count == 3)
+
+        await tunnel.close()
+        for _ in 0..<250 where tree.contains(where: \.isRunning) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(tree.filter(\.isRunning).isEmpty)
+
+        // Every key now pinned, the nested ssh check each without asking.
+        let again = try await openThrough(
+            [first, second], to: host, target: target.port, knownHosts: store, processLog: log(first))
+        #expect(try await readGreeting(port: again.localPort) == "target")
+        await again.close()
+        #expect(target.connections == 2)
+    }
+
+    /// The second jump host is reached by the ssh that the first nested
+    /// ssh carries; its changed key is still reported for it.
+    @Test(arguments: [false, true])
+    func aChangedKeyOnTheMiddleServerOfThreeIsReportedForIt(fingerprintOnly: Bool) async throws {
+        let first = try LocalSSHServer()
+        let second = try LocalSSHServer()
+        let host = try LocalSSHServer()
+        let store = makeIsolatedKnownHosts()
+        let other = SSHHostPublicKey(wireBlob: Data(SSHWire.string(Array("ssh-ed25519".utf8))
+            + SSHWire.string([UInt8](repeating: 9, count: 32))))!
+        if fingerprintOnly {
+            _ = store.evaluate(host: "127.0.0.1", port: second.port, fingerprint: other.fingerprint)
+        } else {
+            _ = store.evaluate(host: "127.0.0.1", port: second.port, key: other)
+        }
+
+        let error = await failure {
+            _ = try await openThrough(
+                [first, second], to: host, target: host.port, knownHosts: store, processLog: log(first))
+        }
+        guard case DriverError.sshHostKeyChanged(_, let port, let stored, let presented)? = error as? DriverError
+        else {
+            Issue.record("got \(String(describing: error))")
+            return
+        }
+        #expect(port == second.port)
+        #expect(stored == other.fingerprint && presented == second.hostKeyFingerprint)
+        #expect(store.storedFingerprint(host: "127.0.0.1", port: second.port) == other.fingerprint)
+    }
+
     /// The jump host refuses to forward anywhere, so the only way to the
     /// SSH host is the route's own, and its failure names the jump host.
     @Test func aJumpHostThatCannotReachTheNextServerIsNamed() async throws {
