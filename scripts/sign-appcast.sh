@@ -4,11 +4,15 @@
 #
 #   scripts/sign-appcast.sh [staging-dir]     default: dist/appcast
 #
-# In release.yml this is the only step that holds SPARKLE_PRIVATE_ED_KEY. It
-# installs nothing and runs only sign_update, swift, and python3 with the
-# standard library (upload-release.py render), so no third-party package
-# shares an environment with the key, and no R2 or Cloudflare credential does
-# either. Locally the key stays in the login Keychain, as for release.sh.
+# In release.yml this step holds SPARKLE_PRIVATE_ED_KEY and no other secret
+# (the build step holds it too, to sign the DMG). It installs nothing and runs
+# only sign_update, swift, and python3 -I with the standard library
+# (upload-release.py render). The workflow installs no Python package until
+# after this step, and -I keeps PYTHONPATH, the user's site-packages and the
+# script's own directory off sys.path, so no module there replaces the
+# standard library while the key is in the environment. It does not isolate
+# the key from code that ran earlier on the same runner. Locally the key stays
+# in the login Keychain, as for release.sh.
 #
 # On success the staging directory holds appcast.xml, signed and verified, and
 # delta-signatures.tsv. On any failure appcast.xml is absent, so publish has
@@ -47,7 +51,7 @@ if [ -d "$STAGING/deltas" ]; then
     done
 fi
 
-"$PYTHON" "$ROOT/deploy/upload-release.py" --staging "$STAGING" render "$SIGNING"
+"$PYTHON" -I "$ROOT/deploy/upload-release.py" --staging "$STAGING" render "$SIGNING"
 sh "$ROOT/scripts/sign-update.sh" "$SIGNING"
 swift "$VERIFIER" verify-feed "$SIGNING"
 mv "$SIGNING" "$STAGING/appcast.xml"

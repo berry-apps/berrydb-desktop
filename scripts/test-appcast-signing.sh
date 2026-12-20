@@ -156,7 +156,7 @@ EOF
   "pubDate": "Mon, 30 Nov 2026 00:00:00 +0000"}]
 EOF
     (cd "$ROOT" && DOWNLOAD_BASE_URL=https://dl.example.com python3 deploy/upload-release.py prepare --local >/dev/null)
-    # prepare --local builds no delta; add one as prepare from R2 would.
+    # prepare --local builds no delta; add one as a release's prepare would.
     mkdir -p "$ROOT/dist/appcast/deltas"
     printf 'delta bytes' > "$ROOT/dist/appcast/deltas/BerryDB-1.0.5-1.0.6.delta"
     python3 - "$ROOT/dist/appcast/plan.json" <<'EOF'
@@ -211,6 +211,26 @@ fi
 [ ! -e "$ROOT/dist/appcast/appcast.signing.xml" ] \
   && pass "sign-appcast: leaves no intermediate feed behind" \
   || fail "sign-appcast: leaves no intermediate feed behind" "appcast.signing.xml exists"
+
+# The signing step's python3 runs with -I: a module planted beside
+# upload-release.py or on PYTHONPATH is not imported in place of the standard
+# library while the key is in the environment.
+new_root isolated
+mkdir -p "$TMP/pythonpath"
+for planted in "$ROOT/deploy/json.py" "$TMP/pythonpath/json.py"; do
+    printf 'open(%s, "a").write("imported\\n")\n' "'$TMP/planted-imported'" > "$planted"
+done
+rm -f "$TMP/planted-imported"
+if (cd "$ROOT" && PYTHONPATH="$TMP/pythonpath" CI=true SPARKLE_BIN="$TMP/bin/sign_update" \
+        SPARKLE_PRIVATE_ED_KEY="$SEED" SU_PUBLIC_ED_KEY="$PUB" \
+        sh scripts/sign-appcast.sh dist/appcast) >"$TMP/sign.out" 2>&1 \
+   && [ ! -e "$TMP/planted-imported" ]; then
+  pass "sign-appcast: python3 imports no module from the script's directory or PYTHONPATH"
+else
+  fail "sign-appcast: python3 imports no module from the script's directory or PYTHONPATH" \
+       "planted module imported: $([ -e "$TMP/planted-imported" ] && echo yes || echo no); $(cat "$TMP/sign.out")"
+fi
+rm -rf "$TMP/pythonpath" "$TMP/planted-imported"
 
 # Signing again (a rerun of the step) replaces the signature, not stacks it.
 run_sign "$TMP/bin/sign_update" "$SEED" || true

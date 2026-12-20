@@ -270,19 +270,28 @@ jobs:
           test -n "$SIG" || { echo "empty edSignature — refusing to publish" >&2; exit 1; }
           echo "signature present, ${#SIG} chars"
 
-      # Publishing is four steps so that the Sparkle private key never shares
-      # an environment with the R2 or Cloudflare credentials, or with any
-      # package pip installs:
-      #   prepare  R2 credentials, boto3; reads the history and old DMGs,
-      #            builds deltas, writes dist/appcast/plan.json; writes
-      #            nothing to R2.
+      # Publishing is split into steps so that the Sparkle private key never
+      # shares a step's environment with the R2 or Cloudflare credentials, and
+      # so that no Python package is installed until the key has been used:
+      #   prepare  no secret, standard library only; fetches the history and
+      #            the old DMGs from DOWNLOAD_BASE_URL, where publish put them
+      #            and where every client downloads them, builds deltas and
+      #            writes dist/appcast/plan.json.
       #   sign     the private key and nothing else secret; signs the deltas
       #            and the feed and verifies both with SU_PUBLIC_ED_KEY.
+      #   install  no secret; installs the hash-locked boto3 into a venv. It
+      #            runs after both steps that hold the key, so no file those
+      #            steps run (the scripts, upload-release.py, sign_update) can
+      #            have been changed by pip-installed code first.
       #   publish  R2 and Cloudflare credentials, no key; refuses a feed that
-      #            does not verify, uploads, and puts appcast.xml up last.
+      #            does not verify or whose history is not the one on R2,
+      #            uploads, and puts appcast.xml up last.
       #   verify   no secret; fetches the live feed after the CDN purge. A
       #            failure here fails the job only after the GitHub Release
       #            exists.
+      # This separates steps of one job on one runner. It does not isolate
+      # the key from code that runs earlier in the job, such as the Homebrew
+      # formulas and the Swift packages the build compiles and tests.
       # A failure before publish leaves R2 untouched; deploy/README.md has
       # the runbook for a failure after it.
       - name: "Prepare the appcast inputs (dry run, no R2)"
@@ -290,46 +299,32 @@ jobs:
         env:
           DOWNLOAD_BASE_URL: ${{ vars.DOWNLOAD_BASE_URL }}
         # The history is the tracked deploy/releases.json and no delta is
-        # built: a dry run holds no R2 credential. The feed it renders is
-        # signed and verified by the same step a release uses, then left on
-        # the runner: it carries the production signature, and a public
-        # repository's artifacts are downloadable by anyone.
-        run: python3 deploy/upload-release.py prepare --local
+        # built. The feed it renders is signed and verified by the same step
+        # a release uses, then left on the runner: it carries the production
+        # signature, and a public repository's artifacts are downloadable by
+        # anyone.
+        run: python3 -I deploy/upload-release.py prepare --local
 
-      - name: "Prepare the deltas and the appcast inputs from R2"
+      - name: "Prepare the deltas and the appcast inputs"
         if: steps.version.outputs.dry_run != 'true'
         env:
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_BUCKET: ${{ vars.R2_BUCKET }}
           DOWNLOAD_BASE_URL: ${{ vars.DOWNLOAD_BASE_URL }}
-        run: |
-          set -eu
-          # The runner's python3 is Homebrew-managed, so a global pip install is
-          # refused under PEP 668 with "externally-managed-environment". A venv
-          # is the supported way to get boto3 here, and it leaves the system
-          # Python alone.
-          python3 -m venv "$RUNNER_TEMP/venv"
-          # The lock pins boto3 and every package it pulls in to one version
-          # and the SHA-256 of each file PyPI publishes for it. This step runs
-          # with the R2 credentials in its environment, so pip installs
-          # nothing else, and only wheels: an sdist would run its build code
-          # here.
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary=:all: -r deploy/requirements.txt
-          # Builds binary deltas from up to the last few prior .dmg releases:
-          # downloads each old DMG from R2, extracts its .app
-          # (scripts/extract-app-from-dmg.sh) and diffs it against
-          # dist/BerryDB.app from the build step with Sparkle's BinaryDelta
-          # (scripts/build-delta.sh). A delta that cannot be built is skipped,
-          # never fails this step.
-          "$RUNNER_TEMP/venv/bin/python" deploy/upload-release.py prepare
+        # Reads releases.json and up to the last few prior DMGs over HTTPS from
+        # DOWNLOAD_BASE_URL, extracts each old .app
+        # (scripts/extract-app-from-dmg.sh) and diffs it against
+        # dist/BerryDB.app from the build step with Sparkle's BinaryDelta
+        # (scripts/build-delta.sh). A delta that cannot be built is skipped,
+        # never fails this step; a history that cannot be read does. The
+        # runner's python3 with the standard library only, isolated (-I) from
+        # PYTHONPATH and the user's site-packages.
+        run: python3 -I deploy/upload-release.py prepare
 
       - name: "Sign the deltas and the appcast"
         # Runs on dry runs too, so a release is never the first run of this
         # step with the real key and the real sign_update. No R2 or
-        # Cloudflare credential and no pip install here: sign-appcast.sh runs
-        # sign_update, swift and the system python3 with the standard library.
+        # Cloudflare credential here, and no Python package has been installed
+        # yet in this job: sign-appcast.sh runs sign_update, swift and the
+        # runner's python3 with -I and the standard library.
         # SPARKLE_BIN names the exact binary from the pinned Sparkle artifact;
         # the same artifact holds old_dsa_scripts/sign_update, which a search
         # of .build can return first. SU_PUBLIC_ED_KEY is a variable, not a
@@ -350,6 +345,21 @@ jobs:
           # non-production build around for as short a time as is useful.
           retention-days: 3
 
+      - name: "Install the upload dependencies"
+        if: steps.version.outputs.dry_run != 'true'
+        # After the signing step, and with no secret in its environment. The
+        # runner's python3 is Homebrew-managed, so a global pip install is
+        # refused under PEP 668 with "externally-managed-environment"; a venv
+        # is the supported way to get boto3 here, and it leaves the system
+        # Python alone. The lock pins boto3 and every package it pulls in to
+        # one version and the SHA-256 of each file PyPI publishes for it, so
+        # pip installs nothing else, and only wheels: an sdist would run its
+        # build code here.
+        run: |
+          set -eu
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary=:all: -r deploy/requirements.txt
+
       - name: "Publish to R2 and refresh the appcast"
         if: steps.version.outputs.dry_run != 'true'
         env:
@@ -361,11 +371,12 @@ jobs:
           R2_BUCKET: ${{ vars.R2_BUCKET }}
           DOWNLOAD_BASE_URL: ${{ vars.DOWNLOAD_BASE_URL }}
           SU_PUBLIC_ED_KEY: ${{ vars.SU_PUBLIC_ED_KEY }}
-        # Verifies dist/appcast/appcast.xml with SU_PUBLIC_ED_KEY before the
-        # first write, then uploads the DMG, its alias, the FreeTDS source,
-        # the deltas and the history, keeps the live feed as appcast.prev.xml,
-        # and uploads the bytes of the signed file last. The venv is the one
-        # the prepare step installed.
+        # Verifies dist/appcast/appcast.xml with SU_PUBLIC_ED_KEY, and checks
+        # that the history prepare read over HTTPS is the one R2 holds, before
+        # the first write. Then uploads the DMG, its alias, the FreeTDS
+        # source, the deltas and the history, keeps the live feed as
+        # appcast.prev.xml, and uploads the bytes of the signed file last. The
+        # venv is the one the previous step installed.
         run: '"$RUNNER_TEMP/venv/bin/python" deploy/upload-release.py publish'
 
       - name: "Verify the live appcast"

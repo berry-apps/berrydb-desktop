@@ -65,20 +65,23 @@ release:
 	@:
 
 # Publish the last release to R2 with a signed appcast, the same stages
-# release.yml runs: prepare (reads R2, builds deltas), sign (the Sparkle key
-# from the login Keychain), publish (refuses a feed whose signature does not
-# verify with SU_PUBLIC_ED_KEY), then check the live feed. PYTHON is the venv
-# from deploy/README.md. Only the two public values the signing and checking
-# scripts need are read from deploy/.env, so the R2 credentials stay out of
-# the signing step here too; the environment wins over the file, as in
+# release.yml runs: prepare (reads the history and old DMGs over HTTPS, builds
+# deltas), sign (the Sparkle key from the login Keychain), publish (refuses a
+# feed whose signature does not verify with SU_PUBLIC_ED_KEY), then check the
+# live feed. prepare and the signing script need only the standard library and
+# run with python3 -I; PYTHON, the venv from deploy/README.md, runs publish
+# only, so boto3 is not on the path while the key is in use. Only the two
+# public values the signing and checking scripts need are read from
+# deploy/.env, and render does not load that file, so the R2 credentials stay
+# out of the signing step here too; the environment wins over the file, as in
 # upload-release.py.
 PYTHON ?= python3
 env_value = $(shell sed -n 's/^$(1)=//p' deploy/.env 2>/dev/null | tail -1)
 SU_PUBLIC_ED_KEY ?= $(call env_value,SU_PUBLIC_ED_KEY)
 SU_FEED_URL ?= $(call env_value,SU_FEED_URL)
 upload:
-	$(PYTHON) deploy/upload-release.py prepare
-	SU_PUBLIC_ED_KEY="$(SU_PUBLIC_ED_KEY)" PYTHON="$(PYTHON)" sh scripts/sign-appcast.sh dist/appcast
+	python3 -I deploy/upload-release.py prepare
+	SU_PUBLIC_ED_KEY="$(SU_PUBLIC_ED_KEY)" sh scripts/sign-appcast.sh dist/appcast
 	$(PYTHON) deploy/upload-release.py publish
 	SU_PUBLIC_ED_KEY="$(SU_PUBLIC_ED_KEY)" sh scripts/verify-live-appcast.sh "$(SU_FEED_URL)" dist/appcast/appcast.xml
 

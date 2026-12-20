@@ -3,26 +3,30 @@
 
 Three subcommands, run in order (`make upload` runs all three with
 scripts/sign-appcast.sh between them; release.yml runs each in a step of its
-own, so the Sparkle private key never shares an environment with the R2
-credentials):
+own, so the Sparkle private key never shares a step's environment with the R2
+credentials, and boto3 is installed only after the signing step):
 
-  prepare   reads deploy/last-release.json (written by deploy/release.sh) and
-            the release history from R2, builds binary deltas against older
-            releases, and writes dist/appcast/plan.json. Reads R2, never
-            writes to it. With --local it does not touch R2 at all: the
-            history is the tracked deploy/releases.json and no delta is built.
+  prepare   reads deploy/last-release.json (written by deploy/release.sh), and
+            the release history and the older DMGs over HTTPS from
+            DOWNLOAD_BASE_URL, where publish put them and clients download
+            them; builds binary deltas against older releases and writes
+            dist/appcast/plan.json. Standard library only, and no credential.
+            With --local it reads nothing over the network: the history is the
+            tracked deploy/releases.json and no delta is built.
   render    turns plan.json and the delta signatures into appcast.xml.
-            Standard library only, so the signing step runs it without boto3.
+            Standard library only, and reads nothing from deploy/.env, so the
+            signing step runs it with neither boto3 nor a credential.
   publish   refuses an appcast.xml whose signature does not verify with
-            SU_PUBLIC_ED_KEY, then uploads the DMG, the deltas and the history,
-            keeps the live feed as appcast.prev.xml, uploads the signed feed
-            and purges the CDN cache.
+            SU_PUBLIC_ED_KEY, or a plan whose history is not the one in R2,
+            then uploads the DMG, the deltas and the history, keeps the live
+            feed as appcast.prev.xml, uploads the signed feed and purges the
+            CDN cache. Needs boto3 (see requirements.in; install the
+            hash-locked requirements.txt).
 
 The history lives in releases.json IN R2, which is the source of truth for the
 appcast. The tracked deploy/releases.json only seeds the very first run and is
 frozen after that — editing it changes nothing. Secrets come from deploy/.env
-(gitignored) — see deploy/.env.example. prepare and publish need boto3 (see
-requirements.in; install the hash-locked requirements.txt).
+(gitignored) — see deploy/.env.example.
 
 Nothing here holds the Sparkle private key. The DMG's EdDSA signature is
 produced by release.sh and carried in last-release.json; the deltas and the
@@ -33,10 +37,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -71,6 +78,16 @@ APPCAST_KEY = "appcast.xml"
 # says how to restore it.
 PREVIOUS_APPCAST_KEY = "appcast.prev.xml"
 FEED_VERIFIER = SCRIPTS / "sparkle-feed-signature.swift"
+
+# prepare reads over HTTPS what publish wrote to the bucket. The timeout
+# applies to each connect and read, not to a whole DMG download. The
+# User-Agent names this client instead of urllib's default.
+HTTP_TIMEOUT = 60
+USER_AGENT = "berrydb-release-prepare"
+# What publish uploads is named BerryDB-<version>.dmg, BerryDB-<a>-<b>.delta or
+# releases.json. Anything else in the history is refused before it becomes a
+# URL or a local path.
+_BARE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def load_env() -> None:
@@ -108,24 +125,67 @@ def r2_client():
 HISTORY_KEY = "releases.json"
 
 
-def _load_history(s3, bucket: str) -> list[dict]:
-    """The release history, from R2 if it is there and the tracked file if not.
+class PublicDownloads:
+    """Reads files publish put in the bucket, over HTTPS from the download
+    base URL, with the standard library and no credential.
 
-    R2 holds it because a CI runner's checkout is whatever main holds: merging into
-    the tracked file and letting the VM be destroyed would drop every intermediate
-    version from the appcast, silently. The tracked deploy/releases.json seeds the
-    very first run and is frozen after that.
+    `urlopen` is urllib.request.urlopen; the tests pass a stand-in.
     """
-    try:
-        body = s3.get_object(Bucket=bucket, Key=HISTORY_KEY)["Body"].read()
-        return json.loads(body)
-    except s3.exceptions.NoSuchKey:
+
+    def __init__(self, base_url: str, urlopen=urllib.request.urlopen):
+        if not base_url.startswith("https://"):
+            sys.exit(f"✗ DOWNLOAD_BASE_URL must be an https:// URL, got {base_url!r}")
+        self.base = base_url.rstrip("/")
+        self._urlopen = urlopen
+
+    def _open(self, name: str):
+        if not _BARE_NAME.fullmatch(name):
+            raise ValueError(f"not a bare file name: {name!r}")
+        request = urllib.request.Request(f"{self.base}/{urllib.parse.quote(name)}",
+                                         headers={"User-Agent": USER_AGENT})
+        return self._urlopen(request, timeout=HTTP_TIMEOUT)
+
+    def read(self, name: str) -> bytes | None:
+        """The file's bytes, or None when the server answers 404. Any other
+        status or a network error raises."""
+        try:
+            with self._open(name) as response:
+                return response.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            raise
+
+    def download(self, name: str, dest: Path) -> None:
+        """Stream the file to dest. On any failure dest is removed, so a
+        partial download is never diffed."""
+        try:
+            with self._open(name) as response, dest.open("wb") as out:
+                shutil.copyfileobj(response, out, 1 << 20)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
+
+
+def _history_or_seed(body: bytes | None, where: str) -> list[dict]:
+    """The release history from `body`, or the tracked seed when there is none.
+
+    R2 holds the history because a CI runner's checkout is whatever main holds:
+    merging into the tracked file and letting the VM be destroyed would drop
+    every intermediate version from the appcast, silently. The tracked
+    deploy/releases.json seeds the very first run and is frozen after that.
+    """
+    if body is None:
         local = DEPLOY / HISTORY_KEY
         if local.exists():
-            print(f"• No {HISTORY_KEY} in R2 yet — seeding from the tracked copy")
+            print(f"• No {HISTORY_KEY} at {where} yet — seeding from the tracked copy")
             return json.loads(local.read_text())
-        print(f"• No {HISTORY_KEY} in R2 and none tracked — starting a new history")
+        print(f"• No {HISTORY_KEY} at {where} and none tracked — starting a new history")
         return []
+    history = json.loads(body)
+    if not isinstance(history, list):
+        sys.exit(f"✗ {HISTORY_KEY} at {where} is not a JSON list")
+    return history
 
 
 def merge_history(last: dict, history: list[dict]) -> list[dict]:
@@ -133,14 +193,25 @@ def merge_history(last: dict, history: list[dict]) -> list[dict]:
     return [last] + [r for r in history if r.get("version") != last["version"]]
 
 
-def merge_release(s3, bucket: str) -> dict:
-    """Merge last-release.json into the R2 history (newest first, deduped).
+def merge_release(downloads: PublicDownloads) -> dict:
+    """Merge last-release.json into the published history (newest first, deduped).
 
-    Reads only. publish writes the result back, after the files it lists are
-    on R2, so a run that stops before then leaves R2 as it was.
+    Only a 404 counts as no history yet. Any other status or a network error
+    raises: seeding from the tracked file then would drop every release
+    published since the seed. publish checks the result against R2 before it
+    writes it back, after the files it lists are on R2.
     """
     last = json.loads((DEPLOY / "last-release.json").read_text())
-    return {"last": last, "history": merge_history(last, _load_history(s3, bucket))}
+    body = downloads.read(HISTORY_KEY)
+    return {"last": last, "history": merge_history(last, _history_or_seed(body, downloads.base))}
+
+
+def _r2_history(s3, bucket: str) -> list[dict]:
+    try:
+        body = s3.get_object(Bucket=bucket, Key=HISTORY_KEY)["Body"].read()
+    except s3.exceptions.NoSuchKey:
+        body = None
+    return _history_or_seed(body, f"r2://{bucket}")
 
 
 def write_history(s3, bucket: str, history: list[dict]) -> None:
@@ -160,11 +231,18 @@ class _BinaryDeltaUnavailable(Exception):
 
 
 def _build_one_delta(
-    s3, bucket: str, scripts_dir: Path, work_dir: Path, deltas_dir: Path, new_app: Path, old: dict, last: dict,
+    downloads: PublicDownloads, scripts_dir: Path, work_dir: Path, deltas_dir: Path, new_app: Path,
+    old: dict, last: dict,
 ) -> dict:
     old_file = old["file"]
+    if not _BARE_NAME.fullmatch(old_file):
+        raise ValueError(f"not a bare file name: {old_file!r}")
     old_dmg = work_dir / old_file
-    s3.download_file(bucket, old_file, str(old_dmg))
+    downloads.download(old_file, old_dmg)
+    # The history records the size publish uploaded. A copy of another size is
+    # stale or cut short, and a delta from it would not apply on any client.
+    if "length" in old and old_dmg.stat().st_size != int(old["length"]):
+        raise RuntimeError(f"{old_file} is {old_dmg.stat().st_size} bytes; the history records {old['length']}")
 
     old_app = work_dir / f"old-{old['version']}.app"
     extract = subprocess.run(
@@ -196,15 +274,17 @@ def _build_one_delta(
 
 
 def generate_deltas(
-    s3, bucket: str, new_app: Path, last: dict, history: list[dict], deltas_dir: Path, scripts_dir: Path = SCRIPTS,
+    downloads: PublicDownloads, new_app: Path, last: dict, history: list[dict], deltas_dir: Path,
+    scripts_dir: Path = SCRIPTS,
 ) -> list[dict]:
     """Build binary deltas from up to DELTA_WINDOW versions preceding `last` to
     `last` itself, into deltas_dir. Returns their records (deltaFrom, file,
     length) for the plan. Signing them is scripts/sign-appcast.sh's job and
     uploading them publish's.
 
-    Never raises: a delta that can't be built (old DMG missing from R2,
-    BinaryDelta unavailable or failing, the source .app unreconstructable) is
+    Never raises: a delta that can't be built (old DMG missing or failing to
+    download, BinaryDelta unavailable or failing, the source .app
+    unreconstructable) is
     logged and skipped. Deltas are strictly additive on top of the full-DMG
     item, which is what every client without a matching delta falls back to.
     A delta that was built but cannot be signed is a different matter: that
@@ -227,7 +307,7 @@ def generate_deltas(
                 print(f"• Skipping delta from {old['version']} (not a .dmg release)")
                 continue
             try:
-                deltas.append(_build_one_delta(s3, bucket, scripts_dir, work_dir, deltas_dir, new_app, old, last))
+                deltas.append(_build_one_delta(downloads, scripts_dir, work_dir, deltas_dir, new_app, old, last))
             except _BinaryDeltaUnavailable as exc:
                 print(f"• Skipping all remaining deltas (BinaryDelta unavailable): {exc}")
                 break
@@ -327,23 +407,25 @@ def _latest_key(last: dict) -> str:
     return f"BerryDB-latest{Path(last['file']).suffix}"
 
 
-def prepare(staging: Path, *, local: bool, s3=None, bucket: str | None = None) -> dict:
-    """Write staging/plan.json and staging/deltas/. Never writes to R2."""
+def prepare(staging: Path, *, local: bool, downloads: PublicDownloads | None = None) -> dict:
+    """Write staging/plan.json and staging/deltas/. Holds no credential and
+    writes nothing but the staging directory."""
     download_base = require("DOWNLOAD_BASE_URL")
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
 
     if local:
-        # The dry run's path: no R2 credentials, so the history is the tracked
-        # seed and there is nothing to diff against. The feed it produces is
-        # only signed and verified, never uploaded.
+        # The dry run's path: nothing is read over the network, so the history
+        # is the tracked seed and there is nothing to diff against. The feed it
+        # produces is only signed and verified, never uploaded.
         last = json.loads((DEPLOY / "last-release.json").read_text())
         tracked = DEPLOY / HISTORY_KEY
         seed = json.loads(tracked.read_text()) if tracked.exists() else []
         history, deltas = merge_history(last, seed), []
     else:
-        merged = merge_release(s3, bucket)
+        downloads = downloads or PublicDownloads(download_base)
+        merged = merge_release(downloads)
         last, history = merged["last"], merged["history"]
         deltas = []
 
@@ -357,7 +439,7 @@ def prepare(staging: Path, *, local: bool, s3=None, bucket: str | None = None) -
         # (e.g. a scripts/ helper missing outright) so a bug in delta generation
         # degrades to "no deltas this release" instead of an unpublished release.
         try:
-            deltas = generate_deltas(s3, bucket, ROOT / "dist" / "BerryDB.app", last, history,
+            deltas = generate_deltas(downloads, ROOT / "dist" / "BerryDB.app", last, history,
                                      staging / DELTAS_DIR_NAME)
         except Exception as exc:  # noqa: BLE001 - see comment above
             print(f"• Skipping deltas entirely: {exc}")
@@ -423,9 +505,10 @@ def verify_feed(data: bytes) -> None:
 def publish(s3, bucket: str, staging: Path, verify=verify_feed) -> None:
     """Upload what prepare planned and the signing step signed.
 
-    The feed is checked before anything is written, and goes up last, so a
-    failure at any point leaves the live feed pointing only at files that are
-    already on R2. A rerun uploads the same objects again.
+    The feed and the history are checked before anything is written, and the
+    feed goes up last, so a failure at any point leaves the live feed pointing
+    only at files that are already on R2. A rerun uploads the same objects
+    again.
     """
     plan = json.loads((staging / PLAN_NAME).read_text())
     last, history, download_base = plan["last"], plan["history"], plan["downloadBase"].rstrip("/")
@@ -439,6 +522,13 @@ def publish(s3, bucket: str, staging: Path, verify=verify_feed) -> None:
     verify(appcast)
     if f"{download_base}/{last['file']}".encode() not in appcast:
         sys.exit(f"✗ Refusing to publish appcast.xml: it does not list {last['file']}")
+    # prepare read the history over HTTPS, through the CDN, and treated a 404
+    # as no history. R2 is the source of truth: a stale cached copy, or a 404
+    # from a wrong DOWNLOAD_BASE_URL, would otherwise write a history missing
+    # releases back to R2 and publish a feed without them.
+    if merge_history(last, _r2_history(s3, bucket)) != history:
+        sys.exit(f"✗ Refusing to publish: the history in the plan is not {HISTORY_KEY} in r2://{bucket} "
+                 "with this release merged in; run prepare again")
 
     artifact = ROOT / last["path"]
     if not artifact.exists():
@@ -507,20 +597,21 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--staging", type=Path, default=STAGING, help=f"default: {STAGING}")
     sub = parser.add_subparsers(dest="command", required=True)
-    prep = sub.add_parser("prepare", help="build deltas and the plan; reads R2 only")
-    prep.add_argument("--local", action="store_true", help="no R2 at all: tracked history, no deltas")
+    prep = sub.add_parser("prepare", help="build deltas and the plan; reads over HTTPS, no credential")
+    prep.add_argument("--local", action="store_true", help="no network at all: tracked history, no deltas")
     rend = sub.add_parser("render", help="write the unsigned appcast (standard library only)")
     rend.add_argument("output", type=Path)
     sub.add_parser("publish", help="verify the signed appcast and upload everything")
     args = parser.parse_args()
 
-    load_env()
     if args.command == "render":
+        # Runs in the signing step, which holds no credential; locally
+        # deploy/.env holds the R2 ones.
         render(args.staging, args.output)
-    elif args.command == "prepare" and args.local:
-        prepare(args.staging, local=True)
-    elif args.command == "prepare":
-        prepare(args.staging, local=False, s3=r2_client(), bucket=require("R2_BUCKET"))
+        return
+    load_env()
+    if args.command == "prepare":
+        prepare(args.staging, local=args.local)
     else:
         publish(r2_client(), require("R2_BUCKET"), args.staging)
 
