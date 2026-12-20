@@ -1,14 +1,14 @@
 # SSH test host keys
 
 Throwaway host keys for the public-key bastions of `../compose.yml`
-(`ssh-keys`, `ssh-ecdsa-host`, `ssh-rsa-host` and the three `ssh-jump-*`
-servers of the jump host route). They are published on purpose and protect
-nothing: these bastions exist for the length of a test run. `ssh-keys`,
-`ssh-ecdsa-host`, `ssh-rsa-host` and `ssh-jump-edge` are published on
-127.0.0.1 only. `ssh-jump-inner` and `ssh-jump-target` publish no port
-and are reachable only on their Docker networks: `ssh-jump-inner` on
-`jump-edge-net` and `jump-inner-net`, `ssh-jump-target` only on
-`jump-inner-net`. Never use them anywhere else. Every file carries the
+(`ssh-keys`, `ssh-ecdsa-host`, `ssh-rsa-host`, the three `ssh-jump-*`
+servers of the jump host route and `ssh-rekey`). They are published on
+purpose and protect nothing: these bastions exist for the length of a test
+run. `ssh-keys`, `ssh-ecdsa-host`, `ssh-rsa-host`, `ssh-jump-edge` and
+`ssh-rekey` are published on 127.0.0.1 only. `ssh-jump-inner` and
+`ssh-jump-target` publish no port and are reachable only on their Docker
+networks: `ssh-jump-inner` on `jump-edge-net` and `jump-inner-net`,
+`ssh-jump-target` only on `jump-inner-net`. Never use them anywhere else. Every file carries the
 comment `berrydb-test-host-key-not-secret`.
 
 ## Contents
@@ -23,6 +23,8 @@ comment `berrydb-test-host-key-not-secret`.
   `tls-bastion` of `../tls-tunnel/compose.yml`) run it as
   `provision.sh password`: they get the same sshd settings, but no fixed
   host key and no authorized key, so their host keys are new on every start.
+  With `REKEY_LIMIT` set in its environment, as `ssh-rekey` sets it, the
+  bastion also gets that `RekeyLimit`.
 
 Host key fingerprints, as `ssh-keygen -lf host/<key>.pub` prints them.
 `Packages/BerryTunnel/Tests/SSHPublicKeyTunnelTests.swift` checks that

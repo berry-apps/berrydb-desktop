@@ -48,15 +48,16 @@ struct NIOSSHEngine: SSHTransportEngine {
         for (index, server) in route.enumerated() {
             let label = SSHRoute.label(index: index, count: route.count, hop: server)
             let validator = TOFUHostKeyValidator(store: server.knownHosts, host: server.host, port: server.port)
+            let keyExchanges = InitialKeyExchangeOnly(validator)
             do {
                 let channel: Channel
                 if let previous = channels.last {
                     let previousLabel = SSHRoute.label(index: index - 1, count: route.count, hop: route[index - 1])
                     channel = try await signIn(
                         through: previous, previousLabel: previousLabel ?? "", hop: server, offer: offers[index],
-                        validator: validator)
+                        keyExchanges: keyExchanges)
                 } else {
-                    channel = try await signIn(hop: server, offer: offers[index], validator: validator)
+                    channel = try await signIn(hop: server, offer: offers[index], keyExchanges: keyExchanges)
                 }
                 channels.append(channel)
                 if let keepAlive = server.keepAlive {
@@ -199,7 +200,7 @@ struct NIOSSHEngine: SSHTransportEngine {
     /// own sign-in result, and only the result of the connected channel is
     /// awaited.
     private func signIn(
-        hop: SSHHop, offer: NIOSSHUserAuthenticationOffer.Offer, validator: TOFUHostKeyValidator
+        hop: SSHHop, offer: NIOSSHUserAuthenticationOffer.Offer, keyExchanges: InitialKeyExchangeOnly
     ) async throws -> Channel {
         let loop = MultiThreadedEventLoopGroup.singleton.next()
         let username = hop.username
@@ -211,9 +212,10 @@ struct NIOSSHEngine: SSHTransportEngine {
             .channelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
                     let signedIn = channel.eventLoop.makePromise(of: Void.self)
+                    signedIn.futureResult.whenSuccess { keyExchanges.signedIn() }
                     let configuration = SSHClientConfiguration(
                         userAuthDelegate: SingleOfferAuthentication(username: username, offer: offer),
-                        serverAuthDelegate: validator)
+                        serverAuthDelegate: keyExchanges)
                     do {
                         try channel.pipeline.syncOperations.addHandlers([
                             NIOSSHHandler(
@@ -265,7 +267,7 @@ struct NIOSSHEngine: SSHTransportEngine {
     /// instead once a swift-nio-ssh release lets a close end a pending open.
     private func signIn(
         through parent: Channel, previousLabel: String, hop: SSHHop, offer: NIOSSHUserAuthenticationOffer.Offer,
-        validator: TOFUHostKeyValidator
+        keyExchanges: InitialKeyExchangeOnly
     ) async throws -> Channel {
         let username = hop.username
         let timeouts = (connect: connectTimeout, login: loginTimeout)
@@ -282,13 +284,14 @@ struct NIOSSHEngine: SSHTransportEngine {
                     ssh.createChannel(opened, channelType: type) { child, _ in
                         child.eventLoop.makeCompletedFuture {
                             let promise = child.eventLoop.makePromise(of: Void.self)
+                            promise.futureResult.whenSuccess { keyExchanges.signedIn() }
                             signedIn.withLockedValue { $0 = promise.futureResult }
                             // A promise completes once; the open's own
                             // later result is then ignored.
                             promise.futureResult.whenFailure { opened.fail($0) }
                             let configuration = SSHClientConfiguration(
                                 userAuthDelegate: SingleOfferAuthentication(username: username, offer: offer),
-                                serverAuthDelegate: validator)
+                                serverAuthDelegate: keyExchanges)
                             do {
                                 try child.pipeline.syncOperations.addHandlers([
                                     SSHChannelDataCodec(),
@@ -535,12 +538,15 @@ final class SignInHandler: ChannelInboundHandler, RemovableChannelHandler {
 
 /// Closes the connection on any error that reaches the end of the
 /// pipeline once the sign-in is over. SwiftNIO SSH reports a broken
-/// stream, a failed key exchange (a rekey included, where the host key is
-/// checked against the pin again) and a failed write by passing the error
-/// down the pipeline, and leaves closing the connection to it
-/// (`NIOSSHHandler.channelRead` at 0.15.5). Left open, such a connection
-/// stays active with nothing parsed any more, and the keepalive, which
-/// counts the raw bytes the server sends, would not end it.
+/// stream, a failed key exchange (`InitialKeyExchangeOnly` fails every one
+/// after the sign-in) and a failed write of its own key exchange or
+/// connection messages by passing the error down the pipeline, and leaves
+/// closing the connection to it (`NIOSSHHandler.channelRead` at 0.15.5).
+/// Left open, such a connection stays active with nothing parsed any more,
+/// and the keepalive, which counts the raw bytes the server sends, would
+/// not end it. A refused write from a channel never reaches this handler:
+/// it only fails that write's promise (`NIOSSHHandler.writeFromChildChannel`
+/// at 0.15.5).
 final class CloseOnErrorHandler: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundIn = Any
 
@@ -549,6 +555,67 @@ final class CloseOnErrorHandler: ChannelInboundHandler, RemovableChannelHandler 
         context.close(promise: nil)
     }
 }
+
+/// Ends the connection when the server starts a key exchange after the
+/// sign-in, by failing the host key check SwiftNIO SSH runs on every key
+/// exchange, before this side's NEWKEYS.
+///
+/// SwiftNIO SSH 0.15.5 refuses every channel message from the server's
+/// KEXINIT to this side's NEWKEYS and drops it without an error unless the
+/// write carried a promise (`SSHConnectionStateMachine.processOutboundMessage`
+/// and `NIOSSHHandler.writeFromChildChannel`). A tunnel's channels write
+/// with none, and SwiftNIO SSH sends its own window adjustments with none:
+/// channel data lost in the middle of a stream, and a peer whose window
+/// never reopens. Through a bastion with `RekeyLimit 1M`, 2 x 128 MiB
+/// echoed through two channels at once stalled on at least one channel in
+/// each of 9 runs, mostly after 8 to 17 MiB, and in two runs came back
+/// differing from what was sent, from offsets 2097152, 2422784 and 9992192
+/// on (`SSHRekeyDockerTests`). Reported upstream as
+/// https://github.com/apple/swift-nio-ssh/issues/250 (channel data) and
+/// https://github.com/apple/swift-nio-ssh/issues/256 (window
+/// adjustments); fixes proposed in
+/// https://github.com/apple/swift-nio-ssh/pull/253,
+/// https://github.com/apple/swift-nio-ssh/pull/273 and
+/// https://github.com/apple/swift-nio-ssh/pull/257, none merged.
+///
+/// Nothing a channel writes after the server's KEXINIT is sent before the
+/// key exchange ends, and failing the check ends it without NEWKEYS:
+/// `CloseOnErrorHandler` closes the connection on the error. The target
+/// therefore receives what was written before the key exchange, then the
+/// end of the connection, never a stream with a gap. The cost is the
+/// connection: every key exchange the server starts after the sign-in ends
+/// it, which with OpenSSH depends on the server's `RekeyLimit`
+/// (sshd_config(5)). Remove this class once a swift-nio-ssh release holds
+/// channel messages during a key exchange and re-sends refused window
+/// adjustments, and expect the whole echo from the in-process engine in
+/// `SSHRekeyDockerTests`.
+final class InitialKeyExchangeOnly: NIOSSHClientServerAuthenticationDelegate, Sendable {
+    private let validator: TOFUHostKeyValidator
+    private let afterSignIn = NIOLockedValueBox(false)
+
+    init(_ validator: TOFUHostKeyValidator) {
+        self.validator = validator
+    }
+
+    /// Called on the connection's event loop as the sign-in succeeds, so a
+    /// key exchange the server starts after it finds this set.
+    func signedIn() {
+        afterSignIn.withLockedValue { $0 = true }
+    }
+
+    func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
+        guard !afterSignIn.withLockedValue({ $0 }) else {
+            tunnelTrace("the server started a key exchange after the sign-in; ending the SSH connection")
+            validationCompletePromise.fail(KeyExchangeAfterSignInRefused())
+            return
+        }
+        validator.validateHostKey(hostKey: hostKey, validationCompletePromise: validationCompletePromise)
+    }
+}
+
+/// The server started a key exchange after the sign-in
+/// (`InitialKeyExchangeOnly`).
+struct KeyExchangeAfterSignInRefused: Error {}
 
 /// A signed-in SwiftNIO SSH connection, the last of a route's connections
 /// when it has jump hosts.
