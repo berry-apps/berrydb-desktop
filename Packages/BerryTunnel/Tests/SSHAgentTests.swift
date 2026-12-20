@@ -268,6 +268,37 @@ struct SSHAgentSignatureTests {
         try expectValidSignature(blob, of: data, by: key, algorithm: algorithm)
     }
 
+    /// The decoder admits RSA keys from 1024 bits, the floor OpenSSH also
+    /// enforces (`SSHPrivateKey.minimumRSAModulusBits`), and every key
+    /// fixture is 3072 bits. The agent signs at that floor and at 2048 and
+    /// 4096 bits, the common sizes, so a key the decoder admits does not
+    /// fail only once ssh asks for a signature.
+    @Test(arguments: [1024, 2048, 4096])
+    func anRSAKeyOfAnotherSizeThanTheFixturesSigns(bits: Int) throws {
+        let directory = NSTemporaryDirectory() + "berry-agent-rsa-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let path = directory + "/id_rsa"
+        _ = try LocalSSHServer.run(
+            "/usr/bin/ssh-keygen", ["-q", "-t", "rsa", "-b", String(bits), "-N", "", "-C", "test", "-f", path])
+        guard case .decoded(let key) = try SSHPrivateKey.prepare(
+            fileContents: try Data(contentsOf: URL(fileURLWithPath: path)), passphrase: nil),
+            case .rsa(let rsa) = key.material
+        else {
+            Issue.record("not a decoded RSA key")
+            return
+        }
+        #expect(rsa.modulus.count * 8 == bits)
+        let requests: [(flags: UInt32, algorithm: String)] = [
+            (SSHAgentSigner.rsaSHA512, "rsa-sha2-512"), (SSHAgentSigner.rsaSHA256, "rsa-sha2-256"),
+        ]
+        for (flags, algorithm) in requests {
+            let data = Array("data to sign \(bits) \(flags)".utf8)
+            let blob = try SSHAgentSigner.signature(of: data, with: key, flags: flags)
+            try expectValidSignature(blob, of: data, by: key, algorithm: algorithm)
+        }
+    }
+
     /// Flag 1 is reserved and 6 names two hashes at once; a key other than
     /// RSA takes no flags (draft-ietf-sshm-ssh-agent, "Signature flags").
     @Test(arguments: [("rsa", 1), ("rsa", 6), ("rsa", 8), ("ed25519", 2), ("ecdsa-p256", 4)])
