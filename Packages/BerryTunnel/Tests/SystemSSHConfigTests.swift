@@ -18,18 +18,27 @@ struct SystemSSHConfigTests {
         forwardSocketPath: String = "/tmp/bs-test/f",
         hostKeyCheck: SystemSSHConfig.HostKeyCheck = .firstUse,
         agentSocketPath: String = "/tmp/bs-test/a", publicKeyPath: String = "/tmp/bs-test/id.pub",
-        knownHostsPath: String = "/tmp/bs-test/known_hosts", tcpForwardPort: Int? = nil
+        knownHostsPath: String = "/tmp/bs-test/known_hosts", tcpForwardPort: Int? = nil,
+        jumps: [SystemSSHConfig.Jump] = []
     ) -> SystemSSHConfig {
         SystemSSHConfig(
             host: host, port: port, username: username, target: target, forwardSocketPath: forwardSocketPath,
             keepAlive: SSHKeepAlive(interval: .seconds(15), maxMissed: 3), hostKeyCheck: hostKeyCheck,
             agentSocketPath: agentSocketPath, publicKeyPath: publicKeyPath, knownHostsPath: knownHostsPath,
-            tcpForwardPort: tcpForwardPort)
+            tcpForwardPort: tcpForwardPort, jumps: jumps)
     }
 
-    /// `ssh -G -F <file> hop0`, as a map from each lower-case option name to
-    /// its values in order.
-    private func parsed(_ config: SystemSSHConfig) throws -> [String: [String]] {
+    private func jump(
+        host: String = "edge.example.com", port: Int = 22, username: String = "hop",
+        hostKeyCheck: SystemSSHConfig.HostKeyCheck = .firstUse, publicKeyPath: String = "/tmp/bs-test/id0.pub"
+    ) -> SystemSSHConfig.Jump {
+        SystemSSHConfig.Jump(
+            host: host, port: port, username: username, hostKeyCheck: hostKeyCheck, publicKeyPath: publicKeyPath)
+    }
+
+    /// `ssh -G -F <file> <alias>`, by default the SSH host's, as a map from
+    /// each lower-case option name to its values in order.
+    private func parsed(_ config: SystemSSHConfig, alias: String? = nil) throws -> [String: [String]] {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ssh-g-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -38,7 +47,7 @@ struct SystemSSHConfigTests {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        process.arguments = ["-G", "-F", file.path, SystemSSHConfig.alias]
+        process.arguments = ["-G", "-F", file.path, alias ?? config.alias]
         process.environment = ["PATH": "/usr/bin:/bin", "HOME": directory.path]
         let output = Pipe()
         let errors = Pipe()
@@ -171,6 +180,64 @@ struct SystemSSHConfigTests {
         #expect(throws: DriverError.self) { try config(agentSocketPath: path).render() }
         #expect(throws: DriverError.self) { try config(knownHostsPath: path).render() }
         #expect(throws: DriverError.self) { try config(forwardSocketPath: path).render() }
+    }
+
+    /// Each server of the route has its own block: its own host key alias
+    /// and key, the one before it as its `ProxyJump`, and the forwards only
+    /// on the SSH host's.
+    @Test func eachServerOfTheRouteHasItsOwnBlock() throws {
+        let route = config(
+            hostKeyCheck: .pinnedKey(Self.ed25519Key), publicKeyPath: "/tmp/bs-test/id2.pub",
+            jumps: [
+                jump(), jump(host: "10.0.0.2", port: 2200, username: "inner", publicKeyPath: "/tmp/bs-test/id1.pub"),
+            ])
+        #expect(route.alias == "hop2")
+
+        let first = try parsed(route, alias: "hop0")
+        #expect(first["hostname"] == ["edge.example.com"] && first["port"] == ["22"] && first["user"] == ["hop"])
+        #expect(first["hostkeyalias"] == ["hop0"])
+        #expect(first["proxyjump"] == nil)
+        #expect(first["identityfile"] == ["/tmp/bs-test/id0.pub"])
+        #expect(first["stricthostkeychecking"] == ["ask"])
+        #expect(first["localforward"] == nil)
+        #expect(first["exitonforwardfailure"] == ["no"])
+        #expect(first["passwordauthentication"] == ["no"])
+        #expect(first["forwardagent"] == ["no"])
+
+        let second = try parsed(route, alias: "hop1")
+        #expect(second["hostname"] == ["10.0.0.2"] && second["port"] == ["2200"] && second["user"] == ["inner"])
+        #expect(second["hostkeyalias"] == ["hop1"])
+        #expect(second["proxyjump"] == ["hop0"])
+        #expect(second["identityfile"] == ["/tmp/bs-test/id1.pub"])
+        #expect(second["localforward"] == nil)
+
+        let last = try parsed(route)
+        #expect(last["hostname"] == ["bastion.example.com"] && last["hostkeyalias"] == ["hop2"])
+        #expect(last["proxyjump"] == ["hop1"])
+        #expect(last["identityfile"] == ["/tmp/bs-test/id2.pub"])
+        #expect(last["stricthostkeychecking"] == ["true"])
+        #expect(last["localforward"] == ["/tmp/bs-test/f [db.internal]:5432"])
+    }
+
+    @Test func eachPinnedKeyIsListedUnderItsOwnAlias() {
+        let other = SSHHostPublicKey(wireBlob: Data(
+            SSHWire.string(Array("ssh-ed25519".utf8)) + SSHWire.string([UInt8](repeating: 8, count: 32))))!
+        let route = config(
+            hostKeyCheck: .pinnedKey(Self.ed25519Key),
+            jumps: [jump(hostKeyCheck: .pinnedKey(other)), jump(hostKeyCheck: .pinnedFingerprint("SHA256:abc"))])
+        #expect(route.knownHosts == "hop0 \(other.openSSHString)\nhop2 \(Self.ed25519Key.openSSHString)\n")
+    }
+
+    @Test(arguments: ["edge example", "edge\nProxyCommand sh", "-oProxyCommand=sh", "%h", ""])
+    func aJumpHostThatCouldChangeTheConfigurationIsRefused(host: String) {
+        #expect(throws: DriverError.self) { try config(jumps: [jump(host: host)]).render() }
+        #expect(throws: DriverError.self) { try config(jumps: [jump(username: host)]).render() }
+        #expect(throws: DriverError.self) { try config(jumps: [jump(publicKeyPath: "/tmp/" + host + "%d")]).render() }
+    }
+
+    @Test(arguments: [0, 65536])
+    func aJumpHostPortOutsideTheTCPRangeIsRefused(port: Int) {
+        #expect(throws: DriverError.self) { try config(jumps: [jump(port: port)]).render() }
     }
 
     @Test func theCheckFollowsWhatTheStorePins() {

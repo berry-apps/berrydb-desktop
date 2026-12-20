@@ -4,11 +4,14 @@ import Darwin
 // The helper BerryTunnel starts for a tunnel on the system SSH engine. Two
 // roles share the executable:
 //
-// - `supervise`: started by the app. It runs ssh-agent, loads the key the
+// - `supervise`: started by the app. It runs ssh-agent, loads the keys the
 //   app sends on standard input into it with ssh-add, runs ssh, ends the
 //   agent when the app reports ssh signed in, and ends what is left when
-//   the app goes away. ssh's standard error is this process's,
-//   which the app reads.
+//   the app goes away. ssh's standard error is this process's, which the
+//   app reads. Through jump hosts, ssh starts one more ssh for each of them
+//   (`ProxyJump`) by the bare name `ssh`, which the PATH set below resolves
+//   to /usr/bin/ssh. Each inherits ssh's environment, working folder,
+//   standard error and process group.
 // - the askpass program: started by ssh, with the prompt as its only
 //   argument and `BERRYDB_SSH_ROLE=askpass` in the environment the
 //   supervisor gave ssh.
@@ -44,13 +47,13 @@ private func writeString(_ descriptor: Int32, _ text: String) {
 
 private func runAskpass(environment: [String: String]) -> Never {
     let prompt = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
-    guard let alias = environment[AskpassEnvironment.alias] else { exit(1) }
-    let pin = environment[AskpassEnvironment.pin]
-    let (reply, presented) = Askpass.reply(to: prompt, alias: alias, pin: pin)
-    if let presented, let report = environment[AskpassEnvironment.report] {
+    guard let hosts = environment[AskpassEnvironment.hosts].flatMap(AskpassHost.decode) else { exit(1) }
+    let (reply, presented) = Askpass.reply(to: prompt, hosts: hosts)
+    if let presented, let folder = environment[AskpassEnvironment.report] {
+        let report = folder + "/" + Askpass.reportFileName(alias: presented.alias)
         let descriptor = open(report, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0o600)
         if descriptor >= 0 {
-            writeString(descriptor, presented + "\n")
+            writeString(descriptor, presented.fingerprint + "\n")
             close(descriptor)
         }
     }
@@ -116,9 +119,14 @@ private final class Supervisor {
         }
         guard watchExit(of: parent) else { exit(0) }
 
-        guard let key = readKey() else {
-            complain("the private key did not arrive")
-            exit(SupervisorExit.setupFailed)
+        var keys: [UnsafeMutableRawBufferPointer] = []
+        for _ in 0..<options.keyCount {
+            guard let key = readKey() else {
+                keys.forEach(wipe)
+                complain("the private key did not arrive")
+                exit(SupervisorExit.setupFailed)
+            }
+            keys.append(key)
         }
         var standardInput = kevent(
             ident: 0, filter: Int16(EVFILT_READ), flags: UInt16(EV_ADD), fflags: 0, data: 0, udata: nil)
@@ -126,7 +134,9 @@ private final class Supervisor {
 
         startSentinel()
         startAgent()
-        loadKey(key)
+        for (index, key) in keys.enumerated() {
+            loadKey(key, remaining: Array(keys[(index + 1)...]))
+        }
         startSSH()
 
         while true {
@@ -302,12 +312,15 @@ private final class Supervisor {
 
     /// ssh-add reads the key from a pipe (`ssh-add -`), never from a file;
     /// the key's own buffer is overwritten as soon as the pipe has it.
-    func loadKey(_ key: UnsafeMutableRawBufferPointer) {
+    /// `remaining` are the keys still to load, overwritten too should this
+    /// one fail and end the supervisor.
+    func loadKey(_ key: UnsafeMutableRawBufferPointer, remaining: [UnsafeMutableRawBufferPointer]) {
         let pipe: (read: Int32, write: Int32)
         do {
             pipe = try Spawn.pipe()
         } catch {
             wipe(key)
+            remaining.forEach(wipe)
             complain("\(error)")
             finish(status: SupervisorExit.setupFailed)
         }
@@ -328,6 +341,7 @@ private final class Supervisor {
             case .exited(let exited, let status) where exited == pid:
                 children.sshAdd = nil
                 guard written, status == 0 else {
+                    remaining.forEach(wipe)
                     complain("ssh-add could not load the key")
                     finish(status: SupervisorExit.setupFailed)
                 }
@@ -343,9 +357,8 @@ private final class Supervisor {
             environment["SSH_ASKPASS"] = executablePath()
             environment["SSH_ASKPASS_REQUIRE"] = "force"
             environment[AskpassEnvironment.role] = AskpassEnvironment.roleValue
-            environment[AskpassEnvironment.alias] = options.alias
-            environment[AskpassEnvironment.report] = askpass.reportPath
-            if let pin = askpass.pin { environment[AskpassEnvironment.pin] = pin }
+            environment[AskpassEnvironment.hosts] = AskpassHost.encode(askpass.hosts)
+            environment[AskpassEnvironment.report] = askpass.reportDirectory
         }
         let pid = start(
             options.sshPath, ["ssh", "-N", "-F", options.configPath, options.alias], environment: environment,

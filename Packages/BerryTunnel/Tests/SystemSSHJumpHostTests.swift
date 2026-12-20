@@ -1,0 +1,197 @@
+import BerryDriverKit
+import Foundation
+import Testing
+
+@testable import BerryTunnel
+
+/// The system SSH engine through a jump host: two sshd of this Mac, the
+/// first of which ssh reaches the second through (`ProxyJump`), and a
+/// target the second forwards to.
+@Suite("System SSH engine through jump hosts", .serialized)
+struct SystemSSHJumpHostTests {
+    private func engine(_ log: SystemSSHProcessLog) -> SystemSSHEngine {
+        SystemSSHEngine(supervisor: SystemSSHEngineTests.supervisor, processLog: log, readinessTimeout: .seconds(20))
+    }
+
+    private func log(_ server: LocalSSHServer) -> SystemSSHProcessLog {
+        SystemSSHProcessLog(fileURL: server.directory.appendingPathComponent("ssh-processes-\(UUID().uuidString)"))
+    }
+
+    private func key(_ type: String) throws -> SSHCredential {
+        guard case .decoded(let key) = try SSHPrivateKey.prepare(
+            fileContents: try OpenSSHKeyFixtures.unencrypted(type), passphrase: nil)
+        else { throw SSHKeyError.malformed }
+        return .privateKey(key)
+    }
+
+    private func open(
+        jump: LocalSSHServer, host: LocalSSHServer, target: Int, knownHosts: KnownHostsStore,
+        jumpCredential: SSHCredential? = nil, hostCredential: SSHCredential? = nil
+    ) async throws -> SSHTunnel {
+        try await SSHTunnel.open(
+            jumps: [try jump.hop(credential: jumpCredential, knownHosts: knownHosts)],
+            hop: try host.hop(credential: hostCredential, knownHosts: knownHosts), targetHost: "127.0.0.1",
+            targetPort: target, engine: engine(log(jump)))
+    }
+
+    private func failure(_ body: () async throws -> Void) async -> (any Error)? {
+        do {
+            try await body()
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    /// The processes `parent` started, by the call `ps` uses (libproc.h).
+    private func children(of parent: pid_t) -> [ProcessIdentity] {
+        var pids = [pid_t](repeating: 0, count: 64)
+        let count = pids.withUnsafeMutableBytes {
+            proc_listchildpids(parent, $0.baseAddress, Int32($0.count))
+        }
+        return pids.prefix(max(0, Int(count))).compactMap(ProcessIdentity.of(pid:))
+    }
+
+    @Test func theTargetIsReachedThroughTheJumpHostAndEachHostKeyIsRecorded() async throws {
+        let jump = try LocalSSHServer()
+        let host = try LocalSSHServer()
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+
+        let tunnel = try await open(jump: jump, host: host, target: target.port, knownHosts: store)
+        #expect(try await readGreeting(port: tunnel.localPort) == "target")
+        await tunnel.close()
+        #expect(store.storedFingerprint(host: "127.0.0.1", port: jump.port) == jump.hostKeyFingerprint)
+        #expect(store.storedFingerprint(host: "127.0.0.1", port: host.port) == host.hostKeyFingerprint)
+
+        // Both keys now pinned, ssh checks each strictly without asking.
+        let again = try await open(jump: jump, host: host, target: target.port, knownHosts: store)
+        #expect(try await readGreeting(port: again.localPort) == "target")
+        await again.close()
+        #expect(target.connections == 2)
+    }
+
+    /// The jump host refuses to forward anywhere, so the only way to the
+    /// SSH host is the route's own, and its failure names the jump host.
+    @Test func aJumpHostThatCannotReachTheNextServerIsNamed() async throws {
+        let jump = try LocalSSHServer(extraConfig: "PermitOpen none")
+        let host = try LocalSSHServer()
+        let error = await failure {
+            _ = try await open(jump: jump, host: host, target: host.port, knownHosts: makeIsolatedKnownHosts())
+        }
+        guard case DriverError.connectionFailed(let message)? = error as? DriverError else {
+            Issue.record("got \(String(describing: error))")
+            return
+        }
+        #expect(message == "SSH, jump host 1 (127.0.0.1:\(jump.port)): could not open a connection to "
+            + "SSH host (127.0.0.1:\(host.port))")
+    }
+
+    /// Each server keeps its own pin: a changed key on one is reported for
+    /// that server, by its host and port, whether its full key or only its
+    /// fingerprint is pinned.
+    @Test(arguments: [(0, false), (1, false), (0, true), (1, true)])
+    func aChangedKeyIsReportedForTheServerThatPresentedIt(index: Int, fingerprintOnly: Bool) async throws {
+        let jump = try LocalSSHServer()
+        let host = try LocalSSHServer()
+        let changed = index == 0 ? jump : host
+        let store = makeIsolatedKnownHosts()
+        let other = SSHHostPublicKey(wireBlob: Data(SSHWire.string(Array("ssh-ed25519".utf8))
+            + SSHWire.string([UInt8](repeating: 9, count: 32))))!
+        if fingerprintOnly {
+            _ = store.evaluate(host: "127.0.0.1", port: changed.port, fingerprint: other.fingerprint)
+        } else {
+            _ = store.evaluate(host: "127.0.0.1", port: changed.port, key: other)
+        }
+
+        let error = await failure {
+            _ = try await open(jump: jump, host: host, target: host.port, knownHosts: store)
+        }
+        guard case DriverError.sshHostKeyChanged(_, let port, let stored, let presented)? = error as? DriverError
+        else {
+            Issue.record("got \(String(describing: error))")
+            return
+        }
+        #expect(port == changed.port)
+        #expect(stored == other.fingerprint && presented == changed.hostKeyFingerprint)
+        #expect(store.storedFingerprint(host: "127.0.0.1", port: changed.port) == other.fingerprint)
+    }
+
+    @Test func eachServerSignsInWithItsOwnKey() async throws {
+        let jump = try LocalSSHServer()
+        let host = try LocalSSHServer()
+        let tunnel = try await open(
+            jump: jump, host: host, target: host.port, knownHosts: makeIsolatedKnownHosts(),
+            jumpCredential: try key("ed25519"), hostCredential: try key("rsa"))
+        #expect(try await readGreeting(port: tunnel.localPort).hasPrefix("SSH-2.0-OpenSSH"))
+        await tunnel.close()
+    }
+
+    /// A password would reach ssh only through another process, so a jump
+    /// host that signs in with one is refused, by name, before any starts.
+    @Test func aJumpHostWithAPasswordIsRefusedBeforeAnyProcessStarts() async throws {
+        let jump = try LocalSSHServer()
+        let host = try LocalSSHServer()
+        let processLog = log(jump)
+        let error = await failure {
+            _ = try await SSHTunnel.open(
+                jumps: [try jump.hop(credential: .password("secret"), knownHosts: makeIsolatedKnownHosts())],
+                hop: try host.hop(knownHosts: makeIsolatedKnownHosts()), targetHost: "127.0.0.1",
+                targetPort: host.port, engine: engine(processLog))
+        }
+        guard case DriverError.connectionFailed(let message)? = error as? DriverError else {
+            Issue.record("got \(String(describing: error))")
+            return
+        }
+        #expect(message == "SSH, jump host 1 (127.0.0.1:\(jump.port)): the system ssh engine signs in with a "
+            + "private key only")
+        #expect(!FileManager.default.fileExists(atPath: processLog.fileURL.path))
+    }
+
+    /// ssh starts the jump host's ssh itself, so the supervisor does not
+    /// report it; it must end with the ssh that started it.
+    @Test func closingEndsTheSSHOfTheJumpHostToo() async throws {
+        let jump = try LocalSSHServer()
+        let host = try LocalSSHServer()
+        let processLog = log(jump)
+        let tunnel = try await SSHTunnel.open(
+            jumps: [try jump.hop(knownHosts: makeIsolatedKnownHosts())],
+            hop: try host.hop(knownHosts: makeIsolatedKnownHosts()), targetHost: "127.0.0.1",
+            targetPort: host.port, engine: engine(processLog))
+        let ssh = try #require(processLog.entries().map(\.process).first { $0.path.hasSuffix("/ssh") })
+        let proxies = children(of: ssh.pid)
+        #expect(proxies.map { ($0.path as NSString).lastPathComponent } == ["ssh"])
+
+        await tunnel.close()
+        for _ in 0..<250 where proxies.contains(where: \.isRunning) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(proxies.allSatisfy { !$0.isRunning })
+    }
+
+    /// The supervisor killed outright cannot end ssh's children. The jump
+    /// host's ssh is in the process group of the supervisor's children,
+    /// which the kernel hangs up when the supervisor's exit orphans it.
+    @Test func aKilledSupervisorLeavesNoSSHOfTheJumpHostBehind() async throws {
+        let jump = try LocalSSHServer()
+        let host = try LocalSSHServer()
+        let processLog = log(jump)
+        let tunnel = try await SSHTunnel.open(
+            jumps: [try jump.hop(knownHosts: makeIsolatedKnownHosts())],
+            hop: try host.hop(knownHosts: makeIsolatedKnownHosts()), targetHost: "127.0.0.1",
+            targetPort: host.port, engine: engine(processLog))
+        let processes = processLog.entries().map(\.process)
+        let ssh = try #require(processes.first { $0.path.hasSuffix("/ssh") })
+        let supervisor = try #require(processes.first { $0.path.hasSuffix("/berrydb-ssh-supervisor") })
+        let proxies = children(of: ssh.pid)
+        #expect(proxies.count == 1)
+        #expect(proxies.allSatisfy { getpgid($0.pid) == getpgid(ssh.pid) })
+
+        kill(supervisor.pid, SIGKILL)
+        for _ in 0..<250 where proxies.contains(where: \.isRunning) || tunnel.transport.isConnected {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(proxies.allSatisfy { !$0.isRunning })
+        await tunnel.close()
+    }
+}

@@ -19,7 +19,8 @@ struct SupervisorLifecycleTests {
         var socket: String { directory.appendingPathComponent("a").path }
         var config: String { directory.appendingPathComponent("config").path }
         var recorded: URL { directory.appendingPathComponent("ssh.log") }
-        var report: String { directory.appendingPathComponent("presented").path }
+        var reportDirectory: String { directory.path }
+        var report: String { directory.appendingPathComponent(Askpass.reportFileName(alias: "hop0")).path }
         let privateKey: Data
         let publicKey: String
 
@@ -52,10 +53,22 @@ struct SupervisorLifecycleTests {
             return path
         }
 
-        func options(ssh: String, askpass: SupervisorOptions.AskpassOptions? = nil) -> SupervisorOptions {
+        func options(
+            ssh: String, keyCount: Int = 1, askpass: SupervisorOptions.AskpassOptions? = nil
+        ) -> SupervisorOptions {
             SupervisorOptions(
-                sshPath: ssh, configPath: config, alias: "hop0", agentSocketPath: socket, keyLifetimeSeconds: 30,
-                askpass: askpass)
+                sshPath: ssh, configPath: config, alias: "hop0", keyCount: keyCount, agentSocketPath: socket,
+                keyLifetimeSeconds: 30, askpass: askpass)
+        }
+
+        /// Another fresh ed25519 key, private and public halves.
+        func anotherKey(_ name: String) throws -> (privateKey: Data, publicKey: String) {
+            let keyPath = directory.appendingPathComponent(name).path
+            try run("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", name, "-f", keyPath])
+            defer { try? FileManager.default.removeItem(atPath: keyPath) }
+            let publicKey = try String(contentsOfFile: keyPath + ".pub", encoding: .utf8)
+                .split(separator: " ").prefix(2).joined(separator: " ")
+            return (try Data(contentsOf: URL(fileURLWithPath: keyPath)), publicKey)
         }
 
         func waitForRecordedSSH() throws -> [String] {
@@ -117,12 +130,40 @@ struct SupervisorLifecycleTests {
         "BERRYDB_TEST_APP_ONLY": "1",
     ]
 
-    private func start(_ sandbox: Sandbox, ssh: String, askpass: SupervisorOptions.AskpassOptions? = nil) throws
-        -> Running
-    {
+    private func start(
+        _ sandbox: Sandbox, ssh: String, keyCount: Int = 1, askpass: SupervisorOptions.AskpassOptions? = nil
+    ) throws -> Running {
         try Running(
-            Self.binary, arguments: sandbox.options(ssh: ssh, askpass: askpass).arguments,
+            Self.binary, arguments: sandbox.options(ssh: ssh, keyCount: keyCount, askpass: askpass).arguments,
             environment: Self.appEnvironment)
+    }
+
+    /// Through jump hosts every server of the route signs in with its own
+    /// key, all of them held by the one agent until ssh is ready.
+    @Test func everyKeyOfTheRouteReachesTheAgent() throws {
+        let sandbox = try Sandbox()
+        let second = try sandbox.anotherKey("second")
+        let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"), keyCount: 2)
+        supervisor.send(key: sandbox.privateKey)
+        supervisor.send(key: second.privateKey)
+        _ = try supervisor.reported()
+        _ = try sandbox.waitForRecordedSSH()
+
+        let listed = try run("/usr/bin/ssh-add", ["-L"], environment: ["SSH_AUTH_SOCK": sandbox.socket])
+            .split(separator: "\n").map { $0.split(separator: " ").prefix(2).joined(separator: " ") }
+        #expect(listed == [sandbox.publicKey, second.publicKey])
+        try supervisor.input.fileHandleForWriting.close()
+        #expect(try supervisor.waitForExit() == 0)
+    }
+
+    @Test func aMissingSecondKeyStartsNothing() throws {
+        let sandbox = try Sandbox()
+        let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"), keyCount: 2)
+        supervisor.send(key: sandbox.privateKey)
+        try supervisor.input.fileHandleForWriting.close()
+        #expect(try supervisor.waitForExit() == SupervisorExit.setupFailed)
+        #expect(supervisor.stdout.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: sandbox.recorded.path))
     }
 
     @Test func theKeyReachesTheAgentAndSSHGetsAConfigAndACleanEnvironment() throws {
@@ -177,7 +218,9 @@ struct SupervisorLifecycleTests {
         let sandbox = try Sandbox()
         let supervisor = try start(
             sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"),
-            askpass: .init(pin: "SHA256:pin", reportPath: sandbox.report))
+            askpass: .init(
+                hosts: [AskpassHost(alias: "hop0", pin: AskpassTests.pinned), AskpassHost(alias: "hop1")],
+                reportDirectory: sandbox.reportDirectory))
         supervisor.send(key: sandbox.privateKey)
         _ = try supervisor.reported()
 
@@ -185,9 +228,8 @@ struct SupervisorLifecycleTests {
         #expect(recorded.contains("SSH_ASKPASS=\(Self.binary.resolvingSymlinksInPath().path)"))
         #expect(recorded.contains("SSH_ASKPASS_REQUIRE=force"))
         #expect(recorded.contains("\(AskpassEnvironment.role)=\(AskpassEnvironment.roleValue)"))
-        #expect(recorded.contains("\(AskpassEnvironment.alias)=hop0"))
-        #expect(recorded.contains("\(AskpassEnvironment.pin)=SHA256:pin"))
-        #expect(recorded.contains("\(AskpassEnvironment.report)=\(sandbox.report)"))
+        #expect(recorded.contains("\(AskpassEnvironment.hosts)=hop0=\(AskpassTests.pinned),hop1"))
+        #expect(recorded.contains("\(AskpassEnvironment.report)=\(sandbox.reportDirectory)"))
         try supervisor.input.fileHandleForWriting.close()
         _ = try supervisor.waitForExit()
     }
@@ -324,11 +366,11 @@ struct SupervisorLifecycleTests {
     // MARK: Askpass role
 
     private func askpass(_ prompt: String, pin: String?, report: String) throws -> (status: Int32, output: String) {
-        var environment = [
-            AskpassEnvironment.role: AskpassEnvironment.roleValue, AskpassEnvironment.alias: "hop0",
+        let environment = [
+            AskpassEnvironment.role: AskpassEnvironment.roleValue,
+            AskpassEnvironment.hosts: AskpassHost.encode([AskpassHost(alias: "hop0", pin: pin)]),
             AskpassEnvironment.report: report,
         ]
-        if let pin { environment[AskpassEnvironment.pin] = pin }
         let process = Process()
         process.executableURL = Self.binary
         process.arguments = [prompt]
@@ -350,15 +392,15 @@ struct SupervisorLifecycleTests {
 
     @Test func asAskpassItAnswersWithThePinAndRecordsWhatSSHShowed() throws {
         let sandbox = try Sandbox()
-        let result = try askpass(Self.question, pin: "SHA256:pinned", report: sandbox.report)
+        let result = try askpass(Self.question, pin: AskpassTests.pinned, report: sandbox.reportDirectory)
         #expect(result.status == 0)
-        #expect(result.output == "SHA256:pinned\n")
+        #expect(result.output == AskpassTests.pinned + "\n")
         #expect(try String(contentsOfFile: sandbox.report, encoding: .utf8) == Self.presented + "\n")
     }
 
     @Test func asAskpassItRefusesASecretPrompt() throws {
         let sandbox = try Sandbox()
-        let result = try askpass("Enter passphrase for key '/tmp/id': ", pin: nil, report: sandbox.report)
+        let result = try askpass("Enter passphrase for key '/tmp/id': ", pin: nil, report: sandbox.reportDirectory)
         #expect(result.status == 1)
         #expect(result.output.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: sandbox.report))
@@ -368,12 +410,15 @@ struct SupervisorLifecycleTests {
 @Suite("SSH supervisor options")
 struct SupervisorOptionsTests {
     @Test(arguments: [
-        nil, SupervisorOptions.AskpassOptions(pin: nil, reportPath: "/r"),
-        SupervisorOptions.AskpassOptions(pin: "SHA256:x", reportPath: "/r"),
+        nil, SupervisorOptions.AskpassOptions(hosts: [AskpassHost(alias: "hop0")], reportDirectory: "/r"),
+        SupervisorOptions.AskpassOptions(
+            hosts: [AskpassHost(alias: "hop0", pin: AskpassTests.pinned), AskpassHost(alias: "hop1")],
+            reportDirectory: "/r"),
     ])
     func argumentsRoundTrip(askpass: SupervisorOptions.AskpassOptions?) {
         let options = SupervisorOptions(
-            configPath: "/c", alias: "hop0", agentSocketPath: "/a", keyLifetimeSeconds: 120, askpass: askpass)
+            configPath: "/c", alias: "hop1", keyCount: 2, agentSocketPath: "/a", keyLifetimeSeconds: 120,
+            askpass: askpass)
         #expect(SupervisorOptions(arguments: options.arguments) == options)
     }
 
@@ -384,7 +429,10 @@ struct SupervisorOptionsTests {
         #expect(SupervisorOptions(arguments: []) == nil)
         #expect(SupervisorOptions(arguments: ["run"] + valid.dropFirst()) == nil)
         #expect(SupervisorOptions(arguments: valid + ["--extra", "1"]) == nil)
-        #expect(SupervisorOptions(arguments: valid + ["--askpass-pin", "SHA256:x"]) == nil)
+        #expect(SupervisorOptions(arguments: valid + ["--askpass-hosts", "hop0"]) == nil)
+        #expect(SupervisorOptions(arguments: valid + ["--askpass-report", "/r", "--askpass-hosts", "../x"]) == nil)
+        #expect(SupervisorOptions(arguments: valid.map { $0 == "1" ? "0" : $0 }) == nil)
+        #expect(SupervisorOptions(arguments: valid.map { $0 == "1" ? "17" : $0 }) == nil)
         #expect(SupervisorOptions(arguments: Array(valid.dropLast())) == nil)
         #expect(SupervisorOptions(arguments: valid.map { $0 == "120" ? "0" : $0 }) == nil)
     }

@@ -13,12 +13,15 @@ import NIOPosix
 ///
 /// ssh runs under `berrydb-ssh-supervisor`, a helper in the app bundle that
 /// the app starts in a session of its own: it starts ssh-agent, loads the
-/// key into it, runs ssh, and ends both when the app goes away. The key is
-/// decrypted in this process by the in-house decoder, and only the
+/// keys into it, runs ssh, and ends both when the app goes away. Each key
+/// is decrypted in this process by the in-house decoder, and only the
 /// decrypted key leaves it, on the supervisor's standard input and from
 /// there through a pipe into ssh-agent; its passphrase never does. ssh
-/// reads the key from the agent, so no private key is written to disk,
+/// reads the keys from the agent, so no private key is written to disk,
 /// and the agent ends as soon as ssh has signed in.
+///
+/// Through jump hosts every server of the route signs in with a key of its
+/// own, and ssh reaches each through the one before (`ProxyJump`).
 ///
 /// ssh forwards one Unix domain socket, in a folder only this user can
 /// enter, to the target (`LocalForward`). Each channel the tunnel opens is
@@ -54,14 +57,19 @@ struct SystemSSHEngine: SSHTransportEngine {
     func connect(
         through jumps: [SSHHop], to hop: SSHHop, forwardingTo target: SSHForwardTarget
     ) async throws -> any SSHTransport {
-        guard jumps.isEmpty else {
-            throw DriverError.connectionFailed("SSH: the system ssh does not connect through jump hosts yet")
-        }
+        let route = jumps + [hop]
         // A password would have to reach ssh through its askpass program,
         // another process, which a secret never does.
-        guard case .privateKey(let key) = hop.credential else {
-            throw DriverError.connectionFailed("SSH: the system ssh engine signs in with a private key only")
+        var keys: [SSHPrivateKey] = []
+        for (index, server) in route.enumerated() {
+            guard case .privateKey(let key) = server.credential else {
+                throw SSHRoute.naming(
+                    DriverError.connectionFailed("SSH: the system ssh engine signs in with a private key only"),
+                    label: SSHRoute.label(index: index, count: route.count, hop: server))
+            }
+            keys.append(key)
         }
+        let checks = route.map { SystemSSHConfig.HostKeyCheck.from($0.knownHosts, host: $0.host, port: $0.port) }
         let directory = try SSHTunnel.makeSocketDirectory(in: socketBase, prefix: "bs-")
         do {
             let files = SystemSSHFiles(directory: directory)
@@ -73,31 +81,50 @@ struct SystemSSHEngine: SSHTransportEngine {
             // target through a port on 127.0.0.1 instead, as every tunnel's
             // own local listener already is.
             let tcpPort = files.forwardSocketFits ? nil : try Self.freeLoopbackPort()
-            let check = SystemSSHConfig.HostKeyCheck.from(hop.knownHosts, host: hop.host, port: hop.port)
             let config = SystemSSHConfig(
                 host: hop.host, port: hop.port, username: hop.username, target: target,
                 forwardSocketPath: SystemSSHFiles.forwardSocketName, keepAlive: hop.keepAlive ?? .standard,
-                hostKeyCheck: check, agentSocketPath: SystemSSHFiles.agentSocketName, publicKeyPath: files.publicKey,
-                knownHostsPath: files.knownHosts, tcpForwardPort: tcpPort)
+                hostKeyCheck: checks[jumps.count], agentSocketPath: SystemSSHFiles.agentSocketName,
+                publicKeyPath: files.publicKey(at: jumps.count), knownHostsPath: files.knownHosts,
+                tcpForwardPort: tcpPort,
+                jumps: jumps.enumerated().map { index, jump in
+                    SystemSSHConfig.Jump(
+                        host: jump.host, port: jump.port, username: jump.username, hostKeyCheck: checks[index],
+                        publicKeyPath: files.publicKey(at: index))
+                })
             try files.write(config.render(), to: files.config)
             try files.write(config.knownHosts, to: files.knownHosts)
-            try files.write("\(key.keyType) \(Data(key.publicKeyBlob).base64EncodedString())\n", to: files.publicKey)
+            for (index, key) in keys.enumerated() {
+                try files.write(
+                    "\(key.keyType) \(Data(key.publicKeyBlob).base64EncodedString())\n", to: files.publicKey(at: index))
+            }
 
+            let asked = checks.indices.filter { checks[$0].asks }.map { index in
+                AskpassHost(alias: SystemSSHConfig.alias(index), pin: checks[index].pinnedFingerprint)
+            }
             let options = SupervisorOptions(
-                configPath: files.config, alias: SystemSSHConfig.alias, agentSocketPath: SystemSSHFiles.agentSocketName,
-                keyLifetimeSeconds: Self.keyLifetimeSeconds,
-                askpass: check.asks ? .init(pin: check.pinnedFingerprint, reportPath: files.presented) : nil)
+                configPath: SystemSSHFiles.configName, alias: config.alias, keyCount: keys.count,
+                agentSocketPath: SystemSSHFiles.agentSocketName, keyLifetimeSeconds: Self.keyLifetimeSeconds,
+                askpass: asked.isEmpty ? nil : .init(hosts: asked, reportDirectory: directory))
             let process = try SupervisorProcess.start(supervisor, options: options, log: processLog, directory: directory)
-            let keyFile = OpenSSHKeyEncoding.privateKeyPEM(key)
-            process.send(key: keyFile)
+            for key in keys {
+                process.send(key: OpenSSHKeyEncoding.privateKeyPEM(key))
+            }
 
             do {
                 try await process.waitUntilListening(onSocket: files.forwardSocket, timeout: readinessTimeout)
                 process.sendReady()
-                if check.asks { try Self.recordHostKey(files: files, hop: hop) }
+                for index in route.indices where checks[index].asks {
+                    do {
+                        try Self.recordHostKey(files: files, alias: SystemSSHConfig.alias(index), hop: route[index])
+                    } catch {
+                        throw SSHRoute.naming(
+                            error, label: SSHRoute.label(index: index, count: route.count, hop: route[index]))
+                    }
+                }
             } catch {
                 await process.stop()
-                throw Self.connectError(error, process: process, hop: hop, check: check, files: files)
+                throw Self.connectError(error, process: process, route: route, files: files)
             }
             let endpoint: SystemSSHTransport.Endpoint = tcpPort.map { .loopback(port: $0) } ?? .socket(files.forwardSocket)
             return SystemSSHTransport(process: process, endpoint: endpoint, directory: directory)
@@ -127,18 +154,20 @@ struct SystemSSHEngine: SSHTransportEngine {
         return Int(UInt16(bigEndian: address.sin_port))
     }
 
-    /// Records in the store the key ssh accepted after asking. ssh writes it
-    /// to the known_hosts file under the alias (observed with OpenSSH
-    /// 10.6p1: "Permanently added 'hop0' (RSA) to the list of known
-    /// hosts"). On first use this is the trust-on-first-use record; for a
-    /// fingerprint-only pin it adds the full key, which hashes to the pin,
-    /// since ssh accepted the pin as its answer. A key that another
-    /// connection pinned differently in the meantime is refused.
-    static func recordHostKey(files: SystemSSHFiles, hop: SSHHop) throws {
+    /// Records in the store the key ssh accepted for `alias` after asking.
+    /// ssh writes it to the known_hosts file under the alias (observed with
+    /// OpenSSH 10.6p1: "Permanently added 'hop0' (RSA) to the list of known
+    /// hosts"); the ssh of a jump host writes its own server's key to the
+    /// same file under that server's alias. On first use this is the
+    /// trust-on-first-use record; for a fingerprint-only pin it adds the
+    /// full key, which hashes to the pin, since ssh accepted the pin as its
+    /// answer. A key that another connection pinned differently in the
+    /// meantime is refused.
+    static func recordHostKey(files: SystemSSHFiles, alias: String, hop: SSHHop) throws {
         let text = (try? String(contentsOfFile: files.knownHosts, encoding: .utf8)) ?? ""
         let keys = text.split(separator: "\n").compactMap { line -> SSHHostPublicKey? in
             let fields = line.split(separator: " ")
-            guard fields.count >= 3, fields[0] == SystemSSHConfig.alias,
+            guard fields.count >= 3, fields[0] == alias,
                   let blob = Data(base64Encoded: String(fields[2])), let key = SSHHostPublicKey(wireBlob: blob),
                   key.algorithm == fields[1]
             else { return nil }
@@ -154,19 +183,23 @@ struct SystemSSHEngine: SSHTransportEngine {
     }
 
     static func connectError(
-        _ error: any Error, process: SupervisorProcess, hop: SSHHop, check: SystemSSHConfig.HostKeyCheck,
-        files: SystemSSHFiles
+        _ error: any Error, process: SupervisorProcess, route: [SSHHop], files: SystemSSHFiles
     ) -> any Error {
         if case SupervisorProcess.Failure.timedOut = error {
             let detail = process.standardError.split(whereSeparator: \.isNewline).last.map { ": \($0)" } ?? ""
             return DriverError.connectionFailed("SSH: ssh did not open the tunnel in time\(detail)")
         }
         guard case SupervisorProcess.Failure.exited(let status) = error else { return error }
-        let reported = (try? String(contentsOfFile: files.presented, encoding: .utf8))?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return SystemSSHError.driverError(
-            status: status, stderr: process.standardError, host: hop.host, port: hop.port,
-            stored: hop.knownHosts.storedFingerprint(host: hop.host, port: hop.port), askpassPresented: reported)
+        let servers = route.enumerated().map { index, hop in
+            let alias = SystemSSHConfig.alias(index)
+            let reported = (try? String(contentsOfFile: files.presented(alias: alias), encoding: .utf8))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return SystemSSHError.Server(
+                alias: alias, host: hop.host, port: hop.port, username: hop.username,
+                label: SSHRoute.label(index: index, count: route.count, hop: hop),
+                stored: hop.knownHosts.storedFingerprint(host: hop.host, port: hop.port), askpassPresented: reported)
+        }
+        return SystemSSHError.driverError(status: status, stderr: process.standardError, route: servers)
     }
 }
 
@@ -184,8 +217,8 @@ extension SystemSSHConfig.HostKeyCheck {
 }
 
 /// The files of one connection, in a folder only this user can enter.
-/// None holds a secret: the configuration, the server's public host key,
-/// the user's public key and the two sockets.
+/// None holds a secret: the configuration, the servers' public host keys,
+/// the user's public keys and the two sockets.
 struct SystemSSHFiles {
     let directory: String
 
@@ -196,10 +229,22 @@ struct SystemSSHFiles {
     static let agentSocketName = "./a"
     static let forwardSocketName = "./f"
     var config: String { path("config") }
+    /// The configuration as ssh is given it, relative to this folder. ssh
+    /// turns `ProxyJump` into a `ProxyCommand` that passes `-F <path>` on,
+    /// unquoted, to the ssh it starts for each jump host, and expands the
+    /// `%` tokens of that command, the path included. Observed with OpenSSH
+    /// 10.6p1 and `ssh -v`: a path with `%h` in it reached the jump host's
+    /// ssh as "exec ssh -F <path with %h replaced by the host> -W
+    /// '[127.0.0.1]:42202' hop0". A full path with a space or a `%` in it
+    /// would therefore name another file.
+    static let configName = "./config"
     var knownHosts: String { path("known_hosts") }
-    var publicKey: String { path("id.pub") }
-    /// The fingerprint ssh showed, written by the askpass program.
-    var presented: String { path("presented") }
+    /// The public half of the key the server at `index` of the route signs
+    /// in with.
+    func publicKey(at index: Int) -> String { path("id\(index).pub") }
+    /// The fingerprint ssh showed for the server known as `alias`, written
+    /// by the askpass program.
+    func presented(alias: String) -> String { path(Askpass.reportFileName(alias: alias)) }
 
     /// `sun_path` holds 104 bytes on macOS (sys/un.h), the terminating zero
     /// included.
@@ -564,25 +609,86 @@ final class SystemSSHTransport: SSHTransport {
 /// The `DriverError` for a supervisor that exited before ssh was ready,
 /// read from its exit status and ssh's standard error.
 enum SystemSSHError {
-    /// `askpassPresented` is the fingerprint the askpass program saw, for
-    /// a host checked by fingerprint, where ssh itself prints none.
-    static func driverError(
-        status: Int32, stderr: String, host: String, port: Int, stored: String?, askpassPresented: String?
-    ) -> DriverError {
+    /// A server of the route, as ssh's errors name it.
+    struct Server {
+        /// Its `Host` block's alias, which ssh's changed-key warning names.
+        let alias: String
+        let host: String
+        let port: Int
+        let username: String
+        /// "jump host 1 (edge:22)", nil when the route has one server.
+        let label: String?
+        /// The fingerprint the store pins for it.
+        let stored: String?
+        /// The fingerprint the askpass program saw for it, for a server
+        /// checked by fingerprint, where ssh itself prints none.
+        let askpassPresented: String?
+    }
+
+    static func driverError(status: Int32, stderr: String, route: [Server]) -> DriverError {
         if stderr.contains("Host key verification failed.") {
-            if let stored, let presented = presentedFingerprint(in: stderr) ?? askpassPresented, presented != stored {
-                return .sshHostKeyChanged(host: host, port: port, stored: stored, presented: presented)
-            }
-            return .connectionFailed("SSH: host key verification failed for \(host):\(port)")
+            return hostKeyError(stderr: stderr, route: route)
         }
         let prefix = SystemSSHEngine.executableName + ": "
         let lines = stderr.split(whereSeparator: \.isNewline)
             .map { $0.hasPrefix(prefix) ? $0.dropFirst(prefix.count) : $0 }
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        if let last = lines.last { return .connectionFailed("SSH: \(last)") }
-        let exit = status & 0x7f == 0 ? "status \((status >> 8) & 0xff)" : "signal \(status & 0x7f)"
-        return .connectionFailed("SSH: ssh exited with \(exit)")
+        guard let last = lines.last else {
+            let exit = status & 0x7f == 0 ? "status \((status >> 8) & 0xff)" : "signal \(status & 0x7f)"
+            return .connectionFailed("SSH: ssh exited with \(exit)")
+        }
+        if last == "stdio forwarding failed", route.count > 1 {
+            // The ssh of a jump host could not reach the next server
+            // (`ssh -W`). OpenSSH 10.6p1 prints only this line at
+            // `LogLevel ERROR`, so the jump host is known only when there
+            // is one.
+            guard route.count == 2, let jump = route.first?.label, let next = route.last?.label else {
+                return .connectionFailed("SSH: a jump host could not open a connection to the next server")
+            }
+            return .connectionFailed("SSH, \(jump): could not open a connection to \(next)")
+        }
+        // ssh names the server it could not reach or sign in to by its host
+        // name, its port and its user ("ssh: connect to host 10.0.0.2 port
+        // 22: Connection refused", "berry@10.0.0.2: Permission denied
+        // (publickey)."). The server is named when only one matches.
+        let matching = route.filter { server in
+            last.contains("host \(server.host) port \(server.port):") || last.contains("hostname \(server.host):")
+                || (!server.username.isEmpty && last.hasPrefix("\(server.username)@\(server.host): "))
+        }
+        guard matching.count == 1, let label = matching[0].label else { return .connectionFailed("SSH: \(last)") }
+        return .connectionFailed("SSH, \(label): \(last)")
+    }
+
+    /// The server whose key ssh refused: the one its changed-key warning
+    /// names ("Host key for hop1 has changed", OpenSSH 10.6p1), else the
+    /// one checked by fingerprint whose askpass program saw another key.
+    private static func hostKeyError(stderr: String, route: [Server]) -> DriverError {
+        let named = changedAlias(in: stderr).flatMap { alias in route.first { $0.alias == alias } }
+        let refusedPin = route.first { server in
+            server.stored != nil && server.askpassPresented != nil && server.askpassPresented != server.stored
+        }
+        guard let server = named ?? refusedPin ?? (route.count == 1 ? route.first : nil) else {
+            return .connectionFailed("SSH: host key verification failed")
+        }
+        let presented = (named != nil || route.count == 1 ? presentedFingerprint(in: stderr) : nil)
+            ?? server.askpassPresented
+        if let stored = server.stored, let presented, presented != stored {
+            return .sshHostKeyChanged(host: server.host, port: server.port, stored: stored, presented: presented)
+        }
+        return .connectionFailed("SSH: host key verification failed for \(server.host):\(server.port)")
+    }
+
+    /// The alias in "Host key for hop1 has changed and you have requested
+    /// strict checking." (OpenSSH 10.6p1, `check_host_key()` in
+    /// sshconnect.c).
+    static func changedAlias(in stderr: String) -> String? {
+        for line in stderr.split(whereSeparator: \.isNewline) where line.hasPrefix("Host key for ") {
+            let rest = line.dropFirst("Host key for ".count)
+            guard let end = rest.range(of: " has changed") else { continue }
+            return String(rest[..<end.lowerBound])
+        }
+        return nil
     }
 
     /// The fingerprint in ssh's changed-key warning, which ends with "The

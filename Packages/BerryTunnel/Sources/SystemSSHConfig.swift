@@ -14,11 +14,33 @@ import Foundation
 /// path option (`ssh -G` of OpenSSH 10.6 turns `User "a%hb${HOME}"` into the
 /// host name and the home folder). Nothing user-controlled reaches ssh's
 /// command line: it gets `-F <file>` and the host alias only.
+///
+/// Each server of the route has a `Host` block of its own: the jump hosts
+/// in order, then the SSH host. Each block after the first reaches its
+/// server through the one before with `ProxyJump`, so ssh runs one ssh
+/// per jump host (`ssh -W`), each with the same `-F` file and its own
+/// block's settings.
 struct SystemSSHConfig: Equatable {
-    /// The name the connection's only `Host` block is known by. It is also
-    /// the `HostKeyAlias`, so ssh looks the host key up under this name in
-    /// the known_hosts file below, and nowhere else.
-    static let alias = "hop0"
+    /// The name the `Host` block of the server at `index` of the route is
+    /// known by. It is also the block's `HostKeyAlias`, so ssh looks that
+    /// server's host key up under this name in the known_hosts file below,
+    /// and nowhere else.
+    static func alias(_ index: Int) -> String {
+        "hop\(index)"
+    }
+
+    /// The alias of the SSH host, the one ssh is asked to connect to.
+    var alias: String { Self.alias(jumps.count) }
+
+    /// A server the route passes through before `host`, signed in to with
+    /// the agent's key whose public half is at `publicKeyPath`.
+    struct Jump: Equatable {
+        let host: String
+        let port: Int
+        let username: String
+        let hostKeyCheck: HostKeyCheck
+        let publicKeyPath: String
+    }
 
     /// How ssh checks the server's host key, chosen from what
     /// `KnownHostsStore` holds for the hop.
@@ -78,15 +100,17 @@ struct SystemSSHConfig: Equatable {
     /// -G` of OpenSSH 10.6 prints in the order of this file, so the socket
     /// existing means this port listens too.
     var tcpForwardPort: Int? = nil
+    /// The servers before `host`, in the order the route reaches them.
+    var jumps: [Jump] = []
+
+    /// The host key checks of the route's servers, in order.
+    var hostKeyChecks: [HostKeyCheck] { jumps.map(\.hostKeyCheck) + [hostKeyCheck] }
 
     /// The configuration file. Throws `DriverError.connectionFailed` naming
     /// the first value that cannot be written safely.
     func render() throws -> String {
-        let hostName = try Self.hostName(host)
-        let user = try Self.username(username)
         let target = try Self.forwardTarget(target)
         let listen = try Self.socket(forwardSocketPath)
-        guard (1...65535).contains(port) else { throw Self.refused("the SSH port \(port)") }
         if let tcpForwardPort, !(1...65535).contains(tcpForwardPort) {
             throw Self.refused("the forwarding port \(tcpForwardPort)")
         }
@@ -94,14 +118,43 @@ struct SystemSSHConfig: Equatable {
         guard interval >= 1, keepAlive.maxMissed >= 1 else {
             throw Self.refused("a keepalive of \(keepAlive.interval) with \(keepAlive.maxMissed) missed replies")
         }
-        let asks = hostKeyCheck.asks
+        var blocks: [[String]] = []
+        for (index, jump) in jumps.enumerated() {
+            blocks.append(try block(
+                index: index, host: jump.host, port: jump.port, username: jump.username,
+                hostKeyCheck: jump.hostKeyCheck, publicKeyPath: jump.publicKeyPath, interval: interval))
+        }
         let tcpForward = tcpForwardPort.map { ["  LocalForward \"127.0.0.1:\($0)\" \(target)"] } ?? []
-        let lines = [
-            "Host \(Self.alias)",
+        blocks.append(try block(
+            index: jumps.count, host: host, port: port, username: username, hostKeyCheck: hostKeyCheck,
+            publicKeyPath: publicKeyPath, interval: interval
+        ) + [
+            "  ExitOnForwardFailure yes",
+            "  StreamLocalBindUnlink yes",
+            "  StreamLocalBindMask 0177",
+        ] + tcpForward + [
+            "  LocalForward \(listen) \(target)",
+        ])
+        return blocks.map { $0.joined(separator: "\n") + "\n" }.joined()
+    }
+
+    /// The `Host` block of the server at `index` of the route.
+    private func block(
+        index: Int, host: String, port: Int, username: String, hostKeyCheck: HostKeyCheck, publicKeyPath: String,
+        interval: Int64
+    ) throws -> [String] {
+        let hostName = try Self.hostName(host)
+        let user = try Self.username(username)
+        guard (1...65535).contains(port) else { throw Self.refused("the SSH port \(port)") }
+        let asks = hostKeyCheck.asks
+        let proxyJump = index > 0 ? ["  ProxyJump \(Self.alias(index - 1))"] : []
+        return [
+            "Host \(Self.alias(index))",
             "  HostName \(hostName)",
             "  Port \(port)",
             "  User \(user)",
-            "  HostKeyAlias \(Self.alias)",
+            "  HostKeyAlias \(Self.alias(index))",
+        ] + proxyJump + [
             // The key reaches ssh only through the agent; the public key
             // tells ssh which of the agent's keys to offer.
             "  IdentityAgent \(try Self.socket(agentSocketPath))",
@@ -133,23 +186,19 @@ struct SystemSSHConfig: Equatable {
             "  ServerAliveInterval \(interval)",
             "  ServerAliveCountMax \(keepAlive.maxMissed)",
             "  ConnectTimeout 15",
-            "  ExitOnForwardFailure yes",
-            "  StreamLocalBindUnlink yes",
-            "  StreamLocalBindMask 0177",
-        ] + tcpForward + [
-            "  LocalForward \(listen) \(target)",
             // Errors only: a server's banner is printed at INFO and would
             // mix text the server chose into what `SystemSSHError` reads.
             "  LogLevel ERROR",
         ]
-        return lines.joined(separator: "\n") + "\n"
     }
 
-    /// The known_hosts file: one line under the alias when the full key is
-    /// pinned, otherwise empty, so ssh asks the askpass program.
+    /// The known_hosts file: one line under its alias for each server whose
+    /// full key is pinned, so ssh asks the askpass program about the others.
     var knownHosts: String {
-        guard case .pinnedKey(let key) = hostKeyCheck else { return "" }
-        return "\(Self.alias) \(key.openSSHString)\n"
+        hostKeyChecks.enumerated().compactMap { index, check -> String? in
+            guard case .pinnedKey(let key) = check else { return nil }
+            return "\(Self.alias(index)) \(key.openSSHString)\n"
+        }.joined()
     }
 
     // MARK: - Validation

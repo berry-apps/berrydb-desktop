@@ -17,11 +17,13 @@ public enum Askpass {
         case refuse
     }
 
-    /// The reply to `prompt` for the host ssh knows as `alias`, and the
-    /// fingerprint ssh showed when the prompt is the host key question.
-    /// `pin` is the fingerprint pinned for the host, or nil on first use,
+    /// The reply to `prompt`, and the host and the fingerprint ssh showed
+    /// when the prompt is the host key question about one of `hosts`. Each
+    /// host's `pin` is the fingerprint pinned for it, or nil on first use,
     /// when the fingerprint shown is the answer; the key ssh then records is
-    /// checked against the pins before the connection is used.
+    /// checked against the pins before the connection is used. Through jump
+    /// hosts, the ssh of each server asks about that server only, under its
+    /// own alias.
     ///
     /// A host key question about another alias, one without a SHA-256
     /// fingerprint, ssh asking again because the answer did not match its
@@ -29,14 +31,24 @@ public enum Askpass {
     /// the same question again and again until it gets yes, no or the
     /// fingerprint (observed with OpenSSH 10.6p1). Any other prompt, such as
     /// a passphrase or password prompt, is refused.
-    public static func reply(to prompt: String, alias: String, pin: String?) -> (reply: Reply, presented: String?) {
-        if let presented = hostKeyQuestionFingerprint(prompt, alias: alias) {
-            return (.answer(pin ?? presented), presented)
+    public static func reply(
+        to prompt: String, hosts: [AskpassHost]
+    ) -> (reply: Reply, presented: (alias: String, fingerprint: String)?) {
+        for host in hosts {
+            if let presented = hostKeyQuestionFingerprint(prompt, alias: host.alias) {
+                return (.answer(host.pin ?? presented), (host.alias, presented))
+            }
         }
         if prompt.contains("(yes/no") || prompt.hasPrefix("Please type 'yes', 'no'") {
             return (.answer("no"), nil)
         }
         return (.refuse, nil)
+    }
+
+    /// The file in the report folder the askpass program writes the
+    /// fingerprint ssh showed for `alias` to.
+    public static func reportFileName(alias: String) -> String {
+        "presented-\(alias)"
     }
 
     /// The fingerprint in ssh's question about an unknown host key, when
@@ -71,5 +83,44 @@ public enum Askpass {
                 || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) || byte == UInt8(ascii: "+")
                 || byte == UInt8(ascii: "/")
         }
+    }
+}
+
+/// A host ssh may ask the askpass program about: its alias in the ssh
+/// configuration, and the fingerprint pinned for it, nil on first use.
+public struct AskpassHost: Equatable, Sendable {
+    public var alias: String
+    public var pin: String?
+
+    public init(alias: String, pin: String? = nil) {
+        self.alias = alias
+        self.pin = pin
+    }
+
+    /// `hop0,hop1=SHA256:…`: neither an alias nor a fingerprint contains a
+    /// comma or an equals sign.
+    public static func encode(_ hosts: [AskpassHost]) -> String {
+        hosts.map { host in host.pin.map { "\(host.alias)=\($0)" } ?? host.alias }.joined(separator: ",")
+    }
+
+    /// The hosts `encode` wrote; nil for anything else, an empty list
+    /// included. An alias is `hop` and a number, so it can name a report
+    /// file without leaving the report folder.
+    public static func decode(_ text: String) -> [AskpassHost]? {
+        var hosts: [AskpassHost] = []
+        for entry in text.split(separator: ",", omittingEmptySubsequences: false) {
+            let parts = entry.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let alias = parts[0]
+            guard alias.hasPrefix("hop"), alias.count > 3, alias.dropFirst(3).allSatisfy(\.isASCII),
+                  alias.dropFirst(3).allSatisfy(\.isNumber), !hosts.contains(where: { $0.alias == alias })
+            else { return nil }
+            if parts.count == 2 {
+                guard Askpass.isSHA256Fingerprint(parts[1]) else { return nil }
+                hosts.append(AskpassHost(alias: String(alias), pin: String(parts[1])))
+            } else {
+                hosts.append(AskpassHost(alias: String(alias)))
+            }
+        }
+        return hosts.isEmpty ? nil : hosts
     }
 }

@@ -8,9 +8,13 @@ public struct SupervisorOptions: Equatable, Sendable {
     public var sshAgentPath: String
     public var sshAddPath: String
     /// The ssh_config file ssh reads with `-F`, and the `Host` alias it
-    /// connects to.
+    /// connects to: the SSH host, behind any jump hosts the file chains to
+    /// it with `ProxyJump`.
     public var configPath: String
     public var alias: String
+    /// How many key frames the app sends: one for each server of the route
+    /// that signs in, in the order of the route.
+    public var keyCount: Int
     /// Where ssh-agent listens; the config's `IdentityAgent`.
     public var agentSocketPath: String
     /// How long the agent keeps the key (`ssh-add -t`): long enough to sign
@@ -21,28 +25,30 @@ public struct SupervisorOptions: Equatable, Sendable {
     public var askpass: AskpassOptions?
 
     public struct AskpassOptions: Equatable, Sendable {
-        /// The fingerprint pinned for the host, nil on first use.
-        public var pin: String?
-        /// The file the askpass program writes the fingerprint ssh showed
-        /// to, so the app can report it when ssh refuses the key.
-        public var reportPath: String
+        /// The servers ssh may ask about, each with its pin.
+        public var hosts: [AskpassHost]
+        /// The folder the askpass program writes the fingerprint ssh showed
+        /// for each host to (`Askpass.reportFileName`), so the app can
+        /// report it when ssh refuses the key.
+        public var reportDirectory: String
 
-        public init(pin: String?, reportPath: String) {
-            self.pin = pin
-            self.reportPath = reportPath
+        public init(hosts: [AskpassHost], reportDirectory: String) {
+            self.hosts = hosts
+            self.reportDirectory = reportDirectory
         }
     }
 
     public init(
         sshPath: String = "/usr/bin/ssh", sshAgentPath: String = "/usr/bin/ssh-agent",
-        sshAddPath: String = "/usr/bin/ssh-add", configPath: String, alias: String, agentSocketPath: String,
-        keyLifetimeSeconds: Int, askpass: AskpassOptions?
+        sshAddPath: String = "/usr/bin/ssh-add", configPath: String, alias: String, keyCount: Int = 1,
+        agentSocketPath: String, keyLifetimeSeconds: Int, askpass: AskpassOptions?
     ) {
         self.sshPath = sshPath
         self.sshAgentPath = sshAgentPath
         self.sshAddPath = sshAddPath
         self.configPath = configPath
         self.alias = alias
+        self.keyCount = keyCount
         self.agentSocketPath = agentSocketPath
         self.keyLifetimeSeconds = keyLifetimeSeconds
         self.askpass = askpass
@@ -54,12 +60,13 @@ public struct SupervisorOptions: Equatable, Sendable {
     public var arguments: [String] {
         var arguments = [
             Self.command, "--ssh", sshPath, "--ssh-agent", sshAgentPath, "--ssh-add", sshAddPath,
-            "--config", configPath, "--alias", alias, "--agent-socket", agentSocketPath,
+            "--config", configPath, "--alias", alias, "--keys", String(keyCount), "--agent-socket", agentSocketPath,
             "--key-lifetime", String(keyLifetimeSeconds),
         ]
         if let askpass {
-            arguments += ["--askpass-report", askpass.reportPath]
-            if let pin = askpass.pin { arguments += ["--askpass-pin", pin] }
+            arguments += [
+                "--askpass-report", askpass.reportDirectory, "--askpass-hosts", AskpassHost.encode(askpass.hosts),
+            ]
         }
         return arguments
     }
@@ -80,16 +87,22 @@ public struct SupervisorOptions: Equatable, Sendable {
               let add = values.removeValue(forKey: "--ssh-add"),
               let config = values.removeValue(forKey: "--config"),
               let alias = values.removeValue(forKey: "--alias"),
+              let keys = values.removeValue(forKey: "--keys").flatMap(Int.init),
+              (1...KeyFrame.maximumCount).contains(keys),
               let socket = values.removeValue(forKey: "--agent-socket"),
               let lifetime = values.removeValue(forKey: "--key-lifetime").flatMap(Int.init), lifetime > 0
         else { return nil }
         let report = values.removeValue(forKey: "--askpass-report")
-        let pin = values.removeValue(forKey: "--askpass-pin")
-        guard values.isEmpty, report != nil || pin == nil else { return nil }
+        let hosts = values.removeValue(forKey: "--askpass-hosts")
+        guard values.isEmpty, (report == nil) == (hosts == nil) else { return nil }
+        var askpass: AskpassOptions?
+        if let report, let hosts {
+            guard let decoded = AskpassHost.decode(hosts) else { return nil }
+            askpass = AskpassOptions(hosts: decoded, reportDirectory: report)
+        }
         self.init(
-            sshPath: ssh, sshAgentPath: agent, sshAddPath: add, configPath: config, alias: alias,
-            agentSocketPath: socket, keyLifetimeSeconds: lifetime,
-            askpass: report.map { AskpassOptions(pin: pin, reportPath: $0) })
+            sshPath: ssh, sshAgentPath: agent, sshAddPath: add, configPath: config, alias: alias, keyCount: keys,
+            agentSocketPath: socket, keyLifetimeSeconds: lifetime, askpass: askpass)
     }
 }
 
@@ -99,8 +112,9 @@ public struct SupervisorOptions: Equatable, Sendable {
 public enum AskpassEnvironment {
     public static let role = "BERRYDB_SSH_ROLE"
     public static let roleValue = "askpass"
-    public static let alias = "BERRYDB_SSH_ASKPASS_ALIAS"
-    public static let pin = "BERRYDB_SSH_ASKPASS_PIN"
+    /// `AskpassHost.encode` of the hosts ssh may ask about.
+    public static let hosts = "BERRYDB_SSH_ASKPASS_HOSTS"
+    /// The report folder.
     public static let report = "BERRYDB_SSH_ASKPASS_REPORT"
 }
 
@@ -130,9 +144,13 @@ public struct ChildReport: Equatable, Sendable {
 }
 
 /// The private key on the supervisor's standard input: its length as four
-/// bytes, most significant first, then the key file. The input then stays
-/// open; its end tells the supervisor the app has gone.
+/// bytes, most significant first, then the key file, once for each of the
+/// `SupervisorOptions.keyCount` keys. The input then stays open; its end
+/// tells the supervisor the app has gone.
 public enum KeyFrame {
+    /// A route signs in to at most this many servers.
+    public static let maximumCount = 16
+
     /// The byte the app writes after the key once ssh has signed in. ssh
     /// needs the agent for that one signature only, so the supervisor then
     /// ends the agent.

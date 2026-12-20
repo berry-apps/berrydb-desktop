@@ -26,16 +26,18 @@ struct AskpassTests {
 
     @Test(arguments: [firstPrompt106, firstPrompt98])
     func aPinnedHostIsAnsweredWithThePinNotWithWhatTheServerShows(prompt: String) {
-        let result = Askpass.reply(to: prompt, alias: "hop0", pin: Self.pinned)
+        let result = Askpass.reply(to: prompt, hosts: [AskpassHost(alias: "hop0", pin: Self.pinned)])
         #expect(result.reply == .answer(Self.pinned))
-        #expect(result.presented == Self.presented)
+        #expect(result.presented?.alias == "hop0")
+        #expect(result.presented?.fingerprint == Self.presented)
     }
 
     @Test(arguments: [firstPrompt106, firstPrompt98])
     func aFirstUseIsAnsweredWithTheFingerprintShown(prompt: String) {
-        let result = Askpass.reply(to: prompt, alias: "hop0", pin: nil)
+        let result = Askpass.reply(to: prompt, hosts: [AskpassHost(alias: "hop0")])
         #expect(result.reply == .answer(Self.presented))
-        #expect(result.presented == Self.presented)
+        #expect(result.presented?.alias == "hop0")
+        #expect(result.presented?.fingerprint == Self.presented)
     }
 
     /// ssh asks again, without naming the host, when the answer is neither
@@ -43,21 +45,47 @@ struct AskpassTests {
     /// OpenSSH 10.6p1 asking the same question until it got one of them.
     @Test(arguments: [nil, pinned])
     func aRepeatedQuestionIsAnsweredNo(pin: String?) {
-        let result = Askpass.reply(to: Self.reask, alias: "hop0", pin: pin)
+        let result = Askpass.reply(to: Self.reask, hosts: [AskpassHost(alias: "hop0", pin: pin)])
         #expect(result.reply == .answer("no"))
         #expect(result.presented == nil)
     }
 
     @Test func aPromptForAnotherHostIsAnsweredNo() {
         let prompt = Self.firstPrompt106.replacingOccurrences(of: "'hop0 (", with: "'hop1 (")
-        #expect(Askpass.reply(to: prompt, alias: "hop0", pin: nil).reply == .answer("no"))
+        #expect(Askpass.reply(to: prompt, hosts: [AskpassHost(alias: "hop0")]).reply == .answer("no"))
         let prefixed = Self.firstPrompt106.replacingOccurrences(of: "'hop0 (", with: "'hop00 (")
-        #expect(Askpass.reply(to: prefixed, alias: "hop0", pin: nil).reply == .answer("no"))
+        #expect(Askpass.reply(to: prefixed, hosts: [AskpassHost(alias: "hop0")]).reply == .answer("no"))
+    }
+
+    /// Through jump hosts each server's ssh asks about its own alias; each
+    /// gets that host's pin, or the fingerprint shown on first use.
+    @Test func eachHostOfARouteIsAnsweredWithItsOwnPin() {
+        let hosts = [AskpassHost(alias: "hop0", pin: Self.pinned), AskpassHost(alias: "hop1")]
+        let first = Askpass.reply(to: Self.firstPrompt106, hosts: hosts)
+        #expect(first.reply == .answer(Self.pinned))
+        let second = Askpass.reply(
+            to: Self.firstPrompt106.replacingOccurrences(of: "'hop0 (", with: "'hop1 ("), hosts: hosts)
+        #expect(second.reply == .answer(Self.presented))
+        #expect(second.presented?.alias == "hop1")
+        let unknown = Askpass.reply(
+            to: Self.firstPrompt106.replacingOccurrences(of: "'hop0 (", with: "'hop2 ("), hosts: hosts)
+        #expect(unknown.reply == .answer("no"))
+    }
+
+    @Test func hostsRoundTripThroughTheirEnvironmentText() {
+        let hosts = [AskpassHost(alias: "hop0", pin: Self.pinned), AskpassHost(alias: "hop12")]
+        #expect(AskpassHost.encode(hosts) == "hop0=\(Self.pinned),hop12")
+        #expect(AskpassHost.decode(AskpassHost.encode(hosts)) == hosts)
+    }
+
+    @Test(arguments: ["", "hop", "host0", "hop0,hop0", "hop0=SHA256:short", "../x", "hop0,", "hop1/..", "hop\u{0661}"])
+    func hostTextThatCouldNameAnotherFileIsRefused(text: String) {
+        #expect(AskpassHost.decode(text) == nil)
     }
 
     @Test func aHostKeyQuestionWithoutAFingerprintIsAnsweredNo() {
         let prompt = Self.firstPrompt106.replacingOccurrences(of: Self.presented, with: "MD5:aa:bb")
-        #expect(Askpass.reply(to: prompt, alias: "hop0", pin: nil).reply == .answer("no"))
+        #expect(Askpass.reply(to: prompt, hosts: [AskpassHost(alias: "hop0")]).reply == .answer("no"))
     }
 
     /// Any other yes/no question, such as the one ssh asks before it adds a
@@ -65,14 +93,14 @@ struct AskpassTests {
     @Test func anotherConfirmationIsAnsweredNo() {
         let prompt = "Warning: the ECDSA host key for 'hop0' differs from the key for the IP address\n"
             + "Are you sure you want to continue connecting (yes/no)? "
-        #expect(Askpass.reply(to: prompt, alias: "hop0", pin: nil).reply == .answer("no"))
+        #expect(Askpass.reply(to: prompt, hosts: [AskpassHost(alias: "hop0")]).reply == .answer("no"))
     }
 
     @Test(arguments: [
         "Enter passphrase for key '/tmp/id': ", "berry@127.0.0.1's password: ", "(berry@host) Password: ", "",
     ])
     func aSecretPromptGetsNoAnswerAtAll(prompt: String) {
-        let result = Askpass.reply(to: prompt, alias: "hop0", pin: nil)
+        let result = Askpass.reply(to: prompt, hosts: [AskpassHost(alias: "hop0")])
         #expect(result.reply == .refuse)
         #expect(result.presented == nil)
     }

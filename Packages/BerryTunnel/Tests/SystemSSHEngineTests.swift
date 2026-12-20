@@ -411,13 +411,13 @@ struct SystemSSHEngineTests {
             host: hop.host, port: hop.port, username: hop.username,
             target: SSHForwardTarget(host: "127.0.0.1", port: server.port), forwardSocketPath: files.forwardSocket,
             keepAlive: .standard, hostKeyCheck: .firstUse, agentSocketPath: files.agentSocket,
-            publicKeyPath: files.publicKey, knownHostsPath: files.knownHosts)
+            publicKeyPath: files.publicKey(at: 0), knownHostsPath: files.knownHosts)
         try files.write(config.render(), to: files.config)
         try files.write("", to: files.knownHosts)
-        try files.write("ssh-rsa \(Data(key.publicKeyBlob).base64EncodedString())\n", to: files.publicKey)
+        try files.write("ssh-rsa \(Data(key.publicKeyBlob).base64EncodedString())\n", to: files.publicKey(at: 0))
         let options = SupervisorOptions(
-            configPath: files.config, alias: SystemSSHConfig.alias, agentSocketPath: files.agentSocket,
-            keyLifetimeSeconds: 120, askpass: .init(pin: nil, reportPath: files.presented))
+            configPath: files.config, alias: SystemSSHConfig.alias(0), agentSocketPath: files.agentSocket,
+            keyLifetimeSeconds: 120, askpass: .init(hosts: [AskpassHost(alias: "hop0")], reportDirectory: directory))
 
         let quoted = ([Self.supervisor.path] + options.arguments).map { "'\($0)'" }.joined(separator: " ")
         let parent = Process()
