@@ -1,7 +1,7 @@
 import BerrySSHSupervisorCore
 import Darwin
 
-// The helper BerryTunnel starts for a tunnel on the system SSH engine. Two
+// The helper BerryTunnel starts for a tunnel on the system SSH engine. Three
 // roles share the executable:
 //
 // - `supervise`: started by the app. It binds the agent sockets the app
@@ -9,12 +9,15 @@ import Darwin
 //   through the agent the app serves on those sockets, so no key ever
 //   reaches this process. ssh's standard error is this process's, which
 //   the app reads. Through jump hosts, ssh starts one more ssh for each of
-//   them (`ProxyJump`) by the bare name `ssh`, which the PATH set below
-//   resolves to /usr/bin/ssh. Each inherits ssh's environment, working
-//   folder, standard error and process group.
+//   them (`ProxyJump`) by the bare name `ssh`, which the clean PATH
+//   (`SupervisorEnvironment`) resolves to /usr/bin/ssh. Each inherits
+//   ssh's environment, working folder, standard error and process group.
 // - the askpass program: started by ssh, with the prompt as its only
 //   argument and `BERRYDB_SSH_ROLE=askpass` in the environment the
 //   supervisor gave ssh.
+// - `check`: started by the release workflow's sandboxed launcher, it runs
+//   `ssh -G` on the configuration in its working folder
+//   (`SupervisorCheck`).
 
 private let name = "berrydb-ssh-supervisor"
 
@@ -66,6 +69,36 @@ private func runAskpass(environment: [String: String]) -> Never {
     }
 }
 
+/// A child's exit status, or 128 plus the signal that ended it, as a
+/// shell reports it.
+private func shellStatus(_ status: Int32) -> Int32 {
+    let signal = status & 0x7f
+    return signal == 0 ? (status >> 8) & 0xff : 128 + signal
+}
+
+// MARK: - Check
+
+private func runCheck(_ check: SupervisorCheck, environment: [String: String]) -> Never {
+    let pid: pid_t
+    do {
+        pid = try Spawn.start(
+            SupervisorCheck.sshPath, arguments: check.sshArguments,
+            environment: SupervisorEnvironment.clean(from: environment), stdin: .devNull, stdout: .inherit,
+            stderr: .inherit, newSession: false)
+    } catch {
+        complain("\(error)")
+        exit(SupervisorExit.setupFailed)
+    }
+    var status: Int32 = 0
+    while waitpid(pid, &status, 0) < 0 {
+        guard errno == EINTR else {
+            complain("cannot wait for ssh: \(String(cString: strerror(errno)))")
+            exit(SupervisorExit.setupFailed)
+        }
+    }
+    exit(shellStatus(status))
+}
+
 // MARK: - Supervisor
 
 /// The processes the supervisor started and has not reaped.
@@ -96,12 +129,7 @@ private final class Supervisor {
         self.options = options
         self.parent = getppid()
         self.queue = kqueue()
-        // ssh gets the variables it needs and none of the app's: a clean
-        // PATH, a shell, and the home and temporary folders of the sandbox
-        // container the app passed on.
-        var clean = ["PATH": "/usr/bin:/bin", "SHELL": "/bin/sh"]
-        for key in ["HOME", "TMPDIR"] { clean[key] = environment[key] }
-        self.environment = clean
+        self.environment = SupervisorEnvironment.clean(from: environment)
     }
 
     func run() -> Never {
@@ -132,7 +160,7 @@ private final class Supervisor {
                 if pid == children.sentinel { sentinelEnded() }
                 if pid == children.ssh {
                     children.ssh = nil
-                    finish(status: exitStatus(status))
+                    finish(status: shellStatus(status))
                 }
             case .timeout:
                 continue
@@ -347,13 +375,6 @@ private final class Supervisor {
         if children.ssh == pid { children.ssh = nil }
     }
 
-    /// ssh's exit status, or 128 plus the signal that ended it, as a shell
-    /// reports it.
-    func exitStatus(_ status: Int32) -> Int32 {
-        let signal = status & 0x7f
-        return signal == 0 ? (status >> 8) & 0xff : 128 + signal
-    }
-
     /// This executable, which ssh runs as its askpass program.
     func executablePath() -> String {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
@@ -381,6 +402,9 @@ private func currentEnvironment() -> [String: String] {
 let environment = currentEnvironment()
 if environment[AskpassEnvironment.role] == AskpassEnvironment.roleValue {
     runAskpass(environment: environment)
+}
+if let check = SupervisorCheck(arguments: Array(CommandLine.arguments.dropFirst())) {
+    runCheck(check, environment: environment)
 }
 guard let options = SupervisorOptions(arguments: Array(CommandLine.arguments.dropFirst())) else {
     complain("usage: \(name) \(SupervisorOptions.command) --ssh <path> ... (started by BerryDB only)")

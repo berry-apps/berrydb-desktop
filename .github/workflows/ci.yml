@@ -49,6 +49,9 @@ on:
       - "deploy/test-release-workflow.sh"
       - "scripts/build-delta.sh"
       - "scripts/test-build-delta.sh"
+      - "scripts/check-sandboxed-ssh.sh"
+      - "scripts/sandboxed-ssh-launcher.swift"
+      - "scripts/test-check-sandboxed-ssh.sh"
   pull_request:
     branches:
       - main
@@ -113,6 +116,9 @@ on:
       - "deploy/test-release-workflow.sh"
       - "scripts/build-delta.sh"
       - "scripts/test-build-delta.sh"
+      - "scripts/check-sandboxed-ssh.sh"
+      - "scripts/sandboxed-ssh-launcher.swift"
+      - "scripts/test-check-sandboxed-ssh.sh"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -232,6 +238,12 @@ jobs:
       - name: Build BerryDB
         run: |
           swift build -c debug
+
+      - name: Sandboxed ssh check tests
+        # After the build, which makes the supervisor these tests sign ad hoc
+        # and start in the App Sandbox, as the release workflow starts the
+        # signed one; ssh -G opens no connection.
+        run: scripts/test-check-sandboxed-ssh.sh
 
       - name: Appcast signing tests
         # After the build, so .build/artifacts holds the pinned Sparkle's

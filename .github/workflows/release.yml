@@ -218,6 +218,22 @@ jobs:
           grep -qF "<string>${APPLE_TEAM_ID}.dev.berrydb</string>" <<<"$(codesign -d --entitlements - --xml "$HELPER")"
           echo "the app and its helpers are sandboxed; berrydb-mcp is dev.berrydb.mcp in the team's application group"
 
+      - name: "Check the signed supervisor starts ssh in the App Sandbox"
+        timeout-minutes: 5
+        # A tunnel on the system ssh engine runs /usr/bin/ssh from the
+        # signed berrydb-ssh-supervisor, inside the app's sandbox. The script
+        # starts that supervisor, byte for byte, from a sandboxed launcher
+        # and has it run ssh -G, which opens no connection, on the
+        # configuration the engine writes for the longest route, a fixture
+        # that SystemSSHConfigCompatibilityTests keeps equal to the
+        # generator's output. It fails when the sandbox blocks the exec or
+        # ssh cannot read or resolve the file, and logs this runner's macOS
+        # and ssh versions. The script's header says how the launcher's
+        # sandbox differs from the app's.
+        run: |
+          FIXTURE=Packages/BerryTunnel/Tests/Fixtures/SystemSSHConfig
+          scripts/check-sandboxed-ssh.sh dist/BerryDB.app "$FIXTURE/route.config" hop15 "$FIXTURE/route.expected"
+
       - name: "Check the signed app starts and keeps running"
         timeout-minutes: 2
         # macOS kills an app whose restricted entitlements (the Keychain

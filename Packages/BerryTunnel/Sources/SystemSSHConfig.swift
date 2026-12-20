@@ -20,6 +20,14 @@ import Foundation
 /// server through the one before with `ProxyJump`, so ssh runs one ssh
 /// per jump host (`ssh -W`), each with the same `-F` file and its own
 /// block's settings.
+///
+/// The ssh of macOS 15.0, the oldest system the app runs on, is OpenSSH
+/// 9.8p1 (Apple's OpenSSH-341). Every directive written here is in the
+/// keyword table of its readconf.c, none of them as deprecated or
+/// unsupported, and its `Ciphers`, `KexAlgorithms`, `HostKeyAlgorithms` and
+/// `PubkeyAcceptedAlgorithms` take the `+` form. Its version.h reads
+/// OpenSSH_9.8 p1. `SystemSSHConfigCompatibilityTests` reads the longest
+/// route back with the ssh of the Mac it runs on, the macos-15 runner in CI.
 struct SystemSSHConfig: Equatable {
     /// The name the `Host` block of the server at `index` of the route is
     /// known by. It is also the block's `HostKeyAlias`, so ssh looks that
