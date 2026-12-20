@@ -41,25 +41,47 @@ struct SupervisorProcessTests {
     /// holds it. Until then `stop` may still signal the supervisor's
     /// process group, so its PID must not be free for the system to reuse:
     /// the supervisor stays unreaped, a zombie.
+    ///
+    /// The window lasts about two seconds, so the watch runs on a thread of
+    /// its own: a poll that slept on the shared concurrency pool missed the
+    /// window whenever a full run kept every pool thread busy for longer.
     @Test func theSupervisorsPIDStaysTakenUntilItsExitIsReported() async throws {
         let script = try Script("/bin/sleep 3 >/dev/null </dev/null &\nexit 0")
         let process = try script.start()
-        var sawExitedButUnreported = false
-        for _ in 0..<150 where process.exitStatus == nil {
-            // The supervisor is this process's child: `WNOWAIT` looks at its
-            // exit without reaping it.
-            var info = siginfo_t()
-            let found = waitid(P_PID, id_t(process.pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0
-            if found && info.si_pid == process.pid { sawExitedButUnreported = true }
-            if process.exitStatus == nil && !found {
-                Issue.record("the supervisor was reaped before its exit was reported")
-                break
-            }
-            try await Task.sleep(for: .milliseconds(20))
+        let watch = await withCheckedContinuation { (done: CheckedContinuation<ExitWatch, Never>) in
+            Thread.detachNewThread { done.resume(returning: ExitWatch.run(on: process)) }
         }
-        #expect(sawExitedButUnreported)
+        #expect(!watch.reapedBeforeReport, "the supervisor was reaped before its exit was reported")
+        #expect(watch.sawExitedButUnreported)
         await process.stop()
         #expect(process.exitStatus == 0)
+    }
+
+    /// What a watch of the supervisor's PID saw between its exit and the
+    /// report of that exit.
+    struct ExitWatch: Sendable {
+        var sawExitedButUnreported = false
+        var reapedBeforeReport = false
+
+        /// Polls every 20 ms, on the calling thread, until the exit is
+        /// reported or 10 seconds pass. The supervisor is this process's
+        /// child: `WNOWAIT` looks at its exit without reaping it, and
+        /// `waitid` failing while no exit is reported means it was reaped.
+        static func run(on process: SupervisorProcess) -> ExitWatch {
+            var watch = ExitWatch()
+            let deadline = Date().addingTimeInterval(10)
+            while process.exitStatus == nil && Date() < deadline {
+                var info = siginfo_t()
+                let found = waitid(P_PID, id_t(process.pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0
+                if found && info.si_pid == process.pid { watch.sawExitedButUnreported = true }
+                if process.exitStatus == nil && !found {
+                    watch.reapedBeforeReport = true
+                    break
+                }
+                usleep(20_000)
+            }
+            return watch
+        }
     }
 
     /// A connect the user cancels closes the transport from a cancelled
