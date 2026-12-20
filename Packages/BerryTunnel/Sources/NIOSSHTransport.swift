@@ -241,6 +241,15 @@ struct NIOSSHEngine: SSHTransportEngine {
     /// same handlers run on it behind `SSHChannelDataCodec`. The server
     /// before connects to `hop` only when asked to open the channel, so the
     /// open has the connect timeout and the sign-in the login timeout.
+    ///
+    /// The open is not awaited on its own: a failed sign-in, the connect
+    /// timeout included, ends the wait for it. Closing the channel cannot
+    /// end that wait, since SwiftNIO SSH holds a close back until the
+    /// server confirms the open (`SSHChildChannel.close0` buffers it while
+    /// the channel awaits activation, at 0.15.5), and sshd confirms only
+    /// once its own connect to `hop` completes or fails
+    /// (`channel_post_connecting` in channels.c of OpenSSH 10.0p1), which
+    /// for a host that drops packets is the kernel's TCP connect timeout.
     private func signIn(
         through parent: Channel, previousLabel: String, hop: SSHHop, offer: NIOSSHUserAuthenticationOffer.Offer,
         validator: TOFUHostKeyValidator
@@ -261,6 +270,9 @@ struct NIOSSHEngine: SSHTransportEngine {
                         child.eventLoop.makeCompletedFuture {
                             let promise = child.eventLoop.makePromise(of: Void.self)
                             signedIn.withLockedValue { $0 = promise.futureResult }
+                            // A promise completes once; the open's own
+                            // later result is then ignored.
+                            promise.futureResult.whenFailure { opened.fail($0) }
                             let configuration = SSHClientConfiguration(
                                 userAuthDelegate: SingleOfferAuthentication(username: username, offer: offer),
                                 serverAuthDelegate: validator)
@@ -288,9 +300,9 @@ struct NIOSSHEngine: SSHTransportEngine {
         } catch let error as NIOSSHError where error.type == .channelSetupRejected {
             throw DriverError.connectionFailed("SSH: \(previousLabel) could not open a connection to it")
         } catch {
-            // A connect timeout closes the channel before it opens, which
-            // fails the open with the channel's own error; the sign-in
-            // result says why.
+            // A failed sign-in fails the open with its own error, and a
+            // channel that ends before it opens fails the sign-in too; the
+            // sign-in result says why.
             if let result = signedIn.withLockedValue({ $0 }) {
                 try await result.get()
             }

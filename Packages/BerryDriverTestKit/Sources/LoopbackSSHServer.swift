@@ -21,7 +21,12 @@ import NIOSSH
 /// so another server can stand behind this one as the next server of a
 /// chain. A routed target that does not accept the connection is refused
 /// with CHANNEL_OPEN_FAILURE, as OpenSSH refuses a direct-tcpip channel it
-/// cannot connect.
+/// cannot connect. A target listed in `unansweredRoutes` gets no answer at
+/// all until the connection ends, as from a server whose own connect to the
+/// target has not completed yet. OpenSSH's sshd answers a direct-tcpip
+/// open only once its non-blocking connect to the target completes or fails
+/// (`server_input_channel_open` in serverloop.c and
+/// `channel_post_connecting` in channels.c of OpenSSH 10.0p1).
 public final class LoopbackSSHServer: Sendable {
     public static let username = "tester"
     public static let password = "loopback-only"
@@ -40,7 +45,8 @@ public final class LoopbackSSHServer: Sendable {
     public static func start(
         hostKey: NIOSSHPrivateKey = NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey()),
         authorizedKeys: [NIOSSHPublicKey] = [],
-        routes: [String: Int] = [:]
+        routes: [String: Int] = [:],
+        unansweredRoutes: Set<String> = []
     ) async throws -> LoopbackSSHServer {
         let state = State(authorizedKeys: authorizedKeys)
         let channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
@@ -61,6 +67,14 @@ public final class LoopbackSSHServer: Sendable {
                             let target = "\(request.targetHost):\(request.targetPort)"
                             if let port = routes[target] {
                                 return relay(channel, toPort: port, target: target, state: state)
+                            }
+                            if unansweredRoutes.contains(target) {
+                                // SwiftNIO SSH answers the open once the
+                                // initializer's future completes, which
+                                // is when the channel ends with its
+                                // connection.
+                                state.box.withLockedValue { $0.targets.append(target) }
+                                return channel.closeFuture.flatMapThrowing { throw ServerError.unsupportedChannel }
                             }
                             return channel.eventLoop.makeCompletedFuture {
                                 try channel.syncOptions?.setOption(ChannelOptions.allowRemoteHalfClosure, value: true)

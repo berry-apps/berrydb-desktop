@@ -593,6 +593,37 @@ struct NIOSSHJumpHostTests {
         #expect(chain.edge.openConnections == 0)
     }
 
+    /// A jump host that has not answered the open of the channel to the
+    /// next server, as sshd does not until its own connect completes, is
+    /// held to the connect timeout like a TCP connect.
+    @Test func aJumpHostThatNeverAnswersTheOpenTimesOut() async throws {
+        let edge = try await LoopbackSSHServer.start(unansweredRoutes: ["middle.internal:22"])
+        defer { Task { await edge.close() } }
+        let knownHosts = makeIsolatedKnownHosts()
+        let engine = NIOSSHEngine(connectTimeout: .milliseconds(200))
+        let outcome = NIOLockedValueBox<String??>(nil)
+        let attempt = Task {
+            let message = await connectionFailure {
+                _ = try await engine.connect(
+                    through: [hop(port: edge.port, knownHosts: knownHosts)],
+                    to: hop(host: "middle.internal", port: 22, knownHosts: knownHosts), forwardingTo: target)
+            }
+            outcome.withLockedValue { $0 = .some(message) }
+        }
+        try await waitUntil { outcome.withLockedValue { $0 } != nil }
+        if outcome.withLockedValue({ $0 }) == nil {
+            Issue.record("the connect did not end within 5 seconds")
+            // Ends the wait, so the test does not run into the time limit.
+            await edge.close()
+        }
+        await attempt.value
+        #expect(outcome.withLockedValue { $0 } == .some(
+            "SSH, SSH host (middle.internal:22): connecting to middle.internal:22 timed out"))
+        #expect(edge.requestedTargets == ["middle.internal:22"])
+        try await waitUntil { edge.openConnections == 0 }
+        #expect(edge.openConnections == 0)
+    }
+
     /// The pin of each hop is its own: a changed key behind the first jump
     /// host reports that host, and the first host's pin is kept.
     @Test func aChangedKeyBehindAJumpHostNamesThatHost() async throws {
