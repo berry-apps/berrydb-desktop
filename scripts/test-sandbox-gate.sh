@@ -340,6 +340,43 @@ t_expect "processes kill goes on after a process gone and a kill refused" fails 
 t_expect "processes kill ends without a traceback" test -z "$(grep Traceback "$TMP/kill.err")"
 kill -9 "$GONE" "$REFUSED" 2>/dev/null
 
+# identify must print the start time it checked: a process can end right
+# after its start time is read, and a second read then finds nothing. This
+# python3 wrapper makes proc_pidinfo fail on every read of a PID after the
+# first, as for a process that has just ended, and runs the script's code
+# unchanged after that.
+python3() {
+    if [ "$1" = -I ] && [ "$2" = -c ]; then
+        local code="$3"
+        shift 3
+        command python3 -I -c "import ctypes
+_CDLL = ctypes.CDLL
+class _FirstReadOnly:
+    def __init__(self, function):
+        self.__dict__.update(function=function, read=set())
+    def __setattr__(self, name, value):
+        setattr(self.function, name, value)
+    def __call__(self, pid, *arguments):
+        if pid in self.read:
+            return 0
+        self.read.add(pid)
+        return self.function(pid, *arguments)
+class _Library:
+    def __init__(self, library):
+        self.__dict__.update(library=library, proc_pidinfo=_FirstReadOnly(library.proc_pidinfo))
+    def __getattr__(self, name):
+        return getattr(self.library, name)
+ctypes.CDLL = lambda *arguments, **options: _Library(_CDLL(*arguments, **options))
+$code" "$@"
+    else
+        command python3 "$@"
+    fi
+}
+token="$(identify $$)"
+unset -f python3
+t_expect "identify prints the start time it read once for the PID ($token)" \
+    eval '[[ "$token" =~ ^$$:[0-9]+\.[0-9]{6}$ ]]'
+
 echo
 if [ "$TEST_FAILURES" -eq 0 ]; then
     echo "test-sandbox-gate: all cases passed"
