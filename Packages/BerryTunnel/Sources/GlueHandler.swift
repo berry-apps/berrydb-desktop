@@ -55,9 +55,8 @@ private struct CrossLoopTransfer<Value>: @unchecked Sendable {
 /// directions are closed (`chan_is_dead` in nchan.c). PostgreSQL ends the
 /// connection at that end of input, handling it as the client's Terminate
 /// message (`PostgresMain` in src/backend/tcop/postgres.c at REL_16_6,
-/// `case EOF`). A target
-/// that does not close at the end of input keeps the forwarded channel
-/// open until it does, as with `ssh -L`.
+/// `case EOF`). A target that does not close at the end of input keeps the
+/// forwarded channel open until it does, as with `ssh -L`.
 final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     typealias InboundIn = NIOAny
     typealias OutboundIn = NIOAny
