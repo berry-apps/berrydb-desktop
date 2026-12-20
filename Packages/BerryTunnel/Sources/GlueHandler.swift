@@ -235,7 +235,10 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     /// the two in step on the forwarded side:
     /// - Held reads are taken first: while `pendingRead` holds reads back
     ///   the channel holds a server EOF too, and `SSHChildChannel.read0`
-    ///   delivers every held read at once.
+    ///   delivers every held read at once. They are taken again once the
+    ///   last write has gone, in `shutDownOutput`: the local side can stop
+    ///   being writable while that write waits, holding back reads, and
+    ///   with them a server EOF, anew.
     /// - The output ends only once the last write has gone. Its promise
     ///   completes when the parent channel writes the data, and
     ///   `NIOSSHHandler` flushes child channel writes during a read only

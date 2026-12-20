@@ -172,6 +172,30 @@ struct GlueHandlerHalfCloseTests {
         #expect(pair.remoteRecorder.operations == [.close])
     }
 
+    /// Reads can be held back again while the end of output waits for the
+    /// last write, and the channel can hold a CHANNEL_EOF behind them. The
+    /// glue reads once more when the write has gone, before it ends the
+    /// output, so that EOF is seen and the channel closes instead.
+    @Test func readsHeldBackWhileTheLastWriteIsPendingAreTakenBeforeTheOutputEnds() throws {
+        let pair = GluedPair()
+        pair.remoteRecorder.holdsWrites = true
+        GluedPair.receive("request", on: pair.local)
+        GluedPair.endOfInput(on: pair.local)
+        #expect(pair.remoteRecorder.operations == [.write("request")])
+
+        pair.local.isWritable = false
+        pair.local.pipeline.fireChannelWritabilityChanged()
+        pair.remote.pipeline.read()
+        #expect(!pair.remoteRecorder.events.contains(.read))
+
+        pair.remoteRecorder.onRead = { [remote = pair.remote] in
+            GluedPair.endOfInput(on: remote)
+        }
+        pair.remoteRecorder.releaseHeldWrites()
+        #expect(pair.remoteRecorder.events.contains(.read))
+        #expect(pair.remoteRecorder.operations == [.write("request"), .close])
+    }
+
     @Test func heldBackReadsWithoutAnEOFStillEndTheOutput() throws {
         let pair = GluedPair()
         pair.local.isWritable = false
