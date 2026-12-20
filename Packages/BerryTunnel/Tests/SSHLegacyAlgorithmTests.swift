@@ -212,4 +212,40 @@ struct SSHLegacyAlgorithmTests {
         #expect(SystemSSHEngine.firstNotSignedIn(signedIn: [true, false], count: 3) == 1)
         #expect(SystemSSHEngine.firstNotSignedIn(signedIn: [true, true], count: 3) == 2)
     }
+
+    /// Whether the agent signs in with SHA-1 `ssh-rsa` for each server of
+    /// a route whose outdated algorithms are `legacy`, in route order.
+    private func sha1SignIn(_ legacy: [[String]]) throws -> [Bool] {
+        guard case .privateKey(let key) = try LocalSSHServer.fixtureRSAKey() else { throw SSHKeyError.malformed }
+        let store = makeIsolatedKnownHosts()
+        let route = legacy.indices.map { index in
+            SSHHop(host: "10.0.0.\(index + 1)", port: 22, username: "user\(index)", credential: .privateKey(key),
+                   knownHosts: store)
+        }
+        let hops = SystemSSHEngine.agentHops(
+            route: route, keys: route.map { _ in key }, legacy: legacy,
+            checks: route.map { SystemSSHConfig.HostKeyCheck.from(store, host: $0.host, port: $0.port) },
+            files: SystemSSHFiles(directory: "/nonexistent"))
+        #expect(hops.map(\.username) == route.map(\.username))
+        return hops.map(\.allowsSHA1SignIn)
+    }
+
+    /// The agent signs with SHA-1 for a server only once SHA-1 sign-in was
+    /// allowed for it, and for no other server of the route.
+    @Test func theAgentSignsWithSHA1OnlyForAServerAllowedSHA1SignIn() throws {
+        let sha1 = SSHLegacyAlgorithm.rsaSHA1SignIn
+        #expect(try sha1SignIn([[sha1]]) == [true])
+        #expect(try sha1SignIn([[]]) == [false])
+        #expect(try sha1SignIn([[sha1], []]) == [true, false])
+        #expect(try sha1SignIn([[], [sha1]]) == [false, true])
+        #expect(try sha1SignIn([[], [sha1], []]) == [false, true, false])
+    }
+
+    /// Allowing the `ssh-rsa` host key algorithm, or any other outdated
+    /// algorithm, allows no SHA-1 signature from the key.
+    @Test func anotherOutdatedAlgorithmAllowsNoSHA1SignIn() throws {
+        #expect(try sha1SignIn([["ssh-rsa"]]) == [false])
+        #expect(try sha1SignIn([["diffie-hellman-group14-sha1", "ssh-rsa", "aes128-cbc"]]) == [false])
+        #expect(try sha1SignIn([["ssh-rsa"], [SSHLegacyAlgorithm.rsaSHA1SignIn, "ssh-rsa"]]) == [false, true])
+    }
 }

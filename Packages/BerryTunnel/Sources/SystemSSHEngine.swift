@@ -287,14 +287,7 @@ struct SystemSSHEngine: SSHTransportEngine {
 
             let steps = steps
             let agent = try SSHAgentServer(
-                hops: route.indices.map { index in
-                    SSHAgentHop(
-                        username: route[index].username, key: keys[index],
-                        allowsSHA1SignIn: legacy[index].contains(SSHLegacyAlgorithm.rsaSHA1SignIn)
-                    ) { presented in
-                        Self.trusts(presented, check: checks[index], hop: route[index], index: index, files: files)
-                    }
-                },
+                hops: Self.agentHops(route: route, keys: keys, legacy: legacy, checks: checks, files: files),
                 onClose: { steps?(.agentClosed) })
             // Every path out of this function stops serving signatures.
             defer {
@@ -372,6 +365,25 @@ struct SystemSSHEngine: SSHTransportEngine {
         } catch {
             try? FileManager.default.removeItem(atPath: directory)
             throw error
+        }
+    }
+
+    /// What the agent serves for each server of the route: its user, its
+    /// key and the host key it signs for. A server signs in with SHA-1
+    /// `ssh-rsa` only once SHA-1 sign-in was allowed for it; allowing the
+    /// `ssh-rsa` host key algorithm, the same name in ssh, allows no SHA-1
+    /// signature from the key.
+    static func agentHops(
+        route: [SSHHop], keys: [SSHPrivateKey], legacy: [[String]], checks: [SystemSSHConfig.HostKeyCheck],
+        files: SystemSSHFiles
+    ) -> [SSHAgentHop] {
+        route.indices.map { index in
+            SSHAgentHop(
+                username: route[index].username, key: keys[index],
+                allowsSHA1SignIn: legacy[index].contains(SSHLegacyAlgorithm.rsaSHA1SignIn)
+            ) { presented in
+                trusts(presented, check: checks[index], hop: route[index], index: index, files: files)
+            }
         }
     }
 
