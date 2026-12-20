@@ -93,10 +93,22 @@ jobs:
         # scripts/check-resolved-pins.sh first: the tests compile only the
         # revisions Package.resolved pins. Its header says why it stands in
         # for --force-resolved-versions on this toolchain.
+        #
+        # BerryMCPStdioTests runs in a second process, as in ci.yml, whose
+        # comment on its test step gives the reason: in one full run on the
+        # 3-core runner its relay task waits for a pool thread longer than the
+        # helper's 30 s reply timeout. A release run of 4114 tests in one
+        # process failed that way on a commit whose CI had passed.
+        shell: bash
         run: |
           swift --version
           scripts/check-resolved-pins.sh
-          swift test
+          set +e
+          swift test --skip BerryMCPStdioTests
+          main=$?
+          swift test --filter BerryMCPStdioTests
+          stdio=$?
+          [ "$main" -eq 0 ] && [ "$stdio" -eq 0 ]
 
       - name: "Discard test build products"
         # The packaging build switches toolchains below. Do not let SwiftPM
