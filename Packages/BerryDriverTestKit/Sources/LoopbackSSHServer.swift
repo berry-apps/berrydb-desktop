@@ -19,7 +19,9 @@ import NIOSSH
 /// A target listed in `routes` is reached for real instead: the server
 /// connects to the listed port of 127.0.0.1 and relays the channel to it,
 /// so another server can stand behind this one as the next server of a
-/// chain. A routed target that does not accept the connection is refused
+/// chain. The relay reads one side only while the other takes writes, so
+/// a target that reads slowly slows the client down through the channel's
+/// window, as sshd does, instead of the bytes piling up in the relay. A routed target that does not accept the connection is refused
 /// with CHANNEL_OPEN_FAILURE, as OpenSSH refuses a direct-tcpip channel it
 /// cannot connect. A target listed in `unansweredRoutes` gets no answer
 /// until its delay has passed, when the open is refused, or until the
@@ -219,8 +221,11 @@ public final class LoopbackSSHServer: Sendable {
             }
     }
 
-    private final class ChannelToSocket: ChannelInboundHandler {
+    /// The socket and the channel share one event loop: the relay connects
+    /// the socket on the channel's loop.
+    private final class ChannelToSocket: ChannelDuplexHandler {
         typealias InboundIn = SSHChannelData
+        typealias OutboundIn = Any
         let socket: Channel
 
         init(socket: Channel) {
@@ -232,14 +237,24 @@ public final class LoopbackSSHServer: Sendable {
             socket.writeAndFlush(bytes, promise: nil)
         }
 
+        func read(context: ChannelHandlerContext) {
+            if socket.isWritable { context.read() }
+        }
+
+        func channelWritabilityChanged(context: ChannelHandlerContext) {
+            if context.channel.isWritable { socket.read() }
+            context.fireChannelWritabilityChanged()
+        }
+
         func channelInactive(context: ChannelHandlerContext) {
             socket.close(promise: nil)
             context.fireChannelInactive()
         }
     }
 
-    private final class SocketToChannel: ChannelInboundHandler {
+    private final class SocketToChannel: ChannelDuplexHandler {
         typealias InboundIn = ByteBuffer
+        typealias OutboundIn = Any
         let channel: Channel
 
         init(channel: Channel) {
@@ -249,6 +264,15 @@ public final class LoopbackSSHServer: Sendable {
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
             let bytes = unwrapInboundIn(data)
             channel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(bytes)), promise: nil)
+        }
+
+        func read(context: ChannelHandlerContext) {
+            if channel.isWritable { context.read() }
+        }
+
+        func channelWritabilityChanged(context: ChannelHandlerContext) {
+            if context.channel.isWritable { channel.read() }
+            context.fireChannelWritabilityChanged()
         }
 
         func channelInactive(context: ChannelHandlerContext) {

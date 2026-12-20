@@ -25,6 +25,13 @@ struct NIOSSHKeyExchangeTests {
     /// are held back and sent after it at the pinned revision of
     /// swift-nio-ssh; 0.15.5 dropped both, so the echo stalled or came back
     /// with bytes missing.
+    ///
+    /// The echo server takes at most `EchoServer.bytesPerRead` a
+    /// millisecond on each connection, and the server's relay to it passes
+    /// that pace back through the channel's window, so the transfer lasts
+    /// about three seconds however fast the machine is, with the client
+    /// still writing and reading. Only the key exchanges that start and end
+    /// while bytes are still moving are counted.
     @Test func megabytesComeBackWholeAcrossKeyExchanges() async throws {
         let echo = try await EchoServer.start()
         let server = try await LoopbackSSHServer.start(routes: ["\(Self.echoTarget.host):\(Self.echoTarget.port)": echo.port])
@@ -33,7 +40,8 @@ struct NIOSSHKeyExchangeTests {
             hop: hop(port: server.port), targetHost: Self.echoTarget.host, targetPort: Self.echoTarget.port,
             engine: NIOSSHEngine())
         let port = tunnel.localPort
-        let bytes = 32 << 20
+        let bytes = 24 << 20
+        let total = 2 * bytes
 
         let done = NIOLockedValueBox(false)
         let transfers = Task {
@@ -48,21 +56,26 @@ struct NIOSSHKeyExchangeTests {
             done.withLockedValue { $0 = true }
             return results
         }
-        // Key exchanges until the last megabyte, or until the transfers end
+        // Key exchanges until the echo is over, or until the transfers end
         // on their own, which only a failure does that early.
         var keyExchanges = 0
+        var duringTransfer = 0
         let deadline = ContinuousClock.now + .seconds(60)
-        while echo.bytesEchoed < 2 * bytes - (1 << 20), !done.withLockedValue({ $0 }), ContinuousClock.now < deadline {
+        while echo.bytesEchoed < total, !done.withLockedValue({ $0 }), ContinuousClock.now < deadline {
+            let bytesWereMoving = echo.bytesEchoed > 0
             try await server.keyExchange()
             keyExchanges += 1
+            if bytesWereMoving, echo.bytesEchoed < total, !done.withLockedValue({ $0 }) {
+                duringTransfer += 1
+            }
         }
         let results = await transfers.value
         let stillConnected = tunnel.transport.isConnected
         let end = tunnel.end
         await tunnel.close()
 
-        print("NIOSSHKeyExchangeTests: \(keyExchanges) key exchanges during 2 x \(bytes) bytes each way")
-        #expect(keyExchanges >= 2, "only \(keyExchanges) key exchanges ran during the transfer")
+        print("NIOSSHKeyExchangeTests: \(duringTransfer) of \(keyExchanges) key exchanges ran while 2 x \(bytes) bytes moved each way")
+        #expect(duringTransfer >= 2, "only \(duringTransfer) key exchanges ran while bytes moved")
         #expect(results.count == 2)
         for result in results {
             #expect(result.isWholeEcho(of: bytes), "\(result) across \(keyExchanges) key exchanges")
@@ -278,16 +291,22 @@ private final class OutputGate: ChannelDuplexHandler, RemovableChannelHandler {
 }
 
 /// A TCP server on 127.0.0.1 that writes back everything it reads, and
-/// counts the bytes it wrote back.
+/// counts the bytes it wrote back. Each connection reads at most
+/// `bytesPerRead` bytes a millisecond, so a transfer through it takes a
+/// time set by its size rather than by the machine's speed.
 private final class EchoServer: Sendable {
+    static let bytesPerRead = 8 << 10
+
     let port: Int
     private let channel: Channel
     private let echoed: NIOLockedValueBox<Int>
 
-    private final class Echo: ChannelInboundHandler {
+    private final class Echo: ChannelDuplexHandler {
         typealias InboundIn = ByteBuffer
+        typealias OutboundIn = ByteBuffer
         typealias OutboundOut = ByteBuffer
         let echoed: NIOLockedValueBox<Int>
+        private var readScheduled = false
 
         init(echoed: NIOLockedValueBox<Int>) {
             self.echoed = echoed
@@ -301,11 +320,22 @@ private final class EchoServer: Sendable {
                 echoed.withLockedValue { $0 += count }
             }
         }
+
+        func read(context: ChannelHandlerContext) {
+            guard !readScheduled else { return }
+            readScheduled = true
+            context.eventLoop.assumeIsolated().scheduleTask(in: .milliseconds(1)) { [self] in
+                readScheduled = false
+                context.read()
+            }
+        }
     }
 
     static func start() async throws -> EchoServer {
         let echoed = NIOLockedValueBox(0)
         let channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelOption(ChannelOptions.recvAllocator, value: FixedSizeRecvByteBufferAllocator(capacity: bytesPerRead))
+            .childChannelOption(ChannelOptions.maxMessagesPerRead, value: 1)
             .childChannelInitializer { child in
                 child.eventLoop.makeCompletedFuture {
                     try child.pipeline.syncOperations.addHandler(Echo(echoed: echoed))
