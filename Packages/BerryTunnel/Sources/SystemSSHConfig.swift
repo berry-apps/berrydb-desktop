@@ -154,13 +154,6 @@ struct SystemSSHConfig: Equatable {
 
     // MARK: - Validation
 
-    /// Whether `render` accepts the host, port and user name of `hop` and
-    /// `target`. The paths are this app's own and always pass.
-    static func accepts(_ hop: SSHHop, target: SSHForwardTarget) -> Bool {
-        (1...65535).contains(hop.port) && (try? hostName(hop.host)) != nil && (try? username(hop.username)) != nil
-            && (try? forwardTarget(target)) != nil
-    }
-
     private static let hostCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:")
     private static let userCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_@+")
     private static let pathCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/.-_+@ ")

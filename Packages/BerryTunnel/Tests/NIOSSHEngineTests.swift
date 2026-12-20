@@ -33,16 +33,21 @@ private final class ScriptedServer: Sendable {
     private final class Handler: ChannelInboundHandler {
         typealias InboundIn = ByteBuffer
         let bytes: [UInt8]
+        let closesAfterSending: Bool
         let closed: NIOLockedValueBox<Int>
 
-        init(bytes: [UInt8], closed: NIOLockedValueBox<Int>) {
+        init(bytes: [UInt8], closesAfterSending: Bool, closed: NIOLockedValueBox<Int>) {
             self.bytes = bytes
+            self.closesAfterSending = closesAfterSending
             self.closed = closed
         }
 
         func channelActive(context: ChannelHandlerContext) {
             if !bytes.isEmpty {
                 context.writeAndFlush(NIOAny(ByteBuffer(bytes: bytes)), promise: nil)
+            }
+            if closesAfterSending {
+                context.close(promise: nil)
             }
         }
 
@@ -51,12 +56,14 @@ private final class ScriptedServer: Sendable {
         }
     }
 
-    init(sending bytes: [UInt8]) async throws {
+    /// `thenClose` closes each connection once `bytes` are sent.
+    init(sending bytes: [UInt8], thenClose: Bool = false) async throws {
         let closed = closedConnections
         channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .childChannelInitializer { child in
                 child.eventLoop.makeCompletedFuture {
-                    try child.pipeline.syncOperations.addHandler(Handler(bytes: bytes, closed: closed))
+                    try child.pipeline.syncOperations.addHandler(
+                        Handler(bytes: bytes, closesAfterSending: thenClose, closed: closed))
                 }
             }
             .bind(host: "127.0.0.1", port: 0).get()
@@ -118,7 +125,13 @@ private func readToEndThenReply(port: Int, reply: String) async throws -> String
                     guard count > 0 else { throw DriverError.connectionFailed("read errno \(errno)") }
                     received += buffer[0..<count]
                 }
-                _ = reply.withCString { write(fd, $0, strlen($0)) }
+                let bytes = Array(reply.utf8)
+                var sent = 0
+                while sent < bytes.count {
+                    let count = bytes[sent...].withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+                    guard count > 0 else { throw DriverError.connectionFailed("write errno \(errno)") }
+                    sent += count
+                }
                 return String(decoding: received, as: UTF8.self)
             })
         }
@@ -179,6 +192,21 @@ struct NIOSSHEngineTests {
         #expect(server.receivedData == "ack")
         #expect(server.requestedTargets == ["db.internal:5432"])
         #expect(tunnel.transport.isConnected)
+        await tunnel.close()
+    }
+
+    /// Several megabytes are far more than one SSH channel window (64
+    /// packets of 128 KiB in swift-nio-ssh 0.15.5), so they cross only if
+    /// the window is replenished and the glue waits while it is full.
+    @Test func megabytesReachTheTargetIntact() async throws {
+        let server = try await LoopbackSSHServer.start()
+        defer { Task { await server.close() } }
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(port: server.port), targetHost: target.host, targetPort: target.port, engine: NIOSSHEngine())
+        let payload = String(repeating: "0123456789abcdef", count: 512 * 1024)
+        _ = try await readToEndThenReply(port: tunnel.localPort, reply: payload)
+        try await waitUntil(timeout: .seconds(20)) { server.receivedData.utf8.count == payload.utf8.count }
+        #expect(server.receivedData == payload)
         await tunnel.close()
     }
 
@@ -264,6 +292,17 @@ struct NIOSSHEngineTests {
         #expect(server.closed == 1, "the failed handshake's connection stays open")
     }
 
+    @Test func aServerWithNoAlgorithmInCommonFailsAKeySignInWithoutTheSystemSSHSayingSo() async throws {
+        let server = try await ScriptedServer(sending: ScriptedServer.rsaOnlyHandshake())
+        defer { Task { await server.close() } }
+        let message = await connectionFailure {
+            _ = try await NIOSSHEngine().connect(
+                to: hop(port: server.port, credential: .privateKey(try decodedKey("ed25519"))), forwardingTo: target)
+        }
+        #expect(message?.hasSuffix("this build does not include berrydb-ssh-supervisor.") == true,
+                "got \(String(describing: message))")
+    }
+
     @Test func aServerWithNoAlgorithmInCommonFailsAPasswordSignInSayingWhy() async throws {
         let server = try await ScriptedServer(sending: ScriptedServer.rsaOnlyHandshake())
         defer { Task { await server.close() } }
@@ -274,6 +313,7 @@ struct NIOSSHEngineTests {
         #expect(message?.hasPrefix(
             "SSH: 127.0.0.1 offers no key exchange, host key or cipher algorithm the built-in SSH supports") == true,
             "got \(String(describing: message))")
+        #expect(message?.hasSuffix("Sign in with a private key to connect through the system ssh instead.") == true)
         #expect(fallback.hops.withLockedValue { $0 }.isEmpty)
     }
 
@@ -289,6 +329,22 @@ struct NIOSSHEngineTests {
         #expect(message == "SSH: 127.0.0.1:\(server.port) did not complete the SSH handshake and sign-in in time")
         try await waitUntil { server.closed == 1 }
         #expect(server.closed == 1)
+    }
+
+    /// SwiftNIO SSH does not pass `channelInactive` on, so a server that
+    /// closes during the handshake must still end the sign-in, promptly
+    /// and with an error saying so, not at the login timeout or never.
+    @Test(arguments: [[UInt8](), Array("SSH-2.0-OpenSSH_9.9\r\n".utf8)])
+    func aServerThatClosesDuringTheHandshakeIsReported(sending bytes: [UInt8]) async throws {
+        let server = try await ScriptedServer(sending: bytes, thenClose: true)
+        defer { Task { await server.close() } }
+        let started = ContinuousClock.now
+        let message = await connectionFailure {
+            _ = try await NIOSSHEngine(loginTimeout: .seconds(20)).connect(
+                to: hop(port: server.port), forwardingTo: target)
+        }
+        #expect(message == "SSH: 127.0.0.1:\(server.port) closed the connection before the sign-in completed")
+        #expect(ContinuousClock.now - started < .seconds(5))
     }
 
     @Test func aRefusedConnectionIsAConnectionFailure() async throws {

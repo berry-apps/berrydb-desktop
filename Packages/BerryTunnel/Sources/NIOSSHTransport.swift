@@ -41,11 +41,16 @@ struct NIOSSHEngine: SSHTransportEngine {
                     host: hop.host, port: hop.port, stored: mismatch.stored, presented: mismatch.presented)
             }
             if (error as? NIOSSHError)?.type == .keyExchangeNegotiationFailure {
-                guard case .privateKey = hop.credential, let fallback else {
+                let unsupported = "SSH: \(hop.host) offers no key exchange, host key or cipher algorithm the "
+                    + "built-in SSH supports, such as a server with only an RSA host key."
+                guard case .privateKey = hop.credential else {
                     throw DriverError.connectionFailed(
-                        "SSH: \(hop.host) offers no key exchange, host key or cipher algorithm the built-in SSH "
-                            + "supports, such as a server with only an RSA host key. Sign in with a private key "
-                            + "to connect through the system ssh instead.")
+                        unsupported + " Sign in with a private key to connect through the system ssh instead.")
+                }
+                guard let fallback else {
+                    throw DriverError.connectionFailed(
+                        unsupported + " The system ssh could connect, but this build does not include "
+                            + "\(SystemSSHEngine.executableName).")
                 }
                 tunnelTrace("no algorithm in common with \(hop.host); connecting through the system ssh")
                 return try await fallback.connect(to: hop, forwardingTo: target)
@@ -154,13 +159,20 @@ struct NIOSSHEngine: SSHTransportEngine {
             return DriverError.connectionFailed(
                 "SSH: \(hop.host):\(hop.port) did not complete the SSH handshake and sign-in in time")
         case is SignInConnectionClosed:
-            return DriverError.connectionFailed(
-                "SSH: \(hop.host):\(hop.port) closed the connection before the sign-in completed")
+            return closedEarly(hop)
+        // A server that closes before reading what this side already
+        // wrote, such as its identification line, resets the connection.
+        case let error as IOError where error.errnoCode == ECONNRESET || error.errnoCode == EPIPE:
+            return closedEarly(hop)
         case ChannelError.connectTimeout:
             return DriverError.connectionFailed("SSH: connecting to \(hop.host):\(hop.port) timed out")
         default:
             return DriverError.connectionFailed("SSH: \(error)")
         }
+    }
+
+    private static func closedEarly(_ hop: SSHHop) -> DriverError {
+        .connectionFailed("SSH: \(hop.host):\(hop.port) closed the connection before the sign-in completed")
     }
 }
 
@@ -230,7 +242,10 @@ final class SingleOfferAuthentication: NIOSSHClientUserAuthenticationDelegate, @
 /// with the first error, an early close, or the timeout otherwise, closing
 /// the connection in those cases. SwiftNIO SSH passes its own errors down
 /// the pipeline (`NIOSSHHandler.processInboundMessageResult` at 0.15.5)
-/// but does not close the connection for them.
+/// but does not close the connection for them. Nor does it pass
+/// `channelInactive` on (`NIOSSHHandler.channelInactive` at 0.15.5), so a
+/// connection the server closes is seen here only when the closed pipeline
+/// removes this handler.
 final class SignInHandler: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundIn = Any
 
@@ -273,6 +288,9 @@ final class SignInHandler: ChannelInboundHandler, RemovableChannelHandler {
 
     func handlerRemoved(context: ChannelHandlerContext) {
         timer?.cancel()
+        guard !completed else { return }
+        completed = true
+        signedIn.fail(SignInConnectionClosed())
     }
 
     private func fail(_ error: any Error, context: ChannelHandlerContext) {

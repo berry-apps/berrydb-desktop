@@ -147,6 +147,7 @@ SSH server with only an RSA host key
 SSH tunnel
 SSH tunnel byte probe
 SSH tunnel public-key auth
+SSH tunnel to the bastion itself
 Statistics on MySQL
 Statistics on Postgres
 System SSH engine on the RSA-only bastion
