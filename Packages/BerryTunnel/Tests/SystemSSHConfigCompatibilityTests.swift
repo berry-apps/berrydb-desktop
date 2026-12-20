@@ -31,9 +31,10 @@ enum SystemSSHConfigFixture {
     /// each family for some servers, every one of them across the route.
     static func legacy(_ index: Int) -> [String] {
         switch index {
-        case 0: ["diffie-hellman-group14-sha1", "ssh-rsa", "aes256-cbc"]
+        case 0: ["diffie-hellman-group14-sha1", "ssh-rsa", "aes256-cbc", SSHLegacyAlgorithm.rsaSHA1SignIn]
         case 3: ["diffie-hellman-group-exchange-sha1", "aes192-cbc"]
         case 7: ["diffie-hellman-group1-sha1", "aes128-cbc", "3des-cbc"]
+        case 11: [SSHLegacyAlgorithm.rsaSHA1SignIn]
         case 15: ["ssh-rsa"]
         default: []
         }
@@ -162,7 +163,6 @@ struct SystemSSHConfigCompatibilityTests {
             #expect(options["batchmode"] == [asks ? "no" : "yes"], "\(alias)")
             #expect(options["loglevel"] == [index == SystemSSHConfigFixture.diagnosed ? "INFO" : "ERROR"], "\(alias)")
             #expect(options["permitlocalcommand"] == [isSSHHost ? "no" : "yes"], "\(alias)")
-            #expect(try list(options, "pubkeyacceptedalgorithms").last == "ssh-rsa", "\(alias)")
 
             let allowed = SystemSSHConfigFixture.legacy(index)
             for name in allowed {
@@ -170,7 +170,7 @@ struct SystemSSHConfigCompatibilityTests {
             }
             for family in SSHLegacyAlgorithmFamily.allCases {
                 let name = family.directive.lowercased()
-                let added = allowed.filter { SSHLegacyAlgorithm.family(of: $0) == family }
+                let added = allowed.filter { SSHLegacyAlgorithm.family(of: $0) == family }.map(family.sshName)
                 #expect(try list(options, name) == list(defaults, name) + added, "\(alias) \(name)")
             }
             if isSSHHost {

@@ -12,7 +12,8 @@ import NIOPosix
 ///
 /// An outdated algorithm that ssh supports but no longer offers by default
 /// (`SSHLegacyAlgorithmFamily`) is used only for a server it was allowed
-/// for, after that server failed to negotiate without it: the connect
+/// for, after that server failed to negotiate without it, or refused an
+/// RSA key that ssh would sign for only with SHA-1 `ssh-rsa`: the connect
 /// throws `DriverError.sshLegacyAlgorithmsRequired`, naming that one
 /// algorithm, and changes nothing. Once the user allows it, the next
 /// connect adds it to that server's block alone. Each algorithm not yet
@@ -100,6 +101,8 @@ struct SystemSSHEngine: SSHTransportEngine {
         } catch let silent as SilentExit {
             first = silent.error
             suspect = silent.server
+        } catch let denied as DeniedExit {
+            return try await diagnoseSignIn(denied, route: route, keys: keys, target: target, legacy: legacy)
         }
         let stderr: String
         do {
@@ -115,8 +118,9 @@ struct SystemSSHEngine: SSHTransportEngine {
         else { throw first }
         let label = SSHRoute.label(index: suspect, count: route.count, hop: server)
         guard let name = SSHAlgorithmSupport.system().choose(failure.family, offer: failure.offer) else {
+            let words = failure.family.failureWords ?? failure.family.directive
             throw SSHRoute.naming(DriverError.connectionFailed(
-                "SSH: \(server.host) offers no \(failure.family.failureWords) the ssh of this Mac supports; it "
+                "SSH: \(server.host) offers no \(words) the ssh of this Mac supports; it "
                     + "offers \(failure.offer.prefix(8).joined(separator: ", "))"), label: label)
         }
         // A consent covers the one algorithm the user was shown. ssh reports
@@ -130,6 +134,37 @@ struct SystemSSHEngine: SSHTransportEngine {
         throw first
     }
 
+    /// After `denied`, asks about SHA-1 `ssh-rsa` sign-in when the server
+    /// ssh could not sign in to refused an RSA key that ssh skipped because
+    /// the server accepts no other RSA signature (`SSHSignInFailure`). A
+    /// run with that server's block at `LogLevel DEBUG` finds out; it runs
+    /// only for an RSA key, a server not yet allowed SHA-1 sign-in and an
+    /// ssh that still supports it. Any other refusal is `denied`'s error.
+    /// The question comes after any about the key exchange, the host key
+    /// and the cipher, which ssh negotiates before it signs in.
+    private func diagnoseSignIn(
+        _ denied: DeniedExit, route: [SSHHop], keys: [SSHPrivateKey], target: SSHForwardTarget, legacy: [[String]]
+    ) async throws -> any SSHTransport {
+        let name = SSHLegacyAlgorithm.rsaSHA1SignIn
+        guard case .rsa = keys[denied.server].material, !legacy[denied.server].contains(name),
+              SSHAlgorithmSupport.system().supports(name)
+        else { throw denied.error }
+        let diagnosed: DiagnosedExit
+        do {
+            return try await attempt(
+                route: route, keys: keys, target: target, legacy: legacy, diagnosing: denied.server,
+                diagnosis: .signIn)
+        } catch let exit as DiagnosedExit {
+            diagnosed = exit
+        } catch {
+            throw denied.error
+        }
+        guard SSHSignInFailure.needsSHA1(stderr: diagnosed.standardError, publicKeyPath: diagnosed.publicKeyPath)
+        else { throw denied.error }
+        let server = route[denied.server]
+        throw DriverError.sshLegacyAlgorithmsRequired(host: server.host, port: server.port, algorithms: [name])
+    }
+
     /// A connect that failed with ssh printing nothing at `LogLevel ERROR`,
     /// which is how a failed negotiation ends (`SSHNegotiationFailure`).
     /// `server` is the server of the route ssh had not signed in to.
@@ -138,10 +173,22 @@ struct SystemSSHEngine: SSHTransportEngine {
         let server: Int
     }
 
+    /// A connect that failed with ssh printing that a server refused the
+    /// key it offered ("berry@10.0.0.2: Permission denied (publickey).",
+    /// `userauth()` in sshconnect2.c of OpenSSH 10.6p1). `server` is
+    /// the server of the route ssh had not signed in to.
+    struct DeniedExit: Error {
+        let error: any Error
+        let server: Int
+    }
+
     /// A diagnosing connect that failed, with ssh's standard error, read for
-    /// nothing but `SSHNegotiationFailure`.
+    /// nothing but `SSHNegotiationFailure` or `SSHSignInFailure`, and the
+    /// public key file of the server diagnosed, which ssh names when it
+    /// skips the key.
     struct DiagnosedExit: Error {
         let standardError: String
+        let publicKeyPath: String
     }
 
     /// The server of the route ssh had not signed in to when it exited:
@@ -162,10 +209,12 @@ struct SystemSSHEngine: SSHTransportEngine {
     }
 
     /// One run of ssh for the route. `diagnosing`, the index of a server,
-    /// has that server's block log at `INFO`, and a failure then throws
-    /// `DiagnosedExit` instead of the error ssh's output names.
+    /// has that server's block log at the level `diagnosis` needs, and a
+    /// failure then throws `DiagnosedExit` instead of the error ssh's
+    /// output names.
     private func attempt(
-        route: [SSHHop], keys: [SSHPrivateKey], target: SSHForwardTarget, legacy: [[String]], diagnosing: Int?
+        route: [SSHHop], keys: [SSHPrivateKey], target: SSHForwardTarget, legacy: [[String]], diagnosing: Int?,
+        diagnosis: SystemSSHConfig.Diagnosis = .negotiation
     ) async throws -> any SSHTransport {
         let jumps = Array(route.dropLast())
         let hop = route[route.count - 1]
@@ -194,7 +243,7 @@ struct SystemSSHEngine: SSHTransportEngine {
                         agentSocketPath: SupervisorOptions.agentSocketName(index), publicKeyPath: files.publicKey(at: index),
                         legacyAlgorithms: legacy[index])
                 },
-                legacyAlgorithms: legacy[jumps.count], diagnosedServer: diagnosing)
+                legacyAlgorithms: legacy[jumps.count], diagnosedServer: diagnosing, diagnosis: diagnosis)
             try files.write(config.render(), to: files.config)
             try files.write(config.knownHosts, to: files.knownHosts)
             for (index, key) in keys.enumerated() {
@@ -255,14 +304,25 @@ struct SystemSSHEngine: SSHTransportEngine {
                 await process.stop()
                 steps?(.supervisorStopped)
                 if case SupervisorProcess.Failure.exited = error {
-                    if diagnosing != nil { throw DiagnosedExit(standardError: process.standardError) }
-                    if process.standardError.allSatisfy(\.isWhitespace) {
-                        let signedIn = jumps.indices.map {
-                            FileManager.default.fileExists(atPath: files.signedIn(alias: SystemSSHConfig.alias($0)))
-                        }
+                    if let diagnosing {
+                        throw DiagnosedExit(
+                            standardError: process.standardError, publicKeyPath: files.publicKey(at: diagnosing))
+                    }
+                    let signedIn = jumps.indices.map {
+                        FileManager.default.fileExists(atPath: files.signedIn(alias: SystemSSHConfig.alias($0)))
+                    }
+                    let server = Self.firstNotSignedIn(signedIn: signedIn, count: route.count)
+                    let stderr = process.standardError
+                    if stderr.allSatisfy(\.isWhitespace) {
                         throw SilentExit(
                             error: Self.connectError(error, process: process, route: route, checks: checks, files: files),
-                            server: Self.firstNotSignedIn(signedIn: signedIn, count: route.count))
+                            server: server)
+                    }
+                    let lines = stderr.split(whereSeparator: \.isNewline)
+                    if lines.contains(where: { $0.contains(": Permission denied (") }) {
+                        throw DeniedExit(
+                            error: Self.connectError(error, process: process, route: route, checks: checks, files: files),
+                            server: server)
                     }
                 }
                 throw Self.connectError(error, process: process, route: route, checks: checks, files: files)

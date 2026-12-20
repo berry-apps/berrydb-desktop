@@ -35,7 +35,8 @@ public enum DriverError: Error, Sendable {
     case sshHostKeyChanged(host: String, port: Int, stored: String, presented: String)
     /// The SSH server at `host:port` shares no algorithm of a family with
     /// the system ssh except outdated ones, which ssh no longer offers by
-    /// default, and the one it needs is not allowed for it yet.
+    /// default, or accepts an RSA key only with a SHA-1 `ssh-rsa`
+    /// signature, and the one it needs is not allowed for it yet.
     /// `algorithms` holds that one, which ssh supports. The connection is
     /// refused; the UI asks whether to allow it for this server only. A
     /// server that needs outdated algorithms of several families is asked

@@ -263,6 +263,126 @@ struct SystemSSHLegacyAlgorithmTests {
         #expect(target.connections == 1)
     }
 
+    /// Accepts only SHA-1 `ssh-rsa` signatures, as a server older than
+    /// OpenSSH 7.2 does. This sshd lists only `ssh-rsa` in `server-sig-algs`
+    /// (observed with `ssh -v` of OpenSSH 10.6p1), where such a server sends
+    /// none; with either, ssh signs with an RSA key only when `ssh-rsa` is
+    /// in its `PubkeyAcceptedAlgorithms`.
+    static let sha1SignaturesOnly = "PubkeyAcceptedAlgorithms ssh-rsa"
+    static let sha1SignIn = "ssh-rsa sign-in"
+
+    @Test func anRSAKeyAsksBeforeSigningInWithSHA1AndAsksAgainAfterARevoke() async throws {
+        let server = try LocalSSHServer(extraConfig: Self.sha1SignaturesOnly)
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+
+        let asked = await question(port: server.port) { try await open(to: server, target: target, store: store) }
+        #expect(asked == [Self.sha1SignIn])
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port).isEmpty)
+        #expect(target.connections == 0)
+
+        store.allowLegacyAlgorithms(try #require(asked), host: "127.0.0.1", port: server.port)
+        try await open(to: server, target: target, store: store)
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port) == [Self.sha1SignIn])
+        #expect(target.connections == 1)
+
+        store.revokeLegacyAlgorithms(host: "127.0.0.1", port: server.port)
+        let again = await question(port: server.port) { try await open(to: server, target: target, store: store) }
+        #expect(again == [Self.sha1SignIn])
+        #expect(target.connections == 1)
+    }
+
+    /// Allowing the `ssh-rsa` host key does not allow SHA-1 sign-in: each
+    /// is its own question.
+    @Test func anRSAHostKeyConsentDoesNotCoverSHA1SignIn() async throws {
+        let server = try LocalSSHServer(extraConfig: "HostKeyAlgorithms ssh-rsa\n" + Self.sha1SignaturesOnly)
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+
+        let hostKey = await question(port: server.port) { try await open(to: server, target: target, store: store) }
+        #expect(hostKey == ["ssh-rsa"])
+        store.allowLegacyAlgorithms(try #require(hostKey), host: "127.0.0.1", port: server.port)
+        let signIn = await question(port: server.port) { try await open(to: server, target: target, store: store) }
+        #expect(signIn == [Self.sha1SignIn])
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port) == ["ssh-rsa"])
+        store.allowLegacyAlgorithms(try #require(signIn), host: "127.0.0.1", port: server.port)
+        try await open(to: server, target: target, store: store)
+        #expect(target.connections == 1)
+    }
+
+    @Test func aJumpHostThatAcceptsOnlySHA1SignaturesIsAskedAboutAlone() async throws {
+        let jump = try LocalSSHServer(extraConfig: Self.sha1SignaturesOnly)
+        let server = try LocalSSHServer()
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+
+        let asked = await question(port: jump.port) {
+            try await open([jump], to: server, target: target, store: store)
+        }
+        #expect(asked == [Self.sha1SignIn])
+        store.allowLegacyAlgorithms(try #require(asked), host: "127.0.0.1", port: jump.port)
+        try await open([jump], to: server, target: target, store: store)
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: jump.port) == [Self.sha1SignIn])
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port).isEmpty)
+        #expect(target.connections == 1)
+    }
+
+    @Test func theServerBehindAJumpHostThatAcceptsOnlySHA1SignaturesIsAskedAboutAlone() async throws {
+        let jump = try LocalSSHServer()
+        let server = try LocalSSHServer(extraConfig: Self.sha1SignaturesOnly)
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+
+        let asked = await question(port: server.port) {
+            try await open([jump], to: server, target: target, store: store)
+        }
+        #expect(asked == [Self.sha1SignIn])
+        store.allowLegacyAlgorithms(try #require(asked), host: "127.0.0.1", port: server.port)
+        try await open([jump], to: server, target: target, store: store)
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: jump.port).isEmpty)
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port) == [Self.sha1SignIn])
+        #expect(target.connections == 1)
+    }
+
+    /// SHA-1 cannot help a server that accepts no RSA signature at all: the
+    /// connect fails with ssh's reason. A key the server does not authorize
+    /// is `SystemSSHEngineTests.aKeyTheServerDoesNotAuthorizeFailsWithSSHsReason`.
+    @Test func anRSAKeyTheServerAcceptsNoSignatureOfIsNotAskedAbout() async throws {
+        let server = try LocalSSHServer(extraConfig: "PubkeyAcceptedAlgorithms ssh-ed25519")
+        let store = makeIsolatedKnownHosts()
+        let refused = await failure {
+            try await open(to: server, target: try CountingTarget(), store: store)
+        }
+        guard case DriverError.connectionFailed(let message)? = refused else {
+            Issue.record("expected ssh's own error, got \(String(describing: refused))")
+            return
+        }
+        #expect(message.hasSuffix("Permission denied (publickey)."), "\(message)")
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port).isEmpty)
+    }
+
+    /// A key of another type never signs with `ssh-rsa`, so a refused
+    /// sign-in runs ssh once.
+    @Test func aRefusedEd25519KeyRunsSshOnce() async throws {
+        let server = try LocalSSHServer(extraConfig: "PubkeyAcceptedAlgorithms rsa-sha2-512")
+        guard case .decoded(let key) = try SSHPrivateKey.prepare(
+            fileContents: try OpenSSHKeyFixtures.unencrypted("ed25519"), passphrase: nil)
+        else { throw SSHKeyError.malformed }
+        let steps = ConnectSteps()
+        var engine = engine(server)
+        engine.steps = steps.record
+        let refused = await failure {
+            _ = try await engine.connect(
+                through: [], to: try server.hop(credential: .privateKey(key), knownHosts: makeIsolatedKnownHosts()),
+                forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+        }
+        guard case DriverError.connectionFailed? = refused else {
+            Issue.record("expected ssh's own error, got \(String(describing: refused))")
+            return
+        }
+        #expect(steps.all.filter { $0 == .supervisorStopped }.count == 1)
+    }
+
     /// A key SwiftNIO SSH signs with goes to the system ssh when the server
     /// shares no algorithm with SwiftNIO SSH, and the question comes from
     /// there.

@@ -114,7 +114,84 @@ struct SSHLegacyAlgorithmTests {
         #expect(support.supports("diffie-hellman-group14-sha1"))
         #expect(support.supports("ssh-rsa"))
         #expect(support.supports("aes128-cbc"))
+        #expect(support.supports(SSHLegacyAlgorithm.rsaSHA1SignIn))
         #expect(!support.supports("ssh-dss"))
+    }
+
+    /// The sign-in signature is asked about under a name of its own, so a
+    /// consent to the `ssh-rsa` host key does not cover it; ssh is given
+    /// `ssh-rsa`, which `ssh -Q sig` lists.
+    @Test func theSHA1SignInIsAFamilyOfItsOwn() throws {
+        #expect(SSHLegacyAlgorithm.family(of: SSHLegacyAlgorithm.rsaSHA1SignIn) == .signIn)
+        #expect(SSHLegacyAlgorithmFamily.signIn.sshName(SSHLegacyAlgorithm.rsaSHA1SignIn) == "ssh-rsa")
+        #expect(SSHLegacyAlgorithmFamily.signIn.failureWords == nil)
+        let support = SSHAlgorithmSupport(lists: [.hostKey: ["ssh-rsa"], .signIn: ["rsa-sha2-256"]])
+        #expect(support.supports("ssh-rsa"))
+        #expect(!support.supports(SSHLegacyAlgorithm.rsaSHA1SignIn))
+        #expect(try SystemSSHConfig.legacyLines(["ssh-rsa", SSHLegacyAlgorithm.rsaSHA1SignIn])
+            == ["  HostKeyAlgorithms +ssh-rsa", "  PubkeyAcceptedAlgorithms +ssh-rsa"])
+    }
+
+    /// What ssh 10.6p1 printed at `LogLevel DEBUG` against sshd 10.6p1
+    /// restricted with `PubkeyAcceptedAlgorithms ssh-rsa`, the lines around
+    /// the skipped key.
+    static let skippedKey = """
+        debug1: SSH2_MSG_EXT_INFO received\r
+        debug1: kex_ext_info_client_parse: server-sig-algs=<ssh-rsa>\r
+        debug1: kex_ext_info_check_ver: publickey-hostbound@openssh.com=<0>\r
+        debug1: SSH2_MSG_SERVICE_ACCEPT received\r
+        debug1: SSH2_MSG_EXT_INFO received\r
+        debug1: kex_ext_info_client_parse: server-sig-algs=<ssh-rsa>\r
+        debug1: Authentications that can continue: publickey\r
+        debug1: Next authentication method: publickey\r
+        debug1: Skipping ssh-rsa key /tmp/bs-x/id0.pub - corresponding algorithm not supported by server\r
+        debug1: No more authentication methods to try.\r
+        berry@127.0.0.1: Permission denied (publickey).\r
+        """
+
+    /// What ssh 10.6p1 printed at `LogLevel DEBUG` against sshd 6.6.1p1 of
+    /// the ubuntu:14.04 image, which sends no `server-sig-algs`, the lines
+    /// around the refused key (`send_pubkey_test()` in sshconnect2.c).
+    static let noServerSigAlgs = """
+        debug1: Authentications that can continue: publickey\r
+        debug1: Next authentication method: publickey\r
+        debug1: Offering public key: /tmp/bs-x/id0.pub RSA SHA256:abc explicit\r
+        debug1: send_pubkey_test: no mutual signature algorithm\r
+        debug1: No more authentication methods to try.\r
+        root@127.0.0.1: Permission denied (publickey).\r
+        """
+
+    @Test func aKeySkippedForSHA1OnlyIsReadFromEitherServer() {
+        #expect(SSHSignInFailure.needsSHA1(stderr: Self.skippedKey, publicKeyPath: "/tmp/bs-x/id0.pub"))
+        #expect(SSHSignInFailure.needsSHA1(stderr: Self.noServerSigAlgs, publicKeyPath: "/tmp/bs-x/id0.pub"))
+    }
+
+    @Test func anyOtherRefusalIsNotReadAsOne() {
+        let path = "/tmp/bs-x/id0.pub"
+        // Another key's line.
+        #expect(!SSHSignInFailure.needsSHA1(stderr: Self.skippedKey, publicKeyPath: "/tmp/bs-x/id1.pub"))
+        // A server that accepts no RSA signature: SHA-1 would not help.
+        #expect(!SSHSignInFailure.needsSHA1(
+            stderr: Self.skippedKey.replacingOccurrences(of: "<ssh-rsa>", with: "<ssh-ed25519>"), publicKeyPath: path))
+        // A server that lists SHA-2: the key was skipped for another reason.
+        #expect(!SSHSignInFailure.needsSHA1(
+            stderr: Self.skippedKey.replacingOccurrences(of: "<ssh-rsa>", with: "<ssh-rsa,rsa-sha2-256>"),
+            publicKeyPath: path))
+        // A server that sent `server-sig-algs` cannot cause the line of one
+        // that sent none.
+        #expect(!SSHSignInFailure.needsSHA1(
+            stderr: "debug1: kex_ext_info_client_parse: server-sig-algs=<ssh-ed25519>\n" + Self.noServerSigAlgs,
+            publicKeyPath: path))
+        // Part of a line, as a banner could print it, is not the line.
+        #expect(!SSHSignInFailure.needsSHA1(
+            stderr: "Welcome. debug1: send_pubkey_test: no mutual signature algorithm\n", publicKeyPath: path))
+        // A key the server does not authorize.
+        #expect(!SSHSignInFailure.needsSHA1(stderr: """
+            debug1: kex_ext_info_client_parse: server-sig-algs=<ssh-ed25519,rsa-sha2-256,rsa-sha2-512>
+            debug1: Offering public key: /tmp/bs-x/id0.pub RSA SHA256:abc agent
+            debug1: Authentications that can continue: publickey
+            berry@127.0.0.1: Permission denied (publickey).
+            """, publicKeyPath: path))
     }
 
     @Test func eachAlgorithmBelongsToOneFamily() {
