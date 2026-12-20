@@ -440,10 +440,16 @@ stop_gate() {
 # that prints none is killed and the wait counts as a failure ($3 names what
 # was awaited): until the connect returns, the gate reads no line of its
 # input, so stop_gate alone would wait for as long as the connect hangs.
+# The gate's processes are recorded before the kill: a child that does not
+# end with the gate would otherwise be unknown to cleanup_run. A supervisor
+# is built to end with the gate (the kill-gate ending checks it); a gate
+# that hangs before reporting may be in a state no other check has seen.
 await_gate() {
     wait_for_line "$OUT" "$1" "$2" && return 0
     fail "$NAME: $3 within $2 s"
     sed 's/^/        /' "$OUT" "$ERR" | tail -20
+    # shellcheck disable=SC2046
+    record_processes $(tree_of "$GATE_PID")
     kill -9 "$GATE_PID" 2>/dev/null
     stop_gate
     return 1

@@ -157,13 +157,22 @@ t_expect "no public key fixture matches a pattern${public_matches:+ ($public_mat
 
 # Prints nothing, or with --tarpit the lines of a gate probing its agent,
 # then waits without reading its standard input, so closing it does not end
-# the stub: only a kill does.
+# the stub: only a kill does. STUB_MODE=silent keeps it silent under
+# --tarpit too, as a gate whose ssh never binds the agent socket;
+# STUB_MODE=child first starts a child, as the gate starts the supervisor,
+# and writes its PID to $STUB_CHILD.
 STUB="$TMP/stub-gate"
 cat > "$STUB" <<'STUB'
 #!/bin/bash
 echo $$ >> "$STUB_PIDS"
+if [ "${STUB_MODE:-}" = child ]; then
+    sleep 600 &
+    echo $! >> "$STUB_PIDS"
+    echo $! > "$STUB_CHILD"
+fi
 case " $* " in
-    *" --tarpit "*) printf 'agent-socket path=/nonexistent/agent\nprobe-agent result=refused\n' ;;
+    *" --tarpit "*) [ "${STUB_MODE:-}" = silent ] \
+        || printf 'agent-socket path=/nonexistent/agent\nprobe-agent result=refused\n' ;;
 esac
 exec sleep 600
 STUB
@@ -188,6 +197,39 @@ status=$?
 t_expect "agent_peer_check returns when the gate never ends after the release (status $status)" test "$status" -ne 124
 t_expect "agent_peer_check counts a gate that never ends as a failure" \
     grep -q 'FAIL.*did not end' "$TMP/agent.out"
+
+WORK="$TMP/agent-silent"
+mkdir -p "$WORK"
+: > "$WORK/secrets"
+export STUB_MODE=silent
+PROBE_SECONDS=1
+bounded 20 "$TMP/agent-silent.out" agent_peer_check
+status=$?
+unset STUB_MODE
+t_expect "agent_peer_check returns when the gate never reports the agent socket (status $status)" \
+    test "$status" -ne 124
+t_expect "agent_peer_check counts a gate that never reports the agent socket as a failure" \
+    grep -q 'FAIL.*agent socket within 1 s' "$TMP/agent-silent.out"
+
+# A child that does not end with a gate killed after reporting nothing, as
+# the stub's sleep does not, must still be ended by the clean-up, so the
+# wait records it before the kill.
+# bounded runs its command in a subshell, so the clean-up runs in the same one.
+WORK="$TMP/refused-child"
+mkdir -p "$WORK"
+: > "$WORK/secrets"
+export STUB_MODE=child STUB_CHILD="$TMP/stub-child"
+RECORDED=""
+silent_connect_then_cleanup() {
+    refused_connect silent-gate-with-child "The key passphrase is wrong." --host 127.0.0.1
+    cleanup_run
+}
+bounded 20 "$TMP/refused-child.out" silent_connect_then_cleanup
+unset STUB_MODE
+sleep 0.2
+child="$(cat "$STUB_CHILD" 2>/dev/null)"
+t_expect "the clean-up ends the child of a gate killed after reporting nothing (child ${child:-none})" \
+    eval '[ -n "$child" ] && fails kill -0 "$child" 2>/dev/null'
 left="$(while read -r pid; do kill -0 "$pid" 2>/dev/null && echo "$pid"; done < "$STUB_PIDS")"
 t_expect "no stub gate is left running" test -z "$left"
 
