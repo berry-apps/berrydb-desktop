@@ -108,13 +108,13 @@ struct SSHRekeyDockerTests {
         let hop = try await SSHTunnel.hop(for: config, knownHosts: knownHosts)
         let ended = try await SSHTunnel.open(
             hop: hop, targetHost: Self.echo.host, targetPort: Self.echo.port, engine: NIOSSHEngine())
-        let cut = await EchoTransfer.run(port: ended.localPort, bytes: EchoTransfer.pastRekeyLimit)
+        let cut = await EchoTransfer.run(to: .port(ended.localPort), bytes: EchoTransfer.pastRekeyLimit)
         #expect(cut.failure != nil && cut.firstDifference == nil, "\(cut)")
         #expect(await ended.waitForEnd() == .serverStartedKeyExchange)
 
         let next = try await SSHTunnel.open(
             hop: hop, targetHost: Self.echo.host, targetPort: Self.echo.port, engine: NIOSSHEngine())
-        let whole = await EchoTransfer.run(port: next.localPort, bytes: EchoTransfer.underRekeyLimit)
+        let whole = await EchoTransfer.run(to: .port(next.localPort), bytes: EchoTransfer.underRekeyLimit)
         #expect(next.end == nil)
         await next.close()
         await ended.close()
@@ -153,7 +153,7 @@ struct SSHJumpRekeyDockerTests {
         let ended = try await SSHTunnel.open(
             jumps: jumps, hop: hop, targetHost: echo.host, targetPort: echo.port, engine: NIOSSHEngine())
         let started = ContinuousClock.now
-        let cut = await EchoTransfer.run(port: ended.localPort, bytes: EchoTransfer.pastRekeyLimit)
+        let cut = await EchoTransfer.run(to: .port(ended.localPort), bytes: EchoTransfer.pastRekeyLimit)
         let end = await ended.waitForEnd()
         let elapsed = ContinuousClock.now - started
         print("SSHJumpRekeyDockerTests: \(cut), ended \(String(describing: end)) after \(elapsed)")
@@ -164,7 +164,7 @@ struct SSHJumpRekeyDockerTests {
 
         let next = try await SSHTunnel.open(
             jumps: jumps, hop: hop, targetHost: echo.host, targetPort: echo.port, engine: NIOSSHEngine())
-        let whole = await EchoTransfer.run(port: next.localPort, bytes: EchoTransfer.underRekeyLimit)
+        let whole = await EchoTransfer.run(to: .port(next.localPort), bytes: EchoTransfer.underRekeyLimit)
         #expect(next.end == nil)
         await next.close()
         await ended.close()
