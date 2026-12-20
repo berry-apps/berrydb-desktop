@@ -218,4 +218,14 @@ struct SystemSSHConfigCompatibilityTests {
             #expect(printed.contains(line), "ssh -G does not print \(line.debugDescription)")
         }
     }
+
+    /// The supervisor's check runs ssh on the file the engine names, and
+    /// accepts the alias of every server a route may have.
+    @Test func theSupervisorsCheckReadsWhatTheEngineWrites() {
+        #expect(SupervisorCheck.configName == SystemSSHFiles.configName)
+        for index in 0..<SupervisorOptions.maximumAgentSockets {
+            let alias = SystemSSHConfig.alias(index)
+            #expect(SupervisorCheck(arguments: [SupervisorCheck.command, "--alias", alias])?.alias == alias)
+        }
+    }
 }
