@@ -449,6 +449,14 @@ upload_release.publish(s3, "bucket", staging, verify=stand_in_verifier(True))
 check("a rerun does not overwrite appcast.prev.xml with the new feed",
       s3.objects.get("appcast.prev.xml") == b"old-live-feed", f"got {s3.objects.get('appcast.prev.xml')}")
 
+# 21b. A rerun of the whole job re-signs the DMG, so the new feed differs
+#      from the live one, but the live one already lists this release: the
+#      rollback copy still stays the feed from before the release.
+s3.objects["appcast.xml"] = s3.objects["appcast.xml"].replace(b"sigDMG106", b"sigFirstAttempt")
+upload_release.publish(s3, "bucket", staging, verify=stand_in_verifier(True))
+check("a rerun with a re-signed DMG does not overwrite appcast.prev.xml",
+      s3.objects.get("appcast.prev.xml") == b"old-live-feed", f"got {s3.objects.get('appcast.prev.xml')}")
+
 # 22. The first feed ever: no live feed, so no appcast.prev.xml.
 s3 = FakeS3()
 upload_release.publish(s3, "bucket", staging, verify=stand_in_verifier(True))

@@ -156,8 +156,7 @@ jobs:
         # deploy/app-store.sh against stubs of the build and Apple tools.
         # The Docker test runner and the release upload run against stubs
         # of docker, swift and S3, with no server and no credentials. The
-        # appcast signing tests sign with a throwaway key generated in the
-        # test; the workflow test reads release.yml and appcast-watch.yml.
+        # workflow test reads release.yml and appcast-watch.yml.
         run: |
           scripts/test-check-size.sh
           scripts/test-check-resolved-pins.sh
@@ -172,8 +171,6 @@ jobs:
           scripts/test-launch-smoke.sh
           scripts/test-test-docker.sh
           python3 deploy/test_upload_release.py
-          scripts/test-sign-update.sh
-          scripts/test-appcast-signing.sh
           scripts/test-make-app-sparkle-keys.sh
           deploy/test-release-workflow.sh
 
@@ -229,6 +226,16 @@ jobs:
       - name: Build BerryDB
         run: |
           swift build -c debug
+
+      - name: Appcast signing tests
+        # After the build, so .build/artifacts holds the pinned Sparkle's
+        # sign_update and the cases that sign with the real binary run
+        # instead of being skipped; a stand-in cannot show that the verifier
+        # reads what sign_update writes. Every key is a throwaway one the
+        # test generates.
+        run: |
+          scripts/test-sign-update.sh
+          scripts/test-appcast-signing.sh
 
       - name: Run Test Suite
         # A test process whose output stops for three minutes is sampled

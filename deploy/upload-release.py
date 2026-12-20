@@ -474,10 +474,12 @@ def publish(s3, bucket: str, staging: Path, verify=verify_feed) -> None:
         live = s3.get_object(Bucket=bucket, Key=APPCAST_KEY)["Body"].read()
     except s3.exceptions.NoSuchKey:
         live = None
-    # Only a feed other than the one going up is worth keeping: on a rerun the
-    # live feed already is this one, and copying it would overwrite the copy
-    # of the feed that was live before the release.
-    if live is not None and live != appcast:
+    # Only a feed from before this release is worth keeping. On a rerun the
+    # live feed already lists this release, either byte for byte or, after a
+    # rerun of the whole job rebuilt and re-signed the DMG, with other bytes;
+    # copying it would overwrite the copy of the feed that was live before.
+    release_url = f"{download_base}/{last['file']}".encode()
+    if live is not None and live != appcast and release_url not in live:
         print(f"▸ Keeping the live feed as {PREVIOUS_APPCAST_KEY}")
         s3.put_object(Bucket=bucket, Key=PREVIOUS_APPCAST_KEY, Body=live,
                       ContentType="application/xml", CacheControl="no-cache")

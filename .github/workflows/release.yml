@@ -289,8 +289,9 @@ jobs:
           DOWNLOAD_BASE_URL: ${{ vars.DOWNLOAD_BASE_URL }}
         # The history is the tracked deploy/releases.json and no delta is
         # built: a dry run holds no R2 credential. The feed it renders is
-        # signed and verified by the same step a release uses, then kept as
-        # an artifact instead of being uploaded.
+        # signed and verified by the same step a release uses, then left on
+        # the runner: it carries the production signature, and a public
+        # repository's artifacts are downloadable by anyone.
         run: python3 deploy/upload-release.py prepare --local
 
       - name: "Prepare the deltas and the appcast inputs from R2"
@@ -342,9 +343,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: berrydb-dryrun-${{ steps.version.outputs.version }}
-          path: |
-            dist/BerryDB-${{ steps.version.outputs.version }}.dmg
-            dist/appcast/appcast.xml
+          path: dist/BerryDB-${{ steps.version.outputs.version }}.dmg
           # A public repository's artifacts are downloadable by anyone. Keep a
           # non-production build around for as short a time as is useful.
           retention-days: 3

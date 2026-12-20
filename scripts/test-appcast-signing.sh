@@ -68,9 +68,9 @@ if path.hasSuffix(".xml") {
 EOF
 
 mkdir -p "$TMP/bin"
-swiftc -O "$TMP/fake_sign_update.swift" -o "$TMP/bin/sign_update" 2>/dev/null
-swiftc -O "$REPO/scripts/sparkle-feed-signature.swift" -o "$TMP/verifier" 2>/dev/null
-swiftc -O "$TMP/keytool.swift" -o "$TMP/keytool" 2>/dev/null
+swiftc -O "$TMP/fake_sign_update.swift" -o "$TMP/bin/sign_update"
+swiftc -O "$REPO/scripts/sparkle-feed-signature.swift" -o "$TMP/verifier"
+swiftc -O "$TMP/keytool.swift" -o "$TMP/keytool"
 
 SEED="$(head -c 32 /dev/urandom | base64)"
 PUB="$(printf '%s\n' "$SEED" | "$TMP/keytool")"
@@ -289,6 +289,33 @@ set -e
 [ "$CODE" -eq 1 ] && printf '%s' "$OUT" | grep -q 'b.dmg' \
   && pass "verify-feed: names an enclosure without sparkle:edSignature" \
   || fail "verify-feed: names an enclosure without sparkle:edSignature" "exit=$CODE out=$OUT"
+
+# The gate publish runs, through upload-release.py's own verify_feed (the
+# interpreter, stdin, the exit), not a stand-in.
+gate() {
+    (cd "$ROOT" && SU_PUBLIC_ED_KEY="$PUB" python3 -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("u", "deploy/upload-release.py")
+u = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(u)
+u.verify_feed(open(sys.argv[1], "rb").read())
+' "$1") >"$TMP/gate.out" 2>&1
+}
+gate "$FEED" \
+  && pass "publish gate: verify_feed accepts the signed feed" \
+  || fail "publish gate: verify_feed accepts the signed feed" "$(cat "$TMP/gate.out")"
+gate "$TMP/tampered.xml" \
+  && fail "publish gate: verify_feed refuses an edited feed" "it accepted it" \
+  || pass "publish gate: verify_feed refuses an edited feed"
+gate "$TMP/unsigned.xml" \
+  && fail "publish gate: verify_feed refuses an unsigned feed" "it accepted it" \
+  || pass "publish gate: verify_feed refuses an unsigned feed"
+
+# The key check as the build step runs it: the script through swift, the key
+# on stdin from printf.
+OUT="$(cd "$REPO" && printf '%s\n' "$SEED" | SU_PUBLIC_ED_KEY="$PUB" swift scripts/sparkle-feed-signature.swift check-key 2>&1)" \
+  && pass "check-key through swift, as the build step runs it" \
+  || fail "check-key through swift, as the build step runs it" "$OUT"
 
 # ---- verify-live-appcast.sh --------------------------------------------------
 
