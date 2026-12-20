@@ -3,25 +3,6 @@
   "description": "Where every third-party input of BerryDB comes from. scripts/check-dependency-sources.sh fails when Package.resolved, a Package.swift dependency or binary target, a workflow, deploy/requirements.in or its lock deploy/requirements.txt, or a vendored file names a source this file does not allow, or when this file lists something no longer used. An entry whose location is not its canonical upstream must carry an exception with the condition that removes it. The website's files are recorded in webapp/deploy/third-party-assets.tsv, webapp/deploy/package-lock.json and webapp/deploy/requirements-fonts.txt instead, and checked by .github/workflows/webapp-assets.yml.",
   "swift_packages": [
     {
-      "identity": "bigint",
-      "location": "https://github.com/attaswift/BigInt.git",
-      "upstream": "https://github.com/attaswift/BigInt",
-      "owner": "attaswift",
-      "pin": "Package.resolved revision."
-    },
-    {
-      "identity": "citadel",
-      "location": "https://github.com/quangtaned/Citadel.git",
-      "upstream": "https://github.com/orlandos-nl/Citadel",
-      "owner": "quangtaned",
-      "pin": "Package.resolved revision; Package.swift requires that exact revision.",
-      "exception": {
-        "reason": "orlandos-nl/Citadel at ae8562f plus its unmerged pull request #135 (RFC 8332 rsa-sha2-256/512). OpenSSH 8.8 and later refuse the SHA-1 ssh-rsa signatures that upstream Citadel sends.",
-        "tracking": "https://github.com/orlandos-nl/Citadel/pull/135",
-        "removal_condition": "Remove when the SSH transport moves to apple/swift-nio-ssh and Citadel leaves Package.resolved."
-      }
-    },
-    {
       "identity": "eventsource",
       "location": "https://github.com/mattt/eventsource.git",
       "upstream": "https://github.com/mattt/eventsource",
@@ -135,15 +116,10 @@
     },
     {
       "identity": "swift-nio-ssh",
-      "location": "https://github.com/Wellz26/swift-nio-ssh.git",
+      "location": "https://github.com/apple/swift-nio-ssh.git",
       "upstream": "https://github.com/apple/swift-nio-ssh",
-      "owner": "Wellz26",
-      "pin": "Package.resolved revision.",
-      "exception": {
-        "reason": "Citadel depends on this fork of apple/swift-nio-ssh (by way of Joannis/swift-nio-ssh), so SwiftPM cannot resolve Apple's package in its place. 0.3.8 carries the backported fix for GHSA-998x-vgvp-xwpc.",
-        "tracking": "https://github.com/apple/swift-nio-ssh/security/advisories/GHSA-998x-vgvp-xwpc",
-        "removal_condition": "Remove when the SSH transport moves to apple/swift-nio-ssh."
-      }
+      "owner": "apple",
+      "pin": "Package.resolved revision."
     },
     {
       "identity": "swift-nio-ssl",

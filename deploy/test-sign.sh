@@ -44,6 +44,7 @@ PLIST
 build_exe "$APP/Contents/MacOS/BerryDB"
 build_exe "$APP/Contents/Helpers/berrydb-mcp"
 build_exe "$APP/Contents/Helpers/psql"
+build_exe "$APP/Contents/Helpers/berrydb-ssh-supervisor"
 build_exe "$APP/Contents/Helpers/another-tool"
 build_dylib "$APP/Contents/Frameworks/libsybdb.5.dylib"
 build_dylib "$APP/Contents/Frameworks/libadded-later.dylib"
@@ -104,9 +105,9 @@ grep -qF "<string>dev.berrydb.app-spki</string>" <<<"$(entitlements "$APP")" \
   && pass "the Developer ID app may reach Sparkle's installer services" \
   || fail "the Developer ID app may reach Sparkle's installer services" "$(entitlements "$APP")"
 
-# The tools the app runs, psql and one no list names, inherit the app's
-# sandbox and carry nothing else.
-for tool in psql another-tool; do
+# The tools the app runs, psql, the ssh supervisor and one no list names,
+# inherit the app's sandbox and carry nothing else.
+for tool in psql berrydb-ssh-supervisor another-tool; do
   file="$APP/Contents/Helpers/$tool"
   [ "$(entitlements_json "$file")" = '{"com.apple.security.app-sandbox": true, "com.apple.security.inherit": true}' ] \
     && pass "Helpers/$tool carries only the sandbox and inherit" \

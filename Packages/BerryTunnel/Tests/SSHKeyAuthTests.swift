@@ -1,17 +1,21 @@
-@preconcurrency import Citadel
 import BerryDriverKit
 import Crypto
 import Foundation
 import NIOCore
+import NIOSSH
 import Testing
 
 @testable import BerryTunnel
 
-/// The method a connection hands to Citadel: the configured credential,
-/// loaded by the tunnel and converted by the Citadel engine.
-private func authMethod(for ssh: SSHConfig) async throws -> SSHAuthenticationMethod {
-    try CitadelTransportEngine.authenticationMethod(
-        username: ssh.username, credential: try await SSHTunnel.credential(for: ssh))
+/// What a connection signs in with: the configured credential, loaded by
+/// the tunnel, and converted into SwiftNIO SSH's offer unless it is an RSA
+/// key, which only the system ssh signs with.
+@discardableResult
+private func authMethod(for ssh: SSHConfig) async throws -> SSHCredential {
+    let credential = try await SSHTunnel.credential(for: ssh)
+    if case .privateKey(let key) = credential, case .rsa = key.material { return credential }
+    _ = try NIOSSHEngine.offer(for: credential)
+    return credential
 }
 
 /// Public-key auth from private key files, end to end up to the method
@@ -85,42 +89,22 @@ struct SSHKeyAuthTests {
     }
 
     /// Every decoded key signs, and the signature verifies against the
-    /// public key ssh-keygen wrote, so the private half reached the SSH
-    /// client intact.
+    /// public key ssh-keygen wrote. The key SwiftNIO SSH signs with carries
+    /// that same public key, so the private half reached it intact; an RSA
+    /// key is refused there with an error naming the system ssh.
     @Test(arguments: OpenSSHKeyFixtures.types)
     func convertedKeySignsForItsPublicKey(type: String) throws {
         let decoded = try OpenSSHPrivateKeyFile.decode(try Fixtures.unencrypted(type), passphrase: nil)
         let blob = try Fixtures.publicKeyBlob(type)
-        var buffer = ByteBuffer(bytes: blob)
-        let keyType = buffer.readLengthPrefixedString()
-        #expect(keyType == decoded.keyType)
+        try expectSignsForPublicKey(decoded, publicBlob: blob, message: Self.message)
 
-        switch try CitadelPrivateKey(decoded) {
-        case .ed25519(let key):
-            let raw = buffer.readLengthPrefixed() ?? []
-            let publicKey = try Curve25519.Signing.PublicKey(rawRepresentation: raw)
-            #expect(publicKey.isValidSignature(try key.signature(for: Self.message), for: Self.message))
-        case .rsa(let key):
-            let publicKey = try Insecure.RSA.PublicKey.read(from: &buffer)
-            let signature: Insecure.RSA.Signature = try key.signature(for: Self.message)
-            #expect(publicKey.isValidSignature(signature, for: Self.message))
-            #expect(!publicKey.isValidSignature(signature, for: Data("another message".utf8)))
-        case .p256(let key):
-            _ = buffer.readLengthPrefixedString()
-            let point = buffer.readLengthPrefixed() ?? []
-            let publicKey = try P256.Signing.PublicKey(x963Representation: point)
-            #expect(publicKey.isValidSignature(try key.signature(for: Self.message), for: Self.message))
-        case .p384(let key):
-            _ = buffer.readLengthPrefixedString()
-            let point = buffer.readLengthPrefixed() ?? []
-            let publicKey = try P384.Signing.PublicKey(x963Representation: point)
-            #expect(publicKey.isValidSignature(try key.signature(for: Self.message), for: Self.message))
-        case .p521(let key):
-            _ = buffer.readLengthPrefixedString()
-            let point = buffer.readLengthPrefixed() ?? []
-            let publicKey = try P521.Signing.PublicKey(x963Representation: point)
-            #expect(publicKey.isValidSignature(try key.signature(for: Self.message), for: Self.message))
+        if case .rsa = decoded.material {
+            #expect(throws: DriverError.self) { _ = try NIOSSHEngine.signingKey(decoded) }
+            return
         }
+        let signing = try NIOSSHEngine.signingKey(decoded)
+        #expect(String(openSSHPublicKey: signing.publicKey)
+            == "\(decoded.keyType) \(Data(blob).base64EncodedString())")
     }
 
     @Test func toleratesBlankLinesBeforeTheKey() async throws {

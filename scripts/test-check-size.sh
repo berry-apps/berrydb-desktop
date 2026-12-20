@@ -74,6 +74,7 @@ make_repo() {
     build_exe "$app/MacOS/BerryDB" "$app/Frameworks/libsybdb.5.dylib" \
         -Wl,-rpath,@loader_path/../Frameworks
     build_exe "$app/Helpers/berrydb-mcp"
+    build_exe "$app/Helpers/berrydb-ssh-supervisor"
     build_dylib "$app/Frameworks/libpq.5.dylib" "@rpath/libpq.5.dylib"
     for tool in psql pg_restore; do
         build_exe "$app/Helpers/$tool" "$app/Frameworks/libpq.5.dylib" \
@@ -127,6 +128,33 @@ run_check "$ROOT"
 case "$OUT" in
     *Contents/Helpers/berrydb-mcp*) pass "failure names the missing helper path" ;;
     *) fail "failure names the missing helper path" "$OUT" ;;
+esac
+
+# 3b. A bundle without the ssh supervisor fails: tunnel routes that sign in
+#     with an RSA key, or reach a server that shares no algorithm with the
+#     in-process client, would then fail with an error naming the helper.
+ROOT="$(make_repo)"
+rm "$ROOT/dist/BerryDB.app/Contents/Helpers/berrydb-ssh-supervisor"
+run_check "$ROOT"
+[ "$CODE" -ne 0 ] \
+    && pass "fails when the ssh supervisor is missing" \
+    || fail "fails when the ssh supervisor is missing" "exit=$CODE out: $OUT"
+case "$OUT" in
+    *Contents/Helpers/berrydb-ssh-supervisor*) pass "failure names the missing ssh supervisor path" ;;
+    *) fail "failure names the missing ssh supervisor path" "$OUT" ;;
+esac
+
+# 3c. The ssh supervisor may link system libraries only, like berrydb-mcp.
+ROOT="$(make_repo)"
+build_exe "$ROOT/dist/BerryDB.app/Contents/Helpers/berrydb-ssh-supervisor" \
+    "$ROOT/dist/BerryDB.app/Contents/Frameworks/libsybdb.5.dylib" -Wl,-rpath,@executable_path/../Frameworks
+run_check "$ROOT"
+[ "$CODE" -ne 0 ] \
+    && pass "fails when the ssh supervisor links an embedded dylib" \
+    || fail "fails when the ssh supervisor links an embedded dylib" "exit=$CODE out: $OUT"
+case "$OUT" in
+    *berrydb-ssh-supervisor*@rpath/libsybdb.5.dylib*) pass "failure names the ssh supervisor and the dylib" ;;
+    *) fail "failure names the ssh supervisor and the dylib" "$OUT" ;;
 esac
 
 # 4. The main binary's allowance does not carry over: the helper may link no

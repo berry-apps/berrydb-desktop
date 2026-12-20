@@ -5,12 +5,20 @@ import Foundation
 /// The file-valued fields of a connection profile, each stored as a path
 /// (displayed and sealed for MCP access) next to a security-scoped bookmark
 /// (how a sandboxed app reopens the file).
-enum ProfileFileField: CaseIterable, Hashable, Sendable {
+enum ProfileFileField: Hashable, Sendable {
     case file
     case caCert
     case clientCert
     case clientKey
     case sshKey
+    /// The key file of the jump host with this ID.
+    case jumpHostKey(UUID)
+
+    /// Every field `profile` has: the fixed ones, then one key file per
+    /// jump host.
+    static func fields(of profile: ConnectionProfile) -> [ProfileFileField] {
+        [.file, .caCert, .clientCert, .clientKey, .sshKey] + profile.sshJumpHosts.map { .jumpHostKey($0.id) }
+    }
 
     var path: WritableKeyPath<ConnectionProfile, String?> {
         switch self {
@@ -19,6 +27,7 @@ enum ProfileFileField: CaseIterable, Hashable, Sendable {
         case .clientCert: \.tlsClientCertPath
         case .clientKey: \.tlsClientKeyPath
         case .sshKey: \.sshKeyPath
+        case .jumpHostKey(let id): \.[jumpHostKeyPath: id]
         }
     }
 
@@ -29,6 +38,27 @@ enum ProfileFileField: CaseIterable, Hashable, Sendable {
         case .clientCert: \.tlsClientCertBookmark
         case .clientKey: \.tlsClientKeyBookmark
         case .sshKey: \.sshKeyBookmark
+        case .jumpHostKey(let id): \.[jumpHostKeyBookmark: id]
+        }
+    }
+}
+
+extension ConnectionProfile {
+    /// The key file of the jump host with this ID; nil, and a write ignored,
+    /// when the list has no such host.
+    fileprivate subscript(jumpHostKeyPath id: UUID) -> String? {
+        get { sshJumpHosts.first { $0.id == id }?.keyPath }
+        set {
+            guard let index = sshJumpHosts.firstIndex(where: { $0.id == id }) else { return }
+            sshJumpHosts[index].keyPath = newValue
+        }
+    }
+
+    fileprivate subscript(jumpHostKeyBookmark id: UUID) -> Data? {
+        get { sshJumpHosts.first { $0.id == id }?.keyBookmark }
+        set {
+            guard let index = sshJumpHosts.firstIndex(where: { $0.id == id }) else { return }
+            sshJumpHosts[index].keyBookmark = newValue
         }
     }
 }
@@ -57,7 +87,7 @@ struct ProfileFileAccess {
         var effective = profile
         var tokens: [AccessToken] = []
         var changed = false
-        for field in ProfileFileField.allCases {
+        for field in ProfileFileField.fields(of: profile) {
             guard let outcome = FileBookmark.access(
                 bookmark: profile[keyPath: field.bookmark], path: profile[keyPath: field.path]
             ) else { continue }

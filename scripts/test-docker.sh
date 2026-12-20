@@ -67,6 +67,9 @@ tls-bastion BERRYDB_TEST_TLS_CA @CERTS@/ca.pem
 ssh-keys BERRYDB_TEST_SSH_KEYS 127.0.0.1:22239:berry:
 ssh-ecdsa-host BERRYDB_TEST_SSH_ECDSA_HOST 127.0.0.1:22249:berry:
 ssh-rsa-host BERRYDB_TEST_SSH_RSA_HOST 127.0.0.1:22259:berry:
+ssh-jump-edge BERRYDB_TEST_SSH_JUMP 127.0.0.1:22269:berry:
+ssh-rekey BERRYDB_TEST_SSH_REKEY 127.0.0.1:22279:berry:
+ssh-old-openssh BERRYDB_TEST_SSH_OLD_OPENSSH 127.0.0.1:22289:berry:
 postgres19 BERRYDB_TEST_POSTGRES19 127.0.0.1:54339:berry:berrypass:berrydb_test
 mysql97 BERRYDB_TEST_MYSQL97 127.0.0.1:33089:root:berrypass:berrydb_test
 mysql2610 BERRYDB_TEST_MYSQL2610 127.0.0.1:33099:root:berrypass:berrydb_test
@@ -144,11 +147,22 @@ SQL Server statement reproduction
 SQL Server Unicode through FreeTDS
 SSH server with only an ECDSA host key
 SSH server with only an RSA host key
+SSH sign-in matrix in process
+SSH sign-in matrix on the system ssh
+SSH sign-in matrix with a password
 SSH tunnel
+SSH tunnel across key exchanges the server starts
 SSH tunnel byte probe
+SSH tunnel half-close
 SSH tunnel public-key auth
+SSH tunnel through a jump host
+SSH tunnel through a jump host across key exchanges the server starts
+SSH tunnel to the bastion itself
 Statistics on MySQL
 Statistics on Postgres
+System SSH engine on the RSA-only bastion
+System SSH engine on an sshd older than OpenSSH 7.2
+System SSH engine on the three-key bastion
 TLS through an SSH tunnel
 Workspace Mongo data source
 Workspace Qdrant data source
@@ -162,6 +176,9 @@ mysqlMetadataStatementsLeaveTheSessionUnbounded()
 pgDumpInsertsOutputImports()
 postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn()
 routinesTriggersAndRawBinaryValuesImport()
+tunnelEndOnTheDataSourceConnectPath()
+tunnelEndOnTheKeyValueConnectPath()
+tunnelEndOnTheSQLConnectPath()
 \"Through a real SSH tunnel psql dials the tunnel's local port and reaches the server\""
 
 usage() {
@@ -442,7 +459,7 @@ version_of() {
             compose exec -T "$1" sh -c 'valkey-cli --tls --cacert /certs/ca.pem --sni valkey -h valkey INFO server 2>/dev/null || valkey-cli INFO server' | grep '^valkey_version' ;;
         sqld)
             compose exec -T sqld /bin/sqld --version ;;
-        sshd|tls-bastion|ssh-keys|ssh-ecdsa-host|ssh-rsa-host)
+        sshd|tls-bastion|ssh-keys|ssh-ecdsa-host|ssh-rsa-host|ssh-jump-edge|ssh-jump-inner|ssh-jump-target|ssh-rekey|ssh-old-openssh)
             compose exec -T "$1" ssh -V ;;
         *)
             return 1 ;;
@@ -548,11 +565,19 @@ fi
 
 say "starting: $STARTED"
 UP_ATTEMPTED=1
+# --build rebuilds the image of each service with a `build:` section, of
+# which ssh-old-openssh is the only one. Without it compose starts the image
+# an earlier run built, whatever its Dockerfile says now; with it, the build
+# cache reuses every layer whose instruction and inputs are unchanged
+# (https://docs.docker.com/reference/cli/docker/compose/up/,
+# https://docs.docker.com/build/cache/). Observed with Docker 29.8.2 and
+# Compose 5.5.0: a LABEL appended to the Dockerfile was on the started
+# image, and the layers before it came from the cache.
 if [ -n "$SERVICES" ]; then
     # shellcheck disable=SC2086
-    run_logged compose up -d --wait $SERVICES || { say "compose up failed"; exit 1; }
+    run_logged compose up -d --wait --build $SERVICES || { say "compose up failed"; exit 1; }
 else
-    run_logged compose up -d --wait || { say "compose up failed"; exit 1; }
+    run_logged compose up -d --wait --build || { say "compose up failed"; exit 1; }
 fi
 check_tmpfs
 case " $STARTED " in *" sqld "*) wait_for_sqld ;; esac

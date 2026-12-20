@@ -1,6 +1,6 @@
 #!/bin/sh
 # Package dist/BerryDB.app from the SwiftPM binaries: the app and the
-# berrydb-mcp helper.
+# berrydb-mcp and berrydb-ssh-supervisor helpers.
 # Version/build and the Sparkle feed come from the environment so the release
 # pipeline (deploy/release.sh) can stamp them; signing + notarization happen in
 # deploy/release.sh.
@@ -19,6 +19,13 @@ BIN="${BUILD_ROOT}/${CONFIG}/BerryApp"
 HELPER_BIN="${BUILD_ROOT}/${CONFIG}/berrydb-mcp"
 APP="dist/BerryDB.app"
 HELPER="$APP/Contents/Helpers/berrydb-mcp"
+# Runs /usr/bin/ssh, and ends it with the app, for every tunnel route that
+# signs in with an RSA key or reaches a server sharing no algorithm with the
+# in-process SwiftNIO SSH client, such as a server with only an RSA host key.
+# Without it such a route fails with an error naming the missing helper, so
+# it is required for every configuration too.
+SSH_SUPERVISOR_BIN="${BUILD_ROOT}/${CONFIG}/berrydb-ssh-supervisor"
+SSH_SUPERVISOR="$APP/Contents/Helpers/berrydb-ssh-supervisor"
 
 # Release identity — overridable from .env / the environment.
 VERSION="${BERRYDB_VERSION:-0.1.0}"
@@ -39,11 +46,16 @@ SU_PUBLIC_ED_KEY="${SU_PUBLIC_ED_KEY:-}"
     echo "berrydb-mcp not built yet: run 'swift build -c ${CONFIG}' without --product, or add 'swift build -c ${CONFIG} --product berrydb-mcp'" >&2
     exit 1
 }
+[ -x "$SSH_SUPERVISOR_BIN" ] || {
+    echo "berrydb-ssh-supervisor not built yet: run 'swift build -c ${CONFIG}' without --product, or add 'swift build -c ${CONFIG} --product berrydb-ssh-supervisor'" >&2
+    exit 1
+}
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN" "$APP/Contents/MacOS/BerryDB"
 cp "$HELPER_BIN" "$HELPER"
+cp "$SSH_SUPERVISOR_BIN" "$SSH_SUPERVISOR"
 
 BIN_DIR="$(dirname "$BIN")"
 

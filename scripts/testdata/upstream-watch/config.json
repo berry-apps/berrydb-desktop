@@ -5,9 +5,6 @@
     "swift-nio-ssh": {
       "resolved": "swift-nio-ssh"
     },
-    "citadel": {
-      "resolved": "citadel"
-    },
     "sparkle": {
       "resolved": "sparkle"
     },
@@ -47,21 +44,7 @@
       "repo": "apple/swift-nio-ssh",
       "pin": "swift-nio-ssh",
       "tag_pattern": "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
-      "baseline": "0.15.5",
-      "why": "Upstream of the SSH transport fork. Its advisory GHSA-998x-vgvp-xwpc never reached the global GitHub Advisory Database, and the fork takes its fixes late."
-    },
-    {
-      "repo": "Wellz26/swift-nio-ssh",
-      "pin": "swift-nio-ssh",
-      "tag_pattern": "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
-      "why": "The swift-nio-ssh fork that Citadel resolves to."
-    },
-    {
-      "repo": "orlandos-nl/Citadel",
-      "pin": "citadel",
-      "tag_pattern": "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
-      "baseline": "0.12.1",
-      "why": "Upstream of the Citadel fork; a release may carry the change the fork exists for."
+      "why": "SSH transport of the in-process tunnel engine. Its advisory GHSA-998x-vgvp-xwpc never reached the global GitHub Advisory Database."
     },
     {
       "repo": "sparkle-project/Sparkle",

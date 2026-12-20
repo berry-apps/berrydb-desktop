@@ -75,9 +75,25 @@ public struct TestServer: Sendable, CustomStringConvertible {
     /// only the BerryTunnel key fixtures, so the password field is empty.
     /// `sshKeys` offers the fixed ed25519, ECDSA and RSA host keys,
     /// `sshECDSAHost` only the ECDSA one, `sshRSAHost` only the RSA one.
+    /// `sshKeys` also reaches the echo server `ssh-rekey-echo` on port 7000,
+    /// without the key exchanges `sshRekey` starts.
     public static let sshKeys = fromEnv("BERRYDB_TEST_SSH_KEYS")
     public static let sshECDSAHost = fromEnv("BERRYDB_TEST_SSH_ECDSA_HOST")
     public static let sshRSAHost = fromEnv("BERRYDB_TEST_SSH_RSA_HOST")
+    /// The jump host of the route `ssh-jump-edge`, `ssh-jump-inner`,
+    /// `ssh-jump-target` of `Tests/docker/compose.yml`, the only server of
+    /// the route published; the others are reached through it by service
+    /// name.
+    public static let sshJump = fromEnv("BERRYDB_TEST_SSH_JUMP")
+    /// The bastion `ssh-rekey` of `Tests/docker/compose.yml`, which starts a
+    /// key exchange after every megabyte either way and reaches the echo
+    /// server `ssh-rekey-echo` on port 7000. Public-key only, like `sshKeys`.
+    public static let sshRekey = fromEnv("BERRYDB_TEST_SSH_REKEY")
+    /// The bastion `ssh-old-openssh` of `Tests/docker/compose.yml`, an sshd
+    /// older than OpenSSH 7.2 that accepts an RSA key's sign-in only with
+    /// a SHA-1 `ssh-rsa` signature and offers only the fixed RSA host key.
+    /// Public-key only, like `sshKeys`; its own sshd listens on port 22.
+    public static let sshOldOpenSSH = fromEnv("BERRYDB_TEST_SSH_OLD_OPENSSH")
     /// Mongo has real user/password SCRAM auth (unlike Qdrant's API-key-only
     /// shape), so it reuses this general `host:port:user:pass:database`
     /// shape rather than a narrower type — same as Postgres/MySQL

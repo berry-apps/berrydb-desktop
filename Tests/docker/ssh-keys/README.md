@@ -1,10 +1,18 @@
 # SSH test host keys
 
 Throwaway host keys for the public-key bastions of `../compose.yml`
-(`ssh-keys`, `ssh-ecdsa-host`, `ssh-rsa-host`). They are published on purpose
-and protect nothing: these bastions listen on 127.0.0.1 only and exist for
-the length of a test run. Never use them anywhere else. Every file carries the
-comment `berrydb-test-host-key-not-secret`.
+(`ssh-keys`, `ssh-ecdsa-host`, `ssh-rsa-host`, the three `ssh-jump-*`
+servers of the jump host route, `ssh-rekey` and `ssh-old-openssh`). They
+are published on purpose and protect nothing: these bastions exist for the
+length of a test run. `ssh-keys`, `ssh-ecdsa-host`, `ssh-rsa-host`,
+`ssh-jump-edge`, `ssh-rekey` and `ssh-old-openssh` are published on
+127.0.0.1 only. `ssh-jump-inner` and
+`ssh-jump-target` publish no port and are reachable only on their Docker
+networks: `ssh-jump-inner` on `jump-edge-net` and `jump-inner-net`,
+`ssh-jump-target` only on `jump-inner-net`. `ssh-rekey` is also on
+`jump-edge-net`, so a route through `ssh-jump-edge` reaches it. Never use
+them anywhere else. Every file carries the comment
+`berrydb-test-host-key-not-secret`.
 
 ## Contents
 
@@ -18,12 +26,23 @@ comment `berrydb-test-host-key-not-secret`.
   `tls-bastion` of `../tls-tunnel/compose.yml`) run it as
   `provision.sh password`: they get the same sshd settings, but no fixed
   host key and no authorized key, so their host keys are new on every start.
+  With `REKEY_LIMIT` set in its environment, as `ssh-rekey` sets it, the
+  bastion also gets that `RekeyLimit`.
+- `../ssh-old-openssh/start.sh`: the entrypoint of `ssh-old-openssh`, an
+  sshd of OpenSSH 6.6.1p1, older than 7.2, which accepts an RSA key's
+  sign-in only with a SHA-1 `ssh-rsa` signature. It installs
+  `ssh_host_rsa_key` and authorizes the same client keys as `provision.sh`,
+  but writes an sshd configuration of its own, since that sshd reads
+  neither `PerSourcePenalties` nor an `sshd_config.d` directory. Its image
+  is built from the official `ubuntu:14.04` image and the official Ubuntu
+  archive (`../ssh-old-openssh/Dockerfile`).
 
 Host key fingerprints, as `ssh-keygen -lf host/<key>.pub` prints them.
 `Packages/BerryTunnel/Tests/SSHPublicKeyTunnelTests.swift` checks that
 `KnownHostsStore` records exactly these strings for the ed25519 and ECDSA
-keys. The tunnel's SSH library cannot use an RSA host key, so no test
-records the RSA fingerprint yet.
+keys. The in-process SSH client cannot use an RSA host key, so the RSA
+fingerprint is checked by `SystemSSHBastionTests.swift`, which connects
+through the system ssh.
 
 | Key | Fingerprint |
 |---|---|

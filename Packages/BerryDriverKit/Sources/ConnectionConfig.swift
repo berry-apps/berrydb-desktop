@@ -33,6 +33,40 @@ public struct SSHConfig: Sendable {
     /// OpenSSH private key file path; when set it wins over password auth.
     public let privateKeyPath: String?
     public let keyPassphrase: String?
+    /// The servers the tunnel passes through before `host`, as OpenSSH's
+    /// `ProxyJump` does: the first is reached from this machine, each next
+    /// one through the one before it, and `host` through the last. Empty
+    /// connects to `host` directly.
+    public let jumpHosts: [SSHJumpHost]
+
+    public init(
+        host: String,
+        port: Int = 22,
+        username: String,
+        password: String? = nil,
+        privateKeyPath: String? = nil,
+        keyPassphrase: String? = nil,
+        jumpHosts: [SSHJumpHost] = []
+    ) {
+        self.host = host
+        self.port = port
+        self.username = username
+        self.password = password
+        self.privateKeyPath = privateKeyPath
+        self.keyPassphrase = keyPassphrase
+        self.jumpHosts = jumpHosts
+    }
+}
+
+/// One server of `SSHConfig.jumpHosts`, signed in to on its own: a private
+/// key wins over a password, as for `SSHConfig.host`.
+public struct SSHJumpHost: Sendable {
+    public let host: String
+    public let port: Int
+    public let username: String
+    public let password: String?
+    public let privateKeyPath: String?
+    public let keyPassphrase: String?
 
     public init(
         host: String,

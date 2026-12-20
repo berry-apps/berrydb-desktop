@@ -326,6 +326,70 @@ struct KnownHostsKeyTests {
         #expect(rejecting.mismatch?.presented == TestHostKeys.ecdsaP256Fingerprint)
         #expect(store.openSSHKnownHostsLines() == ["bastion \(TestHostKeys.ed25519)"])
     }
+
+    /// The key exchange of the sign-in goes to the pin check; any later one
+    /// is refused, even for the pinned key and with the store unchanged, so
+    /// the connection ends before SwiftNIO SSH would send NEWKEYS, and the
+    /// refusal is recorded as the reason the connection ends.
+    @Test func aKeyExchangeAfterTheSignInIsRefusedWithoutAPinCheck() async throws {
+        let url = temporaryStoreURL()
+        let store = KnownHostsStore(fileURL: url)
+        let loop = MultiThreadedEventLoopGroup.singleton.next()
+        let key = try NIOSSHPublicKey(openSSHPublicKey: TestHostKeys.ed25519)
+        let ends = SSHConnectionEndRecorder()
+        let keyExchanges = InitialKeyExchangeOnly(
+            TOFUHostKeyValidator(store: store, host: "bastion", port: 22), ends: ends)
+
+        let first = loop.makePromise(of: Void.self)
+        keyExchanges.validateHostKey(hostKey: key, validationCompletePromise: first)
+        try await first.futureResult.get()
+        #expect(store.storedFingerprint(host: "bastion", port: 22) == TestHostKeys.ed25519Fingerprint)
+
+        // Before the sign-in completes, a key exchange is still checked.
+        let beforeSignIn = loop.makePromise(of: Void.self)
+        keyExchanges.validateHostKey(hostKey: key, validationCompletePromise: beforeSignIn)
+        try await beforeSignIn.futureResult.get()
+        #expect(ends.recorded == nil)
+
+        keyExchanges.signedIn()
+        let pinned = try contents(url)
+        let afterSignIn = loop.makePromise(of: Void.self)
+        keyExchanges.validateHostKey(hostKey: key, validationCompletePromise: afterSignIn)
+        await #expect(throws: KeyExchangeAfterSignInRefused.self) { try await afterSignIn.futureResult.get() }
+        #expect(try contents(url) == pinned)
+        #expect(ends.recorded == .serverStartedKeyExchange)
+    }
+
+    /// A host key whose wire encoding cannot be read is refused, whether or
+    /// not the host is pinned, and nothing is recorded for it: its
+    /// fingerprint would be that of no key at all.
+    @Test(arguments: [false, true])
+    func validatorRefusesAHostKeyItCannotRead(pinned: Bool) async throws {
+        let url = temporaryStoreURL()
+        let store = KnownHostsStore(fileURL: url)
+        if pinned {
+            #expect(store.evaluate(host: "bastion", port: 22, key: TestHostKeys.ed25519Key) == .recordedFirstUse)
+        }
+        let before = (try? contents(url)) ?? ""
+        let loop = MultiThreadedEventLoopGroup.singleton.next()
+
+        let validator = TOFUHostKeyValidator(store: store, host: "bastion", port: 22)
+        let result = loop.makePromise(of: Void.self)
+        validator.validate(SSHHostPublicKey(wireBlob: Data()), promise: result)
+        await #expect(throws: (any Error).self) { try await result.futureResult.get() }
+        #expect(validator.mismatch == nil)
+        #expect(validator.unreadableKey)
+        #expect(((try? contents(url)) ?? "") == before)
+        #expect(store.storedFingerprint(host: "bastion", port: 22) == (pinned ? TestHostKeys.ed25519Fingerprint : nil))
+    }
+
+    /// The wire encoding is read back from the OpenSSH public key line
+    /// SwiftNIO SSH writes; a line without a readable, non-empty second
+    /// field gives none.
+    @Test(arguments: ["ssh-ed25519", "ssh-ed25519 ", "ssh-ed25519 !!!", "ssh-ed25519 ="])
+    func noWireBlobFromAnUnreadableLine(line: String) {
+        #expect(SSHHostPublicKey.wireBlob(fromOpenSSHLine: line) == nil)
+    }
 }
 
 @Suite("KnownHostsStore OpenSSH export")

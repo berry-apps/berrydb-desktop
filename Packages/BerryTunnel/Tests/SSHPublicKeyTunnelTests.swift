@@ -1,4 +1,3 @@
-@preconcurrency import Citadel
 import BerryDriverKit
 import BerryDriverTestKit
 import Foundation
@@ -28,6 +27,8 @@ enum SSHKeyFixtures {
     static let ed25519HostFingerprint = "SHA256:3ElirzsmfOTDvg4Zlnwa5NvYlVCWE6srOd1em9eawXE"
     /// `ssh-keygen -lf host/ssh_host_ecdsa_key.pub` (ECDSA P-256)
     static let ecdsaHostFingerprint = "SHA256:TX14fvMYVfC0ifhqdm9Nm+GqK4QQyW4e4X6Wee6OtBc"
+    /// `ssh-keygen -lf host/ssh_host_rsa_key.pub` (3072 bits)
+    static let rsaHostFingerprint = "SHA256:XsON40g7tZnGYaNrrEQpbVDhSQu+Q11HRd1OXNsSu9M"
 
     static func path(_ name: String) -> String {
         directory.appendingPathComponent(name).path
@@ -127,11 +128,17 @@ private func readGreetingBlocking(port: Int) throws -> String {
 
 /// Opens a tunnel through `server` to the sshd of the bastion itself, by
 /// its compose service name, which resolves only inside the compose
-/// network, and returns the greeting read through the tunnel.
+/// network, and returns the greeting read through the tunnel. The engine is
+/// the one the app would choose, with the supervisor `swift test` builds
+/// standing in for the app's, so an RSA key runs on the system ssh.
 func greetingThroughTunnel(
     _ config: SSHConfig, service: String, knownHosts: KnownHostsStore
 ) async throws -> String {
-    let tunnel = try await SSHTunnel.open(config, targetHost: service, targetPort: 2222, knownHosts: knownHosts)
+    let hop = try await SSHTunnel.hop(for: config, knownHosts: knownHosts)
+    let target = SSHForwardTarget(host: service, port: 2222)
+    let tunnel = try await SSHTunnel.open(
+        hop: hop, targetHost: target.host, targetPort: target.port,
+        engine: SSHTransportPolicy.engine(for: hop, target: target, supervisor: SystemSSHEngineTests.supervisor))
     do {
         let greeting = try await readGreeting(port: tunnel.localPort)
         await tunnel.close()
@@ -160,27 +167,6 @@ struct SSHPublicKeyTunnelTests {
         #expect(greeting.hasPrefix(openSSHGreetingPrefix), "read through the tunnel: \(greeting)")
     }
 
-    /// The tunnel also offers legacy `ssh-rsa` (SHA-1) after the SHA-2
-    /// algorithms, so a sign-in through it would not show which one the
-    /// server took. This sign-in offers only rsa-sha2-512 and rsa-sha2-256
-    /// (RFC 8332).
-    @Test func rsaKeySignsInWithSHA2SignaturesAlone() async throws {
-        let key = try await SSHTunnel.loadPrivateKey(
-            atPath: SSHKeyFixtures.clientPath("OpenSSHKeys/rsa/aes256-ctr-a32"),
-            passphrase: OpenSSHKeyFixtures.passphrase)
-        guard case .rsa(let rsa) = try CitadelPrivateKey(key) else {
-            Issue.record("not an RSA key")
-            return
-        }
-        let server = TestServer.sshKeys!
-        let client = try await SSHClient.connect(
-            host: server.host, port: server.port,
-            authenticationMethod: .rsaSHA2(username: server.username, privateKey: rsa, includeSHA1Fallback: false),
-            hostKeyValidator: .acceptAnything(),
-            reconnect: .never)
-        try await client.close()
-    }
-
     @Test func keyNotInAuthorizedKeysIsRejected() async throws {
         let directory = NSTemporaryDirectory() + "berry-ssh-unauthorized-\(UUID().uuidString)"
         try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: false)
@@ -204,9 +190,7 @@ struct SSHPublicKeyTunnelTests {
             _ = try await greetingThroughTunnel(config, service: "ssh-keys", knownHosts: knownHosts)
             Issue.record("the tunnel opened with a key the bastion does not list")
         } catch DriverError.connectionFailed(let message) {
-            // The text of Citadel's error as observed against the bastion;
-            // another SSH library is expected to word it differently.
-            #expect(message == "SSH: allAuthenticationOptionsFailed")
+            #expect(message == "SSH: the server did not accept the private key for \(server.username)")
         }
         // The host key was accepted, so the rejection came from user
         // authentication, not from the handshake before it.
@@ -253,13 +237,25 @@ struct SSHECDSAHostKeyTests {
 /// only an RSA host key.
 @Suite("SSH server with only an RSA host key", .enabled(if: TestServer.sshRSAHost != nil))
 struct SSHRSAHostKeyTests {
-    /// Records what happens today: the SSH library offers only ed25519 and
-    /// ECDSA host key algorithms, so the key exchange finds no host key
-    /// algorithm in common with this server and the connection fails before
-    /// any host key is seen. A transport that accepts RSA host keys is
-    /// expected to change this into a working tunnel that records the RSA
-    /// key's fingerprint.
-    @Test func connectionFailsBeforeAnyHostKeyIsRecorded() async throws {
+    /// SwiftNIO SSH offers only ed25519 and ECDSA host key algorithms, so
+    /// its key exchange finds none in common with this server and fails
+    /// before any host key is seen; the tunnel then connects through the
+    /// system ssh, which records the RSA key.
+    @Test(arguments: [SSHKeyFixtures.ClientKey.plain("OpenSSHKeys/ed25519/unencrypted"),
+                      .encrypted("OpenSSHKeys/ecdsa-p256/aes256-ctr-a32")])
+    func aKeyOfAnotherTypeConnectsThroughTheSystemSSH(key: SSHKeyFixtures.ClientKey) async throws {
+        let server = TestServer.sshRSAHost!
+        let knownHosts = makeIsolatedKnownHosts()
+        let greeting = try await greetingThroughTunnel(
+            SSHKeyFixtures.config(server, key: key), service: "ssh-rsa-host", knownHosts: knownHosts)
+        #expect(greeting.hasPrefix(openSSHGreetingPrefix), "read through the tunnel: \(greeting)")
+        #expect(knownHosts.storedFingerprint(host: server.host, port: server.port)
+            == SSHKeyFixtures.rsaHostFingerprint)
+    }
+
+    /// A password never reaches the system ssh, so a password sign-in to
+    /// this server fails with an error that says why, and records nothing.
+    @Test func aPasswordFailsSayingWhy() async throws {
         let server = TestServer.sshRSAHost!
         // The server answers, so the failure below comes from the
         // handshake, not from a server that is not up.
@@ -267,15 +263,12 @@ struct SSHRSAHostKeyTests {
         #expect(directGreeting.hasPrefix(openSSHGreetingPrefix), "read from the server: \(directGreeting)")
 
         let knownHosts = makeIsolatedKnownHosts()
+        let config = SSHConfig(host: server.host, port: server.port, username: server.username, password: "unused")
         do {
-            _ = try await greetingThroughTunnel(
-                SSHKeyFixtures.config(server, key: .plain("OpenSSHKeys/ed25519/unencrypted")),
-                service: "ssh-rsa-host", knownHosts: knownHosts
-            )
+            _ = try await greetingThroughTunnel(config, service: "ssh-rsa-host", knownHosts: knownHosts)
             Issue.record("the tunnel opened through a server with only an RSA host key")
         } catch DriverError.connectionFailed(let message) {
-            // The text of swift-nio-ssh's error, observed against the bastion.
-            #expect(message == "SSH: NIOSSHError.keyExchangeNegotiationFailure")
+            #expect(message.hasPrefix("SSH: \(server.host) offers no key exchange, host key or cipher algorithm"))
         }
         #expect(knownHosts.storedFingerprint(host: server.host, port: server.port) == nil)
     }
@@ -295,8 +288,12 @@ struct SSHHostKeyFingerprintTests {
         let line = try String(contentsOfFile: SSHKeyFixtures.path(file), encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let key = try NIOSSHPublicKey(openSSHPublicKey: line)
-        let fingerprint = KnownHostsStore.fingerprint(of: key)
+        let fingerprint = try #require(KnownHostsStore.fingerprint(of: key))
         #expect(fingerprint == expected)
+        // The bytes the fingerprint hashes are the key blob of the file,
+        // byte for byte, so a stored full key matches what ssh exports.
+        let blob = try #require(Data(base64Encoded: String(line.split(separator: " ")[1])))
+        #expect(SSHHostPublicKey(key)?.wireBlob == blob)
 
         let store = makeIsolatedKnownHosts()
         #expect(store.evaluate(host: "bastion", port: 22, fingerprint: fingerprint) == .recordedFirstUse)

@@ -189,6 +189,16 @@
   "query": {
    "package": {
     "ecosystem": "SwiftURL",
+    "name": "github.com/apple/swift-nio-ssh"
+   },
+   "version": "0.15.5"
+  },
+  "result": {}
+ },
+ {
+  "query": {
+   "package": {
+    "ecosystem": "SwiftURL",
     "name": "github.com/apple/swift-nio-ssl"
    },
    "version": "2.37.2"

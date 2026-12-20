@@ -87,6 +87,12 @@ public_key "$here/ec-parameters-sec1" ec-parameters
 "$OPENSSL3" pkcs8 -topk8 -in "$work/ed25519" -v2 aes-256-cbc -passout "pass:$PASSPHRASE" \
     -out "$here/ed25519-pkcs8-encrypted"
 "$OPENSSL3" pkey -in "$work/ed25519" -pubout -outform DER -out "$here/ed25519.spki.der"
+# The LibreSSL ssh-keygen of macOS cannot read a PKCS#8 Ed25519 key, so the
+# OpenSSH public key the test bastions authorize is built from the last 32
+# bytes of the SPKI, the raw public key (RFC 8410 section 4): the string
+# "ssh-ed25519" and the string of that key (RFC 8709 section 4).
+echo "ssh-ed25519 $({ printf '\000\000\000\013ssh-ed25519\000\000\000\040'; tail -c 32 "$here/ed25519.spki.der"; } | base64)" \
+    > "$here/ed25519.pub"
 
 chmod 0644 "$here"/*
 chmod 0755 "$here/generate.sh"

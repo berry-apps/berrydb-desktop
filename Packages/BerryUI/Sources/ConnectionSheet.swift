@@ -66,6 +66,18 @@ public struct ConnectionSheet: View {
     @State private var sshPassword: String
     @State private var sshKeyPath: String
     @State private var sshPassphrase: String
+    /// The servers the tunnel passes through before the SSH host, in order.
+    @State private var jumpHosts: [SSHJumpHostProfile]
+    /// The servers of the route with an outdated algorithm allowed, read
+    /// from the known-hosts store.
+    @State private var legacyAlgorithmGrants: [SSHLegacyAlgorithmGrant] = []
+    /// Secrets typed in the jump host editor, by host; stored ones are
+    /// merged in only when saving or testing.
+    @State private var typedJumpHostSecrets: [UUID: SSHJumpHostSecret] = [:]
+    /// The jump hosts' secrets stored for `existing`, read from the
+    /// Keychain once, when first needed.
+    @State private var storedJumpHostSecretsCache: [UUID: SSHJumpHostSecret]?
+    @State private var jumpHostDraft: SSHJumpHostDraft?
     @State private var testState: TestState = .idle
     /// Bookmarks made when a file was picked, with the path each was made for.
     @State private var pickedBookmarks: [ProfileFileField: (path: String, bookmark: Data?)] = [:]
@@ -129,6 +141,7 @@ public struct ConnectionSheet: View {
         _sshPassword = State(initialValue: "")
         _sshKeyPath = State(initialValue: profile?.sshKeyPath ?? "")
         _sshPassphrase = State(initialValue: "")
+        _jumpHosts = State(initialValue: profile?.sshJumpHosts ?? [])
         _step = State(initialValue: profile == nil ? .chooseType : .configure)
     }
 
@@ -567,8 +580,13 @@ public struct ConnectionSheet: View {
                                 SecureField(L("Key passphrase"), text: $sshPassphrase)
                             }
                         }
+                        jumpHostSection
+                        legacyAlgorithmSection
                     }
                     .formStyle(.grouped)
+                    .sheet(item: $jumpHostDraft) { draft in
+                        SSHJumpHostEditor(draft: draft) { saveJumpHost($0) }
+                    }
                 }
             }
             .focusable(false)
@@ -582,7 +600,8 @@ public struct ConnectionSheet: View {
                 Button(L("Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button(existing == nil ? L("Save Connection") : L("Update")) {
-                    onSave(builtProfile(), typedSecrets())
+                    let profile = builtProfile()
+                    onSave(profile, typedSecrets(for: profile))
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -597,6 +616,168 @@ public struct ConnectionSheet: View {
         // by roughly a row, confirmed visually rather than assumed.
     }
 
+    /// The jump hosts, each on one row with its controls, and the button
+    /// that adds one. Reordering is by buttons rather than dragging, so it
+    /// works the same from the keyboard and VoiceOver.
+    @ViewBuilder
+    private var jumpHostSection: some View {
+        Section {
+            ForEach(Array(jumpHosts.enumerated()), id: \.element.id) { index, host in
+                jumpHostRow(host, index: index)
+            }
+            Button(L("Add Jump Host…")) { jumpHostDraft = SSHJumpHostDraft() }
+                .accessibilityLabel(L("Add a jump host"))
+        } header: {
+            Text(L("Jump Hosts"))
+        } footer: {
+            Text(L("The tunnel connects to each jump host in order, then to the SSH host."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    /// The servers of this route for which outdated algorithms were
+    /// allowed, each with a button that withdraws the consent. Shown only
+    /// when there is one.
+    @ViewBuilder
+    private var legacyAlgorithmSection: some View {
+        Group {
+            if !legacyAlgorithmGrants.isEmpty {
+                Section {
+                    ForEach(legacyAlgorithmGrants) { grant in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(verbatim: grant.id)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Text(verbatim: grant.algorithms.joined(separator: ", "))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(L("Revoke")) {
+                                SSHTrust.revokeLegacyAlgorithms(host: grant.host, port: grant.port)
+                                loadLegacyAlgorithmGrants()
+                            }
+                            .accessibilityLabel(L("Revoke the outdated algorithms allowed for \(grant.id)"))
+                        }
+                    }
+                } header: {
+                    Text(L("Outdated Algorithms"))
+                } footer: {
+                    Text(L("These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .onAppear { loadLegacyAlgorithmGrants() }
+        .onChange(of: sshHost) { _, _ in loadLegacyAlgorithmGrants() }
+        .onChange(of: sshPort) { _, _ in loadLegacyAlgorithmGrants() }
+        .onChange(of: jumpHosts) { _, _ in loadLegacyAlgorithmGrants() }
+    }
+
+    /// Reads the store when the route changes, not on every redraw.
+    private func loadLegacyAlgorithmGrants() {
+        legacyAlgorithmGrants = SSHLegacyAlgorithmGrant.grants(
+            sshHost: sshHost, sshPort: sshPort, jumpHosts: jumpHosts, lookup: SSHTrust.legacyAlgorithms)
+    }
+
+    private func jumpHostRow(_ host: SSHJumpHostProfile, index: Int) -> some View {
+        let number = index + 1
+        let signIn = host.keyPath == nil ? L("Password") : L("Private key")
+        return HStack(spacing: 8) {
+            Text(verbatim: "\(number).")
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: SSHJumpHostDraft.address(of: host))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(signIn)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L("Jump host \(number): \(SSHJumpHostDraft.address(of: host)), \(signIn)"))
+            Spacer()
+            Button { moveJumpHost(at: index, by: -1) } label: { Image(systemName: "chevron.up") }
+                .disabled(index == 0)
+                .help(L("Move up"))
+                .accessibilityLabel(L("Move jump host \(number) up"))
+            Button { moveJumpHost(at: index, by: 1) } label: { Image(systemName: "chevron.down") }
+                .disabled(index == jumpHosts.count - 1)
+                .help(L("Move down"))
+                .accessibilityLabel(L("Move jump host \(number) down"))
+            Button { editJumpHost(host) } label: { Image(systemName: "pencil") }
+                .help(L("Edit"))
+                .accessibilityLabel(L("Edit jump host \(number)"))
+            Button { removeJumpHost(at: index) } label: { Image(systemName: "minus.circle") }
+                .help(L("Remove"))
+                .accessibilityLabel(L("Remove jump host \(number)"))
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private func editJumpHost(_ host: SSHJumpHostProfile) {
+        let hasPassword = typedJumpHostSecrets[host.id]?.password != nil
+            || storedJumpHostSecrets()[host.id]?.password != nil
+        jumpHostDraft = SSHJumpHostDraft(editing: host, hasStoredPassword: hasPassword)
+    }
+
+    private func storedJumpHostSecrets() -> [UUID: SSHJumpHostSecret] {
+        if let storedJumpHostSecretsCache { return storedJumpHostSecretsCache }
+        let stored = existing.map {
+            SSHJumpHostSecret.decode(KeychainService.readPassword(kind: .sshJumpHosts, profileID: $0.id))
+        } ?? [:]
+        storedJumpHostSecretsCache = stored
+        return stored
+    }
+
+    private func saveJumpHost(_ draft: SSHJumpHostDraft) {
+        let host = draft.jumpHost
+        if let index = jumpHosts.firstIndex(where: { $0.id == host.id }) {
+            jumpHosts[index] = host
+        } else {
+            jumpHosts.append(host)
+        }
+        let typed = draft.typedSecret
+        if typed.password != nil || typed.keyPassphrase != nil {
+            var merged = typedJumpHostSecrets[host.id] ?? SSHJumpHostSecret()
+            if let password = typed.password { merged.password = password }
+            if let passphrase = typed.keyPassphrase { merged.keyPassphrase = passphrase }
+            typedJumpHostSecrets[host.id] = merged
+        }
+        if let picked = draft.pickedBookmark {
+            pickedBookmarks[.jumpHostKey(host.id)] = picked
+        }
+        if !sshEnabled { sshEnabled = true }
+    }
+
+    private func moveJumpHost(at index: Int, by offset: Int) {
+        let destination = index + offset
+        guard jumpHosts.indices.contains(index), jumpHosts.indices.contains(destination) else { return }
+        jumpHosts.swapAt(index, destination)
+    }
+
+    private func removeJumpHost(at index: Int) {
+        guard jumpHosts.indices.contains(index) else { return }
+        let removed = jumpHosts.remove(at: index)
+        typedJumpHostSecrets[removed.id] = nil
+        pickedBookmarks[.jumpHostKey(removed.id)] = nil
+    }
+
+    /// The jump hosts' secrets with those typed in this sheet merged into
+    /// the stored ones, for the hosts still in the list.
+    private func mergedJumpHostSecrets(for profile: ConnectionProfile)
+        -> (merged: [UUID: SSHJumpHostSecret], stored: [UUID: SSHJumpHostSecret])
+    {
+        let stored = storedJumpHostSecrets()
+        let merged = SSHJumpHostSecret.merged(
+            stored: stored, typed: typedJumpHostSecrets, keeping: Set(profile.sshJumpHosts.map(\.id)))
+        return (merged, stored)
+    }
+
     private var isValid: Bool {
         if isFileBased { return !filePath.isEmpty }
         if driverID == .libsql {
@@ -607,7 +788,9 @@ public struct ConnectionSheet: View {
         } else if host.isEmpty {
             return false
         }
-        if driverID != .libsql && sshEnabled && (sshHost.isEmpty || sshUsername.isEmpty) { return false }
+        if driverID != .libsql && sshEnabled && (sshHost.isEmpty || Self.savedSSHUsername(sshUsername).isEmpty) {
+            return false
+        }
         return true
     }
 
@@ -665,6 +848,14 @@ public struct ConnectionSheet: View {
         case .elasticsearch: "magnifyingglass"
         case .dynamodb: "bolt.horizontal"
         }
+    }
+
+    /// The SSH user name as the profile stores it, without white space
+    /// around it. Both SSH engines send the name byte for byte, so a space
+    /// pasted at either end would reach the server as part of the name.
+    /// White space inside the name is kept.
+    nonisolated static func savedSSHUsername(_ typed: String) -> String {
+        typed.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Splits "host:port" apart when the Host field's suffix after its LAST
@@ -760,12 +951,13 @@ public struct ConnectionSheet: View {
         profile.sshEnabled = allowsSSH
         profile.sshHost = allowsSSH ? sshHost : nil
         profile.sshPort = allowsSSH ? (Int(sshPort) ?? 22) : nil
-        profile.sshUsername = allowsSSH ? sshUsername : nil
+        profile.sshUsername = allowsSSH ? Self.savedSSHUsername(sshUsername) : nil
         profile.sshKeyPath = allowsSSH && !sshKeyPath.isEmpty ? sshKeyPath : nil
+        profile.sshJumpHosts = allowsSSH ? jumpHosts : []
         // A bookmark is only valid for the path it was made for, so one
         // survives only while its path is unchanged. A path edited by hand
         // gets its bookmark the first time it connects.
-        for field in ProfileFileField.allCases {
+        for field in ProfileFileField.fields(of: profile) {
             guard let path = profile[keyPath: field.path] else {
                 profile[keyPath: field.bookmark] = nil
                 continue
@@ -790,14 +982,22 @@ public struct ConnectionSheet: View {
         return ""
     }
 
-    private func typedSecrets() -> ConnectionSecrets {
+    /// `profile` is the one being saved. The jump hosts' item is written
+    /// whole, so it is written only when a secret was typed or a host that
+    /// had one was removed, turning the tunnel off included, which empties
+    /// the list.
+    private func typedSecrets(for profile: ConnectionProfile) -> ConnectionSecrets {
         let dbSecret = effectivePassword
         let allowsSSH = !isFileBased && driverID != .libsql && sshEnabled
+        var jumpHostText: String?
+        let (merged, stored) = mergedJumpHostSecrets(for: profile)
+        if merged != stored { jumpHostText = try? SSHJumpHostSecret.encode(merged) }
         return ConnectionSecrets(
             dbPassword: dbSecret.isEmpty ? nil : dbSecret,
             sshPassword: (allowsSSH && !sshPassword.isEmpty) ? sshPassword : nil,
             sshPassphrase: (allowsSSH && !sshPassphrase.isEmpty) ? sshPassphrase : nil,
-            elasticsearchAPIKey: elasticsearchAPIKey.isEmpty ? nil : elasticsearchAPIKey
+            elasticsearchAPIKey: elasticsearchAPIKey.isEmpty ? nil : elasticsearchAPIKey,
+            sshJumpHosts: jumpHostText
         )
     }
 
@@ -817,7 +1017,8 @@ public struct ConnectionSheet: View {
             password: effective(effectivePassword, .database),
             sshPassword: effective(sshPassword, .ssh),
             sshPassphrase: effective(sshPassphrase, .sshPassphrase),
-            elasticsearchAPIKey: effective(elasticsearchAPIKey, .elasticsearchAPIKey)
+            elasticsearchAPIKey: effective(elasticsearchAPIKey, .elasticsearchAPIKey),
+            jumpHostSecrets: profile.sshJumpHosts.isEmpty ? [:] : mergedJumpHostSecrets(for: profile).merged
         )
     }
 

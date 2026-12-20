@@ -71,9 +71,9 @@ MERMAID_10_9_3_OSV = {
 DAY_ONE_REVIEW = {
     **{gid: "mermaid@10.9.3" for gid in MERMAID_10_9_3_OSV},
     "mermaid-js/mermaid@10.9.8": "mermaid@10.9.3",
-    # "All". Like the FreeTDS advisories, GHSA-3x7w-j75x-ppq5,
-    # GHSA-4v99-qgq9-6pxp and GHSA-998x-vgvp-xwpc, it has no record in the
-    # global GitHub Advisory Database.
+    # "All". Like the FreeTDS advisories, GHSA-3x7w-j75x-ppq5 and
+    # GHSA-4v99-qgq9-6pxp, it has no record in the global GitHub Advisory
+    # Database.
     "GHSA-gcjm-h3jh-p2vc": "sparkle-project/Sparkle@2.11.0",
     # "1.7.dev (commit 012c42c)" and "<= 1.5.x and master before the fix".
     "GHSA-xf33-qhj9-w2pc": "freetds@1.6.5",
@@ -89,9 +89,42 @@ DAY_ONE_REVIEW = {
     "GHSA-3x7w-j75x-ppq5": "sparkle-project/Sparkle@2.11.0",
     "GHSA-4v99-qgq9-6pxp": "sparkle-project/Sparkle@2.11.0",
     "GHSA-gmj2-gq3j-vqmj": "sparkle-project/Sparkle@2.11.0",
-    # An Apple advisory judged against the fork the app resolves to.
-    "GHSA-998x-vgvp-xwpc": "Wellz26/swift-nio-ssh@0.3.8",
 }
+
+# The SSH stack as Package.resolved pinned it before the in-process engine
+# moved to apple/swift-nio-ssh: swift-nio-ssh from the Wellz26 fork at 0.3.8,
+# and Citadel from a fork pinned by revision only. The recorded answers for
+# both forks stay in testdata, so the handling of a forked pin is tested on
+# real data.
+FORKED_SSH_PINS = [
+    {
+        "identity": "citadel",
+        "kind": "remoteSourceControl",
+        "location": "https://github.com/quangtaned/Citadel.git",
+        "state": {"revision": "aef7eebf90860a6abca4580c31e85b88ab9ce832"},
+    },
+    {
+        "identity": "swift-nio-ssh",
+        "kind": "remoteSourceControl",
+        "location": "https://github.com/Wellz26/swift-nio-ssh.git",
+        "state": {"revision": "053c2aaa300c8c5bca0f3ed39b2eacfa6de07615", "version": "0.3.8"},
+    },
+]
+FORKED_SSH_SOURCES = [
+    {
+        "repo": "Wellz26/swift-nio-ssh",
+        "pin": "swift-nio-ssh",
+        "tag_pattern": "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
+        "why": "The swift-nio-ssh fork that Citadel resolves to.",
+    },
+    {
+        "repo": "orlandos-nl/Citadel",
+        "pin": "citadel",
+        "tag_pattern": "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
+        "baseline": "0.12.1",
+        "why": "Upstream of the Citadel fork; a release may carry the change the fork exists for.",
+    },
+]
 
 
 # GHSA-x3vm-38hw-55wf ("8+") and GHSA-p3rp-vmj9-gv6v ("8.13.6", no fix) cannot
@@ -261,6 +294,21 @@ class Sandbox:
 
     def set_config(self, config):
         self.write("deploy/upstream-watch.json", json.dumps(config, indent=1))
+
+    def use_forked_ssh_stack(self):
+        """Pins swift-nio-ssh and Citadel from forks, and watches the forks
+        and their upstreams. A forked pin needs a baseline for the upstream
+        it was forked from, here apple/swift-nio-ssh at 0.15.5."""
+        resolved = json.loads((self.root / "Package.resolved").read_text(encoding="utf-8"))
+        pins = [p for p in resolved["pins"] if p["identity"] not in {p["identity"] for p in FORKED_SSH_PINS}]
+        resolved["pins"] = sorted(pins + FORKED_SSH_PINS, key=lambda p: p["identity"])
+        self.write("Package.resolved", json.dumps(resolved, indent=2))
+        config = self.config()
+        config["pins"]["citadel"] = {"resolved": "citadel"}
+        apple = next(i for i, s in enumerate(config["github"]) if s["repo"] == "apple/swift-nio-ssh")
+        config["github"][apple]["baseline"] = "0.15.5"
+        config["github"][apple + 1:apple + 1] = [dict(source) for source in FORKED_SSH_SOURCES]
+        self.set_config(config)
 
 
 class Run:
@@ -503,12 +551,31 @@ class RecordedStateTests(TempCase):
         result = run(self.sandbox)
         self.assertEqual(result.code, 1, result.stderr)
         self.assertEqual(result.opener.unexpected, [])
+        self.assertIn("17 items need review", result.summary)
+        self.assertIn("deploy/upstream-watch-acknowledged.json", result.summary)
+        self.assertIn("::error title=Upstream watch::", result.stdout)
+
+    def test_an_upstream_advisory_against_a_forked_pin_needs_review(self):
+        """No range of Apple's advisory can be compared with a fork's
+        version, so it needs review even where the fork carries the fix."""
+        self.sandbox.use_forked_ssh_stack()
+        result = run(self.sandbox)
+        self.assertEqual(result.code, 1, result.stderr)
+        self.assertEqual(result.opener.unexpected, [])
         self.assertIn("18 items need review", result.summary)
         self.assertIn("GHSA-998x-vgvp-xwpc", result.summary)
         self.assertIn("`Wellz26/swift-nio-ssh@0.3.8`", result.summary)
         self.assertIn("is a fork", result.summary)
-        self.assertIn("deploy/upstream-watch-acknowledged.json", result.summary)
-        self.assertIn("::error title=Upstream watch::", result.stdout)
+        self.assertIn("Wellz26/swift-nio-ssh 0.4.0", result.summary)
+        self.assertIn("`quangtaned/Citadel@aef7eebf9086`", result.summary)
+
+    def test_an_upstream_advisory_whose_fix_the_pin_descends_from_is_not_affected(self):
+        """Apple's 0.14.1, the release that fixed GHSA-998x-vgvp-xwpc, is an
+        ancestor of the pinned 0.15.5 (recorded compare 0.14.1...0.15.5)."""
+        report, items = review_items(self.sandbox)
+        self.assertNotIn("GHSA-998x-vgvp-xwpc", items)
+        finding = next(f for f in report.findings if f.id == "GHSA-998x-vgvp-xwpc")
+        self.assertEqual((finding.status, finding.pin), (watch.NOT_AFFECTED, "apple/swift-nio-ssh@0.15.5"))
 
     def test_everything_acknowledged_exits_zero(self):
         self.sandbox.set_acknowledged([ack(i, p) for i, p in DAY_ONE_REVIEW.items()])
@@ -542,14 +609,13 @@ class RecordedStateTests(TempCase):
     def test_newer_release_lines_are_listed_without_review(self):
         result = run(self.sandbox)
         self.assertIn("mermaid-js/mermaid 13.0.0", result.summary)
-        self.assertIn("Wellz26/swift-nio-ssh 0.4.0", result.summary)
 
     def test_osv_coverage_caveat_is_stated(self):
         self.assertIn("no record matched", run(self.sandbox).summary)
 
     def test_every_pin_is_listed_with_its_source(self):
         summary = run(self.sandbox).summary
-        for text in ("`freetds@1.6.5`", "`postgresql@19.0`", "`sqlite-vec@0.1.9`", "`quangtaned/Citadel@aef7eebf9086`"):
+        for text in ("`freetds@1.6.5`", "`postgresql@19.0`", "`sqlite-vec@0.1.9`", "`apple/swift-nio-ssh@0.15.5`"):
             self.assertIn(text, summary)
 
 
@@ -671,6 +737,7 @@ class PinTests(TempCase):
         self.assertIn(("postgres/postgres", "20.0", "postgresql@19.0"), report.newer_lines)
 
     def test_a_baseline_upstream_release_needs_review_until_the_baseline_moves(self):
+        self.sandbox.use_forked_ssh_stack()
         tags = load_fixture("github/apple_swift-nio-ssh.tags.json") + [{"ref": "refs/tags/0.15.6"}]
         url = "https://api.github.com/repos/apple/swift-nio-ssh/git/matching-refs/tags"
         opener = lambda: FakeOpener(overrides={url: tags})
@@ -685,6 +752,7 @@ class PinTests(TempCase):
     def test_a_baseline_upstream_release_in_a_new_line_needs_review_too(self):
         # A 0.x minor is a new release line, and a fix the fork has to take
         # can ship in one with no advisory published.
+        self.sandbox.use_forked_ssh_stack()
         tags = load_fixture("github/apple_swift-nio-ssh.tags.json") + [{"ref": "refs/tags/0.16.0"}, {"ref": "refs/tags/1.0.0"}]
         url = "https://api.github.com/repos/apple/swift-nio-ssh/git/matching-refs/tags"
         opener = lambda: FakeOpener(overrides={url: tags})
@@ -698,6 +766,7 @@ class PinTests(TempCase):
         self.assertFalse([i for i in items if i.startswith("apple/swift-nio-ssh@")], items)
 
     def test_a_new_citadel_minor_needs_review(self):
+        self.sandbox.use_forked_ssh_stack()
         tags = load_fixture("github/orlandos-nl_Citadel.tags.json") + [{"ref": "refs/tags/0.13.0"}]
         url = "https://api.github.com/repos/orlandos-nl/Citadel/git/matching-refs/tags"
         _, items = review_items(self.sandbox, FakeOpener(overrides={url: tags}))
@@ -1026,6 +1095,7 @@ class CveRecordTests(TempCase):
         self.assertEqual(next(f.title for f in report.findings if f.id == "CVE-2026-99010"), "test-only first line.")
 
     def test_cve_records_cannot_be_judged_against_a_fork(self):
+        self.sandbox.use_forked_ssh_stack()
         config = self.sandbox.config()
         source = next(s for s in config["github"] if s["repo"] == "apple/swift-nio-ssh")
         source["cve_records"] = {"repo": "openssl/release-metadata", "path": "secjson", "product": "OpenSSL"}
@@ -1052,14 +1122,14 @@ class CveRecordTests(TempCase):
 
 class AcknowledgmentTests(TempCase):
     def test_an_expired_acknowledgment_no_longer_hides_the_item(self):
-        self.sandbox.set_acknowledged([ack("GHSA-998x-vgvp-xwpc", "Wellz26/swift-nio-ssh@0.3.8", expires="2026-12-19")])
+        self.sandbox.set_acknowledged([ack("GHSA-vw5f-647m-rgx5", "freetds@1.6.5", expires="2026-12-19")])
         result = run(self.sandbox)
-        self.assertIn("GHSA-998x-vgvp-xwpc", review_items(self.sandbox)[1])
+        self.assertIn("GHSA-vw5f-647m-rgx5", review_items(self.sandbox)[1])
         self.assertIn("expired on 2026-12-19", result.summary)
 
     def test_an_acknowledgment_valid_through_today_still_applies(self):
-        self.sandbox.set_acknowledged([ack("GHSA-998x-vgvp-xwpc", "Wellz26/swift-nio-ssh@0.3.8", expires="2026-12-20")])
-        self.assertNotIn("GHSA-998x-vgvp-xwpc", review_items(self.sandbox)[1])
+        self.sandbox.set_acknowledged([ack("GHSA-vw5f-647m-rgx5", "freetds@1.6.5", expires="2026-12-20")])
+        self.assertNotIn("GHSA-vw5f-647m-rgx5", review_items(self.sandbox)[1])
 
     def test_an_alias_acknowledges_the_item(self):
         self.sandbox.set_acknowledged([ack("CVE-2025-54881", "mermaid@10.9.3")])
@@ -1222,8 +1292,8 @@ class ReviewedRecordTests(TempCase):
         opener = FakeOpener(osv_results=[MERMAID_11_17_2_OSV])
         review_items(self.sandbox, opener)
         looked_up = sorted(u.rsplit("/", 1)[1] for u in opener.urls() if u.startswith("https://api.github.com/advisories/"))
-        # Not the Apple advisory judged against the fork, which no range
-        # can be compared with, nor any advisory the repository decides.
+        # Not the Apple advisory, which the recorded compare of its fix tag
+        # with the pin decides, nor any other advisory the repository decides.
         self.assertEqual(looked_up, sorted([
             "GHSA-x3vm-38hw-55wf", "GHSA-p3rp-vmj9-gv6v",
             "GHSA-gcjm-h3jh-p2vc", "GHSA-3x7w-j75x-ppq5", "GHSA-4v99-qgq9-6pxp", "GHSA-gmj2-gq3j-vqmj",
@@ -1342,6 +1412,7 @@ class FailureTests(TempCase):
         self.assertIn("deploy/freetds-version.txt", result.stderr)
 
     def test_a_github_source_whose_pin_is_a_fork_needs_a_baseline(self):
+        self.sandbox.use_forked_ssh_stack()
         config = self.sandbox.config()
         del next(s for s in config["github"] if s["repo"] == "orlandos-nl/Citadel")["baseline"]
         self.sandbox.set_config(config)
@@ -1362,8 +1433,8 @@ class FailureTests(TempCase):
         advisories = load_fixture("github/apple_swift-nio-ssh.advisories.json")
         advisories[0]["withdrawn_at"] = "2026-12-01T00:00:00Z"
         url = "https://api.github.com/repos/apple/swift-nio-ssh/security-advisories?per_page=100"
-        _, items = review_items(self.sandbox, FakeOpener(overrides={url: advisories}))
-        self.assertNotIn("GHSA-998x-vgvp-xwpc", items)
+        report, _ = review_items(self.sandbox, FakeOpener(overrides={url: advisories}))
+        self.assertNotIn("GHSA-998x-vgvp-xwpc", {f.id for f in report.findings})
 
 
 # ---------------------------------------------------------------------------
@@ -1389,8 +1460,8 @@ class PagingTests(TempCase):
                 return FakeResponse(page_two)
             return original(request, timeout)
 
-        _, items = review_items(self.sandbox, call)
-        self.assertIn("GHSA-test-page-two0", items)
+        report, _ = review_items(self.sandbox, call)
+        self.assertIn("GHSA-test-page-two0", {f.id for f in report.findings})
 
     def test_a_link_to_another_host_is_not_followed(self):
         first = "https://api.github.com/repos/apple/swift-nio-ssh/security-advisories?per_page=100"
@@ -1488,7 +1559,7 @@ class SafetyTests(TempCase):
         self.assertTrue(commands[0].startswith("::stop-commands::"))
         token = commands[0].split("::")[2]
         self.assertEqual(commands[1], f"::{token}::")
-        self.assertEqual(commands[2:], ["::error title=Upstream watch::18 items need review; see the job summary."])
+        self.assertEqual(commands[2:], ["::error title=Upstream watch::17 items need review; see the job summary."])
         row = next(line for line in result.summary.splitlines() if "line one" in line)
         self.assertNotIn("\n::add-mask", result.summary)
         self.assertNotIn("<img", row)

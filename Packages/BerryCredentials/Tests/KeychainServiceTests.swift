@@ -7,7 +7,7 @@ struct KeychainServiceTests {
     @Test("Secret kinds retain their persisted raw values")
     func secretKindRawValues() {
         #expect(KeychainService.SecretKind.allCases.map(\.rawValue) == [
-            "db", "ssh", "sshpp", "esapikey",
+            "db", "ssh", "sshpp", "esapikey", "sshjump",
         ])
     }
 
@@ -19,6 +19,7 @@ struct KeychainServiceTests {
             (.ssh, "ssh"),
             (.sshPassphrase, "sshpp"),
             (.elasticsearchAPIKey, "esapikey"),
+            (.sshJumpHosts, "sshjump"),
         ]
 
         for (kind, rawValue) in expected {

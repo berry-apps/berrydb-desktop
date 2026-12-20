@@ -23,10 +23,29 @@ public struct SSHHostPublicKey: Hashable, Sendable {
         self.wireBlob = wireBlob
     }
 
+    /// nil when the key's wire encoding cannot be read (`wireBlob(of:)`).
     public init?(_ key: NIOSSHPublicKey) {
-        var buffer = ByteBufferAllocator().buffer(capacity: 256)
-        _ = key.write(to: &buffer)
-        self.init(wireBlob: Data(buffer.readableBytesView))
+        guard let blob = Self.wireBlob(of: key) else { return nil }
+        self.init(wireBlob: blob)
+    }
+
+    /// The key's SSH wire encoding. SwiftNIO SSH 0.15.5 makes it public only
+    /// inside an OpenSSH public key line, `<algorithm> <base64 of the wire
+    /// encoding>` (`String(openSSHPublicKey:)`, written with the same
+    /// `writeSSHHostKey` its key exchange signs over), so it is read back
+    /// from there. The fingerprints of the ed25519 and ECDSA host key
+    /// fixtures match `ssh-keygen -lf` through this path
+    /// (`SSHHostKeyFingerprintTests`). nil when the line holds no second
+    /// field that decodes to at least one byte: there is then no key to
+    /// check, and the host key check fails.
+    static func wireBlob(of key: NIOSSHPublicKey) -> Data? {
+        wireBlob(fromOpenSSHLine: String(openSSHPublicKey: key))
+    }
+
+    static func wireBlob(fromOpenSSHLine line: String) -> Data? {
+        let fields = line.split(separator: " ")
+        guard fields.count >= 2, let blob = Data(base64Encoded: String(fields[1])), !blob.isEmpty else { return nil }
+        return blob
     }
 
     /// The fingerprint `KnownHostsStore` pins, in the `SHA256:<base64>` form
@@ -55,11 +74,14 @@ extension SSHHostPublicKey {
     /// Whether OpenSSH can load this key from a known_hosts line. `ssh` skips
     /// a line it cannot load ("parse error in hostkeys file"), so such a line
     /// pins nothing for `ssh`. The rules follow `sshkey_from_blob()` in
-    /// OpenSSH's sshkey.c and were checked case by case against `ssh-keygen -l`
-    /// from OpenSSH 10.6: ssh-ed25519 with a 32-byte key; ecdsa-sha2-nistp256,
-    /// -nistp384 and -nistp521 whose curve name matches and whose point is on
-    /// that curve; ssh-rsa with a modulus of 1024 to 16384 bits
-    /// (`sshkey_check_rsa_length()`); in every case no bytes after the key.
+    /// sshkey.c of OpenSSH 10.6p1 and were checked case by case against
+    /// `ssh-keygen -l` from OpenSSH 10.6: ssh-ed25519 with a 32-byte key;
+    /// ecdsa-sha2-nistp256, -nistp384 and -nistp521 whose curve name matches
+    /// and whose point is on that curve; ssh-rsa with a modulus of at least
+    /// 1024 bits (`sshkey_check_rsa_length()` in sshkey.c) and at most 16384
+    /// bits (`SSHBUF_MAX_BIGNUM`, applied by
+    /// `sshbuf_get_bignum2_bytes_direct()` in sshbuf-getput-basic.c); in
+    /// every case no bytes after the key.
     /// Any other key type is reported as not loadable, which can only leave a
     /// line out of the export.
     var isLoadableByOpenSSH: Bool {
@@ -148,11 +170,9 @@ public struct KnownHostsStore: Sendable {
     }
 
     /// OpenSSH-style SHA-256 fingerprint of a host key: `SHA256:<base64>` over
-    /// the key's SSH wire encoding.
-    public static func fingerprint(of key: NIOSSHPublicKey) -> String {
-        var buffer = ByteBufferAllocator().buffer(capacity: 256)
-        _ = key.write(to: &buffer)
-        return fingerprint(ofWireBlob: Data(buffer.readableBytesView))
+    /// the key's SSH wire encoding, nil when that cannot be read.
+    public static func fingerprint(of key: NIOSSHPublicKey) -> String? {
+        SSHHostPublicKey.wireBlob(of: key).map(fingerprint(ofWireBlob:))
     }
 
     static func fingerprint(ofWireBlob blob: Data) -> String {
@@ -224,6 +244,48 @@ public struct KnownHostsStore: Sendable {
         Self.lock.lock()
         defer { Self.lock.unlock() }
         return readEntries()[Self.key(host: host, port: port)]?.fingerprint
+    }
+
+    /// The full key pinned for `host:port`, when the store has it. It always
+    /// hashes to `storedFingerprint(host:port:)`.
+    func storedKey(host: String, port: Int) -> SSHHostPublicKey? {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        return readEntries()[Self.key(host: host, port: port)]?.key
+    }
+
+    /// The outdated algorithms allowed for `host:port`, empty when none is.
+    /// Each one is in the list only because the user allowed that algorithm
+    /// for this server.
+    public func legacyAlgorithms(host: String, port: Int) -> [String] {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        return readFile().legacy[Self.key(host: host, port: port)]?.algorithms ?? []
+    }
+
+    /// Allows `algorithms` for `host:port`, each replacing an earlier one of
+    /// its family. Names outside `SSHLegacyAlgorithm`'s list are ignored.
+    public func allowLegacyAlgorithms(_ algorithms: [String], host: String, port: Int) {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        let file = readFile()
+        var legacy = file.legacy
+        let id = Self.key(host: host, port: port)
+        let record = LegacyRecord(host: host, port: port, algorithms: (legacy[id]?.algorithms ?? []) + algorithms)
+        guard !record.algorithms.isEmpty, Self.canWriteKeyLine(host: host) else { return }
+        legacy[id] = record
+        writeEntries(file.entries, legacy: legacy)
+    }
+
+    /// Forgets the outdated algorithms allowed for `host:port`; the host key
+    /// pin is kept.
+    public func revokeLegacyAlgorithms(host: String, port: Int) {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        let file = readFile()
+        var legacy = file.legacy
+        guard legacy.removeValue(forKey: Self.key(host: host, port: port)) != nil else { return }
+        writeEntries(file.entries, legacy: legacy)
     }
 
     /// The pinned hosts as OpenSSH `known_hosts` lines, `<host pattern>
@@ -321,6 +383,12 @@ public struct KnownHostsStore: Sendable {
     // therefore leaves the host pinned by its fingerprint alone and never pins
     // a host by itself. Lines that parse as neither are skipped, as before, and
     // every write replaces the whole file atomically.
+    //
+    // The outdated algorithms allowed for a server are a third kind of line,
+    // "host\tlegacy\tport\tname,name", which earlier builds skip for the same
+    // reason and drop when they rewrite the file; the next connect then asks
+    // again. It stands without a pin, since a server that shares no algorithm
+    // with ssh fails before it shows a host key, and it pins nothing.
 
     private struct Entry {
         let host: String
@@ -331,16 +399,42 @@ public struct KnownHostsStore: Sendable {
     }
 
     private static let keyLineMarker = "key"
+    private static let legacyLineMarker = "legacy"
+
+    /// The outdated algorithms allowed for one server, at most one per
+    /// family, in the order of `SSHLegacyAlgorithmFamily.allCases`.
+    private struct LegacyRecord {
+        let host: String
+        let port: Int
+        let algorithms: [String]
+
+        init(host: String, port: Int, algorithms: [String]) {
+            self.host = host
+            self.port = port
+            var byFamily: [SSHLegacyAlgorithmFamily: String] = [:]
+            for name in algorithms {
+                if let family = SSHLegacyAlgorithm.family(of: name) { byFamily[family] = name }
+            }
+            self.algorithms = SSHLegacyAlgorithmFamily.allCases.compactMap { byFamily[$0] }
+        }
+    }
 
     private static func key(host: String, port: Int) -> String { "\(host):\(port)" }
 
-    private func readEntries() -> [String: Entry] {
-        guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return [:] }
+    private func readEntries() -> [String: Entry] { readFile().entries }
+
+    private func readFile() -> (entries: [String: Entry], legacy: [String: LegacyRecord]) {
+        guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return ([:], [:]) }
         var out: [String: Entry] = [:]
         var keys: [String: SSHHostPublicKey] = [:]
+        var legacy: [String: LegacyRecord] = [:]
         for line in text.split(separator: "\n") {
             if let (id, key) = Self.parseKeyLine(line) {
                 keys[id] = key
+                continue
+            }
+            if let record = Self.parseLegacyLine(line) {
+                legacy[Self.key(host: record.host, port: record.port)] = record
                 continue
             }
             let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
@@ -351,7 +445,18 @@ public struct KnownHostsStore: Sendable {
         for (id, key) in keys where out[id]?.fingerprint == key.fingerprint {
             out[id]?.key = key
         }
-        return out
+        return (out, legacy)
+    }
+
+    /// "host\tlegacy\tport\tname,name". Names outside
+    /// `SSHLegacyAlgorithm`'s list are dropped, and a line left with none
+    /// is skipped.
+    private static func parseLegacyLine(_ line: Substring) -> LegacyRecord? {
+        let parts = line.split(separator: "\t", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts[1] == legacyLineMarker, let port = Int(parts[2]) else { return nil }
+        let record = LegacyRecord(
+            host: String(parts[0]), port: port, algorithms: parts[3].split(separator: ",").map(String.init))
+        return record.algorithms.isEmpty ? nil : record
     }
 
     private static func parseKeyLine(_ line: Substring) -> (id: String, key: SSHHostPublicKey)? {
@@ -386,7 +491,10 @@ public struct KnownHostsStore: Sendable {
         return port == 22 ? host : "[\(host)]:\(port)"
     }
 
-    private func writeEntries(_ entries: [String: Entry]) {
+    /// Writes `entries`, keeping the outdated-algorithm records the file
+    /// holds unless `legacy` replaces them.
+    private func writeEntries(_ entries: [String: Entry], legacy: [String: LegacyRecord]? = nil) {
+        let legacy = legacy ?? readFile().legacy
         var lines: [String] = []
         for entry in Self.sorted(entries) {
             lines.append("\(entry.host)\t\(entry.port)\t\(entry.fingerprint)")
@@ -396,12 +504,17 @@ public struct KnownHostsStore: Sendable {
                 lines.append(fields.joined(separator: "\t"))
             }
         }
+        for record in legacy.values.sorted(by: { ($0.host, $0.port) < ($1.host, $1.port) })
+        where Self.canWriteKeyLine(host: record.host) && !record.algorithms.isEmpty {
+            lines.append([record.host, Self.legacyLineMarker, String(record.port),
+                          record.algorithms.joined(separator: ",")].joined(separator: "\t"))
+        }
         try? (lines.joined(separator: "\n") + "\n").write(to: fileURL, atomically: true, encoding: .utf8)
     }
 }
 
-/// Citadel host-key delegate implementing TOFU against a `KnownHostsStore`
-/// Captures a mismatch so the caller can raise a
+/// SwiftNIO SSH host key delegate implementing trust on first use against
+/// a `KnownHostsStore`. Captures a mismatch so the caller can raise a
 /// precise `DriverError.sshHostKeyChanged`.
 final class TOFUHostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
     private let store: KnownHostsStore
@@ -416,6 +529,16 @@ final class TOFUHostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unc
         self.port = port
     }
 
+    private var capturedUnreadableKey = false
+
+    /// Whether the server presented a host key whose wire encoding could
+    /// not be read, which fails the check.
+    var unreadableKey: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return capturedUnreadableKey
+    }
+
     var mismatch: (stored: String, presented: String)? {
         lock.lock()
         defer { lock.unlock() }
@@ -423,21 +546,27 @@ final class TOFUHostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unc
     }
 
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
-        let presented = KnownHostsStore.fingerprint(of: hostKey)
-        // NIOSSH always writes a key as a named SSH string followed by key
-        // material, so the key form applies; the fingerprint form keeps the
-        // pin enforced should that ever not hold.
-        let decision = if let key = SSHHostPublicKey(hostKey) {
-            store.evaluate(host: host, port: port, key: key)
-        } else {
-            store.evaluate(host: host, port: port, fingerprint: presented)
+        validate(SSHHostPublicKey(hostKey), promise: validationCompletePromise)
+    }
+
+    /// The check of a presented key, nil when its wire encoding could not
+    /// be read. Such a key fails the check without touching the store: a
+    /// fingerprint of no bytes would be recorded as a first-use pin, or
+    /// reported as a changed key, for a key that was never seen.
+    func validate(_ key: SSHHostPublicKey?, promise validationCompletePromise: EventLoopPromise<Void>) {
+        guard let key else {
+            lock.lock()
+            capturedUnreadableKey = true
+            lock.unlock()
+            validationCompletePromise.fail(UnreadableHostKey())
+            return
         }
-        switch decision {
+        switch store.evaluate(host: host, port: port, key: key) {
         case .trusted, .recordedFirstUse:
             validationCompletePromise.succeed(())
         case let .mismatch(stored):
             lock.lock()
-            capturedMismatch = (stored, presented)
+            capturedMismatch = (stored, key.fingerprint)
             lock.unlock()
             validationCompletePromise.fail(HostKeyMismatch())
         }
@@ -445,3 +574,4 @@ final class TOFUHostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unc
 }
 
 private struct HostKeyMismatch: Error {}
+private struct UnreadableHostKey: Error {}
