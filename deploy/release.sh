@@ -5,7 +5,7 @@
 # (hardening) + (distribution).
 #
 # Secrets come from deploy/.env (gitignored) — never hardcode. Nothing here
-# uploads; run deploy/upload-release.py after this to publish.
+# uploads; run `make upload` after this to publish.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -148,4 +148,4 @@ cat > deploy/last-release.json <<JSON
 JSON
 
 echo "✓ Release ready: ${DMG}"
-echo "  Next: python3 deploy/upload-release.py   (uploads + updates the appcast)"
+echo "  Next: make upload   (signs the appcast, uploads, updates the feed)"

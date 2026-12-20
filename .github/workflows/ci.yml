@@ -39,6 +39,14 @@ on:
       - "scripts/test-test-docker.sh"
       - "deploy/upload-release.py"
       - "deploy/test_upload_release.py"
+      - "scripts/sign-update.sh"
+      - "scripts/test-sign-update.sh"
+      - "scripts/sign-appcast.sh"
+      - "scripts/sparkle-feed-signature.swift"
+      - "scripts/verify-live-appcast.sh"
+      - "scripts/test-appcast-signing.sh"
+      - "scripts/test-make-app-sparkle-keys.sh"
+      - "deploy/test-release-workflow.sh"
   pull_request:
     branches:
       - main
@@ -93,6 +101,14 @@ on:
       - "scripts/test-test-docker.sh"
       - "deploy/upload-release.py"
       - "deploy/test_upload_release.py"
+      - "scripts/sign-update.sh"
+      - "scripts/test-sign-update.sh"
+      - "scripts/sign-appcast.sh"
+      - "scripts/sparkle-feed-signature.swift"
+      - "scripts/verify-live-appcast.sh"
+      - "scripts/test-appcast-signing.sh"
+      - "scripts/test-make-app-sparkle-keys.sh"
+      - "deploy/test-release-workflow.sh"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -139,7 +155,9 @@ jobs:
         # The signing test signs its fixture ad hoc; the App Store test runs
         # deploy/app-store.sh against stubs of the build and Apple tools.
         # The Docker test runner and the release upload run against stubs
-        # of docker, swift and S3, with no server and no credentials.
+        # of docker, swift and S3, with no server and no credentials. The
+        # appcast signing tests sign with a throwaway key generated in the
+        # test; the workflow test reads release.yml and appcast-watch.yml.
         run: |
           scripts/test-check-size.sh
           scripts/test-check-resolved-pins.sh
@@ -154,6 +172,10 @@ jobs:
           scripts/test-launch-smoke.sh
           scripts/test-test-docker.sh
           python3 deploy/test_upload_release.py
+          scripts/test-sign-update.sh
+          scripts/test-appcast-signing.sh
+          scripts/test-make-app-sparkle-keys.sh
+          deploy/test-release-workflow.sh
 
       - name: Install FreeTDS dependency
         # Same FreeTDS as the release build, whatever runner image the job

@@ -1,0 +1,82 @@
+name: Appcast Watch
+
+# Daily check of the live Sparkle feed: its signature must verify with the
+# public key the app embeds (the repository variable SU_PUBLIC_ED_KEY), and
+# every enclosure must carry a sparkle:edSignature. The release workflow
+# checks the feed right after publishing; this catches what changes it later,
+# such as a hand edit on R2, a restore of the wrong file, or a CDN serving
+# something else. scripts/verify-live-appcast.sh does the fetch and
+# scripts/sparkle-feed-signature.swift the verification, with CryptoKit,
+# which is why the job runs on macOS.
+#
+# No secret is used: the feed and the public key are public. A run fails when
+# the check fails, and the failure is the notification. GitHub's documentation
+# for the schedule event
+# (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+# states that notifications for scheduled workflows go to the user who last
+# modified the cron syntax in this file, that scheduled workflows run on the
+# latest commit of the default branch only, and that in a public repository
+# they are disabled automatically after 60 days without repository activity.
+# The start of every hour is a high-load time, hence the minute below.
+#
+# On a pull request that touches the scripts, only their tests run.
+
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/appcast-watch.yml"
+      - "scripts/sparkle-feed-signature.swift"
+      - "scripts/verify-live-appcast.sh"
+      - "scripts/test-appcast-signing.sh"
+
+# Read-only, and nothing else: the job reads the repository and the public feed.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: "Appcast signing script tests"
+    if: github.event_name == 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: "Checkout source"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Run the tests against a throwaway key"
+        run: scripts/test-appcast-signing.sh
+
+  watch:
+    name: "Verify the live appcast"
+    if: github.event_name != 'pull_request' && github.repository == 'berry-apps/berrydb-desktop'
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: "Checkout source"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Fetch the feed and verify it with SU_PUBLIC_ED_KEY"
+        env:
+          SU_PUBLIC_ED_KEY: ${{ vars.SU_PUBLIC_ED_KEY }}
+          SU_FEED_URL: ${{ vars.SU_FEED_URL }}
+          # No expected file here, so the retries only ride out a failed fetch.
+          APPCAST_FETCH_ATTEMPTS: "3"
+          APPCAST_FETCH_DELAY: "20"
+        run: |
+          set -eu
+          [ -n "$SU_PUBLIC_ED_KEY" ] || { echo "the repository variable SU_PUBLIC_ED_KEY is not set" >&2; exit 1; }
+          [ -n "$SU_FEED_URL" ] || { echo "the repository variable SU_FEED_URL is not set" >&2; exit 1; }
+          scripts/verify-live-appcast.sh "$SU_FEED_URL"

@@ -1,0 +1,101 @@
+#!/bin/sh
+# Checks how the release and appcast-watch workflows hand out secrets.
+#
+# The Sparkle private key may appear only in the build step (for the key check
+# and the DMG signature) and the signing step; the signing step may hold no R2
+# or Cloudflare credential and install nothing; the upload step may hold no
+# key; the signing step runs on dry runs too; and the daily appcast check needs
+# no secret, reads only, and pins its actions by full SHA. A workflow edit that
+# moves a secret into the wrong step passes every other check, so it is tested
+# here. The files are parsed with Ruby's Psych, as
+# scripts/check-dependency-sources.sh does.
+set -eu
+
+ROOT="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+
+exec ruby -ryaml - "$ROOT" <<'RUBY'
+root = ARGV.fetch(0)
+$failures = 0
+def check(name, ok, detail = "")
+  if ok
+    puts "ok   - #{name}"
+  else
+    puts "FAIL - #{name}"
+    puts "       #{detail}" unless detail.empty?
+    $failures += 1
+  end
+end
+
+release = YAML.load_file(File.join(root, ".github/workflows/release.yml"))
+steps = release.fetch("jobs").fetch("release").fetch("steps")
+names = steps.map { |s| s["name"] }
+step = ->(name) { steps.find { |s| s["name"] == name } or abort("no step named #{name.inspect}") }
+text = ->(s) { [s["env"], s["run"], s["with"]].compact.map(&:to_s).join("\n") }
+index = ->(name) { names.index(name) }
+
+build = step.("Build, sign, notarize and package")
+prepare_local = step.("Prepare the appcast inputs (dry run, no R2)")
+prepare = step.("Prepare the deltas and the appcast inputs from R2")
+sign = step.("Sign the deltas and the appcast")
+publish = step.("Publish to R2 and refresh the appcast")
+live = step.("Verify the live appcast")
+
+holders = steps.select { |s| text.(s).include?("SPARKLE_PRIVATE_ED_KEY") }.map { |s| s["name"] }
+check("only the build and signing steps hold SPARKLE_PRIVATE_ED_KEY",
+      holders.sort == [build["name"], sign["name"]].sort, "held by: #{holders.inspect}")
+
+sign_env = sign.fetch("env", {})
+check("the signing step's environment is the key, the public key and SPARKLE_BIN",
+      sign_env.keys.sort == %w[SPARKLE_BIN SPARKLE_PRIVATE_ED_KEY SU_PUBLIC_ED_KEY],
+      "env: #{sign_env.keys.inspect}")
+check("the signing step reads no other secret",
+      text.(sign).scan(/secrets\.(\w+)/).flatten == ["SPARKLE_PRIVATE_ED_KEY"], text.(sign))
+check("SPARKLE_BIN is the exact sign_update of the Sparkle artifact",
+      sign_env["SPARKLE_BIN"] == ".build/artifacts/sparkle/Sparkle/bin/sign_update", sign_env["SPARKLE_BIN"].inspect)
+check("the signing step installs nothing",
+      !(sign["run"].to_s =~ /pip|venv|boto3|brew|npm/), sign["run"].to_s)
+check("the signing step runs on dry runs too", !sign.key?("if"), sign["if"].inspect)
+
+check("the publish step holds the R2 and Cloudflare credentials",
+      %w[R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY CF_ZONE_ID CF_API_TOKEN].all? { |k| publish.fetch("env", {}).key?(k) },
+      publish["env"].inspect)
+check("the publish step verifies with SU_PUBLIC_ED_KEY", publish.fetch("env", {}).key?("SU_PUBLIC_ED_KEY"), publish["env"].inspect)
+check("the publish step is skipped on dry runs", publish["if"].to_s.include?("dry_run != 'true'"), publish["if"].inspect)
+check("the R2 prepare step is skipped on dry runs", prepare["if"].to_s.include?("dry_run != 'true'"), prepare["if"].inspect)
+check("the dry-run prepare step holds no secret", !text.(prepare_local).include?("secrets."), text.(prepare_local))
+check("the dry-run prepare step uses no R2", prepare_local["run"].to_s.include?("prepare --local"), prepare_local["run"].to_s)
+
+check("the key is checked before release.sh builds anything",
+      (k = build["run"].to_s.index("check-key")) && (r = build["run"].to_s.index("deploy/release.sh")) && k < r,
+      build["run"].to_s)
+check("prepare, sign, publish and verify run in that order",
+      [index.(prepare_local["name"]), index.(prepare["name"])].max < index.(sign["name"]) &&
+        index.(sign["name"]) < index.(publish["name"]) && index.(publish["name"]) < index.(live["name"]),
+      names.inspect)
+check("the live feed check holds no secret", !text.(live).include?("secrets."), text.(live))
+check("the live feed check compares with the signed file",
+      live["run"].to_s.include?("verify-live-appcast.sh") && live["run"].to_s.include?("dist/appcast/appcast.xml"), live["run"].to_s)
+
+watch_path = File.join(root, ".github/workflows/appcast-watch.yml")
+watch_text = File.read(watch_path)
+watch = YAML.load_file(watch_path)
+triggers = watch["on"] || watch[true]
+check("appcast-watch runs on a daily schedule",
+      triggers.is_a?(Hash) && triggers["schedule"].to_a.any? { |c| c["cron"].to_s.split[2..4] == ["*", "*", "*"] },
+      triggers.inspect)
+check("appcast-watch only reads", watch["permissions"] == { "contents" => "read" }, watch["permissions"].inspect)
+check("appcast-watch uses no secret", !watch_text.include?("secrets."), "")
+uses = watch_text.scan(/uses:\s*(\S+)/).flatten
+check("appcast-watch pins every action by full SHA",
+      !uses.empty? && uses.all? { |u| u =~ /@[0-9a-f]{40}\z/ }, uses.inspect)
+check("appcast-watch reads the public key from the repository variable",
+      watch_text.include?("SU_PUBLIC_ED_KEY: ${{ vars.SU_PUBLIC_ED_KEY }}"), "")
+
+puts
+if $failures.zero?
+  puts "All release workflow tests passed."
+else
+  puts "#{$failures} test(s) failed."
+  exit 1
+end
+RUBY

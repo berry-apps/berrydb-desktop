@@ -11,8 +11,8 @@ All secrets reside in `deploy/.env` (gitignored) — see `deploy/.env.example`. 
 ```
 
 - Public key -> Set `SU_PUBLIC_ED_KEY` in `deploy/.env` (embedded into `Info.plist`).
-- Private key resides in Keychain, used by `sign_update` during release packaging.
-- Set `SPARKLE_BIN` to `sign_update` if it is not in your `PATH` or `.build`.
+- Private key resides in Keychain, used by `sign_update` during release packaging and to sign the appcast. On GitHub Actions it is the secret `SPARKLE_PRIVATE_ED_KEY`.
+- `scripts/sign-update.sh` runs `.build/artifacts/sparkle/Sparkle/bin/sign_update`, the binary SwiftPM unpacks from the pinned Sparkle release. Set `SPARKLE_BIN` to use another one. It never searches `.build`: the same artifact also holds `old_dsa_scripts/sign_update`, a DSA script that takes other arguments.
 
 ## 2. In-App Updater (Sparkle Framework)
 
@@ -82,7 +82,7 @@ git push --tags
 
 `.github/workflows/release.yml` then builds, signs, notarizes, checks the app size, publishes the DMG and appcast to R2, creates a GitHub Release and updates the website's version. Credentials come from GitHub Secrets, not from `deploy/.env`. A separate workflow then announces a tag-pushed release on Telegram and a Facebook Page once a reviewer approves (see section 8).
 
-To rehearse without publishing, run the workflow manually from the Actions tab with `dry_run` enabled: it builds, signs and notarizes, then stops before R2 and before creating the Release, and attaches the DMG as a workflow artifact.
+To rehearse without publishing, run the workflow manually from the Actions tab with `dry_run` enabled: it builds, signs and notarizes, renders an appcast from the tracked history without reading R2, signs and verifies it in the same signing step a release uses, then stops before R2 and before creating the Release, and attaches the DMG and the signed `appcast.xml` as a workflow artifact. A dry run is therefore also the check that the key and `sign_update` work before a real release.
 
 ### Both builds from one tag
 
@@ -121,14 +121,39 @@ python3 -m venv .venv-release
 .venv-release/bin/pip install --require-hashes --only-binary=:all: -r deploy/requirements.txt
 
 make release 1.1.0
-.venv-release/bin/python deploy/upload-release.py
+make upload PYTHON=.venv-release/bin/python
 ```
 
 - `deploy/release.sh` produces `dist/BerryDB-<version>.dmg` (drag-and-drop installer for Applications, notarized and stapled) and `deploy/last-release.json`. The inner app is stapled for offline execution. It signs the update through `scripts/sign-update.sh`, which reads the private key from the Keychain locally and from `SPARKLE_PRIVATE_ED_KEY` on a runner.
 - `release.sh` requires `BERRYDB_PROVISION_PROFILE`, the path of a Developer ID provisioning profile for `CAJ8TACZKD.dev.berrydb.app` (the workflow decodes the secret `MACOS_PROVISION_PROFILE_BASE64` to a file). `embed_profile` copies it to `Contents/embedded.provisionprofile` before signing, and `verify_profile` fails the release, naming the cause, if the profile has expired, belongs to another team or app, or does not allow an entitlement of the app other than the sandbox ones. The profile allows the Keychain access group `CAJ8TACZKD.dev.berrydb`, which moves saved secrets to the data-protection keychain. The workflow then starts the signed app on the runner and fails if it exits within 15 seconds.
 - The bundle includes the `berrydb-mcp` helper that coding agents launch: `scripts/make_app.sh` copies it to `Contents/Helpers/berrydb-mcp` (and refuses to package without it). The helper only relays an agent's MCP session to the app over a socket in the application group container, so it links system libraries only and runs in the App Sandbox. `sign_app` signs it with the identifier `dev.berrydb.mcp`, which the app's relay requires of every connecting process, and `deploy/berrydb-mcp.entitlements` (the App Sandbox and the `CAJ8TACZKD.dev.berrydb` group); `verify_app` fails the release unless it carries both. Before building, `release.sh` stamps the release's version into a copy of `MCP/Info.plist` (`scripts/stamp-helper-info-plist.sh`), which the helper embeds and reports to agents, and fails the release unless the packaged helper carries that version; a plain `swift build` embeds the committed file, which has no version, so the helper reports `dev`. The workflow's size check (`scripts/check-size.sh`) fails a bundle whose helper is missing or links anything but system libraries.
-- `deploy/upload-release.py` generates `appcast.xml`, uploads release files to Cloudflare R2, and purges CDN cache. It also publishes an alias `BerryDB-latest.dmg` for static download links. **The release history lives in R2**, not in the tracked `deploy/releases.json` — that file only seeds the very first run, and editing it afterwards changes nothing.
-- Before building the appcast, `upload-release.py` also calls `generate_deltas()`, which reconstructs each of the last `DELTA_WINDOW` (5, matching Sparkle's own `generate_appcast` default) prior `.dmg` releases by downloading them from R2 and mounting them (`scripts/extract-app-from-dmg.sh`), diffs each against the freshly built `dist/BerryDB.app` with Sparkle's `BinaryDelta` tool (`scripts/build-delta.sh`), signs the result with `scripts/sign-update.sh` (the same helper `release.sh` uses for the DMG), and uploads it to R2. Each successfully generated delta appears in the newest appcast item as a `sparkle:deltaFrom` enclosure alongside the full-DMG one. A delta that can't be built for any reason (old DMG missing, `BinaryDelta` unavailable or failing, an unsigned result) is logged and skipped — it never fails the release, since the full-DMG item is what every client without a matching delta falls back to.
+- `make upload` publishes in the stages section 3a describes: `upload-release.py prepare`, `scripts/sign-appcast.sh`, `upload-release.py publish`, then `scripts/verify-live-appcast.sh`. It uploads the DMG to Cloudflare R2 with an alias `BerryDB-latest.dmg` for static download links, uploads the signed appcast, and purges the CDN cache. **The release history lives in R2**, not in the tracked `deploy/releases.json` — that file only seeds the very first run, and editing it afterwards changes nothing.
+- `prepare` also calls `generate_deltas()`, which reconstructs each of the last `DELTA_WINDOW` (5, matching Sparkle's own `generate_appcast` default) prior `.dmg` releases by downloading them from R2 and mounting them (`scripts/extract-app-from-dmg.sh`) and diffs each against the freshly built `dist/BerryDB.app` with Sparkle's `BinaryDelta` tool (`scripts/build-delta.sh`). The signing step signs each delta, and each appears in the newest appcast item as a `sparkle:deltaFrom` enclosure alongside the full-DMG one. A delta that can't be built (old DMG missing, `BinaryDelta` unavailable or failing) is logged and skipped, since the full-DMG item is what every client without a matching delta falls back to. A delta that was built but cannot be signed fails the signing step: that means the key or `sign_update` is broken, and skipping such deltas is how every release from 1.1.1 on shipped without any, because the signing step had no key and the failure was only a log line.
+
+### 3a. Signed appcast
+
+The appcast is signed with the same EdDSA key as the DMGs: `sign_update` appends a `sparkle-signatures` comment holding the signature and the signed length to `appcast.xml`, and adds a comment at the top saying the file was signed. The app does not require the signature yet. `SURequireSignedFeed` is deliberately not set, so a feed without a valid signature is still accepted; the signature is produced, checked before upload, checked again live and checked every day, so that turning the requirement on later is a change to `Info.plist` only, made once signed feeds have been published for a while.
+
+`release.yml` publishes in separate steps, so the Sparkle private key never shares an environment with the R2 or Cloudflare credentials, or with a package pip installed:
+
+| Step | Secrets | Does |
+| :--- | :--- | :--- |
+| Build, sign, notarize and package | `SPARKLE_PRIVATE_ED_KEY` among the signing secrets | First runs `scripts/sparkle-feed-signature.swift check-key`, which derives the public key from the private key (read from stdin) with CryptoKit and fails unless it is `SU_PUBLIC_ED_KEY`; then `release.sh` signs the DMG. |
+| Prepare (dry run: `prepare --local`) | R2 only, none on a dry run | Reads the history and the old DMGs from R2, builds deltas, writes `dist/appcast/plan.json`. Writes nothing to R2. A dry run uses the tracked history and builds no delta. |
+| Sign the deltas and the appcast | `SPARKLE_PRIVATE_ED_KEY` only | `scripts/sign-appcast.sh`: signs each delta (`sign_update -p`, key on stdin), checks each signature with `SU_PUBLIC_ED_KEY`, renders `appcast.xml` with the standard-library `upload-release.py render`, signs it (`sign_update` without `-p`, key on stdin) and verifies it. On any failure no `appcast.xml` is left. Runs on dry runs too. |
+| Publish to R2 | R2 and Cloudflare, no key | `upload-release.py publish`: refuses a feed that does not verify with `SU_PUBLIC_ED_KEY` or that lacks an `edSignature` on any enclosure, before the first write. Then uploads the DMG, its alias, the FreeTDS source, the deltas and `releases.json`, copies the live `appcast.xml` to `appcast.prev.xml` when it differs from the new one, and uploads the bytes of the signed file last. Purges the CDN cache. |
+| Verify the live appcast | none | `scripts/verify-live-appcast.sh` waits until `SU_FEED_URL` serves exactly the signed file, then verifies it again. |
+
+Every check uses `scripts/sparkle-feed-signature.swift` with the public key alone. `sign_update --verify` cannot stand in for it: it loads the private key and checks against the public key derived from that, so it never compares with the key the app embeds. `.github/workflows/appcast-watch.yml` runs the same verification on the live feed every day, with the repository variable `SU_PUBLIC_ED_KEY` and no secret, and fails when the signature does not verify or an enclosure has no `edSignature`. It fails until the first feed signed this way is live.
+
+A failure before the publish step leaves R2 as it was; rerun the job. A failure inside it can leave new files on R2 that no feed points to yet, since `appcast.xml` goes up last; rerunning uploads the same files again and keeps the existing `appcast.prev.xml`.
+
+**Runbook.**
+
+- **Never edit `appcast.xml` on R2 by hand.** Any byte changed after signing invalidates the signature, and `appcast-watch.yml` fails the next day. Every change goes through re-signing.
+- **Re-sign, upload, purge.** To change the feed (for example to remove a broken release from `releases.json` in R2), check out the release's tag, put its DMG at the path in `deploy/last-release.json`, and run `make upload`: `prepare` rebuilds the plan from the R2 history, the signing step signs with the Keychain key, `publish` refuses an unverified feed, uploads and purges the CDN cache, and the last stage checks the live feed. Or rerun the release workflow's failed job.
+- **Restore the previous feed.** `appcast.prev.xml` is the feed that was live before the last publish, signed as it was then. Copy it over `appcast.xml` in the bucket unchanged (a server-side copy, for example `aws s3 cp s3://$R2_BUCKET/appcast.prev.xml s3://$R2_BUCKET/appcast.xml --endpoint-url https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com --content-type application/xml --cache-control max-age=300`), purge `appcast.xml` in Cloudflare, then run `SU_PUBLIC_ED_KEY=… scripts/verify-live-appcast.sh "$SU_FEED_URL"`. The history in `releases.json` still lists the newer release; remove it there as well, or the next publish brings it back.
+- **Rotate the EdDSA key.** The pipeline holds one key pair (`SPARKLE_PRIVATE_ED_KEY` and `SU_PUBLIC_ED_KEY`), so the release that changes the key is published by hand, with the same Developer ID as every release before it. Its `Info.plist` carries the new public key and its DMG is signed with the new key: build it with `make release` with the new key in the Keychain and `SU_PUBLIC_ED_KEY` set to the new public key. The feed is signed with the old key, which installed copies still hold: run `make upload` with the old key in the Keychain and `SU_PUBLIC_ED_KEY` set to the old public key, so the signing step and every check use the old pair, and the deltas it signs carry the old key too, which is the one installed copies check a delta with. An installed copy accepts the new-key DMG through Sparkle's fallback for key rotation, which, when the EdDSA check fails, accepts a DMG whose Developer ID team matches the installed app's (`Autoupdate/AppInstaller.m` and `Sparkle/SUUpdateValidator.m` at 2.11.0). Then set the secret and the variable to the new pair; from the next release on everything is signed with it, and `appcast-watch.yml` reads the new variable.
 
 ## 4. Pre-Release Security Checklist
 
@@ -141,7 +166,7 @@ make release 1.1.0
 | Category | Variables | Description |
 | :--- | :--- | :--- |
 | **Apple Signing & Notarization** | `APPLE_ID`, `APP_SPEC_PASSWORD`, `SIGNING_IDENTITY`, `APPLE_TEAM_ID` | Developer ID cert and notarization credentials |
-| **Sparkle Updates** | `SU_PUBLIC_ED_KEY`, `SU_FEED_URL`, `SPARKLE_BIN` | Public EdDSA verification key and feed URL |
+| **Sparkle Updates** | `SU_PUBLIC_ED_KEY`, `SU_FEED_URL`, `SPARKLE_BIN` | Public EdDSA verification key and feed URL (`make upload` verifies the signed feed with them); `SPARKLE_BIN` overrides the `sign_update` path |
 | **Cloudflare R2** | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | S3-compatible credentials and release bucket |
 | **CDN Cache Purge** | `CF_ZONE_ID`, `CF_API_TOKEN` | Purges Cloudflare cache upon upload |
 | **Download URL** | `DOWNLOAD_BASE_URL` | Base URL for generated download links |
@@ -155,7 +180,7 @@ Place `deploy/icon-1024.png` (1024x1024) in the deploy directory. `scripts/make_
 - BerryDB runs in the App Sandbox with the Hardened Runtime. `deploy/BerryDB.entitlements` (Developer ID) and `deploy/BerryDB-AppStore.entitlements` (Mac App Store, the same set without the Sparkle installer exception) explain each entitlement; `sign_app` picks the store file when `BERRYDB_APP_STORE=1`. `psql`, `pg_restore` and any other tool in `Contents/Helpers` except `berrydb-mcp` are signed with `deploy/pg-tool.entitlements` (the App Sandbox and `inherit`, nothing else), and `verify_entitlements` fails the release unless the app, the helper and every tool carry exactly their set.
 - `scripts/make_app.sh` copies `deploy/container-migration.plist` into `Contents/Resources`. On the first launch of a sandboxed build, macOS moves `~/Library/Application Support/BerryDB` into the app's container, where the app's own data migration then copies it into the application group container. After that move an older, unsandboxed version opened after a downgrade no longer finds that folder.
 - A sandboxed build must be checked by hand before it ships: see `deploy/SANDBOX-CHECKLIST.md`.
-- Appcast and release manifest (`releases.json`) are generated automatically during the release pipeline.
+- Appcast and release manifest (`releases.json`) are generated automatically during the release pipeline. Builds that carry `SUPublicEDKey` also set `SUVerifyUpdateBeforeExtraction`, so Sparkle checks a download's EdDSA signature before extracting it (`scripts/make_app.sh` says why; `scripts/test-make-app-sparkle-keys.sh` checks it).
 
 ## 8. Release Announcements
 
