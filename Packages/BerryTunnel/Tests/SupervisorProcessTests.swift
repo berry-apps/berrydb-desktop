@@ -1,6 +1,7 @@
 import BerrySSHSupervisorCore
 import Darwin
 import Foundation
+import NIOConcurrencyHelpers
 import Testing
 
 @testable import BerryTunnel
@@ -29,7 +30,9 @@ struct SupervisorProcessTests {
         /// Starts this script, or with `ssh` the real supervisor, which binds
         /// an agent socket in the script's folder and runs the script as its
         /// ssh.
-        func start(supervising ssh: Bool = false) throws -> SupervisorProcess {
+        func start(
+            supervising ssh: Bool = false, onProcessGroup: @escaping @Sendable (pid_t) -> Void = { _ in }
+        ) throws -> SupervisorProcess {
             let options = SupervisorOptions(
                 sshPath: path.path, configPath: directory.appendingPathComponent("config").path, alias: "hop0",
                 askpass: nil)
@@ -37,7 +40,30 @@ struct SupervisorProcessTests {
             defer { close(socket) }
             return try SupervisorProcess.start(
                 ssh ? SystemSSHEngineTests.supervisor : path, options: options, log: log, directory: directory.path,
-                descriptors: [socket])
+                descriptors: [socket], onProcessGroup: onProcessGroup)
+        }
+
+        /// Starts this script under the real supervisor, with the process
+        /// group it hands over and the name of the thread it was handed
+        /// over on, or nil when none comes within five seconds. The wait
+        /// runs on a thread of its own, so it needs no thread of the
+        /// concurrency pool to see the group arrive.
+        func startReportingGroup() async throws -> (process: SupervisorProcess, group: pid_t?, thread: String?) {
+            let reported = DispatchSemaphore(value: 0)
+            let group = NIOLockedValueBox<(pid: pid_t, thread: String?)?>(nil)
+            let process = try start(supervising: true) { pid in
+                let thread = Thread.current.name
+                group.withLockedValue { $0 = (pid, thread) }
+                reported.signal()
+            }
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                Thread.detachNewThread {
+                    _ = reported.wait(timeout: .now() + 5)
+                    done.resume()
+                }
+            }
+            let handedOver = group.withLockedValue { $0 }
+            return (process, handedOver?.pid, handedOver?.thread)
         }
     }
 
@@ -94,8 +120,8 @@ struct SupervisorProcessTests {
     /// agent socket's file, rather than SIGKILL at once.
     @Test func stoppingFromACancelledTaskStillLetsTheSupervisorFinish() async throws {
         let script = try Script("exec /bin/sleep 600")
-        let process = try script.start(supervising: true)
-        _ = try await process.waitForProcessGroup(timeout: .seconds(5))
+        let (process, group, _) = try await script.startReportingGroup()
+        try #require(group != nil)
         try #require(FileManager.default.fileExists(atPath: script.agentSocket))
 
         let stopping = Task {
@@ -110,22 +136,52 @@ struct SupervisorProcessTests {
     }
 
     /// The process group is the stopped member's, which the supervisor
-    /// reports once the agent sockets listen.
-    @Test func theProcessGroupIsTheReportedStoppedMember() async throws {
+    /// reports once the agent sockets listen. It is handed over from the
+    /// thread that reads the report, with no task awaiting it, so the agent
+    /// serves ssh even while every thread of the concurrency pool is busy
+    /// and the connecting task waits for one: a full test run on a
+    /// three-core machine kept the pool busy for over 40 seconds.
+    @Test func theProcessGroupIsTheReportedStoppedMemberHandedOverWithNoTaskWaiting() async throws {
         let script = try Script("exec /bin/sleep 600")
-        let process = try script.start(supervising: true)
-        let group = try await process.waitForProcessGroup(timeout: .seconds(5))
+        let (process, group, thread) = try await script.startReportingGroup()
         let sentinel = try #require(script.log.entries().map(\.process).first { $0.path == "/bin/sleep" })
         #expect(group == sentinel.pid)
+        #expect(thread == "berrydb-ssh-supervisor output")
         await process.stop()
     }
 
-    @Test func aSupervisorThatExitsBeforeReportingAGroupFailsTheWait() async throws {
-        let script = try Script("exit 3")
+    /// A wait that resumes only after its deadline, as a task does when
+    /// every thread of the concurrency pool is busy, still finds ssh
+    /// listening rather than reporting a timeout.
+    @Test func aWaitResumedAfterItsDeadlineStillFindsTheSocket() async throws {
+        let script = try Script("exec /bin/sleep 600")
         let process = try script.start()
-        await #expect(throws: SupervisorProcess.Failure.self) {
-            _ = try await process.waitForProcessGroup(timeout: .seconds(5))
+        let path = script.directory.appendingPathComponent("f").path
+        let listener = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(listener) }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: Array(path.utf8)) }
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
         }
+        try #require(bound == 0 && listen(listener, 1) == 0)
+
+        try await process.waitUntilListening(onSocket: path, timeout: .zero)
+        await process.stop()
+    }
+
+    @Test func aSupervisorThatExitsBeforeReportingAGroupHandsNoneOverAndFailsTheWait() async throws {
+        let script = try Script("exit 3")
+        let handedOver = NIOLockedValueBox(false)
+        let process = try script.start { _ in handedOver.withLockedValue { $0 = true } }
+        await #expect(throws: SupervisorProcess.Failure.self) {
+            try await process.waitUntilListening(
+                onSocket: script.directory.appendingPathComponent("f").path, timeout: .seconds(5))
+        }
+        #expect(!handedOver.withLockedValue { $0 })
         await process.stop()
     }
 }

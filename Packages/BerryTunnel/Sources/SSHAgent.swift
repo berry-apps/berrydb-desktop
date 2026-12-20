@@ -455,12 +455,24 @@ struct SSHAgentPeerCheck: @unchecked Sendable {
     private let requirement: SecRequirement
     private let processGroup: pid_t
 
-    init(requirement text: String, processGroup: pid_t) throws {
+    /// A check that admits no peer until `admitting(processGroup:)` names
+    /// the group, so an invalid requirement fails before ssh starts.
+    init(requirement text: String, processGroup: pid_t = 0) throws {
         var requirement: SecRequirement?
         guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement
         else { throw InvalidRequirement() }
         self.requirement = requirement
         self.processGroup = processGroup
+    }
+
+    private init(requirement: SecRequirement, processGroup: pid_t) {
+        self.requirement = requirement
+        self.processGroup = processGroup
+    }
+
+    /// The same requirement, for peers in `processGroup`.
+    func admitting(processGroup: pid_t) -> SSHAgentPeerCheck {
+        SSHAgentPeerCheck(requirement: requirement, processGroup: processGroup)
     }
 
     func admits(_ descriptor: Int32) -> Bool {
@@ -545,15 +557,20 @@ final class SSHAgentServer: @unchecked Sendable {
         self.onClose = onClose
     }
 
-    /// Starts accepting, once the supervisor has bound the sockets.
+    /// Starts accepting, once the supervisor has bound the sockets. It may
+    /// run on another thread than `close`: the accept threads are counted
+    /// under the same lock that `close` marks the server closed under, so
+    /// `close` either waits for them or keeps them from starting and
+    /// closes the sockets itself.
     func start(peerCheck: SSHAgentPeerCheck) {
         let starting = state.withLockedValue { state -> Bool in
-            defer { state.started = true }
-            return !state.started && !state.closed
+            guard !state.started && !state.closed else { return false }
+            state.started = true
+            for _ in descriptors { threads.enter() }
+            return true
         }
         guard starting else { return }
         for (index, descriptor) in descriptors.enumerated() {
-            threads.enter()
             let thread = Thread { [self] in
                 accept(on: descriptor, hop: hops[index], peerCheck: peerCheck)
                 threads.leave()
