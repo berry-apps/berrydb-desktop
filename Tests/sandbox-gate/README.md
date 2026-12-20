@@ -99,9 +99,11 @@ through itself. While each tunnel is open, the run checks the following.
   holds the passphrase, "PRIVATE KEY", or a line of the private half of a
   decrypted key. The encrypted PKCS#8 ECDSA key's patterns come from the
   key it decrypts to: `/usr/bin/openssl` reads the passphrase from a
-  descriptor and writes the key to a pipe. They are the PEM lines that hold
-  its private scalar, the scalar's base64 at each byte alignment, and its
-  hexadecimal. A pattern that a public key fixture holds is dropped, and a
+  descriptor and writes the key to a pipe, never to a file. They are the
+  PEM lines that hold its private scalar, the scalar's base64 at each byte
+  alignment, and its hexadecimal. Like every pattern, they are written
+  only to the run's private work folder (mode 0700, files 0600), removed
+  when the run ends. A pattern that a public key fixture holds is dropped, and a
   key left with none stops the run. The supervisor's `PATH=/usr/bin:/bin`
   must be visible in the same output, as proof that `ps` can read the
   environment at all. `lsof` shows no file of the fixtures open. No file of the container

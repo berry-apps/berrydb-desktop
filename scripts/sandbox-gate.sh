@@ -189,6 +189,8 @@ server_of() {
 write_secret_patterns() {
     local file lines count
     : > "$WORK/secrets"
+    : > "$WORK/candidates"
+    chmod 600 "$WORK/secrets" "$WORK/candidates"
     printf '%s\n' "$PASSPHRASE" "PRIVATE KEY" >> "$WORK/secrets"
     for file in OpenSSHKeys/rsa/unencrypted OpenSSHKeys/ed25519/unencrypted OpenSSHKeys/ecdsa-p256/unencrypted \
         OpenSSHKeys/pem/rsa-pkcs1; do
@@ -217,8 +219,11 @@ add_private_patterns() {
 
 # The patterns of an encrypted PKCS#8 ECDSA key, from the key it decrypts to.
 # /usr/bin/openssl reads the passphrase from descriptor 3 and writes the
-# decrypted key to a pipe, so the key is never in an argument, the
-# environment or a file. Its PEM output is PKCS#8 ("BEGIN PRIVATE KEY"),
+# decrypted key to a pipe, so the key itself is never in an argument, the
+# environment or a file. The patterns, which include the whole scalar, are
+# written only to the run's work folder: created by mktemp -d (mode 0700),
+# its files 0600 under the run's umask, and removed when the run ends.
+# Its PEM output is PKCS#8 ("BEGIN PRIVATE KEY"),
 # while its DER output was the SEC1 form (LibreSSL 3.3.6), so the PEM is
 # read. Printed:
 # - the base64 lines of its unencrypted PEM form that hold at least 8 bytes
@@ -734,6 +739,8 @@ run() {
     [ -x "$GATE" ] || die "run scripts/sandbox-gate.sh build first"
     [ -n "${BERRYDB_TEST_SSH_KEYS:-}" ] && [ -n "${BERRYDB_TEST_SSH_RSA_HOST:-}" ] \
         || die "BERRYDB_TEST_SSH_KEYS and BERRYDB_TEST_SSH_RSA_HOST are not set; run through scripts/test-docker.sh"
+    # The work folder holds the leak patterns, private key material.
+    umask 077
     WORK="$(mktemp -d -t berrydb-sandbox-gate)"
     trap cleanup_run EXIT
     write_secret_patterns

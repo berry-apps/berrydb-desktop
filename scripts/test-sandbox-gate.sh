@@ -30,7 +30,13 @@ t_expect() { # description, then a command that succeeds when the case holds
     shift
     if "$@"; then t_pass "$description"; else t_fail "$description"; fi
 }
-fails() { ! "$@"; }
+# Succeeds when the command fails, but not when it does not exist (status
+# 127), so a missing function cannot pass a case.
+fails() {
+    "$@"
+    local status=$?
+    [ "$status" -ne 0 ] && [ "$status" -ne 127 ]
+}
 
 # A PID that no process holds: one of a process that has just exited.
 dead_pid() {
@@ -117,6 +123,8 @@ t_expect "the pattern list has no empty line, which grep -F -f would match every
     test -z "$(grep -n '^$' "$WORK/secrets")"
 t_expect "deriving the patterns leaves no decrypted key in the work folder" \
     test "$(find "$WORK" -type f | sed "s|^$WORK/||")" = secrets
+t_expect "the patterns file is readable by its owner only" \
+    test "$(stat -f %Lp "$WORK/secrets")" = 600
 mkdir -m 700 "$TMP/decrypted"
 ( umask 077 && /usr/bin/openssl pkcs8 -in "$FIXTURES/PEMKeys/named-prime256v1-pkcs8-encrypted" -passin fd:3 \
     -out "$TMP/decrypted/pkcs8.pem" 3<<<"$PASSPHRASE" )
