@@ -112,6 +112,34 @@ struct SystemSSHLegacyAlgorithmTests {
         #expect(target.connections == 1)
     }
 
+    /// A server that now offers only a weaker algorithm of a family already
+    /// allowed is asked about again: the allowed one is kept until the user
+    /// agrees, so what is allowed stays what the question named.
+    @Test(arguments: [
+        ("KexAlgorithms diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1", "diffie-hellman-group1-sha1"),
+        ("Ciphers 3des-cbc", "aes256-cbc", "3des-cbc"),
+    ])
+    func aWeakerAlgorithmOfAnAllowedFamilyIsAskedAbout(config: String, allowed: String, offered: String) async throws {
+        let server = try LocalSSHServer(extraConfig: config)
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+        store.allowLegacyAlgorithms([allowed], host: "127.0.0.1", port: server.port)
+
+        let refused = await failure { try await open(to: server, target: target, store: store) }
+        guard case DriverError.sshLegacyAlgorithmsRequired(let host, let port, let algorithms)? = refused else {
+            Issue.record("expected the weaker algorithm to be asked about, got \(String(describing: refused))")
+            return
+        }
+        #expect(host == "127.0.0.1" && port == server.port && algorithms == [offered])
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port) == [allowed])
+        #expect(target.connections == 0)
+
+        store.allowLegacyAlgorithms(algorithms, host: host, port: port)
+        try await open(to: server, target: target, store: store)
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port) == [offered])
+        #expect(target.connections == 1)
+    }
+
     /// Allowing `ssh-rsa` changes nothing about the pin: another RSA key on
     /// the same server is still refused as a changed key.
     @Test func aChangedHostKeyIsStillRefused() async throws {
