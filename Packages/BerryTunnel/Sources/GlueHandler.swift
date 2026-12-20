@@ -65,6 +65,17 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
         case detached
     }
 
+    /// How long a closing side waits for its writes, or its end of output,
+    /// to go out before it closes anyway and drops what is left. Backpressure
+    /// keeps what is left small: the glue stops reading one side while the
+    /// other is not writable, so a closing side holds at most its write
+    /// buffer and what the other side had read before it ended, for an SSH
+    /// channel no more than one window. A peer still reading takes that
+    /// well within the limit; a peer that has stopped reading would
+    /// otherwise hold the local connection, and on the SSH side the
+    /// forwarded channel, open for as long as the tunnel runs.
+    static let closeWaitLimit: TimeAmount = .seconds(30)
+
     private var partner: GlueHandler?
     private let attachment = NIOLockedValueBox(Attachment.waiting([]))
     private let writableCache = NIOLockedValueBox(true)
@@ -81,6 +92,7 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     private var closing = false
     private var lastWrite: EventLoopFuture<Void>?
     private var outputClosed: EventLoopFuture<Void>?
+    private var closeWait: Scheduled<Void>?
 
     /// Dev-only label for tracing.
     var label: String = "?"
@@ -272,9 +284,8 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     /// 2.101.3), and also escalates an output close after the end of input
     /// to a full close (`BaseStreamSocketChannel.close0`); swift-nio-ssh
     /// sends CHANNEL_CLOSE ahead of data still waiting for window
-    /// (https://github.com/apple/swift-nio-ssh/issues/276). Waits as long
-    /// as the peer takes to read them, as the kernel does for a socket
-    /// closed with data unsent.
+    /// (https://github.com/apple/swift-nio-ssh/issues/276). Waits at most
+    /// `closeWaitLimit`.
     private func closeAfterWrites(context: ChannelHandlerContext) {
         guard !closing else { return }
         closing = true
@@ -282,7 +293,14 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
             context.close(promise: nil)
             return
         }
+        let label = label
+        let limit = context.eventLoop.assumeIsolated().scheduleTask(in: Self.closeWaitLimit) {
+            tunnelTrace("glue[\(label)] closing with writes still pending after \(Self.closeWaitLimit)")
+            context.close(promise: nil)
+        }
+        closeWait = limit
         written.assumeIsolated().whenComplete { _ in
+            limit.cancel()
             context.close(promise: nil)
         }
     }
@@ -317,6 +335,8 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     }
 
     func handlerRemoved(context: ChannelHandlerContext) {
+        closeWait?.cancel()
+        closeWait = nil
         attachment.withLockedValue { $0 = .detached }
         partner = nil
     }

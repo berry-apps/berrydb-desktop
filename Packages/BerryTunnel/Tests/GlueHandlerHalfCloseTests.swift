@@ -246,6 +246,50 @@ struct GlueHandlerHalfCloseTests {
         #expect(!pair.local.isActive)
     }
 
+    /// A peer that stops reading would hold a closing side open for good;
+    /// the wait for its writes ends after `GlueHandler.closeWaitLimit`.
+    @Test func aCloseWaitingOnAStalledPeerEndsAtTheLimit() throws {
+        let pair = GluedPair()
+        pair.localRecorder.holdsWrites = true
+        GluedPair.receive("unread", on: pair.remote)
+        try pair.remote.close().wait()
+        #expect(pair.localRecorder.operations == [.write("unread")])
+
+        pair.local.embeddedEventLoop.advanceTime(by: GlueHandler.closeWaitLimit - .nanoseconds(1))
+        #expect(pair.local.isActive)
+        pair.local.embeddedEventLoop.advanceTime(by: .nanoseconds(1))
+        #expect(pair.localRecorder.operations == [.write("unread"), .close])
+        #expect(!pair.local.isActive)
+    }
+
+    /// The same bound applies while the close waits for the end of output
+    /// on the forwarded side, and a close that finished in time is not
+    /// repeated when the limit passes.
+    @Test func theCloseWaitOnTheForwardedSideEndsAtTheLimit() throws {
+        let pair = GluedPair()
+        pair.remoteRecorder.holdsWrites = true
+        GluedPair.receive("request", on: pair.local)
+        GluedPair.endOfInput(on: pair.local)
+        GluedPair.endOfInput(on: pair.remote)
+        #expect(pair.remoteRecorder.operations == [.write("request")])
+
+        pair.remote.embeddedEventLoop.advanceTime(by: GlueHandler.closeWaitLimit)
+        #expect(pair.remoteRecorder.operations == [.write("request"), .close])
+        #expect(!pair.remote.isActive)
+    }
+
+    @Test func aCloseThatFinishedInTimeIsNotRepeated() throws {
+        let pair = GluedPair()
+        pair.localRecorder.holdsWrites = true
+        GluedPair.receive("reply", on: pair.remote)
+        try pair.remote.close().wait()
+        pair.localRecorder.releaseHeldWrites()
+        #expect(pair.localRecorder.operations == [.write("reply"), .close])
+
+        pair.local.embeddedEventLoop.advanceTime(by: GlueHandler.closeWaitLimit)
+        #expect(pair.localRecorder.operations == [.write("reply"), .close])
+    }
+
     @Test func anErrorClosesBothSidesAtOnce() throws {
         let pair = GluedPair()
         pair.localRecorder.holdsWrites = true
