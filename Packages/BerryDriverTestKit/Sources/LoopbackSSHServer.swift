@@ -21,10 +21,11 @@ import NIOSSH
 /// so another server can stand behind this one as the next server of a
 /// chain. A routed target that does not accept the connection is refused
 /// with CHANNEL_OPEN_FAILURE, as OpenSSH refuses a direct-tcpip channel it
-/// cannot connect. A target listed in `unansweredRoutes` gets no answer at
-/// all until the connection ends, as from a server whose own connect to the
-/// target has not completed yet. OpenSSH's sshd answers a direct-tcpip
-/// open only once its non-blocking connect to the target completes or fails
+/// cannot connect. A target listed in `unansweredRoutes` gets no answer
+/// until its delay has passed, when the open is refused, or until the
+/// connection ends, as from a server whose own connect to the target fails
+/// only after that delay. OpenSSH's sshd answers a direct-tcpip open only
+/// once its non-blocking connect to the target completes or fails
 /// (`server_input_channel_open` in serverloop.c and
 /// `channel_post_connecting` in channels.c of OpenSSH 10.0p1).
 public final class LoopbackSSHServer: Sendable {
@@ -46,7 +47,7 @@ public final class LoopbackSSHServer: Sendable {
         hostKey: NIOSSHPrivateKey = NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey()),
         authorizedKeys: [NIOSSHPublicKey] = [],
         routes: [String: Int] = [:],
-        unansweredRoutes: Set<String> = []
+        unansweredRoutes: [String: TimeAmount] = [:]
     ) async throws -> LoopbackSSHServer {
         let state = State(authorizedKeys: authorizedKeys)
         let channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
@@ -68,13 +69,9 @@ public final class LoopbackSSHServer: Sendable {
                             if let port = routes[target] {
                                 return relay(channel, toPort: port, target: target, state: state)
                             }
-                            if unansweredRoutes.contains(target) {
-                                // SwiftNIO SSH answers the open once the
-                                // initializer's future completes, which
-                                // is when the channel ends with its
-                                // connection.
+                            if let delay = unansweredRoutes[target] {
                                 state.box.withLockedValue { $0.targets.append(target) }
-                                return channel.closeFuture.flatMapThrowing { throw ServerError.unsupportedChannel }
+                                return refuse(channel, after: delay)
                             }
                             return channel.eventLoop.makeCompletedFuture {
                                 try channel.syncOptions?.setOption(ChannelOptions.allowRemoteHalfClosure, value: true)
@@ -169,6 +166,20 @@ public final class LoopbackSSHServer: Sendable {
             try? await connection.close()
         }
         try? await channel.close()
+    }
+
+    /// Fails the open of `channel` after `delay` on its event loop, or once
+    /// the channel ends with its connection. SwiftNIO SSH answers the open
+    /// only when the initializer's future completes, and a failed one is
+    /// sent as CHANNEL_OPEN_FAILURE.
+    private static func refuse(_ channel: Channel, after delay: TimeAmount) -> EventLoopFuture<Void> {
+        let answered = channel.eventLoop.makePromise(of: Void.self)
+        let refusal = channel.eventLoop.scheduleTask(in: delay) { answered.fail(ServerError.unsupportedChannel) }
+        channel.closeFuture.whenComplete { _ in
+            refusal.cancel()
+            answered.fail(ServerError.unsupportedChannel)
+        }
+        return answered.futureResult
     }
 
     /// Connects to `port` of 127.0.0.1 and relays `channel` to it both ways.

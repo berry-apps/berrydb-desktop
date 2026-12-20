@@ -450,9 +450,11 @@ struct NIOSSHEngineTests {
 
         channel.embeddedEventLoop.advanceTime(by: .milliseconds(150))
         try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22)).wait()
-        channel.embeddedEventLoop.advanceTime(by: .seconds(29))
+        // 30.05 s after the handler was added, so a login timeout counted
+        // from there would already have fired.
+        channel.embeddedEventLoop.advanceTime(by: .milliseconds(29_900))
         #expect(failure.withLockedValue { $0 } == nil)
-        channel.embeddedEventLoop.advanceTime(by: .seconds(1))
+        channel.embeddedEventLoop.advanceTime(by: .milliseconds(100))
         #expect(failure.withLockedValue { $0 } is SignInTimedOut)
     }
 
@@ -635,47 +637,35 @@ struct NIOSSHJumpHostTests {
     /// held to the connect timeout like a TCP connect, whether that next
     /// server is another jump host or the SSH host.
     ///
-    /// The message is the connect timeout's own, which nothing else raises
-    /// for a hop reached through a channel, and the login timeout is far
-    /// beyond the wait, so the attempt can end in time only through the
-    /// connect timeout. No time is taken here: it would include every wait
-    /// for a thread of Swift's cooperative pool, and a 3-core CI runner that
-    /// runs the whole suite at once has measured 3.8 to 4.1 s for this
-    /// 200 ms timeout. `theConnectTimeoutEndsAChannelThatNeverOpens` checks
-    /// when the timeout fires, on a clock the test advances.
+    /// The edge refuses the open 5 s after it arrives, so the message tells
+    /// which fired first: the connect timeout's own, which nothing else
+    /// raises for a hop reached through a channel, or the refusal's. A
+    /// connect timeout of 5 s or more, the 15 s default included, or none at
+    /// all ends with the refusal's message. Both timers run on event loops,
+    /// so no wait for a thread of Swift's cooperative pool changes which
+    /// fires first; a time taken here would include those waits, and the
+    /// cooperative pool is starved for 40-55 s in the combined CI test
+    /// process, where 3.8 to 4.1 s were measured for this 200 ms timeout.
+    /// The login timeout is far beyond the refusal, so it cannot end the
+    /// attempt first.
     @Test(arguments: [true, false])
     func aJumpHostThatNeverAnswersTheOpenTimesOut(nextIsAJumpHost: Bool) async throws {
-        let edge = try await LoopbackSSHServer.start(unansweredRoutes: ["middle.internal:22"])
+        let edge = try await LoopbackSSHServer.start(unansweredRoutes: ["middle.internal:22": .seconds(5)])
         defer { Task { await edge.close() } }
         let knownHosts = makeIsolatedKnownHosts()
         let engine = NIOSSHEngine(connectTimeout: .milliseconds(200), loginTimeout: .minutes(10))
         let first = hop(port: edge.port, knownHosts: knownHosts)
         let middle = hop(host: "middle.internal", port: 22, knownHosts: knownHosts)
-        let outcome = NIOLockedValueBox<String??>(nil)
-        let attempt = Task {
-            let message = await connectionFailure {
-                if nextIsAJumpHost {
-                    _ = try await engine.connect(
-                        through: [first, middle], to: finalHop(knownHosts: knownHosts), forwardingTo: target)
-                } else {
-                    _ = try await engine.connect(through: [first], to: middle, forwardingTo: target)
-                }
+        let message = await connectionFailure {
+            if nextIsAJumpHost {
+                _ = try await engine.connect(
+                    through: [first, middle], to: finalHop(knownHosts: knownHosts), forwardingTo: target)
+            } else {
+                _ = try await engine.connect(through: [first], to: middle, forwardingTo: target)
             }
-            outcome.withLockedValue { $0 = .some(message) }
         }
-        try await waitUntil(timeout: .seconds(30)) { outcome.withLockedValue { $0 } != nil }
-        if outcome.withLockedValue({ $0 }) == nil {
-            // Ends a connect that never times out, so the test does not run
-            // into the time limit; its message then names the closed edge.
-            // A connect the timeout already ended keeps its message: the
-            // timeout failed the sign-in on the event loop, and only the
-            // report of it can still wait for a pool thread.
-            await edge.close()
-        }
-        await attempt.value
         let label = nextIsAJumpHost ? "jump host 2" : "SSH host"
-        #expect(outcome.withLockedValue { $0 } == .some(
-            "SSH, \(label) (middle.internal:22): connecting to middle.internal:22 timed out"))
+        #expect(message == "SSH, \(label) (middle.internal:22): connecting to middle.internal:22 timed out")
         #expect(edge.requestedTargets == ["middle.internal:22"])
         try await waitUntil(timeout: .seconds(30)) { edge.openConnections == 0 }
         #expect(edge.openConnections == 0)
