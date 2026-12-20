@@ -8,8 +8,10 @@ run. `ssh-keys`, `ssh-ecdsa-host`, `ssh-rsa-host`, `ssh-jump-edge` and
 `ssh-rekey` are published on 127.0.0.1 only. `ssh-jump-inner` and
 `ssh-jump-target` publish no port and are reachable only on their Docker
 networks: `ssh-jump-inner` on `jump-edge-net` and `jump-inner-net`,
-`ssh-jump-target` only on `jump-inner-net`. Never use them anywhere else. Every file carries the
-comment `berrydb-test-host-key-not-secret`.
+`ssh-jump-target` only on `jump-inner-net`. `ssh-rekey` is also on
+`jump-edge-net`, so a route through `ssh-jump-edge` reaches it. Never use
+them anywhere else. Every file carries the comment
+`berrydb-test-host-key-not-secret`.
 
 ## Contents
 
