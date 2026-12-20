@@ -34,6 +34,9 @@ private final class ChannelRecorder: ChannelOutboundHandler {
     private var heldWrites: [EventLoopPromise<Void>?] = []
     /// Runs on every read the glue passes on, after it is recorded.
     var onRead: (() -> Void)?
+    /// A full close is recorded and succeeds without closing the channel,
+    /// so the glue stays in the pipeline and a second close is recorded too.
+    var keepsChannelOpen = false
 
     /// Everything but reads.
     var operations: [Event] { events.filter { $0 != .read } }
@@ -62,7 +65,11 @@ private final class ChannelRecorder: ChannelOutboundHandler {
             promise?.succeed(())
         case .all:
             events.append(.close)
-            context.close(mode: .all, promise: promise)
+            if keepsChannelOpen {
+                promise?.succeed(())
+            } else {
+                context.close(mode: .all, promise: promise)
+            }
         case .input:
             promise?.fail(ChannelError.operationUnsupported)
         }
@@ -301,10 +308,13 @@ struct GlueHandlerHalfCloseTests {
         #expect(!pair.remote.isActive)
     }
 
-    /// A close that finished in time is not repeated when the limit passes.
-    @Test func aCloseThatFinishedInTimeIsNotRepeated() throws {
+    /// The wait's timer is cancelled when the close it bounds goes ahead in
+    /// time; the glue here stays in its pipeline after that close, so a timer
+    /// left running would close a second time when the limit passes.
+    @Test func aCloseInTimeCancelsTheTimer() throws {
         let pair = GluedPair()
         pair.localRecorder.holdsWrites = true
+        pair.localRecorder.keepsChannelOpen = true
         GluedPair.receive("reply", on: pair.remote)
         try pair.remote.close().wait()
         pair.localRecorder.releaseHeldWrites()
@@ -312,6 +322,29 @@ struct GlueHandlerHalfCloseTests {
 
         pair.local.embeddedEventLoop.advanceTime(by: GlueHandler.closeWaitLimit)
         #expect(pair.localRecorder.operations == [.write("reply"), .close])
+    }
+
+    /// A channel closed by something else while the glue waits for its
+    /// writes removes the glue; the timer goes with it instead of holding
+    /// the glue and its context on the event loop until the limit passes.
+    @Test func removingTheGlueCancelsTheTimer() throws {
+        let (localGlue, remoteGlue) = GlueHandler.matchedPair()
+        let localRecorder = ChannelRecorder()
+        localRecorder.holdsWrites = true
+        let local = GluedPair.connected([localRecorder, localGlue])
+        let remote = GluedPair.connected([ChannelRecorder(), remoteGlue])
+        GluedPair.receive("unread", on: remote)
+        try remote.close().wait()
+        let wait = try #require(localGlue.closeWait)
+        var outcome: Result<Void, Error>?
+        wait.futureResult.whenComplete { outcome = $0 }
+
+        try local.close().wait()
+        local.embeddedEventLoop.run()
+        #expect(localGlue.closeWait == nil)
+        #expect(throws: EventLoopError.cancelled) { try outcome?.get() }
+        // Runs a timer left running, so none outlives the test.
+        local.embeddedEventLoop.advanceTime(by: GlueHandler.closeWaitLimit)
     }
 
     @Test func anErrorClosesBothSidesAtOnce() throws {

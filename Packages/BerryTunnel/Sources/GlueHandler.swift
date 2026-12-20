@@ -120,7 +120,9 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     private var closing = false
     private var lastWrite: EventLoopFuture<Void>?
     private var outputClosed: EventLoopFuture<Void>?
-    private var closeWait: Scheduled<Void>?
+    /// The timer that bounds a close's wait; readable so a test can see it
+    /// cancelled.
+    private(set) var closeWait: Scheduled<Void>?
 
     /// Dev-only label for tracing.
     var label: String = "?"
