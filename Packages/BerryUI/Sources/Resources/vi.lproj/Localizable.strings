@@ -1046,3 +1046,5 @@
 "Revoke" = "Thu hồi";
 "Revoke the outdated algorithms allowed for %@" = "Thu hồi các thuật toán lỗi thời đã cho phép với %@";
 "These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again." = "Các server này chỉ hỗ trợ thuật toán đã lỗi thời. Thu hồi sẽ ngừng dùng chúng; lần kết nối sau sẽ hỏi lại.";
+"Allow SHA-1 RSA Sign-In?" = "Cho phép đăng nhập bằng chữ ký RSA SHA-1?";
+"This server accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, and allowing them weakens the sign-in to this server only." = "Server này chỉ chấp nhận chữ ký RSA SHA-1 (ssh-rsa), vốn đã lỗi thời, và cho phép chữ ký này sẽ làm việc đăng nhập vào riêng server này kém an toàn hơn.";

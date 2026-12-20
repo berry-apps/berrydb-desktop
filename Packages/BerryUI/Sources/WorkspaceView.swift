@@ -307,7 +307,7 @@ public struct WorkspaceView: View {
             }
         }
         .alert(
-            L("Allow an Outdated Algorithm?"),
+            viewModel.legacyAlgorithmRequest?.title ?? L("Allow an Outdated Algorithm?"),
             isPresented: Binding(
                 get: { viewModel.legacyAlgorithmRequest != nil },
                 set: { if !$0 { viewModel.dismissLegacyAlgorithmRequest() } }

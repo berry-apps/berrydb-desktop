@@ -48,6 +48,14 @@ public enum DriverError: Error, Sendable {
     case readOnlyUnavailable(String)
 }
 
+extension DriverError {
+    /// The name `sshLegacyAlgorithmsRequired` and the store give signing in
+    /// with an RSA key by a SHA-1 `ssh-rsa` signature (RFC 4253 section
+    /// 6.6). `ssh-rsa` alone already names the host key algorithm, and
+    /// allowing one does not allow the other.
+    public static let sshSHA1SignInAlgorithm = "ssh-rsa sign-in"
+}
+
 extension DriverError: LocalizedError {
     public var errorDescription: String? {
         switch self {
@@ -69,6 +77,12 @@ extension DriverError: LocalizedError {
         case .sshHostKeyChanged(let host, let port, _, _):
             return String(
                 localized: "The SSH host key for \(host):\(port) has changed. This could be a man-in-the-middle attack. The connection was refused.",
+                bundle: driverKitModuleBundle
+            )
+        case .sshLegacyAlgorithmsRequired(let host, let port, let algorithms)
+            where algorithms == [Self.sshSHA1SignInAlgorithm]:
+            return String(
+                localized: "The SSH server \(host):\(String(port)) accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, so an RSA key signs in to it only after you allow them for this server.",
                 bundle: driverKitModuleBundle
             )
         case .sshLegacyAlgorithmsRequired(let host, let port, let algorithms):

@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerrySSHSupervisorCore
 import Darwin
 import Foundation
@@ -76,7 +77,7 @@ public enum SSHLegacyAlgorithmFamily: String, CaseIterable, Sendable {
 public enum SSHLegacyAlgorithm {
     /// Signing in with an RSA key by a SHA-1 `ssh-rsa` signature (RFC 4253
     /// section 6.6), which `PubkeyAcceptedAlgorithms +ssh-rsa` allows.
-    public static let rsaSHA1SignIn = "ssh-rsa sign-in"
+    public static let rsaSHA1SignIn = DriverError.sshSHA1SignInAlgorithm
 
     /// The family of an algorithm that may be allowed, nil for any other
     /// name. Every name written to the ssh configuration or kept in the
