@@ -561,11 +561,13 @@ public final class MCPProjectsSettingsModel: ObservableObject {
             throw DriverError.unsupported("Driver \(profile.driverID) is not registered")
         }
         let profileID = profile.id
-        let (password, sshPassword, sshPassphrase) = await Task.detached {
+        let hasJumpHosts = !profile.sshJumpHosts.isEmpty
+        let (password, sshPassword, sshPassphrase, jumpHostSecrets) = await Task.detached {
             (
                 KeychainService.readPassword(kind: .database, profileID: profileID),
                 KeychainService.readPassword(kind: .ssh, profileID: profileID),
-                KeychainService.readPassword(kind: .sshPassphrase, profileID: profileID)
+                KeychainService.readPassword(kind: .sshPassphrase, profileID: profileID),
+                hasJumpHosts ? KeychainService.readPassword(kind: .sshJumpHosts, profileID: profileID) : nil
             )
         }.value
         // The check opens the profile's files like a connect does, so it goes
@@ -580,7 +582,8 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         }
         defer { withExtendedLifetime(access.tokens) {} }
         let config = access.effective.makeConfig(
-            password: password, sshPassword: sshPassword, sshPassphrase: sshPassphrase
+            password: password, sshPassword: sshPassword, sshPassphrase: sshPassphrase,
+            jumpHostSecrets: SSHJumpHostSecret.decode(jumpHostSecrets)
         )
         let isProduction = profile.envColor == "production"
         let manager = ConnectionManager()

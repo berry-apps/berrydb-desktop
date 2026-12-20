@@ -241,6 +241,22 @@ public struct SSHJumpHostSecret: Codable, Equatable, Sendable {
         return String(decoding: try encoder.encode(keyed), as: UTF8.self)
     }
 
+    /// The secrets to store after an edit: each field of `typed` replaces
+    /// the stored one, an empty field keeps it, and the hosts not in
+    /// `keeping`, removed from the list, lose theirs.
+    public static func merged(
+        stored: [UUID: SSHJumpHostSecret], typed: [UUID: SSHJumpHostSecret], keeping: Set<UUID>
+    ) -> [UUID: SSHJumpHostSecret] {
+        var merged: [UUID: SSHJumpHostSecret] = [:]
+        for id in keeping {
+            var secret = stored[id] ?? SSHJumpHostSecret()
+            if let password = typed[id]?.password { secret.password = password }
+            if let passphrase = typed[id]?.keyPassphrase { secret.keyPassphrase = passphrase }
+            if secret.password != nil || secret.keyPassphrase != nil { merged[id] = secret }
+        }
+        return merged
+    }
+
     /// The secrets in Keychain text `encode` wrote; empty for nil or for
     /// text it cannot read.
     public static func decode(_ text: String?) -> [UUID: SSHJumpHostSecret] {

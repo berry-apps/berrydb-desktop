@@ -77,6 +77,29 @@ struct SSHJumpHostProfileTests {
         #expect(SSHJumpHostSecret.decode("not json").isEmpty)
     }
 
+    /// A secret typed in the connection sheet replaces only the field
+    /// typed; a host no longer in the list loses its secrets.
+    @Test func typedSecretsMergeIntoTheStoredOnesOfTheHostsKept() {
+        let removed = UUID()
+        let stored: [UUID: SSHJumpHostSecret] = [
+            Self.first.id: SSHJumpHostSecret(password: "old", keyPassphrase: "phrase"),
+            removed: SSHJumpHostSecret(password: "gone"),
+        ]
+        let typed: [UUID: SSHJumpHostSecret] = [
+            Self.first.id: SSHJumpHostSecret(password: "new"),
+            Self.second.id: SSHJumpHostSecret(keyPassphrase: "inner"),
+        ]
+        let merged = SSHJumpHostSecret.merged(stored: stored, typed: typed, keeping: [Self.first.id, Self.second.id])
+        #expect(merged == [
+            Self.first.id: SSHJumpHostSecret(password: "new", keyPassphrase: "phrase"),
+            Self.second.id: SSHJumpHostSecret(keyPassphrase: "inner"),
+        ])
+        #expect(SSHJumpHostSecret.merged(stored: stored, typed: [:], keeping: []).isEmpty)
+        let nothingTyped = SSHJumpHostSecret.merged(
+            stored: [:], typed: [Self.first.id: SSHJumpHostSecret()], keeping: [Self.first.id])
+        #expect(nothingTyped.isEmpty)
+    }
+
     /// Rows written before the column existed read back with no jump hosts.
     @Test func aRowFromBeforeJumpHostsReadsBackWithNone() throws {
         var configuration = Configuration()

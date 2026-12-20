@@ -83,7 +83,8 @@ public struct MCPCredentialResolver: Sendable {
             dbPassword: KeychainService.readPassword(profileID: profileID),
             sshPassword: KeychainService.readPassword(kind: .ssh, profileID: profileID),
             sshPassphrase: KeychainService.readPassword(kind: .sshPassphrase, profileID: profileID),
-            elasticsearchAPIKey: KeychainService.readPassword(kind: .elasticsearchAPIKey, profileID: profileID)
+            elasticsearchAPIKey: KeychainService.readPassword(kind: .elasticsearchAPIKey, profileID: profileID),
+            sshJumpHosts: KeychainService.readPassword(kind: .sshJumpHosts, profileID: profileID)
         )
     }
 }
@@ -159,7 +160,8 @@ public struct MCPProjectResolver: Sendable {
                     password: secrets.dbPassword,
                     sshPassword: secrets.sshPassword,
                     sshPassphrase: secrets.sshPassphrase,
-                    elasticsearchAPIKey: secrets.elasticsearchAPIKey
+                    elasticsearchAPIKey: secrets.elasticsearchAPIKey,
+                    jumpHostSecrets: SSHJumpHostSecret.decode(secrets.sshJumpHosts)
                 ),
                 isProduction: profile.envColor == "production"
             )

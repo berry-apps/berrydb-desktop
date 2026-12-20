@@ -95,6 +95,31 @@
 "Private key (optional)" = "Private key (tùy chọn)";
 "Key passphrase" = "Passphrase của key";
 
+/* SSH jump hosts */
+"Private key" = "Private key";
+"Edit" = "Sửa";
+"Move up" = "Chuyển lên";
+"Move down" = "Chuyển xuống";
+"Jump Hosts" = "Jump host";
+"Add Jump Host…" = "Thêm jump host…";
+"Add a jump host" = "Thêm một jump host";
+"The tunnel connects to each jump host in order, then to the SSH host." = "Tunnel kết nối lần lượt qua từng jump host, rồi tới SSH host.";
+"Jump host %lld: %@, %@" = "Jump host %lld: %@, %@";
+"Move jump host %lld up" = "Chuyển jump host %lld lên";
+"Move jump host %lld down" = "Chuyển jump host %lld xuống";
+"Edit jump host %lld" = "Sửa jump host %lld";
+"Remove jump host %lld" = "Xóa jump host %lld";
+"New Jump Host" = "Jump host mới";
+"Edit Jump Host" = "Sửa jump host";
+"(keep saved passphrase)" = "(giữ passphrase đã lưu)";
+"Choose a private key for the jump host" = "Chọn private key cho jump host";
+"Enter the jump host's address." = "Nhập địa chỉ của jump host.";
+"The jump host's address cannot contain spaces." = "Địa chỉ của jump host không được chứa khoảng trắng.";
+"Enter the user name for the jump host." = "Nhập tên người dùng cho jump host.";
+"The user name cannot contain spaces." = "Tên người dùng không được chứa khoảng trắng.";
+"The port must be a number from 1 to 65535." = "Port phải là số từ 1 đến 65535.";
+"Enter a password or choose a private key." = "Nhập mật khẩu hoặc chọn private key.";
+
 /* SQL editor (M2) */
 "Untitled" = "Chưa đặt tên";
 "New SQL Tab" = "Tab SQL mới";

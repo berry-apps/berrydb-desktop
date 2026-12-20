@@ -95,6 +95,31 @@
 "Private key (optional)" = "Private key (optional)";
 "Key passphrase" = "Key passphrase";
 
+/* SSH jump hosts */
+"Private key" = "Private key";
+"Edit" = "Edit";
+"Move up" = "Move up";
+"Move down" = "Move down";
+"Jump Hosts" = "Jump Hosts";
+"Add Jump Host…" = "Add Jump Host…";
+"Add a jump host" = "Add a jump host";
+"The tunnel connects to each jump host in order, then to the SSH host." = "The tunnel connects to each jump host in order, then to the SSH host.";
+"Jump host %lld: %@, %@" = "Jump host %lld: %@, %@";
+"Move jump host %lld up" = "Move jump host %lld up";
+"Move jump host %lld down" = "Move jump host %lld down";
+"Edit jump host %lld" = "Edit jump host %lld";
+"Remove jump host %lld" = "Remove jump host %lld";
+"New Jump Host" = "New Jump Host";
+"Edit Jump Host" = "Edit Jump Host";
+"(keep saved passphrase)" = "(keep saved passphrase)";
+"Choose a private key for the jump host" = "Choose a private key for the jump host";
+"Enter the jump host's address." = "Enter the jump host's address.";
+"The jump host's address cannot contain spaces." = "The jump host's address cannot contain spaces.";
+"Enter the user name for the jump host." = "Enter the user name for the jump host.";
+"The user name cannot contain spaces." = "The user name cannot contain spaces.";
+"The port must be a number from 1 to 65535." = "The port must be a number from 1 to 65535.";
+"Enter a password or choose a private key." = "Enter a password or choose a private key.";
+
 /* SQL editor (M2) */
 "Untitled" = "Untitled";
 "New SQL Tab" = "New SQL Tab";

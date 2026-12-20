@@ -900,6 +900,9 @@ public final class WorkspaceViewModel {
             if let apiKey = secrets.elasticsearchAPIKey {
                 allStored = KeychainService.savePassword(apiKey, kind: .elasticsearchAPIKey, profileID: profile.id) && allStored
             }
+            if let jumpHosts = secrets.sshJumpHosts {
+                allStored = KeychainService.savePassword(jumpHosts, kind: .sshJumpHosts, profileID: profile.id) && allStored
+            }
             let keychainMessage = L("The connection was saved, but its password could not be stored in the Keychain.")
             if !allStored {
                 storeError = keychainMessage
@@ -1169,11 +1172,13 @@ public final class WorkspaceViewModel {
         }
         // Read Keychain secrets off the main actor to avoid blocking the UI runloop
         // or triggering modal delegate reentrancy if macOS prompts for authorization.
-        let (password, sshPassword, sshPassphrase) = await Task.detached {
+        let (password, sshPassword, sshPassphrase, jumpHostSecrets) = await Task.detached {
             (
                 KeychainService.readPassword(kind: .database, profileID: profile.id),
                 KeychainService.readPassword(kind: .ssh, profileID: profile.id),
-                KeychainService.readPassword(kind: .sshPassphrase, profileID: profile.id)
+                KeychainService.readPassword(kind: .sshPassphrase, profileID: profile.id),
+                profile.sshJumpHosts.isEmpty
+                    ? nil : KeychainService.readPassword(kind: .sshJumpHosts, profileID: profile.id)
             )
         }.value
         guard let opened = openFiles(of: profile) else { return }
@@ -1181,7 +1186,8 @@ public final class WorkspaceViewModel {
         let config = opened.profile.makeConfig(
             password: password,
             sshPassword: sshPassword,
-            sshPassphrase: sshPassphrase
+            sshPassphrase: sshPassphrase,
+            jumpHostSecrets: SSHJumpHostSecret.decode(jumpHostSecrets)
         )
         await open(
             config: config,

@@ -66,6 +66,12 @@ public struct ConnectionSheet: View {
     @State private var sshPassword: String
     @State private var sshKeyPath: String
     @State private var sshPassphrase: String
+    /// The servers the tunnel passes through before the SSH host, in order.
+    @State private var jumpHosts: [SSHJumpHostProfile]
+    /// Secrets typed in the jump host editor, by host; stored ones are
+    /// merged in only when saving or testing.
+    @State private var typedJumpHostSecrets: [UUID: SSHJumpHostSecret] = [:]
+    @State private var jumpHostDraft: SSHJumpHostDraft?
     @State private var testState: TestState = .idle
     /// Bookmarks made when a file was picked, with the path each was made for.
     @State private var pickedBookmarks: [ProfileFileField: (path: String, bookmark: Data?)] = [:]
@@ -129,6 +135,7 @@ public struct ConnectionSheet: View {
         _sshPassword = State(initialValue: "")
         _sshKeyPath = State(initialValue: profile?.sshKeyPath ?? "")
         _sshPassphrase = State(initialValue: "")
+        _jumpHosts = State(initialValue: profile?.sshJumpHosts ?? [])
         _step = State(initialValue: profile == nil ? .chooseType : .configure)
     }
 
@@ -567,8 +574,12 @@ public struct ConnectionSheet: View {
                                 SecureField(L("Key passphrase"), text: $sshPassphrase)
                             }
                         }
+                        jumpHostSection
                     }
                     .formStyle(.grouped)
+                    .sheet(item: $jumpHostDraft) { draft in
+                        SSHJumpHostEditor(draft: draft) { saveJumpHost($0) }
+                    }
                 }
             }
             .focusable(false)
@@ -582,7 +593,8 @@ public struct ConnectionSheet: View {
                 Button(L("Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button(existing == nil ? L("Save Connection") : L("Update")) {
-                    onSave(builtProfile(), typedSecrets())
+                    let profile = builtProfile()
+                    onSave(profile, typedSecrets(for: profile))
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -595,6 +607,108 @@ public struct ConnectionSheet: View {
         // variants (Redis: Database picker + ACL info label; Mongo: URI
         // paste row + Additional hosts + Replica Set) still overflowed 600
         // by roughly a row, confirmed visually rather than assumed.
+    }
+
+    /// The jump hosts, each on one row with its controls, and the button
+    /// that adds one. Reordering is by buttons rather than dragging, so it
+    /// works the same from the keyboard and VoiceOver.
+    @ViewBuilder
+    private var jumpHostSection: some View {
+        Section {
+            ForEach(Array(jumpHosts.enumerated()), id: \.element.id) { index, host in
+                jumpHostRow(host, index: index)
+            }
+            Button(L("Add Jump Host…")) { jumpHostDraft = SSHJumpHostDraft() }
+                .accessibilityLabel(L("Add a jump host"))
+        } header: {
+            Text(L("Jump Hosts"))
+        } footer: {
+            Text(L("The tunnel connects to each jump host in order, then to the SSH host."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func jumpHostRow(_ host: SSHJumpHostProfile, index: Int) -> some View {
+        let number = index + 1
+        let signIn = host.keyPath == nil ? L("Password") : L("Private key")
+        return HStack(spacing: 8) {
+            Text(verbatim: "\(number).")
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: SSHJumpHostDraft.address(of: host))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(signIn)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L("Jump host \(number): \(SSHJumpHostDraft.address(of: host)), \(signIn)"))
+            Spacer()
+            Button { moveJumpHost(at: index, by: -1) } label: { Image(systemName: "chevron.up") }
+                .disabled(index == 0)
+                .help(L("Move up"))
+                .accessibilityLabel(L("Move jump host \(number) up"))
+            Button { moveJumpHost(at: index, by: 1) } label: { Image(systemName: "chevron.down") }
+                .disabled(index == jumpHosts.count - 1)
+                .help(L("Move down"))
+                .accessibilityLabel(L("Move jump host \(number) down"))
+            Button { jumpHostDraft = SSHJumpHostDraft(editing: host) } label: { Image(systemName: "pencil") }
+                .help(L("Edit"))
+                .accessibilityLabel(L("Edit jump host \(number)"))
+            Button { removeJumpHost(at: index) } label: { Image(systemName: "minus.circle") }
+                .help(L("Remove"))
+                .accessibilityLabel(L("Remove jump host \(number)"))
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private func saveJumpHost(_ draft: SSHJumpHostDraft) {
+        let host = draft.jumpHost
+        if let index = jumpHosts.firstIndex(where: { $0.id == host.id }) {
+            jumpHosts[index] = host
+        } else {
+            jumpHosts.append(host)
+        }
+        let typed = draft.typedSecret
+        if typed.password != nil || typed.keyPassphrase != nil {
+            var merged = typedJumpHostSecrets[host.id] ?? SSHJumpHostSecret()
+            if let password = typed.password { merged.password = password }
+            if let passphrase = typed.keyPassphrase { merged.keyPassphrase = passphrase }
+            typedJumpHostSecrets[host.id] = merged
+        }
+        if let picked = draft.pickedBookmark {
+            pickedBookmarks[.jumpHostKey(host.id)] = picked
+        }
+        if !sshEnabled { sshEnabled = true }
+    }
+
+    private func moveJumpHost(at index: Int, by offset: Int) {
+        let destination = index + offset
+        guard jumpHosts.indices.contains(index), jumpHosts.indices.contains(destination) else { return }
+        jumpHosts.swapAt(index, destination)
+    }
+
+    private func removeJumpHost(at index: Int) {
+        guard jumpHosts.indices.contains(index) else { return }
+        let removed = jumpHosts.remove(at: index)
+        typedJumpHostSecrets[removed.id] = nil
+        pickedBookmarks[.jumpHostKey(removed.id)] = nil
+    }
+
+    /// The jump hosts' secrets with those typed in this sheet merged into
+    /// the stored ones, for the hosts still in the list.
+    private func mergedJumpHostSecrets(for profile: ConnectionProfile)
+        -> (merged: [UUID: SSHJumpHostSecret], stored: [UUID: SSHJumpHostSecret])
+    {
+        let stored = existing.map {
+            SSHJumpHostSecret.decode(KeychainService.readPassword(kind: .sshJumpHosts, profileID: $0.id))
+        } ?? [:]
+        let merged = SSHJumpHostSecret.merged(
+            stored: stored, typed: typedJumpHostSecrets, keeping: Set(profile.sshJumpHosts.map(\.id)))
+        return (merged, stored)
     }
 
     private var isValid: Bool {
@@ -762,10 +876,11 @@ public struct ConnectionSheet: View {
         profile.sshPort = allowsSSH ? (Int(sshPort) ?? 22) : nil
         profile.sshUsername = allowsSSH ? sshUsername : nil
         profile.sshKeyPath = allowsSSH && !sshKeyPath.isEmpty ? sshKeyPath : nil
+        profile.sshJumpHosts = allowsSSH ? jumpHosts : []
         // A bookmark is only valid for the path it was made for, so one
         // survives only while its path is unchanged. A path edited by hand
         // gets its bookmark the first time it connects.
-        for field in ProfileFileField.allCases {
+        for field in ProfileFileField.fields(of: profile) {
             guard let path = profile[keyPath: field.path] else {
                 profile[keyPath: field.bookmark] = nil
                 continue
@@ -790,14 +905,22 @@ public struct ConnectionSheet: View {
         return ""
     }
 
-    private func typedSecrets() -> ConnectionSecrets {
+    /// `profile` is the one being saved. The jump hosts' item is written
+    /// whole, so it is written only when a secret was typed or a host that
+    /// had one was removed, turning the tunnel off included, which empties
+    /// the list.
+    private func typedSecrets(for profile: ConnectionProfile) -> ConnectionSecrets {
         let dbSecret = effectivePassword
         let allowsSSH = !isFileBased && driverID != .libsql && sshEnabled
+        var jumpHostText: String?
+        let (merged, stored) = mergedJumpHostSecrets(for: profile)
+        if merged != stored { jumpHostText = try? SSHJumpHostSecret.encode(merged) }
         return ConnectionSecrets(
             dbPassword: dbSecret.isEmpty ? nil : dbSecret,
             sshPassword: (allowsSSH && !sshPassword.isEmpty) ? sshPassword : nil,
             sshPassphrase: (allowsSSH && !sshPassphrase.isEmpty) ? sshPassphrase : nil,
-            elasticsearchAPIKey: elasticsearchAPIKey.isEmpty ? nil : elasticsearchAPIKey
+            elasticsearchAPIKey: elasticsearchAPIKey.isEmpty ? nil : elasticsearchAPIKey,
+            sshJumpHosts: jumpHostText
         )
     }
 
@@ -817,7 +940,8 @@ public struct ConnectionSheet: View {
             password: effective(effectivePassword, .database),
             sshPassword: effective(sshPassword, .ssh),
             sshPassphrase: effective(sshPassphrase, .sshPassphrase),
-            elasticsearchAPIKey: effective(elasticsearchAPIKey, .elasticsearchAPIKey)
+            elasticsearchAPIKey: effective(elasticsearchAPIKey, .elasticsearchAPIKey),
+            jumpHostSecrets: profile.sshJumpHosts.isEmpty ? [:] : mergedJumpHostSecrets(for: profile).merged
         )
     }
 
