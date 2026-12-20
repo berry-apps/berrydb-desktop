@@ -62,7 +62,7 @@ struct SSHRekeyDockerTests {
         let started = ContinuousClock.now
         let results = await withTaskGroup(of: EchoTransfer.self) { group in
             for _ in 0..<Self.connections {
-                group.addTask { await EchoTransfer.run(port: port, bytes: Self.bytesPerConnection) }
+                group.addTask { await EchoTransfer.run(to: .port(port), bytes: Self.bytesPerConnection) }
             }
             var results: [EchoTransfer] = []
             for await result in group { results.append(result) }
@@ -95,18 +95,16 @@ struct SSHRekeyDockerTests {
     }
 }
 
-/// One connection to the tunnel's local port: a writer thread sends
-/// `bytes` bytes while the calling thread reads the echo until as many have
-/// come back. Both run on blocking sockets with a 15-second timeout on each
-/// read and write, so a transfer that stops moving ends the test with the
-/// counts reached instead of hanging.
+/// One connection to the tunnel's local port or socket: a writer thread
+/// sends `bytes` bytes while the calling thread reads the echo until as
+/// many have come back. Both run on blocking sockets with a 15-second
+/// timeout on each read and write, so a transfer that stops moving ends the
+/// test with the counts reached instead of hanging.
 ///
-/// The writer does not end its output. The tunnel's local listeners close
-/// a connection completely at the client's end of input: a first version of
-/// this test that shut its writing side down after the last byte read back
-/// 0 of 16 MiB through the in-process engine, and about half through the
-/// system ssh, on a bastion without `RekeyLimit`. The reader counts bytes
-/// instead of waiting for the echo server to close.
+/// With `halfClose`, the writer shuts its writing side down after the last
+/// byte, and the reader reads on until the end of input, which the echo
+/// server sends once it has echoed everything and read that end. Without
+/// it, the writer never ends its output and the reader stops at `bytes`.
 ///
 /// The bytes at each offset are fixed (`EchoPayload`), so the reader finds
 /// the first offset where the echo differs. A transfer whose bytes all
@@ -121,10 +119,13 @@ struct EchoTransfer: Sendable, CustomStringConvertible {
     var firstDifference: Int?
     var failure: String?
     var stalled = false
+    /// The reader saw the end of input.
+    var endOfInput = false
 
     var description: String {
         var text = "sent \(sent) bytes (\(sentDigest.prefix(16))), received \(received) bytes "
             + "(\(receivedDigest.prefix(16)))"
+        if endOfInput { text += ", then the end of input" }
         if let firstDifference { text += ", first difference at offset \(firstDifference)" }
         if let failure { text += ", \(failure)" }
         return text
@@ -132,10 +133,22 @@ struct EchoTransfer: Sendable, CustomStringConvertible {
 
     static let stallTimeout = 15
 
-    static func run(port: Int, bytes: Int) async -> EchoTransfer {
+    enum Endpoint: Sendable, CustomStringConvertible {
+        case port(Int)
+        case socket(String)
+
+        var description: String {
+            switch self {
+            case .port(let port): "port \(port)"
+            case .socket(let path): "socket \(path)"
+            }
+        }
+    }
+
+    static func run(to endpoint: Endpoint, bytes: Int, halfClose: Bool = false) async -> EchoTransfer {
         await withCheckedContinuation { continuation in
             DispatchQueue.global().async {
-                continuation.resume(returning: runBlocking(port: port, bytes: bytes))
+                continuation.resume(returning: runBlocking(to: endpoint, bytes: bytes, halfClose: halfClose))
             }
         }
     }
@@ -147,9 +160,14 @@ struct EchoTransfer: Sendable, CustomStringConvertible {
         var stalled = false
     }
 
-    private static func runBlocking(port: Int, bytes: Int) -> EchoTransfer {
+    private static func runBlocking(to endpoint: Endpoint, bytes: Int, halfClose: Bool) -> EchoTransfer {
         var transfer = EchoTransfer()
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        let family: Int32
+        switch endpoint {
+        case .port: family = AF_INET
+        case .socket: family = AF_UNIX
+        }
+        let fd = socket(family, SOCK_STREAM, 0)
         guard fd >= 0 else {
             transfer.failure = "socket: errno \(errno)"
             return transfer
@@ -160,17 +178,8 @@ struct EchoTransfer: Sendable, CustomStringConvertible {
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         var noSigPipe: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-        var address = sockaddr_in()
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = in_port_t(UInt16(port)).bigEndian
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let connected = withUnsafePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        guard connected == 0 else {
-            transfer.failure = "connect to port \(port): errno \(errno)"
+        guard connectSocket(fd, to: endpoint) == 0 else {
+            transfer.failure = "connect to \(endpoint): errno \(errno)"
             return transfer
         }
 
@@ -204,6 +213,9 @@ struct EchoTransfer: Sendable, CustomStringConvertible {
                 index += 1
             }
             writer.digest = hash.finalize().hex
+            if halfClose, shutdown(fd, SHUT_WR) != 0 {
+                writer.failure = "shutdown after \(writer.sent) bytes: errno \(errno)"
+            }
         }
 
         var hash = SHA256()
@@ -211,13 +223,17 @@ struct EchoTransfer: Sendable, CustomStringConvertible {
         var readFailure: String?
         var expected = payload.chunk(0)
         var expectedIndex = 0
-        while transfer.received < bytes {
+        while halfClose || transfer.received < bytes {
             // Never past the end of the expected chunk, so each read is
-            // compared against one chunk.
+            // compared against one chunk. Bytes past `bytes` are counted only.
             let within = transfer.received % EchoPayload.chunkSize
-            let wanted = min(EchoPayload.chunkSize - within, bytes - transfer.received)
+            let wanted = transfer.received < bytes
+                ? min(EchoPayload.chunkSize - within, bytes - transfer.received) : EchoPayload.chunkSize
             let result = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress!, wanted) }
-            if result > 0 {
+            if result > 0, transfer.received >= bytes {
+                hash.update(data: buffer[0..<result])
+                transfer.received += result
+            } else if result > 0 {
                 hash.update(data: buffer[0..<result])
                 let index = transfer.received / EchoPayload.chunkSize
                 if index != expectedIndex {
@@ -234,7 +250,10 @@ struct EchoTransfer: Sendable, CustomStringConvertible {
                 }
                 transfer.received += result
             } else if result == 0 {
-                readFailure = "end of input after \(transfer.received) bytes"
+                transfer.endOfInput = true
+                if transfer.received < bytes {
+                    readFailure = "end of input after \(transfer.received) bytes"
+                }
                 break
             } else if errno == EINTR {
                 continue
@@ -256,6 +275,39 @@ struct EchoTransfer: Sendable, CustomStringConvertible {
         let failures = [writer.failure, readFailure].compactMap { $0 }
         transfer.failure = failures.isEmpty ? nil : failures.joined(separator: "; ")
         return transfer
+    }
+}
+
+/// Connects `fd` to the tunnel's local port or socket; returns what
+/// connect(2) returns.
+private func connectSocket(_ fd: Int32, to endpoint: EchoTransfer.Endpoint) -> Int32 {
+    switch endpoint {
+    case .port(let port):
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(UInt16(port)).bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        return withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+    case .socket(let path):
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let capacity = MemoryLayout.size(ofValue: address.sun_path)
+        guard path.utf8.count < capacity else {
+            errno = ENAMETOOLONG
+            return -1
+        }
+        withUnsafeMutableBytes(of: &address.sun_path) { destination in
+            destination.copyBytes(from: path.utf8)
+        }
+        return withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
     }
 }
 
