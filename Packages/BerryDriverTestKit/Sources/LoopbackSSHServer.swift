@@ -22,7 +22,7 @@ import NIOSSH
 /// so another server can stand behind this one as the next server of a
 /// chain. The relay reads one side only while the other takes writes, so
 /// a target that reads slowly slows the client down through the channel's
-/// window, as sshd does, instead of the bytes piling up in the relay. A routed target that does not accept the connection is refused
+/// window instead of the bytes piling up in the relay. A routed target that does not accept the connection is refused
 /// with CHANNEL_OPEN_FAILURE, as OpenSSH refuses a direct-tcpip channel it
 /// cannot connect. A target listed in `unansweredRoutes` gets no answer
 /// until its delay has passed, when the open is refused, or until the

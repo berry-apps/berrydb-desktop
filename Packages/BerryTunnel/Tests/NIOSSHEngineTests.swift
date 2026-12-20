@@ -273,11 +273,15 @@ struct NIOSSHEngineTests {
     ///
     /// The payload fits in one channel window, 64 packets of 128 KiB, so
     /// the server's CHANNEL_EOF goes out without waiting for a window
-    /// adjustment, and is larger than the client's receive buffer, set
-    /// small here, and the local socket's send buffer, which macOS grows to
-    /// at most 4 MiB (`net.inet.tcp.autosndbufmax`).
+    /// adjustment. It is also larger than the client's receive buffer, set
+    /// small here, and the local socket's send buffer together, which
+    /// macOS grows to at most 4 MiB (`net.inet.tcp.autosndbufmax`). Where
+    /// the kernel takes it all, the glue sees the server's CHANNEL_EOF
+    /// before the client's end of output, closes the channel instead of
+    /// ending its output, and the target never sees an end of input; with
+    /// a 64 KiB payload that happens here.
     @Test func theClientEndsItsOutputAfterTheTargetWhileTheTunnelHoldsItsBytes() async throws {
-        let payload = 6 << 20
+        let payload = (15 << 20) / 2
         let server = try await LoopbackSSHServer.start(targetPayload: payload)
         defer { Task { await server.close() } }
         let tunnel = try await SSHTunnel.open(
@@ -296,7 +300,9 @@ struct NIOSSHEngineTests {
             $0.element == LoopbackSSHServer.payloadByte(at: $0.offset)
         })
         try await waitUntil { server.targetsThatReachedTheEndOfInput == 1 }
-        #expect(server.targetsThatReachedTheEndOfInput == 1)
+        #expect(
+            server.targetsThatReachedTheEndOfInput == 1,
+            "the tunnel never held the target's bytes, or the client's end of output was lost")
         #expect(tunnel.transport.isConnected)
         await tunnel.close()
     }
