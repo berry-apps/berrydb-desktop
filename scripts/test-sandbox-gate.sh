@@ -157,12 +157,25 @@ t_expect "run starts the gate with the caller's umask 022 (seen ${seen:-nothing}
 t_expect "run removes its work folder when it dies at the gate's first start (${work:-no folder made})" \
     eval '[ -n "$work" ] && [ ! -e "$work" ]'
 # A umask set in run after that first start would reach every later gate,
-# so no function of the script but write_secret_patterns may set one. A
-# fresh shell sources it, so the functions of this file are not scanned.
+# so no part of the script but write_secret_patterns may set one: no other
+# function and no line outside a function. The scan reads the script's
+# text, without its comments and with each double-quoted string emptied, so
+# `say "... umask $(umask)"` is not a hit. A hit is `umask` followed by an
+# argument other than -S or -p alone: a number, a symbolic mode such as
+# u=rwx,go=, `-S u=rwx`, or a variable. Each hit is named after the function
+# whose `name() {` line comes before it, or "(top level)". Not found: a
+# umask run from a string (`eval "umask 077"`), through another command
+# name, or in a file the script sources (deploy/sign.sh). Any umask in
+# write_secret_patterns passes the scan; the prepare_work case checks that
+# it restores the caller's.
 # shellcheck disable=SC2016
-setters="$(bash -c '. "$1" && for name in $(compgen -A function); do
-    declare -f "$name" | grep -qE "(^|[^[:alnum:]_\$(])umask[[:space:]]+[0-7]" && echo "$name"
-done' _ "$ROOT/scripts/sandbox-gate.sh" | tr '\n' ' ')"
+setters="$(sed -e '/^[[:space:]]*#/d' -e 's/"[^"]*"/""/g' -e 's/[[:space:]]#.*//' \
+    "$ROOT/scripts/sandbox-gate.sh" | awk '
+    BEGIN { where = "(top level)" }
+    /^[A-Za-z_][A-Za-z0-9_]*\(\)/ { where = $0; sub(/\(\).*/, "", where) }
+    /(^|[^[:alnum:]_])umask[[:space:]]+(-[Sp][[:space:]]+)*[^-[:space:];|&)]/ && !seen[where]++ { print where }
+    /^}/ || /^[A-Za-z_][A-Za-z0-9_]*\(\).*}$/ { where = "(top level)" }
+' | tr '\n' ' ')"
 t_expect "only write_secret_patterns sets a umask (found: ${setters:-none})" \
     test "$setters" = "write_secret_patterns "
 
