@@ -790,7 +790,14 @@ struct NIOSSHJumpHostTests {
             forwardingTo: target)
         let ended = NIOLockedValueBox(0)
         transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
-        try await Task.sleep(for: .milliseconds(500))
+        // A hop asks only after an interval in which nothing arrived on its
+        // connection, and the edge's connection carries the inner hops'
+        // keepalives and replies too. When the three timers drift so that
+        // inner traffic lands in every interval of the edge, the edge asks
+        // later, so the wait is for the asks rather than a fixed time.
+        try await waitUntil(timeout: .seconds(30)) {
+            chain.edge.cancelForwardRequests >= 1 && chain.final.cancelForwardRequests >= 1
+        }
         #expect(chain.edge.cancelForwardRequests >= 1)
         #expect(chain.final.cancelForwardRequests >= 1)
         #expect(transport.isConnected)
