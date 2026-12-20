@@ -121,6 +121,19 @@ check("ci.yml requires the real sign_update in the signing tests",
 check("ci.yml runs the signing tests after swift build",
       signing_tests && build_index && build_index < ci_steps.index(signing_tests), "")
 
+# Every script test of the release path runs in CI, and a change to the script
+# or its test starts CI.
+ci = YAML.load_file(File.join(root, ".github/workflows/ci.yml"))
+ci_triggers = ci["on"] || ci[true]
+%w[scripts/build-delta.sh scripts/test-build-delta.sh].each do |path|
+  %w[push pull_request].each do |event|
+    filter = ci_triggers.fetch(event).fetch("paths")
+    check("ci.yml #{event} paths include #{path}", filter.include?(path), filter.inspect)
+  end
+end
+check("ci.yml runs scripts/test-build-delta.sh",
+      ci_steps.any? { |s| s["run"].to_s.lines.map(&:strip).include?("scripts/test-build-delta.sh") }, "")
+
 watch_path = File.join(root, ".github/workflows/appcast-watch.yml")
 watch_text = File.read(watch_path)
 watch = YAML.load_file(watch_path)

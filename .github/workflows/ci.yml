@@ -47,6 +47,8 @@ on:
       - "scripts/test-appcast-signing.sh"
       - "scripts/test-make-app-sparkle-keys.sh"
       - "deploy/test-release-workflow.sh"
+      - "scripts/build-delta.sh"
+      - "scripts/test-build-delta.sh"
   pull_request:
     branches:
       - main
@@ -109,6 +111,8 @@ on:
       - "scripts/test-appcast-signing.sh"
       - "scripts/test-make-app-sparkle-keys.sh"
       - "deploy/test-release-workflow.sh"
+      - "scripts/build-delta.sh"
+      - "scripts/test-build-delta.sh"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -155,8 +159,9 @@ jobs:
         # The signing test signs its fixture ad hoc; the App Store test runs
         # deploy/app-store.sh against stubs of the build and Apple tools.
         # The Docker test runner and the release upload run against stubs
-        # of docker, swift and S3, with no server and no credentials. The
-        # workflow test reads release.yml and appcast-watch.yml.
+        # of docker, swift, S3 and the HTTPS downloads, with no server and no
+        # credentials, and the delta builder against a stub of BinaryDelta.
+        # The workflow test reads release.yml, ci.yml and appcast-watch.yml.
         run: |
           scripts/test-check-size.sh
           scripts/test-check-resolved-pins.sh
@@ -170,7 +175,8 @@ jobs:
           scripts/test-stamp-helper-info-plist.sh
           scripts/test-launch-smoke.sh
           scripts/test-test-docker.sh
-          python3 deploy/test_upload_release.py
+          python3 -I deploy/test_upload_release.py
+          scripts/test-build-delta.sh
           scripts/test-make-app-sparkle-keys.sh
           deploy/test-release-workflow.sh
 
