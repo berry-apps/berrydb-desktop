@@ -564,6 +564,45 @@ struct SystemSSHEngineTests {
         #expect(steps.all == [.agentClosed, .supervisorStopped])
     }
 
+    /// A timed-out connect quotes what ssh printed before the deadline, not
+    /// what it printed while being stopped: once the agent closes, ssh
+    /// falls back to the public key file and prints "Permission denied
+    /// (publickey)", which would make the timeout read as a refused key.
+    /// A script stands in for the supervisor: it prints one line, waits for
+    /// its input to close, as `stop` does, then prints the refusal.
+    @Test func aTimedOutConnectQuotesOnlyWhatSSHPrintedBeforeTheDeadline() async throws {
+        let folder = URL(fileURLWithPath: "/tmp/bse-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let script = folder.appendingPathComponent("supervisor")
+        try """
+            #!/bin/sh
+            echo 'ssh: connecting' >&2
+            cat >/dev/null
+            echo 'user@127.0.0.1: Permission denied (publickey).' >&2
+            exit 255
+            """.write(to: script, atomically: true, encoding: .utf8)
+        chmod(script.path, 0o755)
+        let hop = SSHHop(
+            host: "127.0.0.1", port: 22, username: NSUserName(), credential: try LocalSSHServer.fixtureRSAKey(),
+            knownHosts: makeIsolatedKnownHosts(), keepAlive: .standard)
+        let engine = SystemSSHEngine(
+            supervisor: script,
+            processLog: SystemSSHProcessLog(fileURL: folder.appendingPathComponent("ssh-processes")),
+            readinessTimeout: .seconds(2), socketBase: folder.path)
+
+        let error = await failure {
+            _ = try await engine.connect(through: [], to: hop, forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: 22))
+        }
+        guard case DriverError.connectionFailed(let message)? = error as? DriverError else {
+            Issue.record("got \(String(describing: error))")
+            return
+        }
+        #expect(message.hasPrefix("SSH: ssh did not open the tunnel in time"), "\(message)")
+        #expect(message.contains("ssh: connecting"), "\(message)")
+        #expect(!message.contains("Permission denied"), "\(message)")
+    }
+
     /// The supervisor and the app killed together, with the real ssh signed
     /// in and its forward listening. The supervisor runs under a shell that
     /// stands in for the app, so no reap thread of this process ends what is

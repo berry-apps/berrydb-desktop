@@ -302,17 +302,22 @@ struct SystemSSHEngine: SSHTransportEngine {
             let options = SupervisorOptions(
                 configPath: SystemSSHFiles.configName, alias: config.alias, agentSockets: route.count,
                 askpass: asked.isEmpty ? nil : .init(hosts: asked, reportDirectory: directory))
+            // The agent starts serving from the thread that reads the
+            // supervisor's report, not from this task: ssh blocks on the
+            // agent with no timeout of its own, and the ssh of a server
+            // behind a jump host gives up on its banner after
+            // `ConnectTimeout` while the jump host's ssh waits to sign in.
+            // With every thread of the concurrency pool busy, this task can
+            // resume only after both: observed in a full test run on a
+            // three-core machine, where every pool thread stayed busy for
+            // over 40 seconds.
+            let peerCheck = try SSHAgentPeerCheck(requirement: SSHAgentPeerCheck.systemSSH)
             let process = try SupervisorProcess.start(
-                supervisor, options: options, log: processLog, directory: directory, descriptors: agent.descriptors)
+                supervisor, options: options, log: processLog, directory: directory, descriptors: agent.descriptors,
+                onProcessGroup: { group in agent.start(peerCheck: peerCheck.admitting(processGroup: group)) })
 
             do {
-                let deadline = ContinuousClock.now + readinessTimeout
-                // The supervisor reports the process group once the agent
-                // sockets listen and before ssh starts.
-                let group = try await process.waitForProcessGroup(timeout: readinessTimeout)
-                agent.start(peerCheck: try SSHAgentPeerCheck(requirement: SSHAgentPeerCheck.systemSSH, processGroup: group))
-                try await process.waitUntilListening(
-                    onSocket: files.forwardSocket, timeout: max(.zero, deadline - ContinuousClock.now))
+                try await process.waitUntilListening(onSocket: files.forwardSocket, timeout: readinessTimeout)
                 steps?(.listening)
                 // ssh has signed in to every server of the route: it asks the
                 // agent for one signature per server at sign-in and never
@@ -329,6 +334,16 @@ struct SystemSSHEngine: SSHTransportEngine {
                     }
                 }
             } catch {
+                // ssh's output so far, read before the agent closes: ssh then
+                // falls back to the public key file and prints "Permission
+                // denied (publickey)", which a timeout must not quote as its
+                // reason.
+                let printedBeforeStop = process.standardError
+                let connectError = {
+                    Self.connectError(
+                        error, process: process, printedBeforeStop: printedBeforeStop, route: route, checks: checks,
+                        files: files)
+                }
                 // The agent stops before the wait for the supervisor to end
                 // ssh, which takes up to seven seconds.
                 agent.close()
@@ -348,17 +363,13 @@ struct SystemSSHEngine: SSHTransportEngine {
                             refusedBy: denied ? server : nil)
                     }
                     if stderr.allSatisfy(\.isWhitespace) {
-                        throw SilentExit(
-                            error: Self.connectError(error, process: process, route: route, checks: checks, files: files),
-                            server: server)
+                        throw SilentExit(error: connectError(), server: server)
                     }
                     if denied {
-                        throw DeniedExit(
-                            error: Self.connectError(error, process: process, route: route, checks: checks, files: files),
-                            server: server)
+                        throw DeniedExit(error: connectError(), server: server)
                     }
                 }
-                throw Self.connectError(error, process: process, route: route, checks: checks, files: files)
+                throw connectError()
             }
             let endpoint: SystemSSHTransport.Endpoint = tcpPort.map { .loopback(port: $0) } ?? .socket(files.forwardSocket)
             steps?(.connected)
@@ -474,12 +485,16 @@ struct SystemSSHEngine: SSHTransportEngine {
         }
     }
 
+    /// The error of a failed connect. A timeout quotes the last line of
+    /// `printedBeforeStop`, ssh's standard error as read before the connect
+    /// was torn down; an exit quotes all of it as read once the supervisor
+    /// exited.
     static func connectError(
-        _ error: any Error, process: SupervisorProcess, route: [SSHHop], checks: [SystemSSHConfig.HostKeyCheck],
-        files: SystemSSHFiles
+        _ error: any Error, process: SupervisorProcess, printedBeforeStop: String, route: [SSHHop],
+        checks: [SystemSSHConfig.HostKeyCheck], files: SystemSSHFiles
     ) -> any Error {
         if case SupervisorProcess.Failure.timedOut = error {
-            let detail = process.standardError.split(whereSeparator: \.isNewline).last.map { ": \($0)" } ?? ""
+            let detail = printedBeforeStop.split(whereSeparator: \.isNewline).last.map { ": \($0)" } ?? ""
             return DriverError.connectionFailed("SSH: ssh did not open the tunnel in time\(detail)")
         }
         guard case SupervisorProcess.Failure.exited(let status) = error else { return error }
@@ -596,26 +611,37 @@ final class SupervisorProcess: @unchecked Sendable {
         var inputClosed = false
         /// The sentinel's PID, the process group of ssh.
         var processGroup: pid_t?
+        /// Called once with `processGroup`. It holds the agent and its
+        /// decoded keys, so it is released once it has run, or once the
+        /// supervisor exits or is stopped without reporting a group:
+        /// neither may live as long as the tunnel or this object.
+        var onProcessGroup: (@Sendable (pid_t) -> Void)?
     }
 
     /// ssh's standard error is kept for the error a failed connect reports;
     /// a long run of messages keeps only its end.
     private static let standardErrorLimit = 64 * 1024
 
-    private init(pid: pid_t, input: Int32, log: SystemSSHProcessLog) {
+    private init(pid: pid_t, input: Int32, log: SystemSSHProcessLog, onProcessGroup: @escaping @Sendable (pid_t) -> Void) {
         self.pid = pid
         self.input = input
         self.log = log
         self.owner = ProcessIdentity.current()
+        state.withLockedValue { $0.onProcessGroup = onProcessGroup }
     }
 
     /// Starts `executable` with `options`, in a session of its own and with
     /// only the variables it needs: a clean PATH, a shell, and the home and
     /// temporary folders, which in the sandbox are the container's.
     /// `descriptors`, the agent sockets, become its descriptors 3 and on.
+    /// `onProcessGroup` is called once with the process group of ssh, as
+    /// soon as the supervisor reports its stopped member, which it does
+    /// after binding the agent sockets and before starting ssh. It runs on
+    /// the thread that reads the supervisor's output, not on the
+    /// concurrency pool, so it does not wait for a task to be scheduled.
     static func start(
         _ executable: URL, options: SupervisorOptions, log: SystemSSHProcessLog, directory: String? = nil,
-        descriptors: [Int32] = []
+        descriptors: [Int32] = [], onProcessGroup: @escaping @Sendable (pid_t) -> Void = { _ in }
     ) throws -> SupervisorProcess {
         let input = try Spawn.pipe()
         let output = try Spawn.pipe()
@@ -640,7 +666,7 @@ final class SupervisorProcess: @unchecked Sendable {
         close(output.write)
         close(errors.write)
 
-        let process = SupervisorProcess(pid: pid, input: input.write, log: log)
+        let process = SupervisorProcess(pid: pid, input: input.write, log: log, onProcessGroup: onProcessGroup)
         process.record(pid)
         process.read(output.read, until: process.outputRead) { process, data in process.received(output: data) }
         process.read(errors.read, until: process.errorsRead) { process, data in process.received(error: data) }
@@ -654,20 +680,6 @@ final class SupervisorProcess: @unchecked Sendable {
     var standardError: String { state.withLockedValue { String(decoding: $0.standardError, as: UTF8.self) } }
 
     func onExit(_ handler: @escaping @Sendable () -> Void) { ended.observe(handler) }
-
-    /// The process group of ssh, once the supervisor has reported its
-    /// stopped member, which it does after binding the agent sockets and
-    /// before starting ssh. Throws when the supervisor exits first or
-    /// `timeout` passes.
-    func waitForProcessGroup(timeout: Duration) async throws -> pid_t {
-        let deadline = ContinuousClock.now + timeout
-        while true {
-            if let group = state.withLockedValue({ $0.processGroup }) { return group }
-            if let status = exitStatus { throw Failure.exited(status) }
-            guard ContinuousClock.now < deadline else { throw Failure.timedOut }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-    }
 
     /// Polls until ssh has created its forward socket, the supervisor exits
     /// or `timeout` passes. ssh sets up `LocalForward` listeners in
@@ -683,6 +695,11 @@ final class SupervisorProcess: @unchecked Sendable {
     /// creates the file, and listen() right after it; the socket must be
     /// seen on two polls in a row, so listen() has run before the first
     /// client connects.
+    ///
+    /// The timeout is ssh's, not this task's: a poll that runs only after
+    /// the deadline, because every thread of the concurrency pool was busy
+    /// meanwhile, and finds the socket polls once more instead of timing
+    /// out.
     func waitUntilListening(onSocket path: String, timeout: Duration) async throws {
         let deadline = ContinuousClock.now + timeout
         var seen = false
@@ -691,8 +708,10 @@ final class SupervisorProcess: @unchecked Sendable {
             if Self.isSocket(path) {
                 if seen { return }
                 seen = true
+            } else {
+                seen = false
             }
-            guard ContinuousClock.now < deadline else { throw Failure.timedOut }
+            guard seen || ContinuousClock.now < deadline else { throw Failure.timedOut }
             try await Task.sleep(for: .milliseconds(50))
         }
     }
@@ -713,9 +732,19 @@ final class SupervisorProcess: @unchecked Sendable {
     /// `Task.sleep` returns at once and the supervisor would be killed
     /// before it could end ssh and remove the agent sockets' files.
     func stop() async {
-        let alreadyClosed = state.withLockedValue { state -> Bool in
-            defer { state.inputClosed = true }
-            return state.inputClosed
+        // The callback is released outside the lock, so nothing it frees
+        // runs under it, and before the waits for the exit.
+        let alreadyClosed: Bool
+        do {
+            let (closed, released) = state.withLockedValue { state -> (Bool, (@Sendable (pid_t) -> Void)?) in
+                defer {
+                    state.inputClosed = true
+                    state.onProcessGroup = nil
+                }
+                return (state.inputClosed, state.onProcessGroup)
+            }
+            alreadyClosed = closed
+            _ = released
         }
         if !alreadyClosed { close(input) }
         for (wait, signal) in [(5000, SIGTERM), (2000, SIGKILL)] {
@@ -779,19 +808,24 @@ final class SupervisorProcess: @unchecked Sendable {
     }
 
     private func received(output data: Data) {
-        let reports = state.withLockedValue { state -> [ChildReport] in
+        let (reports, handOver) = state.withLockedValue {
+            state -> ([ChildReport], (callback: @Sendable (pid_t) -> Void, group: pid_t)?) in
             state.standardOutput += data
-            guard let last = state.standardOutput.lastIndex(of: UInt8(ascii: "\n")) else { return [] }
+            guard let last = state.standardOutput.lastIndex(of: UInt8(ascii: "\n")) else { return ([], nil) }
             let complete = state.standardOutput[...last]
             state.standardOutput = Data(state.standardOutput[(last + 1)...])
             let reports = String(decoding: complete, as: UTF8.self).split(separator: "\n")
                 .compactMap(ChildReport.init(line:))
-            if state.processGroup == nil, let sentinel = reports.first(where: { $0.role == .sentinel }) {
-                state.processGroup = sentinel.pid
+            guard state.processGroup == nil, let sentinel = reports.first(where: { $0.role == .sentinel }) else {
+                return (reports, nil)
             }
-            return reports
+            state.processGroup = sentinel.pid
+            let callback = state.onProcessGroup
+            state.onProcessGroup = nil
+            return (reports, callback.map { ($0, sentinel.pid) })
         }
         for report in reports { record(report.pid) }
+        if let handOver { handOver.callback(handOver.group) }
     }
 
     private func received(error data: Data) {
@@ -840,10 +874,18 @@ final class SupervisorProcess: @unchecked Sendable {
         // The exit is reported once ssh's last words are read, so the error
         // of a failed connect can quote them.
         _ = errorsRead.wait(timeout: .now() + 2)
-        state.withLockedValue { state in
-            var status: Int32 = 0
-            while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
-            state.exitStatus = status
+        // Every report was read above, so the callback can no longer run.
+        // It is released outside the lock, so nothing it frees runs under
+        // it, and before the exit is announced.
+        do {
+            let released = state.withLockedValue { state -> (@Sendable (pid_t) -> Void)? in
+                var status: Int32 = 0
+                while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+                state.exitStatus = status
+                defer { state.onProcessGroup = nil }
+                return state.onProcessGroup
+            }
+            _ = released
         }
         log.remove(recorded)
         ended.fire()
