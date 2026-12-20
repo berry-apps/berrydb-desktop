@@ -3,6 +3,10 @@
 # sign_update, so nothing here signs, builds or reaches the network.
 set -eu
 
+# GitHub Actions sets CI for every step. Each case below that wants CI
+# behaviour sets it itself, so the local-run cases must not inherit it.
+unset CI
+
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/sign-update.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
