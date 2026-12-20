@@ -930,15 +930,16 @@ struct NIOSSHJumpHostTests {
     }
 
     /// Keepalives run on every hop: a jump host that stops answering ends
-    /// the tunnel even while the servers behind it are still there. Ten
-    /// keepalives may go unanswered, so a hop survives its event loop
-    /// pausing for up to a second: with two, a release dry run on a 3-vCPU
-    /// runner ended the edge connection while the later hops signed in.
+    /// the tunnel even while the servers behind it are still there.
+    /// Twenty-five keepalives 200 ms apart may go unanswered, so a hop
+    /// survives its event loop pausing for about five seconds. On a 3-vCPU
+    /// CI runner, with two missed keepalives allowed at 100 ms and then
+    /// ten, a hop ended while the later hops signed in.
     @Test func aSilentJumpHostEndsTheTunnelThroughItsKeepalives() async throws {
         let chain = try await Chain.start()
         defer { Task { await chain.close() } }
         let knownHosts = makeIsolatedKnownHosts()
-        let keepAlive = SSHKeepAlive(interval: .milliseconds(100), maxMissed: 10)
+        let keepAlive = SSHKeepAlive(interval: .milliseconds(200), maxMissed: 25)
         let transport = try await NIOSSHEngine().connect(
             through: [
                 hop(port: chain.edge.port, knownHosts: knownHosts, keepAlive: keepAlive),
@@ -961,7 +962,7 @@ struct NIOSSHJumpHostTests {
         #expect(transport.isConnected)
 
         await chain.edge.stopResponding()
-        try await waitUntil { ended.withLockedValue { $0 } == 1 }
+        try await waitUntil(timeout: .seconds(30)) { ended.withLockedValue { $0 } == 1 }
         #expect(ended.withLockedValue { $0 } == 1)
         await transport.close()
     }
