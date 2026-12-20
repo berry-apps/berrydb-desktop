@@ -566,8 +566,9 @@ services:
   # with a SHA-1 ssh-rsa signature. It offers the fixed RSA host key of
   # `ssh-keys`, which it signs only as ssh-rsa, and authorizes the same key
   # fixtures. The image is built from the official ubuntu:14.04 image and
-  # the official Ubuntu archive; compose builds it on the first `up` and
-  # reuses it after that. The healthcheck waits for sshd's greeting.
+  # the official Ubuntu archive; scripts/test-docker.sh passes `--build` to
+  # `up`, so a changed Dockerfile is rebuilt before the service starts. The
+  # healthcheck waits for sshd's greeting.
   ssh-old-openssh:
     build: ./ssh-old-openssh
     profiles: [ssh]

@@ -560,11 +560,19 @@ fi
 
 say "starting: $STARTED"
 UP_ATTEMPTED=1
+# --build rebuilds the image of each service with a `build:` section, of
+# which ssh-old-openssh is the only one. Without it compose starts the image
+# an earlier run built, whatever its Dockerfile says now; with it, the build
+# cache reuses every layer whose instruction and inputs are unchanged
+# (https://docs.docker.com/reference/cli/docker/compose/up/,
+# https://docs.docker.com/build/cache/). Observed with Docker 29.8.2 and
+# Compose 5.5.0: a LABEL appended to the Dockerfile was on the started
+# image, and the layers before it came from the cache.
 if [ -n "$SERVICES" ]; then
     # shellcheck disable=SC2086
-    run_logged compose up -d --wait $SERVICES || { say "compose up failed"; exit 1; }
+    run_logged compose up -d --wait --build $SERVICES || { say "compose up failed"; exit 1; }
 else
-    run_logged compose up -d --wait || { say "compose up failed"; exit 1; }
+    run_logged compose up -d --wait --build || { say "compose up failed"; exit 1; }
 fi
 check_tmpfs
 case " $STARTED " in *" sqld "*) wait_for_sqld ;; esac
