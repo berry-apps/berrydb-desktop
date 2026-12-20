@@ -141,6 +141,64 @@ private func readToEndThenReply(port: Int, reply: String) async throws -> String
     }
 }
 
+/// A blocking client of the tunnel's port that reads nothing until it has
+/// shut down its writing side. Its receive buffer is set to 64 KiB before
+/// it connects, which also keeps the kernel from growing it.
+private final class HeldBackClient: Sendable {
+    private let fd: Int32
+
+    init(port: Int) throws {
+        fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw DriverError.connectionFailed("socket errno \(errno)") }
+        var size: Int32 = 64 << 10
+        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, socklen_t(MemoryLayout<Int32>.size))
+        var timeout = timeval(tv_sec: 10, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(UInt16(port)).bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard connected == 0 else {
+            close(fd)
+            throw DriverError.connectionFailed("connect errno \(errno)")
+        }
+    }
+
+    deinit {
+        close(fd)
+    }
+
+    /// Everything read up to the end of input; throws on an error, a reset
+    /// included, or when nothing arrives for 10 seconds.
+    func shutDownWritingThenReadToEnd() async throws -> [UInt8] {
+        let fd = fd
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(with: Result {
+                    guard shutdown(fd, SHUT_WR) == 0 else {
+                        throw DriverError.connectionFailed("shutdown errno \(errno)")
+                    }
+                    var received: [UInt8] = []
+                    var buffer = [UInt8](repeating: 0, count: 64 << 10)
+                    while true {
+                        let count = read(fd, &buffer, buffer.count)
+                        if count == 0 { return received }
+                        guard count > 0 else {
+                            throw DriverError.connectionFailed("read errno \(errno) after \(received.count) bytes")
+                        }
+                        received += buffer[0..<count]
+                    }
+                })
+            }
+        }
+    }
+}
+
 private func decodedKey(_ type: String) throws -> SSHPrivateKey {
     guard case .decoded(let key) = try SSHPrivateKey.prepare(
         fileContents: try OpenSSHKeyFixtures.unencrypted(type), passphrase: nil)
@@ -198,6 +256,47 @@ struct NIOSSHEngineTests {
         try await waitUntil { server.receivedData == "ack" }
         #expect(server.receivedData == "ack")
         #expect(server.requestedTargets == ["db.internal:5432"])
+        #expect(tunnel.transport.isConnected)
+        await tunnel.close()
+    }
+
+    /// The target sends megabytes and ends its output while the local
+    /// client reads nothing, then the client shuts down its writing side.
+    /// The local socket fills, the glue stops taking the channel's reads,
+    /// and the channel holds the last of the bytes with the server's
+    /// CHANNEL_EOF behind them, so the tunnel ends its own output after the
+    /// server's has arrived but before the glue has seen it. The channel
+    /// stays open: the client gets every byte and the end of input, and the
+    /// target gets the end of the client's output. At swift-nio-ssh 0.15.5
+    /// that CHANNEL_EOF failed the channel ("Sent EOF out of sequence"),
+    /// which closed the local connection with bytes still held.
+    ///
+    /// The payload fits in one channel window, 64 packets of 128 KiB, so
+    /// the server's CHANNEL_EOF goes out without waiting for a window
+    /// adjustment, and is larger than the client's receive buffer, set
+    /// small here, and the local socket's send buffer, which macOS grows to
+    /// at most 4 MiB (`net.inet.tcp.autosndbufmax`).
+    @Test func theClientEndsItsOutputAfterTheTargetWhileTheTunnelHoldsItsBytes() async throws {
+        let payload = 6 << 20
+        let server = try await LoopbackSSHServer.start(targetPayload: payload)
+        defer { Task { await server.close() } }
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(port: server.port), targetHost: target.host, targetPort: target.port, engine: NIOSSHEngine())
+        let greeting = Array(LoopbackSSHServer.greeting(host: target.host, port: target.port).utf8)
+
+        let client = try HeldBackClient(port: tunnel.localPort)
+        try await waitUntil { server.targetsThatEndedTheirOutput == 1 }
+        #expect(server.targetsThatEndedTheirOutput == 1)
+        try await Task.sleep(for: .milliseconds(300))
+        let received = try await client.shutDownWritingThenReadToEnd()
+
+        #expect(received.count == greeting.count + payload)
+        #expect(received.prefix(greeting.count).elementsEqual(greeting))
+        #expect(received.dropFirst(greeting.count).enumerated().allSatisfy {
+            $0.element == LoopbackSSHServer.payloadByte(at: $0.offset)
+        })
+        try await waitUntil { server.targetsThatReachedTheEndOfInput == 1 }
+        #expect(server.targetsThatReachedTheEndOfInput == 1)
         #expect(tunnel.transport.isConnected)
         await tunnel.close()
     }
