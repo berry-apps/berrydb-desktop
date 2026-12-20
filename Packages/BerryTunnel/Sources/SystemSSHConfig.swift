@@ -32,6 +32,12 @@ struct SystemSSHConfig: Equatable {
     /// The alias of the SSH host, the one ssh is asked to connect to.
     var alias: String { Self.alias(jumps.count) }
 
+    /// The empty file the ssh of the jump host known as `alias` creates in
+    /// its working folder, the connection folder, once it has signed in.
+    static func signedInMarker(_ alias: String) -> String {
+        "signed-in-\(alias)"
+    }
+
     /// A server the route passes through before `host`, signed in to with
     /// the agent's key whose public half is at `publicKeyPath`.
     struct Jump: Equatable {
@@ -150,6 +156,25 @@ struct SystemSSHConfig: Equatable {
         guard (1...65535).contains(port) else { throw Self.refused("the SSH port \(port)") }
         let asks = hostKeyCheck.asks
         let proxyJump = index > 0 ? ["  ProxyJump \(Self.alias(index - 1))"] : []
+        // Marks that the ssh of a jump host signed in, which ssh's errors
+        // do not always tell (`SystemSSHError`). ssh runs `LocalCommand`
+        // after signing in and before reading any reply to the channels it
+        // opened: `ssh_session2()` calls `ssh_local_cmd()` before
+        // `client_loop()` in ssh.c of OpenSSH 10.0p1, and with OpenSSH
+        // 10.6p1 the mark of a jump host that could not forward is there
+        // when ssh exits (recorded against local sshd). The command is a
+        // constant with no `%` token and nothing from a profile, run by
+        // `SHELL`, which the supervisor sets to /bin/sh, as ssh already runs
+        // the `ProxyCommand` that `ProxyJump` makes. `:` writes nothing, so
+        // nothing reaches the standard output that carries the `ssh -W`
+        // connection, and the shell's own errors go to /dev/null.
+        // `PermitLocalCommand` also allows `!` on the escape command line,
+        // which needs a session reading input; the ssh of a jump host runs
+        // with `-W` and has none.
+        let marker = index < jumps.count ? [
+            "  PermitLocalCommand yes",
+            "  LocalCommand : </dev/null 2>/dev/null >\(Self.signedInMarker(Self.alias(index)))",
+        ] : []
         return [
             "Host \(Self.alias(index))",
             "  HostName \(hostName)",
@@ -191,7 +216,7 @@ struct SystemSSHConfig: Equatable {
             // Errors only: a server's banner is printed at INFO and would
             // mix text the server chose into what `SystemSSHError` reads.
             "  LogLevel ERROR",
-        ]
+        ] + marker
     }
 
     /// The known_hosts file: one line under its alias for each server whose

@@ -89,6 +89,7 @@ struct SystemSSHConfigTests {
         #expect(options["passwordauthentication"] == ["no"])
         #expect(options["kbdinteractiveauthentication"] == ["no"])
         #expect(options["preferredauthentications"] == ["publickey"])
+        #expect(options["permitlocalcommand"] == ["no"] && options["localcommand"] == nil)
     }
 
     /// The RSA/SHA-2 signatures stay first; SHA-1 `ssh-rsa` comes last,
@@ -211,7 +212,15 @@ struct SystemSSHConfigTests {
         #expect(second["identityfile"] == ["/tmp/bs-test/id1.pub"])
         #expect(second["localforward"] == nil)
 
+        // The ssh of each jump host marks, in its working folder, that it
+        // signed in.
+        for (alias, options) in [("hop0", first), ("hop1", second)] {
+            #expect(options["permitlocalcommand"] == ["yes"])
+            #expect(options["localcommand"] == [": </dev/null 2>/dev/null >signed-in-\(alias)"])
+        }
+
         let last = try parsed(route)
+        #expect(last["permitlocalcommand"] == ["no"] && last["localcommand"] == nil)
         #expect(last["hostname"] == ["bastion.example.com"] && last["hostkeyalias"] == ["hop2"])
         #expect(last["proxyjump"] == ["hop1"])
         #expect(last["identityfile"] == ["/tmp/bs-test/id2.pub"])

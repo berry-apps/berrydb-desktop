@@ -129,7 +129,7 @@ struct SystemSSHEngine: SSHTransportEngine {
                 }
             } catch {
                 await process.stop()
-                throw Self.connectError(error, process: process, route: route, files: files)
+                throw Self.connectError(error, process: process, route: route, checks: checks, files: files)
             }
             let endpoint: SystemSSHTransport.Endpoint = tcpPort.map { .loopback(port: $0) } ?? .socket(files.forwardSocket)
             return SystemSSHTransport(process: process, endpoint: endpoint, directory: directory)
@@ -188,7 +188,8 @@ struct SystemSSHEngine: SSHTransportEngine {
     }
 
     static func connectError(
-        _ error: any Error, process: SupervisorProcess, route: [SSHHop], files: SystemSSHFiles
+        _ error: any Error, process: SupervisorProcess, route: [SSHHop], checks: [SystemSSHConfig.HostKeyCheck],
+        files: SystemSSHFiles
     ) -> any Error {
         if case SupervisorProcess.Failure.timedOut = error {
             let detail = process.standardError.split(whereSeparator: \.isNewline).last.map { ": \($0)" } ?? ""
@@ -202,7 +203,9 @@ struct SystemSSHEngine: SSHTransportEngine {
             return SystemSSHError.Server(
                 alias: alias, host: hop.host, port: hop.port, username: hop.username,
                 label: SSHRoute.label(index: index, count: route.count, hop: hop),
-                stored: hop.knownHosts.storedFingerprint(host: hop.host, port: hop.port), askpassPresented: reported)
+                stored: hop.knownHosts.storedFingerprint(host: hop.host, port: hop.port), askpassPresented: reported,
+                asksAboutHostKey: checks[index].asks,
+                signedIn: FileManager.default.fileExists(atPath: files.signedIn(alias: alias)))
         }
         return SystemSSHError.driverError(status: status, stderr: process.standardError, route: servers)
     }
@@ -250,6 +253,9 @@ struct SystemSSHFiles {
     /// The fingerprint ssh showed for the server known as `alias`, written
     /// by the askpass program.
     func presented(alias: String) -> String { path(Askpass.reportFileName(alias: alias)) }
+    /// The mark the ssh of the jump host known as `alias` leaves once it
+    /// has signed in.
+    func signedIn(alias: String) -> String { path(SystemSSHConfig.signedInMarker(alias)) }
 
     /// `sun_path` holds 104 bytes on macOS (sys/un.h), the terminating zero
     /// included.
@@ -628,6 +634,13 @@ enum SystemSSHError {
         /// The fingerprint the askpass program saw for it, for a server
         /// checked by fingerprint, where ssh itself prints none.
         let askpassPresented: String?
+        /// Whether ssh asks the askpass program about its host key, which
+        /// it does for every such server it reaches. False for a server
+        /// whose full key is pinned, which ssh checks without asking.
+        var asksAboutHostKey = false
+        /// Whether its ssh marked that it signed in to it, which only the
+        /// ssh of a jump host does (`SystemSSHConfig.signedInMarker`).
+        var signedIn = false
     }
 
     static func driverError(status: Int32, stderr: String, route: [Server]) -> DriverError {
@@ -644,14 +657,7 @@ enum SystemSSHError {
             return .connectionFailed("SSH: ssh exited with \(exit)")
         }
         if last == "stdio forwarding failed", route.count > 1 {
-            // The ssh of a jump host could not reach the next server
-            // (`ssh -W`). OpenSSH 10.6p1 prints only this line at
-            // `LogLevel ERROR`, so the jump host is known only when there
-            // is one.
-            guard route.count == 2, let jump = route.first?.label, let next = route.last?.label else {
-                return .connectionFailed("SSH: a jump host could not open a connection to the next server")
-            }
-            return .connectionFailed("SSH, \(jump): could not open a connection to \(next)")
+            return forwardingFailed(route: route)
         }
         // ssh names the server it could not reach or sign in to by its host
         // name, its port and its user ("ssh: connect to host 10.0.0.2 port
@@ -663,6 +669,43 @@ enum SystemSSHError {
         }
         guard matching.count == 1, let label = matching[0].label else { return .connectionFailed("SSH: \(last)") }
         return .connectionFailed("SSH, \(label): \(last)")
+    }
+
+    /// The error for a jump host whose ssh could not open its `ssh -W`
+    /// connection to the next server. OpenSSH 10.6p1 prints only "stdio
+    /// forwarding failed" at `LogLevel ERROR`, the same line whichever jump
+    /// host it was (recorded through two jump hosts against local sshd).
+    /// That jump host is the last server whose ssh signed in: the ssh of a
+    /// server reaches it only through the forward of the one before. Each
+    /// ssh marks that it signed in (`SystemSSHConfig.signedInMarker`), so
+    /// the last mark names the jump host. Without any mark, the askpass
+    /// program's reports narrow it down: ssh asks about the host key of
+    /// each server it reaches unless that server's full key is pinned, and
+    /// never about one it does not reach. A server pinned in full then
+    /// leaves no trace, so the error lists every jump host that may have
+    /// failed.
+    private static func forwardingFailed(route: [Server]) -> DriverError {
+        let jumps = Array(route.indices.dropLast())
+        var candidates: [Int]
+        if let lastSignedIn = route.indices.last(where: { route[$0].signedIn }) {
+            candidates = jumps.contains(lastSignedIn) ? [lastSignedIn] : []
+        } else {
+            let lastReached = route.indices.last { route[$0].asksAboutHostKey && route[$0].askpassPresented != nil }
+                ?? 0
+            let firstNotReached = route.indices.first {
+                route[$0].asksAboutHostKey && route[$0].askpassPresented == nil
+            } ?? route.count
+            candidates = jumps.filter { $0 >= lastReached && $0 < firstNotReached }
+        }
+        // Marks or reports that cannot come from one route say nothing
+        // about which jump host failed.
+        if candidates.isEmpty { candidates = jumps }
+        if candidates.count == 1, let jump = route[candidates[0]].label, let next = route[candidates[0] + 1].label {
+            return .connectionFailed("SSH, \(jump): could not open a connection to \(next)")
+        }
+        let labels = candidates.compactMap { route[$0].label }.joined(separator: ", ")
+        return .connectionFailed(
+            "SSH: one of these jump hosts could not open a connection to the server after it: \(labels)")
     }
 
     /// The server whose key ssh refused: the one its changed-key warning

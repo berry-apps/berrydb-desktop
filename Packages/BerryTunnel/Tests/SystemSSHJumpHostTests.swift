@@ -171,6 +171,58 @@ struct SystemSSHJumpHostTests {
             + "SSH host (127.0.0.1:\(host.port))")
     }
 
+    /// Of two jump hosts, the one that refuses to forward is named: every
+    /// server's ssh marks that it signed in, and the askpass program
+    /// reports each server ssh asked about.
+    @Test(arguments: [0, 1])
+    func theJumpHostOfTwoThatCannotReachTheNextServerIsNamed(refusing: Int) async throws {
+        let first = try LocalSSHServer(extraConfig: refusing == 0 ? "PermitOpen none" : "")
+        let second = try LocalSSHServer(extraConfig: refusing == 1 ? "PermitOpen none" : "")
+        let host = try LocalSSHServer()
+        let error = await failure {
+            _ = try await openThrough(
+                [first, second], to: host, target: host.port, knownHosts: makeIsolatedKnownHosts(),
+                processLog: log(first))
+        }
+        guard case DriverError.connectionFailed(let message)? = error as? DriverError else {
+            Issue.record("got \(String(describing: error))")
+            return
+        }
+        let expected = refusing == 0
+            ? "SSH, jump host 1 (127.0.0.1:\(first.port)): could not open a connection to "
+                + "jump host 2 (127.0.0.1:\(second.port))"
+            : "SSH, jump host 2 (127.0.0.1:\(second.port)): could not open a connection to "
+                + "SSH host (127.0.0.1:\(host.port))"
+        #expect(message == expected)
+    }
+
+    /// With both jump hosts' full keys pinned, ssh checks them without
+    /// asking the askpass program; the marks of the servers it signed in
+    /// to still name the one that could not forward.
+    @Test func aPinnedJumpHostThatCannotForwardIsNamed() async throws {
+        let first = try LocalSSHServer()
+        let second = try LocalSSHServer(extraConfig: "PermitOpen none")
+        let host = try LocalSSHServer()
+        let store = makeIsolatedKnownHosts()
+        // Pins the full keys of both jump hosts: `first` forwards to
+        // `second`, which is the SSH host of this route.
+        let pinning = try await openThrough(
+            [first], to: second, target: second.port, knownHosts: store, processLog: log(first))
+        await pinning.close()
+        #expect(store.storedKey(host: "127.0.0.1", port: second.port) != nil)
+
+        let error = await failure {
+            _ = try await openThrough(
+                [first, second], to: host, target: host.port, knownHosts: store, processLog: log(first))
+        }
+        guard case DriverError.connectionFailed(let message)? = error as? DriverError else {
+            Issue.record("got \(String(describing: error))")
+            return
+        }
+        #expect(message == "SSH, jump host 2 (127.0.0.1:\(second.port)): could not open a connection to "
+            + "SSH host (127.0.0.1:\(host.port))")
+    }
+
     /// Each server keeps its own pin: a changed key on one is reported for
     /// that server, by its host and port, whether its full key or only its
     /// fingerprint is pinned.

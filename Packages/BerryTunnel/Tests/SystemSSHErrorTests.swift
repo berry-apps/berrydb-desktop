@@ -103,11 +103,11 @@ struct SystemSSHErrorTests {
 
     private static func server(
         _ index: Int, host: String, port: Int, username: String, label: String, stored: String? = nil,
-        askpass: String? = nil
+        askpass: String? = nil, asks: Bool = false, signedIn: Bool = false
     ) -> SystemSSHError.Server {
         SystemSSHError.Server(
             alias: "hop\(index)", host: host, port: port, username: username, label: label, stored: stored,
-            askpassPresented: askpass)
+            askpassPresented: askpass, asksAboutHostKey: asks, signedIn: signedIn)
     }
 
     private func throughRoute(_ stderr: String, route: [SystemSSHError.Server] = route) -> DriverError {
@@ -172,13 +172,85 @@ struct SystemSSHErrorTests {
     @Test func aJumpHostThatCouldNotForwardIsNamedWhenItIsTheOnlyOne() {
         #expect(throughRoute("stdio forwarding failed\n").detailText
             == "SSH, jump host 1 (edge.example:22): could not open a connection to SSH host (10.0.0.2:2200)")
-        let longer = [
-            Self.route[0],
-            Self.server(1, host: "inner", port: 22, username: "hop", label: "jump host 2 (inner:22)"),
-            Self.server(2, host: "10.0.0.2", port: 2200, username: "berry", label: "SSH host (10.0.0.2:2200)"),
-        ]
-        #expect(throughRoute("stdio forwarding failed\n", route: longer).detailText
-            == "SSH: a jump host could not open a connection to the next server")
+    }
+
+    /// Three servers, each either pinned in full (nil) or asked about, with
+    /// the fingerprint the askpass program saw when ssh reached it, and
+    /// whether its ssh left the mark of having signed in.
+    private static func threeServers(
+        _ reports: [String??], signedIn: [Bool] = [false, false, false]
+    ) -> [SystemSSHError.Server] {
+        let labels = ["jump host 1 (edge.example:22)", "jump host 2 (inner:22)", "SSH host (10.0.0.2:2200)"]
+        return labels.enumerated().map { index, label in
+            server(
+                index, host: "h\(index)", port: 22, username: "berry", label: label,
+                askpass: reports[index] ?? nil, asks: reports[index] != nil, signedIn: signedIn[index])
+        }
+    }
+
+    /// The jump host that could not forward is the last server reached:
+    /// ssh asked about every server up to it and none after.
+    @Test func theJumpHostThatCouldNotForwardIsTheLastServerTheAskpassProgramSaw() {
+        let first = "SSH, jump host 1 (edge.example:22): could not open a connection to jump host 2 (inner:22)"
+        let second = "SSH, jump host 2 (inner:22): could not open a connection to SSH host (10.0.0.2:2200)"
+        let reached: String?? = .some(Self.presented)
+        let notReached: String?? = .some(nil)
+        let pinned: String?? = nil
+        for (reports, expected) in [
+            ([reached, notReached, notReached], first),
+            ([reached, reached, notReached], second),
+            ([pinned, notReached, notReached], first),
+            ([pinned, reached, notReached], second),
+            ([pinned, reached, pinned], second),
+            ([reached, notReached, pinned], first),
+        ] {
+            #expect(
+                throughRoute("stdio forwarding failed\n", route: Self.threeServers(reports)).detailText == expected,
+                "reports \(reports)")
+        }
+    }
+
+    /// The jump host that could not forward is the last one whose ssh
+    /// signed in, whether or not ssh asked about its host key.
+    @Test func theJumpHostThatCouldNotForwardIsTheLastOneSignedIn() {
+        let first = "SSH, jump host 1 (edge.example:22): could not open a connection to jump host 2 (inner:22)"
+        let second = "SSH, jump host 2 (inner:22): could not open a connection to SSH host (10.0.0.2:2200)"
+        let notReached: String?? = .some(nil)
+        let pinned: String?? = nil
+        for (reports, signedIn, expected) in [
+            ([pinned, pinned, pinned], [true, false, false], first),
+            ([pinned, pinned, pinned], [true, true, false], second),
+            ([pinned, pinned, notReached], [true, true, false], second),
+            ([pinned, notReached, notReached], [true, false, false], first),
+        ] {
+            #expect(
+                throughRoute("stdio forwarding failed\n", route: Self.threeServers(reports, signedIn: signedIn))
+                    .detailText == expected,
+                "reports \(reports), signed in \(signedIn)")
+        }
+    }
+
+    /// Without a mark of having signed in, a jump host pinned in full
+    /// leaves no trace of whether ssh reached it, so every jump host that
+    /// may have failed is listed.
+    @Test func jumpHostsThatMayHaveFailedToForwardAreListed() {
+        let both = "SSH: one of these jump hosts could not open a connection to the server after it: "
+            + "jump host 1 (edge.example:22), jump host 2 (inner:22)"
+        let notReached: String?? = .some(nil)
+        let pinned: String?? = nil
+        for reports in [[pinned, pinned, pinned], [pinned, pinned, notReached]] {
+            #expect(
+                throughRoute("stdio forwarding failed\n", route: Self.threeServers(reports)).detailText == both,
+                "reports \(reports)")
+        }
+        // A report from a server after one ssh did not reach cannot come
+        // from one route; it narrows nothing down.
+        let contradictory: [String??] = [notReached, .some(Self.presented), notReached]
+        #expect(throughRoute("stdio forwarding failed\n", route: Self.threeServers(contradictory)).detailText == both)
+        // Nor does a mark from the SSH host, which ssh never reaches when a
+        // jump host could not forward.
+        let marked = Self.threeServers([pinned, pinned, pinned], signedIn: [true, true, true])
+        #expect(throughRoute("stdio forwarding failed\n", route: marked).detailText == both)
     }
 
     @Test func thePresentedFingerprintIsReadFromTheWarning() {
