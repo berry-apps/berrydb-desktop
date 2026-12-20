@@ -788,7 +788,9 @@ public struct ConnectionSheet: View {
         } else if host.isEmpty {
             return false
         }
-        if driverID != .libsql && sshEnabled && (sshHost.isEmpty || sshUsername.isEmpty) { return false }
+        if driverID != .libsql && sshEnabled && (sshHost.isEmpty || Self.savedSSHUsername(sshUsername).isEmpty) {
+            return false
+        }
         return true
     }
 
@@ -846,6 +848,14 @@ public struct ConnectionSheet: View {
         case .elasticsearch: "magnifyingglass"
         case .dynamodb: "bolt.horizontal"
         }
+    }
+
+    /// The SSH user name as the profile stores it, without white space
+    /// around it. Both SSH engines send the name byte for byte, so a space
+    /// pasted at either end would reach the server as part of the name.
+    /// White space inside the name is kept.
+    static func savedSSHUsername(_ typed: String) -> String {
+        typed.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Splits "host:port" apart when the Host field's suffix after its LAST
@@ -941,7 +951,7 @@ public struct ConnectionSheet: View {
         profile.sshEnabled = allowsSSH
         profile.sshHost = allowsSSH ? sshHost : nil
         profile.sshPort = allowsSSH ? (Int(sshPort) ?? 22) : nil
-        profile.sshUsername = allowsSSH ? sshUsername : nil
+        profile.sshUsername = allowsSSH ? Self.savedSSHUsername(sshUsername) : nil
         profile.sshKeyPath = allowsSSH && !sshKeyPath.isEmpty ? sshKeyPath : nil
         profile.sshJumpHosts = allowsSSH ? jumpHosts : []
         // A bookmark is only valid for the path it was made for, so one
