@@ -5,11 +5,13 @@ import BerryDriverKit
 import BerryDriverPostgres
 import BerryDriverQdrant
 import BerryDriverRedis
+import BerryDriverSQLite
 import BerryDriverTestKit
 import BerryKeyValueKit
 import BerryStore
 import BerryTunnel
 import Foundation
+import SQLite3
 import Testing
 
 @testable import BerryUI
@@ -152,6 +154,85 @@ struct SSHTunnelEndWorkspaceTests {
         await endReachedTheMainQueue(tunnel) { await server.close() }
         #expect(vm.tunnelEnd == nil)
         await tunnel.close()
+    }
+
+    /// The SQL path watches the tunnel before it reads the schema. Here the
+    /// tunnel opens and the schema read fails, on a SQLite file that is not
+    /// a database, so the failed connect must stop watching: the session
+    /// is gone, yet nothing in that path closes its tunnel, which ends only
+    /// when the server closes it. With no handle on that tunnel to wait
+    /// for, the test watches for a report for a bounded time.
+    @Test func anEndAfterAConnectThatFailedOnceWatchingIsIgnored() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let store = TemporaryStoreFile()
+        let knownHosts = TemporaryKnownHosts()
+        let notADatabase = FileManager.default.temporaryDirectory
+            .appendingPathComponent("berry-not-a-database-\(UUID().uuidString).sqlite")
+        defer {
+            store.remove()
+            knownHosts.remove()
+            try? FileManager.default.removeItem(at: notADatabase)
+        }
+        try Data(repeating: 0x42, count: 4096).write(to: notADatabase)
+        let server = try await LoopbackSSHServer.start()
+        let manager = ConnectionManager(knownHosts: knownHosts.store)
+        let vm = try WorkspaceViewModel(storePath: store.path)
+        vm.connectionManager = manager
+        vm.secretReader = { kind, _ in kind == .ssh ? LoopbackSSHServer.password : nil }
+        var profile = ConnectionProfile(
+            driverID: DriverID.sqlite.rawValue, name: "not a database", filePath: notADatabase.path,
+            host: "db.test")
+        profile.sshEnabled = true
+        profile.sshHost = "127.0.0.1"
+        profile.sshPort = server.port
+        profile.sshUsername = LoopbackSSHServer.username
+        vm.save(profile: profile, secrets: ConnectionSecrets())
+
+        await vm.connect(profile: profile)
+        #expect(vm.errorMessage != nil)
+        #expect(vm.session == nil)
+        #expect(server.openConnections == 1)
+
+        await server.close()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while vm.tunnelEnd == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(vm.tunnelEnd == nil)
+        #expect(!vm.isTunnelEndAlertPresented)
+        await manager.closeAll()
+    }
+
+    /// A table tab's staged rows are not kept anywhere a reconnect reads
+    /// back.
+    @Test func aTableWithPendingEditsIsLostOnReconnect() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let store = TemporaryStoreFile()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-pending-\(UUID().uuidString).sqlite")
+        defer {
+            store.remove()
+            try? FileManager.default.removeItem(at: file)
+        }
+        var db: OpaquePointer?
+        #expect(sqlite3_open(file.path, &db) == SQLITE_OK)
+        #expect(sqlite3_exec(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO t VALUES (1, 'a');", nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(db)
+        let vm = try WorkspaceViewModel(storePath: store.path)
+
+        await vm.openSQLiteFile(at: file)
+        #expect(vm.errorMessage == nil)
+        let table = try #require(vm.objects.first { $0.kind == .table && $0.name == "t" })
+        vm.select(table)
+        guard case .table(let state) = vm.activeTab else {
+            Issue.record("no table tab opened")
+            return
+        }
+        await state.buffer.waitUntilFinished()
+        #expect(vm.tabsLosingChangesOnReconnect == 0)
+        state.pasteRows("2\tb")
+        #expect(state.pendingCount == 1)
+        #expect(vm.tabsLosingChangesOnReconnect == 1)
+        vm.disconnect()
     }
 
     /// A file's editor keeps its text on disk only once saved, and every
