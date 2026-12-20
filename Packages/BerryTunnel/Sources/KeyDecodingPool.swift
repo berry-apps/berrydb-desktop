@@ -23,12 +23,18 @@ final class KeyDecodingPool: @unchecked Sendable {
     static let shared = KeyDecodingPool(maximumAbandoned: 2)
 
     let maximumAbandoned: Int
+    /// Runs on a key derivation's own thread just before the derivation.
+    /// Tests block in it to cancel a caller while its derivation is
+    /// certainly still running, which a real KDF of bounded length cannot
+    /// guarantee when the test process waits seconds for a thread.
+    private let beforeKeyDerivation: (@Sendable () -> Void)?
     private let lock = NSLock()
     /// Guarded by `lock`, as is every job's `state`.
     private var abandoned = 0
 
-    init(maximumAbandoned: Int) {
+    init(maximumAbandoned: Int, beforeKeyDerivation: (@Sendable () -> Void)? = nil) {
         self.maximumAbandoned = maximumAbandoned
+        self.beforeKeyDerivation = beforeKeyDerivation
     }
 
     var abandonedKeyDerivations: Int {
@@ -80,6 +86,7 @@ final class KeyDecodingPool: @unchecked Sendable {
         job.state = .running(continuation)
         lock.unlock()
         let thread = Thread { [self] in
+            if job.isKeyDerivation { beforeKeyDerivation?() }
             finish(job, with: Result { try work() })
         }
         thread.qualityOfService = .userInitiated
