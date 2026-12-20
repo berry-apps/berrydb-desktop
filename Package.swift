@@ -327,6 +327,18 @@ let package = Package(
             path: "Packages/BerrySSHSupervisor/Sources/BerrySSHSupervisor"
         ),
 
+        // MARK: sandbox gate — a test tool, never packaged
+        // Opens a tunnel from inside the App Sandbox so scripts/sandbox-gate.sh
+        // can check the signed, sandboxed system ssh engine: see
+        // Tests/sandbox-gate/README.md. A target of this package, not a
+        // package of its own, so it resolves the same pins and CI compiles it;
+        // scripts/make_app.sh copies only the executables it names.
+        .executableTarget(
+            name: "BerryDBSandboxGate",
+            dependencies: ["BerryTunnel", "BerryDriverKit"],
+            path: "Tests/sandbox-gate/Sources"
+        ),
+
         // MARK: bcrypt_pbkdf (vendored C from OpenSSH 10.6p2)
         // The key derivation function of passphrase-protected OpenSSH
         // private keys. Provenance, file hashes and licences:
