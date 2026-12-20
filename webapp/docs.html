@@ -839,7 +839,7 @@ args = ["--project", "Shop API"]</code></pre>
           <div class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Security &amp; Networking</div>
           <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Connection Profiles, macOS Keychain &amp; SSH Tunnels</h2>
           <p class="t-secondary leading-relaxed">
-            Connection metadata persists locally while passwords, SSH passphrases, AWS IAM secrets, and API bearer tokens reside strictly in <strong>macOS Keychain</strong>. SSH tunnels run in-process on Apple's <strong>SwiftNIO SSH</strong>. RSA keys, and servers that offer only older algorithms such as an RSA host key, go through the macOS system <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">ssh</code> under a helper bundled with the app, which ends it when the app quits. A password sign-in always stays in-process.
+            Connection metadata persists locally while passwords, SSH passphrases, AWS IAM secrets, and API bearer tokens reside strictly in <strong>macOS Keychain</strong>. SSH tunnels run in-process on Apple's <strong>SwiftNIO SSH</strong>. A sign-in with an RSA key, or with any key to a server that offers only older algorithms such as an RSA host key, goes through the macOS system <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">ssh</code> under a helper bundled with the app, which ends it when the app quits. A password sign-in always stays in-process, so such a server needs a key.
           </p>
           <div class="grid md:grid-cols-2 gap-5">
             <figure class="s-window rounded-2xl overflow-hidden">
