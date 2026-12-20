@@ -421,8 +421,12 @@ final class SSHAgentSession {
 /// so a process ID reused between the two reads does not pass.
 ///
 /// The group is the stopped member the supervisor starts first: ssh and
-/// the ssh it starts for each jump host (`ProxyJump`) are in it, and only
-/// the supervisor, their parent, can put a process there.
+/// the ssh it starts for each jump host (`ProxyJump`) are in it. The group
+/// lives in the supervisor's own session, which it is started in
+/// (`POSIX_SPAWN_SETSID`), and `setpgid()` joins only a group of the
+/// caller's own session, so only the supervisor and the processes it
+/// started can enter the group. Of those, only ssh passes the code
+/// signature check.
 struct SSHAgentPeerCheck: @unchecked Sendable {
     /// /usr/bin/ssh is a platform binary signed with this identifier
     /// (`codesign -dv /usr/bin/ssh` on macOS 27.3: "Identifier=com.apple.ssh").
