@@ -135,13 +135,7 @@ struct NIOSSHEngine: SSHTransportEngine {
     /// at once (`SSHChildChannel.parentChannelInactive` at 0.15.5), where
     /// closing a channel on its own waits for the server's CHANNEL_CLOSE
     /// (RFC 4254 section 5.3), which a jump host that stopped answering
-    /// never sends. With swift-nio-ssh 0.15.5, a close of a channel whose
-    /// handshake had just failed also never completed even when the server
-    /// answered: a write queued before the close errors the channel and
-    /// leaves the next close pending
-    /// (https://github.com/apple/swift-nio-ssh/issues/276). The first
-    /// reason stands on its own; drop the second once a swift-nio-ssh
-    /// release fixes that issue.
+    /// never sends.
     static func close(_ channels: [Channel]) async {
         guard let first = channels.first else { return }
         try? await first.close()
@@ -456,12 +450,18 @@ final class SingleOfferAuthentication: NIOSSHClientUserAuthenticationDelegate, @
 /// key check that left the connection open; the maintainers' answer is a
 /// handler added in the channel initializer that reports how connection
 /// establishment ended, which this handler is. No upstream change is
-/// expected, so this part stays. Nor does it pass
-/// `channelInactive` on (`NIOSSHHandler.channelInactive` at 0.15.5), so a
-/// connection the server closes is seen here only when the closed pipeline
-/// removes this handler (https://github.com/apple/swift-nio-ssh/issues/274).
-/// Remove the reliance on `handlerRemoved` for an early close once a
-/// swift-nio-ssh release passes `channelInactive` on.
+/// expected, so this handler stays for as long as SwiftNIO SSH leaves the
+/// close to the pipeline.
+///
+/// A connection the server closes reaches `channelInactive`, which
+/// `NIOSSHHandler` passes on at the pinned revision. `handlerRemoved`
+/// still completes `signedIn` for a channel that closes without ever
+/// becoming active, which gets no `channelInactive`
+/// (`SocketChannelLifecycleManager` in swift-nio 2.101.3,
+/// `SSHChildChannel.notifyChannelInactive` at 0.15.5): an address the
+/// bootstrap gave up on, or a direct-tcpip channel the server refused. A
+/// debug build traps on a promise left incomplete
+/// (`EventLoopFuture.deinit`).
 ///
 /// The timeout starts at `channelActive`, which `NIOSSHHandler` passes on
 /// once it has written its identification line: the handler is added
