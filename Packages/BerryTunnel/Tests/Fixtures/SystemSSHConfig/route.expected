@@ -1,0 +1,20 @@
+hostname db-bastion.internal
+port 2222
+user deploy
+hostkeyalias hop15
+proxyjump hop14
+identityagent ./a15
+identityfile /tmp/bs check/Keys+@x/id15.pub
+identitiesonly yes
+userknownhostsfile /tmp/bs check/Keys+@x/known_hosts
+globalknownhostsfile /dev/null
+stricthostkeychecking true
+batchmode yes
+passwordauthentication no
+kbdinteractiveauthentication no
+forwardagent no
+loglevel ERROR
+exitonforwardfailure yes
+streamlocalbindunlink yes
+localforward [127.0.0.1]:40123 [fd00::5]:5432
+localforward ./f [fd00::5]:5432
