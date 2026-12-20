@@ -2,7 +2,7 @@
 
 Throwaway host keys for the public-key bastions of `../compose.yml`
 (`ssh-keys`, `ssh-ecdsa-host`, `ssh-rsa-host`). They are published on purpose
-and protect nothing: every bastion listens on 127.0.0.1 only and exists for
+and protect nothing: these bastions listen on 127.0.0.1 only and exist for
 the length of a test run. Never use them anywhere else. Every file carries the
 comment `berrydb-test-host-key-not-secret`.
 
@@ -14,7 +14,10 @@ comment `berrydb-test-host-key-not-secret`.
   keys, which are the BerryTunnel key fixtures:
   `Packages/BerryTunnel/Tests/Fixtures/OpenSSHKeys` and `PEMKeys`, each with
   its own `generate.sh`. Every public key there goes into the bastions'
-  `authorized_keys`.
+  `authorized_keys`. The password bastions (`sshd` of `../compose.yml` and
+  `tls-bastion` of `../tls-tunnel/compose.yml`) run it as
+  `provision.sh password`: they get the same sshd settings, but no fixed
+  host key and no authorized key, so their host keys are new on every start.
 
 Host key fingerprints, as `ssh-keygen -lf host/<key>.pub` prints them.
 `Packages/BerryTunnel/Tests/SSHPublicKeyTunnelTests.swift` checks that
