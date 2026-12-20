@@ -506,15 +506,20 @@ struct SystemSSHEngineTests {
         await tunnel.close()
     }
 
-    /// Once ssh has signed in, the agent stops serving: its socket is gone
-    /// and nothing can connect to it. The tunnel goes on carrying new
-    /// connections without it.
+    /// Once ssh has signed in, the agent stops serving: it closes as soon
+    /// as the forward listens, before the connect does anything else, its
+    /// socket is gone and nothing can connect to it. The tunnel goes on
+    /// carrying new connections without it.
     @Test func theAgentStopsServingOnceTheTunnelIsReady() async throws {
         let server = try LocalSSHServer()
         let base = server.directory.path
+        let steps = ConnectSteps()
+        var engine = engine(log: makeLog(server), socketBase: base)
+        engine.steps = steps.record
         let tunnel = try await SSHTunnel.open(
             hop: try server.hop(knownHosts: makeIsolatedKnownHosts()), targetHost: "127.0.0.1",
-            targetPort: server.port, engine: engine(log: makeLog(server), socketBase: base))
+            targetPort: server.port, engine: engine)
+        #expect(steps.all == [.listening, .agentClosed, .connected])
         let folders = try FileManager.default.contentsOfDirectory(atPath: base).filter { $0.hasPrefix("bs-") }
         let folder = try #require(folders.first)
         #expect(!FileManager.default.fileExists(atPath: SystemSSHFiles(directory: base + "/" + folder).agentSocket(at: 0)))
@@ -524,6 +529,48 @@ struct SystemSSHEngineTests {
         }
         #expect(tunnel.transport.isConnected)
         await tunnel.close()
+    }
+
+    /// A connect that fails stops the agent before it waits for the
+    /// supervisor to end ssh, which can take seconds. Here ssh never gets
+    /// the server's greeting from a port that accepts and stays silent, so
+    /// the readiness timeout fails the connect with ssh still running.
+    @Test func aFailedConnectStopsTheAgentBeforeTheSupervisor() async throws {
+        let silent = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(silent) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let listening = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(silent, $0, length) == 0 && listen(silent, 4) == 0 && getsockname(silent, $0, &length) == 0
+            }
+        }
+        try #require(listening)
+        let hop = SSHHop(
+            host: "127.0.0.1", port: Int(UInt16(bigEndian: address.sin_port)), username: NSUserName(),
+            credential: try LocalSSHServer.fixtureRSAKey(), knownHosts: makeIsolatedKnownHosts(), keepAlive: .standard)
+        let folder = URL(fileURLWithPath: "/tmp/bse-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let steps = ConnectSteps()
+        var engine = SystemSSHEngine(
+            supervisor: Self.supervisor,
+            processLog: SystemSSHProcessLog(fileURL: folder.appendingPathComponent("ssh-processes")),
+            readinessTimeout: .seconds(2), socketBase: folder.path)
+        engine.steps = steps.record
+
+        let error = await failure {
+            _ = try await engine.connect(
+                through: [], to: hop, forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: hop.port))
+        }
+        guard case DriverError.connectionFailed(let message)? = error as? DriverError else {
+            Issue.record("got \(String(describing: error))")
+            return
+        }
+        #expect(message.hasPrefix("SSH: ssh did not open the tunnel in time"), "\(message)")
+        #expect(steps.all == [.agentClosed, .supervisorStopped])
     }
 
     /// The supervisor and the app killed together, with the real ssh signed
@@ -594,5 +641,18 @@ struct SystemSSHEngineTests {
         #expect(!tunnel.transport.isConnected)
         #expect(log.entries().isEmpty)
         await tunnel.close()
+    }
+}
+
+
+/// The steps of one connect, in order.
+final class ConnectSteps: @unchecked Sendable {
+    private let lock = NSLock()
+    private var steps: [SystemSSHEngine.ConnectStep] = []
+
+    var all: [SystemSSHEngine.ConnectStep] { lock.withLock { steps } }
+
+    var record: @Sendable (SystemSSHEngine.ConnectStep) -> Void {
+        { [self] step in lock.withLock { steps.append(step) } }
     }
 }

@@ -485,6 +485,7 @@ final class SSHAgentServer: @unchecked Sendable {
     private let wake: (read: Int32, write: Int32)
     private let threads = DispatchGroup()
     private let state = NIOLockedValueBox(State())
+    private let onClose: @Sendable () -> Void
 
     private struct State {
         var started = false
@@ -500,7 +501,8 @@ final class SSHAgentServer: @unchecked Sendable {
     /// already bound.
     static let idleTimeout: Int32 = 60_000
 
-    init(hops: [SSHAgentHop]) throws {
+    /// `onClose` is called once, when `close` has ended every thread.
+    init(hops: [SSHAgentHop], onClose: @escaping @Sendable () -> Void = {}) throws {
         var descriptors: [Int32] = []
         func fail(_ call: String) -> DriverError {
             let code = errno
@@ -519,6 +521,7 @@ final class SSHAgentServer: @unchecked Sendable {
         self.descriptors = descriptors
         self.hops = hops
         self.wake = (ends[0], ends[1])
+        self.onClose = onClose
     }
 
     /// Starts accepting, once the supervisor has bound the sockets.
@@ -559,6 +562,7 @@ final class SSHAgentServer: @unchecked Sendable {
         if !started { for descriptor in descriptors { Darwin.close(descriptor) } }
         Darwin.close(wake.read)
         Darwin.close(wake.write)
+        onClose()
     }
 
     deinit {

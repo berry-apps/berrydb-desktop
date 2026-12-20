@@ -35,6 +35,20 @@ struct SystemSSHEngine: SSHTransportEngine {
     var readinessTimeout: Duration = .seconds(60)
     /// Where each connection's folder is made.
     var socketBase: String = NSTemporaryDirectory()
+    /// Told of the steps of each connect in the order they happen, so tests
+    /// can check when the agent stops serving.
+    var steps: (@Sendable (ConnectStep) -> Void)?
+
+    enum ConnectStep: Equatable, Sendable {
+        /// ssh has signed in to every server and its forward listens.
+        case listening
+        /// The agent has stopped listening and ended every connection.
+        case agentClosed
+        /// The supervisor of a failed connect has exited.
+        case supervisorStopped
+        /// The tunnel is about to be returned.
+        case connected
+    }
 
     static let executableName = "berrydb-ssh-supervisor"
 
@@ -101,11 +115,14 @@ struct SystemSSHEngine: SSHTransportEngine {
                     "\(key.keyType) \(Data(key.publicKeyBlob).base64EncodedString())\n", to: files.publicKey(at: index))
             }
 
-            let agent = try SSHAgentServer(hops: route.indices.map { index in
-                SSHAgentHop(username: route[index].username, key: keys[index]) { presented in
-                    Self.trusts(presented, check: checks[index], hop: route[index], index: index, files: files)
-                }
-            })
+            let steps = steps
+            let agent = try SSHAgentServer(
+                hops: route.indices.map { index in
+                    SSHAgentHop(username: route[index].username, key: keys[index]) { presented in
+                        Self.trusts(presented, check: checks[index], hop: route[index], index: index, files: files)
+                    }
+                },
+                onClose: { steps?(.agentClosed) })
             // Every path out of this function stops serving signatures.
             defer {
                 agent.close()
@@ -129,6 +146,7 @@ struct SystemSSHEngine: SSHTransportEngine {
                 agent.start(peerCheck: try SSHAgentPeerCheck(requirement: SSHAgentPeerCheck.systemSSH, processGroup: group))
                 try await process.waitUntilListening(
                     onSocket: files.forwardSocket, timeout: max(.zero, deadline - ContinuousClock.now))
+                steps?(.listening)
                 // ssh has signed in to every server of the route: it asks the
                 // agent for one signature per server at sign-in and never
                 // again on the same connection (`ForwardAgent no`;
@@ -144,10 +162,15 @@ struct SystemSSHEngine: SSHTransportEngine {
                     }
                 }
             } catch {
+                // The agent stops before the wait for the supervisor to end
+                // ssh, which takes up to seven seconds.
+                agent.close()
                 await process.stop()
+                steps?(.supervisorStopped)
                 throw Self.connectError(error, process: process, route: route, checks: checks, files: files)
             }
             let endpoint: SystemSSHTransport.Endpoint = tcpPort.map { .loopback(port: $0) } ?? .socket(files.forwardSocket)
+            steps?(.connected)
             return SystemSSHTransport(process: process, endpoint: endpoint, directory: directory)
         } catch {
             try? FileManager.default.removeItem(atPath: directory)
