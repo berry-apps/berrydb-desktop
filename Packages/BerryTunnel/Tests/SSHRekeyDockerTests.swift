@@ -14,6 +14,12 @@ import Testing
 /// with an ed25519 key, which both can sign with, and is named explicitly
 /// instead of chosen by `SSHTransportPolicy`, so each case runs on the
 /// engine it is named after.
+///
+/// The system ssh echoes every byte. The in-process engine ends its
+/// connection at the first key exchange the server starts after the
+/// sign-in (`InitialKeyExchangeOnly` says why), so its transfers end early
+/// and at once, and what came back must be exactly the start of what was
+/// sent.
 @Suite(
     "SSH tunnel across key exchanges the server starts", .enabled(if: TestServer.sshRekey != nil),
     .serialized, .timeLimit(.minutes(2)))
@@ -63,14 +69,28 @@ struct SSHRekeyDockerTests {
             return results
         }
         let elapsed = ContinuousClock.now - started
+        let stillConnected = tunnel.transport.isConnected
         await tunnel.close()
 
         print("SSHRekeyDockerTests \(engine): \(results.count) x \(Self.bytesPerConnection) bytes each way in \(elapsed)")
         for result in results {
-            #expect(result.failure == nil, "\(engine): \(result)")
-            #expect(result.sent == Self.bytesPerConnection, "\(engine): \(result)")
-            #expect(result.received == result.sent, "\(engine): \(result)")
-            #expect(result.receivedDigest == result.sentDigest, "\(engine): \(result)")
+            print("SSHRekeyDockerTests \(engine): \(result)")
+            #expect(result.firstDifference == nil, "\(engine): \(result)")
+            switch engine {
+            case .systemSSH:
+                #expect(result.failure == nil, "\(engine): \(result)")
+                #expect(result.sent == Self.bytesPerConnection, "\(engine): \(result)")
+                #expect(result.received == result.sent, "\(engine): \(result)")
+                #expect(result.receivedDigest == result.sentDigest, "\(engine): \(result)")
+            case .inProcess:
+                #expect(result.failure != nil, "\(engine): \(result)")
+                #expect(!result.stalled, "\(engine): \(result)")
+                #expect(result.received < result.sent, "\(engine): \(result)")
+            }
+        }
+        if engine == .inProcess {
+            #expect(elapsed < .seconds(EchoTransfer.stallTimeout))
+            #expect(!stillConnected)
         }
     }
 }
