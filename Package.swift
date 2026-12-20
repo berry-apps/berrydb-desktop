@@ -300,7 +300,10 @@ let package = Package(
                 .product(name: "_CryptoExtras", package: "swift-crypto"),
             ],
             path: "Packages/BerryTunnel/Sources",
-            exclude: ["CBcryptPBKDF"]
+            exclude: ["CBcryptPBKDF"],
+            // libbsm: `audit_token_to_pid`, for the peer check of the
+            // ssh-agent socket the system SSH engine serves.
+            linkerSettings: [.linkedLibrary("bsm")]
         ),
 
         // MARK: ssh supervisor — runs /usr/bin/ssh for the system SSH engine
