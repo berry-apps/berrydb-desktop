@@ -130,8 +130,9 @@ case "$OUT" in
     *) fail "failure names the missing helper path" "$OUT" ;;
 esac
 
-# 3b. A bundle without the ssh supervisor fails: tunnels that sign in with an
-#     RSA key would then fall back to the in-process client.
+# 3b. A bundle without the ssh supervisor fails: tunnel routes that sign in
+#     with an RSA key, or reach a server that shares no algorithm with the
+#     in-process client, would then fail with an error naming the helper.
 ROOT="$(make_repo)"
 rm "$ROOT/dist/BerryDB.app/Contents/Helpers/berrydb-ssh-supervisor"
 run_check "$ROOT"

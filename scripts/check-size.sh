@@ -76,10 +76,11 @@ else
 fi
 
 # --- Bundled berrydb-ssh-supervisor helper ---
-# Tunnels that sign in with an RSA key run /usr/bin/ssh under it. Without it
-# they fall back to the in-process SSH client, which cannot use a server that
-# offers only an RSA host key. It runs in the App Sandbox, inherited from the
-# app, and is held to the same rule as berrydb-mcp: system libraries only.
+# Tunnel routes that sign in with an RSA key, or reach a server that shares
+# no algorithm with the in-process SwiftNIO SSH client, run /usr/bin/ssh
+# under it. Without it such a route fails with an error naming the missing
+# helper. It runs in the App Sandbox, inherited from the app, and is held to
+# the same rule as berrydb-mcp: system libraries only.
 SSH_SUPERVISOR="$APP/Contents/Helpers/berrydb-ssh-supervisor"
 SSH_SUPERVISOR_FAIL=""
 if [ ! -f "$SSH_SUPERVISOR" ]; then

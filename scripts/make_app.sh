@@ -19,10 +19,11 @@ BIN="${BUILD_ROOT}/${CONFIG}/BerryApp"
 HELPER_BIN="${BUILD_ROOT}/${CONFIG}/berrydb-mcp"
 APP="dist/BerryDB.app"
 HELPER="$APP/Contents/Helpers/berrydb-mcp"
-# Runs /usr/bin/ssh for tunnels that sign in with an RSA key, and ends it
-# with the app. Without it those tunnels fall back to the in-process SSH
-# client, which signs in with RSA but cannot use a server that offers only an
-# RSA host key, so it is required for every configuration too.
+# Runs /usr/bin/ssh, and ends it with the app, for every tunnel route that
+# signs in with an RSA key or reaches a server sharing no algorithm with the
+# in-process SwiftNIO SSH client, such as a server with only an RSA host key.
+# Without it such a route fails with an error naming the missing helper, so
+# it is required for every configuration too.
 SSH_SUPERVISOR_BIN="${BUILD_ROOT}/${CONFIG}/berrydb-ssh-supervisor"
 SSH_SUPERVISOR="$APP/Contents/Helpers/berrydb-ssh-supervisor"
 
