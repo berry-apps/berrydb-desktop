@@ -61,9 +61,12 @@ let package = Package(
         // BerryDriverTestKit can run a TLS stub server for their tests.
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
         .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.30.0"),
-        // Already in the graph through the SSH transport; named here for
-        // `Crypto` and `_CryptoExtras`, whose ChaCha20 keystream BerryTunnel uses to read
-        // private keys encrypted with chacha20-poly1305@openssh.com.
+        // Already in the graph through the SSH transport; named here for two
+        // products. `_CryptoExtras` has the ChaCha20 keystream that reads
+        // private keys encrypted with chacha20-poly1305@openssh.com, and the
+        // RSA keys the ssh-agent of BerryTunnel signs and checks signatures
+        // with. `Crypto` has the Ed25519 and ECDSA keys that BerryTunnel and
+        // the test SSH server sign with.
         // `Insecure.ChaCha20CTR` first shipped in 2.5.0; the floor follows
         // the 3.x line the SSH transport already resolves.
         .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0" ..< "5.0.0"),
