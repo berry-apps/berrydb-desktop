@@ -68,7 +68,11 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     private var partner: GlueHandler?
     private let attachment = NIOLockedValueBox(Attachment.waiting([]))
     private let writableCache = NIOLockedValueBox(true)
-    private let readsBeforeEndingOutput: Bool
+    /// The forwarded side: an SSH child channel on the in-process engine, a
+    /// socket on the system ssh. `endOutput` keeps the swift-nio-ssh EOF
+    /// order on both; on a socket it changes nothing, as NIO also shuts the
+    /// socket down only after the writes queued before.
+    private let isForwarded: Bool
 
     // On this side's own event loop only.
     private var pendingRead = false
@@ -81,15 +85,15 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     /// Dev-only label for tracing.
     var label: String = "?"
 
-    private init(readsBeforeEndingOutput: Bool) {
-        self.readsBeforeEndingOutput = readsBeforeEndingOutput
+    private init(isForwarded: Bool) {
+        self.isForwarded = isForwarded
     }
 
     /// Two handlers wired to forward into each other: the first for the
     /// local connection, the second for the forwarded channel.
     static func matchedPair() -> (GlueHandler, GlueHandler) {
         let (local, forwarded) = (
-            GlueHandler(readsBeforeEndingOutput: false), GlueHandler(readsBeforeEndingOutput: true)
+            GlueHandler(isForwarded: false), GlueHandler(isForwarded: true)
         )
         local.partner = forwarded
         forwarded.partner = local
@@ -172,31 +176,78 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     /// Ends this side's output after the bytes written before, or closes
     /// this side completely when its input has ended too.
     ///
-    /// swift-nio-ssh 0.15.5 sends a CHANNEL_EOF only from a channel that has
-    /// neither sent one nor received the server's
-    /// (`ChildChannelStateMachine.sendChannelEOF`): after the server's EOF
-    /// it fails the channel with "Sent EOF out of sequence", and a second
-    /// `close(mode: .output)` sends a second EOF
-    /// (https://github.com/apple/swift-nio-ssh/issues/262). The output
+    /// swift-nio-ssh 0.15.5 accepts a local EOF only from `active` or
+    /// `halfClosedLocal`; from `halfClosedLocal` it sends a second EOF; from
+    /// `halfClosedRemote` it fails the channel with "Sent EOF out of
+    /// sequence" (`ChildChannelStateMachine.sendChannelEOF`,
+    /// ChildChannelStateMachine.swift lines 431-449;
+    /// https://github.com/apple/swift-nio-ssh/issues/262). The output
     /// therefore ends at most once, and never after this side's own end of
     /// input; both directions are then over and the channel closes instead.
-    /// The server's EOF reaches the state machine when it arrives but this
-    /// handler only when the channel delivers its reads, which it holds
-    /// while `pendingRead` holds reads back; the forwarded side reads first
-    /// so a held EOF is delivered (`SSHChildChannel.read0` delivers every
-    /// held read at once). Remove the read, and end the output after the
-    /// end of input, once a swift-nio-ssh release includes
-    /// https://github.com/apple/swift-nio-ssh/pull/267.
+    ///
+    /// The state machine takes the server's EOF when it arrives
+    /// (`handleInboundChannelEOF`, SSHChildChannel.swift lines 804-811),
+    /// but this handler sees it only once the channel delivers its reads
+    /// (`tryToRead`, lines 627-647), and the channel checks a local EOF
+    /// against the state only when the EOF leaves its write queue
+    /// (`_actuallyClose0` queues it behind the data, lines 359-365;
+    /// `handleOutboundChannelEOF` checks it, lines 971-975). Two steps keep
+    /// the two in step on the forwarded side:
+    /// - Held reads are taken first: while `pendingRead` holds reads back
+    ///   the channel holds a server EOF too, and `SSHChildChannel.read0`
+    ///   delivers every held read at once.
+    /// - The output ends only once the last write has gone. Its promise
+    ///   completes when the parent channel writes the data, and
+    ///   `NIOSSHHandler` flushes child channel writes during a read only
+    ///   from `channelReadComplete`, after it has delivered the reads the
+    ///   child channels held (NIOSSHHandler.swift lines 202-208 and
+    ///   574-579), so a server EOF that came first has reached this handler
+    ///   by then. Its replies to a `tcpip-forward` request flush within a
+    ///   read (lines 431-455), but that request goes from a client to the
+    ///   server (https://www.rfc-editor.org/rfc/rfc4254#section-7.1).
+    ///
+    /// One race remains: `deliverPendingWrites` sends nothing, the
+    /// zero-length EOF included, while the server's window is zero
+    /// (SSHChildChannel.swift line 699). When the last write uses up the
+    /// window exactly, the EOF waits for the next CHANNEL_WINDOW_ADJUST,
+    /// and a server EOF that arrives before that adjustment fails the
+    /// channel when the EOF goes. It takes a client that ends its output
+    /// right after filling the window, while the target ends its own. The
+    /// channel's error then closes both sides at once.
+    ///
+    /// Remove both steps, and end the output after the end of input, once a
+    /// swift-nio-ssh release includes
+    /// https://github.com/apple/swift-nio-ssh/pull/267 or another fix that
+    /// lets a local EOF follow the server's.
     private func endOutput(context: ChannelHandlerContext) {
         guard !outputEnded, !closing else { return }
-        if readsBeforeEndingOutput, pendingRead {
-            pendingRead = false
-            context.read()
-            guard !closing else { return }
-        }
+        takeHeldReads(context: context)
+        guard !closing else { return }
         outputEnded = true
         if inputEnded {
             closeAfterWrites(context: context)
+            return
+        }
+        let closed = context.eventLoop.makePromise(of: Void.self)
+        outputClosed = closed.futureResult
+        if isForwarded, let lastWrite {
+            lastWrite.assumeIsolated().whenComplete { [self] _ in
+                shutDownOutput(context: context, promise: closed)
+            }
+        } else {
+            shutDownOutput(context: context, promise: closed)
+        }
+    }
+
+    /// Sends the end of output, unless the input ended or a close began in
+    /// the meantime. Either way the close waits on `promise`, as
+    /// `outputClosed`, and runs once it completes.
+    private func shutDownOutput(context: ChannelHandlerContext, promise: EventLoopPromise<Void>) {
+        if !closing {
+            takeHeldReads(context: context)
+        }
+        if closing || inputEnded {
+            promise.succeed(())
             return
         }
         // NIO shuts the socket down for writing only once the writes
@@ -204,9 +255,15 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
         // (`PendingStreamWritesManager.closeOutbound` in swift-nio
         // 2.101.3), and swift-nio-ssh queues the CHANNEL_EOF behind them
         // (`SSHChildChannel._actuallyClose0`).
-        let closed = context.eventLoop.makePromise(of: Void.self)
-        context.close(mode: .output, promise: closed)
-        outputClosed = closed.futureResult
+        context.close(mode: .output, promise: promise)
+    }
+
+    /// On the forwarded side, delivers what the channel holds while
+    /// `pendingRead` holds reads back, a server EOF included.
+    private func takeHeldReads(context: ChannelHandlerContext) {
+        guard isForwarded, pendingRead else { return }
+        pendingRead = false
+        context.read()
     }
 
     /// Closes this side completely once what was written to it has gone

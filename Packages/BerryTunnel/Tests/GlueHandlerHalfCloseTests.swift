@@ -184,6 +184,37 @@ struct GlueHandlerHalfCloseTests {
         #expect(pair.remote.isActive)
     }
 
+    /// swift-nio-ssh 0.15.5 queues a CHANNEL_EOF behind the data still
+    /// waiting to go out and checks it against the channel's state only
+    /// when it goes. The forwarded side ends its output only once its last
+    /// write has gone, so an EOF from the peer that arrives in that time
+    /// is seen first and the channel closes instead of failing on an EOF
+    /// sent after the peer's.
+    @Test func thePeersEOFWhileTheLastWriteIsPendingClosesInsteadOfEndingTheOutput() throws {
+        let pair = GluedPair()
+        pair.remoteRecorder.holdsWrites = true
+        GluedPair.receive("request", on: pair.local)
+        GluedPair.endOfInput(on: pair.local)
+        #expect(pair.remoteRecorder.operations == [.write("request")])
+
+        GluedPair.endOfInput(on: pair.remote)
+        pair.remoteRecorder.releaseHeldWrites()
+        #expect(pair.remoteRecorder.operations == [.write("request"), .close])
+        #expect(!pair.remote.isActive)
+    }
+
+    @Test func theForwardedSideEndsItsOutputOnceTheLastWriteHasGone() throws {
+        let pair = GluedPair()
+        pair.remoteRecorder.holdsWrites = true
+        GluedPair.receive("request", on: pair.local)
+        GluedPair.endOfInput(on: pair.local)
+        #expect(pair.remoteRecorder.operations == [.write("request")])
+
+        pair.remoteRecorder.releaseHeldWrites()
+        #expect(pair.remoteRecorder.operations == [.write("request"), .closeOutput])
+        #expect(pair.remote.isActive)
+    }
+
     /// A full close drops writes the channel has not sent yet (NIO's
     /// `cancelWritesOnClose`, and swift-nio-ssh's close sends CHANNEL_CLOSE
     /// ahead of data still waiting for window), so the close waits for them.
