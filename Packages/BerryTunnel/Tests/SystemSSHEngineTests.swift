@@ -599,6 +599,7 @@ struct SystemSSHEngineTests {
             return
         }
         #expect(message.hasPrefix("SSH: ssh did not open the tunnel in time"), "\(message)")
+        #expect(message.contains("ssh: connecting"), "\(message)")
         #expect(!message.contains("Permission denied"), "\(message)")
     }
 

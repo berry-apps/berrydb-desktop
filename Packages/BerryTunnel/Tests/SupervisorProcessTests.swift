@@ -154,7 +154,10 @@ struct SupervisorProcessTests {
     /// every thread of the concurrency pool is busy, still finds ssh
     /// listening rather than reporting a timeout.
     @Test func aWaitResumedAfterItsDeadlineStillFindsTheSocket() async throws {
-        let script = try Script("exec /bin/sleep 600")
+        // Ends when its input closes, so stop() returns at once, and a
+        // failed requirement that skips stop() leaves nothing running once
+        // the test process exits.
+        let script = try Script("exec /bin/cat >/dev/null")
         let process = try script.start()
         let path = script.directory.appendingPathComponent("f").path
         let listener = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
