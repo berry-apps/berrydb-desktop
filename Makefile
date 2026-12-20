@@ -72,8 +72,9 @@ release:
 # run with python3 -I; PYTHON, the venv from deploy/README.md, runs publish
 # only, so boto3 is not on the path while the key is in use. Only the two
 # public values the signing and checking scripts need are read from
-# deploy/.env, and render does not load that file, so the R2 credentials stay
-# out of the signing step here too; the environment wins over the file, as in
+# deploy/.env, render does not load that file and prepare takes only
+# DOWNLOAD_BASE_URL from it, so the R2 credentials stay out of every stage but
+# publish here too; the environment wins over the file, as in
 # upload-release.py.
 PYTHON ?= python3
 env_value = $(shell sed -n 's/^$(1)=//p' deploy/.env 2>/dev/null | tail -1)

@@ -214,7 +214,9 @@ fi
 
 # The signing step's python3 runs with -I: a module planted beside
 # upload-release.py or on PYTHONPATH is not imported in place of the standard
-# library while the key is in the environment.
+# library while the key is in the environment. The cases after these two go
+# on with the root signed above.
+SIGNED_ROOT="$ROOT"
 new_root isolated
 mkdir -p "$TMP/pythonpath"
 for planted in "$ROOT/deploy/json.py" "$TMP/pythonpath/json.py"; do
@@ -231,6 +233,20 @@ else
        "planted module imported: $([ -e "$TMP/planted-imported" ] && echo yes || echo no); $(cat "$TMP/sign.out")"
 fi
 rm -rf "$TMP/pythonpath" "$TMP/planted-imported"
+
+# make exports a PYTHON given on its command line to every recipe, and
+# `make upload PYTHON=<venv>` names the boto3 venv for publish. -I does not
+# take a venv's own site-packages off sys.path, so the signing script must
+# not run the interpreter PYTHON names.
+new_root python-variable
+if (cd "$ROOT" && PYTHON=/usr/bin/false CI=true SPARKLE_BIN="$TMP/bin/sign_update" \
+        SPARKLE_PRIVATE_ED_KEY="$SEED" SU_PUBLIC_ED_KEY="$PUB" \
+        sh scripts/sign-appcast.sh dist/appcast) >"$TMP/sign.out" 2>&1; then
+  pass "sign-appcast: ignores a PYTHON set in the environment"
+else
+  fail "sign-appcast: ignores a PYTHON set in the environment" "$(cat "$TMP/sign.out")"
+fi
+ROOT="$SIGNED_ROOT"
 
 # Signing again (a rerun of the step) replaces the signature, not stacks it.
 run_sign "$TMP/bin/sign_update" "$SEED" || true

@@ -90,7 +90,9 @@ USER_AGENT = "berrydb-release-prepare"
 _BARE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
-def load_env() -> None:
+def load_env(only: set[str] | None = None) -> None:
+    """Set the variables deploy/.env holds, or only those named in `only`,
+    unless the environment already has them."""
     env = DEPLOY / ".env"
     if not env.exists():
         return
@@ -99,7 +101,8 @@ def load_env() -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
-        os.environ.setdefault(key.strip(), value.strip())
+        if only is None or key.strip() in only:
+            os.environ.setdefault(key.strip(), value.strip())
 
 
 def require(name: str) -> str:
@@ -584,10 +587,13 @@ def publish(s3, bucket: str, staging: Path, verify=verify_feed) -> None:
     s3.put_object(Bucket=bucket, Key=APPCAST_KEY, Body=appcast,
                   ContentType="application/xml", CacheControl="max-age=300")
 
+    # releases.json too: the next prepare reads it through the CDN, and the
+    # history check above refuses a plan built from a stale cached copy.
     purge_cache([
         f"{download_base}/appcast.xml",
         f"{download_base}/{last['file']}",
         f"{download_base}/{latest_key}",
+        f"{download_base}/{HISTORY_KEY}",
     ])
     print(f"✓ Published BerryDB {last['version']}: {download_base}/{last['file']}")
     print(f"  Latest alias: {download_base}/{latest_key}")
@@ -605,14 +611,16 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.command == "render":
-        # Runs in the signing step, which holds no credential; locally
-        # deploy/.env holds the R2 ones.
+        # Runs in the signing step, which holds no R2 or Cloudflare
+        # credential; locally deploy/.env holds the R2 ones.
         render(args.staging, args.output)
-        return
-    load_env()
-    if args.command == "prepare":
+    elif args.command == "prepare":
+        # Locally deploy/.env holds the R2 credentials; prepare needs none, and
+        # the extraction and delta scripts it runs inherit its environment.
+        load_env(only={"DOWNLOAD_BASE_URL"})
         prepare(args.staging, local=args.local)
     else:
+        load_env()
         publish(r2_client(), require("R2_BUCKET"), args.staging)
 
 

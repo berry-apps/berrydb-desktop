@@ -692,6 +692,34 @@ check("render does not load deploy/.env",
       (root / "out.xml").exists() and "R2_SECRET_ACCESS_KEY" not in os.environ,
       f"R2_SECRET_ACCESS_KEY={os.environ.get('R2_SECRET_ACCESS_KEY')!r}")
 
+# 25. prepare takes only DOWNLOAD_BASE_URL from deploy/.env, so the R2
+#     credentials there never reach it or the scripts it runs.
+root = release_tree()
+(root / "deploy" / ".env").write_text("R2_SECRET_ACCESS_KEY=from-dot-env\nDOWNLOAD_BASE_URL=https://dl.example.com\n")
+os.environ.pop("R2_SECRET_ACCESS_KEY", None)
+os.environ.pop("DOWNLOAD_BASE_URL", None)
+sys.argv = ["upload-release.py", "--staging", str(root / "dist" / "appcast"), "prepare", "--local"]
+try:
+    upload_release.main()
+finally:
+    sys.argv = saved_argv
+check("prepare reads DOWNLOAD_BASE_URL from deploy/.env and nothing else",
+      os.environ.get("DOWNLOAD_BASE_URL") == "https://dl.example.com" and "R2_SECRET_ACCESS_KEY" not in os.environ,
+      f"DOWNLOAD_BASE_URL={os.environ.get('DOWNLOAD_BASE_URL')!r}, "
+      f"R2_SECRET_ACCESS_KEY={os.environ.get('R2_SECRET_ACCESS_KEY')!r}")
+os.environ["DOWNLOAD_BASE_URL"] = BASE
+
+# 26. publish purges releases.json with the feed: prepare reads it through
+#     the CDN, and publish refuses a plan built from a stale cached copy.
+purged = []
+saved_purge = upload_release.purge_cache
+upload_release.purge_cache = purged.extend
+try:
+    upload_release.publish(FakeS3(), "bucket", staging, verify=stand_in_verifier(True))
+finally:
+    upload_release.purge_cache = saved_purge
+check("publish purges releases.json from the CDN", f"{BASE}/releases.json" in purged, f"purged: {purged}")
+
 print()
 if FAILURES:
     print(f"{len(FAILURES)} test(s) failed.")

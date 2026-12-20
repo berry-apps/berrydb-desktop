@@ -12,7 +12,9 @@
 # script's own directory off sys.path, so no module there replaces the
 # standard library while the key is in the environment. It does not isolate
 # the key from code that ran earlier on the same runner. Locally the key stays
-# in the login Keychain, as for release.sh.
+# in the login Keychain, as for release.sh. The interpreter is always python3:
+# `make upload PYTHON=<venv>` exports PYTHON to every recipe, and -I does not
+# take a venv's own site-packages off sys.path.
 #
 # On success the staging directory holds appcast.xml, signed and verified, and
 # delta-signatures.tsv. On any failure appcast.xml is absent, so publish has
@@ -21,7 +23,6 @@ set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STAGING="${1:-dist/appcast}"
-PYTHON="${PYTHON:-python3}"
 VERIFIER="$ROOT/scripts/sparkle-feed-signature.swift"
 
 fail() { echo "sign-appcast: $*" >&2; exit 1; }
@@ -51,7 +52,7 @@ if [ -d "$STAGING/deltas" ]; then
     done
 fi
 
-"$PYTHON" -I "$ROOT/deploy/upload-release.py" --staging "$STAGING" render "$SIGNING"
+python3 -I "$ROOT/deploy/upload-release.py" --staging "$STAGING" render "$SIGNING"
 sh "$ROOT/scripts/sign-update.sh" "$SIGNING"
 swift "$VERIFIER" verify-feed "$SIGNING"
 mv "$SIGNING" "$STAGING/appcast.xml"
