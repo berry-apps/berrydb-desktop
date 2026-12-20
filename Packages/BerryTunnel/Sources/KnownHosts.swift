@@ -245,6 +245,40 @@ public struct KnownHostsStore: Sendable {
         return readEntries()[Self.key(host: host, port: port)]?.key
     }
 
+    /// The outdated algorithms allowed for `host:port`, empty when none is.
+    /// A record exists only once the user allowed one for this server, so
+    /// a non-empty list is also that consent.
+    public func legacyAlgorithms(host: String, port: Int) -> [String] {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        return readFile().legacy[Self.key(host: host, port: port)]?.algorithms ?? []
+    }
+
+    /// Allows `algorithms` for `host:port`, each replacing an earlier one of
+    /// its family. Names outside `SSHLegacyAlgorithm`'s list are ignored.
+    public func allowLegacyAlgorithms(_ algorithms: [String], host: String, port: Int) {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        let file = readFile()
+        var legacy = file.legacy
+        let id = Self.key(host: host, port: port)
+        let record = LegacyRecord(host: host, port: port, algorithms: (legacy[id]?.algorithms ?? []) + algorithms)
+        guard !record.algorithms.isEmpty, Self.canWriteKeyLine(host: host) else { return }
+        legacy[id] = record
+        writeEntries(file.entries, legacy: legacy)
+    }
+
+    /// Forgets the outdated algorithms allowed for `host:port`; the host key
+    /// pin is kept.
+    public func revokeLegacyAlgorithms(host: String, port: Int) {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        let file = readFile()
+        var legacy = file.legacy
+        guard legacy.removeValue(forKey: Self.key(host: host, port: port)) != nil else { return }
+        writeEntries(file.entries, legacy: legacy)
+    }
+
     /// The pinned hosts as OpenSSH `known_hosts` lines, `<host pattern>
     /// <algorithm> <base64 key>`, sorted by host and port. The host pattern
     /// follows `put_host_port()` in OpenSSH's misc.c: the bare host for port
@@ -340,6 +374,12 @@ public struct KnownHostsStore: Sendable {
     // therefore leaves the host pinned by its fingerprint alone and never pins
     // a host by itself. Lines that parse as neither are skipped, as before, and
     // every write replaces the whole file atomically.
+    //
+    // The outdated algorithms allowed for a server are a third kind of line,
+    // "host\tlegacy\tport\tname,name", which earlier builds skip for the same
+    // reason and drop when they rewrite the file; the next connect then asks
+    // again. It stands without a pin, since a server that shares no algorithm
+    // with ssh fails before it shows a host key, and it pins nothing.
 
     private struct Entry {
         let host: String
@@ -350,16 +390,42 @@ public struct KnownHostsStore: Sendable {
     }
 
     private static let keyLineMarker = "key"
+    private static let legacyLineMarker = "legacy"
+
+    /// The outdated algorithms allowed for one server, at most one per
+    /// family, in the order of `SSHLegacyAlgorithmFamily.allCases`.
+    private struct LegacyRecord {
+        let host: String
+        let port: Int
+        let algorithms: [String]
+
+        init(host: String, port: Int, algorithms: [String]) {
+            self.host = host
+            self.port = port
+            var byFamily: [SSHLegacyAlgorithmFamily: String] = [:]
+            for name in algorithms {
+                if let family = SSHLegacyAlgorithm.family(of: name) { byFamily[family] = name }
+            }
+            self.algorithms = SSHLegacyAlgorithmFamily.allCases.compactMap { byFamily[$0] }
+        }
+    }
 
     private static func key(host: String, port: Int) -> String { "\(host):\(port)" }
 
-    private func readEntries() -> [String: Entry] {
-        guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return [:] }
+    private func readEntries() -> [String: Entry] { readFile().entries }
+
+    private func readFile() -> (entries: [String: Entry], legacy: [String: LegacyRecord]) {
+        guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return ([:], [:]) }
         var out: [String: Entry] = [:]
         var keys: [String: SSHHostPublicKey] = [:]
+        var legacy: [String: LegacyRecord] = [:]
         for line in text.split(separator: "\n") {
             if let (id, key) = Self.parseKeyLine(line) {
                 keys[id] = key
+                continue
+            }
+            if let record = Self.parseLegacyLine(line) {
+                legacy[Self.key(host: record.host, port: record.port)] = record
                 continue
             }
             let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
@@ -370,7 +436,18 @@ public struct KnownHostsStore: Sendable {
         for (id, key) in keys where out[id]?.fingerprint == key.fingerprint {
             out[id]?.key = key
         }
-        return out
+        return (out, legacy)
+    }
+
+    /// "host\tlegacy\tport\tname,name". Names outside
+    /// `SSHLegacyAlgorithm`'s list are dropped, and a line left with none
+    /// is skipped.
+    private static func parseLegacyLine(_ line: Substring) -> LegacyRecord? {
+        let parts = line.split(separator: "\t", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts[1] == legacyLineMarker, let port = Int(parts[2]) else { return nil }
+        let record = LegacyRecord(
+            host: String(parts[0]), port: port, algorithms: parts[3].split(separator: ",").map(String.init))
+        return record.algorithms.isEmpty ? nil : record
     }
 
     private static func parseKeyLine(_ line: Substring) -> (id: String, key: SSHHostPublicKey)? {
@@ -405,7 +482,10 @@ public struct KnownHostsStore: Sendable {
         return port == 22 ? host : "[\(host)]:\(port)"
     }
 
-    private func writeEntries(_ entries: [String: Entry]) {
+    /// Writes `entries`, keeping the outdated-algorithm records the file
+    /// holds unless `legacy` replaces them.
+    private func writeEntries(_ entries: [String: Entry], legacy: [String: LegacyRecord]? = nil) {
+        let legacy = legacy ?? readFile().legacy
         var lines: [String] = []
         for entry in Self.sorted(entries) {
             lines.append("\(entry.host)\t\(entry.port)\t\(entry.fingerprint)")
@@ -414,6 +494,11 @@ public struct KnownHostsStore: Sendable {
                               key.wireBlob.base64EncodedString()]
                 lines.append(fields.joined(separator: "\t"))
             }
+        }
+        for record in legacy.values.sorted(by: { ($0.host, $0.port) < ($1.host, $1.port) })
+        where Self.canWriteKeyLine(host: record.host) && !record.algorithms.isEmpty {
+            lines.append([record.host, Self.legacyLineMarker, String(record.port),
+                          record.algorithms.joined(separator: ",")].joined(separator: "\t"))
         }
         try? (lines.joined(separator: "\n") + "\n").write(to: fileURL, atomically: true, encoding: .utf8)
     }

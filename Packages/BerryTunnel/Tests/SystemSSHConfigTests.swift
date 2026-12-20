@@ -289,3 +289,82 @@ struct SystemSSHConfigTests {
                 == .pinnedFingerprint(unknownType.fingerprint))
     }
 }
+
+/// Outdated algorithms are added to the block of the server they were
+/// allowed for, after ssh's own defaults, and nowhere else.
+extension SystemSSHConfigTests {
+    private func list(_ options: [String: [String]], _ name: String) throws -> [String] {
+        try #require(options[name]?.first).split(separator: ",").map(String.init)
+    }
+
+    @Test func withoutAllowedAlgorithmsTheListsAreSshsDefaults() throws {
+        let plain = try parsed(config(jumps: [jump()]))
+        let defaults = try parsed(SystemSSHConfig(
+            host: "x", port: 22, username: "x", target: SSHForwardTarget(host: "x", port: 1),
+            forwardSocketPath: "/tmp/bs-test/f", keepAlive: SSHKeepAlive(interval: .seconds(15), maxMissed: 3),
+            hostKeyCheck: .firstUse, agentSocketPath: "/tmp/bs-test/a", publicKeyPath: "/tmp/bs-test/id.pub",
+            knownHostsPath: "/tmp/bs-test/known_hosts"))
+        for name in ["kexalgorithms", "hostkeyalgorithms", "ciphers"] {
+            #expect(try list(plain, name) == list(defaults, name))
+            #expect(!(try list(plain, name)).contains { SSHLegacyAlgorithm.family(of: $0) != nil })
+        }
+        #expect(plain["loglevel"] == ["ERROR"])
+    }
+
+    /// `+` appends to ssh's default list, so every default algorithm is
+    /// still preferred and the outdated one is chosen only when the server
+    /// offers nothing else (`ssh -G` of OpenSSH 10.6p1).
+    @Test func allowedAlgorithmsComeLastInTheirServersBlockOnly() throws {
+        var allowed = jump(port: 2200)
+        allowed.legacyAlgorithms = ["diffie-hellman-group14-sha1", "ssh-rsa", "aes128-cbc"]
+        let route = config(jumps: [jump(), allowed])
+        let defaults = try parsed(route, alias: "hop0")
+        let second = try parsed(route, alias: "hop1")
+        for (name, algorithm) in [
+            ("kexalgorithms", "diffie-hellman-group14-sha1"), ("hostkeyalgorithms", "ssh-rsa"), ("ciphers", "aes128-cbc"),
+        ] {
+            #expect(try list(second, name) == list(defaults, name) + [algorithm])
+        }
+        let last = try parsed(route)
+        for name in ["kexalgorithms", "hostkeyalgorithms", "ciphers"] {
+            #expect(try list(last, name) == list(defaults, name))
+        }
+    }
+
+    @Test func onlyTheNeededFamilyIsChanged() throws {
+        var route = config()
+        route.legacyAlgorithms = ["diffie-hellman-group1-sha1"]
+        let options = try parsed(route)
+        let defaults = try parsed(config())
+        #expect(try list(options, "kexalgorithms").last == "diffie-hellman-group1-sha1")
+        #expect(try list(options, "hostkeyalgorithms") == list(defaults, "hostkeyalgorithms"))
+        #expect(try list(options, "ciphers") == list(defaults, "ciphers"))
+        // The pin and its strict check are unchanged.
+        #expect(options["hostkeyalias"] == ["hop0"])
+    }
+
+    @Test(arguments: ["ssh-dss", "curve25519-sha256", "aes128-cbc Host", "+aes128-cbc", ""])
+    func anAlgorithmOutsideTheOutdatedListIsRefused(name: String) {
+        var route = config()
+        route.legacyAlgorithms = [name]
+        #expect(throws: DriverError.self) { try route.render() }
+        var jumped = jump()
+        jumped.legacyAlgorithms = [name]
+        #expect(throws: DriverError.self) { try config(jumps: [jumped]).render() }
+    }
+
+    /// The run that finds out why a server could not be reached logs at
+    /// INFO for that server only: ssh prints a failed negotiation at INFO,
+    /// and so is a server's banner, which the other servers' blocks keep
+    /// out of what is read.
+    @Test func theServerBeingDiagnosedAloneLogsAtInfo() throws {
+        var route = config(jumps: [jump(), jump(port: 2200)])
+        route.diagnosedServer = 1
+        #expect(try parsed(route, alias: "hop0")["loglevel"] == ["ERROR"])
+        #expect(try parsed(route, alias: "hop1")["loglevel"] == ["INFO"])
+        #expect(try parsed(route)["loglevel"] == ["ERROR"])
+        route.diagnosedServer = 2
+        #expect(try parsed(route, alias: "hop1")["loglevel"] == ["ERROR"])
+        #expect(try parsed(route)["loglevel"] == ["INFO"])
+    }
+}

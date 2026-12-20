@@ -583,7 +583,7 @@ public struct MCPPartitionQueryService: Sendable {
             return MCPPartitionQueryError.resultTooLarge
         case let error as DriverError:
             switch error {
-            case .connectionFailed, .connectionLost, .notConnected, .sshHostKeyChanged:
+            case .connectionFailed, .connectionLost, .notConnected, .sshHostKeyChanged, .sshLegacyAlgorithmsRequired:
                 return MCPPartitionQueryError.connectionFailed
             case .queryFailed(let message, _) where wasRead:
                 return classified(message)

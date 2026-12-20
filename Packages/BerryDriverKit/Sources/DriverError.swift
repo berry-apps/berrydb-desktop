@@ -33,6 +33,12 @@ public enum DriverError: Error, Sendable {
  /// first use — a possible man-in-the-middle. The
     /// connection is refused; the UI offers to trust the new key explicitly.
     case sshHostKeyChanged(host: String, port: Int, stored: String, presented: String)
+    /// The SSH server at `host:port` shares no algorithm of a family with
+    /// the system ssh except outdated ones, which ssh no longer offers by
+    /// default, and none is allowed for it yet. `algorithms` are the ones
+    /// it needs that ssh supports. The connection is refused; the UI asks
+    /// whether to allow them for this server only.
+    case sshLegacyAlgorithmsRequired(host: String, port: Int, algorithms: [String])
     /// A connection could not run a statement under a read-only mode the
     /// server enforces, so the statement did not run. The payload is the
     /// server's or the driver's own reason.
@@ -60,6 +66,11 @@ extension DriverError: LocalizedError {
         case .sshHostKeyChanged(let host, let port, _, _):
             return String(
                 localized: "The SSH host key for \(host):\(port) has changed. This could be a man-in-the-middle attack. The connection was refused.",
+                bundle: driverKitModuleBundle
+            )
+        case .sshLegacyAlgorithmsRequired(let host, let port, let algorithms):
+            return String(
+                localized: "The SSH server \(host):\(String(port)) only offers an outdated algorithm (\(algorithms.joined(separator: ", "))), which is used only after you allow it for this server.",
                 bundle: driverKitModuleBundle
             )
         case .readOnlyUnavailable(let detail):

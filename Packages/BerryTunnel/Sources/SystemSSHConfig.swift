@@ -48,6 +48,9 @@ struct SystemSSHConfig: Equatable {
         let hostKeyCheck: HostKeyCheck
         let agentSocketPath: String
         let publicKeyPath: String
+        /// The outdated algorithms allowed for this server
+        /// (`KnownHostsStore.legacyAlgorithms`) that this ssh supports.
+        var legacyAlgorithms: [String] = []
     }
 
     /// How ssh checks the server's host key, chosen from what
@@ -111,6 +114,13 @@ struct SystemSSHConfig: Equatable {
     var tcpForwardPort: Int? = nil
     /// The servers before `host`, in the order the route reaches them.
     var jumps: [Jump] = []
+    /// The outdated algorithms allowed for `host` that this ssh supports.
+    var legacyAlgorithms: [String] = []
+    /// The index in the route of the server whose block logs at `INFO`,
+    /// for a run that finds out why ssh could not reach it.
+    /// `SystemSSHEngine.connect` reads only the negotiation failure from
+    /// such a run (`SSHNegotiationFailure`).
+    var diagnosedServer: Int? = nil
 
     /// The host key checks of the route's servers, in order.
     var hostKeyChecks: [HostKeyCheck] { jumps.map(\.hostKeyCheck) + [hostKeyCheck] }
@@ -132,12 +142,13 @@ struct SystemSSHConfig: Equatable {
             blocks.append(try block(
                 index: index, host: jump.host, port: jump.port, username: jump.username,
                 hostKeyCheck: jump.hostKeyCheck, agentSocketPath: jump.agentSocketPath,
-                publicKeyPath: jump.publicKeyPath, interval: interval))
+                publicKeyPath: jump.publicKeyPath, legacyAlgorithms: jump.legacyAlgorithms, interval: interval))
         }
         let tcpForward = tcpForwardPort.map { ["  LocalForward \"127.0.0.1:\($0)\" \(target)"] } ?? []
         blocks.append(try block(
             index: jumps.count, host: host, port: port, username: username, hostKeyCheck: hostKeyCheck,
-            agentSocketPath: agentSocketPath, publicKeyPath: publicKeyPath, interval: interval
+            agentSocketPath: agentSocketPath, publicKeyPath: publicKeyPath, legacyAlgorithms: legacyAlgorithms,
+            interval: interval
         ) + [
             "  ExitOnForwardFailure yes",
             "  StreamLocalBindUnlink yes",
@@ -151,7 +162,7 @@ struct SystemSSHConfig: Equatable {
     /// The `Host` block of the server at `index` of the route.
     private func block(
         index: Int, host: String, port: Int, username: String, hostKeyCheck: HostKeyCheck, agentSocketPath: String,
-        publicKeyPath: String, interval: Int64
+        publicKeyPath: String, legacyAlgorithms: [String], interval: Int64
     ) throws -> [String] {
         // Every server after the first is connected to by `ssh -W` on the
         // server before it, where a zone of this Mac means nothing.
@@ -159,6 +170,7 @@ struct SystemSSHConfig: Equatable {
         let user = try Self.username(username)
         guard (1...65535).contains(port) else { throw Self.refused("the SSH port \(port)") }
         let asks = hostKeyCheck.asks
+        let legacy = try Self.legacyLines(legacyAlgorithms)
         let proxyJump = index > 0 ? ["  ProxyJump \(Self.alias(index - 1))"] : []
         // Marks that the ssh of a jump host signed in, which ssh's errors
         // do not always tell (`SystemSSHError`). ssh runs `LocalCommand`
@@ -185,7 +197,7 @@ struct SystemSSHConfig: Equatable {
             "  Port \(port)",
             "  User \(user)",
             "  HostKeyAlias \(Self.alias(index))",
-        ] + proxyJump + [
+        ] + proxyJump + legacy + [
             // ssh signs in only through the agent the app serves for this
             // server; the public key tells ssh which key to offer.
             "  IdentityAgent \(try Self.socket(agentSocketPath))",
@@ -219,8 +231,31 @@ struct SystemSSHConfig: Equatable {
             "  ConnectTimeout 15",
             // Errors only: a server's banner is printed at INFO and would
             // mix text the server chose into what `SystemSSHError` reads.
-            "  LogLevel ERROR",
+            // A run diagnosing this server logs at INFO, where ssh prints
+            // a failed negotiation; the other blocks keep their servers'
+            // banners out (each ssh of the route reads its own block's
+            // `LogLevel`, observed with OpenSSH 10.6p1).
+            "  LogLevel \(diagnosedServer == index ? "INFO" : "ERROR")",
         ] + marker
+    }
+
+    /// The lines that add `algorithms` to their families' lists. The `+`
+    /// form appends to ssh's default list, so every default algorithm is
+    /// still preferred and an outdated one is used only with a server that
+    /// offers nothing else (`ssh -G` of OpenSSH 10.6p1 lists it last). It
+    /// also leaves the host key pin as it is: an `ssh-rsa` host key is
+    /// checked against the known_hosts line of its alias like any other.
+    static func legacyLines(_ algorithms: [String]) throws -> [String] {
+        var byFamily: [SSHLegacyAlgorithmFamily: [String]] = [:]
+        for name in algorithms {
+            guard let family = SSHLegacyAlgorithm.family(of: name) else {
+                throw refused("the algorithm \(name.debugDescription)")
+            }
+            byFamily[family, default: []].append(name)
+        }
+        return SSHLegacyAlgorithmFamily.allCases.compactMap { family in
+            byFamily[family].map { "  \(family.directive) +\($0.joined(separator: ","))" }
+        }
     }
 
     /// The known_hosts file: one line under its alias for each server whose

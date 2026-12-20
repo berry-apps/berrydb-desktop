@@ -7,9 +7,14 @@ import NIOCore
 import NIOPosix
 
 /// Connects through the `/usr/bin/ssh` that ships with macOS, which signs
-/// in with RSA keys and accepts RSA host keys and older algorithms. It
-/// signs in with a private key of any type the in-house decoder reads, and
-/// never with a password.
+/// in with RSA keys and accepts RSA host keys. It signs in with a private
+/// key of any type the in-house decoder reads, and never with a password.
+///
+/// An outdated algorithm that ssh supports but no longer offers by default
+/// (`SSHLegacyAlgorithmFamily`) is used only for a server it was allowed
+/// for, after that server failed to negotiate without it: the connect
+/// throws `DriverError.sshLegacyAlgorithmsRequired` until the user allows
+/// it, and the algorithm is then added to that server's block alone.
 ///
 /// ssh runs under `berrydb-ssh-supervisor`, a helper in the app bundle that
 /// the app starts in a session of its own: it runs ssh and ends it when the
@@ -84,6 +89,87 @@ struct SystemSSHEngine: SSHTransportEngine {
             }
             keys.append(key)
         }
+        // ssh reports one family a server shares nothing of per failure, so
+        // a server that needs several fails once for each; a family already
+        // added that still fails ends the loop.
+        var added = 0
+        while true {
+            let legacy = Self.supportedLegacyAlgorithms(route)
+            let first: any Error
+            let suspect: Int
+            do {
+                return try await attempt(route: route, keys: keys, target: target, legacy: legacy, diagnosing: nil)
+            } catch let silent as SilentExit {
+                first = silent.error
+                suspect = silent.server
+            }
+            let stderr: String
+            do {
+                return try await attempt(route: route, keys: keys, target: target, legacy: legacy, diagnosing: suspect)
+            } catch let diagnosed as DiagnosedExit {
+                stderr = diagnosed.standardError
+            } catch {
+                throw first
+            }
+            let server = route[suspect]
+            guard let failure = SSHNegotiationFailure.last(in: stderr),
+                  failure.names(serverAt: suspect, port: server.port)
+            else { throw first }
+            let label = SSHRoute.label(index: suspect, count: route.count, hop: server)
+            guard let name = SSHAlgorithmSupport.system().choose(failure.family, offer: failure.offer) else {
+                throw SSHRoute.naming(DriverError.connectionFailed(
+                    "SSH: \(server.host) offers no \(failure.family.failureWords) the ssh of this Mac supports; it "
+                        + "offers \(failure.offer.prefix(8).joined(separator: ", "))"), label: label)
+            }
+            guard !server.knownHosts.legacyAlgorithms(host: server.host, port: server.port).isEmpty else {
+                throw DriverError.sshLegacyAlgorithmsRequired(host: server.host, port: server.port, algorithms: [name])
+            }
+            guard !legacy[suspect].contains(name), added < SSHLegacyAlgorithmFamily.allCases.count else { throw first }
+            tunnelTrace("adding \(name) for \(server.host):\(server.port), whose outdated algorithms are allowed")
+            server.knownHosts.allowLegacyAlgorithms([name], host: server.host, port: server.port)
+            added += 1
+        }
+    }
+
+    /// A connect that failed with ssh printing nothing at `LogLevel ERROR`,
+    /// which is how a failed negotiation ends (`SSHNegotiationFailure`).
+    /// `server` is the server of the route ssh had not signed in to.
+    struct SilentExit: Error {
+        let error: any Error
+        let server: Int
+    }
+
+    /// A diagnosing connect that failed, with ssh's standard error, read for
+    /// nothing but `SSHNegotiationFailure`.
+    struct DiagnosedExit: Error {
+        let standardError: String
+    }
+
+    /// The server of the route ssh had not signed in to when it exited:
+    /// the first jump host whose ssh left no signed-in mark, or the SSH
+    /// host when every jump host's did. The ssh of a server reaches it
+    /// only through the forward of the one before.
+    static func firstNotSignedIn(signedIn: [Bool], count: Int) -> Int {
+        signedIn.prefix(count - 1).firstIndex(of: false) ?? count - 1
+    }
+
+    /// The outdated algorithms allowed for each server of the route that
+    /// this ssh supports. `ssh -Q` runs only when one is allowed.
+    static func supportedLegacyAlgorithms(_ route: [SSHHop]) -> [[String]] {
+        let allowed = route.map { $0.knownHosts.legacyAlgorithms(host: $0.host, port: $0.port) }
+        guard allowed.contains(where: { !$0.isEmpty }) else { return allowed }
+        let support = SSHAlgorithmSupport.system()
+        return allowed.map { $0.filter(support.supports) }
+    }
+
+    /// One run of ssh for the route. `diagnosing`, the index of a server,
+    /// has that server's block log at `INFO`, and a failure then throws
+    /// `DiagnosedExit` instead of the error ssh's output names.
+    private func attempt(
+        route: [SSHHop], keys: [SSHPrivateKey], target: SSHForwardTarget, legacy: [[String]], diagnosing: Int?
+    ) async throws -> any SSHTransport {
+        let jumps = Array(route.dropLast())
+        let hop = route[route.count - 1]
         let checks = route.map { SystemSSHConfig.HostKeyCheck.from($0.knownHosts, host: $0.host, port: $0.port) }
         let directory = try SSHTunnel.makeSocketDirectory(in: socketBase, prefix: "bs-")
         do {
@@ -106,8 +192,10 @@ struct SystemSSHEngine: SSHTransportEngine {
                 jumps: jumps.enumerated().map { index, jump in
                     SystemSSHConfig.Jump(
                         host: jump.host, port: jump.port, username: jump.username, hostKeyCheck: checks[index],
-                        agentSocketPath: SupervisorOptions.agentSocketName(index), publicKeyPath: files.publicKey(at: index))
-                })
+                        agentSocketPath: SupervisorOptions.agentSocketName(index), publicKeyPath: files.publicKey(at: index),
+                        legacyAlgorithms: legacy[index])
+                },
+                legacyAlgorithms: legacy[jumps.count], diagnosedServer: diagnosing)
             try files.write(config.render(), to: files.config)
             try files.write(config.knownHosts, to: files.knownHosts)
             for (index, key) in keys.enumerated() {
@@ -167,6 +255,17 @@ struct SystemSSHEngine: SSHTransportEngine {
                 agent.close()
                 await process.stop()
                 steps?(.supervisorStopped)
+                if case SupervisorProcess.Failure.exited = error {
+                    if diagnosing != nil { throw DiagnosedExit(standardError: process.standardError) }
+                    if process.standardError.allSatisfy(\.isWhitespace) {
+                        let signedIn = jumps.indices.map {
+                            FileManager.default.fileExists(atPath: files.signedIn(alias: SystemSSHConfig.alias($0)))
+                        }
+                        throw SilentExit(
+                            error: Self.connectError(error, process: process, route: route, checks: checks, files: files),
+                            server: Self.firstNotSignedIn(signedIn: signedIn, count: route.count))
+                    }
+                }
                 throw Self.connectError(error, process: process, route: route, checks: checks, files: files)
             }
             let endpoint: SystemSSHTransport.Endpoint = tcpPort.map { .loopback(port: $0) } ?? .socket(files.forwardSocket)

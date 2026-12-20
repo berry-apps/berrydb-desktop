@@ -1,0 +1,183 @@
+import BerryDriverKit
+import Foundation
+import Testing
+
+@testable import BerryTunnel
+
+/// The system SSH engine against sshd of this Mac restricted to outdated
+/// algorithms that the ssh of this Mac supports but does not offer by
+/// default (OpenSSH 10.6p1 on both sides).
+@Suite("System SSH engine with outdated algorithms", .serialized)
+struct SystemSSHLegacyAlgorithmTests {
+    /// SHA-1 key exchange and `ssh-rsa` host key signatures only.
+    static let oldKexAndHostKey = """
+        KexAlgorithms diffie-hellman-group14-sha1
+        HostKeyAlgorithms ssh-rsa
+        """
+
+    private func engine(_ server: LocalSSHServer) -> SystemSSHEngine {
+        SystemSSHEngine(
+            supervisor: SystemSSHEngineTests.supervisor,
+            processLog: SystemSSHProcessLog(
+                fileURL: server.directory.appendingPathComponent("ssh-processes-\(UUID().uuidString)")),
+            readinessTimeout: .seconds(20))
+    }
+
+    private func failure(_ body: () async throws -> Void) async -> (any Error)? {
+        do {
+            try await body()
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    private func open(
+        _ jumps: [LocalSSHServer] = [], to server: LocalSSHServer, target: CountingTarget, store: KnownHostsStore,
+        engine: (any SSHTransportEngine)? = nil
+    ) async throws {
+        let tunnel = try await SSHTunnel.open(
+            jumps: try jumps.map { try $0.hop(knownHosts: store) }, hop: try server.hop(knownHosts: store),
+            targetHost: "127.0.0.1", targetPort: target.port, engine: engine ?? self.engine(jumps.first ?? server))
+        do {
+            #expect(try await readGreeting(port: tunnel.localPort) == "target")
+            await tunnel.close()
+        } catch {
+            await tunnel.close()
+            throw error
+        }
+    }
+
+    @Test func refusedWithoutConsentAndConnectedAfterIt() async throws {
+        let server = try LocalSSHServer(extraConfig: Self.oldKexAndHostKey + "\nCiphers aes128-cbc")
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+
+        let refused = await failure { try await open(to: server, target: target, store: store) }
+        guard case DriverError.sshLegacyAlgorithmsRequired(let host, let port, let algorithms)? = refused else {
+            Issue.record("expected the outdated algorithm to be asked about, got \(String(describing: refused))")
+            return
+        }
+        // ssh checks the key exchange first (`kex_choose_conf()` in kex.c).
+        #expect(host == "127.0.0.1" && port == server.port)
+        #expect(algorithms == ["diffie-hellman-group14-sha1"])
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port).isEmpty)
+        #expect(store.storedFingerprint(host: "127.0.0.1", port: server.port) == nil)
+        #expect(target.connections == 0)
+
+        // Allowed once; the host key and cipher families the server also
+        // needs are added under the same consent.
+        store.allowLegacyAlgorithms(algorithms, host: host, port: port)
+        try await open(to: server, target: target, store: store)
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port)
+            == ["diffie-hellman-group14-sha1", "ssh-rsa", "aes128-cbc"])
+        #expect(store.storedFingerprint(host: "127.0.0.1", port: server.port) == server.hostKeyFingerprint)
+        #expect(store.storedKey(host: "127.0.0.1", port: server.port)?.algorithm == "ssh-rsa")
+
+        // The pinned RSA key is now checked strictly without asking.
+        try await open(to: server, target: target, store: store)
+        #expect(target.connections == 2)
+
+        store.revokeLegacyAlgorithms(host: "127.0.0.1", port: server.port)
+        let again = await failure { try await open(to: server, target: target, store: store) }
+        guard case DriverError.sshLegacyAlgorithmsRequired? = again else {
+            Issue.record("expected a revoked consent to ask again, got \(String(describing: again))")
+            return
+        }
+    }
+
+    /// Allowing `ssh-rsa` changes nothing about the pin: another RSA key on
+    /// the same server is still refused as a changed key.
+    @Test func aChangedHostKeyIsStillRefused() async throws {
+        let server = try LocalSSHServer(extraConfig: Self.oldKexAndHostKey)
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+        let other = try LocalSSHServer()
+        let otherKey = try #require(SSHHostPublicKey(wireBlob: try Data(contentsOf: other.directory
+            .appendingPathComponent("host_rsa.pub")).openSSHBlob()))
+        #expect(store.evaluate(host: "127.0.0.1", port: server.port, key: otherKey) == .recordedFirstUse)
+        store.allowLegacyAlgorithms(["diffie-hellman-group14-sha1", "ssh-rsa"], host: "127.0.0.1", port: server.port)
+
+        let refused = await failure { try await open(to: server, target: target, store: store) }
+        guard case DriverError.sshHostKeyChanged(_, let port, let stored, let presented)? = refused else {
+            Issue.record("expected a changed host key, got \(String(describing: refused))")
+            return
+        }
+        #expect(port == server.port && stored == other.hostKeyFingerprint && presented == server.hostKeyFingerprint)
+        #expect(target.connections == 0)
+        #expect(store.storedFingerprint(host: "127.0.0.1", port: server.port) == other.hostKeyFingerprint)
+    }
+
+    /// The server behind a jump host needs the outdated algorithms; the jump
+    /// host does not, and is left as it is.
+    @Test func theServerBehindAJumpHostIsAskedAboutByItsOwnAddress() async throws {
+        let jump = try LocalSSHServer()
+        let server = try LocalSSHServer(extraConfig: Self.oldKexAndHostKey)
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+
+        let refused = await failure { try await open([jump], to: server, target: target, store: store) }
+        guard case DriverError.sshLegacyAlgorithmsRequired(let host, let port, let algorithms)? = refused else {
+            Issue.record("expected the outdated algorithm to be asked about, got \(String(describing: refused))")
+            return
+        }
+        #expect(host == "127.0.0.1" && port == server.port && algorithms == ["diffie-hellman-group14-sha1"])
+
+        store.allowLegacyAlgorithms(algorithms, host: host, port: port)
+        try await open([jump], to: server, target: target, store: store)
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: jump.port).isEmpty)
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port)
+            == ["diffie-hellman-group14-sha1", "ssh-rsa"])
+        #expect(target.connections == 1)
+    }
+
+    @Test func aJumpHostThatNeedsThemIsAskedAbout() async throws {
+        let jump = try LocalSSHServer(extraConfig: Self.oldKexAndHostKey)
+        let server = try LocalSSHServer()
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+
+        let refused = await failure { try await open([jump], to: server, target: target, store: store) }
+        guard case DriverError.sshLegacyAlgorithmsRequired(let host, let port, _)? = refused else {
+            Issue.record("expected the outdated algorithm to be asked about, got \(String(describing: refused))")
+            return
+        }
+        #expect(host == "127.0.0.1" && port == jump.port)
+
+        store.allowLegacyAlgorithms(["diffie-hellman-group14-sha1"], host: host, port: port)
+        try await open([jump], to: server, target: target, store: store)
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port).isEmpty)
+        #expect(target.connections == 1)
+    }
+
+    /// A key SwiftNIO SSH signs with goes to the system ssh when the server
+    /// shares no algorithm with SwiftNIO SSH, and the question comes from
+    /// there.
+    @Test func theInProcessEngineHandsTheServerToTheSystemSsh() async throws {
+        let server = try LocalSSHServer(extraConfig: Self.oldKexAndHostKey)
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+        guard case .decoded(let key) = try SSHPrivateKey.prepare(
+            fileContents: try OpenSSHKeyFixtures.unencrypted("ed25519"), passphrase: nil)
+        else { throw SSHKeyError.malformed }
+        let hop = try server.hop(credential: .privateKey(key), knownHosts: store)
+        let engine = NIOSSHEngine(fallback: engine(server))
+
+        let refused = await failure {
+            _ = try await SSHTunnel.open(hop: hop, targetHost: "127.0.0.1", targetPort: target.port, engine: engine)
+        }
+        guard case DriverError.sshLegacyAlgorithmsRequired(_, let port, _)? = refused else {
+            Issue.record("expected the outdated algorithm to be asked about, got \(String(describing: refused))")
+            return
+        }
+        #expect(port == server.port)
+    }
+}
+
+extension Data {
+    /// The key blob of an OpenSSH public key file's contents.
+    fileprivate func openSSHBlob() throws -> Data {
+        let fields = String(decoding: self, as: UTF8.self).split(separator: " ")
+        return try #require(fields.count >= 2 ? Data(base64Encoded: String(fields[1])) : nil)
+    }
+}
