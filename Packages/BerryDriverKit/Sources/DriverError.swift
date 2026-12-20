@@ -35,7 +35,8 @@ public enum DriverError: Error, Sendable {
     case sshHostKeyChanged(host: String, port: Int, stored: String, presented: String)
     /// The SSH server at `host:port` shares no algorithm of a family with
     /// the system ssh except outdated ones, which ssh no longer offers by
-    /// default, and the one it needs is not allowed for it yet.
+    /// default, or accepts an RSA key only with a SHA-1 `ssh-rsa`
+    /// signature, and the one it needs is not allowed for it yet.
     /// `algorithms` holds that one, which ssh supports. The connection is
     /// refused; the UI asks whether to allow it for this server only. A
     /// server that needs outdated algorithms of several families is asked
@@ -45,6 +46,14 @@ public enum DriverError: Error, Sendable {
     /// server enforces, so the statement did not run. The payload is the
     /// server's or the driver's own reason.
     case readOnlyUnavailable(String)
+}
+
+extension DriverError {
+    /// The name `sshLegacyAlgorithmsRequired` and the store give signing in
+    /// with an RSA key by a SHA-1 `ssh-rsa` signature (RFC 4253 section
+    /// 6.6). `ssh-rsa` alone already names the host key algorithm, and
+    /// allowing one does not allow the other.
+    public static let sshSHA1SignInAlgorithm = "ssh-rsa sign-in"
 }
 
 extension DriverError: LocalizedError {
@@ -68,6 +77,12 @@ extension DriverError: LocalizedError {
         case .sshHostKeyChanged(let host, let port, _, _):
             return String(
                 localized: "The SSH host key for \(host):\(port) has changed. This could be a man-in-the-middle attack. The connection was refused.",
+                bundle: driverKitModuleBundle
+            )
+        case .sshLegacyAlgorithmsRequired(let host, let port, let algorithms)
+            where algorithms == [Self.sshSHA1SignInAlgorithm]:
+            return String(
+                localized: "The SSH server \(host):\(String(port)) accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, so an RSA key signs in to it only after you allow them for this server.",
                 bundle: driverKitModuleBundle
             )
         case .sshLegacyAlgorithmsRequired(let host, let port, let algorithms):

@@ -114,7 +114,84 @@ struct SSHLegacyAlgorithmTests {
         #expect(support.supports("diffie-hellman-group14-sha1"))
         #expect(support.supports("ssh-rsa"))
         #expect(support.supports("aes128-cbc"))
+        #expect(support.supports(SSHLegacyAlgorithm.rsaSHA1SignIn))
         #expect(!support.supports("ssh-dss"))
+    }
+
+    /// The sign-in signature is asked about under a name of its own, so a
+    /// consent to the `ssh-rsa` host key does not cover it; ssh is given
+    /// `ssh-rsa`, which `ssh -Q sig` lists.
+    @Test func theSHA1SignInIsAFamilyOfItsOwn() throws {
+        #expect(SSHLegacyAlgorithm.family(of: SSHLegacyAlgorithm.rsaSHA1SignIn) == .signIn)
+        #expect(SSHLegacyAlgorithmFamily.signIn.sshName(SSHLegacyAlgorithm.rsaSHA1SignIn) == "ssh-rsa")
+        #expect(SSHLegacyAlgorithmFamily.signIn.failureWords == nil)
+        let support = SSHAlgorithmSupport(lists: [.hostKey: ["ssh-rsa"], .signIn: ["rsa-sha2-256"]])
+        #expect(support.supports("ssh-rsa"))
+        #expect(!support.supports(SSHLegacyAlgorithm.rsaSHA1SignIn))
+        #expect(try SystemSSHConfig.legacyLines(["ssh-rsa", SSHLegacyAlgorithm.rsaSHA1SignIn])
+            == ["  HostKeyAlgorithms +ssh-rsa", "  PubkeyAcceptedAlgorithms +ssh-rsa"])
+    }
+
+    /// What ssh 10.6p1 printed at `LogLevel DEBUG` against sshd 10.6p1
+    /// restricted with `PubkeyAcceptedAlgorithms ssh-rsa`, the lines around
+    /// the skipped key.
+    static let skippedKey = """
+        debug1: SSH2_MSG_EXT_INFO received\r
+        debug1: kex_ext_info_client_parse: server-sig-algs=<ssh-rsa>\r
+        debug1: kex_ext_info_check_ver: publickey-hostbound@openssh.com=<0>\r
+        debug1: SSH2_MSG_SERVICE_ACCEPT received\r
+        debug1: SSH2_MSG_EXT_INFO received\r
+        debug1: kex_ext_info_client_parse: server-sig-algs=<ssh-rsa>\r
+        debug1: Authentications that can continue: publickey\r
+        debug1: Next authentication method: publickey\r
+        debug1: Skipping ssh-rsa key /tmp/bs-x/id0.pub - corresponding algorithm not supported by server\r
+        debug1: No more authentication methods to try.\r
+        berry@127.0.0.1: Permission denied (publickey).\r
+        """
+
+    /// What ssh 10.6p1 printed at `LogLevel DEBUG` against sshd 6.6.1p1 of
+    /// the ubuntu:14.04 image, which sends no `server-sig-algs`, the lines
+    /// around the refused key (`send_pubkey_test()` in sshconnect2.c).
+    static let noServerSigAlgs = """
+        debug1: Authentications that can continue: publickey\r
+        debug1: Next authentication method: publickey\r
+        debug1: Offering public key: /tmp/bs-x/id0.pub RSA SHA256:abc explicit\r
+        debug1: send_pubkey_test: no mutual signature algorithm\r
+        debug1: No more authentication methods to try.\r
+        root@127.0.0.1: Permission denied (publickey).\r
+        """
+
+    @Test func aKeySkippedForSHA1OnlyIsReadFromEitherServer() {
+        #expect(SSHSignInFailure.needsSHA1(stderr: Self.skippedKey, publicKeyPath: "/tmp/bs-x/id0.pub"))
+        #expect(SSHSignInFailure.needsSHA1(stderr: Self.noServerSigAlgs, publicKeyPath: "/tmp/bs-x/id0.pub"))
+    }
+
+    @Test func anyOtherRefusalIsNotReadAsOne() {
+        let path = "/tmp/bs-x/id0.pub"
+        // Another key's line.
+        #expect(!SSHSignInFailure.needsSHA1(stderr: Self.skippedKey, publicKeyPath: "/tmp/bs-x/id1.pub"))
+        // A server that accepts no RSA signature: SHA-1 would not help.
+        #expect(!SSHSignInFailure.needsSHA1(
+            stderr: Self.skippedKey.replacingOccurrences(of: "<ssh-rsa>", with: "<ssh-ed25519>"), publicKeyPath: path))
+        // A server that lists SHA-2: the key was skipped for another reason.
+        #expect(!SSHSignInFailure.needsSHA1(
+            stderr: Self.skippedKey.replacingOccurrences(of: "<ssh-rsa>", with: "<ssh-rsa,rsa-sha2-256>"),
+            publicKeyPath: path))
+        // A server that sent `server-sig-algs` cannot cause the line of one
+        // that sent none.
+        #expect(!SSHSignInFailure.needsSHA1(
+            stderr: "debug1: kex_ext_info_client_parse: server-sig-algs=<ssh-ed25519>\n" + Self.noServerSigAlgs,
+            publicKeyPath: path))
+        // Part of a line, as a banner could print it, is not the line.
+        #expect(!SSHSignInFailure.needsSHA1(
+            stderr: "Welcome. debug1: send_pubkey_test: no mutual signature algorithm\n", publicKeyPath: path))
+        // A key the server does not authorize.
+        #expect(!SSHSignInFailure.needsSHA1(stderr: """
+            debug1: kex_ext_info_client_parse: server-sig-algs=<ssh-ed25519,rsa-sha2-256,rsa-sha2-512>
+            debug1: Offering public key: /tmp/bs-x/id0.pub RSA SHA256:abc agent
+            debug1: Authentications that can continue: publickey
+            berry@127.0.0.1: Permission denied (publickey).
+            """, publicKeyPath: path))
     }
 
     @Test func eachAlgorithmBelongsToOneFamily() {
@@ -134,5 +211,57 @@ struct SSHLegacyAlgorithmTests {
         #expect(SystemSSHEngine.firstNotSignedIn(signedIn: [true], count: 2) == 1)
         #expect(SystemSSHEngine.firstNotSignedIn(signedIn: [true, false], count: 3) == 1)
         #expect(SystemSSHEngine.firstNotSignedIn(signedIn: [true, true], count: 3) == 2)
+    }
+
+    /// A diagnosing run that throws keeps a cancel and a changed host key,
+    /// and leaves any other error to the first failure.
+    @Test func aDiagnosisKeepsACancelAndAChangedHostKeyOnly() {
+        let first = DriverError.connectionFailed("SSH: ssh exited with status 255")
+        let changed = DriverError.sshHostKeyChanged(host: "10.0.0.1", port: 22, stored: "SHA256:a", presented: "SHA256:b")
+        // DriverError is not Equatable; its reflection names the case and
+        // every associated value.
+        func ends(_ error: any Error, as expected: DriverError) -> Bool {
+            String(reflecting: SystemSSHEngine.diagnosisError(error, first: first)) == String(reflecting: expected)
+        }
+        #expect(SystemSSHEngine.diagnosisError(CancellationError(), first: first) is CancellationError)
+        #expect(ends(changed, as: changed))
+        #expect(ends(DriverError.connectionFailed("other"), as: first))
+        #expect(ends(SSHKeyError.malformed, as: first))
+    }
+
+    /// Whether the agent signs in with SHA-1 `ssh-rsa` for each server of
+    /// a route whose outdated algorithms are `legacy`, in route order.
+    private func sha1SignIn(_ legacy: [[String]]) throws -> [Bool] {
+        guard case .privateKey(let key) = try LocalSSHServer.fixtureRSAKey() else { throw SSHKeyError.malformed }
+        let store = makeIsolatedKnownHosts()
+        let route = legacy.indices.map { index in
+            SSHHop(host: "10.0.0.\(index + 1)", port: 22, username: "user\(index)", credential: .privateKey(key),
+                   knownHosts: store)
+        }
+        let hops = SystemSSHEngine.agentHops(
+            route: route, keys: route.map { _ in key }, legacy: legacy,
+            checks: route.map { SystemSSHConfig.HostKeyCheck.from(store, host: $0.host, port: $0.port) },
+            files: SystemSSHFiles(directory: "/nonexistent"))
+        #expect(hops.map(\.username) == route.map(\.username))
+        return hops.map(\.allowsSHA1SignIn)
+    }
+
+    /// The agent signs with SHA-1 for a server only once SHA-1 sign-in was
+    /// allowed for it, and for no other server of the route.
+    @Test func theAgentSignsWithSHA1OnlyForAServerAllowedSHA1SignIn() throws {
+        let sha1 = SSHLegacyAlgorithm.rsaSHA1SignIn
+        #expect(try sha1SignIn([[sha1]]) == [true])
+        #expect(try sha1SignIn([[]]) == [false])
+        #expect(try sha1SignIn([[sha1], []]) == [true, false])
+        #expect(try sha1SignIn([[], [sha1]]) == [false, true])
+        #expect(try sha1SignIn([[], [sha1], []]) == [false, true, false])
+    }
+
+    /// Allowing the `ssh-rsa` host key algorithm, or any other outdated
+    /// algorithm, allows no SHA-1 signature from the key.
+    @Test func anotherOutdatedAlgorithmAllowsNoSHA1SignIn() throws {
+        #expect(try sha1SignIn([["ssh-rsa"]]) == [false])
+        #expect(try sha1SignIn([["diffie-hellman-group14-sha1", "ssh-rsa", "aes128-cbc"]]) == [false])
+        #expect(try sha1SignIn([["ssh-rsa"], [SSHLegacyAlgorithm.rsaSHA1SignIn, "ssh-rsa"]]) == [false, true])
     }
 }

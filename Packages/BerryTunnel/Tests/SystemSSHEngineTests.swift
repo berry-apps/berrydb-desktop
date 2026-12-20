@@ -321,15 +321,6 @@ struct SystemSSHEngineTests {
         #expect(log.entries().isEmpty)
     }
 
-    /// A server older than OpenSSH 7.2 knows only SHA-1 RSA signatures and
-    /// sends no `server-sig-algs`; this sshd accepts nothing else.
-    @Test func anRSAKeySignsInToAServerThatAcceptsOnlySHA1Signatures() async throws {
-        let server = try LocalSSHServer(extraConfig: "PubkeyAcceptedAlgorithms ssh-rsa")
-        #expect(
-            try await greeting(server, knownHosts: makeIsolatedKnownHosts(), log: makeLog(server))
-                .hasPrefix("SSH-2.0-OpenSSH"))
-    }
-
     /// Checking that ssh is ready must not open a connection to the
     /// target: a database logs one that closes without data as an error,
     /// and MySQL counts it toward `max_connect_errors`.

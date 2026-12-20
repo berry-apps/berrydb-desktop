@@ -20,7 +20,7 @@ struct SystemSSHLegacyAlgorithmTests {
             supervisor: SystemSSHEngineTests.supervisor,
             processLog: SystemSSHProcessLog(
                 fileURL: server.directory.appendingPathComponent("ssh-processes-\(UUID().uuidString)")),
-            readinessTimeout: .seconds(20))
+            readinessTimeout: .seconds(20), signInDiagnoses: SSHSignInDiagnoses())
     }
 
     private func failure(_ body: () async throws -> Void) async -> (any Error)? {
@@ -263,6 +263,288 @@ struct SystemSSHLegacyAlgorithmTests {
         #expect(target.connections == 1)
     }
 
+    /// Accepts only SHA-1 `ssh-rsa` signatures, as a server older than
+    /// OpenSSH 7.2 does. This sshd lists only `ssh-rsa` in `server-sig-algs`
+    /// (observed with `ssh -v` of OpenSSH 10.6p1), where such a server sends
+    /// none; with either, ssh signs with an RSA key only when `ssh-rsa` is
+    /// in its `PubkeyAcceptedAlgorithms`.
+    static let sha1SignaturesOnly = "PubkeyAcceptedAlgorithms ssh-rsa"
+    static let sha1SignIn = "ssh-rsa sign-in"
+
+    @Test func anRSAKeyAsksBeforeSigningInWithSHA1AndAsksAgainAfterARevoke() async throws {
+        let server = try LocalSSHServer(extraConfig: Self.sha1SignaturesOnly)
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+
+        let asked = await question(port: server.port) { try await open(to: server, target: target, store: store) }
+        #expect(asked == [Self.sha1SignIn])
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port).isEmpty)
+        #expect(target.connections == 0)
+
+        store.allowLegacyAlgorithms(try #require(asked), host: "127.0.0.1", port: server.port)
+        try await open(to: server, target: target, store: store)
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port) == [Self.sha1SignIn])
+        #expect(target.connections == 1)
+
+        store.revokeLegacyAlgorithms(host: "127.0.0.1", port: server.port)
+        let again = await question(port: server.port) { try await open(to: server, target: target, store: store) }
+        #expect(again == [Self.sha1SignIn])
+        #expect(target.connections == 1)
+    }
+
+    /// Allowing the `ssh-rsa` host key does not allow SHA-1 sign-in: each
+    /// is its own question.
+    @Test func anRSAHostKeyConsentDoesNotCoverSHA1SignIn() async throws {
+        let server = try LocalSSHServer(extraConfig: "HostKeyAlgorithms ssh-rsa\n" + Self.sha1SignaturesOnly)
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+
+        let hostKey = await question(port: server.port) { try await open(to: server, target: target, store: store) }
+        #expect(hostKey == ["ssh-rsa"])
+        store.allowLegacyAlgorithms(try #require(hostKey), host: "127.0.0.1", port: server.port)
+        let signIn = await question(port: server.port) { try await open(to: server, target: target, store: store) }
+        #expect(signIn == [Self.sha1SignIn])
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port) == ["ssh-rsa"])
+        store.allowLegacyAlgorithms(try #require(signIn), host: "127.0.0.1", port: server.port)
+        try await open(to: server, target: target, store: store)
+        #expect(target.connections == 1)
+    }
+
+    @Test func aJumpHostThatAcceptsOnlySHA1SignaturesIsAskedAboutAlone() async throws {
+        let jump = try LocalSSHServer(extraConfig: Self.sha1SignaturesOnly)
+        let server = try LocalSSHServer()
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+
+        let asked = await question(port: jump.port) {
+            try await open([jump], to: server, target: target, store: store)
+        }
+        #expect(asked == [Self.sha1SignIn])
+        store.allowLegacyAlgorithms(try #require(asked), host: "127.0.0.1", port: jump.port)
+        try await open([jump], to: server, target: target, store: store)
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: jump.port) == [Self.sha1SignIn])
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port).isEmpty)
+        #expect(target.connections == 1)
+    }
+
+    @Test func theServerBehindAJumpHostThatAcceptsOnlySHA1SignaturesIsAskedAboutAlone() async throws {
+        let jump = try LocalSSHServer()
+        let server = try LocalSSHServer(extraConfig: Self.sha1SignaturesOnly)
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+
+        let asked = await question(port: server.port) {
+            try await open([jump], to: server, target: target, store: store)
+        }
+        #expect(asked == [Self.sha1SignIn])
+        store.allowLegacyAlgorithms(try #require(asked), host: "127.0.0.1", port: server.port)
+        try await open([jump], to: server, target: target, store: store)
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: jump.port).isEmpty)
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port) == [Self.sha1SignIn])
+        #expect(target.connections == 1)
+    }
+
+    /// SHA-1 cannot help a server that accepts no RSA signature at all: the
+    /// connect fails with ssh's reason. A key the server does not authorize
+    /// is `SystemSSHEngineTests.aKeyTheServerDoesNotAuthorizeFailsWithSSHsReason`.
+    @Test func anRSAKeyTheServerAcceptsNoSignatureOfIsNotAskedAbout() async throws {
+        let server = try LocalSSHServer(extraConfig: "PubkeyAcceptedAlgorithms ssh-ed25519")
+        let store = makeIsolatedKnownHosts()
+        let refused = await failure {
+            try await open(to: server, target: try CountingTarget(), store: store)
+        }
+        guard case DriverError.connectionFailed(let message)? = refused else {
+            Issue.record("expected ssh's own error, got \(String(describing: refused))")
+            return
+        }
+        #expect(message.hasSuffix("Permission denied (publickey)."), "\(message)")
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port).isEmpty)
+    }
+
+    /// A key of another type never signs with `ssh-rsa`, so a refused
+    /// sign-in runs ssh once.
+    @Test func aRefusedEd25519KeyRunsSshOnce() async throws {
+        let server = try LocalSSHServer(extraConfig: "PubkeyAcceptedAlgorithms rsa-sha2-512")
+        guard case .decoded(let key) = try SSHPrivateKey.prepare(
+            fileContents: try OpenSSHKeyFixtures.unencrypted("ed25519"), passphrase: nil)
+        else { throw SSHKeyError.malformed }
+        let steps = ConnectSteps()
+        var engine = engine(server)
+        engine.steps = steps.record
+        let refused = await failure {
+            _ = try await engine.connect(
+                through: [], to: try server.hop(credential: .privateKey(key), knownHosts: makeIsolatedKnownHosts()),
+                forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+        }
+        guard case DriverError.connectionFailed? = refused else {
+            Issue.record("expected ssh's own error, got \(String(describing: refused))")
+            return
+        }
+        #expect(steps.all.filter { $0 == .supervisorStopped }.count == 1)
+    }
+
+    /// A server whose refusal of an RSA key a second run showed has nothing
+    /// to do with SHA-1 is not run against twice again while the app runs:
+    /// each later refused connect costs the server one failed sign-in.
+    @Test func aServerFoundToNeedNoSHA1SignInIsNotDiagnosedAgain() async throws {
+        let server = try LocalSSHServer(extraConfig: "PubkeyAcceptedAlgorithms ssh-ed25519")
+        let hop = try server.hop(knownHosts: makeIsolatedKnownHosts())
+        let steps = ConnectSteps()
+        var engine = engine(server)
+        engine.steps = steps.record
+        let runs = { steps.all.filter { $0 == .supervisorStopped }.count }
+        for expected in [2, 3, 4] {
+            let refused = await failure {
+                _ = try await engine.connect(
+                    through: [], to: hop, forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+            }
+            guard case DriverError.connectionFailed(let message)? = refused else {
+                Issue.record("expected ssh's own error, got \(String(describing: refused))")
+                return
+            }
+            #expect(message.hasSuffix("Permission denied (publickey)."), "\(message)")
+            #expect(runs() == expected)
+        }
+
+        // Another engine of the app shares what was found out.
+        var again = self.engine(server)
+        again.signInDiagnoses = engine.signInDiagnoses
+        again.steps = steps.record
+        _ = await failure {
+            _ = try await again.connect(
+                through: [], to: hop, forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+        }
+        #expect(runs() == 5)
+    }
+
+    /// A second run that ends before the server refuses the key shows
+    /// nothing about SHA-1, so the next refused connect runs twice again.
+    @Test func aDiagnosisThatEndsBeforeTheRefusalIsNotRemembered() async throws {
+        let server = try LocalSSHServer(extraConfig: "PubkeyAcceptedAlgorithms ssh-ed25519")
+        let other = try LocalSSHServer()
+        let store = makeIsolatedKnownHosts()
+        store.trust(host: "127.0.0.1", port: server.port, fingerprint: server.hostKeyFingerprint)
+        let port = server.port
+        let otherFingerprint = other.hostKeyFingerprint
+        let steps = ConnectSteps()
+        var engine = engine(server)
+        engine.steps = { step in
+            steps.record(step)
+            // The second run meets a pin that is not the server's key.
+            if step == .supervisorStopped, steps.all.filter({ $0 == .supervisorStopped }).count == 1 {
+                store.trust(host: "127.0.0.1", port: port, fingerprint: otherFingerprint)
+            }
+        }
+        let hop = try server.hop(knownHosts: store)
+        _ = await failure {
+            _ = try await engine.connect(
+                through: [], to: hop, forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+        }
+        #expect(steps.all.filter { $0 == .supervisorStopped }.count == 2)
+
+        store.trust(host: "127.0.0.1", port: server.port, fingerprint: server.hostKeyFingerprint)
+        _ = await failure {
+            _ = try await engine.connect(
+                through: [], to: hop, forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+        }
+        #expect(steps.all.filter { $0 == .supervisorStopped }.count == 4)
+    }
+
+    /// What is found out about a server holds for the route that reached
+    /// it: the same address behind a jump host may be another machine.
+    @Test func aServerFoundToNeedNoSHA1SignInIsRememberedForItsRoute() throws {
+        let store = makeIsolatedKnownHosts()
+        let credential = try LocalSSHServer.fixtureRSAKey()
+        func hop(_ host: String, _ port: Int) -> SSHHop {
+            SSHHop(host: host, port: port, username: "berry", credential: credential, knownHosts: store, keepAlive: .standard)
+        }
+        let diagnoses = SSHSignInDiagnoses()
+        let edge = hop("edge.example", 22), inner = hop("10.0.0.2", 22)
+        diagnoses.recordNoSHA1Need(route: [edge, inner], server: 1)
+        #expect(diagnoses.needsNoSHA1(route: [edge, inner], server: 1))
+        #expect(diagnoses.needsNoSHA1(route: [edge, inner, hop("db.example", 22)], server: 1))
+        #expect(!diagnoses.needsNoSHA1(route: [inner], server: 0))
+        #expect(!diagnoses.needsNoSHA1(route: [hop("edge.example", 2222), inner], server: 1))
+        #expect(!diagnoses.needsNoSHA1(route: [edge, inner], server: 0))
+        #expect(!SSHSignInDiagnoses().needsNoSHA1(route: [edge, inner], server: 1))
+    }
+
+    /// A connect cancelled while ssh runs a second time to find out which
+    /// algorithm the server failed to negotiate ends as cancelled, not with
+    /// the first run's error.
+    @Test func aConnectCancelledDuringTheNegotiationDiagnosisEndsCancelled() async throws {
+        let server = try LocalSSHServer(extraConfig: Self.oldKexAndHostKey)
+        let hop = try server.hop(knownHosts: makeIsolatedKnownHosts())
+        let pending = PendingTask()
+        var cancelling = engine(server)
+        cancelling.steps = { step in
+            if step == .supervisorStopped { pending.cancel() }
+        }
+        let engine = cancelling
+        let task = Task {
+            _ = try await engine.connect(
+                through: [], to: hop, forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+        }
+        pending.set(task)
+        let error = await failure { try await task.value }
+        #expect(error is CancellationError, "got \(String(describing: error))")
+    }
+
+    /// A connect cancelled while ssh runs a second time to find out why the
+    /// RSA key was refused ends as cancelled, not with the first refusal.
+    @Test func aConnectCancelledDuringTheSignInDiagnosisEndsCancelled() async throws {
+        let server = try LocalSSHServer(extraConfig: "PubkeyAcceptedAlgorithms ssh-ed25519")
+        let hop = try server.hop(knownHosts: makeIsolatedKnownHosts())
+        let pending = PendingTask()
+        var cancelling = engine(server)
+        cancelling.steps = { step in
+            if step == .supervisorStopped { pending.cancel() }
+        }
+        let engine = cancelling
+        let task = Task {
+            _ = try await engine.connect(
+                through: [], to: hop, forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+        }
+        pending.set(task)
+        let error = await failure { try await task.value }
+        #expect(error is CancellationError, "got \(String(describing: error))")
+    }
+
+    /// A host key that changes while ssh runs a second time to find out why
+    /// the RSA key was refused is reported as a changed key. The key is
+    /// authorized only after the first run, so the second signs in; the
+    /// pin changes once it has, before the engine records the key ssh was
+    /// shown.
+    @Test func aHostKeyChangedDuringTheSignInDiagnosisIsReportedAsSuch() async throws {
+        let server = try LocalSSHServer()
+        let other = try LocalSSHServer()
+        let authorized = server.directory.appendingPathComponent("authorized_keys")
+        let keys = try Data(contentsOf: authorized)
+        try Data().write(to: authorized)
+        let store = makeIsolatedKnownHosts()
+        store.trust(host: "127.0.0.1", port: server.port, fingerprint: server.hostKeyFingerprint)
+        let port = server.port
+        let otherFingerprint = other.hostKeyFingerprint
+        var engine = engine(server)
+        engine.steps = { step in
+            switch step {
+            case .supervisorStopped: try? keys.write(to: authorized)
+            case .listening: store.trust(host: "127.0.0.1", port: port, fingerprint: otherFingerprint)
+            default: break
+            }
+        }
+        let refused = await failure {
+            _ = try await engine.connect(
+                through: [], to: try server.hop(knownHosts: store),
+                forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+        }
+        guard case DriverError.sshHostKeyChanged(_, let changed, let stored, let presented)? = refused else {
+            Issue.record("expected a changed host key, got \(String(describing: refused))")
+            return
+        }
+        #expect(changed == server.port && stored == other.hostKeyFingerprint && presented == server.hostKeyFingerprint)
+    }
+
     /// A key SwiftNIO SSH signs with goes to the system ssh when the server
     /// shares no algorithm with SwiftNIO SSH, and the question comes from
     /// there.
@@ -292,5 +574,28 @@ extension Data {
     fileprivate func openSSHBlob() throws -> Data {
         let fields = String(decoding: self, as: UTF8.self).split(separator: " ")
         return try #require(fields.count >= 2 ? Data(base64Encoded: String(fields[1])) : nil)
+    }
+}
+
+/// A task a connect step can cancel once it has been created.
+final class PendingTask: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Void, any Error>?
+    private var cancelled = false
+
+    func set(_ task: Task<Void, any Error>) {
+        let cancel = lock.withLock { () -> Bool in
+            self.task = task
+            return cancelled
+        }
+        if cancel { task.cancel() }
+    }
+
+    func cancel() {
+        let task = lock.withLock { () -> Task<Void, any Error>? in
+            cancelled = true
+            return self.task
+        }
+        task?.cancel()
     }
 }

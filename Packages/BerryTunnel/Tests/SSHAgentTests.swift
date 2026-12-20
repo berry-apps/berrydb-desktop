@@ -369,8 +369,11 @@ struct SSHAgentSessionTests {
 
     var hostBlob: [UInt8] { TestHostKey.ed25519(host).blob }
 
-    func makeSession(user: String = "berry", key: SSHPrivateKey? = nil, trusts: Bool = true) -> SSHAgentSession {
-        SSHAgentSession(hop: SSHAgentHop(username: user, key: key ?? self.key, trustsHostKey: { _ in trusts }))
+    func makeSession(
+        user: String = "berry", key: SSHPrivateKey? = nil, allowsSHA1SignIn: Bool = false, trusts: Bool = true
+    ) -> SSHAgentSession {
+        SSHAgentSession(hop: SSHAgentHop(
+            username: user, key: key ?? self.key, allowsSHA1SignIn: allowsSHA1SignIn, trustsHostKey: { _ in trusts }))
     }
 
     func bind(_ agent: SSHAgentSession) throws -> [UInt8] {
@@ -408,12 +411,33 @@ struct SSHAgentSessionTests {
     @Test(arguments: [(2, "rsa-sha2-256"), (4, "rsa-sha2-512"), (0, "ssh-rsa")])
     func anRSAKeySignsWithTheAlgorithmOfTheFlags(flags: Int, algorithm: String) throws {
         let rsa = try decodedKey("rsa")
-        let agent = makeSession(key: rsa)
+        let agent = makeSession(key: rsa, allowsSHA1SignIn: true)
         #expect(try bind(agent) == [6])
         let data = userauthRequest(session: session, user: "berry", algorithm: algorithm, keyBlob: rsa.publicKeyBlob)
         var reader = Reader(agent.response(to: signRequest(keyBlob: rsa.publicKeyBlob, data: data, flags: flags)))
         #expect(try reader.byte() == 14)
         try expectValidSignature(try reader.string(), of: data, by: rsa, algorithm: algorithm)
+    }
+
+    /// A SHA-1 `ssh-rsa` signature (flags 0) is made only for a server the
+    /// user allowed SHA-1 sign-in for, whatever the ssh configuration says;
+    /// SHA-2 signatures and other key types are not affected.
+    @Test func anRSAKeySignsWithSHA1OnlyForAServerAllowedIt() throws {
+        let rsa = try decodedKey("rsa")
+        func reply(allowed: Bool, flags: Int, algorithm: String) throws -> [UInt8] {
+            let agent = makeSession(key: rsa, allowsSHA1SignIn: allowed)
+            #expect(try bind(agent) == [6])
+            let data = userauthRequest(session: session, user: "berry", algorithm: algorithm, keyBlob: rsa.publicKeyBlob)
+            return agent.response(to: signRequest(keyBlob: rsa.publicKeyBlob, data: data, flags: flags))
+        }
+        #expect(try reply(allowed: false, flags: 0, algorithm: "ssh-rsa") == [5])
+        #expect(try reply(allowed: true, flags: 0, algorithm: "ssh-rsa").first == 14)
+        #expect(try reply(allowed: false, flags: 2, algorithm: "rsa-sha2-256").first == 14)
+        #expect(try reply(allowed: false, flags: 4, algorithm: "rsa-sha2-512").first == 14)
+
+        let agent = makeSession()
+        #expect(try bind(agent) == [6])
+        #expect(agent.response(to: signRequest(keyBlob: key.publicKeyBlob, data: validRequest())).first == 14)
     }
 
     @Test func aSignatureIsRefusedBeforeASessionBind() throws {

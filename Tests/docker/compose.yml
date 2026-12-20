@@ -33,6 +33,11 @@
 #
 #   BERRYDB_TEST_SSH_REKEY=127.0.0.1:22279:berry:
 #
+# and, for the bastion older than OpenSSH 7.2 (profile `ssh`), with the
+# same empty password:
+#
+#   BERRYDB_TEST_SSH_OLD_OPENSSH=127.0.0.1:22289:berry:
+#
 # and, for the newest release of each engine (profile `latest`):
 #
 #   BERRYDB_TEST_POSTGRES19=127.0.0.1:54339:berry:berrypass:berrydb_test
@@ -555,6 +560,31 @@ services:
       retries: 30
     networks:
       - rekey-net
+
+  # An sshd older than OpenSSH 7.2 (6.6.1p1, see ssh-old-openssh/Dockerfile),
+  # which sends no server-sig-algs and accepts an RSA key's sign-in only
+  # with a SHA-1 ssh-rsa signature. It offers the fixed RSA host key of
+  # `ssh-keys`, which it signs only as ssh-rsa, and authorizes the same key
+  # fixtures. The image is built from the official ubuntu:14.04 image and
+  # the official Ubuntu archive; scripts/test-docker.sh passes `--build` to
+  # `up`, so a changed Dockerfile is rebuilt before the service starts. The
+  # healthcheck waits for sshd's greeting.
+  ssh-old-openssh:
+    build: ./ssh-old-openssh
+    profiles: [ssh]
+    ports: ["127.0.0.1:22289:22"]
+    entrypoint: ["sh", "/ssh-old-openssh/start.sh"]
+    volumes:
+      - ./ssh-keys:/fixtures:ro
+      - ../../Packages/BerryTunnel/Tests/Fixtures:/client-keys:ro
+      - ./ssh-old-openssh:/ssh-old-openssh:ro
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/22 && head -c 7 <&3 | grep -qx SSH-2.0"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - berry-test-net
 
   # The newest release of each engine. Same settings as the service of the
   # baseline release above it unless a comment says otherwise; every port is

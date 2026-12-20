@@ -1046,3 +1046,5 @@
 "Revoke" = "Revoke";
 "Revoke the outdated algorithms allowed for %@" = "Revoke the outdated algorithms allowed for %@";
 "These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again." = "These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again.";
+"Allow SHA-1 RSA Sign-In?" = "Allow SHA-1 RSA Sign-In?";
+"This server accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, and allowing them weakens the sign-in to this server only." = "This server accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, and allowing them weakens the sign-in to this server only.";

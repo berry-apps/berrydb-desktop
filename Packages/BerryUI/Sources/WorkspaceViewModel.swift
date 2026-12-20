@@ -1399,11 +1399,22 @@ public final class WorkspaceViewModel {
             self.init(host: host, port: port, algorithms: algorithms)
         }
 
+        /// SHA-1 sign-in is not an algorithm the server offers among others
+        /// but the only RSA signature it accepts, so it is asked about in
+        /// its own words.
+        private var isSHA1SignIn: Bool { algorithms == [DriverError.sshSHA1SignInAlgorithm] }
+
+        public var title: String {
+            isSHA1SignIn ? L("Allow SHA-1 RSA Sign-In?") : L("Allow an Outdated Algorithm?")
+        }
+
         /// The question's text: one sentence on what allowing does, then the
         /// server and the algorithm.
         public var message: String {
-            L("This server only offers an outdated algorithm, and allowing it weakens the connection to this server only.")
-                + "\n\n\(host):\(port)\n" + L("Algorithm:") + " " + algorithms.joined(separator: ", ")
+            let sentence = isSHA1SignIn
+                ? L("This server accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, and allowing them weakens the sign-in to this server only.")
+                : L("This server only offers an outdated algorithm, and allowing it weakens the connection to this server only.")
+            return sentence + "\n\n\(host):\(port)\n" + L("Algorithm:") + " " + algorithms.joined(separator: ", ")
         }
     }
 

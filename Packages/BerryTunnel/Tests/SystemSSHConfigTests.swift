@@ -94,15 +94,23 @@ struct SystemSSHConfigTests {
         #expect(options["permitlocalcommand"] == ["no"] && options["localcommand"] == nil)
     }
 
-    /// The RSA/SHA-2 signatures stay first; SHA-1 `ssh-rsa` comes last,
-    /// for a server that names no `server-sig-algs`.
-    @Test func anRSAKeyCanStillSignWithSHA1AsALastResort() throws {
-        let accepted = try #require(try parsed(config())["pubkeyacceptedalgorithms"]?.first)
-            .split(separator: ",").map(String.init)
-        #expect(accepted.last == "ssh-rsa")
-        let sha512 = try #require(accepted.firstIndex(of: "rsa-sha2-512"))
-        let sha256 = try #require(accepted.firstIndex(of: "rsa-sha2-256"))
-        #expect(sha512 < accepted.count - 1 && sha256 < accepted.count - 1)
+    /// An RSA key signs in with SHA-2 only, unless SHA-1 `ssh-rsa` sign-in
+    /// is allowed for the server: then `ssh-rsa` comes last, in that
+    /// server's block alone, after rsa-sha2-512 and rsa-sha2-256.
+    @Test func anRSAKeySignsWithSHA1OnlyForTheServerItIsAllowedFor() throws {
+        var allowed = jump(port: 2200)
+        allowed.legacyAlgorithms = [SSHLegacyAlgorithm.rsaSHA1SignIn]
+        let route = config(jumps: [jump(), allowed])
+        for alias in ["hop0", "hop2"] {
+            let accepted = try list(parsed(route, alias: alias), "pubkeyacceptedalgorithms")
+            #expect(!accepted.contains("ssh-rsa"), "\(alias)")
+            #expect(accepted.contains("rsa-sha2-512") && accepted.contains("rsa-sha2-256"), "\(alias)")
+        }
+        let defaults = try list(parsed(route, alias: "hop0"), "pubkeyacceptedalgorithms")
+        #expect(try list(parsed(route, alias: "hop1"), "pubkeyacceptedalgorithms") == defaults + ["ssh-rsa"])
+        for name in ["kexalgorithms", "hostkeyalgorithms", "ciphers"] {
+            #expect(try list(parsed(route, alias: "hop1"), name) == list(parsed(route, alias: "hop0"), name))
+        }
     }
 
     /// The engine's sockets, named relative to ssh's working folder, and
@@ -384,6 +392,8 @@ extension SystemSSHConfigTests {
             #expect(try list(plain, name) == list(defaults, name))
             #expect(!(try list(plain, name)).contains { SSHLegacyAlgorithm.family(of: $0) != nil })
         }
+        #expect(try list(plain, "pubkeyacceptedalgorithms") == list(defaults, "pubkeyacceptedalgorithms"))
+        #expect(!(try list(plain, "pubkeyacceptedalgorithms")).contains("ssh-rsa"))
         #expect(plain["loglevel"] == ["ERROR"])
     }
 
@@ -419,7 +429,7 @@ extension SystemSSHConfigTests {
         #expect(options["hostkeyalias"] == ["hop0"])
     }
 
-    @Test(arguments: ["ssh-dss", "curve25519-sha256", "aes128-cbc Host", "+aes128-cbc", ""])
+    @Test(arguments: ["ssh-dss", "curve25519-sha256", "aes128-cbc Host", "+aes128-cbc", "", "ssh-rsa sign-in\nHost *"])
     func anAlgorithmOutsideTheOutdatedListIsRefused(name: String) {
         var route = config()
         route.legacyAlgorithms = [name]
@@ -442,5 +452,16 @@ extension SystemSSHConfigTests {
         route.diagnosedServer = 2
         #expect(try parsed(route, alias: "hop1")["loglevel"] == ["ERROR"])
         #expect(try parsed(route)["loglevel"] == ["INFO"])
+    }
+
+    /// The run that finds out why an RSA key did not sign in logs at
+    /// DEBUG, where ssh prints why it skipped the key, for that server only.
+    @Test func theServerWhoseSignInIsDiagnosedAloneLogsAtDebug() throws {
+        var route = config(jumps: [jump(), jump(port: 2200)])
+        route.diagnosedServer = 1
+        route.diagnosis = .signIn
+        #expect(try parsed(route, alias: "hop0")["loglevel"] == ["ERROR"])
+        #expect(try parsed(route, alias: "hop1")["loglevel"] == ["DEBUG"])
+        #expect(try parsed(route)["loglevel"] == ["ERROR"])
     }
 }

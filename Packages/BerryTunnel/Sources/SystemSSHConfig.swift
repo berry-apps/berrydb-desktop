@@ -127,11 +127,29 @@ struct SystemSSHConfig: Equatable {
     var jumps: [Jump] = []
     /// The outdated algorithms allowed for `host` that this ssh supports.
     var legacyAlgorithms: [String] = []
-    /// The index in the route of the server whose block logs at `INFO`,
-    /// for a run that finds out why ssh could not reach it.
-    /// `SystemSSHEngine.connect` reads only the negotiation failure from
-    /// such a run (`SSHNegotiationFailure`).
+    /// The index in the route of the server whose block logs at the level
+    /// of `diagnosis`, for a run that finds out why ssh could not reach it
+    /// or sign in to it.
     var diagnosedServer: Int? = nil
+    var diagnosis: Diagnosis = .negotiation
+
+    /// What a diagnosing run finds out, and so the `LogLevel` it needs.
+    enum Diagnosis: Equatable {
+        /// Which algorithm a server that shares none of a family with ssh
+        /// offers (`SSHNegotiationFailure`), which ssh prints at `INFO`.
+        case negotiation
+        /// Whether an RSA key was skipped because the server accepts only
+        /// SHA-1 `ssh-rsa` signatures (`SSHSignInFailure`), which ssh
+        /// prints at `DEBUG` (debug1) only.
+        case signIn
+
+        var logLevel: String {
+            switch self {
+            case .negotiation: "INFO"
+            case .signIn: "DEBUG"
+            }
+        }
+    }
 
     /// The host key checks of the route's servers, in order.
     var hostKeyChecks: [HostKeyCheck] { jumps.map(\.hostKeyCheck) + [hostKeyCheck] }
@@ -214,14 +232,6 @@ struct SystemSSHConfig: Equatable {
             "  IdentityAgent \(try Self.socket(agentSocketPath))",
             "  IdentityFile \(try Self.path(publicKeyPath))",
             "  IdentitiesOnly yes",
-            // The default list of OpenSSH 10.6 (`ssh -G`) has rsa-sha2-512
-            // and rsa-sha2-256 but not SHA-1 `ssh-rsa`. A server older than
-            // OpenSSH 7.2 sends no `server-sig-algs`, so ssh signs with the
-            // key's own name, `ssh-rsa`, and without this skips the key
-            // ("no mutual signature algorithm"; `key_sig_algorithm()` in
-            // sshconnect2.c of OpenSSH 10.6p1). Appended last, it is used
-            // only then.
-            "  PubkeyAcceptedAlgorithms +ssh-rsa",
             "  AddKeysToAgent no",
             "  ForwardAgent no",
             // Public-key sign-in only: ssh has no password or passphrase to
@@ -243,11 +253,11 @@ struct SystemSSHConfig: Equatable {
             "  ConnectTimeout 15",
             // Errors only: a server's banner is printed at INFO and would
             // mix text the server chose into what `SystemSSHError` reads.
-            // A run diagnosing this server logs at INFO, where ssh prints
-            // a failed negotiation; the other blocks keep their servers'
+            // A run diagnosing this server logs at the level that shows
+            // what it looks for; the other blocks keep their servers'
             // banners out (each ssh of the route reads its own block's
             // `LogLevel`, observed with OpenSSH 10.6p1).
-            "  LogLevel \(diagnosedServer == index ? "INFO" : "ERROR")",
+            "  LogLevel \(diagnosedServer == index ? diagnosis.logLevel : "ERROR")",
         ] + marker
     }
 
@@ -257,13 +267,19 @@ struct SystemSSHConfig: Equatable {
     /// offers nothing else (`ssh -G` of OpenSSH 10.6p1 lists it last). It
     /// also leaves the host key pin as it is: an `ssh-rsa` host key is
     /// checked against the known_hosts line of its alias like any other.
+    ///
+    /// Without the sign-in signature allowed, the list of signatures an
+    /// RSA key signs in with is ssh's default, rsa-sha2-512 and
+    /// rsa-sha2-256 without SHA-1 `ssh-rsa` (`ssh -G` of OpenSSH 10.6p1,
+    /// `KEX_DEFAULT_PK_ALG` in myproposal.h of 9.8p1), so ssh skips the key
+    /// with a server that accepts only `ssh-rsa` (`SSHSignInFailure`).
     static func legacyLines(_ algorithms: [String]) throws -> [String] {
         var byFamily: [SSHLegacyAlgorithmFamily: [String]] = [:]
         for name in algorithms {
             guard let family = SSHLegacyAlgorithm.family(of: name) else {
                 throw refused("the algorithm \(name.debugDescription)")
             }
-            byFamily[family, default: []].append(name)
+            byFamily[family, default: []].append(family.sshName(name))
         }
         return SSHLegacyAlgorithmFamily.allCases.compactMap { family in
             byFamily[family].map { "  \(family.directive) +\($0.joined(separator: ","))" }

@@ -28,6 +28,20 @@ struct SSHLegacyAlgorithmConsentTests {
         #expect(message.contains("ssh-rsa"))
     }
 
+    /// SHA-1 sign-in is asked about in its own words: the server accepts
+    /// only SHA-1 RSA signatures, rather than offers an outdated algorithm.
+    @Test func theSHA1SignInQuestionSaysTheServerAcceptsOnlySHA1Signatures() {
+        let request = WorkspaceViewModel.LegacyAlgorithmRequest(
+            host: "old.example", port: 2222, algorithms: [DriverError.sshSHA1SignInAlgorithm])
+        #expect(request.title == L("Allow SHA-1 RSA Sign-In?"))
+        #expect(request.message.hasPrefix(L(
+            "This server accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, and allowing them weakens the sign-in to this server only.")))
+        #expect(request.message.contains("old.example:2222"))
+
+        let other = WorkspaceViewModel.LegacyAlgorithmRequest(host: "old.example", port: 2222, algorithms: ["ssh-rsa"])
+        #expect(other.title == L("Allow an Outdated Algorithm?"))
+    }
+
     /// The servers of the profile with an algorithm allowed, in the order
     /// the tunnel reaches them, each once.
     @Test func theConnectionSheetListsTheServersWithAnAllowedAlgorithm() {
@@ -61,6 +75,8 @@ struct SSHLegacyAlgorithmConsentTests {
             "This server only offers an outdated algorithm, and allowing it weakens the connection to this server only.",
             "Outdated Algorithms", "Revoke", "Revoke the outdated algorithms allowed for %@",
             "These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again.",
+            "Allow SHA-1 RSA Sign-In?",
+            "This server accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, and allowing them weakens the sign-in to this server only.",
         ] {
             let missing = "\u{0}missing"
             #expect(bundle.localizedString(forKey: key, value: missing, table: nil) != missing, "no entry for \(key)")

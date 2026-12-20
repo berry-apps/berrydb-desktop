@@ -292,7 +292,7 @@ check "service names are checked before up" "$([ "$names" -gt 0 ] && [ "$names" 
 tmpfs="$(line_of 'ARGS=image inspect')"
 check "tmpfs is checked after up" "$([ "$tmpfs" -gt "$up" ]; echo $?)" "image inspect at $tmpfs, up at $up"
 check "the full run starts every service, both files loaded" \
-    "$(grep 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q 'tls-tunnel/compose.yml up -d --wait$'; echo $?)" \
+    "$(grep 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q 'tls-tunnel/compose.yml up -d --wait --build$'; echo $?)" \
     "$(grep ' up ' "$STATE/docker.calls")"
 check "exactly one final down after up" "$([ "$(downs_after_up)" -eq 1 ]; echo $?)" "$(downs_after_up) downs"
 check "the SQL Server step runs without parallelism" \
@@ -309,7 +309,7 @@ expected="$(printf '%s\n' BERRYDB_TEST_DYNAMODB BERRYDB_TEST_ELASTICSEARCH BERRY
     BERRYDB_TEST_POSTGRES19 BERRYDB_TEST_MYSQL97 BERRYDB_TEST_MYSQL2610 BERRYDB_TEST_MARIADB131 \
     BERRYDB_TEST_MSSQL2025 BERRYDB_TEST_MONGO9 BERRYDB_TEST_QDRANT120 BERRYDB_TEST_ELASTICSEARCH96 \
     BERRYDB_TEST_SSH_KEYS BERRYDB_TEST_SSH_ECDSA_HOST BERRYDB_TEST_SSH_RSA_HOST BERRYDB_TEST_SSH_JUMP \
-    BERRYDB_TEST_SSH_REKEY |
+    BERRYDB_TEST_SSH_REKEY BERRYDB_TEST_SSH_OLD_OPENSSH |
     LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 seen="$(awk '/^ARGS=/ { n++ } n == 1 && /^ENV / { sub(/^ENV /, ""); sub(/=.*/, ""); print }' "$STATE/swift.calls" |
     LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
@@ -429,7 +429,7 @@ setup
 BERRYDB_TEST_MYSQL=127.0.0.1:1:u:p BERRYDB_TEST_SQLSERVER_HANG_PROBE=1 run --service mssql -- fake-cmd one "two words"
 check "--service mssql passes" "$STATUS" "exit $STATUS"
 check "--service mssql starts only mssql" \
-    "$(grep 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q 'up -d --wait mssql$'; echo $?)" "$(grep ' up ' "$STATE/docker.calls")"
+    "$(grep 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q 'up -d --wait --build mssql$'; echo $?)" "$(grep ' up ' "$STATE/docker.calls")"
 check "--service runs the command it was given, arguments intact" \
     "$(grep -qx 'ARGS=one two words' "$STATE/cmd.calls"; echo $?)" "$(grep ARGS "$STATE/cmd.calls")"
 check "--service runs no swift test" "$(grep -q '^ARGS=test' "$STATE/swift.calls"; [ $? -ne 0 ]; echo $?)" "$(cat "$STATE/swift.calls")"
@@ -441,7 +441,7 @@ check "--service mssql stops the project once" "$([ "$(downs_after_up)" -eq 1 ];
 setup
 BERRYDB_TEST_MARIADB=127.0.0.1:1:u:p run --service sshd --service mysql84 -- fake-cmd
 check "two --service flags start both services" \
-    "$(grep 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q 'up -d --wait sshd mysql84$'; echo $?)" "$(grep ' up ' "$STATE/docker.calls")"
+    "$(grep 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q 'up -d --wait --build sshd mysql84$'; echo $?)" "$(grep ' up ' "$STATE/docker.calls")"
 seen="$(grep -E '^ENV BERRYDB_TEST_' "$STATE/cmd.calls" | sed 's/^ENV //; s/=.*//' | tr '\n' ' ' | sed 's/ $//')"
 check "two --service flags export exactly their two variables" \
     "$([ "$seen" = "BERRYDB_TEST_MYSQL BERRYDB_TEST_SSH" ]; echo $?)" "saw: $seen"
@@ -450,7 +450,7 @@ setup
 BERRYDB_TEST_MYSQL=127.0.0.1:1:u:p BERRYDB_TEST_MYSQL2610=127.0.0.1:2:u:p BERRYDB_TEST_MARIADB=127.0.0.1:3:u:p \
     BERRYDB_TEST_MARIADB131=127.0.0.1:4:u:p run --service mysql97 -- fake-cmd
 check "--service mysql97 starts only mysql97" \
-    "$(grep 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q 'up -d --wait mysql97$'; echo $?)" "$(grep ' up ' "$STATE/docker.calls")"
+    "$(grep 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q 'up -d --wait --build mysql97$'; echo $?)" "$(grep ' up ' "$STATE/docker.calls")"
 seen="$(grep -E '^ENV BERRYDB_TEST_' "$STATE/cmd.calls" | sed 's/^ENV //; s/=.*//' | tr '\n' ' ' | sed 's/ $//')"
 check "--service mysql97 exports only BERRYDB_TEST_MYSQL97, none of the other MySQL family variables" \
     "$([ "$seen" = "BERRYDB_TEST_MYSQL97" ]; echo $?)" "saw: $seen"
@@ -463,11 +463,23 @@ check "--service mysql97 runs with the latest profile enabled" \
 setup
 BERRYDB_TEST_SSH=127.0.0.1:1:u:p run --service ssh-rsa-host -- fake-cmd
 check "--service ssh-rsa-host starts only ssh-rsa-host with the ssh profile enabled" \
-    "$(grep -E 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q '^COMPOSE_PROFILES=mariadb,kv,libsql,ssh,latest .*up -d --wait ssh-rsa-host$'; echo $?)" \
+    "$(grep -E 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q '^COMPOSE_PROFILES=mariadb,kv,libsql,ssh,latest .*up -d --wait --build ssh-rsa-host$'; echo $?)" \
     "$(grep ' up ' "$STATE/docker.calls")"
 seen="$(grep -E '^ENV BERRYDB_TEST_' "$STATE/cmd.calls" | sed 's/^ENV //' | tr '\n' ' ' | sed 's/ $//')"
 check "--service ssh-rsa-host exports only its variable, empty password field included" \
     "$([ "$seen" = "BERRYDB_TEST_SSH_RSA_HOST=127.0.0.1:22259:berry:" ]; echo $?)" "saw: $seen"
+
+# ssh-old-openssh is the one service built from a Dockerfile of this repo.
+# Without --build, compose starts the image an earlier run built, however
+# the Dockerfile changed since.
+setup
+run --service ssh-old-openssh -- fake-cmd
+check "--service ssh-old-openssh builds its image before it starts it" \
+    "$(grep -E 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q ' up -d --wait --build ssh-old-openssh$'; echo $?)" \
+    "$(grep ' up ' "$STATE/docker.calls")"
+seen="$(grep -E '^ENV BERRYDB_TEST_' "$STATE/cmd.calls" | sed 's/^ENV //' | tr '\n' ' ' | sed 's/ $//')"
+check "--service ssh-old-openssh exports only its variable" \
+    "$([ "$seen" = "BERRYDB_TEST_SSH_OLD_OPENSSH=127.0.0.1:22289:berry:" ]; echo $?)" "saw: $seen"
 
 setup
 run --service nosuch -- fake-cmd
