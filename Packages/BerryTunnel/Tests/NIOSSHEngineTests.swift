@@ -179,7 +179,11 @@ private let target = SSHForwardTarget(host: "db.internal", port: 5432)
 /// The in-process engine against an SSH server run by SwiftNIO SSH in the
 /// test process (`LoopbackSSHServer`), and against raw TCP servers for the
 /// handshakes that server cannot produce.
-@Suite("SwiftNIO SSH engine", .timeLimit(.minutes(1)))
+///
+/// The time limit only catches a hang. On a 3-vCPU CI runner, with the
+/// whole suite in one process, a test here has waited about 48 s for
+/// threads of the cooperative pool before doing any work of its own.
+@Suite("SwiftNIO SSH engine", .timeLimit(.minutes(3)))
 struct NIOSSHEngineTests {
     @Test func aPasswordSignInForwardsBothWaysThroughThePortAndTheSocket() async throws {
         let server = try await LoopbackSSHServer.start()
@@ -335,19 +339,22 @@ struct NIOSSHEngineTests {
     }
 
     /// SwiftNIO SSH does not pass `channelInactive` on, so a server that
-    /// closes during the handshake must still end the sign-in, promptly
-    /// and with an error saying so, not at the login timeout or never.
+    /// closes during the handshake must still end the sign-in, with an
+    /// error saying so, not at the login timeout or never. The message
+    /// shows which: the login timeout reports that the sign-in did not
+    /// complete in time, and a sign-in that never ends trips the suite's
+    /// time limit. No wall-clock bound is checked, because each await here
+    /// can wait 40 s or more for a thread of the cooperative pool when the
+    /// whole suite runs in one process on a 3-vCPU CI runner.
     @Test(arguments: [[UInt8](), Array("SSH-2.0-OpenSSH_9.9\r\n".utf8)])
     func aServerThatClosesDuringTheHandshakeIsReported(sending bytes: [UInt8]) async throws {
         let server = try await ScriptedServer(sending: bytes, thenClose: true)
         defer { Task { await server.close() } }
-        let started = ContinuousClock.now
         let message = await connectionFailure {
             _ = try await NIOSSHEngine(loginTimeout: .seconds(20)).connect(
                 to: hop(port: server.port), forwardingTo: target)
         }
         #expect(message == "SSH: 127.0.0.1:\(server.port) closed the connection before the sign-in completed")
-        #expect(ContinuousClock.now - started < .seconds(5))
     }
 
     @Test func aRefusedConnectionIsAConnectionFailure() async throws {
@@ -530,7 +537,11 @@ private struct Chain {
 
 /// The in-process engine through jump hosts: each next server's SSH
 /// session runs over a direct-tcpip channel of the server before it.
-@Suite("SwiftNIO SSH engine through jump hosts", .timeLimit(.minutes(1)))
+///
+/// The time limit only catches a hang. On a 3-vCPU CI runner, with the
+/// whole suite in one process, a test here has waited about 48 s for
+/// threads of the cooperative pool before doing any work of its own.
+@Suite("SwiftNIO SSH engine through jump hosts", .timeLimit(.minutes(3)))
 struct NIOSSHJumpHostTests {
     private func jumps(
         _ chain: Chain, credential: SSHCredential = .password(LoopbackSSHServer.password),

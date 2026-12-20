@@ -339,7 +339,10 @@ private func addLateHandler(
     return orderWhileEarlyRan
 }
 
-@Suite("SSH transport seam", .timeLimit(.minutes(1)))
+/// The time limit only catches a hang. On a 3-vCPU CI runner, with the
+/// whole suite in one process, a test here has waited about 48 s for
+/// threads of the cooperative pool before doing any work of its own.
+@Suite("SSH transport seam", .timeLimit(.minutes(3)))
 struct SSHTransportTests {
     @Test func forwardsThroughThePortAndTheSocket() async throws {
         let target = try await startTarget()

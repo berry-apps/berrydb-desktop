@@ -8,13 +8,13 @@ import Testing
 /// way the format can be damaged.
 ///
 /// The bcrypt KDF and the bit-flip sweep take about 50 CPU-seconds in a
-/// debug build. Run concurrently on the cooperative pool they held every
-/// thread of a 3-vCPU CI runner for 40 to 55 seconds, and each other test
-/// in the same process waited that long to resume, which broke tests that
-/// time a timeout. So the suite runs one test case at a time, and the heavy
-/// work runs on a thread of its own through `KeyDecodingPool`, as
-/// `SSHTunnel.loadPrivateKey` runs the KDF: at most one core is busy and no
-/// pool thread waits for it.
+/// debug build. Run as parallel test cases on the cooperative pool they
+/// held every pool thread while they ran, so other tests in the same
+/// process could not resume: in a local run, trivial tests next to this
+/// suite reported 6 s each. So the suite runs one test case at a time, and
+/// the heavy work runs on a thread of its own through `KeyDecodingPool`,
+/// as `SSHTunnel.loadPrivateKey` runs the KDF: at most one core is busy and
+/// no pool thread waits for it.
 @Suite("OpenSSH private key files", .serialized)
 struct OpenSSHPrivateKeyFileTests {
     private typealias Fixtures = OpenSSHKeyFixtures
