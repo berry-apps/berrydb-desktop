@@ -123,13 +123,24 @@ struct SSHTunnelEndWorkspaceTests {
         await active.close()
     }
 
-    /// A connect in progress closes the session it replaces; that tunnel's
-    /// end, reported while the close is awaited, says nothing about the
-    /// connection being opened.
-    @Test func anEndDuringAConnectIsIgnored() async throws {
+    /// A path that a regular file stands in for, so the sample database's
+    /// folder cannot be created under it and `openSampleDatabase` returns
+    /// before it replaces the session.
+    private func unusableDataDirectory() throws -> URL {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-not-a-folder-\(UUID().uuidString)")
+        try Data().write(to: file)
+        return file
+    }
+
+    /// A connect that has not yet replaced the session leaves its tunnel
+    /// watched: an end then is kept without the alert, the notice waits
+    /// for the connect, and a connect that returns without replacing the
+    /// session leaves the notice to say the session is dead.
+    @Test func anEndDuringAConnectWaitsForTheConnect() async throws {
         let store = TemporaryStoreFile()
         let knownHosts = TemporaryKnownHosts()
-        defer { store.remove(); knownHosts.remove() }
+        let unusable = try unusableDataDirectory()
+        defer { store.remove(); knownHosts.remove(); try? FileManager.default.removeItem(at: unusable) }
         let (vm, profile) = try makeViewModel(store)
         let server = try await LoopbackSSHServer.start()
         let tunnel = try await openTunnel(to: server, knownHosts: knownHosts.store)
@@ -137,7 +148,35 @@ struct SSHTunnelEndWorkspaceTests {
 
         #expect(vm.beginConnect())
         await endReachedTheMainQueue(tunnel) { await server.close() }
-        #expect(vm.tunnelEnd == nil)
+        #expect(vm.tunnelEnd?.profileID == profile.id)
+        #expect(!vm.isTunnelEndAlertPresented)
+        #expect(!vm.showsTunnelEndNotice)
+
+        await vm.openSampleDatabase(dataDirectory: unusable, alreadyBegun: true)
+        #expect(vm.errorMessage != nil)
+        #expect(vm.tunnelEnd?.profileID == profile.id)
+        #expect(vm.showsTunnelEndNotice)
+        await tunnel.close()
+    }
+
+    /// A connect that returned without replacing the session leaves its
+    /// tunnel watched, so that tunnel's later end is still reported.
+    @Test func anEndAfterAConnectThatKeptTheSessionIsReported() async throws {
+        let store = TemporaryStoreFile()
+        let knownHosts = TemporaryKnownHosts()
+        let unusable = try unusableDataDirectory()
+        defer { store.remove(); knownHosts.remove(); try? FileManager.default.removeItem(at: unusable) }
+        let (vm, profile) = try makeViewModel(store)
+        let server = try await LoopbackSSHServer.start()
+        let tunnel = try await openTunnel(to: server, knownHosts: knownHosts.store)
+        vm.watchTunnel(tunnel, profileID: profile.id)
+
+        await vm.openSampleDatabase(dataDirectory: unusable)
+        #expect(vm.errorMessage != nil)
+        #expect(!vm.isConnecting)
+        await endReachedTheMainQueue(tunnel) { await server.close() }
+        #expect(vm.tunnelEnd?.profileID == profile.id)
+        #expect(vm.isTunnelEndAlertPresented)
         await tunnel.close()
     }
 
@@ -254,8 +293,8 @@ struct SSHTunnelEndWorkspaceTests {
 
 /// Each connect path, through an SSH server in this process that relays to
 /// a database server of `Tests/docker/compose.yml`: the tunnel's end is
-/// reported for the active connection and not for one that a connect in
-/// progress is replacing.
+/// reported for the active connection, held back from the alert while a
+/// connect runs, and dropped once that connect replaces the session.
 @MainActor
 @Suite("SSH tunnel end on each connect path", .serialized, .timeLimit(.minutes(2)))
 struct SSHTunnelEndConnectPathTests {
@@ -317,6 +356,8 @@ struct SSHTunnelEndConnectPathTests {
         // before the attempt closed the old session.
         #expect(vm.beginConnect())
         await endReachedTheMainQueue(secondTunnel) { await second.close() }
+        #expect(vm.tunnelEnd?.profileID == base.id)
+        #expect(!vm.isTunnelEndAlertPresented)
         let third = try await LoopbackSSHServer.start(routes: routes)
         await vm.connect(profile: through(third), alreadyBegun: true)
         #expect(vm.errorMessage == nil)

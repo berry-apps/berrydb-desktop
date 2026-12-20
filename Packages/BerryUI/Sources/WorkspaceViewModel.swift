@@ -1120,7 +1120,6 @@ public final class WorkspaceViewModel {
         connectAttempt += 1
         errorMessage = nil
         fileChoiceRequest = nil
-        tunnelWatch = nil
         return true
     }
 
@@ -1429,11 +1428,15 @@ public final class WorkspaceViewModel {
         tunnelEnd != nil && !isTunnelEndAlertPresented && !isConnecting
     }
 
-    /// The number of the watch on the active connection's tunnel; nil while
-    /// a connect runs and while no tunnel is active. The session a connect
-    /// replaces stays referenced while its close is awaited, and its tunnel
-    /// can end then, so whether a tunnel is still a session's says nothing;
-    /// only an end reported under this number is the active connection's.
+    /// The number of the watch on the active connection's tunnel; nil once
+    /// a connect starts replacing the session, and while no tunnel is
+    /// active. The session a connect replaces stays referenced while its
+    /// close is awaited, and its tunnel can end then, so whether a tunnel is
+    /// still a session's says nothing; only an end reported under this
+    /// number is the active connection's. A connect clears it only where it
+    /// replaces the session (`forgetTunnel`), not when it begins: a connect
+    /// can return before that point, as when the sample database cannot be
+    /// built, and the session it kept is then still watched.
     private(set) var tunnelWatch: Int?
     private var tunnelWatchCount = 0
 
@@ -1461,7 +1464,9 @@ public final class WorkspaceViewModel {
     private func tunnelEnded(_ end: SSHTunnelEnd, watch: Int, profileID: UUID) {
         guard watch == tunnelWatch else { return }
         tunnelEnd = TunnelEnd(profileID: profileID, message: TunnelEnd.message(for: end))
-        isTunnelEndAlertPresented = true
+        // A connect that has begun may still replace the session, which
+        // drops this end; the notice shows it once the connect is over.
+        isTunnelEndAlertPresented = !isConnecting
     }
 
     /// The active session and its tunnel are being replaced or closed.
