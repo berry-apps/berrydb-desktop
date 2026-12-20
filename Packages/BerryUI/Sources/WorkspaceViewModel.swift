@@ -1310,6 +1310,10 @@ public final class WorkspaceViewModel {
                 hostKeyChange = HostKeyChange(host: host, port: port, stored: stored, presented: presented)
                 retryProfileID = profileID
             }
+            if let request = LegacyAlgorithmRequest(error: error), let profileID {
+                legacyAlgorithmRequest = request
+                retryProfileID = profileID
+            }
         }
     }
 
@@ -1372,6 +1376,55 @@ public final class WorkspaceViewModel {
 
     public func dismissHostKeyChange() {
         hostKeyChange = nil
+        retryProfileID = nil
+    }
+
+    // MARK: - Outdated SSH algorithms
+
+    /// An SSH server that offers only an outdated algorithm, which is used
+    /// for it only once the user allows it.
+    public struct LegacyAlgorithmRequest: Equatable, Sendable {
+        public let host: String
+        public let port: Int
+        public let algorithms: [String]
+
+        public init(host: String, port: Int, algorithms: [String]) {
+            self.host = host
+            self.port = port
+            self.algorithms = algorithms
+        }
+
+        init?(error: any Error) {
+            guard case let DriverError.sshLegacyAlgorithmsRequired(host, port, algorithms) = error else { return nil }
+            self.init(host: host, port: port, algorithms: algorithms)
+        }
+
+        /// The question's text: one sentence on what allowing does, then the
+        /// server and the algorithm.
+        public var message: String {
+            L("This server only offers an outdated algorithm. Allowing it weakens the connection to this server only.")
+                + "\n\n\(host):\(port)\n" + L("Algorithm:") + " " + algorithms.joined(separator: ", ")
+        }
+    }
+
+    /// Non-nil after a connect refused for an outdated algorithm, which
+    /// drives the question.
+    public private(set) var legacyAlgorithmRequest: LegacyAlgorithmRequest?
+
+    /// Allows the algorithm for that server alone and closes the question
+    /// on the button tap's call stack, as `admitTrustChangedHostKey` does.
+    /// Returns the profile to reconnect to.
+    public func admitLegacyAlgorithms() -> ConnectionProfile? {
+        guard let request = legacyAlgorithmRequest, let profileID = retryProfileID,
+              let profile = profiles.first(where: { $0.id == profileID }) else { return nil }
+        SSHTrust.allowLegacyAlgorithms(request.algorithms, host: request.host, port: request.port)
+        legacyAlgorithmRequest = nil
+        retryProfileID = nil
+        return profile
+    }
+
+    public func dismissLegacyAlgorithmRequest() {
+        legacyAlgorithmRequest = nil
         retryProfileID = nil
     }
 
@@ -3595,6 +3648,10 @@ public final class WorkspaceViewModel {
             collections = []
             fileAccessTokens = []
             errorMessage = error.localizedDescription
+            if let request = LegacyAlgorithmRequest(error: error) {
+                legacyAlgorithmRequest = request
+                retryProfileID = profile.id
+            }
         }
     }
 
@@ -3692,6 +3749,10 @@ public final class WorkspaceViewModel {
             activeProfileID = nil
             fileAccessTokens = []
             errorMessage = error.localizedDescription
+            if let request = LegacyAlgorithmRequest(error: error) {
+                legacyAlgorithmRequest = request
+                retryProfileID = profile.id
+            }
         }
     }
 

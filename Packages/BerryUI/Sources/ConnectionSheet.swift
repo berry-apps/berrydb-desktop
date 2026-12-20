@@ -68,6 +68,9 @@ public struct ConnectionSheet: View {
     @State private var sshPassphrase: String
     /// The servers the tunnel passes through before the SSH host, in order.
     @State private var jumpHosts: [SSHJumpHostProfile]
+    /// Counts revocations of outdated algorithms, which live in the
+    /// known-hosts store rather than in this sheet's state.
+    @State private var legacyAlgorithmRevocations = 0
     /// Secrets typed in the jump host editor, by host; stored ones are
     /// merged in only when saving or testing.
     @State private var typedJumpHostSecrets: [UUID: SSHJumpHostSecret] = [:]
@@ -578,6 +581,7 @@ public struct ConnectionSheet: View {
                             }
                         }
                         jumpHostSection
+                        legacyAlgorithmSection
                     }
                     .formStyle(.grouped)
                     .sheet(item: $jumpHostDraft) { draft in
@@ -629,6 +633,45 @@ public struct ConnectionSheet: View {
             Text(L("The tunnel connects to each jump host in order, then to the SSH host."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    /// The servers of this route for which outdated algorithms were
+    /// allowed, each with a button that withdraws the consent. Shown only
+    /// when there is one.
+    @ViewBuilder
+    private var legacyAlgorithmSection: some View {
+        let grants = SSHLegacyAlgorithmGrant.grants(
+            sshHost: sshHost, sshPort: sshPort, jumpHosts: jumpHosts, lookup: SSHTrust.legacyAlgorithms)
+        // Read so a revocation redraws the section.
+        let _ = legacyAlgorithmRevocations
+        if !grants.isEmpty {
+            Section {
+                ForEach(grants) { grant in
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(verbatim: grant.id)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(verbatim: grant.algorithms.joined(separator: ", "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(L("Revoke")) {
+                            SSHTrust.revokeLegacyAlgorithms(host: grant.host, port: grant.port)
+                            legacyAlgorithmRevocations += 1
+                        }
+                        .accessibilityLabel(L("Revoke the outdated algorithms allowed for \(grant.id)"))
+                    }
+                }
+            } header: {
+                Text(L("Outdated Algorithms"))
+            } footer: {
+                Text(L("These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 

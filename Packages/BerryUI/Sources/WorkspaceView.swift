@@ -306,6 +306,23 @@ public struct WorkspaceView: View {
                 Text(hostKeyChangeMessage(change))
             }
         }
+        .alert(
+            L("Allow an Outdated Algorithm?"),
+            isPresented: Binding(
+                get: { viewModel.legacyAlgorithmRequest != nil },
+                set: { if !$0 { viewModel.dismissLegacyAlgorithmRequest() } }
+            )
+        ) {
+            Button(L("Cancel"), role: .cancel) { viewModel.dismissLegacyAlgorithmRequest() }
+            Button(L("Allow & Reconnect")) {
+                guard let profile = viewModel.admitLegacyAlgorithms() else { return }
+                Task { await viewModel.connect(profile: profile) }
+            }
+        } message: {
+            if let request = viewModel.legacyAlgorithmRequest {
+                Text(request.message)
+            }
+        }
         .alert(L("Save SQL"), isPresented: $showSaveSQL) {
             TextField(L("Name"), text: $saveSQLName)
             Button(L("Save")) {

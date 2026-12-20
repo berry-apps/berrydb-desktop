@@ -1036,3 +1036,13 @@
 "This sign-in was issued for a different Mac. Sign in again on this Mac." = "This sign-in was issued for a different Mac. Sign in again on this Mac.";
 "Privacy Policy" = "Privacy Policy";
 "Privacy Policy:" = "Privacy Policy:";
+
+/* Outdated SSH algorithms */
+"Allow an Outdated Algorithm?" = "Allow an Outdated Algorithm?";
+"Allow & Reconnect" = "Allow & Reconnect";
+"Algorithm:" = "Algorithm:";
+"This server only offers an outdated algorithm. Allowing it weakens the connection to this server only." = "This server only offers an outdated algorithm. Allowing it weakens the connection to this server only.";
+"Outdated Algorithms" = "Outdated Algorithms";
+"Revoke" = "Revoke";
+"Revoke the outdated algorithms allowed for %@" = "Revoke the outdated algorithms allowed for %@";
+"These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again." = "These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again.";
