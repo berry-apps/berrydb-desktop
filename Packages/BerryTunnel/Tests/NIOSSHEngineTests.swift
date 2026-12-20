@@ -4,6 +4,7 @@ import Crypto
 import Foundation
 import NIOConcurrencyHelpers
 import NIOCore
+import NIOEmbedded
 import NIOPosix
 import NIOSSH
 import Testing
@@ -146,10 +147,10 @@ private func decodedKey(_ type: String) throws -> SSHPrivateKey {
 }
 
 private func hop(
-    port: Int, credential: SSHCredential = .password(LoopbackSSHServer.password),
+    host: String = "127.0.0.1", port: Int, credential: SSHCredential = .password(LoopbackSSHServer.password),
     knownHosts: KnownHostsStore = makeIsolatedKnownHosts(), keepAlive: SSHKeepAlive? = nil
 ) -> SSHHop {
-    SSHHop(host: "127.0.0.1", port: port, username: LoopbackSSHServer.username, credential: credential,
+    SSHHop(host: host, port: port, username: LoopbackSSHServer.username, credential: credential,
            knownHosts: knownHosts, keepAlive: keepAlive)
 }
 
@@ -380,6 +381,73 @@ struct NIOSSHEngineTests {
         #expect(!transport.isConnected)
         await transport.close()
         #expect(ended.withLockedValue { $0 } == 1)
+    }
+
+    /// `localhost` names ::1 and 127.0.0.1, and the server listens on IPv4
+    /// only. The bootstrap's Happy Eyeballs runs the channel initializer for
+    /// each address it tries (`HappyEyeballsConnector` in NIOPosix), so the
+    /// refused IPv6 attempt closes a pipeline of its own; the sign-in of the
+    /// IPv4 connection that wins must not end with it.
+    @Test func aNameWithAnAddressNobodyListensOnSignsInThroughTheOther() async throws {
+        let server = try await LoopbackSSHServer.start()
+        defer { Task { await server.close() } }
+        let transport = try await NIOSSHEngine().connect(
+            to: hop(host: "localhost", port: server.port), forwardingTo: target)
+        #expect(transport.isConnected)
+        await transport.close()
+    }
+
+    /// The login timeout counts from the TCP connection: the handler is in
+    /// the pipeline before the connect starts, and a slow connect has a
+    /// timeout of its own.
+    @Test func theLoginTimeoutStartsOnceTheConnectionIsUp() throws {
+        let channel = EmbeddedChannel()
+        let signedIn = channel.eventLoop.makePromise(of: Void.self)
+        let failure = NIOLockedValueBox<(any Error)?>(nil)
+        signedIn.futureResult.whenFailure { error in failure.withLockedValue { $0 = error } }
+        try channel.pipeline.syncOperations.addHandler(SignInHandler(signedIn: signedIn, timeout: .seconds(30)))
+
+        channel.embeddedEventLoop.advanceTime(by: .seconds(40))
+        #expect(failure.withLockedValue { $0 } == nil)
+
+        try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22)).wait()
+        channel.embeddedEventLoop.advanceTime(by: .seconds(29))
+        #expect(failure.withLockedValue { $0 } == nil)
+        channel.embeddedEventLoop.advanceTime(by: .seconds(1))
+        #expect(failure.withLockedValue { $0 } is SignInTimedOut)
+        #expect(!channel.isActive)
+    }
+
+    /// SwiftNIO SSH stops parsing after a transport error and leaves the
+    /// close to the pipeline (`NIOSSHHandler.channelRead` at 0.15.5). The
+    /// length field of 0xFFFFFFFF exceeds its largest encrypted packet, so
+    /// the first block already fails.
+    @Test func aBrokenStreamAfterSignInEndsTheConnection() async throws {
+        let server = try await LoopbackSSHServer.start()
+        defer { Task { await server.close() } }
+        let transport = try await NIOSSHEngine().connect(to: hop(port: server.port), forwardingTo: target)
+        let ended = NIOLockedValueBox(0)
+        transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
+
+        try await server.sendBeneathSSH([UInt8](repeating: 0xFF, count: 16))
+        try await waitUntil { ended.withLockedValue { $0 } == 1 }
+        #expect(ended.withLockedValue { $0 } == 1)
+        #expect(!transport.isConnected)
+        await transport.close()
+    }
+
+    /// A tunnel only opens channels toward the server, so one the server
+    /// opens toward it is refused, as OpenSSH's client refuses channel
+    /// types it did not ask for, and the connection stays up.
+    @Test func aChannelTheServerOpensIsRefused() async throws {
+        let server = try await LoopbackSSHServer.start()
+        defer { Task { await server.close() } }
+        let transport = try await NIOSSHEngine().connect(to: hop(port: server.port), forwardingTo: target)
+        await #expect(throws: NIOSSHError.self) {
+            try await server.openSessionChannelTowardClient()
+        }
+        #expect(transport.isConnected)
+        await transport.close()
     }
 
     @Test func closeEndsTheConnectionAndSignalsOnce() async throws {

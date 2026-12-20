@@ -660,6 +660,7 @@ let package = Package(
                 // Built for the suites that run the system SSH engine.
                 "BerrySSHSupervisor",
                 "BerryDriverPostgres",
+                .product(name: "NIOEmbedded", package: "swift-nio"),
                 .product(name: "NIOSSH", package: "swift-nio-ssh"),
                 .product(name: "_CryptoExtras", package: "swift-crypto"),
             ],

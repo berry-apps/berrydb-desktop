@@ -95,6 +95,45 @@ public final class LoopbackSSHServer: Sendable {
         }
     }
 
+    /// Writes `bytes` to every connection accepted so far beneath its SSH
+    /// handler, so the client reads them as transport data, as it would
+    /// read a corrupted stream or a hostile server.
+    public func sendBeneathSSH(_ bytes: [UInt8]) async throws {
+        let connections = state.box.withLockedValue { $0.connections }
+        for connection in connections {
+            try await connection.eventLoop.flatSubmit {
+                do {
+                    let ssh = try connection.pipeline.syncOperations.context(handlerType: NIOSSHHandler.self)
+                    return ssh.writeAndFlush(NIOAny(ByteBuffer(bytes: bytes)))
+                } catch {
+                    return connection.eventLoop.makeFailedFuture(error)
+                }
+            }.get()
+        }
+    }
+
+    /// Opens a session channel from the server toward the client of the
+    /// first connection, which RFC 4254 section 5.1 allows either side to
+    /// do. Returns once the client confirms it and throws once the client
+    /// refuses it.
+    public func openSessionChannelTowardClient() async throws {
+        guard let connection = state.box.withLockedValue({ $0.connections.first }) else {
+            throw ServerError.noConnection
+        }
+        _ = try await connection.eventLoop.flatSubmit { () -> EventLoopFuture<Channel> in
+            let opened = connection.eventLoop.makePromise(of: Channel.self)
+            do {
+                let ssh = try connection.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                ssh.createChannel(opened, channelType: .session) { channel, _ in
+                    channel.eventLoop.makeSucceededVoidFuture()
+                }
+            } catch {
+                opened.fail(error)
+            }
+            return opened.futureResult
+        }.get()
+    }
+
     public func close() async {
         let connections = state.box.withLockedValue { $0.connections }
         for connection in connections {
@@ -105,6 +144,7 @@ public final class LoopbackSSHServer: Sendable {
 
     private enum ServerError: Error {
         case noLocalPort
+        case noConnection
         case unsupportedChannel
     }
 
