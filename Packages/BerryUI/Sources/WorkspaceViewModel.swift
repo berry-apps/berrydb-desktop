@@ -1120,6 +1120,7 @@ public final class WorkspaceViewModel {
         connectAttempt += 1
         errorMessage = nil
         fileChoiceRequest = nil
+        tunnelEnd = nil
         return true
     }
 
@@ -1283,6 +1284,7 @@ public final class WorkspaceViewModel {
             )
             session = newSession
             graphSession = newSession
+            watchTunnel(newSession.tunnel, profileID: profileID)
             if let profileID { leftGraphProfiles.remove(profileID) }
             activeProfileID = profileID
             catalog = SchemaCatalog(session: newSession, snapshotSink: snapshotSink)
@@ -1377,6 +1379,60 @@ public final class WorkspaceViewModel {
     public func dismissHostKeyChange() {
         hostKeyChange = nil
         retryProfileID = nil
+    }
+
+    // MARK: - SSH tunnel that ended
+
+    /// The SSH tunnel of the active connection ended on its own: the
+    /// profile to reconnect to and the tunnel's reason
+    /// (`SSHTunnelEnd.message`).
+    public struct TunnelEnd: Equatable, Sendable {
+        public let profileID: UUID
+        public let message: String
+    }
+
+    /// Non-nil once the active connection's SSH tunnel has ended on its
+    /// own; drives the alert that offers to reconnect.
+    public private(set) var tunnelEnd: TunnelEnd?
+
+    /// Watches the SSH tunnel of a connection that has just opened. A
+    /// tunnel does not reconnect, so once it ends every statement of the
+    /// connection fails; the alert says why and offers to reconnect, which
+    /// opens a new tunnel. The session itself is left as it is until then,
+    /// so open tabs and unsaved edits stay. The tunnel reports its end on
+    /// an event loop, so the report hops to the main queue. Only the
+    /// tunnel's identity is captured: the tunnel keeps its handlers.
+    private func watchTunnel(_ tunnel: SSHTunnel?, profileID: UUID?) {
+        guard let tunnel, let profileID else { return }
+        let tunnelID = ObjectIdentifier(tunnel)
+        tunnel.onEnd { [weak self] end in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.tunnelEnded(end, tunnelID: tunnelID, profileID: profileID)
+                }
+            }
+        }
+    }
+
+    /// Reports `end` only while the tunnel is still the active
+    /// connection's: one a later connect replaced has been closed already.
+    private func tunnelEnded(_ end: SSHTunnelEnd, tunnelID: ObjectIdentifier, profileID: UUID) {
+        guard let active = session?.tunnel ?? dataSourceSession?.tunnel ?? keyValueSession?.tunnel,
+              ObjectIdentifier(active) == tunnelID else { return }
+        tunnelEnd = TunnelEnd(profileID: profileID, message: end.message)
+    }
+
+    /// Closes the alert on the button tap's call stack, as
+    /// `admitTrustChangedHostKey` does, and returns the profile to
+    /// reconnect to.
+    public func admitReconnectAfterTunnelEnd() -> ConnectionProfile? {
+        guard let ended = tunnelEnd else { return nil }
+        tunnelEnd = nil
+        return profiles.first { $0.id == ended.profileID }
+    }
+
+    public func dismissTunnelEnd() {
+        tunnelEnd = nil
     }
 
     // MARK: - Outdated SSH algorithms
@@ -1571,6 +1627,7 @@ public final class WorkspaceViewModel {
         session = nil
         dataSourceSession = nil
         keyValueSession = nil
+        tunnelEnd = nil
         fileAccessTokens = []
         activeProfileID = nil
         catalog = nil
@@ -3631,6 +3688,7 @@ public final class WorkspaceViewModel {
                     displayName: profile.name,
                     tunnel: tunnel
                 )
+                watchTunnel(tunnel, profileID: profile.id)
                 activeProfileID = profile.id
                 tabs = []
                 groups = []
@@ -3735,6 +3793,7 @@ public final class WorkspaceViewModel {
                     database: effectiveConfig.database.flatMap(Int.init) ?? 0,
                     tunnel: tunnel
                 )
+                watchTunnel(tunnel, profileID: profile.id)
                 activeProfileID = profile.id
                 tabs = []
                 groups = []

@@ -1046,3 +1046,7 @@
 "Revoke" = "Thu hồi";
 "Revoke the outdated algorithms allowed for %@" = "Thu hồi các thuật toán lỗi thời đã cho phép với %@";
 "These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again." = "Các server này chỉ hỗ trợ thuật toán đã lỗi thời. Thu hồi sẽ ngừng dùng chúng; lần kết nối sau sẽ hỏi lại.";
+
+/* An SSH tunnel that ended on its own */
+"SSH Connection Ended" = "Kết nối SSH đã kết thúc";
+"Reconnect" = "Kết nối lại";

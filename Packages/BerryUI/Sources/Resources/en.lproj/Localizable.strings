@@ -1046,3 +1046,7 @@
 "Revoke" = "Revoke";
 "Revoke the outdated algorithms allowed for %@" = "Revoke the outdated algorithms allowed for %@";
 "These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again." = "These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again.";
+
+/* An SSH tunnel that ended on its own */
+"SSH Connection Ended" = "SSH Connection Ended";
+"Reconnect" = "Reconnect";

@@ -307,6 +307,21 @@ public struct WorkspaceView: View {
             }
         }
         .alert(
+            L("SSH Connection Ended"),
+            isPresented: Binding(
+                get: { viewModel.tunnelEnd != nil },
+                set: { if !$0 { viewModel.dismissTunnelEnd() } }
+            )
+        ) {
+            Button(L("Cancel"), role: .cancel) { viewModel.dismissTunnelEnd() }
+            Button(L("Reconnect")) {
+                guard let profile = viewModel.admitReconnectAfterTunnelEnd() else { return }
+                Task { await viewModel.connect(profile: profile) }
+            }
+        } message: {
+            Text(viewModel.tunnelEnd?.message ?? "")
+        }
+        .alert(
             L("Allow an Outdated Algorithm?"),
             isPresented: Binding(
                 get: { viewModel.legacyAlgorithmRequest != nil },
