@@ -243,6 +243,45 @@ struct SSHTunnelEndWorkspaceTests {
         return ended
     }
 
+    /// The tunnel of the session a connect has just opened is no session a
+    /// later step of that connect replaces: once the connect is over, the
+    /// alert says the new session is dead. It waits for the connect, whose
+    /// Reconnect would find a connect already running.
+    @Test func anEndOfTheNewTunnelDuringTheSchemaReadOpensTheAlertOnceTheConnectEnds() async throws {
+        let store = TemporaryStoreFile()
+        let knownHosts = TemporaryKnownHosts()
+        let file = temporaryFile("berry-new-tunnel")
+        defer {
+            store.remove()
+            knownHosts.remove()
+            try? FileManager.default.removeItem(at: file)
+        }
+        var db: OpaquePointer?
+        #expect(sqlite3_open(file.path, &db) == SQLITE_OK)
+        #expect(sqlite3_exec(db, "CREATE TABLE t (id INTEGER PRIMARY KEY);", nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(db)
+        let server = try await LoopbackSSHServer.start()
+        let (vm, profile, manager) = try tunneledSQLite(file, through: server, store: store, knownHosts: knownHosts)
+        let ended = endTheNewTunnelBeforeTheSchemaRead(of: vm, through: server)
+        let alertWhileConnecting = Flag()
+        let installed = vm.beforeReadingNewSchema
+        vm.beforeReadingNewSchema = { [weak vm] in
+            await installed()
+            alertWhileConnecting.value = vm?.isTunnelEndAlertPresented ?? false
+        }
+
+        await vm.connect(profile: profile)
+        #expect(ended.value)
+        #expect(!alertWhileConnecting.value)
+        #expect(vm.errorMessage == nil)
+        #expect(vm.session != nil)
+        #expect(vm.tunnelEnd?.profileID == profile.id)
+        #expect(vm.isTunnelEndAlertPresented)
+        #expect(!vm.showsTunnelEndNotice)
+        vm.disconnect()
+        await manager.closeAll()
+    }
+
     /// The SQL path watches the tunnel before it reads the schema, and here
     /// the tunnel ends then; the read fails on a SQLite file that is not a
     /// database. The failed connect drops the session, so that end must
@@ -354,7 +393,8 @@ struct SSHTunnelEndWorkspaceTests {
 /// Each connect path, through an SSH server in this process that relays to
 /// a database server of `Tests/docker/compose.yml`: the tunnel's end is
 /// reported for the active connection, held back from the alert while a
-/// connect runs, and dropped once that connect replaces the session.
+/// connect that may replace that connection runs, and dropped once that
+/// connect replaces the session.
 @MainActor
 @Suite("SSH tunnel end on each connect path", .serialized, .timeLimit(.minutes(2)))
 struct SSHTunnelEndConnectPathTests {

@@ -1118,6 +1118,7 @@ public final class WorkspaceViewModel {
         guard !isConnecting else { return false }
         isConnecting = true
         connectAttempt += 1
+        watchWhenConnectBegan = tunnelWatch
         errorMessage = nil
         fileChoiceRequest = nil
         return true
@@ -1433,17 +1434,23 @@ public final class WorkspaceViewModel {
     /// Non-nil once the active connection's SSH tunnel has ended on its
     /// own, until the session is replaced or closed: the session stays up
     /// to then, dead, so it drives the alert and, once that is closed, the
-    /// workspace's notice with a Reconnect button. An end that arrives
-    /// while a connect runs skips the alert; the notice shows it if the
-    /// connect returns without replacing the session.
+    /// workspace's notice with a Reconnect button. The end of the tunnel
+    /// that was active when a running connect began skips the alert, since
+    /// that connect may still replace the session; the notice shows it if
+    /// the connect returns without doing so. The end of the tunnel the
+    /// connect itself opened gets the alert once the connect is over.
     public private(set) var tunnelEnd: TunnelEnd?
-    /// Whether the alert about `tunnelEnd` is up.
-    public private(set) var isTunnelEndAlertPresented = false
+    /// Whether the alert about `tunnelEnd` is up. It waits while a connect
+    /// runs: the alert's Reconnect starts a connect through
+    /// `beginConnect()`, which refuses one while another runs.
+    public var isTunnelEndAlertPresented: Bool { isTunnelEndAlertDue && !isConnecting }
+    /// `tunnelEnd` is to be shown by the alert rather than by the notice.
+    private var isTunnelEndAlertDue = false
 
     /// The notice shows the end the alert no longer shows, and steps aside
     /// while a connect runs.
     public var showsTunnelEndNotice: Bool {
-        tunnelEnd != nil && !isTunnelEndAlertPresented && !isConnecting
+        tunnelEnd != nil && !isTunnelEndAlertDue && !isConnecting
     }
 
     /// The number of the watch on the active connection's tunnel; nil once
@@ -1457,6 +1464,10 @@ public final class WorkspaceViewModel {
     /// built, and the session it kept is then still watched.
     private(set) var tunnelWatch: Int?
     private var tunnelWatchCount = 0
+    /// `tunnelWatch` when the running connect began: the watch whose
+    /// session that connect may still replace. A watch the connect adds is
+    /// numbered higher.
+    private var watchWhenConnectBegan: Int?
 
     /// Watches the SSH tunnel of a connection that has just opened. A
     /// tunnel does not reconnect, so once it ends every statement of the
@@ -1482,16 +1493,19 @@ public final class WorkspaceViewModel {
     private func tunnelEnded(_ end: SSHTunnelEnd, watch: Int, profileID: UUID) {
         guard watch == tunnelWatch else { return }
         tunnelEnd = TunnelEnd(profileID: profileID, message: TunnelEnd.message(for: end))
-        // A connect that has begun may still replace the session, which
-        // drops this end; the notice shows it once the connect is over.
-        isTunnelEndAlertPresented = !isConnecting
+        // A connect that began while this tunnel was active may still
+        // replace its session, which drops this end; the notice shows it
+        // if that connect returns without replacing it. A tunnel the
+        // running connect opened belongs to the session it leaves, so its
+        // end is due for the alert, which shows once the connect is over.
+        isTunnelEndAlertDue = !(isConnecting && watch == watchWhenConnectBegan)
     }
 
     /// The active session and its tunnel are being replaced or closed.
     private func forgetTunnel() {
         tunnelWatch = nil
         tunnelEnd = nil
-        isTunnelEndAlertPresented = false
+        isTunnelEndAlertDue = false
     }
 
     /// Closes the alert on the button tap's call stack, as
@@ -1504,7 +1518,7 @@ public final class WorkspaceViewModel {
     /// the store holds, so every editor's text is saved here first.
     public func admitReconnectAfterTunnelEnd() -> ConnectionProfile? {
         guard let ended = tunnelEnd else { return nil }
-        isTunnelEndAlertPresented = false
+        isTunnelEndAlertDue = false
         for case .editor(let document) in tabs {
             persistEditor(document)
         }
@@ -1513,7 +1527,7 @@ public final class WorkspaceViewModel {
 
     /// Cancel: the alert closes and the notice takes its place.
     public func dismissTunnelEndAlert() {
-        isTunnelEndAlertPresented = false
+        isTunnelEndAlertDue = false
     }
 
     /// Open tabs whose changes a reconnect drops. Every connect path closes
