@@ -630,7 +630,11 @@ private struct Harness {
         isProduction: Bool = false,
         redactedColumns: [String] = [],
         resolver: (@Sendable (UUID) -> MCPProjectResolver)? = nil,
-        openBudget: Duration = .seconds(3),
+        // The scripted connection opens at once, so the budget only has to
+        // outlast a loaded runner: in a release run on a 3-core runner,
+        // anUnknownTableIsReported exceeded a 3 s budget and took 58 s in
+        // all. Tests of the budget itself pass their own value.
+        openBudget: Duration = .seconds(60),
         limits: (@Sendable (Bool) -> MCPResultLimits)? = nil,
         sqlConnection: HeldSQLConnection? = nil
     ) {
