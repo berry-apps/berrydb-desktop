@@ -930,12 +930,15 @@ struct NIOSSHJumpHostTests {
     }
 
     /// Keepalives run on every hop: a jump host that stops answering ends
-    /// the tunnel even while the servers behind it are still there.
+    /// the tunnel even while the servers behind it are still there. Ten
+    /// keepalives may go unanswered, so a hop survives its event loop
+    /// pausing for up to a second: with two, a release dry run on a 3-vCPU
+    /// runner ended the edge connection while the later hops signed in.
     @Test func aSilentJumpHostEndsTheTunnelThroughItsKeepalives() async throws {
         let chain = try await Chain.start()
         defer { Task { await chain.close() } }
         let knownHosts = makeIsolatedKnownHosts()
-        let keepAlive = SSHKeepAlive(interval: .milliseconds(100), maxMissed: 2)
+        let keepAlive = SSHKeepAlive(interval: .milliseconds(100), maxMissed: 10)
         let transport = try await NIOSSHEngine().connect(
             through: [
                 hop(port: chain.edge.port, knownHosts: knownHosts, keepAlive: keepAlive),

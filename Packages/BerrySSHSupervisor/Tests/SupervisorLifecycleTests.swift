@@ -118,6 +118,7 @@ struct SupervisorLifecycleTests {
                     }
                 }
                 close(descriptor)
+                text.end()
             }
             thread.start()
         }
@@ -151,6 +152,14 @@ struct SupervisorLifecycleTests {
                 return false
             }
             return true
+        }
+
+        /// Waits until both pipes have reached their end. The exit can be
+        /// seen before the reader threads have read the last bytes, and a
+        /// release dry run once found stderr still empty right after the
+        /// supervisor had exited with its message written.
+        func waitForOutputToEnd() throws {
+            try waitUntil(seconds: 10) { outputText.isComplete && errorText.isComplete }
         }
 
         /// The exit status, or 128 plus the signal, as `Process` reports it.
@@ -256,6 +265,7 @@ struct SupervisorLifecycleTests {
             sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"), agentSockets: 2, passing: [first])
         #expect(try supervisor.waitForExit() == SupervisorExit.setupFailed)
         #expect(supervisor.stdout.isEmpty)
+        try supervisor.waitForOutputToEnd()
         #expect(supervisor.stderr.contains("descriptor 4 is not the agent socket"))
         #expect(!FileManager.default.fileExists(atPath: sandbox.recorded.path))
         #expect(!FileManager.default.fileExists(atPath: sandbox.socket(0)))
@@ -277,6 +287,7 @@ struct SupervisorLifecycleTests {
         try Data().write(to: URL(fileURLWithPath: sandbox.socket(0)))
         let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"))
         #expect(try supervisor.waitForExit() == SupervisorExit.setupFailed)
+        try supervisor.waitForOutputToEnd()
         #expect(supervisor.stderr.contains("could not bind the agent socket"))
         #expect(!FileManager.default.fileExists(atPath: sandbox.recorded.path))
         #expect(FileManager.default.fileExists(atPath: sandbox.socket(0)))
@@ -361,6 +372,7 @@ struct SupervisorLifecycleTests {
         _ = try supervisor.reported()
 
         #expect(try supervisor.waitForExit() == 255)
+        try supervisor.waitForOutputToEnd()
         #expect(supervisor.stderr.contains("Permission denied (publickey)."))
         #expect(!FileManager.default.fileExists(atPath: sandbox.socket(0)))
     }
@@ -467,9 +479,14 @@ struct SupervisorOptionsTests {
 final class Collected: @unchecked Sendable {
     private let lock = NSLock()
     private var bytes = Data()
+    private var ended = false
 
     func append(_ data: Data) { lock.withLock { bytes += data } }
+    func end() { lock.withLock { ended = true } }
     var text: String { lock.withLock { String(decoding: bytes, as: UTF8.self) } }
+    /// True once the pipe reached its end, so `text` holds everything the
+    /// process and its children wrote.
+    var isComplete: Bool { lock.withLock { ended } }
 }
 
 struct Timeout: Error {}
