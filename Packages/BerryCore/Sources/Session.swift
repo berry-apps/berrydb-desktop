@@ -252,6 +252,9 @@ public actor ConnectionManager {
         return session
     }
 
+    /// The sessions opened and not yet closed.
+    var openSessionCount: Int { sessions.count }
+
     public func close(_ sessionID: UUID) async {
         guard let session = sessions.removeValue(forKey: sessionID) else { return }
         await session.connection.close()

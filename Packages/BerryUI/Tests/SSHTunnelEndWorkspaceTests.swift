@@ -1,4 +1,3 @@
-import BerryCore
 import BerryCredentials
 import BerryDataSourceKit
 import BerryDriverKit
@@ -14,6 +13,7 @@ import Foundation
 import SQLite3
 import Testing
 
+@testable import BerryCore
 @testable import BerryUI
 
 /// A host key store under the temporary directory, so the throwaway keys
@@ -37,6 +37,12 @@ private func endReachedTheMainQueue(_ tunnel: SSHTunnel, after cause: () async -
     tunnel.onEnd { _ in DispatchQueue.main.async { continuation.finish() } }
     await cause()
     for await _ in reached {}
+}
+
+/// What a step that runs inside a connect saw, read once the connect is over.
+@MainActor
+private final class Flag {
+    var value = false
 }
 
 private func openTunnel(to server: LoopbackSSHServer, knownHosts: KnownHostsStore) async throws -> SSHTunnel {
@@ -195,18 +201,56 @@ struct SSHTunnelEndWorkspaceTests {
         await tunnel.close()
     }
 
-    /// The SQL path watches the tunnel before it reads the schema. Here the
-    /// tunnel opens and the schema read fails, on a SQLite file that is not
-    /// a database, so the failed connect must stop watching: the session
-    /// is gone, yet nothing in that path closes its tunnel, which ends only
-    /// when the server closes it. With no handle on that tunnel to wait
-    /// for, the test watches for a report for a bounded time.
-    @Test func anEndAfterAConnectThatFailedOnceWatchingIsIgnored() async throws {
+    /// A SQLite profile with an SSH tunnel: `ConnectionManager` opens the
+    /// tunnel to `server`, though the driver reads the file directly, so
+    /// the tunnel can end while the schema still reads.
+    private func tunneledSQLite(
+        _ file: URL, through server: LoopbackSSHServer, store: TemporaryStoreFile, knownHosts: TemporaryKnownHosts
+    ) throws -> (WorkspaceViewModel, ConnectionProfile, ConnectionManager) {
         DriverRegistry.register(SQLiteDriver.self)
+        let manager = ConnectionManager(knownHosts: knownHosts.store)
+        let vm = try WorkspaceViewModel(storePath: store.path)
+        vm.connectionManager = manager
+        vm.secretReader = { kind, _ in kind == .ssh ? LoopbackSSHServer.password : nil }
+        var profile = ConnectionProfile(
+            driverID: DriverID.sqlite.rawValue, name: "tunneled sqlite", filePath: file.path, host: "db.test")
+        profile.sshEnabled = true
+        profile.sshHost = "127.0.0.1"
+        profile.sshPort = server.port
+        profile.sshUsername = LoopbackSSHServer.username
+        vm.save(profile: profile, secrets: ConnectionSecrets())
+        return (vm, profile, manager)
+    }
+
+    private func temporaryFile(_ prefix: String) -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString).sqlite")
+    }
+
+    /// Ends the new session's tunnel through `server` at the point the SQL
+    /// path reads the schema, while the connect still runs.
+    private func endTheNewTunnelBeforeTheSchemaRead(
+        of vm: WorkspaceViewModel, through server: LoopbackSSHServer
+    ) -> Flag {
+        let ended = Flag()
+        vm.beforeReadingNewSchema = { [weak vm] in
+            guard let tunnel = vm?.session?.tunnel else {
+                Issue.record("no tunnel on the new session")
+                return
+            }
+            await endReachedTheMainQueue(tunnel) { await server.close() }
+            ended.value = true
+        }
+        return ended
+    }
+
+    /// The SQL path watches the tunnel before it reads the schema, and here
+    /// the tunnel ends then; the read fails on a SQLite file that is not a
+    /// database. The failed connect drops the session, so that end must
+    /// raise no alert and leave no notice.
+    @Test func anEndOfAConnectThatThenFailsIsDropped() async throws {
         let store = TemporaryStoreFile()
         let knownHosts = TemporaryKnownHosts()
-        let notADatabase = FileManager.default.temporaryDirectory
-            .appendingPathComponent("berry-not-a-database-\(UUID().uuidString).sqlite")
+        let notADatabase = temporaryFile("berry-not-a-database")
         defer {
             store.remove()
             knownHosts.remove()
@@ -214,32 +258,48 @@ struct SSHTunnelEndWorkspaceTests {
         }
         try Data(repeating: 0x42, count: 4096).write(to: notADatabase)
         let server = try await LoopbackSSHServer.start()
-        let manager = ConnectionManager(knownHosts: knownHosts.store)
-        let vm = try WorkspaceViewModel(storePath: store.path)
-        vm.connectionManager = manager
-        vm.secretReader = { kind, _ in kind == .ssh ? LoopbackSSHServer.password : nil }
-        var profile = ConnectionProfile(
-            driverID: DriverID.sqlite.rawValue, name: "not a database", filePath: notADatabase.path,
-            host: "db.test")
-        profile.sshEnabled = true
-        profile.sshHost = "127.0.0.1"
-        profile.sshPort = server.port
-        profile.sshUsername = LoopbackSSHServer.username
-        vm.save(profile: profile, secrets: ConnectionSecrets())
+        let (vm, _, manager) = try tunneledSQLite(notADatabase, through: server, store: store, knownHosts: knownHosts)
+        let profile = try #require(vm.profiles.first { $0.filePath == notADatabase.path })
+        let ended = endTheNewTunnelBeforeTheSchemaRead(of: vm, through: server)
+
+        await vm.connect(profile: profile)
+        #expect(ended.value)
+        #expect(vm.errorMessage != nil)
+        #expect(vm.session == nil)
+        #expect(vm.tunnelEnd == nil)
+        #expect(!vm.isTunnelEndAlertPresented)
+        #expect(!vm.showsTunnelEndNotice)
+        await manager.closeAll()
+    }
+
+    /// A connect that opened its session and then failed reading the schema
+    /// closes that session and its tunnel, as the data source and key-value
+    /// paths close theirs.
+    @Test func aFailedSQLConnectLeavesNoOpenSession() async throws {
+        let store = TemporaryStoreFile()
+        let knownHosts = TemporaryKnownHosts()
+        let notADatabase = temporaryFile("berry-not-a-database")
+        defer {
+            store.remove()
+            knownHosts.remove()
+            try? FileManager.default.removeItem(at: notADatabase)
+        }
+        try Data(repeating: 0x42, count: 4096).write(to: notADatabase)
+        let server = try await LoopbackSSHServer.start()
+        let (vm, profile, manager) = try tunneledSQLite(notADatabase, through: server, store: store, knownHosts: knownHosts)
 
         await vm.connect(profile: profile)
         #expect(vm.errorMessage != nil)
         #expect(vm.session == nil)
-        #expect(server.openConnections == 1)
-
-        await server.close()
-        let deadline = ContinuousClock.now + .seconds(2)
-        while vm.tunnelEnd == nil, ContinuousClock.now < deadline {
+        #expect(await manager.openSessionCount == 0)
+        // The server sees the closed connection a moment after the client.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while server.openConnections > 0, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(vm.tunnelEnd == nil)
-        #expect(!vm.isTunnelEndAlertPresented)
+        #expect(server.openConnections == 0)
         await manager.closeAll()
+        await server.close()
     }
 
     /// A table tab's staged rows are not kept anywhere a reconnect reads

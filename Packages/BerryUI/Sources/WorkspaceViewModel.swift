@@ -1207,6 +1207,11 @@ public final class WorkspaceViewModel {
     /// the app's store, the one `ConnectionManager.shared` uses.
     var tunnelKnownHosts: KnownHostsStore?
 
+    /// Awaited on the SQL path once the new session's tunnel is watched and
+    /// before the schema is read, while the connect still runs; a test ends
+    /// the tunnel here, at a point a real end can also reach.
+    @ObservationIgnored var beforeReadingNewSchema: @MainActor () async -> Void = {}
+
     /// Quick open for a SQLite file (⌘O) without saving a profile.
     public func openSQLiteFile(at url: URL, alreadyBegun: Bool = false) async {
         await open(config: ConnectionConfig.sqlite(path: url.path), profileID: nil, alreadyBegun: alreadyBegun)
@@ -1269,6 +1274,7 @@ public final class WorkspaceViewModel {
         guard alreadyBegun || beginConnect() else { return }
         defer { isConnecting = false }
         forgetTunnel()
+        var opened: Session?
         do {
             if let old = session {
                 stopGraphWork(sessionID: old.id, profileID: activeProfileID)
@@ -1291,6 +1297,7 @@ public final class WorkspaceViewModel {
                 config, profileID: profileID, isProduction: isProduction,
                 recordHistory: recordHistory, progress: sshProgressHandler()
             )
+            opened = newSession
             session = newSession
             graphSession = newSession
             watchTunnel(newSession.tunnel, profileID: profileID)
@@ -1305,6 +1312,7 @@ public final class WorkspaceViewModel {
             editorCounter = 0
             selectedObjectID = nil
             restoreEditorSessions(profileID: profileID)
+            await beforeReadingNewSchema()
             try await refreshObjects()
         } catch {
             // A session that failed after its tunnel was watched is gone.
@@ -1315,6 +1323,14 @@ public final class WorkspaceViewModel {
             objects = []
             tabs = []
             errorMessage = error.localizedDescription
+            // The session opened before the schema read failed holds a
+            // driver connection and, through SSH, a tunnel; nothing else
+            // closes them once `session` is nil. The watch is already
+            // cleared, so an end its tunnel reports meanwhile is dropped.
+            if let opened {
+                stopGraphWork(sessionID: opened.id, profileID: profileID)
+                await connectionManager.close(opened.id)
+            }
  // A changed SSH host key is recoverable: offer to trust the
             // new key and reconnect. Only saved profiles use SSH, so profileID
             // is present.
