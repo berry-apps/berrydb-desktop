@@ -588,7 +588,7 @@ def release_tree():
 
 os.environ["DOWNLOAD_BASE_URL"] = BASE
 
-# 13. prepare --local (the dry run): no network at all, the tracked history, no deltas.
+# 13. prepare --local: no network at all, the tracked history, no deltas.
 root = release_tree()
 staging = root / "dist" / "appcast"
 plan = upload_release.prepare(staging, local=True)

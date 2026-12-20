@@ -294,19 +294,7 @@ jobs:
       # formulas and the Swift packages the build compiles and tests.
       # A failure before publish leaves R2 untouched; deploy/README.md has
       # the runbook for a failure after it.
-      - name: "Prepare the appcast inputs (dry run, no R2)"
-        if: steps.version.outputs.dry_run == 'true'
-        env:
-          DOWNLOAD_BASE_URL: ${{ vars.DOWNLOAD_BASE_URL }}
-        # The history is the tracked deploy/releases.json and no delta is
-        # built. The feed it renders is signed and verified by the same step
-        # a release uses, then left on the runner: it carries the production
-        # signature, and a public repository's artifacts are downloadable by
-        # anyone.
-        run: python3 -I deploy/upload-release.py prepare --local
-
       - name: "Prepare the deltas and the appcast inputs"
-        if: steps.version.outputs.dry_run != 'true'
         env:
           DOWNLOAD_BASE_URL: ${{ vars.DOWNLOAD_BASE_URL }}
         # Reads releases.json and up to the last few prior DMGs over HTTPS from
@@ -317,6 +305,11 @@ jobs:
         # never fails this step; a history that cannot be read does. The
         # runner's python3 with the standard library only, isolated (-I) from
         # PYTHONPATH and the user's site-packages.
+        # Runs on dry runs too: it holds no credential and writes only
+        # dist/appcast, so a release is not the first run of this path. On a
+        # dry run the signed feed and deltas stay on the runner: they carry
+        # the production signature, and a public repository's artifacts are
+        # downloadable by anyone.
         run: python3 -I deploy/upload-release.py prepare
 
       - name: "Sign the deltas and the appcast"

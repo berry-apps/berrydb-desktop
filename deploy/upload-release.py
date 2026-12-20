@@ -12,7 +12,9 @@ credentials, and boto3 is installed only after the signing step):
             them; builds binary deltas against older releases and writes
             dist/appcast/plan.json. Standard library only, and no credential.
             With --local it reads nothing over the network: the history is the
-            tracked deploy/releases.json and no delta is built.
+            tracked deploy/releases.json and no delta is built. The release
+            workflow never passes it, dry runs included; the signing tests
+            do.
   render    turns plan.json and the delta signatures into appcast.xml.
             Standard library only, and reads nothing from deploy/.env, so the
             signing step runs it with neither boto3 nor a credential.
@@ -443,9 +445,10 @@ def prepare(staging: Path, *, local: bool, downloads: PublicDownloads | None = N
     staging.mkdir(parents=True)
 
     if local:
-        # The dry run's path: nothing is read over the network, so the history
-        # is the tracked seed and there is nothing to diff against. The feed it
-        # produces is only signed and verified, never uploaded.
+        # Nothing is read over the network, so the history is the tracked
+        # seed and there is nothing to diff against. scripts/test-appcast-signing.sh
+        # uses this to render a feed without a download base that serves
+        # anything.
         last = json.loads((DEPLOY / "last-release.json").read_text())
         tracked = DEPLOY / HISTORY_KEY
         seed = json.loads(tracked.read_text()) if tracked.exists() else []

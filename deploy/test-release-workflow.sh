@@ -3,7 +3,8 @@
 #
 # The Sparkle private key may appear only in the build step (for the key check
 # and the DMG signature) and the signing step; the signing step may hold no R2
-# or Cloudflare credential; the prepare steps hold no secret; no Python
+# or Cloudflare credential; the one prepare step holds no secret and runs on
+# dry runs too, reading the published history as a release does; no Python
 # package is installed until both steps that hold the key have run, so no
 # pip-installed code can change the files the signing step runs; the pip
 # install runs with no secret; the upload step may hold no key; the signing
@@ -37,7 +38,6 @@ text = ->(s) { [s["env"], s["run"], s["with"]].compact.map(&:to_s).join("\n") }
 index = ->(name) { names.index(name) }
 
 build = step.("Build, sign, notarize and package")
-prepare_local = step.("Prepare the appcast inputs (dry run, no R2)")
 prepare = step.("Prepare the deltas and the appcast inputs")
 install = step.("Install the upload dependencies")
 sign = step.("Sign the deltas and the appcast")
@@ -68,9 +68,10 @@ check("the install step holds no secret and no environment",
       !install.key?("env") && !text.(install).include?("secrets."), text.(install))
 check("the install step is skipped on dry runs", install["if"].to_s.include?("dry_run != 'true'"), install["if"].inspect)
 check("the prepare step holds no secret", !text.(prepare).include?("secrets."), text.(prepare))
-check("the prepare steps run python3 isolated from the environment",
-      [prepare, prepare_local].all? { |s| s["run"].to_s.include?("python3 -I deploy/upload-release.py prepare") },
-      [prepare["run"], prepare_local["run"]].inspect)
+check("the prepare step runs python3 isolated from the environment",
+      prepare["run"].to_s.strip == "python3 -I deploy/upload-release.py prepare", prepare["run"].inspect)
+check("the prepare step's environment is DOWNLOAD_BASE_URL alone",
+      prepare.fetch("env", {}).keys == %w[DOWNLOAD_BASE_URL], prepare["env"].inspect)
 check("the signing step runs on dry runs too", !sign.key?("if"), sign["if"].inspect)
 
 check("the publish step holds the R2 and Cloudflare credentials",
@@ -78,9 +79,12 @@ check("the publish step holds the R2 and Cloudflare credentials",
       publish["env"].inspect)
 check("the publish step verifies with SU_PUBLIC_ED_KEY", publish.fetch("env", {}).key?("SU_PUBLIC_ED_KEY"), publish["env"].inspect)
 check("the publish step is skipped on dry runs", publish["if"].to_s.include?("dry_run != 'true'"), publish["if"].inspect)
-check("the prepare step is skipped on dry runs", prepare["if"].to_s.include?("dry_run != 'true'"), prepare["if"].inspect)
-check("the dry-run prepare step holds no secret", !text.(prepare_local).include?("secrets."), text.(prepare_local))
-check("the dry-run prepare step uses no R2", prepare_local["run"].to_s.include?("prepare --local"), prepare_local["run"].to_s)
+# The dry run reads the published history and the old DMGs and builds deltas
+# as a release does, so a release is not the first run of that path.
+check("the prepare step runs on dry runs too", !prepare.key?("if"), prepare["if"].inspect)
+preparers = steps.select { |s| s["run"].to_s.include?("upload-release.py prepare") }.map { |s| s["name"] }
+check("only one step runs prepare, and never with --local",
+      preparers == [prepare["name"]] && !prepare["run"].to_s.include?("--local"), preparers.inspect)
 
 check("the key is checked before release.sh builds anything",
       (k = build["run"].to_s.index("check-key")) && (r = build["run"].to_s.index("deploy/release.sh")) && k < r,
@@ -88,7 +92,7 @@ check("the key is checked before release.sh builds anything",
 gh_release = step.("Create the GitHub Release")
 live_failed = step.("Fail the job if the live appcast check failed")
 check("prepare, sign, install, publish, verify, the GitHub Release and the live check's verdict run in that order",
-      [index.(prepare_local["name"]), index.(prepare["name"])].max < index.(sign["name"]) &&
+      index.(prepare["name"]) < index.(sign["name"]) &&
         index.(sign["name"]) < index.(install["name"]) && index.(install["name"]) < index.(publish["name"]) &&
         index.(publish["name"]) < index.(live["name"]) &&
         index.(live["name"]) < index.(gh_release["name"]) && index.(gh_release["name"]) < index.(live_failed["name"]),
