@@ -35,7 +35,9 @@ public enum SSHTunnelEnd: Sendable, Equatable {
     case connectionClosed
 
     /// A sentence for the person using the tunnel, saying what ended it and
-    /// what to do.
+    /// what to do, in English. The app's workspace shows its own localized
+    /// sentences; this one is for an owner without them, such as the MCP
+    /// helper, which opens tunnels of its own.
     public var message: String {
         switch self {
         case .serverStartedKeyExchange:
