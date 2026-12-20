@@ -101,9 +101,12 @@ private struct GluedPair {
 
     /// An `EmbeddedChannel` is inactive until it connects, and a channel
     /// that was never active reports no `channelInactive` when it closes.
+    /// The loop is run once after the connect, as a real event loop would
+    /// run it, so the glue has published the channel's writability.
     static func connected(_ handlers: [ChannelHandler]) -> EmbeddedChannel {
         let channel = EmbeddedChannel(handlers: handlers)
         try! channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).wait()
+        channel.embeddedEventLoop.run()
         return channel
     }
 
