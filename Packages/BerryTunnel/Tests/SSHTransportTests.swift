@@ -1,0 +1,457 @@
+import BerryDriverKit
+import Foundation
+import NIOConcurrencyHelpers
+import NIOCore
+import NIOPosix
+import Testing
+
+@testable import BerryTunnel
+
+/// A transport that reaches its target the way an engine running another
+/// program would: by connecting a socket to a local endpoint. Here the
+/// endpoint is a test server on 127.0.0.1, so the tunnel's listeners, glue
+/// and close order run without an SSH server.
+private final class LocalEndpointTransport: SSHTransport, @unchecked Sendable {
+    let endpointPort: Int
+    let failsToOpen: Bool
+    private let state = NIOLockedValueBox((closes: 0, connected: true, opens: 0))
+    private let disconnect = DisconnectSignal()
+
+    init(endpointPort: Int, failsToOpen: Bool = false) {
+        self.endpointPort = endpointPort
+        self.failsToOpen = failsToOpen
+    }
+
+    var closeCount: Int { state.withLockedValue { $0.closes } }
+    var openCount: Int { state.withLockedValue { $0.opens } }
+    var isConnected: Bool { state.withLockedValue { $0.connected } }
+
+    func openChannel(initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws {
+        state.withLockedValue { $0.opens += 1 }
+        if failsToOpen { throw DriverError.connectionFailed("test transport refuses to open") }
+        _ = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .channelInitializer(initializer)
+            .connect(host: "127.0.0.1", port: endpointPort).get()
+    }
+
+    func onDisconnect(_ handler: @escaping @Sendable () -> Void) {
+        disconnect.observe(handler)
+    }
+
+    /// The server or the network ends the connection.
+    func drop() {
+        state.withLockedValue { $0.connected = false }
+        disconnect.fire()
+    }
+
+    func close() async {
+        state.withLockedValue {
+            $0.closes += 1
+            $0.connected = false
+        }
+        disconnect.fire()
+    }
+}
+
+private struct FakeEngine: SSHTransportEngine {
+    let transport: LocalEndpointTransport?
+    var error: (any Error)?
+    let connects = NIOLockedValueBox([String]())
+    let keepAlives = NIOLockedValueBox([SSHKeepAlive?]())
+
+    func connect(to hop: SSHHop, forwardingTo target: SSHForwardTarget) async throws -> any SSHTransport {
+        connects.withLockedValue {
+            $0.append("\(hop.username)@\(hop.host):\(hop.port) -> \(target.host):\(target.port)")
+        }
+        keepAlives.withLockedValue { $0.append(hop.keepAlive) }
+        if let error { throw error }
+        return transport!
+    }
+}
+
+/// Echoes every byte back, or writes a greeting as soon as a client
+/// connects and then echoes.
+private final class TargetHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+    let greeting: String?
+
+    init(greeting: String?) { self.greeting = greeting }
+
+    func channelActive(context: ChannelHandlerContext) {
+        if let greeting {
+            context.writeAndFlush(wrapOutboundOut(context.channel.allocator.buffer(string: greeting)), promise: nil)
+        }
+        context.fireChannelActive()
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        context.writeAndFlush(data, promise: nil)
+    }
+}
+
+private func startTarget(greeting: String? = nil) async throws -> Channel {
+    try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+        .childChannelInitializer { channel in
+            channel.eventLoop.makeCompletedFuture {
+                try channel.pipeline.syncOperations.addHandler(TargetHandler(greeting: greeting))
+            }
+        }
+        .bind(host: "127.0.0.1", port: 0).get()
+}
+
+/// Collects what a client receives and completes once `expected` bytes have
+/// arrived, or with what there is when the connection closes.
+private final class Collector: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    let expected: Int
+    let done: EventLoopPromise<String>
+    private var received = ""
+    private var finished = false
+
+    init(expected: Int, done: EventLoopPromise<String>) {
+        self.expected = expected
+        self.done = done
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var buffer = unwrapInboundIn(data)
+        received += buffer.readString(length: buffer.readableBytes) ?? ""
+        if received.utf8.count >= expected { finish() }
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        finish()
+    }
+
+    private func finish() {
+        guard !finished else { return }
+        finished = true
+        done.succeed(received)
+    }
+}
+
+/// Connects to `address`, sends `message` and returns what came back once
+/// `expected` bytes have arrived or the connection closed.
+private func exchange(with address: SocketAddress, send message: String, expected: Int) async throws -> String {
+    let loop = MultiThreadedEventLoopGroup.singleton.next()
+    let done = loop.makePromise(of: String.self)
+    let client = try await ClientBootstrap(group: loop)
+        .channelInitializer { channel in
+            channel.eventLoop.makeCompletedFuture {
+                try channel.pipeline.syncOperations.addHandler(Collector(expected: expected, done: done))
+            }
+        }
+        .connect(to: address).get()
+    if !message.isEmpty {
+        // The tunnel may already have closed a connection it cannot forward.
+        try? await client.writeAndFlush(client.allocator.buffer(string: message)).get()
+    }
+    let received = try await done.futureResult.get()
+    try? await client.close()
+    return received
+}
+
+/// A target that sends `reply`, then shuts down only its output, the way
+/// mongod ends a connection it will not serve while still reading. Completes
+/// `done` with what it read once its own input ends.
+private final class HalfClosingTarget: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+    let reply: String
+    let done: EventLoopPromise<String>
+    private var received = ""
+    private var finished = false
+
+    init(reply: String, done: EventLoopPromise<String>) {
+        self.reply = reply
+        self.done = done
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        let channel = context.channel
+        context.writeAndFlush(wrapOutboundOut(channel.allocator.buffer(string: reply))).whenComplete { _ in
+            channel.close(mode: .output, promise: nil)
+        }
+        context.fireChannelActive()
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var buffer = unwrapInboundIn(data)
+        received += buffer.readString(length: buffer.readableBytes) ?? ""
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if case ChannelEvent.inputClosed = event { finish() }
+        context.fireUserInboundEventTriggered(event)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        finish()
+    }
+
+    private func finish() {
+        guard !finished else { return }
+        finished = true
+        done.succeed(received)
+    }
+}
+
+/// Completes `endOfInput` with what the client read once its input ends,
+/// whether as a half-closure or a full close; `fullyClosed` says which.
+private final class EndOfInputCollector: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    let endOfInput: EventLoopPromise<(received: String, fullyClosed: Bool)>
+    private var received = ""
+    private var finished = false
+
+    init(endOfInput: EventLoopPromise<(received: String, fullyClosed: Bool)>) {
+        self.endOfInput = endOfInput
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var buffer = unwrapInboundIn(data)
+        received += buffer.readString(length: buffer.readableBytes) ?? ""
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if case ChannelEvent.inputClosed = event { finish(fullyClosed: false) }
+        context.fireUserInboundEventTriggered(event)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        finish(fullyClosed: true)
+    }
+
+    private func finish(fullyClosed: Bool) {
+        guard !finished else { return }
+        finished = true
+        endOfInput.succeed((received, fullyClosed))
+    }
+}
+
+private func hop(keepAlive: SSHKeepAlive? = nil) -> SSHHop {
+    SSHHop(host: "bastion.example", port: 2222, username: "deploy",
+           credential: .password("test-only-password"), knownHosts: makeIsolatedKnownHosts(),
+           keepAlive: keepAlive)
+}
+
+private final class DisconnectCounter: Sendable {
+    private let box = NIOLockedValueBox(0)
+    var value: Int { box.withLockedValue { $0 } }
+    func increment() { box.withLockedValue { $0 += 1 } }
+}
+
+@Suite("SSH transport seam", .timeLimit(.minutes(1)))
+struct SSHTransportTests {
+    @Test func forwardsThroughThePortAndTheSocket() async throws {
+        let target = try await startTarget()
+        let transport = LocalEndpointTransport(endpointPort: target.localAddress!.port!)
+        let engine = FakeEngine(transport: transport)
+        let tunnel = try await SSHTunnel.open(hop: hop(), targetHost: "db.internal", targetPort: 5432, engine: engine)
+
+        let viaPort = try await exchange(
+            with: try SocketAddress(ipAddress: "127.0.0.1", port: tunnel.localPort), send: "ping", expected: 4)
+        let viaSocket = try await exchange(
+            with: try SocketAddress(unixDomainSocketPath: tunnel.localSocketPath), send: "pong", expected: 4)
+        #expect(viaPort == "ping")
+        #expect(viaSocket == "pong")
+        #expect(engine.connects.withLockedValue { $0 } == ["deploy@bastion.example:2222 -> db.internal:5432"])
+        #expect(transport.openCount == 2)
+
+        await tunnel.close()
+        try await target.close()
+    }
+
+    /// The tunnel's glue is on the channel before the transport connects
+    /// it, so bytes a target sends unprompted reach the local client.
+    @Test func passesOnWhatATargetSaysFirst() async throws {
+        let target = try await startTarget(greeting: "220 ready\r\n")
+        let transport = LocalEndpointTransport(endpointPort: target.localAddress!.port!)
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(), targetHost: "mail.internal", targetPort: 25, engine: FakeEngine(transport: transport))
+
+        let greeting = try await exchange(
+            with: try SocketAddress(ipAddress: "127.0.0.1", port: tunnel.localPort), send: "", expected: 11)
+        #expect(greeting == "220 ready\r\n")
+
+        await tunnel.close()
+        try await target.close()
+    }
+
+    /// A target that answers and then shuts down only its output still
+    /// reads what the client sends after that. The client sees the reply
+    /// and then the end of input, not a closed connection, and what it
+    /// writes next still reaches the target.
+    @Test func passesOnTheTargetsEndOfInputAndKeepsForwardingTheOtherWay() async throws {
+        let loop = MultiThreadedEventLoopGroup.singleton.next()
+        let targetDone = loop.makePromise(of: String.self)
+        let target = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(HalfClosingTarget(reply: "bye", done: targetDone))
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let transport = LocalEndpointTransport(endpointPort: target.localAddress!.port!)
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(), targetHost: "db.internal", targetPort: 27017, engine: FakeEngine(transport: transport))
+
+        let endOfInput = loop.makePromise(of: (received: String, fullyClosed: Bool).self)
+        let client = try await ClientBootstrap(group: loop)
+            .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .channelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(EndOfInputCollector(endOfInput: endOfInput))
+                }
+            }
+            .connect(host: "127.0.0.1", port: tunnel.localPort).get()
+
+        let (reply, fullyClosed) = try await endOfInput.futureResult.get()
+        #expect(reply == "bye")
+        #expect(!fullyClosed)
+        try? await client.writeAndFlush(client.allocator.buffer(string: "ack")).get()
+        try? await client.close(mode: .output).get()
+        #expect(try await targetDone.futureResult.get() == "ack")
+
+        try? await client.close()
+        await tunnel.close()
+        try await target.close()
+    }
+
+    @Test func closesTheLocalConnectionWhenTheTransportCannotOpenAChannel() async throws {
+        let transport = LocalEndpointTransport(endpointPort: 9, failsToOpen: true)
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(), targetHost: "db.internal", targetPort: 5432, engine: FakeEngine(transport: transport))
+
+        let received = try await exchange(
+            with: try SocketAddress(ipAddress: "127.0.0.1", port: tunnel.localPort), send: "ping", expected: 1)
+        #expect(received.isEmpty)
+        #expect(transport.openCount == 1)
+
+        await tunnel.close()
+    }
+
+    @Test func aConnectErrorReachesTheCallerUnchanged() async throws {
+        var engine = FakeEngine(transport: nil)
+        engine.error = DriverError.sshHostKeyChanged(
+            host: "bastion.example", port: 2222, stored: "SHA256:stored", presented: "SHA256:presented")
+        do {
+            _ = try await SSHTunnel.open(hop: hop(), targetHost: "db.internal", targetPort: 5432, engine: engine)
+            Issue.record("expected the connect error")
+        } catch let DriverError.sshHostKeyChanged(host, port, stored, presented) {
+            #expect(host == "bastion.example" && port == 2222)
+            #expect(stored == "SHA256:stored" && presented == "SHA256:presented")
+        }
+    }
+
+    @Test func closeClosesTheTransportOnceAndRemovesTheSocket() async throws {
+        let transport = LocalEndpointTransport(endpointPort: 9)
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(), targetHost: "db.internal", targetPort: 5432, engine: FakeEngine(transport: transport))
+        #expect(FileManager.default.fileExists(atPath: tunnel.localSocketPath))
+        #expect(tunnel.transport.isConnected)
+
+        let disconnects = DisconnectCounter()
+        tunnel.transport.onDisconnect { disconnects.increment() }
+
+        await tunnel.close()
+        #expect(transport.closeCount == 1)
+        #expect(!tunnel.transport.isConnected)
+        #expect(disconnects.value == 1)
+        #expect(!FileManager.default.fileExists(atPath: tunnel.localSocketPath))
+        #expect(!FileManager.default.fileExists(atPath: (tunnel.localSocketPath as NSString).deletingLastPathComponent))
+    }
+
+    @Test func theConfigurationBecomesTheHop() async throws {
+        let ssh = SSHConfig(host: "bastion.example", port: 2222, username: "deploy", password: "test-only-password")
+        let store = makeIsolatedKnownHosts()
+        let built = try await SSHTunnel.hop(for: ssh, knownHosts: store)
+        #expect(built.host == "bastion.example" && built.port == 2222 && built.username == "deploy")
+        guard case .password(let password) = built.credential else {
+            Issue.record("expected password auth")
+            return
+        }
+        #expect(password == "test-only-password")
+        #expect(built.keepAlive == nil)
+    }
+
+    @Test func theHopsKeepAliveSettingReachesTheEngine() async throws {
+        let transport = LocalEndpointTransport(endpointPort: 9)
+        let engine = FakeEngine(transport: transport)
+        let keepAlive = SSHKeepAlive(interval: .seconds(15), maxMissed: 3)
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(keepAlive: keepAlive), targetHost: "db.internal", targetPort: 5432, engine: engine)
+        #expect(engine.keepAlives.withLockedValue { $0 } == [keepAlive])
+        await tunnel.close()
+    }
+
+    /// A connection the server ends tells every observer once, including
+    /// one that starts watching after the end, and reports itself down.
+    @Test func aDroppedTransportSignalsOnceAndReportsItselfDown() async throws {
+        let transport = LocalEndpointTransport(endpointPort: 9)
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(), targetHost: "db.internal", targetPort: 5432, engine: FakeEngine(transport: transport))
+        let early = DisconnectCounter()
+        tunnel.transport.onDisconnect { early.increment() }
+        #expect(early.value == 0)
+
+        transport.drop()
+        #expect(!tunnel.transport.isConnected)
+        #expect(early.value == 1)
+
+        let late = DisconnectCounter()
+        tunnel.transport.onDisconnect { late.increment() }
+        #expect(late.value == 1)
+
+        await tunnel.close()
+        #expect(early.value == 1)
+        #expect(late.value == 1)
+    }
+
+    @Test func everyHopRunsOnTheCitadelEngine() {
+        #expect(SSHTransportPolicy.engine(for: hop()) is CitadelTransportEngine)
+    }
+}
+
+@Suite("Citadel transport errors")
+struct CitadelTransportErrorTests {
+    private struct HandshakeFailed: Error, CustomStringConvertible {
+        var description: String { "handshake failed" }
+    }
+
+    @Test func aDriverErrorPassesThrough() {
+        let mapped = CitadelTransportEngine.connectError(
+            DriverError.cancelled, host: "bastion.example", port: 22, hostKeyMismatch: nil)
+        guard case DriverError.cancelled = mapped else {
+            Issue.record("got \(mapped)")
+            return
+        }
+    }
+
+    /// The handshake fails with a generic error when the validator refuses
+    /// the key, so the mismatch the validator recorded decides the error.
+    @Test func aRecordedHostKeyMismatchBecomesHostKeyChanged() {
+        let mapped = CitadelTransportEngine.connectError(
+            HandshakeFailed(), host: "bastion.example", port: 22,
+            hostKeyMismatch: (stored: "SHA256:stored", presented: "SHA256:presented"))
+        guard case let DriverError.sshHostKeyChanged(host, port, stored, presented) = mapped else {
+            Issue.record("got \(mapped)")
+            return
+        }
+        #expect(host == "bastion.example" && port == 22)
+        #expect(stored == "SHA256:stored" && presented == "SHA256:presented")
+    }
+
+    @Test func anyOtherErrorIsAConnectionFailureCarryingItsText() {
+        let mapped = CitadelTransportEngine.connectError(
+            HandshakeFailed(), host: "bastion.example", port: 22, hostKeyMismatch: nil)
+        guard case let DriverError.connectionFailed(detail) = mapped else {
+            Issue.record("got \(mapped)")
+            return
+        }
+        #expect(detail == "SSH: handshake failed")
+    }
+}

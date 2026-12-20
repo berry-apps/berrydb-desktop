@@ -7,6 +7,13 @@ import Testing
 
 @testable import BerryTunnel
 
+/// The method a connection hands to Citadel: the configured credential,
+/// loaded by the tunnel and converted by the Citadel engine.
+private func authMethod(for ssh: SSHConfig) async throws -> SSHAuthenticationMethod {
+    try CitadelTransportEngine.authenticationMethod(
+        username: ssh.username, credential: try await SSHTunnel.credential(for: ssh))
+}
+
 /// Public-key auth from private key files, end to end up to the method
 /// handed to the SSH client: file, passphrase, decoder, and the conversion
 /// into the client's key types. No server is needed; fixtures are committed
@@ -31,7 +38,7 @@ struct SSHKeyAuthTests {
 
     private func failure(_ keyPath: String, passphrase: String? = nil) async -> String {
         do {
-            _ = try await SSHTunnel.authMethod(for: config(keyPath: keyPath, passphrase: passphrase))
+            _ = try await authMethod(for: config(keyPath: keyPath, passphrase: passphrase))
             return "no error"
         } catch {
             return message(of: error)
@@ -39,13 +46,13 @@ struct SSHKeyAuthTests {
     }
 
     /// Writes `contents` to a key file of its own and loads it the way a
-    /// connection does: by path, through `SSHTunnel.authMethod(for:)`.
+    /// connection does: by path, through `authMethod(for:)`.
     private func loadKey(_ contents: Data, passphrase: String? = nil) async throws {
         let directory = try TemporaryDirectory()
         defer { directory.remove() }
         let keyPath = directory.path("key")
         try contents.write(to: URL(fileURLWithPath: keyPath))
-        _ = try await SSHTunnel.authMethod(for: config(keyPath: keyPath, passphrase: passphrase))
+        _ = try await authMethod(for: config(keyPath: keyPath, passphrase: passphrase))
     }
 
     private func failure(contents: Data, passphrase: String? = nil) async -> String {
@@ -61,19 +68,19 @@ struct SSHKeyAuthTests {
 
     @Test(arguments: OpenSSHKeyFixtures.types)
     func loadsUnencryptedKeys(type: String) async throws {
-        _ = try await SSHTunnel.authMethod(for: config(keyPath: try path(type, "unencrypted")))
+        _ = try await authMethod(for: config(keyPath: try path(type, "unencrypted")))
     }
 
     /// ssh-keygen 10.6 writes aes256-ctr with 32 bcrypt rounds by default.
     @Test(arguments: OpenSSHKeyFixtures.types)
     func loadsKeysEncryptedWithTheCurrentSSHKeygenDefaults(type: String) async throws {
-        _ = try await SSHTunnel.authMethod(
+        _ = try await authMethod(
             for: config(keyPath: try path(type, "aes256-ctr-a32"), passphrase: Fixtures.passphrase))
     }
 
     @Test func readsAClassicPEMRSAKey() async throws {
-        _ = try await SSHTunnel.authMethod(for: config(keyPath: try path("pem", "rsa-pkcs1")))
-        _ = try await SSHTunnel.authMethod(
+        _ = try await authMethod(for: config(keyPath: try path("pem", "rsa-pkcs1")))
+        _ = try await authMethod(
             for: config(keyPath: try path("pem", "rsa-pkcs1-encrypted"), passphrase: Fixtures.passphrase))
     }
 
@@ -260,7 +267,7 @@ struct SSHKeyAuthTests {
         defer { directory.remove() }
         try FileManager.default.createSymbolicLink(
             atPath: directory.path("key"), withDestinationPath: try path("ed25519", "unencrypted"))
-        _ = try await SSHTunnel.authMethod(for: config(keyPath: directory.path("key")))
+        _ = try await authMethod(for: config(keyPath: directory.path("key")))
     }
 
     /// A device or a named pipe has no size to check and may never end; a
@@ -400,13 +407,13 @@ struct SSHKeyAuthTests {
         for keyPath in [nil, ""] as [String?] {
             let ssh = SSHConfig(host: "bastion.example", port: 22, username: "deploy",
                                 password: "test-only-password", privateKeyPath: keyPath)
-            _ = try await SSHTunnel.authMethod(for: ssh)
+            _ = try await authMethod(for: ssh)
         }
     }
 
     @Test func neitherPasswordNorKeyIsReported() async {
         do {
-            _ = try await SSHTunnel.authMethod(for: SSHConfig(host: "bastion.example", port: 22, username: "deploy"))
+            _ = try await authMethod(for: SSHConfig(host: "bastion.example", port: 22, username: "deploy"))
             Issue.record("expected an error")
         } catch {
             #expect(message(of: error).contains("missing password or private key"))

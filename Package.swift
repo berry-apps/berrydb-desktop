@@ -304,7 +304,7 @@ let package = Package(
                 "BerryDriverKit",
                 "CBcryptPBKDF",
                 .product(name: "Citadel", package: "Citadel"),
-                // KnownHosts and SSHTunnel import NIOSSH directly.
+                // KnownHosts and CitadelTransport import NIOSSH directly.
                 .product(name: "NIOSSH", package: "swift-nio-ssh"),
                 .product(name: "_CryptoExtras", package: "swift-crypto"),
             ],
