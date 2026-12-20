@@ -219,7 +219,8 @@ write_secret_patterns() {
 add_private_patterns() {
     local public=() file kept
     while IFS= read -r file; do public+=("$file"); done < <(find "$FIXTURES" -name '*.pub' | sort)
-    # bash 3.2 under set -u takes an empty array for an unbound variable.
+    # bash 3.2 under set -u (checked with 3.2.57, /bin/bash of macOS 27.3)
+    # takes an empty array for an unbound variable.
     kept="$(awk 'FILENAME != "-" { held = held $0 "\n"; next } length($0) > 0 && !index(held, $0)' \
         ${public[@]+"${public[@]}"} - < "$WORK/candidates")"
     [ -n "$kept" ] || die "no leak pattern for $1"
