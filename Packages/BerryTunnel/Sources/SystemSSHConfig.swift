@@ -374,8 +374,8 @@ struct SystemSSHConfig: Equatable {
     private static let userRefusedByOpenSSH10 = Set("'`\";&<>|(){}".unicodeScalars)
 
     /// The end of the reason for a name `valid_ruser()` of OpenSSH 10.0p1
-    /// refuses. The macOS releases are named because the About window of
-    /// macOS shows its version and nothing shows the version of its ssh.
+    /// refuses. The macOS releases are named because a user knows the
+    /// version of macOS more readily than that of the ssh it ships.
     private static let refusedByOpenSSH10 = "which OpenSSH 10.0 (the ssh of macOS 26.0 to 26.2) refuses in a user name"
 
     /// `user` as typed, for an error message, with each character that

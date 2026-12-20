@@ -207,8 +207,8 @@ struct SystemSSHConfigTests {
         #expect(message.hasPrefix("SSH: the SSH user name \(quoted) cannot be passed to the system ssh: "), "\(message)")
     }
 
-    /// The reason names the macOS releases whose ssh refuses the name, which
-    /// a user can check where an OpenSSH version is not shown.
+    /// The reason names the macOS releases whose ssh refuses the name, a
+    /// version a user knows more readily than that of OpenSSH.
     @Test(arguments: [
         ("o'brien", "it contains ', which OpenSSH 10.0 (the ssh of macOS 26.0 to 26.2) refuses in a user name"),
         ("a\"b", "it contains \", which OpenSSH 10.0 (the ssh of macOS 26.0 to 26.2) refuses in a user name"),
