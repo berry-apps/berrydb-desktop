@@ -116,6 +116,52 @@ struct NIOSSHKeyExchangeTests {
         #expect(throws: (any Error).self) { try result.get() }
         await transport.close()
     }
+
+    /// The same failure on the connection to the server behind a jump
+    /// host, whose SSH session runs over a channel of the jump host's
+    /// connection rather than a socket, and has its own
+    /// `CloseOnErrorHandler`. Closing that channel ends the tunnel's last
+    /// connection, so the waiting write fails and the transport reports
+    /// the end.
+    @Test func aFailedKeyExchangeBehindAJumpHostEndsTheConnectionAndTheWritesWaitingForIt() async throws {
+        let inner = try await LoopbackSSHServer.start()
+        let edge = try await LoopbackSSHServer.start(routes: ["inner.internal:22": inner.port])
+        defer { Task { await edge.close(); await inner.close() } }
+        let knownHosts = makeIsolatedKnownHosts()
+        let transport = try await NIOSSHEngine().connect(
+            through: [hop(port: edge.port, knownHosts: knownHosts)],
+            to: hop(host: "inner.internal", port: 22, knownHosts: knownHosts), forwardingTo: Self.echoTarget)
+        let ended = NIOLockedValueBox(0)
+        transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
+        let child = NIOLockedValueBox<Channel?>(nil)
+        try await transport.openChannel { channel in
+            child.withLockedValue { $0 = channel }
+            return channel.eventLoop.makeSucceededVoidFuture()
+        }
+        let channel = try #require(child.withLockedValue { $0 })
+        #expect(inner.requestedTargets == ["\(Self.echoTarget.host):\(Self.echoTarget.port)"])
+        knownHosts.trust(host: "inner.internal", port: 22, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
+
+        let gate = try await inner.startKeyExchangeHoldingTheReply()
+        try await gate.clientAnswered.get()
+        try await Task.sleep(for: .milliseconds(50))
+        let written = NIOLockedValueBox<Result<Void, any Error>?>(nil)
+        let write = channel.eventLoop.makePromise(of: Void.self)
+        write.futureResult.whenComplete { result in written.withLockedValue { $0 = result } }
+        channel.writeAndFlush(ByteBuffer(string: "during the key exchange"), promise: write)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(written.withLockedValue { $0 } == nil, "the write was not held back during the key exchange")
+        #expect(transport.isConnected)
+
+        try await gate.release()
+        try await waitUntil { ended.withLockedValue { $0 } == 1 && written.withLockedValue { $0 } != nil }
+        #expect(ended.withLockedValue { $0 } == 1)
+        #expect(!transport.isConnected)
+        #expect(transport.endReason == .connectionClosed)
+        let result = try #require(written.withLockedValue { $0 })
+        #expect(throws: (any Error).self) { try result.get() }
+        await transport.close()
+    }
 }
 
 extension LoopbackSSHServer {
@@ -282,9 +328,11 @@ private final class EchoServer: Sendable {
     }
 }
 
-private func hop(port: Int, knownHosts: KnownHostsStore = makeIsolatedKnownHosts()) -> SSHHop {
+private func hop(
+    host: String = "127.0.0.1", port: Int, knownHosts: KnownHostsStore = makeIsolatedKnownHosts()
+) -> SSHHop {
     SSHHop(
-        host: "127.0.0.1", port: port, username: LoopbackSSHServer.username,
+        host: host, port: port, username: LoopbackSSHServer.username,
         credential: .password(LoopbackSSHServer.password), knownHosts: knownHosts)
 }
 
