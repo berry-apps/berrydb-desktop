@@ -599,7 +599,8 @@ final class CloseOnErrorHandler: ChannelInboundHandler, RemovableChannelHandler 
 /// (`ssh_set_newkeys`, `ssh_packet_check_rekey_blocklimit` and
 /// `ssh_packet_need_rekeying` in packet.c of OpenSSH 10.3p1, the same in
 /// 10.6p1). `sshd -T` prints `rekeylimit 0 0`, the defaults, for the
-/// configuration of the bastions in Tests/docker (OpenSSH 10.3p1). A server
+/// configuration of the bastions in Tests/docker that set no `RekeyLimit`
+/// (OpenSSH 10.3p1), and `rekeylimit 1048576 0` for `ssh-rekey`. A server
 /// whose `RekeyLimit` (sshd_config(5)) sets a smaller amount ends the
 /// connection after that much data, and one that sets a time ends it after
 /// that time even when idle. Remove this class once a swift-nio-ssh

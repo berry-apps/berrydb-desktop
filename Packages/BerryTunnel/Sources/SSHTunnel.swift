@@ -192,9 +192,11 @@ public final class SSHTunnel: Sendable {
     public var end: SSHTunnelEnd? { ending.withLockedValue { $0.end } }
 
     /// Runs `handler` once, with the reason, when the SSH connection ends
-    /// other than through `close()`; at once when it already has. It never
-    /// runs after `close()` has started. It runs on whatever thread saw the
-    /// end, an event loop for the in-process engine, so it must not block.
+    /// other than through `close()`; at once when it already has, even
+    /// after `close()`. An end that `close()` causes is never reported, and
+    /// a handler still waiting when `close()` starts is dropped. It runs on
+    /// whatever thread saw the end, an event loop for the in-process
+    /// engine, so it must not block.
     public func onEnd(_ handler: @escaping @Sendable (SSHTunnelEnd) -> Void) {
         let ended = ending.withLockedValue { state -> SSHTunnelEnd? in
             if state.end == nil, !state.closing { state.handlers.append(handler) }
