@@ -132,10 +132,10 @@ struct MCPLiveReadServiceTests {
         let harness = Harness(openBudget: .milliseconds(200), open: { await gate.wait() })
         // No time is taken, and the guards only catch a hang: the budget's
         // timer and every step after it wait for a thread of Swift's
-        // cooperative pool. That pool is starved for 40-55 s in the combined
-        // CI test process, for a reason not yet known, and there this 200 ms
-        // budget has been observed to end the read after 8 s, 29 s and 58 s,
-        // against the 60 s guard other tests use. Without the open budget the
+        // cooperative pool. That pool has been starved for 40-55 s in the
+        // combined CI test process, and there this 200 ms budget was observed
+        // to end the read after 8 s, 29 s, 58 s and 61.2 s, the last past the
+        // 60 s guard other tests use. Without the open budget the
         // 30 s request limit would apply, and that limit reports a different
         // error, so the equality checks are what show the open budget fired.
         let error = await harness.failure("SELECT 1", guardedFor: .seconds(300))
