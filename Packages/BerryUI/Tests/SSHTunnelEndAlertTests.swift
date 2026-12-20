@@ -1,3 +1,4 @@
+import BerryTunnel
 import Foundation
 import Testing
 
@@ -8,9 +9,20 @@ struct SSHTunnelEndAlertTests {
     @Test func theAlertsStringsHaveAVietnameseEntry() throws {
         let path = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj"))
         let bundle = try #require(Bundle(path: path))
-        for key in ["SSH Connection Ended", "Reconnect"] {
+        let reasons = [SSHTunnelEnd.serverStartedKeyExchange, .keepAliveUnanswered, .connectionClosed].map(\.message)
+        for key in ["SSH Connection Ended", "Reconnect"] + reasons {
             let missing = "\u{0}missing"
             #expect(bundle.localizedString(forKey: key, value: missing, table: nil) != missing, "no entry for \(key)")
         }
+    }
+
+    /// The alert shows the tunnel's reason in the app's language, each
+    /// reason its own sentence.
+    @Test func eachReasonReadsAsItsOwnLocalizedSentence() {
+        let reasons: [SSHTunnelEnd] = [.serverStartedKeyExchange, .keepAliveUnanswered, .connectionClosed]
+        let messages = reasons.map(WorkspaceViewModel.TunnelEnd.message(for:))
+        #expect(Set(messages).count == reasons.count)
+        #expect(messages[0] == L(
+            "The SSH server started a new key exchange, which this connection does not support yet; reconnect to continue."))
     }
 }

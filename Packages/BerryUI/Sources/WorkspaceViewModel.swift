@@ -1384,11 +1384,23 @@ public final class WorkspaceViewModel {
     // MARK: - SSH tunnel that ended
 
     /// The SSH tunnel of the active connection ended on its own: the
-    /// profile to reconnect to and the tunnel's reason
-    /// (`SSHTunnelEnd.message`).
+    /// profile to reconnect to and the tunnel's reason.
     public struct TunnelEnd: Equatable, Sendable {
         public let profileID: UUID
         public let message: String
+
+        /// `SSHTunnelEnd.message` in the app's language; the English keys
+        /// are that message's text.
+        static func message(for end: SSHTunnelEnd) -> String {
+            switch end {
+            case .serverStartedKeyExchange:
+                L("The SSH server started a new key exchange, which this connection does not support yet; reconnect to continue.")
+            case .keepAliveUnanswered:
+                L("The SSH server stopped answering keepalive messages, so the connection was closed; reconnect to continue.")
+            case .connectionClosed:
+                L("The SSH server or the network closed the connection; reconnect to continue.")
+            }
+        }
     }
 
     /// Non-nil once the active connection's SSH tunnel has ended on its
@@ -1419,7 +1431,7 @@ public final class WorkspaceViewModel {
     private func tunnelEnded(_ end: SSHTunnelEnd, tunnelID: ObjectIdentifier, profileID: UUID) {
         guard let active = session?.tunnel ?? dataSourceSession?.tunnel ?? keyValueSession?.tunnel,
               ObjectIdentifier(active) == tunnelID else { return }
-        tunnelEnd = TunnelEnd(profileID: profileID, message: end.message)
+        tunnelEnd = TunnelEnd(profileID: profileID, message: TunnelEnd.message(for: end))
     }
 
     /// Closes the alert on the button tap's call stack, as
