@@ -6,12 +6,29 @@ import Testing
 /// Reads `openssh-key-v1` files: every key type and every cipher
 /// `ssh-keygen` writes, from committed fixtures, plus files damaged in each
 /// way the format can be damaged.
-@Suite("OpenSSH private key files")
+///
+/// The bcrypt KDF and the bit-flip sweep take about 50 CPU-seconds in a
+/// debug build. Run concurrently on the cooperative pool they held every
+/// thread of a 3-vCPU CI runner for 40 to 55 seconds, and each other test
+/// in the same process waited that long to resume, which broke tests that
+/// time a timeout. So the suite runs one test case at a time, and the heavy
+/// work runs on a thread of its own through `KeyDecodingPool`, as
+/// `SSHTunnel.loadPrivateKey` runs the KDF: at most one core is busy and no
+/// pool thread waits for it.
+@Suite("OpenSSH private key files", .serialized)
 struct OpenSSHPrivateKeyFileTests {
     private typealias Fixtures = OpenSSHKeyFixtures
 
     private func decode(_ contents: Data, passphrase: String? = nil) throws -> SSHPrivateKey {
         try OpenSSHPrivateKeyFile.decode(contents, passphrase: passphrase)
+    }
+
+    private func decodeOffThePool(_ contents: Data, passphrase: String?) async throws -> SSHPrivateKey {
+        try await offThePool { try OpenSSHPrivateKeyFile.decode(contents, passphrase: passphrase) }
+    }
+
+    private func offThePool<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value) async throws -> Value {
+        try await KeyDecodingPool(maximumAbandoned: 1).runKeyDerivation(work)
     }
 
     // MARK: Fixtures written by ssh-keygen
@@ -43,7 +60,7 @@ struct OpenSSHPrivateKeyFileTests {
     /// re-encrypted by `ssh-keygen -p -Z <cipher> -a <rounds>`, so it must
     /// decode to exactly the same key.
     @Test(arguments: OpenSSHKeyFixtures.encryptedVariants)
-    func decodesEveryCipherAndRoundCount(variant: OpenSSHKeyFixtures.Variant) throws {
+    func decodesEveryCipherAndRoundCount(variant: OpenSSHKeyFixtures.Variant) async throws {
         let envelope = try OpenSSHPrivateKeyFile.parseEnvelope(try Fixtures.encrypted(variant))
         #expect(envelope.cipher.name == variant.cipher)
         guard case .bcrypt(let salt, let rounds) = envelope.kdf else {
@@ -53,7 +70,7 @@ struct OpenSSHPrivateKeyFileTests {
         #expect(salt.count == 16)  // SALT_LEN in sshkey.c
         #expect(rounds == UInt32(variant.rounds))
 
-        let key = try decode(try Fixtures.encrypted(variant), passphrase: Fixtures.passphrase)
+        let key = try await decodeOffThePool(try Fixtures.encrypted(variant), passphrase: Fixtures.passphrase)
         #expect(key == (try decode(try Fixtures.unencrypted(variant.type))))
         #expect(key.publicKeyBlob == (try Fixtures.publicKeyBlob(variant.type)))
     }
@@ -78,9 +95,11 @@ struct OpenSSHPrivateKeyFileTests {
     /// Ciphers without authentication fail through the check integers, the
     /// AEAD ciphers through their tag; both mean a wrong passphrase.
     @Test(arguments: OpenSSHKeyFixtures.ciphers)
-    func wrongPassphraseIsReportedAsSuch(cipher: String) throws {
+    func wrongPassphraseIsReportedAsSuch(cipher: String) async throws {
         let file = try Fixtures.encrypted(.init(type: "ed25519", cipher: cipher, rounds: 16))
-        #expect(throws: SSHKeyError.wrongPassphrase) { _ = try decode(file, passphrase: "not-the-passphrase") }
+        await #expect(throws: SSHKeyError.wrongPassphrase) {
+            _ = try await decodeOffThePool(file, passphrase: "not-the-passphrase")
+        }
     }
 
     @Test func missingPassphraseIsReportedAsRequired() throws {
@@ -306,21 +325,32 @@ struct OpenSSHPrivateKeyFileTests {
     /// (the comment, for instance, carries no check) but must never crash,
     /// and a key that does decode is still internally consistent.
     @Test(arguments: OpenSSHKeyFixtures.types)
-    func everyBitFlipIsHandled(type: String) throws {
+    func everyBitFlipIsHandled(type: String) async throws {
         let binary = try OpenSSHKeyFileParts(armored: try Fixtures.unencrypted(type)).binary()
         let original = try decode(try Fixtures.unencrypted(type))
-        for index in binary.indices {
-            for bit in [0, 7] {
-                var damaged = binary
-                damaged[index] ^= UInt8(1 << bit)
-                do {
-                    let key = try decode(OpenSSHKeyFileParts.armor(damaged))
-                    #expect(key.publicKeyBlob == original.publicKeyBlob)
-                } catch is SSHKeyError {
-                } catch {
-                    Issue.record("unexpected error \(error) at byte \(index)")
+        // Issues are collected and recorded here: `Issue.record` on the
+        // sweep's own thread would not be attributed to this test.
+        let problems = try await offThePool { () -> [String] in
+            var problems: [String] = []
+            for index in binary.indices {
+                for bit in [0, 7] {
+                    var damaged = binary
+                    damaged[index] ^= UInt8(1 << bit)
+                    do {
+                        let key = try OpenSSHPrivateKeyFile.decode(OpenSSHKeyFileParts.armor(damaged), passphrase: nil)
+                        if key.publicKeyBlob != original.publicKeyBlob {
+                            problems.append("byte \(index) bit \(bit) decoded to another public key")
+                        }
+                    } catch is SSHKeyError {
+                    } catch {
+                        problems.append("unexpected error \(error) at byte \(index)")
+                    }
                 }
             }
+            return problems
+        }
+        for problem in problems {
+            Issue.record(Comment(rawValue: problem))
         }
     }
 }
