@@ -39,6 +39,16 @@ on:
       - "scripts/test-test-docker.sh"
       - "deploy/upload-release.py"
       - "deploy/test_upload_release.py"
+      - "scripts/sign-update.sh"
+      - "scripts/test-sign-update.sh"
+      - "scripts/sign-appcast.sh"
+      - "scripts/sparkle-feed-signature.swift"
+      - "scripts/verify-live-appcast.sh"
+      - "scripts/test-appcast-signing.sh"
+      - "scripts/test-make-app-sparkle-keys.sh"
+      - "deploy/test-release-workflow.sh"
+      - "scripts/build-delta.sh"
+      - "scripts/test-build-delta.sh"
   pull_request:
     branches:
       - main
@@ -93,6 +103,16 @@ on:
       - "scripts/test-test-docker.sh"
       - "deploy/upload-release.py"
       - "deploy/test_upload_release.py"
+      - "scripts/sign-update.sh"
+      - "scripts/test-sign-update.sh"
+      - "scripts/sign-appcast.sh"
+      - "scripts/sparkle-feed-signature.swift"
+      - "scripts/verify-live-appcast.sh"
+      - "scripts/test-appcast-signing.sh"
+      - "scripts/test-make-app-sparkle-keys.sh"
+      - "deploy/test-release-workflow.sh"
+      - "scripts/build-delta.sh"
+      - "scripts/test-build-delta.sh"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -139,7 +159,9 @@ jobs:
         # The signing test signs its fixture ad hoc; the App Store test runs
         # deploy/app-store.sh against stubs of the build and Apple tools.
         # The Docker test runner and the release upload run against stubs
-        # of docker, swift and S3, with no server and no credentials.
+        # of docker, swift, S3 and the HTTPS downloads, with no server and no
+        # credentials, and the delta builder against a stub of BinaryDelta.
+        # The workflow test reads release.yml, ci.yml and appcast-watch.yml.
         run: |
           scripts/test-check-size.sh
           scripts/test-check-resolved-pins.sh
@@ -153,7 +175,10 @@ jobs:
           scripts/test-stamp-helper-info-plist.sh
           scripts/test-launch-smoke.sh
           scripts/test-test-docker.sh
-          python3 deploy/test_upload_release.py
+          python3 -I deploy/test_upload_release.py
+          scripts/test-build-delta.sh
+          scripts/test-make-app-sparkle-keys.sh
+          deploy/test-release-workflow.sh
 
       - name: Install FreeTDS dependency
         # Same FreeTDS as the release build, whatever runner image the job
@@ -207,6 +232,20 @@ jobs:
       - name: Build BerryDB
         run: |
           swift build -c debug
+
+      - name: Appcast signing tests
+        # After the build, so .build/artifacts holds the pinned Sparkle's
+        # sign_update and the cases that sign with the real binary run
+        # instead of being skipped; a stand-in cannot show that the verifier
+        # reads what sign_update writes. Every key is a throwaway one the
+        # test generates. REQUIRE_REAL_SIGN_UPDATE makes a sign_update
+        # missing from the path the release step's SPARKLE_BIN names fail
+        # here instead of skipping those cases.
+        env:
+          REQUIRE_REAL_SIGN_UPDATE: "1"
+        run: |
+          scripts/test-sign-update.sh
+          scripts/test-appcast-signing.sh
 
       - name: Run Test Suite
         # A test process whose output stops for three minutes is sampled

@@ -188,7 +188,16 @@ jobs:
           SU_FEED_URL: ${{ vars.SU_FEED_URL }}
           BERRYDB_BACKEND_URL: ${{ vars.BERRYDB_BACKEND_URL }}
           BERRYDB_LICENSE_PUBLIC_KEY: ${{ vars.BERRYDB_LICENSE_PUBLIC_KEY }}
-        run: bash deploy/release.sh "${{ steps.version.outputs.version }}"
+        # The key check runs before the build, so a SPARKLE_PRIVATE_ED_KEY that
+        # does not belong to SU_PUBLIC_ED_KEY fails in seconds, not after two
+        # notarizations, and before anything is published. A mismatched pair
+        # signs updates every installed copy refuses. printf is a shell
+        # builtin, so the key reaches the script's stdin without appearing in
+        # any process's arguments.
+        run: |
+          set -eu
+          printf '%s\n' "$SPARKLE_PRIVATE_ED_KEY" | swift scripts/sparkle-feed-signature.swift check-key
+          bash deploy/release.sh "${{ steps.version.outputs.version }}"
 
       - name: "Check the app, the helper and the tools are sandboxed"
         # The app, the berrydb-mcp helper and the tools in Contents/Helpers
@@ -261,6 +270,64 @@ jobs:
           test -n "$SIG" || { echo "empty edSignature — refusing to publish" >&2; exit 1; }
           echo "signature present, ${#SIG} chars"
 
+      # Publishing is split into steps so that the Sparkle private key never
+      # shares a step's environment with the R2 or Cloudflare credentials, and
+      # so that no Python package is installed until the key has been used:
+      #   prepare  no secret, standard library only; fetches the history and
+      #            the old DMGs from DOWNLOAD_BASE_URL, where publish put them
+      #            and where every client downloads them, builds deltas and
+      #            writes dist/appcast/plan.json.
+      #   sign     the private key and nothing else secret; signs the deltas
+      #            and the feed and verifies both with SU_PUBLIC_ED_KEY.
+      #   install  no secret; installs the hash-locked boto3 into a venv. It
+      #            runs after both steps that hold the key, so no file those
+      #            steps run (the scripts, upload-release.py, sign_update) can
+      #            have been changed by pip-installed code first.
+      #   publish  R2 and Cloudflare credentials, no key; refuses a feed that
+      #            does not verify or whose history is not the one on R2,
+      #            uploads, and puts appcast.xml up last.
+      #   verify   no secret; fetches the live feed after the CDN purge. A
+      #            failure here fails the job only after the GitHub Release
+      #            exists.
+      # This separates steps of one job on one runner. It does not isolate
+      # the key from code that runs earlier in the job, such as the Homebrew
+      # formulas and the Swift packages the build compiles and tests.
+      # A failure before publish leaves R2 untouched; deploy/README.md has
+      # the runbook for a failure after it.
+      - name: "Prepare the deltas and the appcast inputs"
+        env:
+          DOWNLOAD_BASE_URL: ${{ vars.DOWNLOAD_BASE_URL }}
+        # Reads releases.json and up to the last few prior DMGs over HTTPS from
+        # DOWNLOAD_BASE_URL, extracts each old .app
+        # (scripts/extract-app-from-dmg.sh) and diffs it against
+        # dist/BerryDB.app from the build step with Sparkle's BinaryDelta
+        # (scripts/build-delta.sh). A delta that cannot be built is skipped,
+        # never fails this step; a history that cannot be read does. The
+        # runner's python3 with the standard library only, isolated (-I) from
+        # PYTHONPATH and the user's site-packages.
+        # Runs on dry runs too: it holds no credential and writes only
+        # dist/appcast, so a release is not the first run of this path. On a
+        # dry run the signed feed and deltas stay on the runner: they carry
+        # the production signature, and a public repository's artifacts are
+        # downloadable by anyone.
+        run: python3 -I deploy/upload-release.py prepare
+
+      - name: "Sign the deltas and the appcast"
+        # Runs on dry runs too, so a release is never the first run of this
+        # step with the real key and the real sign_update. No R2 or
+        # Cloudflare credential here, and no Python package has been installed
+        # yet in this job: sign-appcast.sh runs sign_update, swift and the
+        # runner's python3 with -I and the standard library.
+        # SPARKLE_BIN names the exact binary from the pinned Sparkle artifact;
+        # the same artifact holds old_dsa_scripts/sign_update, which a search
+        # of .build can return first. SU_PUBLIC_ED_KEY is a variable, not a
+        # secret.
+        env:
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+          SU_PUBLIC_ED_KEY: ${{ vars.SU_PUBLIC_ED_KEY }}
+          SPARKLE_BIN: .build/artifacts/sparkle/Sparkle/bin/sign_update
+        run: sh scripts/sign-appcast.sh dist/appcast
+
       - name: "Upload the dry-run artifact"
         if: steps.version.outputs.dry_run == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -270,6 +337,21 @@ jobs:
           # A public repository's artifacts are downloadable by anyone. Keep a
           # non-production build around for as short a time as is useful.
           retention-days: 3
+
+      - name: "Install the upload dependencies"
+        if: steps.version.outputs.dry_run != 'true'
+        # After the signing step, and with no secret in its environment. The
+        # runner's python3 is Homebrew-managed, so a global pip install is
+        # refused under PEP 668 with "externally-managed-environment"; a venv
+        # is the supported way to get boto3 here, and it leaves the system
+        # Python alone. The lock pins boto3 and every package it pulls in to
+        # one version and the SHA-256 of each file PyPI publishes for it, so
+        # pip installs nothing else, and only wheels: an sdist would run its
+        # build code here.
+        run: |
+          set -eu
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary=:all: -r deploy/requirements.txt
 
       - name: "Publish to R2 and refresh the appcast"
         if: steps.version.outputs.dry_run != 'true'
@@ -281,30 +363,30 @@ jobs:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           R2_BUCKET: ${{ vars.R2_BUCKET }}
           DOWNLOAD_BASE_URL: ${{ vars.DOWNLOAD_BASE_URL }}
-        run: |
-          set -eu
-          # The runner's python3 is Homebrew-managed, so a global pip install is
-          # refused under PEP 668 with "externally-managed-environment". A venv
-          # is the supported way to get boto3 here, and it leaves the system
-          # Python alone.
-          python3 -m venv "$RUNNER_TEMP/venv"
-          # The lock pins boto3 and every package it pulls in to one version
-          # and the SHA-256 of each file PyPI publishes for it. This step runs
-          # with the R2 and Cloudflare credentials in its environment, so pip
-          # installs nothing else, and only wheels: an sdist would run its
-          # build code here.
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary=:all: -r deploy/requirements.txt
-          # upload-release.py also builds binary deltas (generate_deltas()) from
-          # up to the last few prior .dmg releases before writing the appcast:
-          # it downloads each old DMG from R2, extracts its .app
-          # (scripts/extract-app-from-dmg.sh), diffs it against dist/BerryDB.app
-          # from the "Build, sign, notarize and package" step above with
-          # Sparkle's BinaryDelta (scripts/build-delta.sh, found the same way
-          # sign-update.sh finds sign_update: built into .build/ by the same
-          # SwiftPM Sparkle checkout), and signs the result with
-          # scripts/sign-update.sh. A delta that fails for any reason is
-          # skipped, never fails this step.
-          "$RUNNER_TEMP/venv/bin/python" deploy/upload-release.py
+          SU_PUBLIC_ED_KEY: ${{ vars.SU_PUBLIC_ED_KEY }}
+        # Verifies dist/appcast/appcast.xml with SU_PUBLIC_ED_KEY, and checks
+        # that the history prepare read over HTTPS is the one R2 holds, before
+        # the first write. Then uploads the DMG, its alias, the FreeTDS
+        # source, the deltas and the history, keeps the live feed as
+        # appcast.prev.xml, and uploads the bytes of the signed file last. The
+        # venv is the one the previous step installed.
+        run: '"$RUNNER_TEMP/venv/bin/python" deploy/upload-release.py publish'
+
+      - name: "Verify the live appcast"
+        id: live_appcast
+        if: steps.version.outputs.dry_run != 'true'
+        # The DMG and the feed are already live once publish has run. A check
+        # that times out (CDN lag, a fetch error) must not keep the GitHub
+        # Release from being created, and rerunning the job to get one would
+        # rebuild and overwrite the DMG on R2. The verdict is applied by the
+        # last step instead.
+        continue-on-error: true
+        env:
+          SU_PUBLIC_ED_KEY: ${{ vars.SU_PUBLIC_ED_KEY }}
+          SU_FEED_URL: ${{ vars.SU_FEED_URL }}
+        # Waits until the feed URL the app embeds serves exactly the signed
+        # file, then verifies its signature again with SU_PUBLIC_ED_KEY.
+        run: sh scripts/verify-live-appcast.sh "$SU_FEED_URL" dist/appcast/appcast.xml
 
       - name: "Create the GitHub Release"
         if: steps.version.outputs.dry_run != 'true'
@@ -317,6 +399,18 @@ jobs:
             "dist/freetds-${VERSION}.tar.bz2" \
             --title "BerryDB ${{ steps.version.outputs.version }}" \
             --generate-notes
+
+      - name: "Fail the job if the live appcast check failed"
+        # outcome, not conclusion: GitHub's steps context reference
+        # (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#steps-context)
+        # states that when a continue-on-error step fails, its outcome is
+        # failure but its conclusion is success. The failed job also holds back
+        # deploy-webapp; deploy/README.md has the recovery, which does not
+        # rerun this job.
+        if: steps.live_appcast.outcome == 'failure'
+        run: |
+          echo "The live appcast did not verify after publishing; see the step 'Verify the live appcast'." >&2
+          exit 1
 
   deploy-webapp:
     name: "Update the website version"
