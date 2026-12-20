@@ -458,8 +458,8 @@ struct SSHTransportTests {
             Issue.record("connected with a user name the system ssh refuses")
         } catch DriverError.connectionFailed(let message) {
             #expect(message == """
-                SSH: the SSH user name "o\\'brien" cannot be passed to the system ssh: it contains ', which OpenSSH \
-                10.0 refuses in a user name
+                SSH: the SSH user name "o'brien" cannot be passed to the system ssh: it contains ', which OpenSSH \
+                10.0 (the ssh of macOS 26.0 to 26.2) refuses in a user name
                 """)
         }
     }

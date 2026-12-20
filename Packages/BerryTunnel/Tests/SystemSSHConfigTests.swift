@@ -178,8 +178,47 @@ struct SystemSSHConfigTests {
             Issue.record("got \(String(describing: error))")
             return
         }
-        #expect(message.hasPrefix("SSH: the SSH user name \(username.debugDescription) cannot be passed"), "\(message)")
+        #expect(message.hasPrefix("SSH: the SSH user name \""), "\(message)")
         #expect(message.contains(reason), "\(message)")
+    }
+
+    /// The error shows the name as typed, a backslash or quote included,
+    /// with only the characters that would not be seen written as escapes.
+    @Test(arguments: [
+        ("o'brien", #""o'brien""#), ("CORP\\", #""CORP\""#), ("deploy\"", #""deploy"""#),
+        ("deploy\nProxyCommand sh", #""deploy\nProxyCommand sh""#), ("a\tb", #""a\tb""#),
+        ("a\r\nb", #""a\r\nb""#), ("a\u{0}b", #""a\0b""#), ("a\u{7F}b", #""a\u{7F}b""#),
+        ("dé\u{85}", #""dé\u{85}""#),
+    ])
+    func aRefusedUserNameIsQuotedAsTyped(username: String, quoted: String) {
+        let error = #expect(throws: DriverError.self) { try config(username: username).render() }
+        guard case .connectionFailed(let message) = error else {
+            Issue.record("got \(String(describing: error))")
+            return
+        }
+        #expect(message.hasPrefix("SSH: the SSH user name \(quoted) cannot be passed to the system ssh: "), "\(message)")
+    }
+
+    /// The reason names the macOS releases whose ssh refuses the name, which
+    /// a user can check where an OpenSSH version is not shown.
+    @Test(arguments: [
+        ("o'brien", "it contains ', which OpenSSH 10.0 (the ssh of macOS 26.0 to 26.2) refuses in a user name"),
+        ("a\"b", "it contains \", which OpenSSH 10.0 (the ssh of macOS 26.0 to 26.2) refuses in a user name"),
+        ("-l", "it starts with -, which OpenSSH 10.0 (the ssh of macOS 26.0 to 26.2) refuses in a user name"),
+        ("a -b", "it has - after white space, which OpenSSH 10.0 (the ssh of macOS 26.0 to 26.2) refuses in a user name"),
+        ("CORP\\", "it ends with \\, which OpenSSH 10.0 (the ssh of macOS 26.0 to 26.2) refuses in a user name"),
+        ("100%", """
+            it contains %, which OpenSSH 10.0 and later expand as a token and OpenSSH 9.8 and 9.9 (the ssh of \
+            macOS 15) keep as typed
+            """),
+    ])
+    func aRefusedUserNameNamesTheMacOSReleasesThatRefuseIt(username: String, reason: String) {
+        let error = #expect(throws: DriverError.self) { try config(username: username).render() }
+        guard case .connectionFailed(let message) = error else {
+            Issue.record("got \(String(describing: error))")
+            return
+        }
+        #expect(message.hasSuffix(": " + reason), "\(message)")
     }
 
     @Test(arguments: ["db internal", "db\"", "-db", "fe80::1%en0", "db\nLocalCommand x", "${HOST}", ""])

@@ -319,24 +319,26 @@ struct SystemSSHConfig: Equatable {
     ///   ssh has no escape.
     static func username(_ user: String) throws -> String {
         func refuse(_ reason: String) -> DriverError {
-            refused("the SSH user name \(user.debugDescription)", because: reason)
+            refused("the SSH user name \"\(shown(user))\"", because: reason)
         }
         let bytes = Array(user.utf8)
         guard !bytes.isEmpty else { throw refuse("it is empty") }
         guard bytes.count <= 255 else { throw refuse("it is longer than 255 bytes") }
-        guard bytes[0] != UInt8(ascii: "-") else { throw refuse("it starts with -, which OpenSSH 10.0 refuses in a user name") }
+        guard bytes[0] != UInt8(ascii: "-") else { throw refuse("it starts with -, \(refusedByOpenSSH10)") }
         let breaking: Set<Unicode.GeneralCategory> = [.control, .lineSeparator, .paragraphSeparator]
         if user.unicodeScalars.contains(where: { breaking.contains($0.properties.generalCategory) }) {
             throw refuse("it contains a control character")
         }
         if bytes.contains(UInt8(ascii: "%")) {
-            throw refuse("it contains %, which ssh expands as a token in some versions and not in others")
+            throw refuse(
+                "it contains %, which OpenSSH 10.0 and later expand as a token and OpenSSH 9.8 and 9.9 (the ssh of "
+                    + "macOS 15) keep as typed")
         }
         if let scalar = user.unicodeScalars.first(where: { userRefusedByOpenSSH10.contains($0) }) {
-            throw refuse("it contains \(scalar), which OpenSSH 10.0 refuses in a user name")
+            throw refuse("it contains \(scalar), \(refusedByOpenSSH10)")
         }
         if bytes.last == UInt8(ascii: "\\") {
-            throw refuse("it ends with \\, which OpenSSH 10.0 refuses in a user name")
+            throw refuse("it ends with \\, \(refusedByOpenSSH10)")
         }
         // Control characters are refused above, so the space is the only
         // byte `isspace()` holds for in the C locale: `msetlocale()` in
@@ -345,7 +347,7 @@ struct SystemSSHConfig: Equatable {
         // With LANG=en_US.UTF-8 macOS's `iscntrl()` holds for bytes 0x80 to
         // 0x9F as well, which a name outside ASCII contains.
         if zip(bytes, bytes.dropFirst()).contains(where: { $0 == UInt8(ascii: " ") && $1 == UInt8(ascii: "-") }) {
-            throw refuse("it has - after white space, which OpenSSH 10.0 refuses in a user name")
+            throw refuse("it has - after white space, \(refusedByOpenSSH10)")
         }
         var quoted = String.UnicodeScalarView()
         for scalar in user.unicodeScalars {
@@ -356,6 +358,36 @@ struct SystemSSHConfig: Equatable {
     }
 
     private static let userRefusedByOpenSSH10 = Set("'`\";&<>|(){}".unicodeScalars)
+
+    /// The end of the reason for a name `valid_ruser()` of OpenSSH 10.0p1
+    /// refuses. The macOS releases are named because the About window of
+    /// macOS shows its version and nothing shows the version of its ssh.
+    private static let refusedByOpenSSH10 = "which OpenSSH 10.0 (the ssh of macOS 26.0 to 26.2) refuses in a user name"
+
+    /// `user` as typed, for an error message, with each character that
+    /// would not be seen written as an escape: a control character, a line
+    /// or paragraph separator, which would break the message's line, and a
+    /// format character such as U+202E, which would reorder or hide the
+    /// text around it. A backslash or quote is kept as it is, so that
+    /// `CORP\` and `o'brien` read as they were typed.
+    private static func shown(_ user: String) -> String {
+        var shown = ""
+        for scalar in user.unicodeScalars {
+            switch scalar {
+            case "\n": shown += "\\n"
+            case "\r": shown += "\\r"
+            case "\t": shown += "\\t"
+            case "\0": shown += "\\0"
+            default:
+                switch scalar.properties.generalCategory {
+                case .control, .lineSeparator, .paragraphSeparator, .format:
+                    shown += "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}"
+                default: shown.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return shown
+    }
 
     /// The target of the forward, `host:port`, an IPv6 address in brackets
     /// (`LocalForward` in ssh_config(5)). The forward is opened from the
