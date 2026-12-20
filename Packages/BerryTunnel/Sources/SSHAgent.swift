@@ -14,8 +14,8 @@ import _CryptoExtras
 ///
 /// Message numbers, signature flags and framing: draft-ietf-sshm-ssh-agent
 /// (https://datatracker.ietf.org/doc/html/draft-ietf-sshm-ssh-agent), and
-/// PROTOCOL.agent of OpenSSH
-/// (https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.agent)
+/// PROTOCOL.agent of OpenSSH 10.6p1
+/// (https://github.com/openssh/openssh-portable/blob/V_10_6_P1/PROTOCOL.agent)
 /// for `session-bind@openssh.com`.
 enum SSHAgentMessage {
     static let failure: UInt8 = 5
@@ -34,8 +34,9 @@ struct SSHAgentFrames {
     struct Malformed: Error {}
 
     /// OpenSSH's own agent refuses a message longer than this
-    /// (`AGENT_MAX_LEN` in ssh-agent.c). The largest message ssh sends is a
-    /// sign request: a key blob and a userauth request of a few kilobytes.
+    /// (`AGENT_MAX_LEN` in ssh-agent.c of OpenSSH 10.6p1). The largest
+    /// message ssh sends is a sign request: a key blob and a userauth
+    /// request of a few kilobytes.
     static let maximumLength = 256 * 1024
 
     private var buffer: [UInt8] = []
@@ -184,12 +185,13 @@ enum SSHAgentSigner {
 /// identifier (RFC 4253 section 7.2 and 8).
 enum SSHHostKeySignature {
     /// The plain public key of `hostKey`, which is either a plain key or a
-    /// certificate (PROTOCOL.certkeys of OpenSSH). A certificate carries
-    /// the plain key's own fields after its nonce, and that key signs the
-    /// exchange; the certificate's other fields and its authority's
-    /// signature are not read, since what is trusted is the plain key
-    /// pinned for the server, as ssh itself does when no certificate
-    /// authority is configured for the host. nil for a key type that is
+    /// certificate (PROTOCOL.certkeys of OpenSSH 10.0p1; OpenSSH 10.6p1
+    /// documents the format in draft-miller-ssh-cert instead). A
+    /// certificate carries the plain key's own fields after its nonce, and
+    /// that key signs the exchange; the certificate's other fields and its
+    /// authority's signature are not read, since what is trusted is the
+    /// plain key pinned for the server, as ssh itself does when no
+    /// certificate authority is configured for the host. nil for a key type that is
     /// not one of these.
     static func plainKey(of hostKey: [UInt8]) -> [UInt8]? {
         var reader = AgentReader(hostKey)
@@ -262,14 +264,18 @@ enum SSHHostKeySignature {
             }
         case "ssh-rsa":
             guard let exponent = key.mpint(), let modulus = key.mpint(), let top = modulus.first,
-                  // OpenSSH refuses RSA keys under 1024 bits and over 16384
-                  // (`sshkey_check_rsa_length()` in sshkey.c).
+                  // OpenSSH 10.6p1 refuses RSA keys under 1024 bits
+                  // (`sshkey_check_rsa_length()` in sshkey.c) and a modulus
+                  // over 16384 bits (`SSHBUF_MAX_BIGNUM`, applied by
+                  // `sshbuf_get_bignum2_bytes_direct()` in
+                  // sshbuf-getput-basic.c).
                   (1024...16384).contains((modulus.count - 1) * 8 + (8 - top.leadingZeroBitCount)),
                   raw.count <= modulus.count,
                   let verifying = try? _RSA.Signing.PublicKey(n: modulus, e: exponent)
             else { return false }
             // OpenSSH pads a signature shorter than the modulus with leading
-            // zeros before checking it (`ssh_rsa_verify()` in ssh-rsa.c).
+            // zeros before checking it (`ssh_rsa_verify()` in ssh-rsa.c of
+            // OpenSSH 10.6p1).
             let parsed = _RSA.Signing.RSASignature(
                 rawRepresentation: Data([UInt8](repeating: 0, count: modulus.count - raw.count) + raw))
             switch algorithm {
@@ -341,8 +347,8 @@ final class SSHAgentSession {
 
     /// `session-bind@openssh.com`: string host key, string session
     /// identifier, string signature, boolean is_forwarding (PROTOCOL.agent
-    /// of OpenSSH). Accepted once per connection, for sign-in only, when
-    /// the signature verifies and the host key is the server's.
+    /// of OpenSSH 10.6p1). Accepted once per connection, for sign-in only,
+    /// when the signature verifies and the host key is the server's.
     private func bind(_ reader: inout AgentReader) -> Bool {
         guard bound == nil, !bindFailed,
               let hostKey = reader.string(), let session = reader.string(), let signature = reader.string(),
@@ -382,8 +388,9 @@ final class SSHAgentSession {
     /// algorithm, string key blob. The method is "publickey", or
     /// "publickey-hostbound-v00@openssh.com",
     /// which ssh prefers when the server offers it and which adds the
-    /// server's host key (PROTOCOL of OpenSSH, and `parse_userauth_request()`
-    /// in its ssh-agent.c, which accepts the same two).
+    /// server's host key (section 3.1 of PROTOCOL of OpenSSH 10.6p1, and
+    /// `parse_userauth_request()` in its ssh-agent.c, which accepts the
+    /// same two).
     private func userauthMethod(
         of data: [UInt8], algorithm: String, bound: (hostKey: [UInt8], session: [UInt8])
     ) -> String? {

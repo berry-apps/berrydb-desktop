@@ -114,8 +114,8 @@ struct NIOSSHEngine: SSHTransportEngine {
     /// every `interval` in which nothing arrived from it, and closes the
     /// connection after `maxMissed` unanswered asks in a row, as
     /// `ServerAliveInterval` and `ServerAliveCountMax` do in ssh
-    /// (`server_alive_check` in clientloop.c of OpenSSH). Each server of a
-    /// route gets its own, as each ssh of `ssh -J` runs its own.
+    /// (`server_alive_check` in clientloop.c of OpenSSH 10.6p1). Each
+    /// server of a route gets its own, as each ssh of `ssh -J` runs its own.
     static func startKeepAlive(_ keepAlive: SSHKeepAlive, on channel: Channel) async throws {
         try await channel.eventLoop.submit {
             let ssh = try channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
@@ -636,8 +636,9 @@ final class SSHChannelDataCodec: ChannelDuplexHandler, RemovableChannelHandler {
 /// https://github.com/apple/swift-nio-ssh/pull/254, open). This handler
 /// therefore sends a cancel-tcpip-forward for a forward that was never
 /// requested, with a reply wanted: OpenSSH answers it with a failure
-/// (`server_input_global_request` in serverloop.c), as RFC 4254 section 4
-/// requires of any server, and the reply is the proof of life. Send
+/// (`server_input_global_request` in serverloop.c of OpenSSH 10.6p1), as
+/// RFC 4254 section 4 requires of any server, and the reply is the proof
+/// of life. Send
 /// `keepalive@openssh.com` instead once a release of swift-nio-ssh includes
 /// that pull request.
 final class KeepAliveHandler: ChannelDuplexHandler, RemovableChannelHandler {

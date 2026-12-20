@@ -107,10 +107,10 @@ struct SystemSSHConfig: Equatable {
     let knownHostsPath: String
     /// A port on 127.0.0.1 that ssh also forwards from, listed before the
     /// socket, for a client that cannot reach the socket by its path.
-    /// `ssh_init_forwarding()` in ssh.c of OpenSSH sets up the local
-    /// forwards one after the other in the order of its list, which `ssh
-    /// -G` of OpenSSH 10.6 prints in the order of this file, so the socket
-    /// existing means this port listens too.
+    /// `ssh_init_forwarding()` in ssh.c of OpenSSH 10.6p1 sets up the
+    /// local forwards one after the other in the order of its list, which
+    /// `ssh -G` of OpenSSH 10.6 prints in the order of this file, so the
+    /// socket existing means this port listens too.
     var tcpForwardPort: Int? = nil
     /// The servers before `host`, in the order the route reaches them.
     var jumps: [Jump] = []
@@ -208,7 +208,8 @@ struct SystemSSHConfig: Equatable {
             // OpenSSH 7.2 sends no `server-sig-algs`, so ssh signs with the
             // key's own name, `ssh-rsa`, and without this skips the key
             // ("no mutual signature algorithm"; `key_sig_algorithm()` in
-            // sshconnect2.c). Appended last, it is used only then.
+            // sshconnect2.c of OpenSSH 10.6p1). Appended last, it is used
+            // only then.
             "  PubkeyAcceptedAlgorithms +ssh-rsa",
             "  AddKeysToAgent no",
             "  ForwardAgent no",

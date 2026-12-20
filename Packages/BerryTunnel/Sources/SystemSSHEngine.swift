@@ -237,8 +237,8 @@ struct SystemSSHEngine: SSHTransportEngine {
                 // ssh has signed in to every server of the route: it asks the
                 // agent for one signature per server at sign-in and never
                 // again on the same connection (`ForwardAgent no`;
-                // `pubkey_cleanup()` in sshconnect2.c of OpenSSH closes its
-                // connection to the agent after authentication).
+                // `pubkey_cleanup()` in sshconnect2.c of OpenSSH 10.6p1
+                // closes its connection to the agent after authentication).
                 agent.close()
                 for index in route.indices where checks[index].asks {
                     do {
@@ -341,8 +341,9 @@ struct SystemSSHEngine: SSHTransportEngine {
     ///   askpass program answered with the fingerprint ssh showed. ssh
     ///   checks the host key during the key exchange and writes the key it
     ///   accepted to the connection's known_hosts file before it signs in
-    ///   (`check_host_key()` in sshconnect.c, which `verify_host_key()`
-    ///   calls from the key exchange), so the agent signs only for that
+    ///   (`check_host_key()` in sshconnect.c of OpenSSH 10.6p1, which
+    ///   `verify_host_key()` calls from the key exchange), so the agent
+    ///   signs only for that
     ///   key. The store is read again, so a pin another connection recorded
     ///   meanwhile decides instead; after ssh has signed in,
     ///   `recordHostKey` makes the first-use record as before.
@@ -559,16 +560,18 @@ final class SupervisorProcess: @unchecked Sendable {
 
     /// Polls until ssh has created its forward socket, the supervisor exits
     /// or `timeout` passes. ssh sets up `LocalForward` listeners in
-    /// `ssh_init_forwarding()`, called from `ssh_session2()` only after
-    /// `ssh_login()` has signed in (ssh.c of OpenSSH), so the socket's
-    /// existence already proves sign-in. Nothing connects to it: a probe
-    /// connection would make ssh open a channel to the target and drop it,
-    /// which a database logs as a failed connection and MySQL counts toward
+    /// `ssh_init_forwarding()`, called from `ssh_session2()`, which `main()`
+    /// in ssh.c of OpenSSH 10.6p1 calls only after `ssh_login()`
+    /// (sshconnect.c) has signed in, so the socket's existence already
+    /// proves sign-in. Nothing connects to it: a probe connection would
+    /// make ssh open a channel to the target and drop it, which a database
+    /// logs as a failed connection and MySQL counts toward
     /// `max_connect_errors`.
     ///
-    /// `unix_listener()` in misc.c calls bind(), which creates the file, and
-    /// listen() right after it; the socket must be seen on two polls in a
-    /// row, so listen() has run before the first client connects.
+    /// `unix_listener()` in misc.c of OpenSSH 10.6p1 calls bind(), which
+    /// creates the file, and listen() right after it; the socket must be
+    /// seen on two polls in a row, so listen() has run before the first
+    /// client connects.
     func waitUntilListening(onSocket path: String, timeout: Duration) async throws {
         let deadline = ContinuousClock.now + timeout
         var seen = false

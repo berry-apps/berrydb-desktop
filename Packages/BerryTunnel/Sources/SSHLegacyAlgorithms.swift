@@ -32,8 +32,8 @@ public enum SSHLegacyAlgorithmFamily: String, CaseIterable, Sendable {
     }
 
     /// The words ssh names the family with when no algorithm of it is in
-    /// common: `ssh_err()` in ssherr.c of OpenSSH, as OpenSSH 10.6p1 printed
-    /// them against an sshd of this Mac.
+    /// common: `ssh_err()` in ssherr.c of OpenSSH 10.6p1, which printed them
+    /// so against an sshd of this Mac.
     var failureWords: String {
         switch self {
         case .keyExchange: "key exchange method"

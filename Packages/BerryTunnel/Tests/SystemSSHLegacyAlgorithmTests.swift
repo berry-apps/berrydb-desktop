@@ -71,7 +71,8 @@ struct SystemSSHLegacyAlgorithmTests {
             Issue.record("expected the outdated algorithm to be asked about, got \(String(describing: refused))")
             return
         }
-        // ssh checks the key exchange first (`kex_choose_conf()` in kex.c).
+        // ssh checks the key exchange first (`kex_choose_conf()` in kex.c
+        // of OpenSSH 10.6p1).
         #expect(host == "127.0.0.1" && port == server.port)
         #expect(algorithms == ["diffie-hellman-group14-sha1"])
         #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port).isEmpty)

@@ -115,7 +115,7 @@ private enum TestHostKey {
 
 /// An `SSH_MSG_USERAUTH_REQUEST` for public key sign-in, as ssh asks the
 /// agent to sign it (RFC 4252 section 7; the host-bound variant adds the
-/// server's host key, PROTOCOL of OpenSSH, section 2.5 of
+/// server's host key, section 3.1 of PROTOCOL of OpenSSH 10.6p1,
 /// "publickey-hostbound-v00@openssh.com").
 private func userauthRequest(
     session: [UInt8], user: String, algorithm: String, keyBlob: [UInt8], hostBoundTo hostKey: [UInt8]? = nil,
@@ -236,8 +236,8 @@ struct SSHAgentFramingTests {
     }
 
     /// OpenSSH's agent refuses a message longer than 256 KiB
-    /// (`AGENT_MAX_LEN` in ssh-agent.c); the length alone is enough to refuse
-    /// it, before any of the payload arrives.
+    /// (`AGENT_MAX_LEN` in ssh-agent.c of OpenSSH 10.6p1); the length alone
+    /// is enough to refuse it, before any of the payload arrives.
     @Test func aFrameLongerThanTheLimitIsRefusedFromItsLength() throws {
         var frames = SSHAgentFrames()
         frames.append(SSHWire.uint32(SSHAgentFrames.maximumLength))
@@ -299,8 +299,8 @@ struct SSHAgentSignatureTests {
         #expect(!SSHHostKeySignature.isValid(signature + [0], of: session, by: TestHostKey.ed25519(ed).blob))
     }
 
-    /// A host certificate (PROTOCOL.certkeys of OpenSSH) carries the plain
-    /// key, which signs the exchange; the plain key is what is pinned.
+    /// A host certificate (PROTOCOL.certkeys of OpenSSH 10.0p1) carries the
+    /// plain key, which signs the exchange; the plain key is what is pinned.
     @Test func aHostCertificateIsReadAsItsPlainKey() throws {
         let key = Curve25519.Signing.PrivateKey()
         let plain = TestHostKey.ed25519(key).blob
