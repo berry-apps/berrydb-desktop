@@ -61,6 +61,10 @@ empty container in `~/Library/Containers`.
 workspace that shares Docker between checkouts, start it through the
 workspace's test lock.
 
+`scripts/test-sandbox-gate.sh` feeds the run's checks broken input, such as
+a PID that no process holds, an empty flag list or a gate that never
+reports, and needs no signing, Docker or bastion. CI runs it.
+
 Keys reach the gate as `/dev/fd/3` and `/dev/fd/5`, opened by the script.
 Passphrases arrive on descriptors, never in arguments or the environment.
 Bash may back the here-strings that carry them with a temporary file, which
@@ -83,16 +87,24 @@ through itself. While each tunnel is open, the run checks the following.
   in-process engine, the gate has no child process. No `ssh-agent` or
   `ssh-add` ever runs.
 - **Sandbox.** `sandbox_check(3)`, called from outside, reports every one
-  of those processes as sandboxed. It reports 0 for the script itself, the
-  control case.
+  of those processes as sandboxed: exactly one flag per PID, each 1. On
+  macOS 27.3 it returned 1 for a PID that no process held, so each process
+  is named by its PID and start time, and a flag counts only when that
+  same process runs before and after the call. It must report 0 for the
+  script itself, the control case.
 - **Agent.** With `BERRYDB_TUNNEL_DEBUG=1`, the system engine's agent
   traces exactly one "ssh agent: signed a ..." line per server of the
   route.
 - **Secrets.** No argument or environment variable, as `ps -E` shows them,
   holds the passphrase, "PRIVATE KEY", or a line of the private half of a
-  decrypted key. The supervisor's `PATH=/usr/bin:/bin` must be visible in
-  the same output, as proof that `ps` can read the environment at all.
-  `lsof` shows no file of the fixtures open. No file of the container
+  decrypted key. The encrypted PKCS#8 ECDSA key's patterns come from the
+  key it decrypts to: `/usr/bin/openssl` reads the passphrase from a
+  descriptor and writes the key to a pipe. They are the PEM lines that hold
+  its private scalar, the scalar's base64 at each byte alignment, and its
+  hexadecimal. A pattern that a public key fixture holds is dropped, and a
+  key left with none stops the run. The supervisor's `PATH=/usr/bin:/bin`
+  must be visible in the same output, as proof that `ps` can read the
+  environment at all. `lsof` shows no file of the fixtures open. No file of the container
   holds any of those strings. The file scan must also have read the known
   hosts store and, on the system engine, the connection folder's `id0.pub`.
   The patterns would miss a key written in another encoding, so the
@@ -106,6 +118,12 @@ through itself. While each tunnel is open, the run checks the following.
   - a close;
   - `kill -9` of the gate;
   - `kill -9` of the gate and the supervisor together.
+
+A gate that reports nothing in time (90 seconds for a connect, 45 for the
+agent socket, 30 to end the agent check's connect) is killed and counted
+as a failure. When the run ends, it kills what it started and left running,
+but only a process whose PID and start time are those it recorded, so a PID
+the system has given to another process since is left alone.
 
 The route set:
 
@@ -137,20 +155,25 @@ signature test is seen to pass only for the tunnel's own ssh. It is not
 seen to refuse anything.
 
 Before the tunnels, the gate tries to read a file outside its container,
-and the sandbox must deny it. At the end, `log show` must list no Sandbox
-denial naming the gate, the supervisor or any process of the run. On
-macOS 27.3 the log showed no line even for that deliberate denial. The run
-then prints a note instead of counting the log as a check, since a quiet
-log proves nothing there.
+and the sandbox must deny it. At the end, `log show` lists the Sandbox
+denials naming the gate, the supervisor or any process of the run. Finding
+no denial other than that deliberate one counts as a check only when the
+same query shows the deliberate one. On macOS 27.3 it showed no line even
+for that denial, so the run prints a note instead of counting the log: a
+quiet log proves nothing there. A denial the log does show fails the run.
 
 ## Not covered
 
 - The app binary itself and its restricted entitlements: the keychain
   access group, data-protection keychain items and the provisioning
-  profile.
+  profile, so also a passphrase saved in the Keychain.
 - Key files chosen in an open panel and reached through security-scoped
   bookmarks.
-- The user interface.
+- The user interface, including the questions and alerts of checklist rows
+  11c and 11d: allowing an outdated algorithm, with the app's own run of
+  `/usr/bin/ssh -Q`, and trusting a changed host key.
+- Quitting the app and relaunching it: the gate ends a tunnel with a
+  close or `kill -9` only.
 - Clean-up at the app's next launch after a kill.
   `SSHTunnel.endProcessesLeftByEarlierRuns()` does nothing in the sandbox. The gate
   run instead relies on the supervisor and the kernel, and checks that
@@ -160,8 +183,7 @@ log proves nothing there.
   `ps`, `lsof` and the container scan sample once, after the tunnel is
   open.
 
-`deploy/SANDBOX-CHECKLIST.md` rows 11, 11a and 11b record what the gate
-covers and what still needs the app.
+Rows 11 to 11d of `deploy/SANDBOX-CHECKLIST.md` check these with the app.
 
 A connection folder (`bs-*` in the container's `tmp`) stays behind when
 the process that opened the tunnel is killed with `kill -9`. It holds the
