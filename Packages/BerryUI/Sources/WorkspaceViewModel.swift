@@ -1308,6 +1308,8 @@ public final class WorkspaceViewModel {
             restoreEditorSessions(profileID: profileID)
             try await refreshObjects()
         } catch {
+            // A session that failed after its tunnel was watched is gone.
+            forgetTunnel()
             session = nil
             activeProfileID = nil
             catalog = nil
@@ -1473,9 +1475,16 @@ public final class WorkspaceViewModel {
     /// `admitTrustChangedHostKey` does, and returns the profile to
     /// reconnect to. The end itself goes once the connect closes the dead
     /// session, which every connect path does before it can fail.
+    ///
+    /// An editor saves its text 800 ms after the last change
+    /// (`EditorTabView.schedulePersist`), and the SQL path restores what
+    /// the store holds, so every editor's text is saved here first.
     public func admitReconnectAfterTunnelEnd() -> ConnectionProfile? {
         guard let ended = tunnelEnd else { return nil }
         isTunnelEndAlertPresented = false
+        for case .editor(let document) in tabs {
+            persistEditor(document)
+        }
         return profiles.first { $0.id == ended.profileID }
     }
 
@@ -3773,6 +3782,7 @@ public final class WorkspaceViewModel {
                 throw error
             }
         } catch {
+            forgetTunnel()
             dataSourceSession = nil
             activeProfileID = nil
             collections = []
@@ -3878,6 +3888,7 @@ public final class WorkspaceViewModel {
                 throw error
             }
         } catch {
+            forgetTunnel()
             keyValueSession = nil
             activeProfileID = nil
             fileAccessTokens = []

@@ -190,7 +190,8 @@ struct SSHTunnelEndConnectPathTests {
     /// while another reconnect is under way.
     private func exercise(
         _ base: ConnectionProfile, targetPort: Int, databasePort: Int, databasePassword: String?,
-        whileConnected: (WorkspaceViewModel) async throws -> Void = { _ in }
+        whileConnected: (WorkspaceViewModel) async throws -> Void = { _ in },
+        afterReconnect: (WorkspaceViewModel) -> Void = { _ in }
     ) async throws {
         let store = TemporaryStoreFile()
         let knownHosts = TemporaryKnownHosts()
@@ -232,6 +233,7 @@ struct SSHTunnelEndConnectPathTests {
         #expect(vm.tunnelEnd == nil)
         let secondTunnel = try #require(activeTunnel(vm))
         #expect(secondTunnel !== firstTunnel)
+        afterReconnect(vm)
 
         // The tunnel ends after the Reconnect tap began the attempt but
         // before the attempt closed the old session.
@@ -266,6 +268,13 @@ struct SSHTunnelEndConnectPathTests {
             }
             scratch.text = "SELECT 1;"
             #expect(vm.tabsLosingChangesOnReconnect == 0)
+        } afterReconnect: { vm in
+            // The editor saves its text only 800 ms after the last change,
+            // and nothing waited for that here.
+            let texts = vm.tabs.compactMap { tab -> String? in
+                if case .editor(let document) = tab { document.text } else { nil }
+            }
+            #expect(texts == ["SELECT 1;"])
         }
     }
 

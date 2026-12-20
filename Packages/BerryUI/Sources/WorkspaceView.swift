@@ -2171,13 +2171,9 @@ public struct WorkspaceView: View {
     /// together; Cancel there leaves the notice.
     private func reconnectAfterTunnelEnd() {
         guard let profile = viewModel.admitReconnectAfterTunnelEnd() else { return }
-        let reconnect = {
-            guard viewModel.beginConnect() else { return }
-            Task { await viewModel.connect(profile: profile, alreadyBegun: true) }
-        }
         let unsavedCount = viewModel.tabsLosingChangesOnReconnect
         guard unsavedCount > 0 else {
-            reconnect()
+            reconnect(to: profile)
             return
         }
         DispatchQueue.main.async {
@@ -2187,9 +2183,14 @@ public struct WorkspaceView: View {
                     bundle: berryModuleBundle
                 ),
                 confirmTitle: String(localized: "Reconnect Anyway", bundle: berryModuleBundle),
-                action: reconnect
+                action: { reconnect(to: profile) }
             )
         }
+    }
+
+    private func reconnect(to profile: ConnectionProfile) {
+        guard viewModel.beginConnect() else { return }
+        Task { await viewModel.connect(profile: profile, alreadyBegun: true) }
     }
 
     @ViewBuilder
