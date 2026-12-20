@@ -854,7 +854,7 @@ public struct ConnectionSheet: View {
     /// around it. Both SSH engines send the name byte for byte, so a space
     /// pasted at either end would reach the server as part of the name.
     /// White space inside the name is kept.
-    static func savedSSHUsername(_ typed: String) -> String {
+    nonisolated static func savedSSHUsername(_ typed: String) -> String {
         typed.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
