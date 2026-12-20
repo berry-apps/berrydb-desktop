@@ -78,6 +78,31 @@ set -e
 [ "$CODE" -ne 0 ] && pass "rejects a non-directory old app" \
   || fail "rejects a non-directory old app" "exit=$CODE"
 
+# 5. Without BINARY_DELTA_BIN, only the exact path of the pinned Sparkle
+#    artifact counts. A BinaryDelta elsewhere under .build (another package's
+#    checkout, an older artifact) is never picked up by a search.
+SANDBOX="$TMP/sandbox"
+mkdir -p "$SANDBOX/.build/checkouts/other/bin"
+cp "$STUB" "$SANDBOX/.build/checkouts/other/bin/BinaryDelta"
+rm -f "$OUT"
+set +e
+(cd "$SANDBOX" && env -u BINARY_DELTA_BIN sh "$SCRIPT" "$OLD_APP" "$NEW_APP" "$OUT") >"$TMP/o5" 2>&1
+CODE=$?
+set -e
+[ "$CODE" -eq 2 ] && [ ! -f "$OUT" ] && pass "ignores a BinaryDelta outside the Sparkle artifact" \
+  || fail "ignores a BinaryDelta outside the Sparkle artifact" "exit=$CODE: $(cat "$TMP/o5")"
+
+# 6. ...and the one at the exact path is used.
+mkdir -p "$SANDBOX/.build/artifacts/sparkle/Sparkle/bin"
+cp "$STUB" "$SANDBOX/.build/artifacts/sparkle/Sparkle/bin/BinaryDelta"
+rm -f "$OUT"
+set +e
+(cd "$SANDBOX" && env -u BINARY_DELTA_BIN sh "$SCRIPT" "$OLD_APP" "$NEW_APP" "$OUT") >"$TMP/o6" 2>&1
+CODE=$?
+set -e
+[ "$CODE" -eq 0 ] && [ -f "$OUT" ] && pass "uses the BinaryDelta of the Sparkle artifact" \
+  || fail "uses the BinaryDelta of the Sparkle artifact" "exit=$CODE: $(cat "$TMP/o6")"
+
 echo
 if [ "$FAILURES" -eq 0 ]; then
     echo "All build-delta tests passed."
