@@ -13,8 +13,11 @@ import NIOPosix
 /// An outdated algorithm that ssh supports but no longer offers by default
 /// (`SSHLegacyAlgorithmFamily`) is used only for a server it was allowed
 /// for, after that server failed to negotiate without it: the connect
-/// throws `DriverError.sshLegacyAlgorithmsRequired` until the user allows
-/// it, and the algorithm is then added to that server's block alone.
+/// throws `DriverError.sshLegacyAlgorithmsRequired`, naming that one
+/// algorithm, and changes nothing. Once the user allows it, the next
+/// connect adds it to that server's block alone. Each algorithm not yet
+/// allowed for the server is asked about on its own, also after an
+/// earlier consent for another family.
 ///
 /// ssh runs under `berrydb-ssh-supervisor`, a helper in the app bundle that
 /// the app starts in a session of its own: it runs ssh and ends it when the
@@ -89,52 +92,42 @@ struct SystemSSHEngine: SSHTransportEngine {
             }
             keys.append(key)
         }
-        // ssh reports one family a server shares nothing of per failure, so
-        // a server that needs several fails once for each; a family already
-        // added that still fails ends the loop.
-        var added = 0
-        while true {
-            let legacy = Self.supportedLegacyAlgorithms(route)
-            let first: any Error
-            let suspect: Int
-            do {
-                return try await attempt(route: route, keys: keys, target: target, legacy: legacy, diagnosing: nil)
-            } catch let silent as SilentExit {
-                first = silent.error
-                suspect = silent.server
-            }
-            let stderr: String
-            do {
-                return try await attempt(route: route, keys: keys, target: target, legacy: legacy, diagnosing: suspect)
-            } catch let diagnosed as DiagnosedExit {
-                stderr = diagnosed.standardError
-            } catch {
-                throw first
-            }
-            let server = route[suspect]
-            guard let failure = SSHNegotiationFailure.last(in: stderr),
-                  failure.names(serverAt: suspect, port: server.port)
-            else { throw first }
-            let label = SSHRoute.label(index: suspect, count: route.count, hop: server)
-            guard let name = SSHAlgorithmSupport.system().choose(failure.family, offer: failure.offer) else {
-                throw SSHRoute.naming(DriverError.connectionFailed(
-                    "SSH: \(server.host) offers no \(failure.family.failureWords) the ssh of this Mac supports; it "
-                        + "offers \(failure.offer.prefix(8).joined(separator: ", "))"), label: label)
-            }
-            // A consent covers the algorithms the user was shown. A family
-            // the server newly needs is added under it, but another name in
-            // a family already allowed would replace the one consented to
-            // (the record keeps one per family), so that asks again.
-            let allowed = server.knownHosts.legacyAlgorithms(host: server.host, port: server.port)
-            let sameFamily = allowed.contains { SSHLegacyAlgorithm.family(of: $0) == failure.family && $0 != name }
-            guard !allowed.isEmpty, !sameFamily else {
-                throw DriverError.sshLegacyAlgorithmsRequired(host: server.host, port: server.port, algorithms: [name])
-            }
-            guard !legacy[suspect].contains(name), added < SSHLegacyAlgorithmFamily.allCases.count else { throw first }
-            tunnelTrace("adding \(name) for \(server.host):\(server.port), whose outdated algorithms are allowed")
-            server.knownHosts.allowLegacyAlgorithms([name], host: server.host, port: server.port)
-            added += 1
+        let legacy = Self.supportedLegacyAlgorithms(route)
+        let first: any Error
+        let suspect: Int
+        do {
+            return try await attempt(route: route, keys: keys, target: target, legacy: legacy, diagnosing: nil)
+        } catch let silent as SilentExit {
+            first = silent.error
+            suspect = silent.server
         }
+        let stderr: String
+        do {
+            return try await attempt(route: route, keys: keys, target: target, legacy: legacy, diagnosing: suspect)
+        } catch let diagnosed as DiagnosedExit {
+            stderr = diagnosed.standardError
+        } catch {
+            throw first
+        }
+        let server = route[suspect]
+        guard let failure = SSHNegotiationFailure.last(in: stderr),
+              failure.names(serverAt: suspect, port: server.port)
+        else { throw first }
+        let label = SSHRoute.label(index: suspect, count: route.count, hop: server)
+        guard let name = SSHAlgorithmSupport.system().choose(failure.family, offer: failure.offer) else {
+            throw SSHRoute.naming(DriverError.connectionFailed(
+                "SSH: \(server.host) offers no \(failure.family.failureWords) the ssh of this Mac supports; it "
+                    + "offers \(failure.offer.prefix(8).joined(separator: ", "))"), label: label)
+        }
+        // A consent covers the one algorithm the user was shown. ssh reports
+        // one family per failure, so a server that needs several asks once
+        // for each, and the next connect after each consent finds the next.
+        // An algorithm that was already allowed and still fails is ssh's
+        // own error.
+        guard legacy[suspect].contains(name) else {
+            throw DriverError.sshLegacyAlgorithmsRequired(host: server.host, port: server.port, algorithms: [name])
+        }
+        throw first
     }
 
     /// A connect that failed with ssh printing nothing at `LogLevel ERROR`,

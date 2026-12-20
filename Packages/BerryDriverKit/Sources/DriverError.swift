@@ -35,9 +35,11 @@ public enum DriverError: Error, Sendable {
     case sshHostKeyChanged(host: String, port: Int, stored: String, presented: String)
     /// The SSH server at `host:port` shares no algorithm of a family with
     /// the system ssh except outdated ones, which ssh no longer offers by
-    /// default, and none is allowed for it yet. `algorithms` are the ones
-    /// it needs that ssh supports. The connection is refused; the UI asks
-    /// whether to allow them for this server only.
+    /// default, and the one it needs is not allowed for it yet.
+    /// `algorithms` holds that one, which ssh supports. The connection is
+    /// refused; the UI asks whether to allow it for this server only. A
+    /// server that needs outdated algorithms of several families is asked
+    /// about once per algorithm.
     case sshLegacyAlgorithmsRequired(host: String, port: Int, algorithms: [String])
     /// A connection could not run a statement under a read-only mode the
     /// server enforces, so the statement did not run. The payload is the

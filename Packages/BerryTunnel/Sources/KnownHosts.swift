@@ -246,8 +246,8 @@ public struct KnownHostsStore: Sendable {
     }
 
     /// The outdated algorithms allowed for `host:port`, empty when none is.
-    /// A record exists only once the user allowed one for this server, so
-    /// a non-empty list is also that consent.
+    /// Each one is in the list only because the user allowed that algorithm
+    /// for this server.
     public func legacyAlgorithms(host: String, port: Int) -> [String] {
         Self.lock.lock()
         defer { Self.lock.unlock() }

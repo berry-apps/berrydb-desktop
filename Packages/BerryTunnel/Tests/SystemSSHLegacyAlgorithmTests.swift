@@ -32,6 +32,19 @@ struct SystemSSHLegacyAlgorithmTests {
         }
     }
 
+    /// The algorithms a connect asked about for the server at `port`, nil
+    /// when it connected or failed for another reason (recorded as an issue).
+    private func question(port: Int, _ body: () async throws -> Void) async -> [String]? {
+        let error = await failure(body)
+        guard case DriverError.sshLegacyAlgorithmsRequired(let host, let asked, let algorithms)? = error,
+              host == "127.0.0.1", asked == port
+        else {
+            Issue.record("expected a question about port \(port), got \(String(describing: error))")
+            return nil
+        }
+        return algorithms
+    }
+
     private func open(
         _ jumps: [LocalSSHServer] = [], to server: LocalSSHServer, target: CountingTarget, store: KnownHostsStore,
         engine: (any SSHTransportEngine)? = nil
@@ -65,9 +78,20 @@ struct SystemSSHLegacyAlgorithmTests {
         #expect(store.storedFingerprint(host: "127.0.0.1", port: server.port) == nil)
         #expect(target.connections == 0)
 
-        // Allowed once; the host key and cipher families the server also
-        // needs are added under the same consent.
+        // Each family the server also needs is its own question, in the
+        // order ssh negotiates them; a question leaves the record as it was.
         store.allowLegacyAlgorithms(algorithms, host: host, port: port)
+        let hostKey = await question(port: server.port) { try await open(to: server, target: target, store: store) }
+        #expect(hostKey == ["ssh-rsa"])
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port) == ["diffie-hellman-group14-sha1"])
+        store.allowLegacyAlgorithms(try #require(hostKey), host: host, port: port)
+        let cipher = await question(port: server.port) { try await open(to: server, target: target, store: store) }
+        #expect(cipher == ["aes128-cbc"])
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port)
+            == ["diffie-hellman-group14-sha1", "ssh-rsa"])
+        #expect(target.connections == 0)
+
+        store.allowLegacyAlgorithms(try #require(cipher), host: host, port: port)
         try await open(to: server, target: target, store: store)
         #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port)
             == ["diffie-hellman-group14-sha1", "ssh-rsa", "aes128-cbc"])
@@ -84,6 +108,27 @@ struct SystemSSHLegacyAlgorithmTests {
             Issue.record("expected a revoked consent to ask again, got \(String(describing: again))")
             return
         }
+    }
+
+    /// A consent covers the algorithm the user saw and nothing more: a
+    /// server that later needs an outdated algorithm of another family as
+    /// well is asked about again, and the record is left as it was.
+    @Test func aNewFamilyAfterAConsentIsAskedAbout() async throws {
+        let server = try LocalSSHServer(extraConfig: "KexAlgorithms diffie-hellman-group14-sha1\nCiphers aes128-cbc")
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+        store.allowLegacyAlgorithms(["diffie-hellman-group14-sha1"], host: "127.0.0.1", port: server.port)
+
+        let asked = await question(port: server.port) { try await open(to: server, target: target, store: store) }
+        #expect(asked == ["aes128-cbc"])
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port) == ["diffie-hellman-group14-sha1"])
+        #expect(target.connections == 0)
+
+        store.allowLegacyAlgorithms(try #require(asked), host: "127.0.0.1", port: server.port)
+        try await open(to: server, target: target, store: store)
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port)
+            == ["diffie-hellman-group14-sha1", "aes128-cbc"])
+        #expect(target.connections == 1)
     }
 
     /// A consent covers the algorithm the user saw. When the server later
@@ -178,6 +223,12 @@ struct SystemSSHLegacyAlgorithmTests {
         #expect(host == "127.0.0.1" && port == server.port && algorithms == ["diffie-hellman-group14-sha1"])
 
         store.allowLegacyAlgorithms(algorithms, host: host, port: port)
+        let hostKey = await question(port: server.port) {
+            try await open([jump], to: server, target: target, store: store)
+        }
+        #expect(hostKey == ["ssh-rsa"])
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port) == ["diffie-hellman-group14-sha1"])
+        store.allowLegacyAlgorithms(try #require(hostKey), host: host, port: port)
         try await open([jump], to: server, target: target, store: store)
         #expect(store.legacyAlgorithms(host: "127.0.0.1", port: jump.port).isEmpty)
         #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port)
@@ -199,7 +250,14 @@ struct SystemSSHLegacyAlgorithmTests {
         #expect(host == "127.0.0.1" && port == jump.port)
 
         store.allowLegacyAlgorithms(["diffie-hellman-group14-sha1"], host: host, port: port)
+        let hostKey = await question(port: jump.port) {
+            try await open([jump], to: server, target: target, store: store)
+        }
+        #expect(hostKey == ["ssh-rsa"])
+        store.allowLegacyAlgorithms(try #require(hostKey), host: host, port: port)
         try await open([jump], to: server, target: target, store: store)
+        #expect(store.legacyAlgorithms(host: "127.0.0.1", port: jump.port)
+            == ["diffie-hellman-group14-sha1", "ssh-rsa"])
         #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port).isEmpty)
         #expect(target.connections == 1)
     }
