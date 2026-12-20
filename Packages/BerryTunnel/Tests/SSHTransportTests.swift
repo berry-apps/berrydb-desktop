@@ -278,6 +278,34 @@ private final class DisconnectCounter: Sendable {
     func increment() { box.withLockedValue { $0 += 1 } }
 }
 
+/// Adds an "early" handler that blocks until released, ends the tunnel on
+/// another thread, adds a "late" handler while the early one runs, and
+/// returns what had run by then; returns once the end is reported. The
+/// semaphores block, so this runs outside an async context.
+private func addLateHandler(
+    to tunnel: SSHTunnel, whileTheEarlyOneRuns end: @escaping @Sendable () -> Void,
+    order: NIOLockedValueBox<[String]>
+) -> [String] {
+    let started = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    let reported = DispatchSemaphore(value: 0)
+    tunnel.onEnd { _ in
+        started.signal()
+        release.wait()
+        order.withLockedValue { $0.append("early") }
+    }
+    DispatchQueue.global().async {
+        end()
+        reported.signal()
+    }
+    started.wait()
+    tunnel.onEnd { _ in order.withLockedValue { $0.append("late") } }
+    let orderWhileEarlyRan = order.withLockedValue { $0 }
+    release.signal()
+    reported.wait()
+    return orderWhileEarlyRan
+}
+
 @Suite("SSH transport seam", .timeLimit(.minutes(1)))
 struct SSHTransportTests {
     @Test func forwardsThroughThePortAndTheSocket() async throws {
@@ -477,6 +505,50 @@ struct SSHTransportTests {
         await tunnel.close()
         #expect(early.ends == [.serverStartedKeyExchange])
         #expect(late.ends == [.serverStartedKeyExchange])
+    }
+
+    /// A handler added from inside an earlier one runs after every handler
+    /// added before it, not in the middle of them.
+    @Test func aHandlerAddedWhileTheEndIsReportedRunsAfterTheEarlierOnes() async throws {
+        let transport = LocalEndpointTransport(endpointPort: 9)
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(), targetHost: "db.internal", targetPort: 5432, engine: FakeEngine(transport: transport))
+        let order = NIOLockedValueBox([String]())
+        tunnel.onEnd { _ in
+            order.withLockedValue { $0.append("first") }
+            tunnel.onEnd { _ in order.withLockedValue { $0.append("added by first") } }
+        }
+        tunnel.onEnd { _ in order.withLockedValue { $0.append("second") } }
+
+        transport.drop()
+        #expect(order.withLockedValue { $0 } == ["first", "second", "added by first"])
+        await tunnel.close()
+    }
+
+    /// An end that no handler was waiting for still finishes its report,
+    /// so a handler added after it runs at once.
+    @Test func aHandlerAddedAfterAnEndNobodyWatchedRunsAtOnce() async throws {
+        let transport = LocalEndpointTransport(endpointPort: 9)
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(), targetHost: "db.internal", targetPort: 5432, engine: FakeEngine(transport: transport))
+        transport.drop(.keepAliveUnanswered)
+        let late = EndRecorder()
+        tunnel.onEnd { late.record($0) }
+        #expect(late.ends == [.keepAliveUnanswered])
+        await tunnel.close()
+    }
+
+    /// A handler added on another thread while the end is still being
+    /// reported waits for the handlers added before it.
+    @Test func aHandlerAddedOnAnotherThreadDuringTheReportWaitsForTheEarlierOnes() async throws {
+        let transport = LocalEndpointTransport(endpointPort: 9)
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(), targetHost: "db.internal", targetPort: 5432, engine: FakeEngine(transport: transport))
+        let order = NIOLockedValueBox([String]())
+        let orderWhileEarlyRan = addLateHandler(to: tunnel, whileTheEarlyOneRuns: { transport.drop() }, order: order)
+        #expect(orderWhileEarlyRan.isEmpty)
+        #expect(order.withLockedValue { $0 } == ["early", "late"])
+        await tunnel.close()
     }
 
     /// `close()` is the owner ending the tunnel, which it needs no report of.

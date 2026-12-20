@@ -54,6 +54,12 @@ public final class SSHTunnel: Sendable {
         /// reported.
         var closing = false
         var handlers: [@Sendable (SSHTunnelEnd) -> Void] = []
+        /// The end's handlers are running; one added now waits in `late`
+        /// for the thread running them, so it cannot overtake them.
+        var reporting = false
+        /// Handlers added after the end while `reporting`. `close()` leaves
+        /// them: the end they are added for has already happened.
+        var late: [@Sendable (SSHTunnelEnd) -> Void] = []
     }
 
     /// Local endpoint drivers should connect to.
@@ -192,30 +198,56 @@ public final class SSHTunnel: Sendable {
     public var end: SSHTunnelEnd? { ending.withLockedValue { $0.end } }
 
     /// Runs `handler` once, with the reason, when the SSH connection ends
-    /// other than through `close()`; at once when it already has, even
-    /// after `close()`. An end that `close()` causes is never reported, and
-    /// a handler still waiting when `close()` starts is dropped. It runs on
-    /// whatever thread saw the end, an event loop for the in-process
-    /// engine, so it must not block.
+    /// other than through `close()`; when it already has, even after
+    /// `close()`, without waiting for another end. An end that `close()`
+    /// causes is never reported, and a handler still waiting when `close()`
+    /// starts is dropped.
+    ///
+    /// Handlers run one at a time, in the order they were added, on
+    /// whatever thread saw the end, an event loop for the in-process engine,
+    /// so a handler must not block. A handler added after the end runs on
+    /// the caller's thread before `onEnd` returns once every earlier handler
+    /// has returned; while one still runs, it runs after them on that
+    /// thread instead, and `onEnd` returns at once. A handler that adds
+    /// another therefore sees it run after every handler added before it,
+    /// not inside its own call.
     public func onEnd(_ handler: @escaping @Sendable (SSHTunnelEnd) -> Void) {
         let ended = ending.withLockedValue { state -> SSHTunnelEnd? in
-            if state.end == nil, !state.closing { state.handlers.append(handler) }
-            return state.end
+            guard let end = state.end else {
+                if !state.closing { state.handlers.append(handler) }
+                return nil
+            }
+            if state.reporting {
+                state.late.append(handler)
+                return nil
+            }
+            return end
         }
         if let ended { handler(ended) }
     }
 
+    /// Runs the end's handlers outside the lock, then those added while
+    /// they ran, until none is left.
     private func transportEnded() {
         let reason = transport.endReason
-        let handlers = ending.withLockedValue { state -> [@Sendable (SSHTunnelEnd) -> Void]? in
+        let first = ending.withLockedValue { state -> [@Sendable (SSHTunnelEnd) -> Void]? in
             guard !state.closing, state.end == nil else { return nil }
             state.end = reason
+            state.reporting = true
             defer { state.handlers = [] }
             return state.handlers
         }
-        guard let handlers else { return }
+        guard var handlers = first else { return }
         tunnelTrace("SSH connection ended: \(reason)")
-        for handler in handlers { handler(reason) }
+        // At least one pass, so `reporting` ends even with no handler.
+        repeat {
+            for handler in handlers { handler(reason) }
+            handlers = ending.withLockedValue { state in
+                defer { state.late = [] }
+                if state.late.isEmpty { state.reporting = false }
+                return state.late
+            }
+        } while !handlers.isEmpty
     }
 
     /// Ends the ssh and supervisor processes an earlier run of
