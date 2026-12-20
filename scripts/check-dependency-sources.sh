@@ -143,9 +143,9 @@ for section in SECTIONS:
 # A key this check does not read would record sources that nothing verifies.
 for key in sorted(set(upstreams) - set(SECTIONS) - {"schema", "description", "fork_owners"}):
     fail(f"deploy/upstreams.json: '{key}' is not a section this check reads; record the input under {', '.join(SECTIONS)}")
-# The accounts a fork may live in: the project owner's account and
-# organisation. A fork anywhere else can change owner, lose tags or take
-# commits nobody here reviewed, whatever an exception says.
+# The accounts a fork may live in: the project owner's account. A fork
+# anywhere else can change owner, lose tags or take commits nobody here
+# reviewed, whatever an exception says.
 fork_owners = upstreams.get("fork_owners")
 if not isinstance(fork_owners, list) or not fork_owners or not all(
     isinstance(owner, str) and owner.strip() for owner in fork_owners
