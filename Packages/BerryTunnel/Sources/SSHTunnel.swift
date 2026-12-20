@@ -200,8 +200,11 @@ public final class SSHTunnel: Sendable {
     /// Runs `handler` once, with the reason, when the SSH connection ends
     /// other than through `close()`; when it already has, even after
     /// `close()`, without waiting for another end. An end that `close()`
-    /// causes is never reported, and a handler still waiting when `close()`
-    /// starts is dropped.
+    /// causes is never reported: a handler added before any end and still
+    /// waiting when `close()` starts is dropped, and one added after
+    /// `close()` with no end never runs. A handler added after the end
+    /// runs whether or not `close()` has started, including one queued
+    /// while the end's handlers still run.
     ///
     /// Handlers run one at a time, in the order they were added, on
     /// whatever thread saw the end, an event loop for the in-process engine,

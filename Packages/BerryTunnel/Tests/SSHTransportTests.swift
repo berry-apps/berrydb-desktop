@@ -280,8 +280,10 @@ private final class DisconnectCounter: Sendable {
 
 /// Adds an "early" handler that blocks until released, ends the tunnel on
 /// another thread, adds a "late" handler while the early one runs, and
-/// returns what had run by then; returns once the end is reported. The
-/// semaphores block, so this runs outside an async context.
+/// returns what had run by then; returns once the end is reported. It is
+/// synchronous and its semaphores block the calling thread, a thread of
+/// the async test that calls it, until the end has been reported on a
+/// global queue thread.
 private func addLateHandler(
     to tunnel: SSHTunnel, whileTheEarlyOneRuns end: @escaping @Sendable () -> Void,
     order: NIOLockedValueBox<[String]>

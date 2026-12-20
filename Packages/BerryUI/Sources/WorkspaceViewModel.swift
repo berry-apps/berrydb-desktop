@@ -1510,8 +1510,10 @@ public final class WorkspaceViewModel {
 
     /// Closes the alert on the button tap's call stack, as
     /// `admitTrustChangedHostKey` does, and returns the profile to
-    /// reconnect to. The end itself goes once the connect closes the dead
-    /// session, which every connect path does before it can fail.
+    /// reconnect to. The end itself goes where a connect path replaces the
+    /// dead session (`forgetTunnel`). `openSampleDatabase` can return
+    /// before that point, when the sample file cannot be built, and the
+    /// end then stays, shown by the notice.
     ///
     /// An editor saves its text 800 ms after the last change
     /// (`EditorTabView.schedulePersist`), and the SQL path restores what
