@@ -304,6 +304,32 @@ check("BinaryDelta unavailable: no deltas produced", result == [], f"got {result
 check("BinaryDelta unavailable: abandons the whole run after the first failure, doesn't retry every candidate",
       len(s3.downloaded) <= 1, f"downloaded: {s3.downloaded}")
 
+# 12. sparkle:deltaFrom must name the old release's build, not its short
+#     version. Sparkle 2.11.0 picks a delta with
+#     appcastItem.deltaUpdates[host.version] (SUAppcastDriver.m), and
+#     host.version is CFBundleVersion, which make_app.sh sets to BUILD and
+#     build_appcast writes as sparkle:version. A short version there matches
+#     no installed copy, so no client would ever apply the delta.
+tmp = tempfile.mkdtemp()
+scripts_dir = make_stub_scripts(tmp)
+new_app = make_new_app(tmp)
+s3 = FakeS3({"BerryDB-1.0.5.dmg": b"old-dmg-1.0.5"})
+built_last = dict(LAST, build="202612010000", length=11)
+built_history = [built_last, {"version": "1.0.5", "build": "202611010000",
+                              "file": "BerryDB-1.0.5.dmg", "path": "dist/BerryDB-1.0.5.dmg", "length": 13}]
+result = upload_release.generate_deltas(s3, "bucket", new_app, built_last, built_history,
+                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir)
+check("deltaFrom is the old release's build (its CFBundleVersion)",
+      [d["deltaFrom"] for d in result] == ["202611010000"], f"got {result}")
+check("the delta file is still named after the short versions",
+      [d["file"] for d in result] == ["BerryDB-1.0.5-1.0.6.delta"], f"got {result}")
+rendered = upload_release.build_appcast(
+    built_history, "https://dl.example.com",
+    {built_last["version"]: [dict(d, edSignature="sigD") for d in result]})
+check("the rendered delta enclosure's deltaFrom equals the old item's sparkle:version",
+      'sparkle:deltaFrom="202611010000"' in rendered
+      and "<sparkle:version>202611010000</sparkle:version>" in rendered, rendered)
+
 
 # ---- prepare, render, publish ------------------------------------------------
 

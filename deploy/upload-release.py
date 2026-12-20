@@ -186,7 +186,13 @@ def _build_one_delta(
         delta_path.unlink(missing_ok=True)
         raise RuntimeError(f"BinaryDelta failed for {old['version']} -> {last['version']}: {built.stderr.strip()}")
 
-    return {"deltaFrom": old["version"], "file": delta_name, "length": delta_path.stat().st_size}
+    # Sparkle 2.11.0 picks a delta with appcastItem.deltaUpdates[host.version]
+    # (SUAppcastDriver.m, deltaUpdateFromAppcastItem:hostVersion:), and
+    # host.version is the installed copy's CFBundleVersion (SUHost.m), which
+    # make_app.sh sets to the build number. deltaFrom therefore carries the old
+    # release's build, the value build_appcast writes as its sparkle:version;
+    # the short version would match no installed copy.
+    return {"deltaFrom": str(old.get("build", old["version"])), "file": delta_name, "length": delta_path.stat().st_size}
 
 
 def generate_deltas(
