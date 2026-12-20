@@ -60,12 +60,14 @@ fi
 # The suites run their cases in parallel, and some connections end without
 # signing in on purpose: a rejected key, a client with every authentication
 # method turned off, or a greeting read through the tunnel. The compose
-# healthchecks also open a connection every two seconds and close it after
-# the server's greeting. With the default PerSourcePenalties, sshd then
-# refuses the next connections from the same address for a few seconds,
-# which showed up as "Not allowed at this time" read through a tunnel;
-# MaxStartups would likewise drop connections beyond ten unauthenticated
-# ones at a time (sshd_config(5)). Neither limit is under test here.
+# healthchecks also open a connection every two seconds without signing in:
+# `nc -z` of the public-key bastions closes it at once, the banner check of
+# `sshd` and `tls-bastion` closes it after the server's greeting. With the
+# default PerSourcePenalties, sshd then refuses the next connections from the
+# same address for a few seconds, which showed up as "Not allowed at this
+# time" read through a tunnel; MaxStartups would likewise drop connections
+# beyond ten unauthenticated ones at a time (sshd_config(5)). Neither limit
+# is under test here.
 cat > /config/sshd/sshd_config.d/test-bastion.conf <<'EOF'
 AllowTcpForwarding yes
 PerSourcePenalties no
