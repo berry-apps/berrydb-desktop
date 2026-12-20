@@ -40,6 +40,20 @@ private struct CrossLoopTransfer<Value>: @unchecked Sendable {
 /// other side has closed, or on an error. Both channels set
 /// `allowRemoteHalfClosure`, or NIO and swift-nio-ssh would close them
 /// completely at the end of input instead of reporting it.
+///
+/// A local client's close therefore cannot be told from a shutdown of its
+/// writing side: both arrive as the end of input and reach the target as
+/// a CHANNEL_EOF, and the forwarded channel stays open until the target
+/// ends its side too. `ssh -L` keeps a forwarded connection the same way:
+/// OpenSSH 10.3p1 sends CHANNEL_EOF once a read from the local socket
+/// returns 0 (`channel_handle_rfd` in channels.c, `chan_read_failed` and
+/// `chan_ibuf_empty` in nchan.c) and closes the channel only when both
+/// directions are closed (`chan_is_dead` in nchan.c). Database servers
+/// end the connection at that end of input: PostgreSQL handles it as the
+/// client's Terminate message (`PostgresMain` in
+/// src/backend/tcop/postgres.c on REL_16_STABLE, `case EOF`). A target
+/// that does not close at the end of input keeps the forwarded channel
+/// open until it does, as with `ssh -L`.
 final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     typealias InboundIn = NIOAny
     typealias OutboundIn = NIOAny
