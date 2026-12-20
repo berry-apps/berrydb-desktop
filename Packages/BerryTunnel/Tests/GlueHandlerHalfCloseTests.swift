@@ -263,8 +263,7 @@ struct GlueHandlerHalfCloseTests {
     }
 
     /// The same bound applies while the close waits for the end of output
-    /// on the forwarded side, and a close that finished in time is not
-    /// repeated when the limit passes.
+    /// on the forwarded side.
     @Test func theCloseWaitOnTheForwardedSideEndsAtTheLimit() throws {
         let pair = GluedPair()
         pair.remoteRecorder.holdsWrites = true
@@ -278,6 +277,7 @@ struct GlueHandlerHalfCloseTests {
         #expect(!pair.remote.isActive)
     }
 
+    /// A close that finished in time is not repeated when the limit passes.
     @Test func aCloseThatFinishedInTimeIsNotRepeated() throws {
         let pair = GluedPair()
         pair.localRecorder.holdsWrites = true

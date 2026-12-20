@@ -48,10 +48,10 @@ private struct CrossLoopTransfer<Value>: @unchecked Sendable {
 /// OpenSSH 10.3p1 sends CHANNEL_EOF once a read from the local socket
 /// returns 0 (`channel_handle_rfd` in channels.c, `chan_read_failed` and
 /// `chan_ibuf_empty` in nchan.c) and closes the channel only when both
-/// directions are closed (`chan_is_dead` in nchan.c). Database servers
-/// end the connection at that end of input: PostgreSQL handles it as the
-/// client's Terminate message (`PostgresMain` in
-/// src/backend/tcop/postgres.c on REL_16_STABLE, `case EOF`). A target
+/// directions are closed (`chan_is_dead` in nchan.c). PostgreSQL ends the
+/// connection at that end of input, handling it as the client's Terminate
+/// message (`PostgresMain` in src/backend/tcop/postgres.c at REL_16_6,
+/// `case EOF`). A target
 /// that does not close at the end of input keeps the forwarded channel
 /// open until it does, as with `ssh -L`.
 final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
@@ -80,13 +80,16 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     }
 
     /// How long a closing side waits for its writes, or its end of output,
-    /// to go out before it closes anyway and drops what is left. Backpressure
-    /// keeps what is left small: the glue stops reading one side while the
-    /// other is not writable, so a closing side holds at most its write
-    /// buffer and what the other side had read before it ended, for an SSH
-    /// channel no more than one window. A peer still reading takes that
-    /// well within the limit; a peer that has stopped reading would
-    /// otherwise hold the local connection, and on the SSH side the
+    /// to go out before it closes anyway. It is a deadline counted from the
+    /// start of the close, not an idle timeout: whatever has not gone out
+    /// by then is dropped, even to a peer that is still reading, slowly.
+    /// What is left at the start of the close is bounded: the glue stops
+    /// reading one side while the other is not writable, so a closing side
+    /// holds its write buffer and what the other side had read before it
+    /// ended, which for an SSH channel that closes is every read it held,
+    /// at most its receive window (`SSHChildChannel.closedCleanly` delivers
+    /// them all at once). Without a deadline, a peer that has stopped
+    /// reading would hold the local connection, and on the SSH side the
     /// forwarded channel, open for as long as the tunnel runs.
     static let closeWaitLimit: TimeAmount = .seconds(30)
 
@@ -228,12 +231,17 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     ///   from `channelReadComplete`, after it has delivered the reads the
     ///   child channels held (NIOSSHHandler.swift lines 202-208 and
     ///   574-579), so a server EOF that came first has reached this handler
-    ///   by then. Its replies to a `tcpip-forward` request flush within a
-    ///   read (lines 431-455), but that request goes from a client to the
-    ///   server (https://www.rfc-editor.org/rfc/rfc4254#section-7.1).
+    ///   by then. Its other flushes within a read do not apply here: one
+    ///   answers a key exchange whose host key check succeeded (lines
+    ///   244-253), which on the tunnel's connections happens only for the
+    ///   key exchange of the sign-in, before any channel opens
+    ///   (`InitialKeyExchangeOnly` fails every later one); the others
+    ///   answer a `tcpip-forward` request (lines 431-455), which goes from
+    ///   a client to the server, never the other way
+    ///   (https://www.rfc-editor.org/rfc/rfc4254#section-7.1).
     ///
-    /// One race remains: `deliverPendingWrites` sends nothing, the
-    /// zero-length EOF included, while the server's window is zero
+    /// The known race that remains: `deliverPendingWrites` sends nothing,
+    /// the zero-length EOF included, while the server's window is zero
     /// (SSHChildChannel.swift line 699). When the last write uses up the
     /// window exactly, the EOF waits for the next CHANNEL_WINDOW_ADJUST,
     /// and a server EOF that arrives before that adjustment fails the
