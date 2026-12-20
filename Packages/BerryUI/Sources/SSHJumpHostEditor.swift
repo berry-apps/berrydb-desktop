@@ -8,6 +8,10 @@ struct SSHJumpHostDraft: Identifiable {
     let id: UUID
     /// The host being edited, nil for a new one.
     let existing: SSHJumpHostProfile?
+    /// Whether a password is stored or already typed for the host, so an
+    /// empty password field keeps one. A stored key passphrase does not
+    /// count: it signs in nothing without the key.
+    let hasStoredPassword: Bool
     var host = ""
     var port = ""
     var username = ""
@@ -23,11 +27,13 @@ struct SSHJumpHostDraft: Identifiable {
     init() {
         id = UUID()
         existing = nil
+        hasStoredPassword = false
     }
 
-    init(editing host: SSHJumpHostProfile) {
+    init(editing host: SSHJumpHostProfile, hasStoredPassword: Bool) {
         id = host.id
         existing = host
+        self.hasStoredPassword = hasStoredPassword
         self.host = host.host
         port = String(host.port)
         username = host.username
@@ -48,7 +54,7 @@ struct SSHJumpHostDraft: Identifiable {
         if !trimmedPort.isEmpty, Int(trimmedPort).map({ !(1...65535).contains($0) }) ?? true {
             return L("The port must be a number from 1 to 65535.")
         }
-        if existing == nil, password.isEmpty, trimmedKeyPath.isEmpty {
+        if password.isEmpty, trimmedKeyPath.isEmpty, !hasStoredPassword {
             return L("Enter a password or choose a private key.")
         }
         return nil
@@ -102,7 +108,7 @@ struct SSHJumpHostEditor: View {
                     TextField(L("Username"), text: $draft.username)
                     SecureField(
                         L("Password"), text: $draft.password,
-                        prompt: draft.existing == nil ? nil : Text(L("(keep saved password)")))
+                        prompt: draft.hasStoredPassword ? Text(L("(keep saved password)")) : nil)
                     HStack {
                         TextField(L("Private key (optional)"), text: $draft.keyPath)
                             .truncationMode(.middle)

@@ -71,6 +71,9 @@ public struct ConnectionSheet: View {
     /// Secrets typed in the jump host editor, by host; stored ones are
     /// merged in only when saving or testing.
     @State private var typedJumpHostSecrets: [UUID: SSHJumpHostSecret] = [:]
+    /// The jump hosts' secrets stored for `existing`, read from the
+    /// Keychain once, when first needed.
+    @State private var storedJumpHostSecretsCache: [UUID: SSHJumpHostSecret]?
     @State private var jumpHostDraft: SSHJumpHostDraft?
     @State private var testState: TestState = .idle
     /// Bookmarks made when a file was picked, with the path each was made for.
@@ -655,7 +658,7 @@ public struct ConnectionSheet: View {
                 .disabled(index == jumpHosts.count - 1)
                 .help(L("Move down"))
                 .accessibilityLabel(L("Move jump host \(number) down"))
-            Button { jumpHostDraft = SSHJumpHostDraft(editing: host) } label: { Image(systemName: "pencil") }
+            Button { editJumpHost(host) } label: { Image(systemName: "pencil") }
                 .help(L("Edit"))
                 .accessibilityLabel(L("Edit jump host \(number)"))
             Button { removeJumpHost(at: index) } label: { Image(systemName: "minus.circle") }
@@ -663,6 +666,21 @@ public struct ConnectionSheet: View {
                 .accessibilityLabel(L("Remove jump host \(number)"))
         }
         .buttonStyle(.borderless)
+    }
+
+    private func editJumpHost(_ host: SSHJumpHostProfile) {
+        let hasPassword = typedJumpHostSecrets[host.id]?.password != nil
+            || storedJumpHostSecrets()[host.id]?.password != nil
+        jumpHostDraft = SSHJumpHostDraft(editing: host, hasStoredPassword: hasPassword)
+    }
+
+    private func storedJumpHostSecrets() -> [UUID: SSHJumpHostSecret] {
+        if let storedJumpHostSecretsCache { return storedJumpHostSecretsCache }
+        let stored = existing.map {
+            SSHJumpHostSecret.decode(KeychainService.readPassword(kind: .sshJumpHosts, profileID: $0.id))
+        } ?? [:]
+        storedJumpHostSecretsCache = stored
+        return stored
     }
 
     private func saveJumpHost(_ draft: SSHJumpHostDraft) {
@@ -703,9 +721,7 @@ public struct ConnectionSheet: View {
     private func mergedJumpHostSecrets(for profile: ConnectionProfile)
         -> (merged: [UUID: SSHJumpHostSecret], stored: [UUID: SSHJumpHostSecret])
     {
-        let stored = existing.map {
-            SSHJumpHostSecret.decode(KeychainService.readPassword(kind: .sshJumpHosts, profileID: $0.id))
-        } ?? [:]
+        let stored = storedJumpHostSecrets()
         let merged = SSHJumpHostSecret.merged(
             stored: stored, typed: typedJumpHostSecrets, keeping: Set(profile.sshJumpHosts.map(\.id)))
         return (merged, stored)

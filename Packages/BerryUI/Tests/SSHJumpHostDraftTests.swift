@@ -8,9 +8,11 @@ import Testing
 struct SSHJumpHostDraftTests {
     private func draft(
         host: String = "edge.example", port: String = "", username: String = "hop", password: String = "",
-        keyPath: String = "", passphrase: String = "", existing: SSHJumpHostProfile? = nil
+        keyPath: String = "", passphrase: String = "", existing: SSHJumpHostProfile? = nil,
+        hasStoredPassword: Bool = false
     ) -> SSHJumpHostDraft {
-        var draft = existing.map(SSHJumpHostDraft.init(editing:)) ?? SSHJumpHostDraft()
+        var draft = existing.map { SSHJumpHostDraft(editing: $0, hasStoredPassword: hasStoredPassword) }
+            ?? SSHJumpHostDraft()
         draft.host = host
         draft.port = port
         draft.username = username
@@ -48,19 +50,28 @@ struct SSHJumpHostDraftTests {
     }
 
     /// A new jump host needs a way to sign in; an edited one keeps the
-    /// secrets stored for it when the fields are left empty.
+    /// password stored for it when the field is left empty.
     @Test func aNewJumpHostNeedsAPasswordOrAKey() {
         #expect(draft().problem == L("Enter a password or choose a private key."))
         #expect(draft(keyPath: "/keys/id_ed25519").problem == nil)
         let existing = SSHJumpHostProfile(host: "edge.example", username: "hop")
-        #expect(draft(existing: existing).problem == nil)
-        #expect(draft(existing: existing).typedSecret == SSHJumpHostSecret())
+        #expect(draft(existing: existing, hasStoredPassword: true).problem == nil)
+        #expect(draft(existing: existing, hasStoredPassword: true).typedSecret == SSHJumpHostSecret())
+    }
+
+    /// A host that signed in with a key has no password stored, so
+    /// clearing its key without typing one leaves it no way to sign in.
+    @Test func anEditedHostWithoutAStoredPasswordNeedsOneWhenItsKeyIsCleared() {
+        let keyed = SSHJumpHostProfile(host: "edge.example", username: "hop", keyPath: "/keys/a")
+        #expect(draft(keyPath: "/keys/a", existing: keyed).problem == nil)
+        #expect(draft(existing: keyed).problem == L("Enter a password or choose a private key."))
+        #expect(draft(password: "p", existing: keyed).problem == nil)
     }
 
     @Test func editingKeepsTheHostsIDAndBookmarkWhileThePathIsUnchanged() {
         let existing = SSHJumpHostProfile(
             host: "edge.example", port: 2200, username: "hop", keyPath: "/keys/a", keyBookmark: Data([1]))
-        let editing = SSHJumpHostDraft(editing: existing)
+        let editing = SSHJumpHostDraft(editing: existing, hasStoredPassword: false)
         #expect(editing.host == "edge.example" && editing.port == "2200" && editing.keyPath == "/keys/a")
         #expect(editing.jumpHost == existing)
 
