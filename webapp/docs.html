@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BerryDB v1.1.0 Documentation — Native macOS Database Client &amp; MCP Server</title>
-  <meta name="description" content="Official BerryDB v1.1.0 technical manual. Install on macOS via Homebrew Cask or DMG, connect PostgreSQL, MySQL 8.4, MariaDB, SQLite, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Elasticsearch, and Qdrant over Citadel SSH tunnels, run Apple Intelligence or Cloud AI SQL Copilot, and configure Model Context Protocol (MCP) schema caching and opt-in read-only live queries for Claude Code, Codex, and Antigravity." />
-  <meta name="keywords" content="BerryDB documentation, BerryDB v1.1.0, MCP, Model Context Protocol, berrydb-mcp, Claude Code, Codex, Antigravity, PostgreSQL, MySQL 8.4, MariaDB, SQLite, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Qdrant, Elasticsearch, Citadel SSH tunnel, Apple Intelligence SQL Copilot, macOS Keychain, Swift 6 AppKit" />
+  <meta name="description" content="Official BerryDB v1.1.0 technical manual. Install on macOS via Homebrew Cask or DMG, connect PostgreSQL, MySQL 8.4, MariaDB, SQLite, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Elasticsearch, and Qdrant over SSH tunnels, run Apple Intelligence or Cloud AI SQL Copilot, and configure Model Context Protocol (MCP) schema caching and opt-in read-only live queries for Claude Code, Codex, and Antigravity." />
+  <meta name="keywords" content="BerryDB documentation, BerryDB v1.1.0, MCP, Model Context Protocol, berrydb-mcp, Claude Code, Codex, Antigravity, PostgreSQL, MySQL 8.4, MariaDB, SQLite, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Qdrant, Elasticsearch, SwiftNIO SSH tunnel, Apple Intelligence SQL Copilot, macOS Keychain, Swift 6 AppKit" />
   <meta name="author" content="Berry Apps" />
   <meta name="theme-color" content="#05070B" />
 
@@ -30,7 +30,7 @@
   <meta property="og:url" content="https://db.berryhub.app/docs.html" />
   <meta property="og:site_name" content="BerryHub — Native macOS Apps" />
   <meta property="og:title" content="BerryDB v1.1.0 Documentation — Architecture, Drivers &amp; MCP Guardrails" />
-  <meta property="og:description" content="Complete reference for 9 database engines, Keychain security, Citadel SSH tunnels, Apple Intelligence on-device SQL Copilot, and opt-in MCP live reads." />
+  <meta property="og:description" content="Complete reference for 9 database engines, Keychain security, SSH tunnels, Apple Intelligence on-device SQL Copilot, and opt-in MCP live reads." />
   <meta property="og:image" content="https://db.berryhub.app/public/images/og-preview.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
@@ -41,7 +41,7 @@
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:url" content="https://db.berryhub.app/docs.html" />
   <meta name="twitter:title" content="BerryDB v1.1.0 Documentation — Database Client &amp; MCP Server" />
-  <meta name="twitter:description" content="Homebrew setup, 9 database engines, Citadel SSH tunnels, Apple Intelligence SQL Copilot, and guarded Model Context Protocol live queries." />
+  <meta name="twitter:description" content="Homebrew setup, 9 database engines, SSH tunnels, Apple Intelligence SQL Copilot, and guarded Model Context Protocol live queries." />
   <meta name="twitter:image" content="https://db.berryhub.app/public/images/og-preview.png" />
 
   <style>
@@ -362,7 +362,7 @@
           </h1>
 
           <p class="text-base sm:text-lg t-secondary leading-relaxed max-w-3xl">
-            BerryDB is a native macOS database workbench and Model Context Protocol (<code class="font-mono text-sm t-accent">berrydb-mcp</code>) server compiled to Apple Silicon ARM64 with Swift 6 and AppKit. Rather than wrapping Chromium or a Java runtime, it uses <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">NSTableView</code> virtualized grids, macOS Keychain storage, Citadel pure-Swift SSH tunnels, Apple Intelligence or Cloud AI SQL assistance, and opt-in read-only MCP live queries across nine engines.
+            BerryDB is a native macOS database workbench and Model Context Protocol (<code class="font-mono text-sm t-accent">berrydb-mcp</code>) server compiled to Apple Silicon ARM64 with Swift 6 and AppKit. Rather than wrapping Chromium or a Java runtime, it uses <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">NSTableView</code> virtualized grids, macOS Keychain storage, SSH tunnels on Apple's SwiftNIO SSH, Apple Intelligence or Cloud AI SQL assistance, and opt-in read-only MCP live queries across nine engines.
           </p>
 
           <div class="grid sm:grid-cols-4 gap-3">
@@ -837,9 +837,9 @@ args = ["--project", "Shop API"]</code></pre>
         <!-- 7. CONNECTION MANAGER & SSH -->
         <section id="connection-manager" class="doc-section space-y-5">
           <div class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Security &amp; Networking</div>
-          <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Connection Profiles, macOS Keychain &amp; Citadel SSH</h2>
+          <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Connection Profiles, macOS Keychain &amp; SSH Tunnels</h2>
           <p class="t-secondary leading-relaxed">
-            Connection metadata persists locally while passwords, SSH passphrases, AWS IAM secrets, and API bearer tokens reside strictly in <strong>macOS Keychain</strong>. SSH tunneling runs in-process over pure Swift using <strong>Citadel</strong> — eliminating external SSH subprocess leakage or orphaned port forwards.
+            Connection metadata persists locally while passwords, SSH passphrases, AWS IAM secrets, and API bearer tokens reside strictly in <strong>macOS Keychain</strong>. SSH tunnels run in-process on Apple's <strong>SwiftNIO SSH</strong>. RSA keys, and servers that offer only older algorithms such as an RSA host key, go through the macOS system <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">ssh</code> under a helper bundled with the app, which ends it when the app quits. A password sign-in always stays in-process.
           </p>
           <div class="grid md:grid-cols-2 gap-5">
             <figure class="s-window rounded-2xl overflow-hidden">
@@ -849,9 +849,9 @@ args = ["--project", "Shop API"]</code></pre>
               </figcaption>
             </figure>
             <figure class="s-window rounded-2xl overflow-hidden">
-              <img src="/public/images/Screenshot-CAE594E6-3EAE-4CB7-87FF-EA2A34FF278E.png" alt="Citadel Pure-Swift SSH Tunnel Configuration Sheet" class="w-full h-auto block" />
+              <img src="/public/images/Screenshot-CAE594E6-3EAE-4CB7-87FF-EA2A34FF278E.png" alt="SSH Tunnel Configuration Sheet" class="w-full h-auto block" />
               <figcaption class="px-4 py-3 border-t b-subtle s-elevated text-xs t-muted">
-                Figure 7 — Citadel SSH tunnel sheet supporting password authentication, Ed25519, ECDSA and RSA private keys (OpenSSH or PEM, passphrase-protected or not), and Keychain passphrase prompts.
+                Figure 7 — SSH tunnel sheet supporting password authentication, Ed25519, ECDSA and RSA private keys (OpenSSH or PEM, passphrase-protected or not), and Keychain passphrase prompts.
               </figcaption>
             </figure>
           </div>
@@ -967,7 +967,7 @@ args = ["--project", "Shop API"]</code></pre>
                   <tr>
                     <th class="py-3 px-4">Engine</th>
                     <th class="py-3 px-4">Underlying Driver / Transport</th>
-                    <th class="py-3 px-4">Citadel SSH Tunnel</th>
+                    <th class="py-3 px-4">SSH Tunnel</th>
                     <th class="py-3 px-4">Verified Test Target</th>
                   </tr>
                 </thead>
