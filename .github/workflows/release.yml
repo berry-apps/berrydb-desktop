@@ -397,8 +397,10 @@ jobs:
             --generate-notes
 
       - name: "Fail the job if the live appcast check failed"
-        # outcome, not conclusion: under continue-on-error a failed step's
-        # conclusion is success. The failed job also holds back
+        # outcome, not conclusion: GitHub's steps context reference
+        # (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#steps-context)
+        # states that when a continue-on-error step fails, its outcome is
+        # failure but its conclusion is success. The failed job also holds back
         # deploy-webapp; deploy/README.md has the recovery, which does not
         # rerun this job.
         if: steps.live_appcast.outcome == 'failure'

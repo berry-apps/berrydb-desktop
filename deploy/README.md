@@ -148,7 +148,7 @@ Every check uses `scripts/sparkle-feed-signature.swift` with the public key alon
 
 A failure before the publish step leaves R2 as it was; rerun the job. A failure inside it can leave new files on R2 that no feed points to yet, since `appcast.xml` goes up last; rerunning the job builds and uploads them again, the feed that goes up last matches the new files, and the existing `appcast.prev.xml` is kept.
 
-A failure of the live check comes after the DMG and the feed are live and after the GitHub Release is created; the failed job holds back the website update. Do not rerun the job then: it rebuilds and re-notarizes, overwrites `BerryDB-<version>.dmg` on R2 with new bytes while the live feed still carries the old `edSignature` until the new feed is up, and `gh release create` fails on the existing release. Find out why the check failed instead: run **Appcast Watch** by hand (`workflow_dispatch`), or `SU_PUBLIC_ED_KEY=… scripts/verify-live-appcast.sh "$SU_FEED_URL"` locally. A CDN that was slow to purge passes on a later try. A feed that does not verify is fixed with the re-sign runbook below. Once the live feed verifies, run **Deploy BerryDB WebApp** by hand with `force_version` set to the release's version.
+A failure of the live check comes after the DMG and the feed are live and after the GitHub Release is created; the failed job holds back the website update. Do not rerun the job then: it rebuilds and re-notarizes, overwrites `BerryDB-<version>.dmg` on R2 with new bytes while the live feed still carries the old `edSignature` until the new feed is up, and `gh release create` fails on the existing release. Find out why the check failed instead: run **Appcast Watch** by hand (`workflow_dispatch`), or `SU_PUBLIC_ED_KEY=… scripts/verify-live-appcast.sh "$SU_FEED_URL"` locally. A CDN that was slow to purge passes on a later try. A feed that does not verify is fixed with the re-sign runbook below. Once the live feed verifies, run **Deploy BerryDB WebApp** by hand with `force_version` set to the release's version, and run **Announce Release** by hand (section 8), since the Release run stays failed and does not start the announcement.
 
 **Runbook.**
 
@@ -191,7 +191,7 @@ When a tag-pushed Release run succeeds, `.github/workflows/announce-release.yml`
 Two cases are not announced automatically; announce them by running **Announce Release** by hand (below):
 
 - A release started with *Run workflow* on the Release workflow, a dry run included.
-- A tag-pushed Release run that fails after it has published the release, for example in the website step. Re-running the failed job also starts the announcement when the run then succeeds (GitHub documents only the `requested` activity type as not occurring on a re-run), or run **Announce Release** yourself.
+- A tag-pushed Release run that fails after it has published the release, for example in the website step or in the live appcast check. Re-running the failed job also starts the announcement when the run then succeeds (GitHub documents only the `requested` activity type as not occurring on a re-run), or run **Announce Release** yourself. After a failed live appcast check, do not re-run the job (section 3a says why); run **Announce Release** yourself.
 
 ### What is posted, and when
 
