@@ -22,15 +22,19 @@ private struct TemporaryKnownHosts {
     func remove() { try? FileManager.default.removeItem(at: url) }
 }
 
-/// Returns once the main queue has run what the tunnel's earlier end
-/// handlers queued there: `onEnd` runs handlers in the order they were
-/// added, and the main queue runs blocks in the order they were submitted,
-/// so the workspace's handler, added first, has run by then.
+/// Waits for the tunnel's end to reach the main queue after `cause` ends
+/// it. The wait is added before `cause` runs, after the workspace's own
+/// handler, and the tunnel runs handlers in the order they were added; each
+/// queues a block on the main queue, which runs blocks in the order they
+/// were submitted, so the workspace's report has run when this returns.
+/// `close()` drops waiting handlers, so `cause` must not close the tunnel;
+/// the suites' time limits end a wait that never resumes.
 @MainActor
-private func endReachedTheMainQueue(_ tunnel: SSHTunnel) async {
-    await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
-        tunnel.onEnd { _ in DispatchQueue.main.async { resume.resume() } }
-    }
+private func endReachedTheMainQueue(_ tunnel: SSHTunnel, after cause: () async -> Void) async {
+    let (reached, continuation) = AsyncStream<Void>.makeStream()
+    tunnel.onEnd { _ in DispatchQueue.main.async { continuation.finish() } }
+    await cause()
+    for await _ in reached {}
 }
 
 private func openTunnel(to server: LoopbackSSHServer, knownHosts: KnownHostsStore) async throws -> SSHTunnel {
@@ -60,8 +64,7 @@ struct SSHTunnelEndWorkspaceTests {
         let tunnel = try await openTunnel(to: server, knownHosts: knownHosts.store)
 
         vm.watchTunnel(tunnel, profileID: profile.id)
-        await server.close()
-        await endReachedTheMainQueue(tunnel)
+        await endReachedTheMainQueue(tunnel) { await server.close() }
 
         #expect(vm.tunnelEnd == WorkspaceViewModel.TunnelEnd(
             profileID: profile.id, message: WorkspaceViewModel.TunnelEnd.message(for: .connectionClosed)))
@@ -83,8 +86,7 @@ struct SSHTunnelEndWorkspaceTests {
         let server = try await LoopbackSSHServer.start()
         let tunnel = try await openTunnel(to: server, knownHosts: knownHosts.store)
         vm.watchTunnel(tunnel, profileID: profile.id)
-        await server.close()
-        await endReachedTheMainQueue(tunnel)
+        await endReachedTheMainQueue(tunnel) { await server.close() }
 
         vm.dismissTunnelEndAlert()
         #expect(!vm.isTunnelEndAlertPresented)
@@ -110,12 +112,10 @@ struct SSHTunnelEndWorkspaceTests {
 
         vm.watchTunnel(replaced, profileID: profile.id)
         vm.watchTunnel(active, profileID: profile.id)
-        await replacedServer.close()
-        await endReachedTheMainQueue(replaced)
+        await endReachedTheMainQueue(replaced) { await replacedServer.close() }
         #expect(vm.tunnelEnd == nil)
 
-        await activeServer.close()
-        await endReachedTheMainQueue(active)
+        await endReachedTheMainQueue(active) { await activeServer.close() }
         #expect(vm.tunnelEnd?.profileID == profile.id)
         await replaced.close()
         await active.close()
@@ -134,8 +134,7 @@ struct SSHTunnelEndWorkspaceTests {
         vm.watchTunnel(tunnel, profileID: profile.id)
 
         #expect(vm.beginConnect())
-        await server.close()
-        await endReachedTheMainQueue(tunnel)
+        await endReachedTheMainQueue(tunnel) { await server.close() }
         #expect(vm.tunnelEnd == nil)
         await tunnel.close()
     }
@@ -150,8 +149,7 @@ struct SSHTunnelEndWorkspaceTests {
         vm.watchTunnel(tunnel, profileID: profile.id)
 
         vm.disconnect()
-        await server.close()
-        await endReachedTheMainQueue(tunnel)
+        await endReachedTheMainQueue(tunnel) { await server.close() }
         #expect(vm.tunnelEnd == nil)
         await tunnel.close()
     }
@@ -222,8 +220,7 @@ struct SSHTunnelEndConnectPathTests {
         #expect(vm.errorMessage == nil)
         let firstTunnel = try #require(activeTunnel(vm))
         try await whileConnected(vm)
-        await first.close()
-        await endReachedTheMainQueue(firstTunnel)
+        await endReachedTheMainQueue(firstTunnel) { await first.close() }
         #expect(vm.tunnelEnd?.profileID == base.id)
         #expect(vm.admitReconnectAfterTunnelEnd()?.id == base.id)
 
@@ -238,8 +235,7 @@ struct SSHTunnelEndConnectPathTests {
         // The tunnel ends after the Reconnect tap began the attempt but
         // before the attempt closed the old session.
         #expect(vm.beginConnect())
-        await second.close()
-        await endReachedTheMainQueue(secondTunnel)
+        await endReachedTheMainQueue(secondTunnel) { await second.close() }
         let third = try await LoopbackSSHServer.start(routes: routes)
         await vm.connect(profile: through(third), alreadyBegun: true)
         #expect(vm.errorMessage == nil)
