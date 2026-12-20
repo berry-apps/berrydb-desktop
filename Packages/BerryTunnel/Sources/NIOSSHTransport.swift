@@ -131,7 +131,9 @@ struct NIOSSHEngine: SSHTransportEngine {
     /// (RFC 4254 section 5.3), which a jump host that stopped answering
     /// never sends. With swift-nio-ssh 0.15.5, awaiting the close of a
     /// channel whose handshake had just failed was also seen not to return
-    /// against an in-process server that did answer.
+    /// against an in-process server that did answer; no upstream issue
+    /// covers that yet. The first reason stands on its own; drop the second
+    /// once a swift-nio-ssh release completes that close.
     static func close(_ channels: [Channel]) async {
         guard let first = channels.first else { return }
         try? await first.close()
@@ -256,6 +258,9 @@ struct NIOSSHEngine: SSHTransportEngine {
     /// once its own connect to `hop` completes or fails
     /// (`channel_post_connecting` in channels.c of OpenSSH 10.0p1), which
     /// for a host that drops packets is the kernel's TCP connect timeout.
+    /// No upstream issue covers that yet. Await the open with the connect
+    /// timeout and close the channel on timeout instead once a
+    /// swift-nio-ssh release lets a close end a pending open.
     private func signIn(
         through parent: Channel, previousLabel: String, hop: SSHHop, offer: NIOSSHUserAuthenticationOffer.Offer,
         validator: TOFUHostKeyValidator
@@ -436,10 +441,17 @@ final class SingleOfferAuthentication: NIOSSHClientUserAuthenticationDelegate, @
 /// with the first error, an early close, or the timeout otherwise, closing
 /// the connection in those cases. SwiftNIO SSH passes its own errors down
 /// the pipeline (`NIOSSHHandler.processInboundMessageResult` at 0.15.5)
-/// but does not close the connection for them. Nor does it pass
+/// but does not close the connection for them. Upstream issue
+/// https://github.com/apple/swift-nio-ssh/issues/184 reports a failed host
+/// key check that left the connection open; the maintainers' answer is a
+/// handler added in the channel initializer that reports how connection
+/// establishment ended, which this handler is. No upstream change is
+/// expected, so this part stays. Nor does it pass
 /// `channelInactive` on (`NIOSSHHandler.channelInactive` at 0.15.5), so a
 /// connection the server closes is seen here only when the closed pipeline
-/// removes this handler.
+/// removes this handler. No upstream issue covers that yet; remove the
+/// reliance on `handlerRemoved` for an early close once a swift-nio-ssh
+/// release passes `channelInactive` on.
 ///
 /// The timeout starts at `channelActive`, which `NIOSSHHandler` passes on
 /// once it has written its identification line: the handler is added
