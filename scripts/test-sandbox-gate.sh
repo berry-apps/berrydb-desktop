@@ -124,6 +124,41 @@ result="$(umask 022 && prepare_work && printf '%s %s %s' "$(umask)" "$(stat -f %
 t_expect "prepare_work keeps the caller's umask 022, with its folder 700 and patterns 600 ($result)" \
     test "$result" = "0022 700 600"
 
+# run itself must not set a umask either. Its first gate start is `reset`;
+# this stub gate writes the umask it inherits and fails, so run dies there,
+# and the EXIT trap prepare_work set removes the work folder. The call is a
+# function: bash 3.2.57 ran no EXIT trap set under `eval ... &`, and the
+# work folder was left behind.
+cat > "$TMP/umask-gate" <<'UMASK_GATE'
+#!/bin/bash
+umask > "$UMASK_SEEN"
+exit 1
+UMASK_GATE
+chmod +x "$TMP/umask-gate"
+export UMASK_SEEN="$TMP/umask-seen"
+mkdir -p "$TMP/umask-run-tmp"
+run_under_umask_022() {
+    umask 022
+    GATE="$TMP/umask-gate" RECORDED=""
+    export TMPDIR="$TMP/umask-run-tmp"
+    BERRYDB_TEST_SSH_KEYS=unused BERRYDB_TEST_SSH_RSA_HOST=unused
+    run
+}
+bounded 30 "$TMP/umask-run.out" run_under_umask_022
+seen="$(cat "$UMASK_SEEN" 2>/dev/null)"
+t_expect "run starts the gate with the caller's umask 022 (seen ${seen:-nothing})" test "$seen" = 0022
+t_expect "run removes its work folder when it dies at the gate's first start" \
+    test -z "$(ls -A "$TMP/umask-run-tmp")"
+# A umask set in run after that first start would reach every later gate,
+# so no function of the script but write_secret_patterns may set one. A
+# fresh shell sources it, so the functions of this file are not scanned.
+# shellcheck disable=SC2016
+setters="$(bash -c '. "$1" && for name in $(compgen -A function); do
+    declare -f "$name" | grep -qE "(^|[^[:alnum:]_\$(])umask[[:space:]]+[0-7]" && echo "$name"
+done' _ "$ROOT/scripts/sandbox-gate.sh" | tr '\n' ' ')"
+t_expect "only write_secret_patterns sets a umask (found: ${setters:-none})" \
+    test "$setters" = "write_secret_patterns "
+
 # ---- the leak patterns of the encrypted PKCS#8 ECDSA key ---------------------
 
 WORK="$TMP/patterns"
