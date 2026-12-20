@@ -27,12 +27,15 @@ private struct CrossLoopTransfer<Value>: @unchecked Sendable {
 /// `ClientBootstrap` initializer before the socket connects, and NIO shuts
 /// a socket that is still connecting down for writing at once without
 /// sending anything (`BaseStreamSocketChannel.close0` in swift-nio
-/// 2.101.3), so an end of output asked for then would be lost. From the
-/// moment the SSH side's glue is added until its channel is active, the
-/// local side reads no further than the read already under way, as while
-/// the SSH side is not writable, so what is kept beyond the bytes read
-/// before the glue was added stays within one read however fast the
-/// client sends.
+/// 2.101.3), so an end of output asked for then would be lost.
+///
+/// The SSH side's glue reports itself not writable from its creation until
+/// its channel is active, so the local side reads nothing from the accept
+/// until then, however fast the client sends. What is kept is only what
+/// arrives without a read: where NIO delivers a socket's end of input
+/// early, `BaseSocketChannel.readEOF0` reads the bytes before it and the
+/// end of input whether a read is pending or not. On Darwin it does not
+/// (`isEarlyEOFDeliveryWorkingOnThisOS` is false in swift-nio 2.101.3).
 ///
 /// The channels usually live on DIFFERENT event loops: all cross-channel
 /// state lives in lock-protected boxes and every channel operation hops onto
@@ -76,7 +79,8 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
 
     private enum Attachment {
         /// Not added yet, or added to a channel not active yet: requests
-        /// wait here, in order.
+        /// wait here, in order. The partner holds its reads meanwhile, so
+        /// only what reaches it without a read is kept.
         case waiting([Request])
         case attached(ChannelHandlerContext)
         /// Removed from its channel: requests are dropped.
@@ -99,14 +103,15 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
 
     private var partner: GlueHandler?
     private let attachment = NIOLockedValueBox(Attachment.waiting([]))
-    /// Whether the partner may read: this side's channel is writable and,
-    /// once added, active. Requests made before the channel is active are
-    /// kept in memory with nothing else to bound them, so `handlerAdded`
-    /// clears it for a channel not active yet and the partner holds its
-    /// reads back; `attach` sets it from the channel and resumes the
-    /// partner's reads. A writability change counts only once the side is
-    /// attached, so nothing resumes reads before then.
-    private let writableCache = NIOLockedValueBox(true)
+    /// Whether the partner may read: this side is attached and its channel
+    /// writable. Requests made before then are kept in memory with nothing
+    /// else to bound them, so it starts false on the forwarded side, whose
+    /// glue is created at the accept but added only after a `Task` hop and
+    /// the engine's channel setup, and `handlerAdded` clears it on either
+    /// side for a channel not active yet. Once attached, the channel's
+    /// writability sets it and a change to true resumes the partner's
+    /// reads; a writability change before then counts for nothing.
+    private let writableCache: NIOLockedValueBox<Bool>
     /// The forwarded side: an SSH child channel on the in-process engine, a
     /// socket on the system ssh. `endOutput` keeps the swift-nio-ssh EOF
     /// order on both; on a socket it changes nothing, as NIO also shuts the
@@ -129,6 +134,7 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
 
     private init(isForwarded: Bool) {
         self.isForwarded = isForwarded
+        writableCache = NIOLockedValueBox(!isForwarded)
     }
 
     /// Two handlers wired to forward into each other: the first for the

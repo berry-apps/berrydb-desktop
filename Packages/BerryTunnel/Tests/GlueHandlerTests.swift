@@ -225,18 +225,28 @@ struct GlueHandlerTests {
     }
 
     /// `SystemSSHTransport.openChannel` adds the forwarded side's glue in a
-    /// `ClientBootstrap` channel initializer, before the socket connects. A
-    /// client that ends its output before that, with no bytes before it,
-    /// still has its end of input reach the target once the socket is
-    /// connected. NIO shuts a socket down for writing at once when no write
-    /// is queued (`BaseStreamSocketChannel.close0` in swift-nio 2.101.3),
-    /// which on a socket still connecting sends nothing.
+    /// `ClientBootstrap` channel initializer, before the socket connects. An
+    /// end of input that reaches the local glue before that, with no bytes
+    /// before it, still reaches the target once the socket is connected.
+    /// NIO shuts a socket down for writing at once when no write is queued
+    /// (`BaseStreamSocketChannel.close0` in swift-nio 2.101.3), which on a
+    /// socket still connecting sends nothing.
+    ///
+    /// The local side reads nothing until the forwarded channel is active,
+    /// and on Darwin NIO sees a socket's end of input only in a read
+    /// (`isEarlyEOFDeliveryWorkingOnThisOS` is false in SelectorGeneric.swift
+    /// at 2.101.3), so a client's FIN cannot reach the glue that early here.
+    /// Where early EOF delivery works, `BaseSocketChannel.readEOF0` reads up
+    /// to the end of input whether a read is pending or not. The test fires
+    /// the event on the accepted channel the way that path delivers it.
     @Test func anEndOfInputBeforeTheForwardedSocketConnectsReachesTheTarget() async throws {
         let localGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let remoteGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let (localGlue, remoteGlue) = GlueHandler.matchedPair()
         let localEnded = EndOfInputBox()
         let targetEnded = EndOfInputBox()
+        let accepted = AcceptedChannels()
+        let gate = ConnectGate(loop: remoteGroup.next())
 
         let target = try await ServerBootstrap(group: remoteGroup)
             .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
@@ -249,7 +259,8 @@ struct GlueHandlerTests {
         let localServer = try await ServerBootstrap(group: localGroup)
             .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
             .childChannelInitializer { channel in
-                channel.eventLoop.makeCompletedFuture {
+                accepted.add(channel)
+                return channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.addHandlers(
                         localGlue, EndOfInputObserver(box: localEnded))
                 }
@@ -259,66 +270,6 @@ struct GlueHandlerTests {
         let client = try await ClientBootstrap(group: localGroup)
             .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
             .connect(host: "127.0.0.1", port: localServer.localAddress!.port!).get()
-        try await client.close(mode: .output).get()
-        // The local glue has passed the end of input on before the
-        // forwarded socket exists, as when the client is quicker than ssh.
-        #expect(await localEnded.ends(within: .seconds(5)) == .endOfInput)
-
-        let forwarded = try await ClientBootstrap(group: remoteGroup)
-            .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
-            .channelInitializer { channel in
-                channel.pipeline.addHandler(remoteGlue)
-            }
-            .connect(host: "127.0.0.1", port: target.localAddress!.port!).get()
-
-        #expect(await targetEnded.ends(within: .seconds(5)) == .endOfInput)
-
-        try? await client.close()
-        try? await forwarded.close()
-        try? await localServer.close()
-        try? await target.close()
-        try await localGroup.shutdownGracefully()
-        try await remoteGroup.shutdownGracefully()
-    }
-
-    /// `SystemSSHTransport.openChannel` adds the forwarded side's glue before
-    /// the socket connects, and the connect can take as long as ssh takes to
-    /// accept it. The glue keeps what it is asked to write until then, in
-    /// memory, so the local side reads no more than one read's worth from a
-    /// client that sends far more in that time, and passes it all on once
-    /// the socket is connected.
-    @Test func theLocalSideHoldsItsReadsWhileTheForwardedSocketConnects() async throws {
-        let localGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        let remoteGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        let (localGlue, remoteGlue) = GlueHandler.matchedPair()
-        let localRead = ByteCount()
-        let targetRead = ByteCount()
-        let gate = ConnectGate(loop: remoteGroup.next())
-        let sent = 16 << 20
-        // NIO's defaults for an accepted socket, set here so the bound holds:
-        // one read is at most 4 reads of at most 64 KiB.
-        let oneRead = 4 * 65536
-
-        let target = try await ServerBootstrap(group: remoteGroup)
-            .childChannelInitializer { channel in
-                channel.eventLoop.makeCompletedFuture {
-                    try channel.pipeline.syncOperations.addHandler(ByteCounter(count: targetRead))
-                }
-            }
-            .bind(host: "127.0.0.1", port: 0).get()
-        let localServer = try await ServerBootstrap(group: localGroup)
-            .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
-            .childChannelOption(ChannelOptions.maxMessagesPerRead, value: 4)
-            .childChannelOption(
-                ChannelOptions.recvAllocator,
-                value: AdaptiveRecvByteBufferAllocator(minimum: 64, initial: 2048, maximum: 65536))
-            .childChannelInitializer { channel in
-                channel.eventLoop.makeCompletedFuture {
-                    try channel.pipeline.syncOperations.addHandlers(ByteCounter(count: localRead), localGlue)
-                }
-            }
-            .bind(host: "127.0.0.1", port: 0).get()
-
         let forwarded = ClientBootstrap(group: remoteGroup)
             .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
             .channelInitializer { channel in
@@ -329,11 +280,76 @@ struct GlueHandlerTests {
             .connect(host: "127.0.0.1", port: target.localAddress!.port!)
         try await gate.held.get()
 
+        // The client's connect can complete before the server has accepted.
+        for _ in 0..<500 where accepted.channels.isEmpty {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let localChannel = try #require(accepted.channels.first)
+        localChannel.pipeline.fireUserInboundEventTriggered(ChannelEvent.inputClosed)
+        #expect(await localEnded.ends(within: .seconds(5)) == .endOfInput)
+
+        gate.release()
+        let forwardedChannel = try await forwarded.get()
+        #expect(await targetEnded.ends(within: .seconds(5)) == .endOfInput)
+
+        try? await client.close()
+        try? await forwardedChannel.close()
+        try? await localServer.close()
+        try? await target.close()
+        try await localGroup.shutdownGracefully()
+        try await remoteGroup.shutdownGracefully()
+    }
+
+    /// `SystemSSHTransport.openChannel` adds the forwarded side's glue some
+    /// time after the accept, past a `Task` and the bootstrap's register,
+    /// and the connect can take as long as ssh takes to accept it. A client
+    /// that starts sending at once has nothing read from it in all that
+    /// time: the forwarded side's glue reports itself not writable from its
+    /// creation, so the local glue holds back even the first read the
+    /// channel asks for on becoming active, and no byte is read before the
+    /// forwarded socket is connected. Then it all reaches the target.
+    @Test func theLocalSideHoldsItsReadsWhileTheForwardedSocketConnects() async throws {
+        let localGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let remoteGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let (localGlue, remoteGlue) = GlueHandler.matchedPair()
+        let localRead = ByteCount()
+        let targetRead = ByteCount()
+        let gate = ConnectGate(loop: remoteGroup.next())
+        let sent = 16 << 20
+
+        let target = try await ServerBootstrap(group: remoteGroup)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(ByteCounter(count: targetRead))
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let localServer = try await ServerBootstrap(group: localGroup)
+            .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers(ByteCounter(count: localRead), localGlue)
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+
         let client = try await ClientBootstrap(group: localGroup)
             .connect(host: "127.0.0.1", port: localServer.localAddress!.port!).get()
         client.writeAndFlush(ByteBuffer(repeating: 0x2A, count: sent), promise: nil)
         try await Task.sleep(nanoseconds: 500_000_000)
-        #expect(localRead.value <= oneRead, "read \(localRead.value) bytes before the forwarded socket connected")
+        #expect(localRead.value == 0, "read \(localRead.value) bytes before the forwarded glue was added")
+
+        let forwarded = ClientBootstrap(group: remoteGroup)
+            .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .channelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers(remoteGlue, gate)
+                }
+            }
+            .connect(host: "127.0.0.1", port: target.localAddress!.port!)
+        try await gate.held.get()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(localRead.value == 0, "read \(localRead.value) bytes before the forwarded socket connected")
 
         gate.release()
         let forwardedChannel = try await forwarded.get()

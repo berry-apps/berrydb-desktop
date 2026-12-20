@@ -374,17 +374,17 @@ struct GlueHandlerHalfCloseTests {
         #expect(remote.isActive)
     }
 
-    /// What the local side reads before the forwarded channel is active is
-    /// kept in memory. Once the forwarded side's glue is added, the local
-    /// side holds its reads back until the channel is active, so the bytes
-    /// kept stay within the read already under way, however much the client
-    /// sends while the channel opens.
+    /// The local side reads nothing from the accept until the forwarded
+    /// channel is active: what it would read in that time could only be
+    /// kept in memory, with nothing to bound it. A request made in that
+    /// time, here bytes that arrive without a read, is kept and done once
+    /// the channel is active.
     @Test func theLocalSideStopsReadingUntilTheForwardedChannelIsActive() throws {
         let (localGlue, remoteGlue) = GlueHandler.matchedPair()
         let localRecorder = ChannelRecorder()
         let local = GluedPair.connected([localRecorder, localGlue])
         local.pipeline.read()
-        #expect(localRecorder.events == [.read])
+        #expect(localRecorder.events.isEmpty)
 
         // Both engines add the glue before the channel is active.
         let remoteRecorder = ChannelRecorder()
@@ -392,15 +392,35 @@ struct GlueHandlerHalfCloseTests {
         try remote.pipeline.syncOperations.addHandler(remoteGlue)
         GluedPair.receive("early", on: local)
         local.pipeline.read()
-        local.pipeline.read()
         local.embeddedEventLoop.run()
-        #expect(localRecorder.events == [.read])
+        #expect(localRecorder.events.isEmpty)
         #expect(remoteRecorder.operations.isEmpty)
 
         try remote.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).wait()
         #expect(remoteRecorder.operations == [.write("early")])
+        remote.embeddedEventLoop.run()
         local.embeddedEventLoop.run()
-        #expect(localRecorder.events == [.read, .read])
+        #expect(localRecorder.events == [.read])
+    }
+
+    /// NIO shuts a socket that is still connecting down for writing at
+    /// once, sending nothing (`BaseStreamSocketChannel.close0` in swift-nio
+    /// 2.101.3). An end of input that reaches the local glue while the
+    /// forwarded glue is added but its channel is not active yet waits for
+    /// the channel, behind the bytes before it.
+    @Test func anEndOfInputBeforeTheForwardedChannelIsActiveWaitsForIt() throws {
+        let (localGlue, remoteGlue) = GlueHandler.matchedPair()
+        let local = GluedPair.connected([ChannelRecorder(), localGlue])
+        let remoteRecorder = ChannelRecorder()
+        let remote = EmbeddedChannel(handlers: [remoteRecorder])
+        try remote.pipeline.syncOperations.addHandler(remoteGlue)
+
+        GluedPair.receive("early", on: local)
+        GluedPair.endOfInput(on: local)
+        #expect(remoteRecorder.operations.isEmpty)
+
+        try remote.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).wait()
+        #expect(remoteRecorder.operations == [.write("early"), .closeOutput])
     }
 
     /// A forwarded channel that becomes active while it is not writable
