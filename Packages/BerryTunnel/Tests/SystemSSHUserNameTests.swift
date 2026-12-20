@@ -17,12 +17,15 @@ struct SystemSSHUserNameTests {
     /// account, white space, letters outside ASCII in both Unicode normal
     /// forms, and punctuation with no meaning inside a quoted value. The
     /// ssh of this Mac reads each back as written, and the check of
-    /// OpenSSH 10.0, which no test runner has, accepts each.
+    /// OpenSSH 10.0, which no test runner has, accepts each. `à-b` and
+    /// U+00A0 before `-` pass that check only in the C locale, the one
+    /// ssh runs in (`SupervisorEnvironment`).
     static let accepted = [
         "deploy", "CORP\\alice", "CORP\\\\alice", "\\alice", "a\\b\\c", "first last", "first  last", " alice",
         "alice ", "dé", "de\u{301}", "Ελένη", "用户", "Šarūnas", "José-Luis", "ノ-", "🫐", "ops@example.com",
         "alice@CORP.EXAMPLE", "svc.db-admin_01@corp+ro", "a#b", "#alice", "a=b", "=alice", "HOST$", "a$b", "$",
         "a,b", "~alice", "a*b?", "a!b", "a[b]", "a^b", "a:b", "a/b", "a\u{A0}b", "a-b", "a\\ b", "a\\\u{301}",
+        "à-b", "a\u{A0}-b",
         String(repeating: "a", count: 255), String(repeating: "é", count: 127),
     ]
 

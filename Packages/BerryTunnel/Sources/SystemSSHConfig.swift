@@ -349,12 +349,17 @@ struct SystemSSHConfig: Equatable {
         if bytes.last == UInt8(ascii: "\\") {
             throw refuse("it ends with \\, \(refusedByOpenSSH10)")
         }
-        // Control characters are refused above, so the space is the only
-        // byte `isspace()` holds for in the C locale: `msetlocale()` in
-        // utf8.c of OpenSSH 10.0p1 calls `setlocale(LC_CTYPE, "")`, and the
-        // supervisor passes ssh no locale variable (`SupervisorEnvironment`).
-        // With LANG=en_US.UTF-8 macOS's `iscntrl()` holds for bytes 0x80 to
-        // 0x9F as well, which a name outside ASCII contains.
+        // `valid_ruser()` of OpenSSH 10.0p1 refuses a `-` after any byte
+        // `isspace()` holds for, which depends on the locale:
+        // `msetlocale()` in utf8.c of that release calls
+        // `setlocale(LC_CTYPE, "")`, which reads LC_ALL, LC_CTYPE and LANG.
+        // The supervisor passes ssh none of them (`SupervisorEnvironment`),
+        // so ssh runs in the C locale, where the space is the only such
+        // byte left once control characters are refused. In a UTF-8 locale
+        // macOS's `isspace()` also holds for byte 0xA0 (measured on macOS
+        // 27.3 with LANG=en_US.UTF-8), the last byte of U+00A0 (C2 A0) and
+        // of `à` (C3 A0), so 10.0 would refuse `à-b` there and this check
+        // would not.
         if zip(bytes, bytes.dropFirst()).contains(where: { $0 == UInt8(ascii: " ") && $1 == UInt8(ascii: "-") }) {
             throw refuse("it has - after white space, \(refusedByOpenSSH10)")
         }
