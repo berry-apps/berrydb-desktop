@@ -95,7 +95,14 @@ public final class SSHTunnel: Sendable {
         // each accepted connection gets its own forwarded channel glued to
         // it. The local glue attaches synchronously on accept rather than
         // gating reads during setup: bytes that arrive early are buffered by
-        // the remote glue until its channel opens.
+        // the remote glue until its channel opens. The accepted connections
+        // allow half-closure: without it NIO closes a connection completely
+        // at the client's end of input, and the rest of the reply is lost:
+        // a client that wrote 16777216 bytes to an echo server and then shut
+        // its writing side down got 12941312 back through the in-process
+        // engine and 11583488 through the system ssh, which forwards from
+        // its own socket and lost them the same way, as the glue closed that
+        // socket (`SSHHalfCloseDockerTests`).
         let forward: @Sendable (Channel) -> EventLoopFuture<Void> = { localChannel in
             tunnelTrace("accepted local connection, opening a forwarded channel…")
             let (localGlue, remoteGlue) = GlueHandler.matchedPair()
@@ -125,6 +132,7 @@ public final class SSHTunnel: Sendable {
         do {
             serverChannel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
                 .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+                .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
                 .childChannelInitializer(forward)
                 .bind(host: "127.0.0.1", port: 0).get()
         } catch {
@@ -142,6 +150,7 @@ public final class SSHTunnel: Sendable {
             socketDirectory = try makeSocketDirectory()
             do {
                 socketChannel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                    .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
                     .childChannelInitializer(forward)
                     .bind(unixDomainSocketPath: socketPath(in: socketDirectory)).get()
             } catch {

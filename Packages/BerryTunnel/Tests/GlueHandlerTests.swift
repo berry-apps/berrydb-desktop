@@ -1,3 +1,4 @@
+import Foundation
 import NIOConcurrencyHelpers
 import NIOCore
 import NIOPosix
@@ -24,8 +25,8 @@ private final class CaptureHandler: ChannelInboundHandler {
 /// GlueHandler pumps bytes between two channels that "usually live on
 /// DIFFERENT event loops" (GlueHandler.swift's own doc comment). This wires
 /// exactly that topology — local side on one single-threaded group, remote
-/// side on another — so every partner* hop is a genuine cross-loop call,
-/// reproducing's `NIOLoopBound` precondition crash deterministically
+/// side on another — so every request to the partner is a genuine
+/// cross-loop call, reproducing's `NIOLoopBound` precondition crash deterministically
 /// rather than depending on MultiThreadedEventLoopGroup's thread assignment.
 @Suite("GlueHandler cross-event-loop pump")
 struct GlueHandlerTests {
@@ -44,7 +45,7 @@ struct GlueHandlerTests {
             }
             .bind(host: "127.0.0.1", port: 0).get()
 
-        // remoteGlue.partnerWrite() writes OUT through its own (server-side
+        // A write requested of remoteGlue goes OUT through its own (server-side
         // accepted) channel, over the socket, to whatever's on the other
         // end — so the observer belongs on remotePeer, not remoteServer's
         // child channel.
@@ -68,7 +69,8 @@ struct GlueHandlerTests {
             .connect(host: "127.0.0.1", port: localServer.localAddress!.port!).get()
 
         // Written on localGroup's thread; localGlue.channelRead forwards via
-        // remoteGlue.partnerWrite, which must hop onto remoteGroup's thread.
+        // a write request to remoteGlue, which must hop onto remoteGroup's
+        // thread.
         var buffer = localPeer.allocator.buffer(capacity: 5)
         buffer.writeString("hello")
         try await localPeer.writeAndFlush(buffer).get()
@@ -79,7 +81,7 @@ struct GlueHandlerTests {
         #expect(received.received == "hello")
 
         // Best-effort: closing localPeer cascades through GlueHandler's
-        // channelInactive → partnerCloseFull to remoteServer's accepted
+        // channelInactive → a close request to remoteServer's accepted
         // child, which in turn closes remotePeer over the wire — so these
         // may already be closed by the time we get here.
         try? await localPeer.close()
@@ -151,6 +153,102 @@ struct GlueHandlerTests {
         try await remoteGroup.shutdownGracefully()
     }
 
+    /// The client ends its output first and starts reading only after the
+    /// reply has filled the socket buffers, so writes queue on the local
+    /// connection, and the client's end of input has to reach the remote
+    /// peer before it replies at all. Whether writes are still queued when
+    /// the remote side's end of input arrives depends on timing; the
+    /// `EmbeddedChannel` tests in `GlueHandlerHalfCloseTests` pin that order
+    /// down. This one runs the same path over real sockets.
+    @Test func aReplyQueuedForASlowClientWhoEndedItsOutputArrivesWhole() async throws {
+        let localGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let remoteGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let (localGlue, remoteGlue) = GlueHandler.matchedPair()
+        let replySize = 8 << 20
+        let accepted = AcceptedChannels()
+
+        // The remote peer answers the client's end of input with the reply
+        // and its own end of output, as an echo server ends.
+        let remoteServer = try await ServerBootstrap(group: remoteGroup)
+            .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .childChannelInitializer { channel in
+                accepted.add(channel)
+                return channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(remoteGlue)
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let remotePeer = try await ClientBootstrap(group: remoteGroup)
+            .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .channelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(ReplyOnEndOfInput(size: replySize))
+                }
+            }
+            .connect(host: "127.0.0.1", port: remoteServer.localAddress!.port!).get()
+
+        let localServer = try await ServerBootstrap(group: localGroup)
+            .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .childChannelInitializer { channel in
+                accepted.add(channel)
+                return channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(localGlue)
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+
+        let received = try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(with: Result {
+                    try Self.halfCloseThenReadSlowly(port: localServer.localAddress!.port!)
+                })
+            }
+        }
+        #expect(received == replySize)
+        // Both directions have ended on both sides, so neither glued
+        // channel is left open.
+        let channels = accepted.channels
+        #expect(channels.count == 2)
+        for channel in channels {
+            #expect(await closes(channel, within: .seconds(5)))
+        }
+
+        try? await localServer.close()
+        try? await remotePeer.close()
+        try? await remoteServer.close()
+        try await localGroup.shutdownGracefully()
+        try await remoteGroup.shutdownGracefully()
+    }
+
+    /// Connects, shuts the writing side down, waits so the reply piles up
+    /// in the tunnel, then counts bytes until the end of input.
+    private static func halfCloseThenReadSlowly(port: Int) throws -> Int {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(fd) }
+        var timeout = timeval(tv_sec: 10, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(UInt16(port)).bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard connected == 0 else { throw ChannelError.connectPending }
+        shutdown(fd, SHUT_WR)
+        usleep(500_000)
+        var total = 0
+        var buffer = [UInt8](repeating: 0, count: 64 << 10)
+        while true {
+            let count = read(fd, &buffer, buffer.count)
+            if count == 0 { return total }
+            guard count > 0 else { return total }
+            total += count
+        }
+    }
+
     /// Whether `channel` closes on its own within `limit`. Waiting on
     /// `closeFuture` ignores task cancellation, so on timeout the channel is
     /// closed here to end that wait.
@@ -173,5 +271,37 @@ struct GlueHandlerTests {
             group.cancelAll()
             return first
         }
+    }
+}
+
+private final class AcceptedChannels: Sendable {
+    private let box = NIOLockedValueBox<[Channel]>([])
+    var channels: [Channel] { box.withLockedValue { $0 } }
+    func add(_ channel: Channel) { box.withLockedValue { $0.append(channel) } }
+}
+
+/// Writes `size` bytes once its input ends, then closes. The close waits
+/// for the writes: with the input ended, NIO makes an output close a full
+/// close, which would drop them.
+private final class ReplyOnEndOfInput: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+    private let size: Int
+
+    init(size: Int) {
+        self.size = size
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if case ChannelEvent.inputClosed = event {
+            let chunk = ByteBuffer(repeating: 0x2A, count: 64 << 10)
+            for _ in 1..<(size / chunk.readableBytes) {
+                context.write(NIOAny(chunk), promise: nil)
+            }
+            let context = NIOLoopBound(context, eventLoop: context.eventLoop)
+            context.value.writeAndFlush(NIOAny(chunk)).whenComplete { _ in
+                context.value.close(promise: nil)
+            }
+        }
+        context.fireUserInboundEventTriggered(event)
     }
 }

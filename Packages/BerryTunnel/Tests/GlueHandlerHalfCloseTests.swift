@@ -1,0 +1,268 @@
+import NIOCore
+import NIOEmbedded
+import Testing
+
+@testable import BerryTunnel
+
+/// Sits at the head of an `EmbeddedChannel`, in front of a `GlueHandler`,
+/// and records what the glue asks of its channel. `EmbeddedChannel` closes
+/// completely on `close(mode: .output)`, so a half-close is recorded here
+/// and goes no further; a full close is recorded and passed on.
+private final class ChannelRecorder: ChannelOutboundHandler {
+    typealias OutboundIn = ByteBuffer
+
+    enum Event: Equatable, CustomStringConvertible {
+        case write(String)
+        case closeOutput
+        case close
+        case read
+
+        var description: String {
+            switch self {
+            case .write(let text): "write(\(text))"
+            case .closeOutput: "closeOutput"
+            case .close: "close"
+            case .read: "read"
+            }
+        }
+    }
+
+    private(set) var events: [Event] = []
+    /// Writes whose promises are held instead of succeeded, as a socket
+    /// holds the writes its peer has not read yet.
+    var holdsWrites = false
+    private var heldWrites: [EventLoopPromise<Void>?] = []
+    /// Runs on every read the glue passes on, after it is recorded.
+    var onRead: (() -> Void)?
+
+    /// Everything but reads.
+    var operations: [Event] { events.filter { $0 != .read } }
+
+    func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
+        var buffer = unwrapOutboundIn(data)
+        events.append(.write(buffer.readString(length: buffer.readableBytes) ?? ""))
+        if holdsWrites {
+            heldWrites.append(promise)
+        } else {
+            promise?.succeed(())
+        }
+    }
+
+    func flush(context: ChannelHandlerContext) {}
+
+    func read(context: ChannelHandlerContext) {
+        events.append(.read)
+        onRead?()
+    }
+
+    func close(context: ChannelHandlerContext, mode: CloseMode, promise: EventLoopPromise<Void>?) {
+        switch mode {
+        case .output:
+            events.append(.closeOutput)
+            promise?.succeed(())
+        case .all:
+            events.append(.close)
+            context.close(mode: .all, promise: promise)
+        case .input:
+            promise?.fail(ChannelError.operationUnsupported)
+        }
+    }
+
+    func releaseHeldWrites() {
+        let held = heldWrites
+        heldWrites = []
+        for promise in held { promise?.succeed(()) }
+    }
+}
+
+private struct ConnectionReset: Error {}
+
+/// One local connection glued to one forwarded channel, both on
+/// `EmbeddedChannel`s, so every forwarded write and close runs at once on
+/// the test's thread, in order.
+private struct GluedPair {
+    let local: EmbeddedChannel
+    let remote: EmbeddedChannel
+    let localRecorder = ChannelRecorder()
+    let remoteRecorder = ChannelRecorder()
+
+    init() {
+        let (localGlue, remoteGlue) = GlueHandler.matchedPair()
+        local = Self.connected([localRecorder, localGlue])
+        remote = Self.connected([remoteRecorder, remoteGlue])
+    }
+
+    /// An `EmbeddedChannel` is inactive until it connects, and a channel
+    /// that was never active reports no `channelInactive` when it closes.
+    static func connected(_ handlers: [ChannelHandler]) -> EmbeddedChannel {
+        let channel = EmbeddedChannel(handlers: handlers)
+        try! channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).wait()
+        return channel
+    }
+
+    /// Bytes arriving on `channel`.
+    static func receive(_ text: String, on channel: EmbeddedChannel) {
+        channel.pipeline.fireChannelRead(NIOAny(ByteBuffer(string: text)))
+        channel.pipeline.fireChannelReadComplete()
+    }
+
+    /// The end of input arriving on `channel`: a TCP FIN on a socket with
+    /// `allowRemoteHalfClosure`, a CHANNEL_EOF on an SSH child channel.
+    static func endOfInput(on channel: EmbeddedChannel) {
+        channel.pipeline.fireUserInboundEventTriggered(ChannelEvent.inputClosed)
+    }
+}
+
+/// How `GlueHandler` carries each side's end of input to the other side,
+/// and when it closes each side completely.
+@Suite("GlueHandler half-close")
+struct GlueHandlerHalfCloseTests {
+    /// The local client ends its output first: the forwarded channel gets
+    /// the request and then its end of output (CHANNEL_EOF), and closes once
+    /// the target's reply and its end of input have come back.
+    @Test func theClientsEndOfInputBecomesTheForwardedChannelsEndOfOutput() throws {
+        let pair = GluedPair()
+        GluedPair.receive("request", on: pair.local)
+        GluedPair.endOfInput(on: pair.local)
+        #expect(pair.remoteRecorder.operations == [.write("request"), .closeOutput])
+        #expect(pair.local.isActive)
+        #expect(pair.remote.isActive)
+
+        GluedPair.receive("reply", on: pair.remote)
+        GluedPair.endOfInput(on: pair.remote)
+        // The local side's input ended already, so the reply's end is a full
+        // close of it, after the reply.
+        #expect(pair.localRecorder.operations == [.write("reply"), .close])
+        #expect(pair.remoteRecorder.operations == [.write("request"), .closeOutput, .close])
+    }
+
+    /// The target ends first. swift-nio-ssh 0.15.5 fails the channel on a
+    /// CHANNEL_EOF sent after the server's, so the client's end of input
+    /// after that closes the forwarded channel instead, after the bytes
+    /// written before it.
+    @Test func anEndOfInputAfterThePeersClosesInsteadOfSendingASecondEOF() throws {
+        let pair = GluedPair()
+        GluedPair.receive("greeting", on: pair.remote)
+        GluedPair.endOfInput(on: pair.remote)
+        #expect(pair.localRecorder.operations == [.write("greeting"), .closeOutput])
+
+        GluedPair.receive("late request", on: pair.local)
+        GluedPair.endOfInput(on: pair.local)
+        #expect(pair.remoteRecorder.operations == [.write("late request"), .close])
+        #expect(!pair.remoteRecorder.operations.contains(.closeOutput))
+        #expect(pair.localRecorder.operations == [.write("greeting"), .closeOutput, .close])
+    }
+
+    /// While the glue holds reads back, an SSH child channel can hold a
+    /// CHANNEL_EOF it has not passed on yet. The glue reads before ending
+    /// the output, so a held EOF is seen and the channel closes instead of
+    /// failing on a second EOF.
+    @Test func heldBackReadsAreTakenBeforeTheOutputEnds() throws {
+        let pair = GluedPair()
+        pair.local.isWritable = false
+        pair.local.pipeline.fireChannelWritabilityChanged()
+        pair.remote.pipeline.read()
+        #expect(!pair.remoteRecorder.events.contains(.read))
+
+        pair.remoteRecorder.onRead = { [remote = pair.remote] in
+            GluedPair.endOfInput(on: remote)
+        }
+        GluedPair.endOfInput(on: pair.local)
+        #expect(pair.remoteRecorder.events.contains(.read))
+        #expect(pair.remoteRecorder.operations == [.close])
+    }
+
+    @Test func heldBackReadsWithoutAnEOFStillEndTheOutput() throws {
+        let pair = GluedPair()
+        pair.local.isWritable = false
+        pair.local.pipeline.fireChannelWritabilityChanged()
+        pair.remote.pipeline.read()
+
+        GluedPair.endOfInput(on: pair.local)
+        #expect(pair.remoteRecorder.events.contains(.read))
+        #expect(pair.remoteRecorder.operations == [.closeOutput])
+        #expect(pair.remote.isActive)
+    }
+
+    /// A full close drops writes the channel has not sent yet (NIO's
+    /// `cancelWritesOnClose`, and swift-nio-ssh's close sends CHANNEL_CLOSE
+    /// ahead of data still waiting for window), so the close waits for them.
+    @Test func theFinalCloseWaitsForTheWritesBeforeIt() throws {
+        let pair = GluedPair()
+        pair.localRecorder.holdsWrites = true
+        GluedPair.endOfInput(on: pair.local)
+        GluedPair.receive("reply", on: pair.remote)
+        GluedPair.endOfInput(on: pair.remote)
+        #expect(pair.localRecorder.operations == [.write("reply")])
+        #expect(pair.local.isActive)
+
+        pair.localRecorder.releaseHeldWrites()
+        #expect(pair.localRecorder.operations == [.write("reply"), .close])
+        #expect(!pair.local.isActive)
+    }
+
+    /// The forwarded channel closing without an error is the end of what
+    /// it sends: the local side closes after the bytes already passed on.
+    @Test func aCleanCloseOfOneSideClosesTheOtherAfterItsWrites() throws {
+        let pair = GluedPair()
+        pair.localRecorder.holdsWrites = true
+        GluedPair.receive("last bytes", on: pair.remote)
+        try pair.remote.close().wait()
+        #expect(pair.localRecorder.operations == [.write("last bytes")])
+
+        pair.localRecorder.releaseHeldWrites()
+        #expect(pair.localRecorder.operations == [.write("last bytes"), .close])
+        #expect(!pair.local.isActive)
+    }
+
+    @Test func anErrorClosesBothSidesAtOnce() throws {
+        let pair = GluedPair()
+        pair.localRecorder.holdsWrites = true
+        GluedPair.receive("unsent", on: pair.remote)
+        pair.remote.pipeline.fireErrorCaught(ConnectionReset())
+        #expect(pair.localRecorder.operations == [.write("unsent"), .close])
+        #expect(!pair.local.isActive)
+        #expect(!pair.remote.isActive)
+    }
+
+    /// The forwarded channel opens some milliseconds after the local
+    /// connection is accepted. A client that writes and ends its output in
+    /// that time still has both reach the target, in order.
+    @Test func anEndOfInputBeforeTheForwardedChannelOpensIsKept() throws {
+        let (localGlue, remoteGlue) = GlueHandler.matchedPair()
+        let localRecorder = ChannelRecorder()
+        let local = GluedPair.connected([localRecorder, localGlue])
+        GluedPair.receive("early", on: local)
+        GluedPair.endOfInput(on: local)
+
+        let remoteRecorder = ChannelRecorder()
+        let remote = GluedPair.connected([remoteRecorder])
+        try remote.pipeline.syncOperations.addHandler(remoteGlue)
+        #expect(remoteRecorder.operations == [.write("early"), .closeOutput])
+        #expect(remote.isActive)
+    }
+
+    /// A client that closes before the forwarded channel opens leaves no
+    /// forwarded channel behind.
+    @Test func aCloseBeforeTheForwardedChannelOpensClosesIt() throws {
+        let (localGlue, remoteGlue) = GlueHandler.matchedPair()
+        let local = GluedPair.connected([ChannelRecorder(), localGlue])
+        GluedPair.receive("early", on: local)
+        try local.close().wait()
+
+        let remoteRecorder = ChannelRecorder()
+        let remote = GluedPair.connected([remoteRecorder])
+        try remote.pipeline.syncOperations.addHandler(remoteGlue)
+        #expect(remoteRecorder.operations == [.write("early"), .close])
+        #expect(!remote.isActive)
+    }
+
+    /// Bytes for a side that has closed go nowhere and are not kept.
+    @Test func nothingIsForwardedToAClosedSide() throws {
+        let pair = GluedPair()
+        try pair.local.close().wait()
+        #expect(pair.remoteRecorder.operations == [.close])
+        GluedPair.receive("too late", on: pair.remote)
+        #expect(pair.localRecorder.operations == [.close])
+    }
+}
