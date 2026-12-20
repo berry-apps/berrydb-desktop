@@ -129,11 +129,13 @@ struct NIOSSHEngine: SSHTransportEngine {
     /// at once (`SSHChildChannel.parentChannelInactive` at 0.15.5), where
     /// closing a channel on its own waits for the server's CHANNEL_CLOSE
     /// (RFC 4254 section 5.3), which a jump host that stopped answering
-    /// never sends. With swift-nio-ssh 0.15.5, awaiting the close of a
-    /// channel whose handshake had just failed was also seen not to return
-    /// against an in-process server that did answer; no upstream issue
-    /// covers that yet. The first reason stands on its own; drop the second
-    /// once a swift-nio-ssh release completes that close.
+    /// never sends. With swift-nio-ssh 0.15.5, a close of a channel whose
+    /// handshake had just failed also never completed even when the server
+    /// answered: a write queued before the close errors the channel and
+    /// leaves the next close pending
+    /// (https://github.com/apple/swift-nio-ssh/issues/276). The first
+    /// reason stands on its own; drop the second once a swift-nio-ssh
+    /// release fixes that issue.
     static func close(_ channels: [Channel]) async {
         guard let first = channels.first else { return }
         try? await first.close()
@@ -258,9 +260,9 @@ struct NIOSSHEngine: SSHTransportEngine {
     /// once its own connect to `hop` completes or fails
     /// (`channel_post_connecting` in channels.c of OpenSSH 10.0p1), which
     /// for a host that drops packets is the kernel's TCP connect timeout.
-    /// No upstream issue covers that yet. Await the open with the connect
-    /// timeout and close the channel on timeout instead once a
-    /// swift-nio-ssh release lets a close end a pending open.
+    /// Reported as https://github.com/apple/swift-nio-ssh/issues/275. Await
+    /// the open with the connect timeout and close the channel on timeout
+    /// instead once a swift-nio-ssh release lets a close end a pending open.
     private func signIn(
         through parent: Channel, previousLabel: String, hop: SSHHop, offer: NIOSSHUserAuthenticationOffer.Offer,
         validator: TOFUHostKeyValidator
@@ -449,9 +451,9 @@ final class SingleOfferAuthentication: NIOSSHClientUserAuthenticationDelegate, @
 /// expected, so this part stays. Nor does it pass
 /// `channelInactive` on (`NIOSSHHandler.channelInactive` at 0.15.5), so a
 /// connection the server closes is seen here only when the closed pipeline
-/// removes this handler. No upstream issue covers that yet; remove the
-/// reliance on `handlerRemoved` for an early close once a swift-nio-ssh
-/// release passes `channelInactive` on.
+/// removes this handler (https://github.com/apple/swift-nio-ssh/issues/274).
+/// Remove the reliance on `handlerRemoved` for an early close once a
+/// swift-nio-ssh release passes `channelInactive` on.
 ///
 /// The timeout starts at `channelActive`, which `NIOSSHHandler` passes on
 /// once it has written its identification line: the handler is added
