@@ -451,13 +451,16 @@ struct SSHTransportTests {
     /// when it writes the configuration, naming the value.
     @Test func anRSAKeyWithAUserNameTheSystemSSHRefusesFailsNamingIt() async throws {
         let supervisor = URL(fileURLWithPath: "/Applications/BerryDB.app/Contents/Helpers/berrydb-ssh-supervisor")
-        let rsaHop = hop(credential: try fixtureKey("rsa"), host: "bastion.example", username: "CORP\\alice")
+        let rsaHop = hop(credential: try fixtureKey("rsa"), host: "bastion.example", username: "o'brien")
         let engine = SSHTransportPolicy.engine(for: rsaHop, target: target, supervisor: supervisor)
         do {
             _ = try await engine.connect(to: rsaHop, forwardingTo: target)
             Issue.record("connected with a user name the system ssh refuses")
         } catch DriverError.connectionFailed(let message) {
-            #expect(message == "SSH: the SSH user name \"CORP\\\\alice\" cannot be passed to the system ssh")
+            #expect(message == """
+                SSH: the SSH user name "o\\'brien" cannot be passed to the system ssh: it contains ', which OpenSSH \
+                10.0 refuses in a user name
+                """)
         }
     }
 

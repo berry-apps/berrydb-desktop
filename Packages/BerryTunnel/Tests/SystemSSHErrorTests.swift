@@ -158,6 +158,20 @@ struct SystemSSHErrorTests {
             + "nodename nor servname provided")
     }
 
+    /// ssh writes its errors through `strnvis()` (`VIS_SAFE | VIS_OCTAL`
+    /// in log.c), so a backslash comes out doubled and each byte outside
+    /// printable ASCII as three octal digits. Recorded with OpenSSH 10.6p1
+    /// against a local sshd for `User "CORP\\alice dé"`.
+    @Test func aServerIsNamedByTheUserNameAsSSHPrintsIt() {
+        let route = [
+            Self.server(0, host: "edge.example", port: 22, username: "hop", label: "jump host 1 (edge.example:22)"),
+            Self.server(
+                1, host: "127.0.0.1", port: 22999, username: "CORP\\alice dé", label: "SSH host (127.0.0.1:22999)"),
+        ]
+        let line = "CORP\\\\alice d\\303\\251@127.0.0.1: Permission denied (publickey)."
+        #expect(throughRoute(line + "\n", route: route).detailText == "SSH, SSH host (127.0.0.1:22999): \(line)")
+    }
+
     /// Two servers with the same user and host name, told apart only by
     /// port, which ssh's sign-in error leaves out.
     @Test func aLineThatFitsMoreThanOneServerNamesNone() {
