@@ -213,6 +213,22 @@ struct SSHLegacyAlgorithmTests {
         #expect(SystemSSHEngine.firstNotSignedIn(signedIn: [true, true], count: 3) == 2)
     }
 
+    /// A diagnosing run that throws keeps a cancel and a changed host key,
+    /// and leaves any other error to the first failure.
+    @Test func aDiagnosisKeepsACancelAndAChangedHostKeyOnly() {
+        let first = DriverError.connectionFailed("SSH: ssh exited with status 255")
+        let changed = DriverError.sshHostKeyChanged(host: "10.0.0.1", port: 22, stored: "SHA256:a", presented: "SHA256:b")
+        // DriverError is not Equatable; its reflection names the case and
+        // every associated value.
+        func ends(_ error: any Error, as expected: DriverError) -> Bool {
+            String(reflecting: SystemSSHEngine.diagnosisError(error, first: first)) == String(reflecting: expected)
+        }
+        #expect(SystemSSHEngine.diagnosisError(CancellationError(), first: first) is CancellationError)
+        #expect(ends(changed, as: changed))
+        #expect(ends(DriverError.connectionFailed("other"), as: first))
+        #expect(ends(SSHKeyError.malformed, as: first))
+    }
+
     /// Whether the agent signs in with SHA-1 `ssh-rsa` for each server of
     /// a route whose outdated algorithms are `legacy`, in route order.
     private func sha1SignIn(_ legacy: [[String]]) throws -> [Bool] {

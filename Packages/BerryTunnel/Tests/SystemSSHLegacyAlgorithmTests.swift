@@ -469,6 +469,27 @@ struct SystemSSHLegacyAlgorithmTests {
         #expect(!SSHSignInDiagnoses().needsNoSHA1(route: [edge, inner], server: 1))
     }
 
+    /// A connect cancelled while ssh runs a second time to find out which
+    /// algorithm the server failed to negotiate ends as cancelled, not with
+    /// the first run's error.
+    @Test func aConnectCancelledDuringTheNegotiationDiagnosisEndsCancelled() async throws {
+        let server = try LocalSSHServer(extraConfig: Self.oldKexAndHostKey)
+        let hop = try server.hop(knownHosts: makeIsolatedKnownHosts())
+        let pending = PendingTask()
+        var cancelling = engine(server)
+        cancelling.steps = { step in
+            if step == .supervisorStopped { pending.cancel() }
+        }
+        let engine = cancelling
+        let task = Task {
+            _ = try await engine.connect(
+                through: [], to: hop, forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+        }
+        pending.set(task)
+        let error = await failure { try await task.value }
+        #expect(error is CancellationError, "got \(String(describing: error))")
+    }
+
     /// A connect cancelled while ssh runs a second time to find out why the
     /// RSA key was refused ends as cancelled, not with the first refusal.
     @Test func aConnectCancelledDuringTheSignInDiagnosisEndsCancelled() async throws {

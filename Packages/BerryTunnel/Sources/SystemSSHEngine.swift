@@ -113,7 +113,7 @@ struct SystemSSHEngine: SSHTransportEngine {
         } catch let diagnosed as DiagnosedExit {
             stderr = diagnosed.standardError
         } catch {
-            throw first
+            throw Self.diagnosisError(error, first: first)
         }
         let server = route[suspect]
         guard let failure = SSHNegotiationFailure.last(in: stderr),
@@ -166,7 +166,7 @@ struct SystemSSHEngine: SSHTransportEngine {
         } catch let exit as DiagnosedExit {
             diagnosed = exit
         } catch {
-            throw Self.signInDiagnosisError(error, denied: denied)
+            throw Self.diagnosisError(error, first: denied.error)
         }
         guard SSHSignInFailure.needsSHA1(stderr: diagnosed.standardError, publicKeyPath: diagnosed.publicKeyPath)
         else {
@@ -182,18 +182,19 @@ struct SystemSSHEngine: SSHTransportEngine {
         throw DriverError.sshLegacyAlgorithmsRequired(host: server.host, port: server.port, algorithms: [name])
     }
 
-    /// The error a connect ends with when the run diagnosing `denied` threw
-    /// `error` instead of exiting. A cancelled connect stays cancelled, and
-    /// a host key that no longer matches its pin, found once ssh signed in,
-    /// is reported as one; anything else says nothing about the first
-    /// refusal, which stands. A diagnosing run that ssh exits is read for
-    /// nothing but `SSHSignInFailure`: at `LogLevel DEBUG` its standard
-    /// error holds text the server chose, such as its banner, which must
-    /// not pass for ssh's changed-key warning.
-    static func signInDiagnosisError(_ error: any Error, denied: DeniedExit) -> any Error {
+    /// The error a connect ends with when the run diagnosing the failure
+    /// `first`, of a negotiation or of a sign-in, threw `error` instead of
+    /// exiting. A cancelled connect stays cancelled, and a host key that no
+    /// longer matches its pin, found once ssh signed in, is reported as
+    /// one; anything else says nothing about the first failure, which
+    /// stands. A diagnosing run that ssh exits is read for nothing but
+    /// `SSHNegotiationFailure` or `SSHSignInFailure`: its standard error
+    /// holds text the server chose, such as its banner at `LogLevel DEBUG`,
+    /// which must not pass for ssh's changed-key warning.
+    static func diagnosisError(_ error: any Error, first: any Error) -> any Error {
         switch error {
         case is CancellationError, DriverError.sshHostKeyChanged: error
-        default: denied.error
+        default: first
         }
     }
 
