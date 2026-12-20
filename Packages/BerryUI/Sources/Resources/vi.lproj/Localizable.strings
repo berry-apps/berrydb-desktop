@@ -735,6 +735,8 @@
 "The local AI capability set is invalid." = "Bộ capability AI cục bộ không hợp lệ.";
 "An AI capability is not available." = "Một capability AI hiện không khả dụng.";
 "AI capability negotiation failed." = "Không thể thương lượng capability AI.";
+"The AI Server is temporarily unavailable (HTTP %lld). Please try again in a moment." = "Máy chủ AI tạm thời không khả dụng (HTTP %lld). Hãy thử lại sau giây lát.";
+"AI Server returned an unexpected status (HTTP %lld)." = "Máy chủ AI trả về trạng thái không mong đợi (HTTP %lld).";
 "Your response may have been received, so BerryDB will not send it again automatically." = "Phản hồi của bạn có thể đã được nhận, vì vậy BerryDB sẽ không tự động gửi lại.";
 "The result may have been received, so BerryDB stopped safely instead of sending it twice." = "Kết quả có thể đã được nhận, vì vậy BerryDB đã dừng an toàn thay vì gửi hai lần.";
 "The AI interaction could not be verified." = "Không thể xác minh yêu cầu tương tác của AI.";

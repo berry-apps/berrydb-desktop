@@ -3532,11 +3532,41 @@ public final class AISession {
     /// account's email with a mailed code.
     public nonisolated static let signInRequiredCode = "signin_required"
 
+    /// What `describe` gives a 5xx response with no message a person can
+    /// read, such as a reverse proxy's error page, followed by the status.
+    /// A code rather than a sentence, because BerryAI has no translations:
+    /// the panel turns it into a translated sentence with the status in it.
+    public nonisolated static let serverUnavailableCodePrefix = "ai_server_unavailable:"
+
+    /// The same as `serverUnavailableCodePrefix`, for any other status.
+    public nonisolated static let unexpectedStatusCodePrefix = "ai_server_unexpected_status:"
+
+    /// The HTTP status in a `serverUnavailableCodePrefix` code, or nil when
+    /// `error` is any other text.
+    public nonisolated static func serverUnavailableStatus(in error: String) -> Int? {
+        status(in: error, after: serverUnavailableCodePrefix)
+    }
+
+    /// The HTTP status in an `unexpectedStatusCodePrefix` code, or nil when
+    /// `error` is any other text.
+    public nonisolated static func unexpectedStatus(in error: String) -> Int? {
+        status(in: error, after: unexpectedStatusCodePrefix)
+    }
+
+    private nonisolated static func status(in error: String, after prefix: String) -> Int? {
+        guard error.hasPrefix(prefix) else { return nil }
+        return Int(error.dropFirst(prefix.count))
+    }
+
     static func describe(_ error: Error) -> String {
         if let transport = error as? AITransportError {
             switch transport {
             case let .badResponse(code, message):
-                if let message, !message.isEmpty {
+                // `AIClient` already drops an HTML body; this also covers a
+                // message from any other source that is a whole page. Only a
+                // page start counts, so a backend message such as
+                // "<thread_id> is invalid" is still shown.
+                if let message, !message.isEmpty, !AIErrorBody.looksLikePage(message) {
                     // The bare code, so the panel can offer sign-in rather
                     // than show a raw server error.
                     if message == signInRequiredCode { return message }
@@ -3545,7 +3575,10 @@ public final class AISession {
                     }
                     return "AI Server error (HTTP \(code)): \(message)"
                 }
-                return "AI Server returned an unexpected status (HTTP \(code))."
+                if (500...599).contains(code) {
+                    return serverUnavailableCodePrefix + String(code)
+                }
+                return unexpectedStatusCodePrefix + String(code)
             case .notAuthorized:
                 return "Your session has expired or is not authorized (401)."
             case .clientUpdateRequired:

@@ -2194,6 +2194,26 @@ private func sessionWithRejectedMCPTool() -> (AISession, MockTransport, AIReject
 }
 
 @MainActor
+@Test func proxyErrorPageIsNotShownAsTheSessionError() async throws {
+    let transport = MockTransport(before: [], after: [])
+    transport.responseError = AITransportError.badResponse(statusCode: 500, message: nginxErrorPage)
+    let session = AISession(
+        transport: transport,
+        executor: SchemaExecutor(outcome: .ok("{}")),
+        dialect: "postgres",
+        schemaDigest: "x",
+        store: makeStore()
+    )
+
+    await session.send("inspect this schema")
+
+    let error = try #require(session.lastError)
+    #expect(!error.contains("<html>"))
+    #expect(!error.contains("script"))
+    #expect(AISession.serverUnavailableStatus(in: error) == 500)
+}
+
+@MainActor
 @Test func preservesPartialAssistantTextAfterProviderError() async {
     let transport = MockTransport(
         before: [
