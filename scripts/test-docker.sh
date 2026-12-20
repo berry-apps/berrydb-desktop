@@ -67,6 +67,7 @@ tls-bastion BERRYDB_TEST_TLS_CA @CERTS@/ca.pem
 ssh-keys BERRYDB_TEST_SSH_KEYS 127.0.0.1:22239:berry:
 ssh-ecdsa-host BERRYDB_TEST_SSH_ECDSA_HOST 127.0.0.1:22249:berry:
 ssh-rsa-host BERRYDB_TEST_SSH_RSA_HOST 127.0.0.1:22259:berry:
+ssh-jump-edge BERRYDB_TEST_SSH_JUMP 127.0.0.1:22269:berry:
 postgres19 BERRYDB_TEST_POSTGRES19 127.0.0.1:54339:berry:berrypass:berrydb_test
 mysql97 BERRYDB_TEST_MYSQL97 127.0.0.1:33089:root:berrypass:berrydb_test
 mysql2610 BERRYDB_TEST_MYSQL2610 127.0.0.1:33099:root:berrypass:berrydb_test
@@ -147,6 +148,7 @@ SSH server with only an RSA host key
 SSH tunnel
 SSH tunnel byte probe
 SSH tunnel public-key auth
+SSH tunnel through a jump host
 SSH tunnel to the bastion itself
 Statistics on MySQL
 Statistics on Postgres
@@ -445,7 +447,7 @@ version_of() {
             compose exec -T "$1" sh -c 'valkey-cli --tls --cacert /certs/ca.pem --sni valkey -h valkey INFO server 2>/dev/null || valkey-cli INFO server' | grep '^valkey_version' ;;
         sqld)
             compose exec -T sqld /bin/sqld --version ;;
-        sshd|tls-bastion|ssh-keys|ssh-ecdsa-host|ssh-rsa-host)
+        sshd|tls-bastion|ssh-keys|ssh-ecdsa-host|ssh-rsa-host|ssh-jump-edge|ssh-jump-inner|ssh-jump-target)
             compose exec -T "$1" ssh -V ;;
         *)
             return 1 ;;

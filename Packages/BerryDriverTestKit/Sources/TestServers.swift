@@ -78,6 +78,11 @@ public struct TestServer: Sendable, CustomStringConvertible {
     public static let sshKeys = fromEnv("BERRYDB_TEST_SSH_KEYS")
     public static let sshECDSAHost = fromEnv("BERRYDB_TEST_SSH_ECDSA_HOST")
     public static let sshRSAHost = fromEnv("BERRYDB_TEST_SSH_RSA_HOST")
+    /// The jump host of the route `ssh-jump-edge`, `ssh-jump-inner`,
+    /// `ssh-jump-target` of `Tests/docker/compose.yml`, the only server of
+    /// the route published; the others are reached through it by service
+    /// name.
+    public static let sshJump = fromEnv("BERRYDB_TEST_SSH_JUMP")
     /// Mongo has real user/password SCRAM auth (unlike Qdrant's API-key-only
     /// shape), so it reuses this general `host:port:user:pass:database`
     /// shape rather than a narrower type — same as Postgres/MySQL

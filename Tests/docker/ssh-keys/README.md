@@ -1,8 +1,9 @@
 # SSH test host keys
 
 Throwaway host keys for the public-key bastions of `../compose.yml`
-(`ssh-keys`, `ssh-ecdsa-host`, `ssh-rsa-host`). They are published on purpose
-and protect nothing: these bastions listen on 127.0.0.1 only and exist for
+(`ssh-keys`, `ssh-ecdsa-host`, `ssh-rsa-host` and the three `ssh-jump-*`
+servers of the jump host route). They are published on purpose
+and protect nothing: every bastion listens on 127.0.0.1 only and exists for
 the length of a test run. Never use them anywhere else. Every file carries the
 comment `berrydb-test-host-key-not-secret`.
 
