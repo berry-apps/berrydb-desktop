@@ -52,6 +52,11 @@ public struct SupervisorCheck: Equatable, Sendable {
 /// finds the ssh it starts for each jump host by the bare name `ssh`, a
 /// shell for the commands ssh runs, and the home and temporary folders of
 /// the sandbox container the app passed on. None of the app's others.
+///
+/// No locale variable (LC_ALL, LC_CTYPE, LANG) reaches ssh, so it runs in
+/// the C locale. `SystemSSHConfig.username` relies on that: OpenSSH 10.0
+/// refuses a `-` after a byte `isspace()` holds for, which in a UTF-8
+/// locale on macOS includes 0xA0, a byte of letters such as `à`.
 public enum SupervisorEnvironment {
     public static func clean(from environment: [String: String]) -> [String: String] {
         var clean = ["PATH": "/usr/bin:/bin", "SHELL": "/bin/sh"]

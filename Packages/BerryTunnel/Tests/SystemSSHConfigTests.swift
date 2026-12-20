@@ -156,11 +156,77 @@ struct SystemSSHConfigTests {
         #expect(throws: DriverError.self) { try config(host: host).render() }
     }
 
+    /// Each name is refused with the reason: a value that would end the
+    /// line or the quoted value, a `%` or `${` that ssh would expand, a
+    /// character OpenSSH 10.0 refuses in any configured user name, or one
+    /// that would make the name in a message differ from its bytes.
     @Test(arguments: [
-        "deploy user", "deploy\"", "deploy\nProxyCommand sh", "-l", "a%h", "${USER}", "deploy#", "a\\b", "", "dé",
+        ("", "it is empty"), ("-l", "it starts with -"), (" -l", "it has - after white space"),
+        ("a -b", "it has - after white space"), ("deploy\"", "it contains \","), ("o'brien", "it contains ',"),
+        ("a`b", "it contains `,"), ("a;b", "it contains ;,"), ("a&b", "it contains &,"),
+        ("a<b", "it contains <,"), ("a>b", "it contains >,"), ("a|b", "it contains |,"),
+        ("a(b", "it contains (,"), ("a)b", "it contains ),"), ("a{b", "it contains {,"),
+        ("a}b", "it contains },"), ("${USER}", "it contains {,"), ("a%h", "it contains %"),
+        ("100%", "it contains %"), ("CORP\\", "it ends with \\"), ("deploy\nProxyCommand sh", "a control character"),
+        ("a\tb", "a control character"), ("a\r\nb", "a control character"), ("a\u{0}b", "a control character"),
+        ("a\u{7F}b", "a control character"), ("a\u{85}b", "a control character"),
+        ("a\u{2028}b", "it contains a line or paragraph separator"),
+        ("a\u{2029}b", "it contains a line or paragraph separator"),
+        ("a\u{202E}b", "it contains an invisible formatting character"),
+        ("a\u{200B}b", "it contains an invisible formatting character"),
+        ("\u{FEFF}alice", "it contains an invisible formatting character"),
+        ("a\u{AD}b", "it contains an invisible formatting character"),
+        (String(repeating: "a", count: 256), "longer than 255 bytes"),
+        (String(repeating: "é", count: 128), "longer than 255 bytes"),
     ])
-    func aUserNameThatCouldChangeTheConfigurationIsRefused(username: String) {
-        #expect(throws: DriverError.self) { try config(username: username).render() }
+    func aUserNameThatCouldChangeTheConfigurationIsRefused(username: String, reason: String) {
+        let error = #expect(throws: DriverError.self) { try config(username: username).render() }
+        guard case .connectionFailed(let message) = error else {
+            Issue.record("got \(String(describing: error))")
+            return
+        }
+        #expect(message.hasPrefix("SSH: the SSH user name \""), "\(message)")
+        #expect(message.contains(reason), "\(message)")
+    }
+
+    /// The error shows the name as typed, a backslash or quote included,
+    /// with only the characters that would not be seen written as escapes.
+    @Test(arguments: [
+        ("o'brien", #""o'brien""#), ("CORP\\", #""CORP\""#), ("deploy\"", #""deploy"""#),
+        ("deploy\nProxyCommand sh", #""deploy\nProxyCommand sh""#), ("a\tb", #""a\tb""#),
+        ("a\r\nb", #""a\r\nb""#), ("a\u{0}b", #""a\0b""#), ("a\u{7F}b", #""a\u{7F}b""#),
+        ("dé\u{85}", #""dé\u{85}""#), ("a\u{2028}b", #""a\u{2028}b""#), ("a\u{202E}lice", #""a\u{202E}lice""#),
+        ("\u{FEFF}alice", #""\u{FEFF}alice""#),
+    ])
+    func aRefusedUserNameIsQuotedAsTyped(username: String, quoted: String) {
+        let error = #expect(throws: DriverError.self) { try config(username: username).render() }
+        guard case .connectionFailed(let message) = error else {
+            Issue.record("got \(String(describing: error))")
+            return
+        }
+        #expect(message.hasPrefix("SSH: the SSH user name \(quoted) cannot be passed to the system ssh: "), "\(message)")
+    }
+
+    /// The reason names the macOS releases whose ssh refuses the name, a
+    /// version a user knows more readily than that of OpenSSH.
+    @Test(arguments: [
+        ("o'brien", "it contains ', which OpenSSH 10.0 (the ssh of macOS 26.0 to 26.2) refuses in a user name"),
+        ("a\"b", "it contains \", which OpenSSH 10.0 (the ssh of macOS 26.0 to 26.2) refuses in a user name"),
+        ("-l", "it starts with -, which OpenSSH 10.0 (the ssh of macOS 26.0 to 26.2) refuses in a user name"),
+        ("a -b", "it has - after white space, which OpenSSH 10.0 (the ssh of macOS 26.0 to 26.2) refuses in a user name"),
+        ("CORP\\", "it ends with \\, which OpenSSH 10.0 (the ssh of macOS 26.0 to 26.2) refuses in a user name"),
+        ("100%", """
+            it contains %, which OpenSSH 10.0 and later expand as a token and OpenSSH 9.8 and 9.9 (the ssh of \
+            macOS 15) keep as typed
+            """),
+    ])
+    func aRefusedUserNameNamesTheMacOSReleasesThatRefuseIt(username: String, reason: String) {
+        let error = #expect(throws: DriverError.self) { try config(username: username).render() }
+        guard case .connectionFailed(let message) = error else {
+            Issue.record("got \(String(describing: error))")
+            return
+        }
+        #expect(message.hasSuffix(": " + reason), "\(message)")
     }
 
     @Test(arguments: ["db internal", "db\"", "-db", "fe80::1%en0", "db\nLocalCommand x", "${HOST}", ""])
@@ -247,8 +313,18 @@ struct SystemSSHConfigTests {
     @Test(arguments: ["edge example", "edge\nProxyCommand sh", "-oProxyCommand=sh", "%h", ""])
     func aJumpHostThatCouldChangeTheConfigurationIsRefused(host: String) {
         #expect(throws: DriverError.self) { try config(jumps: [jump(host: host)]).render() }
-        #expect(throws: DriverError.self) { try config(jumps: [jump(username: host)]).render() }
         #expect(throws: DriverError.self) { try config(jumps: [jump(publicKeyPath: "/tmp/" + host + "%d")]).render() }
+    }
+
+    @Test(arguments: ["edge\nProxyCommand sh", "-oProxyCommand=sh", "%h", "", "edge\"", "${USER}", "edge -l"])
+    func aJumpHostUserNameThatCouldChangeTheConfigurationIsRefused(username: String) {
+        #expect(throws: DriverError.self) { try config(jumps: [jump(username: username)]).render() }
+    }
+
+    /// A jump host's user name is escaped as the SSH host's is.
+    @Test func aJumpHostUserNameIsReadBackAsWritten() throws {
+        let route = config(jumps: [jump(username: "CORP\\\\alice dé")])
+        #expect(try parsed(route, alias: SystemSSHConfig.alias(0))["user"] == ["CORP\\\\alice dé"])
     }
 
     /// The server before a hop opens the connection to it, where an

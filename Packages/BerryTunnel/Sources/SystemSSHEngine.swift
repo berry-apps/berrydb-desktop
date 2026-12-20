@@ -834,13 +834,36 @@ enum SystemSSHError {
         // ssh names the server it could not reach or sign in to by its host
         // name, its port and its user ("ssh: connect to host 10.0.0.2 port
         // 22: Connection refused", "berry@10.0.0.2: Permission denied
-        // (publickey)."). The server is named when only one matches.
+        // (publickey)."), the user as `printed` writes it. The server is
+        // named when only one matches.
         let matching = route.filter { server in
             last.contains("host \(server.host) port \(server.port):") || last.contains("hostname \(server.host):")
-                || (!server.username.isEmpty && last.hasPrefix("\(server.username)@\(server.host): "))
+                || (!server.username.isEmpty && last.hasPrefix("\(printed(server.username))@\(server.host): "))
         }
         guard matching.count == 1, let label = matching[0].label else { return .connectionFailed("SSH: \(last)") }
         return .connectionFailed("SSH, \(label): \(last)")
+    }
+
+    /// `text` as ssh writes it to standard error: through `strnvis()` with
+    /// `VIS_SAFE | VIS_OCTAL` (`LOG_STDERR_VIS` in log.c of OpenSSH 9.8p1
+    /// and 10.6p1), which doubles a backslash and writes each byte of a
+    /// character outside ASCII as a backslash and three octal digits.
+    /// OpenSSH 10.6p1 printed the user `CORP\alice dé` as
+    /// `CORP\\alice d\303\251` (recorded against a local sshd). A user name
+    /// with a control character, which `VIS_SAFE` treats apart, is never
+    /// written to the configuration (`SystemSSHConfig.username`).
+    static func printed(_ text: String) -> String {
+        var printed = ""
+        for byte in text.utf8 {
+            switch byte {
+            case UInt8(ascii: "\\"): printed += "\\\\"
+            case 0x20...0x7E: printed.unicodeScalars.append(Unicode.Scalar(byte))
+            default:
+                let octal = String(byte, radix: 8)
+                printed += "\\" + String(repeating: "0", count: 3 - octal.count) + octal
+            }
+        }
+        return printed
     }
 
     /// The error for a jump host whose ssh could not open its `ssh -W`

@@ -44,6 +44,17 @@ struct SupervisorCheckOptionsTests {
         #expect(environment == ["PATH": "/usr/bin:/bin", "SHELL": "/bin/sh", "HOME": "/h", "TMPDIR": "/t/"])
         #expect(SupervisorEnvironment.clean(from: [:]) == ["PATH": "/usr/bin:/bin", "SHELL": "/bin/sh"])
     }
+
+    /// ssh reads its character classes from these variables; without them
+    /// it runs in the C locale, which the user name check of
+    /// `SystemSSHConfig.username` assumes.
+    @Test func sshGetsNoLocaleVariable() {
+        let environment = SupervisorEnvironment.clean(from: [
+            "HOME": "/h", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "LC_CTYPE": "UTF-8",
+            "LC_MESSAGES": "en_US.UTF-8",
+        ])
+        #expect(environment.keys.filter { $0 == "LANG" || $0.hasPrefix("LC_") }.isEmpty, "\(environment)")
+    }
 }
 
 /// The built supervisor run with `check`, in a folder holding a config, as

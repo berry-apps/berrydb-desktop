@@ -6,14 +6,17 @@ import Foundation
 /// known_hosts file it names.
 ///
 /// Every value comes from a profile the user typed or from a path this app
-/// chose, so each is checked against a list of allowed characters before it
-/// is written, and written in double quotes. A value with a quote, a
-/// backslash, a `#`, white space or a control character could end the
-/// argument early or start another directive; `%` and `$` are expanded by
-/// ssh as tokens and environment variables in `User`, `HostName` and every
-/// path option (`ssh -G` of OpenSSH 10.6 turns `User "a%hb${HOME}"` into the
-/// host name and the home folder). Nothing user-controlled reaches ssh's
-/// command line: it gets `-F <file>` and the host alias only.
+/// chose, so each is checked before it is written, and written in double
+/// quotes. A value with a quote, a backslash, a `#`, white space or a
+/// control character could end the argument early or start another
+/// directive; `%` and `$` are expanded by ssh as tokens and environment
+/// variables in `User`, `HostName` and every path option (`ssh -G` of
+/// OpenSSH 10.6 turns `User "a%hb${HOME}"` into the host name and the home
+/// folder). Host names and paths are therefore limited to a list of allowed
+/// characters; the user name, which may hold a backslash, white space or
+/// letters outside ASCII, is escaped instead (`username`). Nothing
+/// user-controlled reaches ssh's command line: it gets `-F <file>` and the
+/// host alias only.
 ///
 /// Each server of the route has a `Host` block of its own: the jump hosts
 /// in order, then the SSH host. Each block after the first reaches its
@@ -279,7 +282,6 @@ struct SystemSSHConfig: Equatable {
     // MARK: - Validation
 
     private static let hostCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:")
-    private static let userCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_@+")
     private static let pathCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/.-_+@ ")
 
     /// A host name, IPv4 or IPv6 address, with an IPv6 zone after `%`
@@ -293,12 +295,112 @@ struct SystemSSHConfig: Equatable {
         return "\"" + host.replacingOccurrences(of: "%", with: "%%") + "\""
     }
 
-    /// The user name. `User` expands `%` tokens and `${…}` variables, which
-    /// the allowed characters leave out.
+    /// The user name, in double quotes with each backslash doubled, so that
+    /// a Windows domain account (`CORP\alice`), white space and letters
+    /// outside ASCII reach ssh as typed. Inside a quoted value
+    /// `argv_split()` in misc.c (identical in OpenSSH 9.8p1 and 10.6p1)
+    /// takes `\\`, `\"` and `\'` as escapes and keeps every other
+    /// byte up to the closing quote, `#` and white space included; only a
+    /// newline ends the line. `SystemSSHUserNameTests` reads every name
+    /// back with `ssh -G`.
+    ///
+    /// Refused, with the reason in the error:
+    /// - a control character, which could end the line or hide text;
+    /// - a line or paragraph separator (U+2028, U+2029), which ends the
+    ///   line of an error message;
+    /// - a format character (Unicode category Cf, e.g. U+202E, U+200B,
+    ///   U+FEFF, U+00AD), which is not seen or reorders the text around
+    ///   it, so the name an error shows would differ from the bytes the
+    ///   server is sent. This also refuses U+200C and U+200D, which some
+    ///   scripts and emoji sequences use;
+    /// - `%`: OpenSSH 10.0 and later expand `%` tokens and `${…}` in `User`
+    ///   (release-10.0, bz#3477) and read `%%` as `%`, while 9.8 and 9.9,
+    ///   the ssh of macOS 15, expand nothing, so no spelling reaches both
+    ///   as the same name;
+    /// - what `valid_ruser()` of ssh.c in OpenSSH 10.0p1 refuses: any of
+    ///   ``' ` " ; & < > | ( ) { }``, a leading `-`, a `-` after white space
+    ///   and a trailing backslash. That release checks every configured
+    ///   `User`, and macOS 26.0 to 26.2 ship it (Apple's OpenSSH-354.0.3,
+    ///   version.h OpenSSH_10.0). From 10.1 on, a literal name is not
+    ///   checked (release-10.1). The `{` rule also covers `${`, for which
+    ///   ssh has no escape.
     static func username(_ user: String) throws -> String {
-        guard !user.isEmpty, user.count <= 255, !user.hasPrefix("-"), user.allSatisfy(userCharacters.contains)
-        else { throw refused("the SSH user name \(user.debugDescription)") }
-        return "\"\(user)\""
+        func refuse(_ reason: String) -> DriverError {
+            refused("the SSH user name \"\(shown(user))\"", because: reason)
+        }
+        let bytes = Array(user.utf8)
+        guard !bytes.isEmpty else { throw refuse("it is empty") }
+        guard bytes.count <= 255 else { throw refuse("it is longer than 255 bytes") }
+        guard bytes[0] != UInt8(ascii: "-") else { throw refuse("it starts with -, \(refusedByOpenSSH10)") }
+        let categories = user.unicodeScalars.map(\.properties.generalCategory)
+        if categories.contains(.control) { throw refuse("it contains a control character") }
+        if categories.contains(.lineSeparator) || categories.contains(.paragraphSeparator) {
+            throw refuse("it contains a line or paragraph separator")
+        }
+        if categories.contains(.format) { throw refuse("it contains an invisible formatting character") }
+        if bytes.contains(UInt8(ascii: "%")) {
+            throw refuse(
+                "it contains %, which OpenSSH 10.0 and later expand as a token and OpenSSH 9.8 and 9.9 (the ssh of "
+                    + "macOS 15) keep as typed")
+        }
+        if let scalar = user.unicodeScalars.first(where: { userRefusedByOpenSSH10.contains($0) }) {
+            throw refuse("it contains \(scalar), \(refusedByOpenSSH10)")
+        }
+        if bytes.last == UInt8(ascii: "\\") {
+            throw refuse("it ends with \\, \(refusedByOpenSSH10)")
+        }
+        // `valid_ruser()` of OpenSSH 10.0p1 refuses a `-` after any byte
+        // `isspace()` holds for, which depends on the locale:
+        // `msetlocale()` in utf8.c of that release calls
+        // `setlocale(LC_CTYPE, "")`, which reads LC_ALL, LC_CTYPE and LANG.
+        // The supervisor passes ssh none of them (`SupervisorEnvironment`),
+        // so ssh runs in the C locale, where the space is the only such
+        // byte left once control characters are refused. In a UTF-8 locale
+        // macOS's `isspace()` also holds for byte 0xA0 (measured on macOS
+        // 27.3 with LANG=en_US.UTF-8), the last byte of U+00A0 (C2 A0) and
+        // of `à` (C3 A0), so 10.0 would refuse `à-b` there and this check
+        // would not.
+        if zip(bytes, bytes.dropFirst()).contains(where: { $0 == UInt8(ascii: " ") && $1 == UInt8(ascii: "-") }) {
+            throw refuse("it has - after white space, \(refusedByOpenSSH10)")
+        }
+        var quoted = String.UnicodeScalarView()
+        for scalar in user.unicodeScalars {
+            if scalar == "\\" { quoted.append(scalar) }
+            quoted.append(scalar)
+        }
+        return "\"" + String(quoted) + "\""
+    }
+
+    private static let userRefusedByOpenSSH10 = Set("'`\";&<>|(){}".unicodeScalars)
+
+    /// The end of the reason for a name `valid_ruser()` of OpenSSH 10.0p1
+    /// refuses. The macOS releases are named because a user knows the
+    /// version of macOS more readily than that of the ssh it ships.
+    private static let refusedByOpenSSH10 = "which OpenSSH 10.0 (the ssh of macOS 26.0 to 26.2) refuses in a user name"
+
+    /// `user` as typed, for an error message, with each character that
+    /// would not be seen written as an escape: a control character, a line
+    /// or paragraph separator, which would break the message's line, and a
+    /// format character such as U+202E, which would reorder or hide the
+    /// text around it. A backslash or quote is kept as it is, so that
+    /// `CORP\` and `o'brien` read as they were typed.
+    private static func shown(_ user: String) -> String {
+        var shown = ""
+        for scalar in user.unicodeScalars {
+            switch scalar {
+            case "\n": shown += "\\n"
+            case "\r": shown += "\\r"
+            case "\t": shown += "\\t"
+            case "\0": shown += "\\0"
+            default:
+                switch scalar.properties.generalCategory {
+                case .control, .lineSeparator, .paragraphSeparator, .format:
+                    shown += "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}"
+                default: shown.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return shown
     }
 
     /// The target of the forward, `host:port`, an IPv6 address in brackets
@@ -346,7 +448,7 @@ struct SystemSSHConfig: Equatable {
             && zone.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "_" || $0 == "-") }
     }
 
-    private static func refused(_ what: String) -> DriverError {
-        .connectionFailed("SSH: \(what) cannot be passed to the system ssh")
+    private static func refused(_ what: String, because reason: String? = nil) -> DriverError {
+        .connectionFailed("SSH: \(what) cannot be passed to the system ssh" + (reason.map { ": \($0)" } ?? ""))
     }
 }

@@ -9,8 +9,11 @@ import Testing
 /// holds: as many servers as a route may have, an IPv6 first server with an
 /// interface zone and IPv6 servers behind it, outdated algorithms allowed
 /// for some servers, every host key check, one server being diagnosed, a
-/// loopback port beside the forward socket, and the characters other than
-/// letters and digits that a user name or a path may hold.
+/// loopback port beside the forward socket, and characters other than
+/// letters and digits in user names and paths. Names with a backslash,
+/// white space or letters outside ASCII are read back by
+/// `SystemSSHUserNameTests` instead, so the sandboxed check's expected
+/// lines stay plain.
 ///
 /// The release workflow gives the same file to the signed supervisor, which
 /// runs `ssh -G` on it inside the App Sandbox (`check-sandboxed-ssh.sh`),
