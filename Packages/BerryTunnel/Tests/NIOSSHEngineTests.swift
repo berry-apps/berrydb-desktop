@@ -422,6 +422,40 @@ struct NIOSSHEngineTests {
         #expect(!channel.isActive)
     }
 
+    /// The connect timeout of a channel to the next server runs from when
+    /// the handler is added to the unopened channel, on the loop's clock.
+    @Test func theConnectTimeoutEndsAChannelThatNeverOpens() throws {
+        let channel = EmbeddedChannel()
+        let signedIn = channel.eventLoop.makePromise(of: Void.self)
+        let failure = NIOLockedValueBox<(any Error)?>(nil)
+        signedIn.futureResult.whenFailure { error in failure.withLockedValue { $0 = error } }
+        try channel.pipeline.syncOperations.addHandler(
+            SignInHandler(signedIn: signedIn, timeout: .seconds(30), connectTimeout: .milliseconds(200)))
+
+        channel.embeddedEventLoop.advanceTime(by: .milliseconds(199))
+        #expect(failure.withLockedValue { $0 } == nil)
+        channel.embeddedEventLoop.advanceTime(by: .milliseconds(1))
+        #expect(failure.withLockedValue { $0 } is SignInConnectTimedOut)
+    }
+
+    /// An open answered within the connect timeout ends it, and the login
+    /// timeout runs from then.
+    @Test func anOpenAnsweredInTimeIsHeldToTheLoginTimeoutInstead() throws {
+        let channel = EmbeddedChannel()
+        let signedIn = channel.eventLoop.makePromise(of: Void.self)
+        let failure = NIOLockedValueBox<(any Error)?>(nil)
+        signedIn.futureResult.whenFailure { error in failure.withLockedValue { $0 = error } }
+        try channel.pipeline.syncOperations.addHandler(
+            SignInHandler(signedIn: signedIn, timeout: .seconds(30), connectTimeout: .milliseconds(200)))
+
+        channel.embeddedEventLoop.advanceTime(by: .milliseconds(150))
+        try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22)).wait()
+        channel.embeddedEventLoop.advanceTime(by: .seconds(29))
+        #expect(failure.withLockedValue { $0 } == nil)
+        channel.embeddedEventLoop.advanceTime(by: .seconds(1))
+        #expect(failure.withLockedValue { $0 } is SignInTimedOut)
+    }
+
     /// SwiftNIO SSH stops parsing after a transport error and leaves the
     /// close to the pipeline (`NIOSSHHandler.channelRead` at 0.15.5). The
     /// length field of 0xFFFFFFFF exceeds its largest encrypted packet, so
@@ -600,16 +634,24 @@ struct NIOSSHJumpHostTests {
     /// next server, as sshd does not until its own connect completes, is
     /// held to the connect timeout like a TCP connect, whether that next
     /// server is another jump host or the SSH host.
+    ///
+    /// The message is the connect timeout's own, which nothing else raises
+    /// for a hop reached through a channel, and the login timeout is far
+    /// beyond the wait, so the attempt can end in time only through the
+    /// connect timeout. No time is taken here: it would include every wait
+    /// for a thread of Swift's cooperative pool, and a 3-core CI runner that
+    /// runs the whole suite at once has measured 3.8 to 4.1 s for this
+    /// 200 ms timeout. `theConnectTimeoutEndsAChannelThatNeverOpens` checks
+    /// when the timeout fires, on a clock the test advances.
     @Test(arguments: [true, false])
     func aJumpHostThatNeverAnswersTheOpenTimesOut(nextIsAJumpHost: Bool) async throws {
         let edge = try await LoopbackSSHServer.start(unansweredRoutes: ["middle.internal:22"])
         defer { Task { await edge.close() } }
         let knownHosts = makeIsolatedKnownHosts()
-        let engine = NIOSSHEngine(connectTimeout: .milliseconds(200))
+        let engine = NIOSSHEngine(connectTimeout: .milliseconds(200), loginTimeout: .minutes(10))
         let first = hop(port: edge.port, knownHosts: knownHosts)
         let middle = hop(host: "middle.internal", port: 22, knownHosts: knownHosts)
         let outcome = NIOLockedValueBox<String??>(nil)
-        let started = ContinuousClock.now
         let attempt = Task {
             let message = await connectionFailure {
                 if nextIsAJumpHost {
@@ -621,10 +663,9 @@ struct NIOSSHJumpHostTests {
             }
             outcome.withLockedValue { $0 = .some(message) }
         }
-        try await waitUntil { outcome.withLockedValue { $0 } != nil }
-        let elapsed = ContinuousClock.now - started
+        try await waitUntil(timeout: .seconds(30)) { outcome.withLockedValue { $0 } != nil }
         if outcome.withLockedValue({ $0 }) == nil {
-            Issue.record("the connect did not end within 5 seconds")
+            Issue.record("the connect did not end within 30 seconds")
             // Ends the wait, so the test does not run into the time limit.
             await edge.close()
         }
@@ -632,11 +673,8 @@ struct NIOSSHJumpHostTests {
         let label = nextIsAJumpHost ? "jump host 2" : "SSH host"
         #expect(outcome.withLockedValue { $0 } == .some(
             "SSH, \(label) (middle.internal:22): connecting to middle.internal:22 timed out"))
-        // The sign-in to the edge and the 200 ms timeout, with room for a
-        // loaded machine, far below the 5 seconds the wait allows.
-        #expect(elapsed < .seconds(3))
         #expect(edge.requestedTargets == ["middle.internal:22"])
-        try await waitUntil { edge.openConnections == 0 }
+        try await waitUntil(timeout: .seconds(30)) { edge.openConnections == 0 }
         #expect(edge.openConnections == 0)
     }
 

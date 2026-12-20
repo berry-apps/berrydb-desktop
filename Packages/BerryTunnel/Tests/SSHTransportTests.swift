@@ -124,12 +124,19 @@ private final class Collector: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     let expected: Int
     let done: EventLoopPromise<String>
+    let lifetime: ConnectionLifetime?
     private var received = ""
     private var finished = false
 
-    init(expected: Int, done: EventLoopPromise<String>) {
+    init(expected: Int, done: EventLoopPromise<String>, lifetime: ConnectionLifetime?) {
         self.expected = expected
         self.done = done
+        self.lifetime = lifetime
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        lifetime?.connected()
+        context.fireChannelActive()
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -139,6 +146,7 @@ private final class Collector: ChannelInboundHandler, @unchecked Sendable {
     }
 
     func channelInactive(context: ChannelHandlerContext) {
+        lifetime?.closed()
         finish()
     }
 
@@ -149,15 +157,38 @@ private final class Collector: ChannelInboundHandler, @unchecked Sendable {
     }
 }
 
+/// How long a client connection stayed up, from its connect to its close,
+/// as its event loop saw them. Neither end waits for Swift's cooperative
+/// pool, so the span holds on a test process whose pool is saturated, where
+/// a time taken around `await`s is mostly the wait for a pool thread.
+private final class ConnectionLifetime: Sendable {
+    private let times = NIOLockedValueBox<(connected: NIODeadline?, closed: NIODeadline?)>((nil, nil))
+
+    fileprivate func connected() { times.withLockedValue { $0.connected = .now() } }
+    fileprivate func closed() { times.withLockedValue { $0.closed = .now() } }
+
+    /// Nil until the connection has both connected and closed.
+    var span: TimeAmount? {
+        times.withLockedValue { times in
+            guard let connected = times.connected, let closed = times.closed else { return nil }
+            return closed - connected
+        }
+    }
+}
+
 /// Connects to `address`, sends `message` and returns what came back once
-/// `expected` bytes have arrived or the connection closed.
-private func exchange(with address: SocketAddress, send message: String, expected: Int) async throws -> String {
+/// `expected` bytes have arrived or the connection closed. `lifetime`, when
+/// given, records when the connection came up and when it closed.
+private func exchange(
+    with address: SocketAddress, send message: String, expected: Int, lifetime: ConnectionLifetime? = nil
+) async throws -> String {
     let loop = MultiThreadedEventLoopGroup.singleton.next()
     let done = loop.makePromise(of: String.self)
     let client = try await ClientBootstrap(group: loop)
         .channelInitializer { channel in
             channel.eventLoop.makeCompletedFuture {
-                try channel.pipeline.syncOperations.addHandler(Collector(expected: expected, done: done))
+                try channel.pipeline.syncOperations.addHandler(
+                    Collector(expected: expected, done: done, lifetime: lifetime))
             }
         }
         .connect(to: address).get()
@@ -515,13 +546,20 @@ struct SSHTransportTests {
         tunnel.onEnd { late.record($0) }
         #expect(late.ends == [.serverStartedKeyExchange])
 
-        let started = ContinuousClock.now
+        // The tunnel closes each connection as it accepts it, so neither
+        // stays up for long; one that waited for a channel would stay up
+        // until the test's time limit.
+        let portLifetime = ConnectionLifetime()
+        let socketLifetime = ConnectionLifetime()
         let viaPort = try await exchange(
-            with: try SocketAddress(ipAddress: "127.0.0.1", port: tunnel.localPort), send: "ping", expected: 4)
+            with: try SocketAddress(ipAddress: "127.0.0.1", port: tunnel.localPort), send: "ping", expected: 4,
+            lifetime: portLifetime)
         let viaSocket = try await exchange(
-            with: try SocketAddress(unixDomainSocketPath: tunnel.localSocketPath), send: "ping", expected: 4)
+            with: try SocketAddress(unixDomainSocketPath: tunnel.localSocketPath), send: "ping", expected: 4,
+            lifetime: socketLifetime)
         #expect(viaPort.isEmpty && viaSocket.isEmpty)
-        #expect(ContinuousClock.now - started < .seconds(2))
+        #expect(try #require(portLifetime.span) < .seconds(2))
+        #expect(try #require(socketLifetime.span) < .seconds(2))
         #expect(transport.openCount == 0)
 
         await tunnel.close()
