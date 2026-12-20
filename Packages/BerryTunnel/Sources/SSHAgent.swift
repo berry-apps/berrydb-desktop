@@ -186,13 +186,13 @@ enum SSHAgentSigner {
 enum SSHHostKeySignature {
     /// The plain public key of `hostKey`, which is either a plain key or a
     /// certificate (PROTOCOL.certkeys of OpenSSH 10.0p1; OpenSSH 10.6p1
-    /// documents the format in draft-miller-ssh-cert instead). A
-    /// certificate carries the plain key's own fields after its nonce, and
-    /// that key signs the exchange; the certificate's other fields and its
+    /// documents the format in draft-miller-ssh-cert instead). A certificate
+    /// carries the plain key's own fields after its nonce, and that key
+    /// signs the exchange; the certificate's other fields and its
     /// authority's signature are not read, since what is trusted is the
     /// plain key pinned for the server, as ssh itself does when no
-    /// certificate authority is configured for the host. nil for a key type that is
-    /// not one of these.
+    /// certificate authority is configured for the host. nil for a key type
+    /// that is not one of these.
     static func plainKey(of hostKey: [UInt8]) -> [UInt8]? {
         var reader = AgentReader(hostKey)
         guard let type = reader.name() else { return nil }

@@ -343,10 +343,9 @@ struct SystemSSHEngine: SSHTransportEngine {
     ///   accepted to the connection's known_hosts file before it signs in
     ///   (`check_host_key()` in sshconnect.c of OpenSSH 10.6p1, which
     ///   `verify_host_key()` calls from the key exchange), so the agent
-    ///   signs only for that
-    ///   key. The store is read again, so a pin another connection recorded
-    ///   meanwhile decides instead; after ssh has signed in,
-    ///   `recordHostKey` makes the first-use record as before.
+    ///   signs only for that key. The store is read again, so a pin another
+    ///   connection recorded meanwhile decides instead; after ssh has signed
+    ///   in, `recordHostKey` makes the first-use record as before.
     static func trusts(
         _ key: SSHHostPublicKey, check: SystemSSHConfig.HostKeyCheck, hop: SSHHop, index: Int, files: SystemSSHFiles
     ) -> Bool {

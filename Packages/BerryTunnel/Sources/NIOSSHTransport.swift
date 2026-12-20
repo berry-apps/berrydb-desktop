@@ -650,9 +650,8 @@ final class SSHChannelDataCodec: ChannelDuplexHandler, RemovableChannelHandler {
 /// requested, with a reply wanted: OpenSSH answers it with a failure
 /// (`server_input_global_request` in serverloop.c of OpenSSH 10.6p1), as
 /// RFC 4254 section 4 requires of any server, and the reply is the proof
-/// of life. Send
-/// `keepalive@openssh.com` instead once a release of swift-nio-ssh includes
-/// that pull request.
+/// of life. Send `keepalive@openssh.com` instead once a release of
+/// swift-nio-ssh includes that pull request.
 final class KeepAliveHandler: ChannelDuplexHandler, RemovableChannelHandler {
     typealias InboundIn = ByteBuffer
     typealias InboundOut = ByteBuffer
