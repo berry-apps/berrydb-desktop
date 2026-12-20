@@ -1417,7 +1417,9 @@ public final class WorkspaceViewModel {
     /// Non-nil once the active connection's SSH tunnel has ended on its
     /// own, until the session is replaced or closed: the session stays up
     /// to then, dead, so it drives the alert and, once that is closed, the
-    /// workspace's notice with a Reconnect button.
+    /// workspace's notice with a Reconnect button. An end that arrives
+    /// while a connect runs skips the alert; the notice shows it if the
+    /// connect returns without replacing the session.
     public private(set) var tunnelEnd: TunnelEnd?
     /// Whether the alert about `tunnelEnd` is up.
     public private(set) var isTunnelEndAlertPresented = false
