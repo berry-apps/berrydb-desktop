@@ -30,10 +30,12 @@ struct SystemSSHConfigTests {
 
     private func jump(
         host: String = "edge.example.com", port: Int = 22, username: String = "hop",
-        hostKeyCheck: SystemSSHConfig.HostKeyCheck = .firstUse, publicKeyPath: String = "/tmp/bs-test/id0.pub"
+        hostKeyCheck: SystemSSHConfig.HostKeyCheck = .firstUse, agentSocketPath: String = "./a0",
+        publicKeyPath: String = "/tmp/bs-test/id0.pub"
     ) -> SystemSSHConfig.Jump {
         SystemSSHConfig.Jump(
-            host: host, port: port, username: username, hostKeyCheck: hostKeyCheck, publicKeyPath: publicKeyPath)
+            host: host, port: port, username: username, hostKeyCheck: hostKeyCheck, agentSocketPath: agentSocketPath,
+            publicKeyPath: publicKeyPath)
     }
 
     /// `ssh -G -F <file> <alias>`, by default the SSH host's, as a map from
@@ -183,14 +185,16 @@ struct SystemSSHConfigTests {
         #expect(throws: DriverError.self) { try config(forwardSocketPath: path).render() }
     }
 
-    /// Each server of the route has its own block: its own host key alias
-    /// and key, the one before it as its `ProxyJump`, and the forwards only
-    /// on the SSH host's.
+    /// Each server of the route has its own block: its own host key alias,
+    /// key and agent socket, the one before it as its `ProxyJump`, and the
+    /// forwards only on the SSH host's.
     @Test func eachServerOfTheRouteHasItsOwnBlock() throws {
         let route = config(
-            hostKeyCheck: .pinnedKey(Self.ed25519Key), publicKeyPath: "/tmp/bs-test/id2.pub",
+            hostKeyCheck: .pinnedKey(Self.ed25519Key), agentSocketPath: "./a2", publicKeyPath: "/tmp/bs-test/id2.pub",
             jumps: [
-                jump(), jump(host: "10.0.0.2", port: 2200, username: "inner", publicKeyPath: "/tmp/bs-test/id1.pub"),
+                jump(),
+                jump(host: "10.0.0.2", port: 2200, username: "inner", agentSocketPath: "./a1",
+                     publicKeyPath: "/tmp/bs-test/id1.pub"),
             ])
         #expect(route.alias == "hop2")
 
@@ -199,6 +203,7 @@ struct SystemSSHConfigTests {
         #expect(first["hostkeyalias"] == ["hop0"])
         #expect(first["proxyjump"] == nil)
         #expect(first["identityfile"] == ["/tmp/bs-test/id0.pub"])
+        #expect(first["identityagent"] == ["./a0"])
         #expect(first["stricthostkeychecking"] == ["ask"])
         #expect(first["localforward"] == nil)
         #expect(first["exitonforwardfailure"] == ["no"])
@@ -210,6 +215,7 @@ struct SystemSSHConfigTests {
         #expect(second["hostkeyalias"] == ["hop1"])
         #expect(second["proxyjump"] == ["hop0"])
         #expect(second["identityfile"] == ["/tmp/bs-test/id1.pub"])
+        #expect(second["identityagent"] == ["./a1"])
         #expect(second["localforward"] == nil)
 
         // The ssh of each jump host marks, in its working folder, that it
@@ -224,6 +230,7 @@ struct SystemSSHConfigTests {
         #expect(last["hostname"] == ["bastion.example.com"] && last["hostkeyalias"] == ["hop2"])
         #expect(last["proxyjump"] == ["hop1"])
         #expect(last["identityfile"] == ["/tmp/bs-test/id2.pub"])
+        #expect(last["identityagent"] == ["./a2"])
         #expect(last["stricthostkeychecking"] == ["true"])
         #expect(last["localforward"] == ["/tmp/bs-test/f [db.internal]:5432"])
     }

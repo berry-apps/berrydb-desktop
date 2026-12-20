@@ -12,16 +12,17 @@ import NIOPosix
 /// never with a password.
 ///
 /// ssh runs under `berrydb-ssh-supervisor`, a helper in the app bundle that
-/// the app starts in a session of its own: it starts ssh-agent, loads the
-/// keys into it, runs ssh, and ends both when the app goes away. Each key
-/// is decrypted in this process by the in-house decoder, and only the
-/// decrypted key leaves it, on the supervisor's standard input and from
-/// there through a pipe into ssh-agent; its passphrase never does. ssh
-/// reads the keys from the agent, so no private key is written to disk,
-/// and the agent ends as soon as ssh has signed in.
+/// the app starts in a session of its own: it runs ssh and ends it when the
+/// app goes away. Each key is decrypted in this process by the in-house
+/// decoder and never leaves it: ssh signs in through an ssh-agent this
+/// process serves (`SSHAgentServer`), which makes the one signature ssh
+/// asks for and stops serving as soon as ssh has signed in. No key reaches
+/// the supervisor, ssh, a file, an argument or the environment.
 ///
 /// Through jump hosts every server of the route signs in with a key of its
-/// own, and ssh reaches each through the one before (`ProxyJump`).
+/// own, and ssh reaches each through the one before (`ProxyJump`). Each
+/// server has an agent socket of its own, which serves only its key and
+/// signs only for the host key pinned for it.
 ///
 /// ssh forwards one Unix domain socket, in a folder only this user can
 /// enter, to the target (`LocalForward`). Each channel the tunnel opens is
@@ -48,19 +49,14 @@ struct SystemSSHEngine: SSHTransportEngine {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
 
-    /// How long the agent keeps the key. Signing in takes one signature;
-    /// ssh never asks the agent again on the same connection, and the
-    /// supervisor ends the agent once the tunnel is ready. This bounds
-    /// the key's life should that never happen.
-    static let keyLifetimeSeconds = 120
-
     func connect(
         through jumps: [SSHHop], to hop: SSHHop, forwardingTo target: SSHForwardTarget
     ) async throws -> any SSHTransport {
         let route = jumps + [hop]
-        guard route.count <= KeyFrame.maximumCount else {
+        guard route.count <= SupervisorOptions.maximumAgentSockets else {
             throw DriverError.connectionFailed(
-                "SSH: the system ssh engine connects through at most \(KeyFrame.maximumCount - 1) jump hosts")
+                "SSH: the system ssh engine connects through at most \(SupervisorOptions.maximumAgentSockets - 1) "
+                    + "jump hosts")
         }
         try SSHRoute.refuseZonesBehindJumps(route)
         // A password would have to reach ssh through its askpass program,
@@ -78,9 +74,10 @@ struct SystemSSHEngine: SSHTransportEngine {
         let directory = try SSHTunnel.makeSocketDirectory(in: socketBase, prefix: "bs-")
         do {
             let files = SystemSSHFiles(directory: directory)
-            // ssh, ssh-agent and ssh-add run in the connection folder and
-            // name both sockets relative to it, so they fit in `sun_path`
-            // however deep the folder is. The app cannot change its own
+            // ssh and the supervisor run in the connection folder and name
+            // the sockets relative to it, so they fit in `sun_path` however
+            // deep the folder is; the supervisor binds the agent sockets
+            // there for the same reason. The app cannot change its own
             // working folder, which all its threads share, so when the
             // forward socket's full path does not fit, it reaches the
             // target through a port on 127.0.0.1 instead, as every tunnel's
@@ -89,13 +86,13 @@ struct SystemSSHEngine: SSHTransportEngine {
             let config = SystemSSHConfig(
                 host: hop.host, port: hop.port, username: hop.username, target: target,
                 forwardSocketPath: SystemSSHFiles.forwardSocketName, keepAlive: hop.keepAlive ?? .standard,
-                hostKeyCheck: checks[jumps.count], agentSocketPath: SystemSSHFiles.agentSocketName,
+                hostKeyCheck: checks[jumps.count], agentSocketPath: SupervisorOptions.agentSocketName(jumps.count),
                 publicKeyPath: files.publicKey(at: jumps.count), knownHostsPath: files.knownHosts,
                 tcpForwardPort: tcpPort,
                 jumps: jumps.enumerated().map { index, jump in
                     SystemSSHConfig.Jump(
                         host: jump.host, port: jump.port, username: jump.username, hostKeyCheck: checks[index],
-                        publicKeyPath: files.publicKey(at: index))
+                        agentSocketPath: SupervisorOptions.agentSocketName(index), publicKeyPath: files.publicKey(at: index))
                 })
             try files.write(config.render(), to: files.config)
             try files.write(config.knownHosts, to: files.knownHosts)
@@ -104,21 +101,40 @@ struct SystemSSHEngine: SSHTransportEngine {
                     "\(key.keyType) \(Data(key.publicKeyBlob).base64EncodedString())\n", to: files.publicKey(at: index))
             }
 
+            let agent = try SSHAgentServer(hops: route.indices.map { index in
+                SSHAgentHop(username: route[index].username, key: keys[index]) { presented in
+                    Self.trusts(presented, check: checks[index], hop: route[index], index: index, files: files)
+                }
+            })
+            // Every path out of this function stops serving signatures.
+            defer {
+                agent.close()
+                for index in route.indices { unlink(files.agentSocket(at: index)) }
+            }
+
             let asked = checks.indices.filter { checks[$0].asks }.map { index in
                 AskpassHost(alias: SystemSSHConfig.alias(index), pin: checks[index].pinnedFingerprint)
             }
             let options = SupervisorOptions(
-                configPath: SystemSSHFiles.configName, alias: config.alias, keyCount: keys.count,
-                agentSocketPath: SystemSSHFiles.agentSocketName, keyLifetimeSeconds: Self.keyLifetimeSeconds,
+                configPath: SystemSSHFiles.configName, alias: config.alias, agentSockets: route.count,
                 askpass: asked.isEmpty ? nil : .init(hosts: asked, reportDirectory: directory))
-            let process = try SupervisorProcess.start(supervisor, options: options, log: processLog, directory: directory)
-            for key in keys {
-                process.send(key: OpenSSHKeyEncoding.privateKeyPEM(key))
-            }
+            let process = try SupervisorProcess.start(
+                supervisor, options: options, log: processLog, directory: directory, descriptors: agent.descriptors)
 
             do {
-                try await process.waitUntilListening(onSocket: files.forwardSocket, timeout: readinessTimeout)
-                process.sendReady()
+                let deadline = ContinuousClock.now + readinessTimeout
+                // The supervisor reports the process group once the agent
+                // sockets listen and before ssh starts.
+                let group = try await process.waitForProcessGroup(timeout: readinessTimeout)
+                agent.start(peerCheck: try SSHAgentPeerCheck(requirement: SSHAgentPeerCheck.systemSSH, processGroup: group))
+                try await process.waitUntilListening(
+                    onSocket: files.forwardSocket, timeout: max(.zero, deadline - ContinuousClock.now))
+                // ssh has signed in to every server of the route: it asks the
+                // agent for one signature per server at sign-in and never
+                // again on the same connection (`ForwardAgent no`;
+                // `pubkey_cleanup()` in sshconnect2.c of OpenSSH closes its
+                // connection to the agent after authentication).
+                agent.close()
                 for index in route.indices where checks[index].asks {
                     do {
                         try Self.recordHostKey(files: files, alias: SystemSSHConfig.alias(index), hop: route[index])
@@ -169,6 +185,18 @@ struct SystemSSHEngine: SSHTransportEngine {
     /// answer. A key that another connection pinned differently in the
     /// meantime is refused.
     static func recordHostKey(files: SystemSSHFiles, alias: String, hop: SSHHop) throws {
+        guard let key = recordedKey(files: files, alias: alias) else {
+            throw DriverError.connectionFailed("SSH: ssh accepted the host key but did not record it")
+        }
+        if case .mismatch(let stored) = hop.knownHosts.evaluate(host: hop.host, port: hop.port, key: key) {
+            throw DriverError.sshHostKeyChanged(
+                host: hop.host, port: hop.port, stored: stored, presented: key.fingerprint)
+        }
+    }
+
+    /// The one key the connection's known_hosts file holds under `alias`,
+    /// nil when it holds none or several.
+    static func recordedKey(files: SystemSSHFiles, alias: String) -> SSHHostPublicKey? {
         let text = (try? String(contentsOfFile: files.knownHosts, encoding: .utf8)) ?? ""
         let keys = text.split(separator: "\n").compactMap { line -> SSHHostPublicKey? in
             let fields = line.split(separator: " ")
@@ -178,12 +206,38 @@ struct SystemSSHEngine: SSHTransportEngine {
             else { return nil }
             return key
         }
-        guard keys.count == 1, let key = keys.first else {
-            throw DriverError.connectionFailed("SSH: ssh accepted the host key but did not record it")
-        }
-        if case .mismatch(let stored) = hop.knownHosts.evaluate(host: hop.host, port: hop.port, key: key) {
-            throw DriverError.sshHostKeyChanged(
-                host: hop.host, port: hop.port, stored: stored, presented: key.fingerprint)
+        return keys.count == 1 ? keys.first : nil
+    }
+
+    /// Whether the agent signs for the server at `index` of the route, which
+    /// presented `key` (its plain key, should it have shown a certificate)
+    /// in `session-bind@openssh.com`. The decision is the one ssh was
+    /// configured to make for that server (`SystemSSHConfig.HostKeyCheck`):
+    /// - a full key pinned: that key, which ssh also checks strictly;
+    /// - a fingerprint pinned: a key with that fingerprint, which is the
+    ///   askpass program's only answer;
+    /// - nothing pinned: the key ssh accepted on first use, after the
+    ///   askpass program answered with the fingerprint ssh showed. ssh
+    ///   checks the host key during the key exchange and writes the key it
+    ///   accepted to the connection's known_hosts file before it signs in
+    ///   (`check_host_key()` in sshconnect.c, which `verify_host_key()`
+    ///   calls from the key exchange), so the agent signs only for that
+    ///   key. The store is read again, so a pin another connection recorded
+    ///   meanwhile decides instead; after ssh has signed in,
+    ///   `recordHostKey` makes the first-use record as before.
+    static func trusts(
+        _ key: SSHHostPublicKey, check: SystemSSHConfig.HostKeyCheck, hop: SSHHop, index: Int, files: SystemSSHFiles
+    ) -> Bool {
+        switch check {
+        case .pinnedKey(let pinned):
+            return key.wireBlob == pinned.wireBlob
+        case .pinnedFingerprint(let fingerprint):
+            return key.fingerprint == fingerprint
+        case .firstUse:
+            if let stored = hop.knownHosts.storedFingerprint(host: hop.host, port: hop.port) {
+                return key.fingerprint == stored
+            }
+            return recordedKey(files: files, alias: SystemSSHConfig.alias(index))?.wireBlob == key.wireBlob
         }
     }
 
@@ -226,16 +280,19 @@ extension SystemSSHConfig.HostKeyCheck {
 
 /// The files of one connection, in a folder only this user can enter.
 /// None holds a secret: the configuration, the servers' public host keys,
-/// the user's public keys and the two sockets.
+/// the user's public keys, the forward socket and the agent sockets.
 struct SystemSSHFiles {
     let directory: String
 
-    var agentSocket: String { path("a") }
     var forwardSocket: String { path("f") }
-    /// The two sockets as ssh, ssh-agent and ssh-add name them, relative
-    /// to this folder, their working folder.
-    static let agentSocketName = "./a"
+    /// The forward socket as ssh names it, relative to this folder, its
+    /// working folder.
     static let forwardSocketName = "./f"
+    /// The agent socket of the server at `index` of the route, which the
+    /// supervisor binds as `SupervisorOptions.agentSocketName(index)`.
+    func agentSocket(at index: Int) -> String {
+        path(String(SupervisorOptions.agentSocketName(index).dropFirst(2)))
+    }
     var config: String { path("config") }
     /// The configuration as ssh is given it, relative to this folder. ssh
     /// turns `ProxyJump` into a `ProxyCommand` that passes `-F <path>` on,
@@ -304,6 +361,8 @@ final class SupervisorProcess: @unchecked Sendable {
         var standardOutput = Data()
         var recorded: [ProcessIdentity] = []
         var inputClosed = false
+        /// The sentinel's PID, the process group of ssh.
+        var processGroup: pid_t?
     }
 
     /// ssh's standard error is kept for the error a failed connect reports;
@@ -320,8 +379,10 @@ final class SupervisorProcess: @unchecked Sendable {
     /// Starts `executable` with `options`, in a session of its own and with
     /// only the variables it needs: a clean PATH, a shell, and the home and
     /// temporary folders, which in the sandbox are the container's.
+    /// `descriptors`, the agent sockets, become its descriptors 3 and on.
     static func start(
-        _ executable: URL, options: SupervisorOptions, log: SystemSSHProcessLog, directory: String? = nil
+        _ executable: URL, options: SupervisorOptions, log: SystemSSHProcessLog, directory: String? = nil,
+        descriptors: [Int32] = []
     ) throws -> SupervisorProcess {
         let input = try Spawn.pipe()
         let output = try Spawn.pipe()
@@ -335,7 +396,7 @@ final class SupervisorProcess: @unchecked Sendable {
             pid = try Spawn.start(
                 executable.path, arguments: [executable.path] + options.arguments, environment: environment,
                 stdin: .descriptor(input.read), stdout: .descriptor(output.write), stderr: .descriptor(errors.write),
-                newSession: true, directory: directory)
+                newSession: true, directory: directory, descriptors: descriptors)
         } catch {
             for descriptor in [input.read, input.write, output.read, output.write, errors.read, errors.write] {
                 close(descriptor)
@@ -345,9 +406,6 @@ final class SupervisorProcess: @unchecked Sendable {
         close(input.read)
         close(output.write)
         close(errors.write)
-        // A write to a supervisor that has already exited must fail with
-        // EPIPE rather than end the app with SIGPIPE.
-        _ = fcntl(input.write, F_SETNOSIGPIPE, 1)
 
         let process = SupervisorProcess(pid: pid, input: input.write, log: log)
         process.record(pid)
@@ -359,38 +417,24 @@ final class SupervisorProcess: @unchecked Sendable {
         return process
     }
 
-    /// Writes the key frame. The input stays open: closing it ends the
-    /// supervisor.
-    func send(key: SecretBytes) {
-        let header = KeyFrame.header(length: key.count)
-        _ = header.withUnsafeBytes { writeAll($0) } && key.withUnsafeBytes { writeAll($0) }
-    }
-
-    /// Tells the supervisor ssh has signed in, so it ends the agent that
-    /// holds the decrypted key (`KeyFrame.ready`).
-    func sendReady() {
-        _ = withUnsafeBytes(of: KeyFrame.ready) { writeAll($0) }
-    }
-
-    private func writeAll(_ bytes: UnsafeRawBufferPointer) -> Bool {
-        var offset = 0
-        while offset < bytes.count {
-            let written = Darwin.write(input, bytes.baseAddress! + offset, bytes.count - offset)
-            if written > 0 {
-                offset += written
-            } else if written < 0 && errno == EINTR {
-                continue
-            } else {
-                return false
-            }
-        }
-        return true
-    }
-
     var exitStatus: Int32? { state.withLockedValue { $0.exitStatus } }
     var standardError: String { state.withLockedValue { String(decoding: $0.standardError, as: UTF8.self) } }
 
     func onExit(_ handler: @escaping @Sendable () -> Void) { ended.observe(handler) }
+
+    /// The process group of ssh, once the supervisor has reported its
+    /// stopped member, which it does after binding the agent sockets and
+    /// before starting ssh. Throws when the supervisor exits first or
+    /// `timeout` passes.
+    func waitForProcessGroup(timeout: Duration) async throws -> pid_t {
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            if let group = state.withLockedValue({ $0.processGroup }) { return group }
+            if let status = exitStatus { throw Failure.exited(status) }
+            guard ContinuousClock.now < deadline else { throw Failure.timedOut }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
 
     /// Polls until ssh has created its forward socket, the supervisor exits
     /// or `timeout` passes. ssh sets up `LocalForward` listeners in
@@ -423,16 +467,16 @@ final class SupervisorProcess: @unchecked Sendable {
         return lstat(path, &status) == 0 && status.st_mode & S_IFMT == S_IFSOCK
     }
 
-    /// Closes the supervisor's input, which makes it end ssh and the agent
-    /// and exit, and waits for that. A supervisor still running after five
-    /// seconds gets SIGTERM, and SIGKILL two seconds later. ssh and the
-    /// agent are in a process group of their own, which the kernel hangs
-    /// up once the supervisor's exit orphans it.
+    /// Closes the supervisor's input, which makes it end ssh and exit, and
+    /// waits for that. A supervisor still running after five seconds gets
+    /// SIGTERM, and SIGKILL two seconds later. ssh is in a process group of
+    /// its own, which the kernel hangs up once the supervisor's exit
+    /// orphans it.
     ///
     /// The waits end on the exit or on a timer, never on cancellation: a
     /// connect the user cancels calls this from a cancelled task, where
     /// `Task.sleep` returns at once and the supervisor would be killed
-    /// before it could end ssh and the agent and remove the agent's socket.
+    /// before it could end ssh and remove the agent sockets' files.
     func stop() async {
         let alreadyClosed = state.withLockedValue { state -> Bool in
             defer { state.inputClosed = true }
@@ -474,8 +518,8 @@ final class SupervisorProcess: @unchecked Sendable {
 
     /// Reads `descriptor` on a thread of its own until end of file, which
     /// comes once every process holding the pipe's other end has exited.
-    /// The supervisor alone holds its standard output; ssh and the agent
-    /// share its standard error.
+    /// The supervisor alone holds its standard output; ssh shares its
+    /// standard error.
     private func read(
         _ descriptor: Int32, until done: DispatchGroup, _ handle: @escaping @Sendable (SupervisorProcess, Data) -> Void
     ) {
@@ -505,7 +549,12 @@ final class SupervisorProcess: @unchecked Sendable {
             guard let last = state.standardOutput.lastIndex(of: UInt8(ascii: "\n")) else { return [] }
             let complete = state.standardOutput[...last]
             state.standardOutput = Data(state.standardOutput[(last + 1)...])
-            return String(decoding: complete, as: UTF8.self).split(separator: "\n").compactMap(ChildReport.init(line:))
+            let reports = String(decoding: complete, as: UTF8.self).split(separator: "\n")
+                .compactMap(ChildReport.init(line:))
+            if state.processGroup == nil, let sentinel = reports.first(where: { $0.role == .sentinel }) {
+                state.processGroup = sentinel.pid
+            }
+            return reports
         }
         for report in reports { record(report.pid) }
     }
@@ -566,8 +615,8 @@ final class SupervisorProcess: @unchecked Sendable {
     }
 
     /// The input stays open until `stop` or release, never closed when the
-    /// supervisor exits on its own: `send` could otherwise write the key to
-    /// a descriptor number the process has since reused.
+    /// supervisor exits on its own, so `stop` never closes a descriptor
+    /// number the process has since reused.
     deinit {
         if !state.withLockedValue({ $0.inputClosed }) { close(input) }
     }

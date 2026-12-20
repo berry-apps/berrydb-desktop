@@ -1,28 +1,35 @@
 /// What the app tells the supervisor on its command line, and what the
-/// supervisor reports back on its standard output. None of it is secret:
-/// the private key reaches the supervisor only on its standard input
-/// (`KeyFrame`), never in an argument or the environment, which other
-/// processes of the same user can read.
+/// supervisor reports back on its standard output. None of it is secret,
+/// and no secret reaches the supervisor at all: ssh signs in through the
+/// agent the app serves on the sockets the supervisor binds.
 public struct SupervisorOptions: Equatable, Sendable {
     public var sshPath: String
-    public var sshAgentPath: String
-    public var sshAddPath: String
     /// The ssh_config file ssh reads with `-F`, and the `Host` alias it
     /// connects to: the SSH host, behind any jump hosts the file chains to
     /// it with `ProxyJump`.
     public var configPath: String
     public var alias: String
-    /// How many key frames the app sends: one for each server of the route
-    /// that signs in, in the order of the route.
-    public var keyCount: Int
-    /// Where ssh-agent listens; the config's `IdentityAgent`.
-    public var agentSocketPath: String
-    /// How long the agent keeps the key (`ssh-add -t`): long enough to sign
-    /// in, after which ssh never needs it again on the same connection.
-    public var keyLifetimeSeconds: Int
+    /// How many agent sockets the app passes, one for each server of the
+    /// route in its order, as descriptors 3 and on. The supervisor binds
+    /// each at `agentSocketName(_:)` in its working folder, listens and
+    /// closes its copy; the app accepts on its own.
+    public var agentSockets: Int
     /// nil when ssh does not ask about the host key (the config's
     /// `StrictHostKeyChecking yes`).
     public var askpass: AskpassOptions?
+
+    /// A route signs in to at most this many servers, one agent socket
+    /// each. The bound keeps the descriptors the supervisor takes from its
+    /// parent to a small, fixed range.
+    public static let maximumAgentSockets = 16
+
+    /// The agent socket of the server at `index` of the route, relative to
+    /// the working folder of the supervisor and ssh, so it fits in
+    /// `sun_path` however deep that folder is: the config's
+    /// `IdentityAgent` of that server's `Host` block.
+    public static func agentSocketName(_ index: Int) -> String {
+        "./a\(index)"
+    }
 
     public struct AskpassOptions: Equatable, Sendable {
         /// The servers ssh may ask about, each with its pin.
@@ -39,18 +46,13 @@ public struct SupervisorOptions: Equatable, Sendable {
     }
 
     public init(
-        sshPath: String = "/usr/bin/ssh", sshAgentPath: String = "/usr/bin/ssh-agent",
-        sshAddPath: String = "/usr/bin/ssh-add", configPath: String, alias: String, keyCount: Int = 1,
-        agentSocketPath: String, keyLifetimeSeconds: Int, askpass: AskpassOptions?
+        sshPath: String = "/usr/bin/ssh", configPath: String, alias: String, agentSockets: Int = 1,
+        askpass: AskpassOptions?
     ) {
         self.sshPath = sshPath
-        self.sshAgentPath = sshAgentPath
-        self.sshAddPath = sshAddPath
         self.configPath = configPath
         self.alias = alias
-        self.keyCount = keyCount
-        self.agentSocketPath = agentSocketPath
-        self.keyLifetimeSeconds = keyLifetimeSeconds
+        self.agentSockets = agentSockets
         self.askpass = askpass
     }
 
@@ -59,9 +61,8 @@ public struct SupervisorOptions: Equatable, Sendable {
     /// The supervisor's arguments after the program name.
     public var arguments: [String] {
         var arguments = [
-            Self.command, "--ssh", sshPath, "--ssh-agent", sshAgentPath, "--ssh-add", sshAddPath,
-            "--config", configPath, "--alias", alias, "--keys", String(keyCount), "--agent-socket", agentSocketPath,
-            "--key-lifetime", String(keyLifetimeSeconds),
+            Self.command, "--ssh", sshPath, "--config", configPath, "--alias", alias,
+            "--agent-sockets", String(agentSockets),
         ]
         if let askpass {
             arguments += [
@@ -83,14 +84,10 @@ public struct SupervisorOptions: Equatable, Sendable {
             index += 2
         }
         guard let ssh = values.removeValue(forKey: "--ssh"),
-              let agent = values.removeValue(forKey: "--ssh-agent"),
-              let add = values.removeValue(forKey: "--ssh-add"),
               let config = values.removeValue(forKey: "--config"),
               let alias = values.removeValue(forKey: "--alias"),
-              let keys = values.removeValue(forKey: "--keys").flatMap(Int.init),
-              (1...KeyFrame.maximumCount).contains(keys),
-              let socket = values.removeValue(forKey: "--agent-socket"),
-              let lifetime = values.removeValue(forKey: "--key-lifetime").flatMap(Int.init), lifetime > 0
+              let sockets = values.removeValue(forKey: "--agent-sockets").flatMap(Int.init),
+              (1...Self.maximumAgentSockets).contains(sockets)
         else { return nil }
         let report = values.removeValue(forKey: "--askpass-report")
         let hosts = values.removeValue(forKey: "--askpass-hosts")
@@ -100,9 +97,7 @@ public struct SupervisorOptions: Equatable, Sendable {
             guard let decoded = AskpassHost.decode(hosts) else { return nil }
             askpass = AskpassOptions(hosts: decoded, reportDirectory: report)
         }
-        self.init(
-            sshPath: ssh, sshAgentPath: agent, sshAddPath: add, configPath: config, alias: alias, keyCount: keys,
-            agentSocketPath: socket, keyLifetimeSeconds: lifetime, askpass: askpass)
+        self.init(sshPath: ssh, configPath: config, alias: alias, agentSockets: sockets, askpass: askpass)
     }
 }
 
@@ -119,12 +114,14 @@ public enum AskpassEnvironment {
 }
 
 /// One line the supervisor writes to its standard output for each process
-/// it starts, `sentinel <pid>`, `agent <pid>` or `ssh <pid>`, so the app
-/// can record it and end it should the supervisor itself be killed.
+/// it starts, `sentinel <pid>` or `ssh <pid>`, so the app can record it and
+/// end it should the supervisor itself be killed. The sentinel's PID is
+/// also the process group of ssh, which the app's agent admits connections
+/// from; the supervisor reports it once the agent sockets listen.
 public struct ChildReport: Equatable, Sendable {
     /// `sentinel` is the stopped process that keeps the others' process
     /// group able to be hung up when the supervisor dies.
-    public enum Role: String, Sendable { case sentinel, agent, ssh }
+    public enum Role: String, Sendable { case sentinel, ssh }
     public let role: Role
     public let pid: Int32
 
@@ -143,40 +140,12 @@ public struct ChildReport: Equatable, Sendable {
     }
 }
 
-/// The private key on the supervisor's standard input: its length as four
-/// bytes, most significant first, then the key file, once for each of the
-/// `SupervisorOptions.keyCount` keys. The input then stays open; its end
-/// tells the supervisor the app has gone.
-public enum KeyFrame {
-    /// A route signs in to at most this many servers.
-    public static let maximumCount = 16
-
-    /// The byte the app writes after the key once ssh has signed in. ssh
-    /// needs the agent for that one signature only, so the supervisor then
-    /// ends the agent.
-    public static let ready = UInt8(ascii: "R")
-
-    /// Key files are a few kilobytes; anything far larger is refused.
-    public static let maximumLength = 1 << 20
-
-    public static func header(length: Int) -> [UInt8] {
-        precondition((1...maximumLength).contains(length))
-        return [UInt8(truncatingIfNeeded: length >> 24), UInt8(truncatingIfNeeded: length >> 16),
-                UInt8(truncatingIfNeeded: length >> 8), UInt8(truncatingIfNeeded: length)]
-    }
-
-    public static func length(header: [UInt8]) -> Int? {
-        guard header.count == 4 else { return nil }
-        let length = header.reduce(0) { $0 << 8 | Int($1) }
-        return (1...maximumLength).contains(length) ? length : nil
-    }
-}
-
 /// Exit statuses of the supervisor other than ssh's own, which it passes
 /// on when ssh ends.
 public enum SupervisorExit {
-    /// ssh-agent or ssh-add failed, or the key never arrived. Chosen
-    /// outside the statuses ssh uses: 0, 255 and a remote command's own.
+    /// An agent socket could not be bound, or a process could not start.
+    /// Chosen outside the statuses ssh uses: 0, 255 and a remote command's
+    /// own.
     public static let setupFailed: Int32 = 70
     /// The supervisor was started with arguments it does not read.
     public static let usage: Int32 = 64

@@ -24,15 +24,20 @@ struct SupervisorProcessTests {
 
         deinit { try? FileManager.default.removeItem(at: directory) }
 
-        var agentSocket: String { directory.appendingPathComponent("a").path }
+        var agentSocket: String { directory.appendingPathComponent("a0").path }
 
-        /// Starts this script, or with `ssh` the real supervisor, which runs
-        /// the real ssh-agent and the script as its ssh.
+        /// Starts this script, or with `ssh` the real supervisor, which binds
+        /// an agent socket in the script's folder and runs the script as its
+        /// ssh.
         func start(supervising ssh: Bool = false) throws -> SupervisorProcess {
             let options = SupervisorOptions(
                 sshPath: path.path, configPath: directory.appendingPathComponent("config").path, alias: "hop0",
-                agentSocketPath: agentSocket, keyLifetimeSeconds: 30, askpass: nil)
-            return try SupervisorProcess.start(ssh ? SystemSSHEngineTests.supervisor : path, options: options, log: log)
+                askpass: nil)
+            let socket = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            defer { close(socket) }
+            return try SupervisorProcess.start(
+                ssh ? SystemSSHEngineTests.supervisor : path, options: options, log: log, directory: directory.path,
+                descriptors: [socket])
         }
     }
 
@@ -85,16 +90,12 @@ struct SupervisorProcessTests {
     }
 
     /// A connect the user cancels closes the transport from a cancelled
-    /// task. The supervisor still gets its time to end ssh and the agent
-    /// and remove the agent's socket, rather than SIGKILL at once.
+    /// task. The supervisor still gets its time to end ssh and remove the
+    /// agent socket's file, rather than SIGKILL at once.
     @Test func stoppingFromACancelledTaskStillLetsTheSupervisorFinish() async throws {
         let script = try Script("exec /bin/sleep 600")
         let process = try script.start(supervising: true)
-        let key = try OpenSSHKeyFixtures.unencrypted("rsa")
-        process.send(key: SecretBytes(copying: [UInt8](key)))
-        for _ in 0..<250 where !FileManager.default.fileExists(atPath: script.agentSocket) {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        _ = try await process.waitForProcessGroup(timeout: .seconds(5))
         try #require(FileManager.default.fileExists(atPath: script.agentSocket))
 
         let stopping = Task {
@@ -106,5 +107,25 @@ struct SupervisorProcessTests {
 
         #expect(process.exitStatus == 0)
         #expect(!FileManager.default.fileExists(atPath: script.agentSocket))
+    }
+
+    /// The process group is the stopped member's, which the supervisor
+    /// reports once the agent sockets listen.
+    @Test func theProcessGroupIsTheReportedStoppedMember() async throws {
+        let script = try Script("exec /bin/sleep 600")
+        let process = try script.start(supervising: true)
+        let group = try await process.waitForProcessGroup(timeout: .seconds(5))
+        let sentinel = try #require(script.log.entries().map(\.process).first { $0.path == "/bin/sleep" })
+        #expect(group == sentinel.pid)
+        await process.stop()
+    }
+
+    @Test func aSupervisorThatExitsBeforeReportingAGroupFailsTheWait() async throws {
+        let script = try Script("exit 3")
+        let process = try script.start()
+        await #expect(throws: SupervisorProcess.Failure.self) {
+            _ = try await process.waitForProcessGroup(timeout: .seconds(5))
+        }
+        await process.stop()
     }
 }

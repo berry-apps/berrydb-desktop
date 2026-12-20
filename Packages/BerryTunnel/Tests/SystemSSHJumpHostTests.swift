@@ -44,14 +44,7 @@ struct SystemSSHJumpHostTests {
         }
     }
 
-    /// The processes `parent` started, by the call `ps` uses (libproc.h).
-    private func children(of parent: pid_t) -> [ProcessIdentity] {
-        var pids = [pid_t](repeating: 0, count: 64)
-        let count = pids.withUnsafeMutableBytes {
-            proc_listchildpids(parent, $0.baseAddress, Int32($0.count))
-        }
-        return pids.prefix(max(0, Int(count))).compactMap(ProcessIdentity.of(pid:))
-    }
+    private func children(of parent: pid_t) -> [ProcessIdentity] { childProcesses(of: parent) }
 
     @Test func theTargetIsReachedThroughTheJumpHostAndEachHostKeyIsRecorded() async throws {
         let jump = try LocalSSHServer()
@@ -72,11 +65,7 @@ struct SystemSSHJumpHostTests {
         #expect(target.connections == 2)
     }
 
-    /// Every process started under `root`, children first, by walking
-    /// `proc_listchildpids` down the tree.
-    private func descendants(of root: pid_t) -> [ProcessIdentity] {
-        children(of: root).flatMap { [$0] + descendants(of: $0.pid) }
-    }
+    private func descendants(of root: pid_t) -> [ProcessIdentity] { descendantProcesses(of: root) }
 
     private func openThrough(
         _ jumps: [LocalSSHServer], to host: LocalSSHServer, target: Int, knownHosts: KnownHostsStore,
@@ -308,7 +297,7 @@ struct SystemSSHJumpHostTests {
         let server = try LocalSSHServer()
         let processLog = log(server)
         let knownHosts = makeIsolatedKnownHosts()
-        let jumps = try (0..<KeyFrame.maximumCount).map { _ in try server.hop(knownHosts: knownHosts) }
+        let jumps = try (0..<SupervisorOptions.maximumAgentSockets).map { _ in try server.hop(knownHosts: knownHosts) }
         let error = await failure {
             _ = try await engine(processLog).connect(
                 through: jumps, to: try server.hop(knownHosts: knownHosts),

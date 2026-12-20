@@ -39,12 +39,14 @@ struct SystemSSHConfig: Equatable {
     }
 
     /// A server the route passes through before `host`, signed in to with
-    /// the agent's key whose public half is at `publicKeyPath`.
+    /// the key whose public half is at `publicKeyPath`, through the agent
+    /// at `agentSocketPath`.
     struct Jump: Equatable {
         let host: String
         let port: Int
         let username: String
         let hostKeyCheck: HostKeyCheck
+        let agentSocketPath: String
         let publicKeyPath: String
     }
 
@@ -95,6 +97,7 @@ struct SystemSSHConfig: Equatable {
     let forwardSocketPath: String
     let keepAlive: SSHKeepAlive
     let hostKeyCheck: HostKeyCheck
+    /// The agent socket of `host`, each jump host having its own.
     /// Absolute, or `./name` relative to ssh's working folder.
     let agentSocketPath: String
     let publicKeyPath: String
@@ -128,12 +131,13 @@ struct SystemSSHConfig: Equatable {
         for (index, jump) in jumps.enumerated() {
             blocks.append(try block(
                 index: index, host: jump.host, port: jump.port, username: jump.username,
-                hostKeyCheck: jump.hostKeyCheck, publicKeyPath: jump.publicKeyPath, interval: interval))
+                hostKeyCheck: jump.hostKeyCheck, agentSocketPath: jump.agentSocketPath,
+                publicKeyPath: jump.publicKeyPath, interval: interval))
         }
         let tcpForward = tcpForwardPort.map { ["  LocalForward \"127.0.0.1:\($0)\" \(target)"] } ?? []
         blocks.append(try block(
             index: jumps.count, host: host, port: port, username: username, hostKeyCheck: hostKeyCheck,
-            publicKeyPath: publicKeyPath, interval: interval
+            agentSocketPath: agentSocketPath, publicKeyPath: publicKeyPath, interval: interval
         ) + [
             "  ExitOnForwardFailure yes",
             "  StreamLocalBindUnlink yes",
@@ -146,8 +150,8 @@ struct SystemSSHConfig: Equatable {
 
     /// The `Host` block of the server at `index` of the route.
     private func block(
-        index: Int, host: String, port: Int, username: String, hostKeyCheck: HostKeyCheck, publicKeyPath: String,
-        interval: Int64
+        index: Int, host: String, port: Int, username: String, hostKeyCheck: HostKeyCheck, agentSocketPath: String,
+        publicKeyPath: String, interval: Int64
     ) throws -> [String] {
         // Every server after the first is connected to by `ssh -W` on the
         // server before it, where a zone of this Mac means nothing.
@@ -182,8 +186,8 @@ struct SystemSSHConfig: Equatable {
             "  User \(user)",
             "  HostKeyAlias \(Self.alias(index))",
         ] + proxyJump + [
-            // The key reaches ssh only through the agent; the public key
-            // tells ssh which of the agent's keys to offer.
+            // ssh signs in only through the agent the app serves for this
+            // server; the public key tells ssh which key to offer.
             "  IdentityAgent \(try Self.socket(agentSocketPath))",
             "  IdentityFile \(try Self.path(publicKeyPath))",
             "  IdentitiesOnly yes",
@@ -275,7 +279,7 @@ struct SystemSSHConfig: Equatable {
     }
 
     /// A socket path: absolute, or a single name after `./`, relative to
-    /// the working folder ssh and ssh-agent run in. `LocalForward` takes a
+    /// the working folder of ssh and the supervisor. `LocalForward` takes a
     /// value as a socket path only when it contains a `/` (`ssh -G` of
     /// OpenSSH 10.6 prints `./f` back as the listening path).
     static func socket(_ path: String) throws -> String {

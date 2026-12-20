@@ -162,8 +162,72 @@ final class CountingTarget: @unchecked Sendable {
     }
 }
 
-/// The system SSH engine end to end: the built supervisor, the real
-/// ssh-agent, ssh-add and ssh of /usr/bin, and a local sshd.
+/// The supervisor started under a shell that stands in for the app, so a
+/// test can kill the parent, with the agent served by this process on the
+/// socket the shell passes on as descriptor 3. A background command's input
+/// would be /dev/null without the explicit redirection.
+final class ShellParentedSupervisor {
+    let parent: pid_t
+    let supervisor: pid_t
+    let reports: [ChildReport]
+    let agent: SSHAgentServer
+    private let input: Int32
+
+    init(key: SSHPrivateKey, username: String, directory: String, options: SupervisorOptions) throws {
+        agent = try SSHAgentServer(hops: [SSHAgentHop(username: username, key: key, trustsHostKey: { _ in true })])
+        let quoted = ([SystemSSHEngineTests.supervisor.path] + options.arguments).map { "'\($0)'" }
+            .joined(separator: " ")
+        let stdin = try Spawn.pipe()
+        let stdout = try Spawn.pipe()
+        parent = try Spawn.start(
+            "/bin/sh", arguments: ["sh", "-c", "exec 9<&0; \(quoted) <&9 & echo \"supervisor $!\"; wait"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "TMPDIR": NSTemporaryDirectory()],
+            stdin: .descriptor(stdin.read), stdout: .descriptor(stdout.write), stderr: .inherit, newSession: false,
+            directory: directory, descriptors: agent.descriptors)
+        close(stdin.read)
+        close(stdout.write)
+        input = stdin.write
+        let output = FileHandle(fileDescriptor: stdout.read, closeOnDealloc: true)
+        var text = ""
+        var reports: [ChildReport] = []
+        for _ in 0..<500 where !reports.contains(where: { $0.role == .ssh }) {
+            let data = output.availableData
+            if data.isEmpty { break }
+            text += String(decoding: data, as: UTF8.self)
+            reports = text.split(separator: "\n").compactMap(ChildReport.init(line:))
+        }
+        self.reports = reports
+        let line = try #require(text.split(separator: "\n").first { $0.hasPrefix("supervisor ") })
+        supervisor = try #require(pid_t(line.dropFirst("supervisor ".count)))
+        let group = try #require(reports.first { $0.role == .sentinel }).pid
+        agent.start(peerCheck: try SSHAgentPeerCheck(requirement: SSHAgentPeerCheck.systemSSH, processGroup: group))
+    }
+
+    deinit {
+        agent.close()
+        close(input)
+        var ignored: Int32 = 0
+        waitpid(parent, &ignored, WNOHANG)
+    }
+}
+
+/// The processes `parent` started, by the call `ps` uses (libproc.h).
+func childProcesses(of parent: pid_t) -> [ProcessIdentity] {
+    var pids = [pid_t](repeating: 0, count: 64)
+    let count = pids.withUnsafeMutableBytes {
+        proc_listchildpids(parent, $0.baseAddress, Int32($0.count))
+    }
+    return pids.prefix(max(0, Int(count))).compactMap(ProcessIdentity.of(pid:))
+}
+
+/// Every process started under `root`, children first, by walking
+/// `proc_listchildpids` down the tree.
+func descendantProcesses(of root: pid_t) -> [ProcessIdentity] {
+    childProcesses(of: root).flatMap { [$0] + descendantProcesses(of: $0.pid) }
+}
+
+/// The system SSH engine end to end: the built supervisor, the real ssh of
+/// /usr/bin signing in through the agent of this process, and a local sshd.
 @Suite("System SSH engine against a local sshd", .serialized)
 struct SystemSSHEngineTests {
     static let supervisor = Bundle(for: LocalSSHServer.self).bundleURL.deletingLastPathComponent()
@@ -251,9 +315,11 @@ struct SystemSSHEngineTests {
 
     /// The sandbox puts the temporary folder inside the app's container,
     /// whose path grows with the account name; `sun_path` holds 104 bytes.
-    /// ssh and the agent run in the connection folder and name their
-    /// sockets relative to it, and the app connects relative to it too, so
-    /// no socket path has to fit.
+    /// ssh and the supervisor run in the connection folder and name the
+    /// sockets relative to it: ssh the forward and agent sockets, the
+    /// supervisor the agent socket it binds for the app. The app reaches
+    /// the target through a loopback port instead, so no socket path has
+    /// to fit.
     @Test func aConnectionFolderTooDeepForASocketPathStillWorks() async throws {
         let server = try LocalSSHServer()
         let base = server.directory.appendingPathComponent(String(repeating: "d", count: 120)).path
@@ -356,7 +422,7 @@ struct SystemSSHEngineTests {
         #expect(!FileManager.default.fileExists(atPath: log.fileURL.path))
     }
 
-    @Test func closingEndsTheSupervisorSSHAndTheAgent() async throws {
+    @Test func closingEndsTheSupervisorAndSSH() async throws {
         let server = try LocalSSHServer()
         let log = makeLog(server)
         let tunnel = try await SSHTunnel.open(
@@ -364,9 +430,8 @@ struct SystemSSHEngineTests {
             targetPort: server.port, engine: engine(log: log))
         let processes = log.entries().map(\.process)
         #expect(Set(processes.map { ($0.path as NSString).lastPathComponent })
-            == ["berrydb-ssh-supervisor", "sleep", "ssh-agent", "ssh"])
-        // The agent ends once ssh has signed in.
-        #expect(processes.filter { !$0.path.hasSuffix("/ssh-agent") }.allSatisfy { $0.isRunning })
+            == ["berrydb-ssh-supervisor", "sleep", "ssh"])
+        #expect(processes.allSatisfy { $0.isRunning })
 
         await tunnel.close()
         #expect(!tunnel.transport.isConnected)
@@ -374,17 +439,55 @@ struct SystemSSHEngineTests {
         #expect(log.entries().isEmpty)
     }
 
-    /// Once ssh has signed in, the agent holding the decrypted key ends;
-    /// the tunnel goes on carrying new connections without it.
-    @Test func theAgentEndsOnceTheTunnelIsReady() async throws {
+    /// The decrypted key never leaves this process: no ssh-agent or ssh-add
+    /// runs anywhere under the supervisor, and the supervisor's own
+    /// descriptors carry no key (it is given none).
+    @Test(arguments: ["rsa", "ed25519"])
+    func noSSHAgentOrSSHAddEverRuns(type: String) async throws {
         let server = try LocalSSHServer()
         let log = makeLog(server)
+        guard case .decoded(let key) = try SSHPrivateKey.prepare(
+            fileContents: try OpenSSHKeyFixtures.unencrypted(type), passphrase: nil)
+        else { throw SSHKeyError.malformed }
+        let connecting = Task {
+            try await SSHTunnel.open(
+                hop: try server.hop(credential: .privateKey(key), knownHosts: makeIsolatedKnownHosts()),
+                targetHost: "127.0.0.1", targetPort: server.port, engine: engine(log: log))
+        }
+        // Watches the tree while ssh signs in, and once it is up.
+        var seen = Set<String>()
+        while true {
+            for entry in log.entries() where entry.process.path.hasSuffix("/berrydb-ssh-supervisor") {
+                for process in descendantProcesses(of: entry.process.pid) {
+                    seen.insert((process.path as NSString).lastPathComponent)
+                }
+            }
+            if !seen.isEmpty, seen.contains("ssh") { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let tunnel = try await connecting.value
+        for entry in log.entries() where entry.process.path.hasSuffix("/berrydb-ssh-supervisor") {
+            for process in descendantProcesses(of: entry.process.pid) {
+                seen.insert((process.path as NSString).lastPathComponent)
+            }
+        }
+        #expect(seen.isSubset(of: ["sleep", "ssh"]), "\(seen)")
+        #expect(try await readGreeting(port: tunnel.localPort).hasPrefix("SSH-2.0-OpenSSH"))
+        await tunnel.close()
+    }
+
+    /// Once ssh has signed in, the agent stops serving: its socket is gone
+    /// and nothing can connect to it. The tunnel goes on carrying new
+    /// connections without it.
+    @Test func theAgentStopsServingOnceTheTunnelIsReady() async throws {
+        let server = try LocalSSHServer()
+        let base = server.directory.path
         let tunnel = try await SSHTunnel.open(
             hop: try server.hop(knownHosts: makeIsolatedKnownHosts()), targetHost: "127.0.0.1",
-            targetPort: server.port, engine: engine(log: log))
-        let agent = try #require(log.entries().map(\.process).first { $0.path.hasSuffix("/ssh-agent") })
-        for _ in 0..<250 where agent.isRunning { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(!agent.isRunning)
+            targetPort: server.port, engine: engine(log: makeLog(server), socketBase: base))
+        let folders = try FileManager.default.contentsOfDirectory(atPath: base).filter { $0.hasPrefix("bs-") }
+        let folder = try #require(folders.first)
+        #expect(!FileManager.default.fileExists(atPath: SystemSSHFiles(directory: base + "/" + folder).agentSocket(at: 0)))
 
         for _ in 0..<2 {
             #expect(try await readGreeting(port: tunnel.localPort).hasPrefix("SSH-2.0-OpenSSH"))
@@ -410,53 +513,31 @@ struct SystemSSHEngineTests {
         let config = SystemSSHConfig(
             host: hop.host, port: hop.port, username: hop.username,
             target: SSHForwardTarget(host: "127.0.0.1", port: server.port), forwardSocketPath: files.forwardSocket,
-            keepAlive: .standard, hostKeyCheck: .firstUse, agentSocketPath: files.agentSocket,
+            keepAlive: .standard, hostKeyCheck: .firstUse, agentSocketPath: SupervisorOptions.agentSocketName(0),
             publicKeyPath: files.publicKey(at: 0), knownHostsPath: files.knownHosts)
         try files.write(config.render(), to: files.config)
         try files.write("", to: files.knownHosts)
         try files.write("ssh-rsa \(Data(key.publicKeyBlob).base64EncodedString())\n", to: files.publicKey(at: 0))
         let options = SupervisorOptions(
-            configPath: files.config, alias: SystemSSHConfig.alias(0), agentSocketPath: files.agentSocket,
-            keyLifetimeSeconds: 120, askpass: .init(hosts: [AskpassHost(alias: "hop0")], reportDirectory: directory))
+            configPath: files.config, alias: SystemSSHConfig.alias(0),
+            askpass: .init(hosts: [AskpassHost(alias: "hop0")], reportDirectory: directory))
 
-        let quoted = ([Self.supervisor.path] + options.arguments).map { "'\($0)'" }.joined(separator: " ")
-        let parent = Process()
-        parent.executableURL = URL(fileURLWithPath: "/bin/sh")
-        // A background command's input would be /dev/null without the
-        // explicit redirection.
-        parent.arguments = ["-c", "exec 3<&0; \(quoted) <&3 & echo \"supervisor $!\"; wait"]
-        parent.environment = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "TMPDIR": NSTemporaryDirectory()]
-        let input = Pipe()
-        let output = Pipe()
-        parent.standardInput = input
-        parent.standardOutput = output
-        try parent.run()
-        let frame = OpenSSHKeyEncoding.privateKeyPEM(key).withUnsafeBytes { Data($0) }
-        input.fileHandleForWriting.write(Data(KeyFrame.header(length: frame.count)) + frame)
-
-        var text = ""
-        var reports: [ChildReport] = []
-        for _ in 0..<500 where !reports.contains(where: { $0.role == .ssh }) {
-            text += String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
-            reports = text.split(separator: "\n").compactMap(ChildReport.init(line:))
-        }
-        let line = try #require(text.split(separator: "\n").first { $0.hasPrefix("supervisor ") })
-        let supervisor = try #require(pid_t(line.dropFirst("supervisor ".count)))
-        let processes = try reports.map { report in try #require(ProcessIdentity.of(pid: report.pid)) }
-        #expect(Set(processes.map { ($0.path as NSString).lastPathComponent }) == ["sleep", "ssh-agent", "ssh"])
+        let started = try ShellParentedSupervisor(
+            key: key, username: hop.username, directory: directory, options: options)
+        let processes = try started.reports.map { report in try #require(ProcessIdentity.of(pid: report.pid)) }
+        #expect(Set(processes.map { ($0.path as NSString).lastPathComponent }) == ["sleep", "ssh"])
         for _ in 0..<500 where !FileManager.default.fileExists(atPath: files.forwardSocket) {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(FileManager.default.fileExists(atPath: files.forwardSocket), "ssh never listened")
+        started.agent.close()
 
-        kill(supervisor, SIGKILL)
-        kill(parent.processIdentifier, SIGKILL)
+        kill(started.supervisor, SIGKILL)
+        kill(started.parent, SIGKILL)
         for _ in 0..<250 where processes.contains { $0.isRunning } {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(!processes.contains { $0.isRunning })
-        #expect(!FileManager.default.fileExists(atPath: files.agentSocket))
-        try input.fileHandleForWriting.close()
     }
 
     /// The supervisor killed outright cannot end its children; the kernel
@@ -470,7 +551,7 @@ struct SystemSSHEngineTests {
             targetPort: server.port, engine: engine(log: log))
         let processes = log.entries().map(\.process)
         #expect(Set(processes.map { ($0.path as NSString).lastPathComponent })
-            == ["berrydb-ssh-supervisor", "sleep", "ssh-agent", "ssh"])
+            == ["berrydb-ssh-supervisor", "sleep", "ssh"])
         let supervisor = try #require(processes.first { $0.path.hasSuffix("/berrydb-ssh-supervisor") })
         let ended = DisconnectSignal()
         tunnel.transport.onDisconnect { ended.fire() }

@@ -693,3 +693,65 @@ struct SSHAgentServerTests {
         server.close()
     }
 }
+
+// MARK: - Host key trust of the system SSH engine
+
+/// The host key decision the agent applies for each server, the same one
+/// ssh is configured to make for it.
+@Suite("System ssh agent host key trust")
+struct SystemSSHAgentTrustTests {
+    final class Folder {
+        let files: SystemSSHFiles
+        init() throws {
+            files = SystemSSHFiles(directory: try SSHTunnel.makeSocketDirectory(prefix: "bt-trust-"))
+        }
+        deinit { try? FileManager.default.removeItem(atPath: files.directory) }
+    }
+
+    private static func key(_ byte: UInt8) -> SSHHostPublicKey {
+        SSHHostPublicKey(wireBlob: Data(string("ssh-ed25519") + SSHWire.string([UInt8](repeating: byte, count: 32))))!
+    }
+
+    private func hop(_ store: KnownHostsStore) throws -> SSHHop {
+        SSHHop(host: "10.0.0.9", port: 2222, username: "berry", credential: .privateKey(try decodedKey("ed25519")),
+               knownHosts: store)
+    }
+
+    @Test func aPinnedKeyTrustsThatKeyAlone() throws {
+        let folder = try Folder()
+        let hop = try hop(makeIsolatedKnownHosts())
+        #expect(SystemSSHEngine.trusts(Self.key(1), check: .pinnedKey(Self.key(1)), hop: hop, index: 0, files: folder.files))
+        #expect(!SystemSSHEngine.trusts(Self.key(2), check: .pinnedKey(Self.key(1)), hop: hop, index: 0, files: folder.files))
+    }
+
+    @Test func aPinnedFingerprintTrustsAKeyWithThatFingerprint() throws {
+        let folder = try Folder()
+        let hop = try hop(makeIsolatedKnownHosts())
+        let check = SystemSSHConfig.HostKeyCheck.pinnedFingerprint(Self.key(1).fingerprint)
+        #expect(SystemSSHEngine.trusts(Self.key(1), check: check, hop: hop, index: 0, files: folder.files))
+        #expect(!SystemSSHEngine.trusts(Self.key(2), check: check, hop: hop, index: 0, files: folder.files))
+    }
+
+    /// On first use the agent signs only for the key ssh accepted and wrote
+    /// under the server's alias, and for nothing before ssh has written one.
+    @Test func aFirstUseTrustsTheKeySSHRecordedForThatServer() throws {
+        let folder = try Folder()
+        let hop = try hop(makeIsolatedKnownHosts())
+        #expect(!SystemSSHEngine.trusts(Self.key(1), check: .firstUse, hop: hop, index: 1, files: folder.files))
+        try folder.files.write(
+            "hop0 \(Self.key(2).openSSHString)\nhop1 \(Self.key(1).openSSHString)\n", to: folder.files.knownHosts)
+        #expect(SystemSSHEngine.trusts(Self.key(1), check: .firstUse, hop: hop, index: 1, files: folder.files))
+        #expect(!SystemSSHEngine.trusts(Self.key(2), check: .firstUse, hop: hop, index: 1, files: folder.files))
+    }
+
+    /// A pin another connection recorded while ssh was signing in decides.
+    @Test func aFirstUseDefersToAPinRecordedMeanwhile() throws {
+        let folder = try Folder()
+        let store = makeIsolatedKnownHosts()
+        let hop = try hop(store)
+        try folder.files.write("hop0 \(Self.key(1).openSSHString)\n", to: folder.files.knownHosts)
+        _ = store.evaluate(host: hop.host, port: hop.port, key: Self.key(2))
+        #expect(!SystemSSHEngine.trusts(Self.key(1), check: .firstUse, hop: hop, index: 0, files: folder.files))
+        #expect(SystemSSHEngine.trusts(Self.key(2), check: .firstUse, hop: hop, index: 0, files: folder.files))
+    }
+}

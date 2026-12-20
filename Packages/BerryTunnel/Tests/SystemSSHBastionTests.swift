@@ -117,8 +117,8 @@ struct SystemSSHRSABastionTests {
 
     /// The app killed outright while ssh holds a live connection: the
     /// supervisor, started here under a shell that stands in for the app,
-    /// sees its parent exit and ends ssh and the agent.
-    @Test func theParentBeingKilledEndsSSHAndTheAgent() async throws {
+    /// sees its parent exit, ends ssh and removes the agent socket's file.
+    @Test func theParentBeingKilledEndsSSH() async throws {
         let server = TestServer.sshRSAHost!
         let hop = try await SSHTunnel.hop(
             for: SSHKeyFixtures.config(server, key: .plain("OpenSSHKeys/rsa/unencrypted")),
@@ -133,54 +133,30 @@ struct SystemSSHRSABastionTests {
         let config = SystemSSHConfig(
             host: hop.host, port: hop.port, username: hop.username,
             target: SSHForwardTarget(host: "ssh-rsa-host", port: 2222), forwardSocketPath: files.forwardSocket,
-            keepAlive: .standard, hostKeyCheck: .firstUse, agentSocketPath: files.agentSocket,
+            keepAlive: .standard, hostKeyCheck: .firstUse, agentSocketPath: SupervisorOptions.agentSocketName(0),
             publicKeyPath: files.publicKey(at: 0), knownHostsPath: files.knownHosts)
         try files.write(config.render(), to: files.config)
         try files.write("", to: files.knownHosts)
         try files.write("ssh-rsa \(Data(key.publicKeyBlob).base64EncodedString())\n", to: files.publicKey(at: 0))
         let options = SupervisorOptions(
-            configPath: files.config, alias: SystemSSHConfig.alias(0), agentSocketPath: files.agentSocket,
-            keyLifetimeSeconds: 120, askpass: .init(hosts: [AskpassHost(alias: "hop0")], reportDirectory: directory))
+            configPath: files.config, alias: SystemSSHConfig.alias(0),
+            askpass: .init(hosts: [AskpassHost(alias: "hop0")], reportDirectory: directory))
 
-        let quoted = ([SystemSSHEngineTests.supervisor.path] + options.arguments).map { "'\($0)'" }
-            .joined(separator: " ")
-        let parent = Process()
-        parent.executableURL = URL(fileURLWithPath: "/bin/sh")
-        // A background command's input would be /dev/null without the
-        // explicit redirection.
-        parent.arguments = ["-c", "exec 3<&0; \(quoted) <&3 & wait"]
-        parent.environment = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "TMPDIR": NSTemporaryDirectory()]
-        let input = Pipe()
-        let output = Pipe()
-        parent.standardInput = input
-        parent.standardOutput = output
-        try parent.run()
-        let frame = OpenSSHKeyEncoding.privateKeyPEM(key).withUnsafeBytes { Data($0) }
-        input.fileHandleForWriting.write(Data(KeyFrame.header(length: frame.count)) + frame)
-
-        var reports: [ChildReport] = []
-        var text = ""
-        // The supervisor reports its stopped group member, the agent and
-        // then ssh.
-        for _ in 0..<500 where !reports.contains(where: { $0.role == .ssh }) {
-            text += String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
-            reports = text.split(separator: "\n").compactMap(ChildReport.init(line:))
-        }
-        let ssh = try #require(reports.first { $0.role == .ssh }.flatMap { ProcessIdentity.of(pid: $0.pid) })
-        let agent = try #require(reports.first { $0.role == .agent }.flatMap { ProcessIdentity.of(pid: $0.pid) })
+        let started = try ShellParentedSupervisor(
+            key: key, username: hop.username, directory: directory, options: options)
+        let ssh = try #require(started.reports.first { $0.role == .ssh }.flatMap { ProcessIdentity.of(pid: $0.pid) })
         for _ in 0..<500 where !FileManager.default.fileExists(atPath: files.forwardSocket) {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(FileManager.default.fileExists(atPath: files.forwardSocket), "ssh never listened")
-        #expect(ssh.isRunning && agent.isRunning)
+        #expect(ssh.isRunning)
 
-        kill(parent.processIdentifier, SIGKILL)
-        for _ in 0..<500 where ssh.isRunning || agent.isRunning {
+        kill(started.parent, SIGKILL)
+        for _ in 0..<500 where ssh.isRunning || FileManager.default.fileExists(atPath: files.agentSocket(at: 0)) {
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(!ssh.isRunning && !agent.isRunning)
-        #expect(!FileManager.default.fileExists(atPath: files.agentSocket))
-        try input.fileHandleForWriting.close()
+        #expect(!ssh.isRunning)
+        #expect(!FileManager.default.fileExists(atPath: files.agentSocket(at: 0)))
     }
 }
 

@@ -39,10 +39,10 @@ struct ProcessIdentity: Hashable, Sendable {
 /// The processes this app started for tunnels on the system SSH engine,
 /// kept in a file so that a later launch can end any the app could not.
 ///
-/// The supervisor ends ssh and ssh-agent when the app exits however it
-/// exits. When the supervisor itself is killed with SIGKILL, alone or with
-/// the app, the kernel hangs up their process group, which the
-/// supervisor's exit orphans (`startSentinel` in the supervisor); that is
+/// The supervisor ends ssh when the app exits however it exits. When the
+/// supervisor itself is killed with SIGKILL, alone or with the app, the
+/// kernel hangs up ssh's process group, which the supervisor's exit
+/// orphans (`startSentinel` in the supervisor); that is
 /// what ends them in the shipped app. This log is a second line where it
 /// can act: in the App Sandbox it cannot, since kill(2) on a process an
 /// earlier run started returns EPERM there (observed on macOS 27.3 with a
@@ -88,8 +88,8 @@ struct SystemSSHProcessLog: Sendable {
     }
 
     /// Ends the recorded processes of every app run that has ended and
-    /// forgets all of that run's entries. SIGTERM first, which ssh and
-    /// ssh-agent handle by closing their connections and sockets; whatever
+    /// forgets all of that run's entries. SIGTERM first, which ssh handles
+    /// by closing its connections and sockets; whatever
     /// is still running after a second is killed. Returns the processes
     /// that were signalled.
     @discardableResult

@@ -32,11 +32,12 @@ public enum Spawn {
     /// them itself. `directory`, when given, is the child's working
     /// folder, which the programs it starts inherit. `processGroup`, when
     /// given, is the process group the child joins, 0 for a new group of
-    /// its own.
+    /// its own. `descriptors` become the child's descriptors 3, 4 and on,
+    /// in order.
     public static func start(
         _ path: String, arguments: [String], environment: [String: String],
         stdin: Stream, stdout: Stream, stderr: Stream, newSession: Bool, directory: String? = nil,
-        processGroup: pid_t? = nil
+        processGroup: pid_t? = nil, descriptors: [Int32] = []
     ) throws -> pid_t {
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
@@ -56,6 +57,19 @@ public enum Spawn {
             case .descriptor(let descriptor):
                 posix_spawn_file_actions_adddup2(&actions, descriptor, number)
             }
+        }
+        // A descriptor of the caller may already have the number another
+        // is to get in the child, so each goes first to a number above all
+        // of them and the targets, then to its target. File actions run in
+        // order, and the temporary copies are closed, since
+        // `POSIX_SPAWN_CLOEXEC_DEFAULT` keeps whatever a file action opened.
+        let firstTemporary = max(descriptors.max() ?? 0, Int32(2 + descriptors.count)) + 1
+        for (index, descriptor) in descriptors.enumerated() {
+            posix_spawn_file_actions_adddup2(&actions, descriptor, firstTemporary + Int32(index))
+        }
+        for index in descriptors.indices {
+            posix_spawn_file_actions_adddup2(&actions, firstTemporary + Int32(index), 3 + Int32(index))
+            posix_spawn_file_actions_addclose(&actions, firstTemporary + Int32(index))
         }
         // Signals the caller ignores would stay ignored across exec
         // (execve(2)), so the child gets every signal back at its default

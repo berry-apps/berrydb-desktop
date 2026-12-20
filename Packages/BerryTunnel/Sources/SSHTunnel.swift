@@ -159,7 +159,7 @@ public final class SSHTunnel: Sendable {
         )
     }
 
-    /// Ends the ssh, ssh-agent and supervisor processes an earlier run of
+    /// Ends the ssh and supervisor processes an earlier run of
     /// the app started and could not end (`SystemSSHProcessLog`), where
     /// this run may signal them: not in the App Sandbox. Called once at
     /// launch; it can block for a second while processes exit.
@@ -256,8 +256,8 @@ public final class SSHTunnel: Sendable {
 
     /// Reads and decodes a private key file (OpenSSH format, or PKCS#1, SEC1
     /// or PKCS#8 PEM) entirely in this process, so the passphrase never
-    /// leaves it. Only the system SSH engine passes the decoded key on, to
-    /// ssh-agent through a pipe. The file is read and parsed in one
+    /// leaves it. The decoded key does not leave it either: both engines
+    /// sign in this process. The file is read and parsed in one
     /// job on `pool`, and an OpenSSH key's bcrypt KDF runs in another
     /// (`KeyDecodingPool` says why), so a key that needs no KDF never waits
     /// for one and is never refused. `progress` hears `.unlockingKey`

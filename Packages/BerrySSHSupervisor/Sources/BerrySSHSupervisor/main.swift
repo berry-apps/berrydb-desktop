@@ -4,14 +4,14 @@ import Darwin
 // The helper BerryTunnel starts for a tunnel on the system SSH engine. Two
 // roles share the executable:
 //
-// - `supervise`: started by the app. It runs ssh-agent, loads the keys the
-//   app sends on standard input into it with ssh-add, runs ssh, ends the
-//   agent when the app reports ssh signed in, and ends what is left when
-//   the app goes away. ssh's standard error is this process's, which the
-//   app reads. Through jump hosts, ssh starts one more ssh for each of them
-//   (`ProxyJump`) by the bare name `ssh`, which the PATH set below resolves
-//   to /usr/bin/ssh. Each inherits ssh's environment, working folder,
-//   standard error and process group.
+// - `supervise`: started by the app. It binds the agent sockets the app
+//   passes it, runs ssh, and ends ssh when the app goes away. ssh signs in
+//   through the agent the app serves on those sockets, so no key ever
+//   reaches this process. ssh's standard error is this process's, which
+//   the app reads. Through jump hosts, ssh starts one more ssh for each of
+//   them (`ProxyJump`) by the bare name `ssh`, which the PATH set below
+//   resolves to /usr/bin/ssh. Each inherits ssh's environment, working
+//   folder, standard error and process group.
 // - the askpass program: started by ssh, with the prompt as its only
 //   argument and `BERRYDB_SSH_ROLE=askpass` in the environment the
 //   supervisor gave ssh.
@@ -71,19 +71,15 @@ private func runAskpass(environment: [String: String]) -> Never {
 /// The processes the supervisor started and has not reaped.
 private struct Children {
     var sentinel: pid_t?
-    var agent: pid_t?
-    var sshAdd: pid_t?
     var ssh: pid_t?
 
     /// Every child but the sentinel, which `finish` ends last.
-    var all: [pid_t] { [ssh, sshAdd, agent].compactMap { $0 } }
+    var all: [pid_t] { [ssh].compactMap { $0 } }
 }
 
 private enum Event {
     case parentGone
     case exited(pid_t, status: Int32)
-    /// The app wrote `KeyFrame.ready`: ssh has signed in.
-    case ready
     case timeout
 }
 
@@ -93,14 +89,16 @@ private final class Supervisor {
     let queue: Int32
     var children = Children()
     var environment: [String: String]
+    /// The agent sockets this process bound, removed again by `finish`.
+    var boundSockets: [String] = []
 
     init(options: SupervisorOptions, environment: [String: String]) {
         self.options = options
         self.parent = getppid()
         self.queue = kqueue()
-        // ssh, ssh-agent and ssh-add get the variables they need and none
-        // of the app's: a clean PATH, a shell, and the home and temporary
-        // folders of the sandbox container the app passed on.
+        // ssh gets the variables it needs and none of the app's: a clean
+        // PATH, a shell, and the home and temporary folders of the sandbox
+        // container the app passed on.
         var clean = ["PATH": "/usr/bin:/bin", "SHELL": "/bin/sh"]
         for key in ["HOME", "TMPDIR"] { clean[key] = environment[key] }
         self.environment = clean
@@ -118,25 +116,12 @@ private final class Supervisor {
             _ = kevent(queue, &change, 1, nil, 0, nil)
         }
         guard watchExit(of: parent) else { exit(0) }
-
-        var keys: [UnsafeMutableRawBufferPointer] = []
-        for _ in 0..<options.keyCount {
-            guard let key = readKey() else {
-                keys.forEach(wipe)
-                complain("the private key did not arrive")
-                exit(SupervisorExit.setupFailed)
-            }
-            keys.append(key)
-        }
         var standardInput = kevent(
             ident: 0, filter: Int16(EVFILT_READ), flags: UInt16(EV_ADD), fflags: 0, data: 0, udata: nil)
         _ = kevent(queue, &standardInput, 1, nil, 0, nil)
 
+        bindAgentSockets()
         startSentinel()
-        startAgent()
-        for (index, key) in keys.enumerated() {
-            loadKey(key, remaining: Array(keys[(index + 1)...]))
-        }
         startSSH()
 
         while true {
@@ -149,88 +134,62 @@ private final class Supervisor {
                     children.ssh = nil
                     finish(status: exitStatus(status))
                 }
-                if pid == children.agent {
-                    children.agent = nil
-                    complain("ssh-agent ended")
-                    finish(status: SupervisorExit.setupFailed)
-                }
-            case .ready:
-                endAgent()
             case .timeout:
                 continue
             }
         }
     }
 
-    /// Ends the agent once ssh has signed in. ssh asks it for one signature
-    /// at sign-in and never again on the same connection (`ForwardAgent
-    /// no`; `pubkey_cleanup()` in sshconnect2.c of OpenSSH closes its
-    /// connection to the agent after authentication), and while the agent
-    /// runs, any process of this user that reaches its socket can get
-    /// signatures from the key: ssh-agent checks only the peer's user ID.
-    /// From here on the agent's exit is no longer an error.
-    func endAgent() {
-        guard let agent = children.agent else { return }
-        children.agent = nil
-        kill(agent, SIGTERM)
-        var status: Int32 = 0
-        var reaped = false
-        for _ in 0..<100 {
-            if waitpid(agent, &status, WNOHANG) == agent {
-                reaped = true
-                break
+    /// Binds descriptors 3 and on, the unbound sockets the app created and
+    /// passed, at their names in this process's working folder, the
+    /// connection folder, and listens on each. The names are relative, so
+    /// they fit in `sun_path` however deep the folder is, which the app,
+    /// whose threads share one working folder it cannot change, could not
+    /// bind itself. Each socket is shared with the app, which accepts on
+    /// it; this process closes its copy, so only the app serves it. The
+    /// file is created with mode 0600 (umask 0177 around `bind`), so only
+    /// this user can connect, and the app checks each peer besides.
+    func bindAgentSockets() {
+        let previous = umask(0o177)
+        defer { umask(previous) }
+        for index in 0..<options.agentSockets {
+            let descriptor = Int32(3 + index)
+            let name = SupervisorOptions.agentSocketName(index)
+            var status = stat()
+            var type: Int32 = 0
+            var typeLength = socklen_t(MemoryLayout<Int32>.size)
+            guard fstat(descriptor, &status) == 0, status.st_mode & S_IFMT == S_IFSOCK,
+                  getsockopt(descriptor, SOL_SOCKET, SO_TYPE, &type, &typeLength) == 0, type == SOCK_STREAM
+            else {
+                complain("descriptor \(descriptor) is not the agent socket")
+                finish(status: SupervisorExit.setupFailed)
             }
-            usleep(20_000)
-        }
-        if !reaped {
-            kill(agent, SIGKILL)
-            waitpid(agent, &status, 0)
-        }
-        unlink(options.agentSocketPath)
-    }
-
-    /// Reads the key frame. The bytes live in memory this function
-    /// allocates, so `loadKey` can overwrite them once ssh-add has them.
-    func readKey() -> UnsafeMutableRawBufferPointer? {
-        let header = UnsafeMutableRawBufferPointer.allocate(byteCount: 4, alignment: 1)
-        defer { header.deallocate() }
-        guard readExactly(header), let length = KeyFrame.length(header: Array(header)) else { return nil }
-        let key = UnsafeMutableRawBufferPointer.allocate(byteCount: length, alignment: 1)
-        guard readExactly(key) else {
-            wipe(key)
-            return nil
-        }
-        return key
-    }
-
-    func readExactly(_ buffer: UnsafeMutableRawBufferPointer) -> Bool {
-        var offset = 0
-        while offset < buffer.count {
-            let count = read(0, buffer.baseAddress! + offset, buffer.count - offset)
-            if count > 0 {
-                offset += count
-            } else if count < 0 && errno == EINTR {
-                continue
-            } else {
-                return false
+            var address = sockaddr_un()
+            address.sun_family = sa_family_t(AF_UNIX)
+            withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: Array(name.utf8)) }
+            let bound = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
             }
+            guard bound == 0 else {
+                complain("could not bind the agent socket: \(String(cString: strerror(errno)))")
+                finish(status: SupervisorExit.setupFailed)
+            }
+            boundSockets.append(name)
+            guard listen(descriptor, 4) == 0 else {
+                complain("could not listen on the agent socket: \(String(cString: strerror(errno)))")
+                finish(status: SupervisorExit.setupFailed)
+            }
+            close(descriptor)
         }
-        return true
     }
 
-    func wipe(_ buffer: UnsafeMutableRawBufferPointer) {
-        _ = memset_s(buffer.baseAddress!, buffer.count, 0, buffer.count)
-        buffer.deallocate()
-    }
-
-    func start(
-        _ path: String, _ arguments: [String], environment: [String: String], stdin: Spawn.Stream,
-        stderr: Spawn.Stream = .inherit
-    ) -> pid_t {
+    func start(_ path: String, _ arguments: [String], environment: [String: String], stdin: Spawn.Stream) -> pid_t {
         do {
             let pid = try Spawn.start(
                 path, arguments: arguments, environment: environment, stdin: stdin, stdout: .devNull,
-                stderr: stderr, newSession: false, processGroup: children.sentinel ?? 0)
+                stderr: .inherit, newSession: false, processGroup: children.sentinel ?? 0)
             _ = watchExit(of: pid)
             return pid
         } catch {
@@ -239,8 +198,8 @@ private final class Supervisor {
         }
     }
 
-    /// A stopped process that leads the process group ssh, ssh-agent and
-    /// ssh-add run in.
+    /// A stopped process that leads the process group ssh runs in, with
+    /// the ssh it starts for each jump host.
     ///
     /// Nothing else ends them when this supervisor is killed with SIGKILL,
     /// alone or together with the app, and in the App Sandbox a later
@@ -250,12 +209,15 @@ private final class Supervisor {
     /// and then SIGCONT (POSIX `_exit()`, "Consequences of Process
     /// Termination"; `orphanpg()` in XNU). The group is orphaned when this
     /// supervisor, the parent of its members, goes, as launchd, which
-    /// inherits them, is in another session. ssh and ssh-agent end on
-    /// SIGHUP. Observed on macOS 27.3 with a sandboxed, ad-hoc signed probe:
-    /// the group's processes ended when their parent was killed, and kept
-    /// running without the stopped member. A controlling terminal, whose
-    /// loss would also send SIGHUP, is not available there: TIOCSCTTY
-    /// returns EPERM in the sandbox.
+    /// inherits them, is in another session. ssh ends on SIGHUP. Observed
+    /// on macOS 27.3 with a sandboxed, ad-hoc signed probe: the group's
+    /// processes ended when their parent was killed, and kept running
+    /// without the stopped member. A controlling terminal, whose loss would
+    /// also send SIGHUP, is not available there: TIOCSCTTY returns EPERM in
+    /// the sandbox.
+    ///
+    /// Its report also tells the app that the agent sockets listen, and
+    /// which process group to admit agent connections from.
     func startSentinel() {
         do {
             let pid = try Spawn.start(
@@ -278,77 +240,12 @@ private final class Supervisor {
         }
     }
 
-    /// Without the stopped member nothing would end ssh and the agent
-    /// should this supervisor be killed, so the tunnel ends instead.
+    /// Without the stopped member nothing would end ssh should this
+    /// supervisor be killed, so the tunnel ends instead.
     func sentinelEnded() -> Never {
         children.sentinel = nil
         complain("the process group's stopped member ended")
         finish(status: SupervisorExit.setupFailed)
-    }
-
-    /// ssh-agent in the foreground (`-D`), so it stays this process's
-    /// child. Its socket is in the app's container; ssh-agent removes it
-    /// when it ends on a signal, and `finish` removes it in any case. Its
-    /// standard error is dropped: the last line the app reads from a failed
-    /// connect must be ssh's, not the agent's "exiting on signal 15" as
-    /// `finish` stops it, and an agent that cannot start is reported below.
-    func startAgent() {
-        unlink(options.agentSocketPath)
-        let pid = start(
-            options.sshAgentPath, ["ssh-agent", "-D", "-a", options.agentSocketPath], environment: environment,
-            stdin: .devNull, stderr: .devNull)
-        children.agent = pid
-        report(.init(role: .agent, pid: pid))
-
-        // The socket exists once ssh-agent listens on it.
-        for _ in 0..<500 {
-            var status = stat()
-            if lstat(options.agentSocketPath, &status) == 0, status.st_mode & S_IFMT == S_IFSOCK { return }
-            handleWhileStarting(nextEvent(timeout: 0.02))
-        }
-        complain("ssh-agent did not open \(options.agentSocketPath)")
-        finish(status: SupervisorExit.setupFailed)
-    }
-
-    /// ssh-add reads the key from a pipe (`ssh-add -`), never from a file;
-    /// the key's own buffer is overwritten as soon as the pipe has it.
-    /// `remaining` are the keys still to load, overwritten too should this
-    /// one fail and end the supervisor.
-    func loadKey(_ key: UnsafeMutableRawBufferPointer, remaining: [UnsafeMutableRawBufferPointer]) {
-        let pipe: (read: Int32, write: Int32)
-        do {
-            pipe = try Spawn.pipe()
-        } catch {
-            wipe(key)
-            remaining.forEach(wipe)
-            complain("\(error)")
-            finish(status: SupervisorExit.setupFailed)
-        }
-        var environment = environment
-        environment["SSH_AUTH_SOCK"] = options.agentSocketPath
-        let pid = start(
-            options.sshAddPath, ["ssh-add", "-q", "-t", String(options.keyLifetimeSeconds), "-"],
-            environment: environment, stdin: .descriptor(pipe.read))
-        children.sshAdd = pid
-        close(pipe.read)
-        let written = writeAll(pipe.write, UnsafeRawBufferPointer(key))
-        wipe(key)
-        close(pipe.write)
-        if !written { complain("could not pass the key to ssh-add") }
-
-        while children.sshAdd != nil {
-            switch nextEvent(timeout: nil) {
-            case .exited(let exited, let status) where exited == pid:
-                children.sshAdd = nil
-                guard written, status == 0 else {
-                    remaining.forEach(wipe)
-                    complain("ssh-add could not load the key")
-                    finish(status: SupervisorExit.setupFailed)
-                }
-            case let event:
-                handleWhileStarting(event)
-            }
-        }
     }
 
     func startSSH() {
@@ -365,24 +262,6 @@ private final class Supervisor {
             stdin: .devNull)
         children.ssh = pid
         report(.init(role: .ssh, pid: pid))
-    }
-
-    func handleWhileStarting(_ event: Event) {
-        switch event {
-        case .parentGone:
-            finish(status: 0)
-        case .exited(let pid, _):
-            if pid == children.sentinel { sentinelEnded() }
-            if pid == children.agent {
-                children.agent = nil
-                complain("ssh-agent ended")
-                finish(status: SupervisorExit.setupFailed)
-            }
-        case .ready, .timeout:
-            // The app writes the ready byte only after ssh has signed in,
-            // which is after this setup.
-            break
-        }
     }
 
     func report(_ child: ChildReport) {
@@ -415,10 +294,11 @@ private final class Supervisor {
         case EVFILT_SIGNAL:
             return .parentGone
         case EVFILT_READ:
+            // The app writes nothing; its input ending means it has gone.
             if event.flags & UInt16(EV_EOF) != 0 && event.data == 0 { return .parentGone }
             var received = [UInt8](repeating: 0, count: 256)
-            let count = read(0, &received, received.count)
-            return count > 0 && received[..<count].contains(KeyFrame.ready) ? .ready : .timeout
+            _ = read(0, &received, received.count)
+            return .timeout
         case EVFILT_PROC:
             let pid = pid_t(event.ident)
             if pid == parent { return .parentGone }
@@ -430,11 +310,12 @@ private final class Supervisor {
         }
     }
 
-    /// Ends every child, ssh first, then exits with `status`. A child that
-    /// has not ended two seconds after SIGTERM is killed. The sentinel goes
-    /// last, so the others can still be hung up should this process be
-    /// killed meanwhile, and with SIGKILL: being stopped, it would not act
-    /// on SIGTERM.
+    /// Ends ssh, then exits with `status`. An ssh that has not ended two
+    /// seconds after SIGTERM is killed. The sentinel goes last, so the
+    /// others can still be hung up should this process be killed
+    /// meanwhile, and with SIGKILL: being stopped, it would not act on
+    /// SIGTERM. The agent sockets' files go too; the app has stopped
+    /// serving them by then or is about to.
     func finish(status: Int32) -> Never {
         for pid in children.all { kill(pid, SIGTERM) }
         var deadline = 100
@@ -458,14 +339,12 @@ private final class Supervisor {
             waitpid(sentinel, &ignored, 0)
             children.sentinel = nil
         }
-        unlink(options.agentSocketPath)
+        for name in boundSockets { unlink(name) }
         exit(status)
     }
 
     func forget(_ pid: pid_t) {
         if children.ssh == pid { children.ssh = nil }
-        if children.sshAdd == pid { children.sshAdd = nil }
-        if children.agent == pid { children.agent = nil }
     }
 
     /// ssh's exit status, or 128 plus the signal that ended it, as a shell

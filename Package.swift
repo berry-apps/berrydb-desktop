@@ -308,9 +308,9 @@ let package = Package(
 
         // MARK: ssh supervisor — runs /usr/bin/ssh for the system SSH engine
         // The helper the app starts for each tunnel on the system engine:
-        // it runs ssh-agent, ssh-add and ssh, answers ssh's host key
-        // question as its askpass program, and ends them all when the app
-        // goes away. It runs in the app's sandbox (the inherit
+        // it binds the agent sockets the app serves, runs ssh, answers
+        // ssh's host key question as its askpass program, and ends ssh
+        // when the app goes away. It runs in the app's sandbox (the inherit
         // entitlement), so it links nothing but the system libraries and
         // this core, which BerryTunnel shares for the parts both sides of
         // the pipe between them must agree on.

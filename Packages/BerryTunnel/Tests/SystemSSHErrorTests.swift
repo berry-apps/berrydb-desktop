@@ -88,8 +88,8 @@ struct SystemSSHErrorTests {
     @Test func otherwiseTheLastLineIsTheReason() {
         #expect(map("berry@127.0.0.1: Permission denied (publickey).\n").detailText
             == "SSH: berry@127.0.0.1: Permission denied (publickey).")
-        #expect(map("Error loading key \"(stdin)\": invalid format\nberrydb-ssh-supervisor: ssh-add could not load the key\n",
-                    status: 70 << 8).detailText == "SSH: ssh-add could not load the key")
+        #expect(map("berrydb-ssh-supervisor: could not bind the agent socket: Address already in use\n",
+                    status: 70 << 8).detailText == "SSH: could not bind the agent socket: Address already in use")
         #expect(map("", status: 255 << 8).detailText == "SSH: ssh exited with status 255")
         #expect(map("", status: 9).detailText == "SSH: ssh exited with signal 9")
     }

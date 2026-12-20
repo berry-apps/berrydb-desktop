@@ -2,8 +2,8 @@ import BerrySSHSupervisorCore
 import Foundation
 import Testing
 
-/// The built supervisor, run with the real ssh-agent and ssh-add of
-/// /usr/bin and a shell script in place of ssh. The script records its
+/// The built supervisor, run with a shell script in place of ssh and given
+/// unbound agent sockets as the app gives them. The script records its
 /// arguments and environment and then waits, or fails the way ssh does.
 @Suite("SSH supervisor lifecycle", .serialized)
 struct SupervisorLifecycleTests {
@@ -12,27 +12,19 @@ struct SupervisorLifecycleTests {
     static let binary = Bundle(for: Collected.self).bundleURL.deletingLastPathComponent()
         .appendingPathComponent("berrydb-ssh-supervisor")
 
-    /// A folder with a short path, since the agent socket in it must fit in
-    /// the 104 bytes of `sun_path`, and a fresh ed25519 key.
+    /// A folder with a short path, the supervisor's working folder, where
+    /// it binds the agent sockets.
     final class Sandbox {
         let directory: URL
-        var socket: String { directory.appendingPathComponent("a").path }
         var config: String { directory.appendingPathComponent("config").path }
         var recorded: URL { directory.appendingPathComponent("ssh.log") }
         var reportDirectory: String { directory.path }
         var report: String { directory.appendingPathComponent(Askpass.reportFileName(alias: "hop0")).path }
-        let privateKey: Data
-        let publicKey: String
+        func socket(_ index: Int) -> String { directory.appendingPathComponent("a\(index)").path }
 
         init() throws {
             directory = URL(fileURLWithPath: "/tmp/bss-\(UUID().uuidString.prefix(8))")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let keyPath = directory.appendingPathComponent("id").path
-            try run("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "lifecycle", "-f", keyPath])
-            privateKey = try Data(contentsOf: URL(fileURLWithPath: keyPath))
-            try FileManager.default.removeItem(atPath: keyPath)
-            publicKey = try String(contentsOfFile: keyPath + ".pub", encoding: .utf8)
-                .split(separator: " ").prefix(2).joined(separator: " ")
         }
 
         deinit { try? FileManager.default.removeItem(at: directory) }
@@ -54,21 +46,9 @@ struct SupervisorLifecycleTests {
         }
 
         func options(
-            ssh: String, keyCount: Int = 1, askpass: SupervisorOptions.AskpassOptions? = nil
+            ssh: String, agentSockets: Int = 1, askpass: SupervisorOptions.AskpassOptions? = nil
         ) -> SupervisorOptions {
-            SupervisorOptions(
-                sshPath: ssh, configPath: config, alias: "hop0", keyCount: keyCount, agentSocketPath: socket,
-                keyLifetimeSeconds: 30, askpass: askpass)
-        }
-
-        /// Another fresh ed25519 key, private and public halves.
-        func anotherKey(_ name: String) throws -> (privateKey: Data, publicKey: String) {
-            let keyPath = directory.appendingPathComponent(name).path
-            try run("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", name, "-f", keyPath])
-            defer { try? FileManager.default.removeItem(atPath: keyPath) }
-            let publicKey = try String(contentsOfFile: keyPath + ".pub", encoding: .utf8)
-                .split(separator: " ").prefix(2).joined(separator: " ")
-            return (try Data(contentsOf: URL(fileURLWithPath: keyPath)), publicKey)
+            SupervisorOptions(sshPath: ssh, configPath: config, alias: "hop0", agentSockets: agentSockets, askpass: askpass)
         }
 
         func waitForRecordedSSH() throws -> [String] {
@@ -77,51 +57,107 @@ struct SupervisorLifecycleTests {
         }
     }
 
-    /// A running supervisor whose standard input is a pipe this test holds.
+    /// A running process started as the app starts the supervisor: in the
+    /// sandbox folder, its standard input a pipe this test holds, and the
+    /// agent sockets, unbound, as descriptors 3 and on. The test keeps its
+    /// own copy of each socket, as the app does to accept on it.
     final class Running {
-        let process = Process()
-        let input = Pipe()
-        private let output = Pipe()
-        private let errors = Pipe()
+        let pid: pid_t
+        let input: Int32
+        let sockets: [Int32]
         private let outputText = Collected()
         private let errorText = Collected()
+        private var status: Int32?
 
-        init(_ executable: URL, arguments: [String], environment: [String: String]) throws {
-            process.executableURL = executable
-            process.arguments = arguments
-            process.environment = environment
-            process.standardInput = input
-            process.standardOutput = output
-            process.standardError = errors
-            output.fileHandleForReading.readabilityHandler = { [outputText] in outputText.append($0.availableData) }
-            errors.fileHandleForReading.readabilityHandler = { [errorText] in errorText.append($0.availableData) }
-            try process.run()
+        init(
+            _ executable: String, arguments: [String], environment: [String: String], directory: String,
+            sockets count: Int, passing: [Int32]? = nil
+        ) throws {
+            sockets = try (0..<count).map { _ in
+                let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+                try #require(descriptor >= 0)
+                _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
+                return descriptor
+            }
+            let stdin = try Spawn.pipe()
+            let stdout = try Spawn.pipe()
+            let stderr = try Spawn.pipe()
+            pid = try Spawn.start(
+                executable, arguments: [executable] + arguments, environment: environment,
+                stdin: .descriptor(stdin.read), stdout: .descriptor(stdout.write), stderr: .descriptor(stderr.write),
+                newSession: false, directory: directory, descriptors: passing ?? sockets)
+            close(stdin.read)
+            close(stdout.write)
+            close(stderr.write)
+            input = stdin.write
+            Self.read(stdout.read, into: outputText)
+            Self.read(stderr.read, into: errorText)
+        }
+
+        deinit {
+            closeInput()
+            for socket in sockets { close(socket) }
+            if status == nil {
+                kill(pid, SIGKILL)
+                var ignored: Int32 = 0
+                waitpid(pid, &ignored, 0)
+            }
+        }
+
+        private static func read(_ descriptor: Int32, into text: Collected) {
+            let thread = Thread {
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while true {
+                    let count = Darwin.read(descriptor, &buffer, buffer.count)
+                    if count > 0 {
+                        text.append(Data(buffer[0..<count]))
+                    } else if count < 0 && errno == EINTR {
+                        continue
+                    } else {
+                        break
+                    }
+                }
+                close(descriptor)
+            }
+            thread.start()
+        }
+
+        private var inputClosed = false
+
+        /// The app closing its end of the pipe, as it does on close and as
+        /// the kernel does when the app exits.
+        func closeInput() {
+            guard !inputClosed else { return }
+            inputClosed = true
+            close(input)
         }
 
         var stdout: String { outputText.text }
         var stderr: String { errorText.text }
 
-        func send(key: Data) {
-            input.fileHandleForWriting.write(Data(KeyFrame.header(length: key.count)) + key)
-        }
-
-        func reported() throws -> (agent: pid_t, ssh: pid_t) {
+        func reported() throws -> (sentinel: pid_t, ssh: pid_t) {
             try waitUntil { stdout.contains("ssh ") }
             let reports = stdout.split(separator: "\n").compactMap(ChildReport.init(line:))
-            let agent = try #require(reports.first { $0.role == .agent })
+            let sentinel = try #require(reports.first { $0.role == .sentinel })
             let ssh = try #require(reports.first { $0.role == .ssh })
-            return (agent.pid, ssh.pid)
+            return (sentinel.pid, ssh.pid)
         }
 
-        func reportedSentinel() throws -> pid_t {
-            try waitUntil { stdout.contains("sentinel ") }
-            let reports = stdout.split(separator: "\n").compactMap(ChildReport.init(line:))
-            return try #require(reports.first { $0.role == .sentinel }).pid
+        var isRunning: Bool {
+            guard status == nil else { return false }
+            var raw: Int32 = 0
+            if waitpid(pid, &raw, WNOHANG) == pid {
+                status = raw
+                return false
+            }
+            return true
         }
 
+        /// The exit status, or 128 plus the signal, as `Process` reports it.
         func waitForExit() throws -> Int32 {
-            try waitUntil(seconds: 10) { !process.isRunning }
-            return process.terminationStatus
+            try waitUntil(seconds: 10) { !isRunning }
+            let raw = status ?? 0
+            return raw & 0x7f == 0 ? (raw >> 8) & 0xff : raw & 0x7f
         }
     }
 
@@ -131,46 +167,58 @@ struct SupervisorLifecycleTests {
     ]
 
     private func start(
-        _ sandbox: Sandbox, ssh: String, keyCount: Int = 1, askpass: SupervisorOptions.AskpassOptions? = nil
+        _ sandbox: Sandbox, ssh: String, agentSockets: Int = 1, askpass: SupervisorOptions.AskpassOptions? = nil,
+        passing: [Int32]? = nil
     ) throws -> Running {
         try Running(
-            Self.binary, arguments: sandbox.options(ssh: ssh, keyCount: keyCount, askpass: askpass).arguments,
-            environment: Self.appEnvironment)
+            Self.binary.path, arguments: sandbox.options(ssh: ssh, agentSockets: agentSockets, askpass: askpass).arguments,
+            environment: Self.appEnvironment, directory: sandbox.directory.path, sockets: agentSockets, passing: passing)
     }
 
-    /// Through jump hosts every server of the route signs in with its own
-    /// key, all of them held by the one agent until ssh is ready.
-    @Test func everyKeyOfTheRouteReachesTheAgent() throws {
-        let sandbox = try Sandbox()
-        let second = try sandbox.anotherKey("second")
-        let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"), keyCount: 2)
-        supervisor.send(key: sandbox.privateKey)
-        supervisor.send(key: second.privateKey)
-        _ = try supervisor.reported()
-        _ = try sandbox.waitForRecordedSSH()
-
-        let listed = try run("/usr/bin/ssh-add", ["-L"], environment: ["SSH_AUTH_SOCK": sandbox.socket])
-            .split(separator: "\n").map { $0.split(separator: " ").prefix(2).joined(separator: " ") }
-        #expect(listed == [sandbox.publicKey, second.publicKey])
-        try supervisor.input.fileHandleForWriting.close()
-        #expect(try supervisor.waitForExit() == 0)
+    /// The supervisor started under a shell that stands in for the app, so
+    /// the test can kill the parent. The shell passes the agent socket on as
+    /// descriptor 3; a background command's input would be /dev/null without
+    /// the explicit redirection.
+    private func startUnderShell(_ sandbox: Sandbox, ssh: String) throws -> Running {
+        let arguments = sandbox.options(ssh: ssh).arguments.map { "'\($0)'" }.joined(separator: " ")
+        return try Running(
+            "/bin/sh",
+            arguments: ["-c", "exec 9<&0; '\(Self.binary.path)' \(arguments) <&9 & echo \"supervisor $!\"; wait"],
+            environment: Self.appEnvironment, directory: sandbox.directory.path, sockets: 1)
     }
 
-    @Test func aMissingSecondKeyStartsNothing() throws {
-        let sandbox = try Sandbox()
-        let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"), keyCount: 2)
-        supervisor.send(key: sandbox.privateKey)
-        try supervisor.input.fileHandleForWriting.close()
-        #expect(try supervisor.waitForExit() == SupervisorExit.setupFailed)
-        #expect(supervisor.stdout.isEmpty)
-        #expect(!FileManager.default.fileExists(atPath: sandbox.recorded.path))
+    /// Connects to `path` and accepts the connection on `listener`, the
+    /// test's own copy of the socket the supervisor bound there.
+    private func acceptsThroughOwnCopy(_ listener: Int32, path: String) -> Bool {
+        let client = socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(client) }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: Array(path.utf8)) }
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(client, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connected == 0 else { return false }
+        let accepted = accept(listener, nil, nil)
+        guard accepted >= 0 else { return false }
+        close(accepted)
+        return true
     }
 
-    @Test func theKeyReachesTheAgentAndSSHGetsAConfigAndACleanEnvironment() throws {
+    /// The agent socket is bound, listening and owner-only by the time the
+    /// supervisor reports its process group, before ssh starts; the app
+    /// accepts on its own copy.
+    @Test func theAgentSocketListensBeforeSSHStartsAndSSHGetsAConfigAndACleanEnvironment() throws {
         let sandbox = try Sandbox()
         let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"))
-        supervisor.send(key: sandbox.privateKey)
-        let (agent, ssh) = try supervisor.reported()
+        try waitUntil { supervisor.stdout.contains("sentinel ") }
+        var status = stat()
+        #expect(lstat(sandbox.socket(0), &status) == 0 && status.st_mode & S_IFMT == S_IFSOCK)
+        #expect(status.st_mode & 0o777 == 0o600)
+        #expect(acceptsThroughOwnCopy(supervisor.sockets[0], path: sandbox.socket(0)))
+        let (sentinel, ssh) = try supervisor.reported()
 
         let recorded = try sandbox.waitForRecordedSSH()
         #expect(recorded.first == "-N -F \(sandbox.config) hop0")
@@ -179,39 +227,59 @@ struct SupervisorLifecycleTests {
         #expect(!recorded.contains { $0.hasPrefix("BERRYDB_TEST_APP_ONLY") })
         #expect(!recorded.contains { $0.hasPrefix("SSH_ASKPASS") })
         #expect(!recorded.contains { $0.hasPrefix("SSH_AUTH_SOCK") })
+        #expect(getpgid(ssh) == sentinel)
 
-        let listed = try run("/usr/bin/ssh-add", ["-L"], environment: ["SSH_AUTH_SOCK": sandbox.socket])
-        #expect(listed.hasPrefix(sandbox.publicKey))
-        #expect(isAlive(agent) && isAlive(ssh))
-
-        // The app closing its end of the pipe, as it does on close and as
-        // the kernel does when the app exits.
-        try supervisor.input.fileHandleForWriting.close()
+        supervisor.closeInput()
         #expect(try supervisor.waitForExit() == 0)
-        #expect(!isAlive(agent) && !isAlive(ssh))
-        #expect(!FileManager.default.fileExists(atPath: sandbox.socket))
+        #expect(!isAlive(ssh) && !isAlive(sentinel))
+        #expect(!FileManager.default.fileExists(atPath: sandbox.socket(0)))
     }
 
-    /// ssh signs in with one signature and never asks the agent again
-    /// (`ForwardAgent no`). Once the app reports the tunnel ready, the
-    /// agent and its socket go, so no other process of the user can get a
-    /// signature from the key while the tunnel stays open.
-    @Test func theReadyByteEndsTheAgentAndKeepsSSH() throws {
+    /// Through jump hosts each server of the route has its own socket.
+    @Test func everyAgentSocketOfTheRouteIsBound() throws {
         let sandbox = try Sandbox()
-        let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"))
-        supervisor.send(key: sandbox.privateKey)
-        let (agent, ssh) = try supervisor.reported()
-        _ = try sandbox.waitForRecordedSSH()
-
-        supervisor.input.fileHandleForWriting.write(Data([KeyFrame.ready]))
-        try waitUntil { !isAlive(agent) }
-        #expect(!FileManager.default.fileExists(atPath: sandbox.socket))
-        usleep(200_000)
-        #expect(isAlive(ssh) && supervisor.process.isRunning)
-
-        try supervisor.input.fileHandleForWriting.close()
+        let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"), agentSockets: 3)
+        _ = try supervisor.reported()
+        for index in 0..<3 {
+            #expect(acceptsThroughOwnCopy(supervisor.sockets[index], path: sandbox.socket(index)))
+        }
+        supervisor.closeInput()
         #expect(try supervisor.waitForExit() == 0)
-        #expect(!isAlive(ssh))
+        #expect((0..<3).allSatisfy { !FileManager.default.fileExists(atPath: sandbox.socket($0)) })
+    }
+
+    @Test func aMissingAgentSocketStartsNothing() throws {
+        let sandbox = try Sandbox()
+        let first = socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(first) }
+        let supervisor = try start(
+            sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"), agentSockets: 2, passing: [first])
+        #expect(try supervisor.waitForExit() == SupervisorExit.setupFailed)
+        #expect(supervisor.stdout.isEmpty)
+        #expect(supervisor.stderr.contains("descriptor 4 is not the agent socket"))
+        #expect(!FileManager.default.fileExists(atPath: sandbox.recorded.path))
+        #expect(!FileManager.default.fileExists(atPath: sandbox.socket(0)))
+    }
+
+    @Test func aDescriptorThatIsNotASocketStartsNothing() throws {
+        let sandbox = try Sandbox()
+        let ends = try Spawn.pipe()
+        defer { close(ends.read); close(ends.write) }
+        let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"), passing: [ends.read])
+        #expect(try supervisor.waitForExit() == SupervisorExit.setupFailed)
+        #expect(supervisor.stdout.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: sandbox.recorded.path))
+    }
+
+    /// A file already at the socket's name is not replaced.
+    @Test func aSocketNameAlreadyTakenStartsNothing() throws {
+        let sandbox = try Sandbox()
+        try Data().write(to: URL(fileURLWithPath: sandbox.socket(0)))
+        let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"))
+        #expect(try supervisor.waitForExit() == SupervisorExit.setupFailed)
+        #expect(supervisor.stderr.contains("could not bind the agent socket"))
+        #expect(!FileManager.default.fileExists(atPath: sandbox.recorded.path))
+        #expect(FileManager.default.fileExists(atPath: sandbox.socket(0)))
     }
 
     @Test func askingSSHGetsThisExecutableAsItsAskpassProgram() throws {
@@ -221,7 +289,6 @@ struct SupervisorLifecycleTests {
             askpass: .init(
                 hosts: [AskpassHost(alias: "hop0", pin: AskpassTests.pinned), AskpassHost(alias: "hop1")],
                 reportDirectory: sandbox.reportDirectory))
-        supervisor.send(key: sandbox.privateKey)
         _ = try supervisor.reported()
 
         let recorded = try sandbox.waitForRecordedSSH()
@@ -230,31 +297,22 @@ struct SupervisorLifecycleTests {
         #expect(recorded.contains("\(AskpassEnvironment.role)=\(AskpassEnvironment.roleValue)"))
         #expect(recorded.contains("\(AskpassEnvironment.hosts)=hop0=\(AskpassTests.pinned),hop1"))
         #expect(recorded.contains("\(AskpassEnvironment.report)=\(sandbox.reportDirectory)"))
-        try supervisor.input.fileHandleForWriting.close()
+        supervisor.closeInput()
         _ = try supervisor.waitForExit()
     }
 
     /// The app killed outright: the supervisor's parent ends while its
     /// standard input is still open, here held by the test, so only the
     /// watch on the parent's exit can notice.
-    @Test func theParentDyingEndsSSHAndTheAgent() throws {
+    @Test func theParentDyingEndsSSH() throws {
         let sandbox = try Sandbox()
-        let ssh = try sandbox.fakeSSH("exec /bin/sleep 600")
-        let arguments = sandbox.options(ssh: ssh).arguments.map { "'\($0)'" }.joined(separator: " ")
-        // The shell is the supervisor's parent. A background command's input
-        // would be /dev/null without the explicit redirection.
-        let parent = try Running(
-            URL(fileURLWithPath: "/bin/sh"),
-            arguments: ["-c", "exec 3<&0; '\(Self.binary.path)' \(arguments) <&3 & wait"],
-            environment: Self.appEnvironment)
-        parent.send(key: sandbox.privateKey)
-        let (agent, sshPID) = try parent.reported()
-        #expect(isAlive(agent) && isAlive(sshPID))
+        let parent = try startUnderShell(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"))
+        let (sentinel, ssh) = try parent.reported()
+        #expect(isAlive(sentinel) && isAlive(ssh))
 
-        kill(parent.process.processIdentifier, SIGKILL)
-        try waitUntil(seconds: 10) { !isAlive(agent) && !isAlive(sshPID) }
-        try waitUntil { !FileManager.default.fileExists(atPath: sandbox.socket) }
-        try parent.input.fileHandleForWriting.close()
+        kill(parent.pid, SIGKILL)
+        try waitUntil(seconds: 10) { !isAlive(sentinel) && !isAlive(ssh) }
+        try waitUntil { !FileManager.default.fileExists(atPath: sandbox.socket(0)) }
     }
 
     /// The supervisor killed with SIGKILL cannot end its children, and in
@@ -264,15 +322,12 @@ struct SupervisorLifecycleTests {
     @Test func theSupervisorKilledOutrightLeavesNothingRunning() throws {
         let sandbox = try Sandbox()
         let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"))
-        supervisor.send(key: sandbox.privateKey)
-        let (agent, ssh) = try supervisor.reported()
-        let sentinel = try supervisor.reportedSentinel()
+        let (sentinel, ssh) = try supervisor.reported()
         #expect(isStopped(sentinel))
-        #expect(getpgid(agent) == sentinel && getpgid(ssh) == sentinel)
+        #expect(getpgid(ssh) == sentinel)
 
-        kill(supervisor.process.processIdentifier, SIGKILL)
-        try waitUntil(seconds: 10) { !isAlive(agent) && !isAlive(ssh) && !isAlive(sentinel) }
-        try waitUntil { !FileManager.default.fileExists(atPath: sandbox.socket) }
+        kill(supervisor.pid, SIGKILL)
+        try waitUntil(seconds: 10) { !isAlive(ssh) && !isAlive(sentinel) }
     }
 
     /// The app and the supervisor killed together, as by `killall -9` or
@@ -280,87 +335,50 @@ struct SupervisorLifecycleTests {
     /// exit.
     @Test func theSupervisorAndItsParentKilledTogetherLeaveNothingRunning() throws {
         let sandbox = try Sandbox()
-        let ssh = try sandbox.fakeSSH("exec /bin/sleep 600")
-        let arguments = sandbox.options(ssh: ssh).arguments.map { "'\($0)'" }.joined(separator: " ")
-        let parent = try Running(
-            URL(fileURLWithPath: "/bin/sh"),
-            arguments: ["-c", "exec 3<&0; '\(Self.binary.path)' \(arguments) <&3 & echo \"supervisor $!\"; wait"],
-            environment: Self.appEnvironment)
-        parent.send(key: sandbox.privateKey)
-        let (agent, sshPID) = try parent.reported()
-        let sentinel = try parent.reportedSentinel()
+        let parent = try startUnderShell(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"))
+        let (sentinel, ssh) = try parent.reported()
         let line = try #require(parent.stdout.split(separator: "\n").first { $0.hasPrefix("supervisor ") })
         let supervisorPID = try #require(pid_t(line.dropFirst("supervisor ".count)))
 
         kill(supervisorPID, SIGKILL)
-        kill(parent.process.processIdentifier, SIGKILL)
-        try waitUntil(seconds: 10) { !isAlive(agent) && !isAlive(sshPID) && !isAlive(sentinel) }
-        try parent.input.fileHandleForWriting.close()
+        kill(parent.pid, SIGKILL)
+        try waitUntil(seconds: 10) { !isAlive(ssh) && !isAlive(sentinel) }
     }
 
     @Test func aNormalEndAlsoEndsTheStoppedGroupMember() throws {
         let sandbox = try Sandbox()
         let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"))
-        supervisor.send(key: sandbox.privateKey)
-        _ = try supervisor.reported()
-        let sentinel = try supervisor.reportedSentinel()
-        try supervisor.input.fileHandleForWriting.close()
+        let (sentinel, _) = try supervisor.reported()
+        supervisor.closeInput()
         #expect(try supervisor.waitForExit() == 0)
         #expect(!isAlive(sentinel))
     }
 
-    @Test func sshFailingEndsTheAgentAndPassesOnItsStatusAndErrors() throws {
+    @Test func sshFailingPassesOnItsStatusAndErrors() throws {
         let sandbox = try Sandbox()
         let supervisor = try start(
             sandbox, ssh: try sandbox.fakeSSH("echo 'Permission denied (publickey).' >&2; exit 255"))
-        supervisor.send(key: sandbox.privateKey)
-        let (agent, _) = try supervisor.reported()
+        _ = try supervisor.reported()
 
         #expect(try supervisor.waitForExit() == 255)
         #expect(supervisor.stderr.contains("Permission denied (publickey)."))
-        #expect(!isAlive(agent))
-        #expect(!FileManager.default.fileExists(atPath: sandbox.socket))
+        #expect(!FileManager.default.fileExists(atPath: sandbox.socket(0)))
     }
 
     @Test func sshEndingOnASignalIsReportedAsAShellWould() throws {
         let sandbox = try Sandbox()
         let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("kill -KILL $$"))
-        supervisor.send(key: sandbox.privateKey)
         #expect(try supervisor.waitForExit() == 128 + SIGKILL)
-    }
-
-    @Test func noKeyStartsNothing() throws {
-        let sandbox = try Sandbox()
-        let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"))
-        try supervisor.input.fileHandleForWriting.close()
-
-        #expect(try supervisor.waitForExit() == SupervisorExit.setupFailed)
-        #expect(supervisor.stdout.isEmpty)
-        #expect(!FileManager.default.fileExists(atPath: sandbox.recorded.path))
-    }
-
-    @Test func aKeySSHAddRefusesEndsTheAgentBeforeSSHStarts() throws {
-        let sandbox = try Sandbox()
-        let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"))
-        supervisor.send(key: Data("not a key\n".utf8))
-
-        #expect(try supervisor.waitForExit() == SupervisorExit.setupFailed)
-        #expect(supervisor.stderr.contains("ssh-add could not load the key"))
-        let agent = try #require(
-            supervisor.stdout.split(separator: "\n").compactMap(ChildReport.init(line:)).first { $0.role == .agent })
-        #expect(!isAlive(agent.pid))
-        #expect(!FileManager.default.fileExists(atPath: sandbox.recorded.path))
     }
 
     @Test func aTerminationSignalEndsEverything() throws {
         let sandbox = try Sandbox()
         let supervisor = try start(sandbox, ssh: try sandbox.fakeSSH("exec /bin/sleep 600"))
-        supervisor.send(key: sandbox.privateKey)
-        let (agent, ssh) = try supervisor.reported()
+        let (sentinel, ssh) = try supervisor.reported()
 
-        supervisor.process.terminate()
+        kill(supervisor.pid, SIGTERM)
         #expect(try supervisor.waitForExit() == 0)
-        #expect(!isAlive(agent) && !isAlive(ssh))
+        #expect(!isAlive(sentinel) && !isAlive(ssh))
     }
 
     // MARK: Askpass role
@@ -416,39 +434,32 @@ struct SupervisorOptionsTests {
             reportDirectory: "/r"),
     ])
     func argumentsRoundTrip(askpass: SupervisorOptions.AskpassOptions?) {
-        let options = SupervisorOptions(
-            configPath: "/c", alias: "hop1", keyCount: 2, agentSocketPath: "/a", keyLifetimeSeconds: 120,
-            askpass: askpass)
+        let options = SupervisorOptions(configPath: "/c", alias: "hop1", agentSockets: 2, askpass: askpass)
         #expect(SupervisorOptions(arguments: options.arguments) == options)
     }
 
     @Test func anythingElseIsRefused() {
-        let valid = SupervisorOptions(
-            configPath: "/c", alias: "hop0", agentSocketPath: "/a", keyLifetimeSeconds: 120, askpass: nil
-        ).arguments
+        let valid = SupervisorOptions(configPath: "/c", alias: "hop0", askpass: nil).arguments
         #expect(SupervisorOptions(arguments: []) == nil)
         #expect(SupervisorOptions(arguments: ["run"] + valid.dropFirst()) == nil)
         #expect(SupervisorOptions(arguments: valid + ["--extra", "1"]) == nil)
         #expect(SupervisorOptions(arguments: valid + ["--askpass-hosts", "hop0"]) == nil)
         #expect(SupervisorOptions(arguments: valid + ["--askpass-report", "/r", "--askpass-hosts", "../x"]) == nil)
         #expect(SupervisorOptions(arguments: valid.map { $0 == "1" ? "0" : $0 }) == nil)
+        #expect(SupervisorOptions(arguments: valid.map { $0 == "1" ? "16" : $0 })?.agentSockets == 16)
         #expect(SupervisorOptions(arguments: valid.map { $0 == "1" ? "17" : $0 }) == nil)
         #expect(SupervisorOptions(arguments: Array(valid.dropLast())) == nil)
-        #expect(SupervisorOptions(arguments: valid.map { $0 == "120" ? "0" : $0 }) == nil)
+        // The options of the supervisor that ran ssh-agent are not read.
+        #expect(SupervisorOptions(arguments: valid + ["--ssh-agent", "/usr/bin/ssh-agent"]) == nil)
     }
 
     @Test func aReportLineNamesTheRoleAndPID() {
-        #expect(ChildReport(line: "agent 123") == ChildReport(role: .agent, pid: 123))
+        #expect(ChildReport(line: "sentinel 123") == ChildReport(role: .sentinel, pid: 123))
+        #expect(ChildReport(line: "agent 123") == nil)
         #expect(ChildReport(line: ChildReport(role: .ssh, pid: 9).line.dropLast()) == ChildReport(role: .ssh, pid: 9))
         #expect(ChildReport(line: "ssh 1") == nil)
         #expect(ChildReport(line: "shell 12") == nil)
         #expect(ChildReport(line: "ssh 12 13") == nil)
-    }
-
-    @Test func theKeyFrameHeaderHoldsTheLength() {
-        #expect(KeyFrame.length(header: KeyFrame.header(length: 70000)) == 70000)
-        #expect(KeyFrame.length(header: [0, 0, 0, 0]) == nil)
-        #expect(KeyFrame.length(header: [0, 0x10, 0, 1]) == nil)
     }
 }
 

@@ -329,7 +329,10 @@ final class SSHAgentSession {
             guard let name = reader.name() else { return [SSHAgentMessage.failure] }
             guard name == "session-bind@openssh.com" else { return [SSHAgentMessage.extensionFailure] }
             let accepted = bind(&reader)
-            if !accepted { bindFailed = true }
+            if !accepted {
+                bindFailed = true
+                tunnelTrace("ssh agent: refused a session-bind")
+            }
             return [accepted ? SSHAgentMessage.success : SSHAgentMessage.failure]
         default:
             return [SSHAgentMessage.failure]
@@ -362,38 +365,43 @@ final class SSHAgentSession {
               let blob = reader.string(), let data = reader.string(), let flags = reader.uint32(), reader.isAtEnd,
               blob == keyBlob,
               let algorithm = SSHAgentSigner.algorithm(for: hop.key, flags: flags),
-              isUserauthRequest(data, algorithm: algorithm, bound: bound),
+              let method = userauthMethod(of: data, algorithm: algorithm, bound: bound),
               let signature = try? SSHAgentSigner.signature(of: data, with: hop.key, flags: flags)
-        else { return nil }
+        else {
+            tunnelTrace("ssh agent: refused a sign request")
+            return nil
+        }
+        tunnelTrace("ssh agent: signed a \(method) request with \(algorithm)")
         return [SSHAgentMessage.signResponse] + SSHWire.string(signature)
     }
 
-    /// Whether `data` is the `SSH_MSG_USERAUTH_REQUEST` ssh signs to sign
-    /// in with this hop's key (RFC 4252 section 7): string session
-    /// identifier, byte 50, string user name, string "ssh-connection",
-    /// string method, boolean TRUE, string algorithm, string key blob. The
-    /// method is "publickey", or "publickey-hostbound-v00@openssh.com",
+    /// The method of `data` when it is the `SSH_MSG_USERAUTH_REQUEST` ssh
+    /// signs to sign in with this hop's key (RFC 4252 section 7), nil
+    /// otherwise: string session identifier, byte 50, string user name,
+    /// string "ssh-connection", string method, boolean TRUE, string
+    /// algorithm, string key blob. The method is "publickey", or
+    /// "publickey-hostbound-v00@openssh.com",
     /// which ssh prefers when the server offers it and which adds the
     /// server's host key (PROTOCOL of OpenSSH, and `parse_userauth_request()`
     /// in its ssh-agent.c, which accepts the same two).
-    private func isUserauthRequest(
-        _ data: [UInt8], algorithm: String, bound: (hostKey: [UInt8], session: [UInt8])
-    ) -> Bool {
+    private func userauthMethod(
+        of data: [UInt8], algorithm: String, bound: (hostKey: [UInt8], session: [UInt8])
+    ) -> String? {
         var reader = AgentReader(data)
         guard reader.string() == bound.session, reader.byte() == 50,
               reader.string() == Array(hop.username.utf8), reader.name() == "ssh-connection",
               let method = reader.name(), reader.byte() == 1,
               reader.name() == algorithm, reader.string() == keyBlob
-        else { return false }
+        else { return nil }
         switch method {
         case "publickey":
             break
         case "publickey-hostbound-v00@openssh.com":
-            guard reader.string() == bound.hostKey else { return false }
+            guard reader.string() == bound.hostKey else { return nil }
         default:
-            return false
+            return nil
         }
-        return reader.isAtEnd
+        return reader.isAtEnd ? method : nil
     }
 }
 
