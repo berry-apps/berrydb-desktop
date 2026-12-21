@@ -1653,16 +1653,16 @@
     }
 
     const SHORTCUTS = [
-      ['⌘↩', 'Execute Query', 'Run selected SQL or current script'],
-      ['⌘K', 'Command Palette', 'Open actions, tabs, and views'],
+      ['⌘↩', 'Execute Query', 'Run the selection, or every statement'],
+      ['⌘K', 'Command Palette', 'Find a workspace action by name'],
       ['⌘E', 'Explain', 'Show the query plan as a text tree'],
       ['⌃⌘F', 'Format SQL', 'Normalize keywords and alignment'],
       ['⌘T', 'New Query Tab', 'Open new SQL editor workspace tab'],
       ['⌘P', 'Go to Table', 'Jump quickly to table or view'],
-      ['⌘J', 'AI Copilot', 'Toggle Apple Intelligence / Cloud pane'],
+      ['⌘J', 'AI Copilot', 'Show or hide the AI assistant panel'],
       ['⇧⌘N', 'New Connection', 'Add database profile and Keychain secret'],
-      ['⌘,', 'MCP Settings', 'Manage AI Agents projects and live reads'],
-      ['⌘Y', 'Query History', 'Search past durations and replay SQL']
+      ['⌘,', 'Settings', 'Shortcuts and AI Agents (MCP) projects'],
+      ['⌘Y', 'Query History', 'Search past statements, open one in a tab']
     ];
     document.getElementById('shortcutsGrid').innerHTML = SHORTCUTS.map(s => `
       <button type="button" onclick="triggerKeycap(this, '${s[0]}', '${s[1]}', '${s[2]}')"
