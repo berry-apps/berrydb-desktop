@@ -117,7 +117,22 @@ jobs:
         # process, and how a hang is sampled and fails the step instead of
         # ending silently at the job timeout.
         shell: bash
+        env:
+          TEST_CRASH_REPORTS_COPY: crash-reports
         run: scripts/run-test-suite.sh test-output.log -c release -Xswiftc -enable-testing
+
+      - name: Upload the crash reports of a failed run
+        # The step log prints only the faulting thread of each report; the
+        # whole report has every thread and the loaded images' addresses.
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-reports-${{ matrix.toolchain }}
+          path: crash-reports
+          if-no-files-found: ignore
+          # A public repository's artifacts are downloadable by anyone, and a
+          # crash report holds nothing that outlives the investigation.
+          retention-days: 7
 
   app-store-launch:
     name: "Launch the App Store variant built in release configuration"

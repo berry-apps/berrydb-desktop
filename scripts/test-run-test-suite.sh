@@ -17,11 +17,22 @@ stand_in() {
     cat > "$TMP/swift" <<STUB
 #!/bin/bash
 echo "\$*" >> "$TMP/swift.calls"
-if [ "\$2" = "--filter" ]; then echo "stdio suite"; exit 0; fi
+if [ "\$2" = "--filter" ]; then echo "stdio suite"; [ "$1" = crash ] && exit 1; exit 0; fi
+# swift test prints the signal line right after the last output, without a
+# line break of its own, and exits 1.
 case "$1" in
     pass) echo "main suite"; exit 0 ;;
     fail) echo "main suite"; exit 3 ;;
     hang) echo "main suite"; /bin/sleep 600 & echo \$! > "$TMP/sleeper"; wait ;;
+    # The test process died on SIGSEGV, and ReportCrash writes its report
+    # a moment after swift test has exited. The other suite then fails too.
+    crash) echo "main suite"; mkdir -p "$TMP/reports"
+           ( /bin/sleep 2; cp "$TMP/crash.ips" "$TMP/reports/helper.ips" ) > /dev/null 2>&1 &
+           printf "Test somethingerror: Exited with unexpected signal code 11\n"; exit 1 ;;
+    # SIGSEGV with no report ever written.
+    segv) echo "main suite"; echo "error: Exited with unexpected signal code 11"; exit 1 ;;
+    # SIGPIPE: the system writes no crash report for it.
+    sigpipe) echo "main suite"; echo "error: Exited with unexpected signal code 13"; exit 1 ;;
     # A test process that died while a process it started still holds its
     # output pipe: the reader waits with nothing below it but itself, as
     # swift test does, and the holder belongs to launchd.
@@ -35,11 +46,14 @@ STUB
 
 # Runs the script with the watchdog cut to seconds, and gives up on it
 # after 60 s, so a regression fails here instead of hanging the CI job.
-# Arguments after the first go to the script after the log file.
+# Arguments go to the script after the log file. WAIT sets the crash report
+# wait; ELAPSED is how long the run took, in seconds.
 run() {
+    local start=$SECONDS
     rm -f "$TMP/sleeper" "$TMP/swift.calls"
     (cd "$TMP" && SWIFT="$TMP/swift" TEST_WATCHDOG_QUIET_SECONDS=2 TEST_WATCHDOG_POLL_SECONDS=1 \
-        TEST_WATCHDOG_CRASH_REPORTS="$TMP/reports" TEST_WATCHDOG_LOG="$TMP/log" exec "$SCRIPT" "$TMP/test-output.log" "$@" > "$TMP/stdout" 2>&1) &
+        TEST_WATCHDOG_CRASH_REPORTS="$TMP/reports" TEST_WATCHDOG_LOG="$TMP/log" \
+        TEST_CRASH_REPORT_WAIT_SECONDS="${WAIT:-5}" exec "$SCRIPT" "$TMP/test-output.log" "$@" > "$TMP/stdout" 2>&1) &
     local script=$! waited=0
     while kill -0 "$script" 2> /dev/null && [ "$waited" -lt 60 ]; do sleep 1; waited=$((waited + 1)); done
     if kill -0 "$script" 2> /dev/null; then
@@ -48,6 +62,9 @@ run() {
         [ -f "$TMP/sleeper" ] && kill "$(cat "$TMP/sleeper")" 2> /dev/null
     fi
     wait "$script"
+    local status=$?
+    ELAPSED=$((SECONDS - start))
+    return "$status"
 }
 
 # A crash report in the .ips layout: a JSON header line, then the report.
@@ -89,9 +106,62 @@ else
     fail "options after the log file reach both swift test calls" "status $status, calls: $(cat "$TMP/swift.calls" 2> /dev/null)"
 fi
 
+# A failure that is not a signal writes no crash report, so the script
+# neither waits for one nor lists the report directories. The bound is far
+# below the wait, with room for a loaded machine.
 stand_in fail
-run; status=$?
+WAIT=30 run; status=$?
 if [ "$status" -eq 3 ]; then pass "the main suite's status is passed on"; else fail "the main suite's status is passed on" "status $status"; fi
+if [ "$ELAPSED" -lt 15 ] && ! grep -q "no crash report written" "$TMP/stdout"; then
+    pass "a plain failure does not wait for a crash report"
+else
+    fail "a plain failure does not wait for a crash report" "took ${ELAPSED} s, output: $(cat "$TMP/stdout")"
+fi
+
+stand_in sigpipe
+WAIT=30 run; status=$?
+if [ "$status" -eq 1 ] && [ "$ELAPSED" -lt 15 ] && ! grep -q "no crash report written" "$TMP/stdout"; then
+    pass "SIGPIPE does not wait for a crash report"
+else
+    fail "SIGPIPE does not wait for a crash report" "status $status, took ${ELAPSED} s, output: $(cat "$TMP/stdout")"
+fi
+
+stand_in segv
+rm -rf "$TMP/reports"; mkdir -p "$TMP/reports"
+run; status=$?
+if [ "$status" -eq 1 ] && grep -q "no crash report written" "$TMP/stdout"; then
+    pass "SIGSEGV without a report lists the report directories"
+else
+    fail "SIGSEGV without a report lists the report directories" "status $status, output: $(cat "$TMP/stdout")"
+fi
+
+stand_in crash
+rm -rf "$TMP/reports" "$TMP/copies"
+TEST_CRASH_REPORTS_COPY="$TMP/copies" WAIT=30 run; status=$?
+if [ "$status" -eq 1 ] && grep -q "exception: EXC_BREAKPOINT SIGTRAP" "$TMP/stdout" \
+    && grep -q "BerryTunnelTests EventLoopFuture.deinit EventLoopFuture.swift 479" "$TMP/stdout"; then
+    pass "a crash prints the crash report ReportCrash writes after the process died"
+else
+    fail "a crash prints the crash report ReportCrash writes after the process died" "status $status, output: $(cat "$TMP/stdout")"
+fi
+if [ "$(grep -c "== crash report" "$TMP/stdout")" -eq 1 ]; then
+    pass "a report is printed once although both suites failed"
+else
+    fail "a report is printed once although both suites failed" "output: $(grep "== crash report" "$TMP/stdout")"
+fi
+# The second suite failed without a signal line of its own, so it does not
+# wait, although the log above its output has one.
+if [ "$ELAPSED" -lt 15 ]; then
+    pass "the second suite's failure is judged by its own output"
+else
+    fail "the second suite's failure is judged by its own output" "took ${ELAPSED} s"
+fi
+if cmp -s "$TMP/crash.ips" "$TMP/copies/helper.ips"; then
+    pass "the report is copied for upload"
+else
+    fail "the report is copied for upload" "copies: $(ls "$TMP/copies" 2> /dev/null)"
+fi
+rm -rf "$TMP/reports"
 
 stand_in hang
 run; status=$?
