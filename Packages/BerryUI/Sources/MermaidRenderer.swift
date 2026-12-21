@@ -45,7 +45,9 @@ final class MermaidRenderer {
 
     /// Each side of a drawing is kept between these, in points. Below the
     /// minimum a diagram is unreadable; above the maximum the PDF is larger
-    /// than any screen can use and than Core Graphics handles well.
+    /// than any screen can use and than Core Graphics handles well. The page
+    /// scales a larger drawing down to the maximum, keeping its proportions,
+    /// so the PDF holds all of it.
     nonisolated static let minimumSide: CGFloat = 24
     nonisolated static let maximumSide: CGFloat = 20000
 
@@ -188,7 +190,7 @@ final class MermaidRenderer {
     private static func draw(source: String, isDark: Bool, on page: RendererPage) async throws -> MermaidRendering {
         let value = try await page.callAsyncJavaScript(
             "return await berryRender(source, options);",
-            arguments: ["source": source, "options": ["dark": isDark]]
+            arguments: ["source": source, "options": ["dark": isDark, "maxSide": Double(maximumSide)]]
         )
         guard let reply = value as? [String: Any] else {
             throw MermaidRenderError.rendererFailed(L("no reply from the page"))

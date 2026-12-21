@@ -15,6 +15,13 @@ const lockedKeys = [
   'fontFamily', 'altFontFamily', 'dompurifyConfig', 'handDrawnSeed', 'elk',
 ];
 
+// The width of the element Mermaid draws into. Most diagram types size
+// themselves from their content, but a gantt chart takes the width of the
+// element around it, and an empty element sized to its content has none.
+// About the width of a chat reply, so a chart drawn here reads at its own
+// size there.
+const layoutWidth = 800;
+
 // Mermaid replaces a source longer than `maxTextSize` with a flowchart that
 // says so and draws that, which would read as a drawn diagram here; the
 // renderer reports it as a failure instead.
@@ -36,9 +43,11 @@ function configFor(dark) {
   };
 }
 
-// Draws `source` into #diagram at its natural size and returns the SVG, its
-// size in CSS pixels and the diagram type, or `{ error }` with Mermaid's
-// message. The host turns the drawn area into a PDF afterwards.
+// Draws `source` into #diagram and returns the SVG, its size in CSS pixels
+// and the diagram type, or `{ error }` with Mermaid's message. The drawing
+// keeps its natural size unless a side is longer than `options.maxSide`; then
+// the whole drawing is scaled down to fit, so nothing is cut off. The host
+// turns the drawn area into a PDF afterwards.
 window.berryRender = async (source, options) => {
   const host = document.getElementById('diagram');
   host.replaceChildren();
@@ -52,6 +61,7 @@ window.berryRender = async (source, options) => {
     // Mermaid reads the diagram from the element's markup and decodes its
     // entities, so the source goes in as text and never becomes markup.
     node.textContent = source;
+    node.style.width = `${layoutWidth}px`;
     host.appendChild(node);
     await mermaid.run({ nodes: [node] });
     const svg = node.querySelector('svg');
@@ -66,8 +76,10 @@ window.berryRender = async (source, options) => {
       width = rect.width;
       height = rect.height;
     }
-    width = Math.ceil(width);
-    height = Math.ceil(height);
+    const maxSide = options.maxSide > 0 ? options.maxSide : Infinity;
+    const scale = Math.min(1, maxSide / width, maxSide / height);
+    width = Math.min(maxSide, Math.ceil(width * scale));
+    height = Math.min(maxSide, Math.ceil(height * scale));
     svg.setAttribute('width', String(width));
     svg.setAttribute('height', String(height));
     svg.style.maxWidth = 'none';

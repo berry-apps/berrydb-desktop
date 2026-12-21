@@ -10,6 +10,10 @@ import Testing
 @MainActor
 @Suite("Mermaid renderer", .serialized)
 struct MermaidRendererTests {
+    /// Longer than the app's limit: these tests check drawings, not the
+    /// watchdog, and a loaded test machine can take seconds to load the page.
+    static let jobLimit: Duration = .seconds(60)
+
     static let flowchart = """
     flowchart LR
       A[Orders] --> B{Paid?}
@@ -18,7 +22,7 @@ struct MermaidRendererTests {
     """
 
     @Test func renderReturnsSVGAndPDFForValidSource() async throws {
-        let renderer = MermaidRenderer()
+        let renderer = MermaidRenderer(timeout: Self.jobLimit)
         let rendering = try await renderer.render(source: Self.flowchart, isDark: false)
         #expect(rendering.svg.hasPrefix("<svg"))
         #expect(rendering.diagramType == "flowchart-v2")
@@ -39,7 +43,7 @@ struct MermaidRendererTests {
     /// A diagram wider and taller than the renderer's web view is drawn and
     /// put into the PDF whole.
     @Test func diagramLargerThanTheViewIsNotCut() async throws {
-        let renderer = MermaidRenderer()
+        let renderer = MermaidRenderer(timeout: Self.jobLimit)
         let chain = (0..<40).map { "N\($0)[Table number \($0)]" }.joined(separator: " --> ")
         let rendering = try await renderer.render(source: "flowchart LR\n  \(chain)", isDark: false)
         #expect(rendering.size.width > 1600)
@@ -51,11 +55,35 @@ struct MermaidRendererTests {
         #expect(text.contains("Table number 39"))
     }
 
+    /// A diagram wider than `maximumSide` is scaled down to fit it, not cut:
+    /// the last node of a 500-edge chain is still in the PDF.
+    @Test func diagramLargerThanTheMaximumIsScaledNotCut() async throws {
+        let renderer = MermaidRenderer(timeout: Self.jobLimit)
+        let chain = (0..<500).map { "  E\($0) --> E\($0 + 1)" }.joined(separator: "\n")
+        let rendering = try await renderer.render(source: "flowchart LR\n" + chain, isDark: false)
+        #expect(rendering.size.width == MermaidRenderer.maximumSide)
+        let document = try #require(PDFDocument(data: rendering.pdf))
+        let bounds = try #require(document.page(at: 0)).bounds(for: .mediaBox)
+        #expect(abs(bounds.width - rendering.size.width) < 1)
+        let text = document.string ?? ""
+        #expect(text.contains("E0"))
+        #expect(text.contains("E500"), "the end of the chain is cut off")
+    }
+
+    /// A gantt chart takes its width from the element around it. The page
+    /// gives that element a fixed width, so the chart is not squeezed into
+    /// the few points an empty element has.
+    @Test func ganttIsLaidOutAtAReadableWidth() async throws {
+        let renderer = MermaidRenderer(timeout: Self.jobLimit)
+        let rendering = try await renderer.render(source: MermaidCorpusTests.fixture("a-gantt").source, isDark: false)
+        #expect(rendering.size.width >= 600, "\(rendering.size)")
+    }
+
     /// Mermaid's parse error quotes the source around the failure point, so
     /// it is returned as a string for a SwiftUI `Text`, and the page keeps
     /// no element built from it.
     @Test func parseErrorIsReturnedAsPlainText() async throws {
-        let renderer = MermaidRenderer()
+        let renderer = MermaidRenderer(timeout: Self.jobLimit)
         let result = await renderer.result(source: "flowchart LR\n  A --> <img src=\"about:blank\">", isDark: false)
         guard case .failure(.invalidSource(let message)) = result else {
             Issue.record("expected a parse error, got \(result)")
@@ -100,7 +128,7 @@ struct MermaidRendererTests {
     }
 
     @Test func cacheServesRepeatRenderWithoutWebView() async throws {
-        let renderer = MermaidRenderer()
+        let renderer = MermaidRenderer(timeout: Self.jobLimit)
         let first = try await renderer.render(source: Self.flowchart, isDark: false)
         let again = try await renderer.render(source: Self.flowchart, isDark: false)
         #expect(first == again)
@@ -124,7 +152,7 @@ struct MermaidRendererTests {
 
     /// Two views asking for the same diagram at once share one drawing.
     @Test func concurrentRequestsShareOneRender() async throws {
-        let renderer = MermaidRenderer()
+        let renderer = MermaidRenderer(timeout: Self.jobLimit)
         let one = Task { await renderer.result(source: Self.flowchart, isDark: false) }
         let two = Task { await renderer.result(source: Self.flowchart, isDark: false) }
         let (first, second) = (await one.value, await two.value)
@@ -134,7 +162,7 @@ struct MermaidRendererTests {
 
     /// Many diagrams, one web view.
     @Test func manyDiagramsShareOneWebView() async throws {
-        let renderer = MermaidRenderer()
+        let renderer = MermaidRenderer(timeout: Self.jobLimit)
         for index in 0..<5 {
             _ = try await renderer.render(source: "flowchart LR\n  A\(index) --> B\(index)", isDark: false)
         }
@@ -144,7 +172,7 @@ struct MermaidRendererTests {
     /// After the content process exits, the next diagram is drawn from its
     /// source in a new web view.
     @Test func contentProcessTerminationRerendersFromStoredSource() async throws {
-        let renderer = MermaidRenderer()
+        let renderer = MermaidRenderer(timeout: Self.jobLimit)
         _ = try await renderer.render(source: Self.flowchart, isDark: false)
         let webView = try #require(renderer.renderer.webView)
         renderer.renderer.webViewWebContentProcessDidTerminate(webView)
