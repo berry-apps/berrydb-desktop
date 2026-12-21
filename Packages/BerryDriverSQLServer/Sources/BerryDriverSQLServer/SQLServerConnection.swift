@@ -1,6 +1,7 @@
 import BerryDriverKit
 import CFreeTDS
 import Foundation
+import os
 
 /// The raw `DBPROCESS` pointer, wrapped so it can be stored on a `nonisolated
 /// let` inside the actor below (`OpaquePointer` needs a `Sendable` wrapper to
@@ -50,6 +51,15 @@ public actor SQLServerConnection: DriverConnection {
         )
         self.handle = handle
         let dbproc = handle.dbproc
+
+        // An init that throws never reaches `close()`, so the handle is
+        // freed here.
+        do {
+            try Self.checkServerVersion(dbproc)
+        } catch {
+            dbclose(dbproc)
+            throw (error as? UnreadResults)?.reported ?? error
+        }
 
         if let database = config.database, !database.isEmpty {
             do {
@@ -517,6 +527,34 @@ public actor SQLServerConnection: DriverConnection {
         guard dbsqlexec(dbproc) == SUCCEED else { throw failure(dbproc) }
         guard drainResults(dbproc) else { throw UnreadResults(reported: .notConnected) }
     }
+
+    /// Refuses a server older than `SQLServerVersionGate` allows. A probe
+    /// that fails without breaking the connection, or values the gate cannot
+    /// read, are logged and the connection goes ahead: refusing on them
+    /// would lock out servers that may work.
+    private static func checkServerVersion(_ dbproc: OpaquePointer) throws {
+        let row: [BerryValue]
+        do {
+            row = try queryAll(dbproc, SQLServerVersionGate.probeSQL).first ?? []
+        } catch let unread as UnreadResults {
+            throw unread
+        } catch {
+            log.notice("SQL Server version probe failed: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        let version = row.first?.displayString
+        let edition = row.dropFirst().first?.displayString
+        switch SQLServerVersionGate.decide(productVersion: version, engineEdition: edition) {
+        case .supported:
+            return
+        case .unsupported(let message):
+            throw DriverError.connectionFailed(message)
+        case .undetermined(let reason):
+            log.notice("SQL Server version not checked: \(reason, privacy: .public)")
+        }
+    }
+
+    private static let log = Logger(subsystem: "dev.berrydb", category: "sqlserver")
 
     private static func queryScalarInt(_ dbproc: OpaquePointer, _ sql: String) throws -> Int32 {
         let rows = try queryAll(dbproc, sql)
