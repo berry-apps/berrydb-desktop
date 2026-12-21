@@ -133,7 +133,10 @@ for f in "$APP"/Contents/Helpers/* "$APP"/Contents/Frameworks/lib*.dylib; do
 done
 
 # --- Library paths, weak imports and Contents/Frameworks (see check-bundle-linkage.sh) ---
-# CI runs the same script on the App Store bundle of every pull request.
+# CI runs the same script on the App Store bundle of every pull request, in a
+# mode that only warns when an embedded OpenSSL, LZ4 or Zstd is another major
+# release than its pin. Called here, without that flag, for a release, the
+# mismatch fails.
 LINKAGE_FAIL=0
 sh "$(dirname "$0")/check-bundle-linkage.sh" "$APP" || LINKAGE_FAIL=1
 

@@ -5,16 +5,37 @@
 # Contents/Frameworks.
 #
 # scripts/check-size.sh runs it on the release and App Store bundles, and CI
-# runs it on the App Store bundle it builds for every pull request, so a gate
-# that refuses a legitimate bundle shows on the pull request rather than at
-# release time. It reads the OpenSSL, LZ4 and Zstd pins from deploy/ under the
-# current directory, as scripts/check-bundled-library-versions.sh does, so it
-# runs from the repository root.
+# runs it with --pull-request on the App Store bundle it builds for every
+# pull request, so a gate that refuses a legitimate bundle shows on the pull
+# request rather than at release time. It reads the OpenSSL, LZ4 and Zstd
+# pins from deploy/ under the current directory, as
+# scripts/check-bundled-library-versions.sh does, so it runs from the
+# repository root.
 #
-# Usage: scripts/check-bundle-linkage.sh [path/to/BerryDB.app]
+# --pull-request splits the gates by cause. CI builds with the runner's
+# Homebrew OpenSSL, LZ4 and Zstd, whose major release can move with a
+# Homebrew update that no pull request made. So when the only file of one of
+# those libraries carries another major release than its pin in deploy/,
+# the script prints a warning and does not fail. Everything the code and the
+# build scripts decide still fails: load paths, install names, rpaths, weak
+# imports, a library missing or embedded twice, any other file in
+# Contents/Frameworks, and a missing pin. Without the flag, as check-size.sh
+# runs it for a release, the major release mismatch fails too.
+#
+# Usage: scripts/check-bundle-linkage.sh [--pull-request] [path/to/BerryDB.app]
 #        (default: dist/BerryDB.app)
 set -eu
 
+usage() {
+    echo "usage: $0 [--pull-request] [path/to/BerryDB.app]" >&2
+    exit 2
+}
+PULL_REQUEST=0
+case "${1:-}" in
+    --pull-request) PULL_REQUEST=1; shift ;;
+    -*) usage ;;
+esac
+[ "$#" -le 1 ] || usage
 APP="${1:-dist/BerryDB.app}"
 BIN="$APP/Contents/MacOS/BerryDB"
 [ -f "$BIN" ] || { echo "FAIL: main binary not found at $BIN" >&2; exit 1; }
@@ -180,6 +201,32 @@ if dylib_loads "$BIN" | grep -q '^LC_[A-Z_]* @rpath/Sparkle\.framework/'; then
     EXPECTED_FRAMEWORKS="$EXPECTED_FRAMEWORKS Sparkle.framework"
 fi
 ACTUAL_FRAMEWORKS="$(ls -A "$APP/Contents/Frameworks" 2>/dev/null || true)"
+# With --pull-request, a library whose only file in Contents/Frameworks
+# carries another major release than its pin is expected under that file's
+# name, and reported as a warning. A library with no file, or with files of
+# two major releases, still fails below, as missing or unexpected.
+MAJOR_WARN=""
+if [ "$PULL_REQUEST" -eq 1 ]; then
+    for pin in "libssl:$SSL_MAJOR:openssl" "libcrypto:$SSL_MAJOR:openssl" \
+        "liblz4:$LZ4_MAJOR:lz4" "libzstd:$ZSTD_MAJOR:zstd"; do
+        lib="${pin%%:*}"
+        rest="${pin#*:}"
+        major="${rest%%:*}"
+        pin_file="deploy/${rest#*:}-version.txt"
+        [ -n "$major" ] || continue
+        found="$(printf '%s\n' "$ACTUAL_FRAMEWORKS" | grep -E "^$lib\.[0-9]+\.dylib\$" || true)"
+        [ -n "$found" ] && [ "$(printf '%s\n' "$found" | grep -c .)" -eq 1 ] || continue
+        [ "$found" != "$lib.$major.dylib" ] || continue
+        expected=""
+        for name in $EXPECTED_FRAMEWORKS; do
+            [ "$name" = "$lib.$major.dylib" ] && name="$found"
+            expected="$expected $name"
+        done
+        EXPECTED_FRAMEWORKS="${expected# }"
+        MAJOR_WARN="$MAJOR_WARN
+  Contents/Frameworks holds $found, but $pin_file pins major release $major ($lib.$major.dylib)"
+    done
+fi
 for name in $EXPECTED_FRAMEWORKS; do
     printf '%s\n' "$ACTUAL_FRAMEWORKS" | grep -qxF "$name" || FRAMEWORKS_FAIL="$FRAMEWORKS_FAIL
   missing from Contents/Frameworks: $name"
@@ -211,7 +258,18 @@ if [ -n "$FRAMEWORKS_FAIL" ]; then
     printf '%s\n' "$FRAMEWORKS_FAIL" | sed '/^$/d' >&2
     FAIL=1
 fi
+if [ -n "$MAJOR_WARN" ]; then
+    echo "WARNING: an embedded OpenSSL, LZ4 or Zstd is not the major release pinned in deploy/. Pull requests pass, but the release and App Store builds fail until the pin and the embedded library agree:" >&2
+    printf '%s\n' "$MAJOR_WARN" | sed '/^$/d' >&2
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then
+        echo "::warning title=Embedded library major release::An embedded OpenSSL, LZ4 or Zstd is not the major release pinned in deploy/; the release and App Store builds fail on it. See the step log."
+    fi
+fi
 if [ "$FAIL" -eq 0 ]; then
-    echo "OK: library paths, weak imports and Contents/Frameworks"
+    if [ -n "$MAJOR_WARN" ]; then
+        echo "OK: library paths, weak imports and Contents/Frameworks, apart from the major releases warned about above"
+    else
+        echo "OK: library paths, weak imports and Contents/Frameworks"
+    fi
 fi
 exit "$FAIL"
