@@ -1017,6 +1017,9 @@ args = ["--project", "Shop API"]</code></pre>
         <section id="shortcuts-ref" class="doc-section space-y-5">
           <div class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Keyboard Discipline</div>
           <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Keyboard Shortcuts Reference</h2>
+          <p class="t-secondary leading-relaxed">
+            These are the default keys. Settings → Shortcuts can change the keys of the menu commands: Run, Format, Toggle Comment, Save SQL, New SQL Tab, Split Editor, History, Saved Queries, Refresh Schema, AI Assistant, Go to Table and Command Palette. The keys of the SQL editor itself and of toolbar buttons stay as listed.
+          </p>
           <div class="s-card rounded-xl overflow-hidden">
             <div class="overflow-x-auto">
               <table class="w-full text-left text-xs">
@@ -1028,15 +1031,26 @@ args = ["--project", "Shop API"]</code></pre>
                   </tr>
                 </thead>
                 <tbody class="divide-y b-subtle t-secondary">
-                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘K</td><td class="py-2.5 px-4 t-primary font-medium">Open Universal Command Palette / Filter Docs</td><td class="py-2.5 px-4">Global</td></tr>
-                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘↵ / ⌘R</td><td class="py-2.5 px-4 t-primary font-medium">Execute Current SQL Statement or Buffer</td><td class="py-2.5 px-4">SQL Editor</td></tr>
-                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⇧⌘↵</td><td class="py-2.5 px-4 t-primary font-medium">Execute Highlighted Selection Only</td><td class="py-2.5 px-4">SQL Editor</td></tr>
-                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘S</td><td class="py-2.5 px-4 t-primary font-medium">Commit Staged Inline DataGrid Changes</td><td class="py-2.5 px-4">DataGrid</td></tr>
-                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘T</td><td class="py-2.5 px-4 t-primary font-medium">Open New Query Tab</td><td class="py-2.5 px-4">Workspace</td></tr>
-                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘W</td><td class="py-2.5 px-4 t-primary font-medium">Close Active Tab</td><td class="py-2.5 px-4">Workspace</td></tr>
-                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘,</td><td class="py-2.5 px-4 t-primary font-medium">Open Settings (General, Appearance &amp; AI Agents)</td><td class="py-2.5 px-4">Global</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘K</td><td class="py-2.5 px-4 t-primary font-medium">Open the Command Palette</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘↵ / ⌘R</td><td class="py-2.5 px-4 t-primary font-medium">Run the selected text, or every statement when nothing is selected</td><td class="py-2.5 px-4">SQL Editor</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⇧⌘↵</td><td class="py-2.5 px-4 t-primary font-medium">Run every statement, ignoring the selection</td><td class="py-2.5 px-4">SQL Editor</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘E</td><td class="py-2.5 px-4 t-primary font-medium">Explain the statement at the cursor</td><td class="py-2.5 px-4">SQL Editor (PostgreSQL, MySQL/MariaDB, SQLite, libSQL)</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌃⌘F / ⇧⌘L</td><td class="py-2.5 px-4 t-primary font-medium">Format SQL (Query menu / editor toolbar)</td><td class="py-2.5 px-4">SQL Editor</td></tr>
                   <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘/</td><td class="py-2.5 px-4 t-primary font-medium">Toggle Line Comment (<code class="font-mono">--</code>)</td><td class="py-2.5 px-4">SQL Editor</td></tr>
-                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘\</td><td class="py-2.5 px-4 t-primary font-medium">Show / Hide Left Catalog Sidebar</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌃Space</td><td class="py-2.5 px-4 t-primary font-medium">Show Completions</td><td class="py-2.5 px-4">SQL Editor</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘S</td><td class="py-2.5 px-4 t-primary font-medium">Save the Editor's SQL to Saved Queries</td><td class="py-2.5 px-4">SQL Editor</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘R</td><td class="py-2.5 px-4 t-primary font-medium">Reload</td><td class="py-2.5 px-4">Table Tab, Processes, Users</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘T</td><td class="py-2.5 px-4 t-primary font-medium">New SQL Tab</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘\</td><td class="py-2.5 px-4 t-primary font-medium">Split Editor</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘P</td><td class="py-2.5 px-4 t-primary font-medium">Go to Table</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘Y</td><td class="py-2.5 px-4 t-primary font-medium">History</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘B</td><td class="py-2.5 px-4 t-primary font-medium">Saved Queries</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘J</td><td class="py-2.5 px-4 t-primary font-medium">Show / Hide the AI Assistant</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⇧⌘R</td><td class="py-2.5 px-4 t-primary font-medium">Refresh Schema</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⇧⌘N</td><td class="py-2.5 px-4 t-primary font-medium">New Connection</td><td class="py-2.5 px-4">Global</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘O</td><td class="py-2.5 px-4 t-primary font-medium">Open Database or SQL File</td><td class="py-2.5 px-4">Global</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌥⌘I</td><td class="py-2.5 px-4 t-primary font-medium">Import SQL File</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘,</td><td class="py-2.5 px-4 t-primary font-medium">Open Settings (Shortcuts &amp; AI Agents)</td><td class="py-2.5 px-4">Global</td></tr>
                 </tbody>
               </table>
             </div>
