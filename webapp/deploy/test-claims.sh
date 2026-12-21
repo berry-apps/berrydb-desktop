@@ -1,23 +1,40 @@
 #!/usr/bin/env bash
-# Checks the website and README against themselves: every "<n> engines" (or
-# drivers) claim equals the number of rows in the engine tables, and the
-# tables agree with each other.
+# Tests that the website and README describe only what the app does, and that
+# they agree with themselves. Three groups of checks:
 #
-# The count is written by hand in a dozen places across three files. When
-# libSQL shipped, the tables and every one of those counts kept saying 9, so a
-# released engine was missing from the site. A hand-written count drifts the
-# next time an engine is added, so this test compares each one with the tables.
+# 1. Removed claims. The pages used to advertise a visual EXPLAIN profiler
+#    with buffer statistics, a foreign-key topology canvas, live Redis TTL
+#    countdowns with memory estimates, CSV null-string rules and a paid plan,
+#    none of which the app had, with rendered screens to match. The Help menu
+#    opens docs.html, so the app itself pointed people at them. Each phrase
+#    below names one of those claims; a release that ships the feature removes
+#    its phrase here in the same change. "ER diagram" is not on the list: the
+#    AI assistant draws Mermaid ER diagrams.
 #
-# Bash and Perl without modules, like the other website checks.
+# 2. The README's Swift badge is the minimum toolchain, so it must match
+#    Package.swift's swift-tools-version and not drift from it.
+#
+# 3. Engine counts. The count is written by hand in a dozen places across
+#    three files. When libSQL shipped, the tables and every one of those counts
+#    kept saying 9, so a released engine was missing from the site. A
+#    hand-written count drifts the next time an engine is added, so every
+#    "<n> engines" (or drivers) claim is compared with the rows of the engine
+#    tables, and the tables with each other.
+#
+# Bash, grep, sed and Perl without modules, like the other website checks, so
+# it runs on the deploy runner as well.
 #
 # Usage:  webapp/deploy/test-claims.sh [path/to/repository]
 set -uo pipefail
 
 ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+ROOT="$(cd "$ROOT" && pwd)"
 INDEX="$ROOT/webapp/index.html"
 DOCS="$ROOT/webapp/docs.html"
 README="$ROOT/README.md"
-for f in "$INDEX" "$DOCS" "$README"; do
+PACKAGE="$ROOT/Package.swift"
+FILES=("$INDEX" "$DOCS" "$README")
+for f in "${FILES[@]}" "$PACKAGE"; do
     [ -f "$f" ] || { echo "no such file: $f" >&2; exit 1; }
 done
 
@@ -31,6 +48,45 @@ check() { # name expected actual
 }
 
 echo "testing $ROOT"
+
+# --- Removed claims -----------------------------------------------------------
+
+# Phrase, then the reason it is not on the site. Matched case-insensitively.
+BANNED=(
+    "Visual EXPLAIN"            "Explain shows the database's plan text as a tree, nothing more"
+    "⇧⌘E"                       "no command is bound to Shift-Command-E"
+    "buffer hit"                "Explain adds no buffer statistics"
+    "Topology"                  "Graph Explorer is a list, not a canvas"
+    "ER Graph"                  "Graph Explorer is a list, not a canvas"
+    "Entity Relationship Graph" "Graph Explorer is a list, not a canvas"
+    "TTL countdown"             "a key's TTL is a label read when the key opens"
+    "memory estimate"           "the key browser reads no memory usage"
+    "listpack"                  "the key browser reads no encoding"
+    "Idle Time"                 "the key browser reads no idle time"
+    "JSON value inspector"      "string values are shown as plain text"
+    "null-string"               "CSV import only turns empty cells into NULL"
+    "paid plan"                 "cloud AI is prepaid credit, not a subscription"
+)
+
+i=0
+while [ "$i" -lt "${#BANNED[@]}" ]; do
+    phrase="${BANNED[$i]}"; reason="${BANNED[$((i + 1))]}"
+    hits=""
+    for f in "${FILES[@]}"; do
+        lines=$(grep -n -i -F -- "$phrase" "$f" | cut -d: -f1 | tr '\n' ',' | sed 's/,$//')
+        [ -n "$lines" ] && hits="$hits ${f#"$ROOT"/}:$lines"
+    done
+    check "no claim \"$phrase\" ($reason)" "" "${hits# }"
+    i=$((i + 2))
+done
+
+# --- Swift badge --------------------------------------------------------------
+
+TOOLS=$(sed -n '1s#^// swift-tools-version: *\([0-9][0-9.]*\).*#\1#p' "$PACKAGE")
+BADGE=$(grep -o 'img.shields.io/badge/Swift-[0-9][0-9.]*' "$README" | head -1 | sed 's#.*/Swift-##')
+check "README Swift badge matches swift-tools-version" "${TOOLS:-<none>}" "${BADGE:-<none>}"
+
+# --- Engine counts ------------------------------------------------------------
 
 # Rows of the engine matrix on the home page: the entries of its ENGINES array,
 # which renders both the cards and the table. With a category, only that one.

@@ -5,11 +5,12 @@ name: WebApp Assets
 # webapp/deploy/third-party-assets.tsv, every npm package was published by the
 # registry with a valid signature, the committed stylesheet is exactly what the
 # pinned Tailwind compiles from the pages, and the committed fonts are exactly
-# what build-fonts.py derives from the upstream releases. It also checks
-# that every engine count the pages and README state equals the rows of their
-# engine tables. Runs on pull requests and before every website deploy
-# (deploy-webapp.yml calls it), on a GitHub-hosted runner, so the deploy
-# runner needs no Node.js or Python.
+# what build-fonts.py derives from the upstream releases. Runs on pull
+# requests and before every website deploy (deploy-webapp.yml calls it), on a
+# GitHub-hosted runner, so the deploy runner needs no Node.js or Python. The
+# claims job keeps the pages and README from naming a feature the app lacks,
+# and checks that every engine count they state equals the rows of their
+# engine tables; through deploy-webapp.yml it gates every deploy as well.
 #
 # The stylesheet and fonts must rebuild byte for byte, so the runner image,
 # Node.js and Python are pinned rather than taken from whatever the image
@@ -22,8 +23,10 @@ on:
       - main
     paths:
       - "webapp/**"
-      # The engine-count check reads the README's compatibility matrix.
+      # test-claims.sh also reads these two: the README for its claims, engine
+      # matrix and Swift badge, Package.swift for swift-tools-version.
       - "README.md"
+      - "Package.swift"
       - ".github/workflows/webapp-assets.yml"
       - ".github/workflows/deploy-webapp.yml"
   workflow_call:
@@ -32,6 +35,29 @@ permissions:
   contents: read
 
 jobs:
+  claims:
+    name: "Check site claims"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: "Checkout source"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: "Test that the pages and README claim only what the app does"
+        # Pull requests and every deploy: no removed feature is named, the
+        # Swift badge matches Package.swift, and every engine count the pages
+        # state by hand equals the rows of the engine tables on the site and
+        # in the README. Bash and Perl without modules.
+        run: bash webapp/deploy/test-claims.sh
+
+      - name: "Test the claims check itself"
+        # Each case breaks a copy of the pages and README and expects
+        # test-claims.sh to fail. Pull requests only: this tests the script,
+        # which a deploy does not change.
+        if: github.event_name == 'pull_request'
+        run: bash webapp/deploy/test-claims-mutations.sh
+
   assets:
     name: "Check third-party assets"
     runs-on: ubuntu-24.04
@@ -68,12 +94,6 @@ jobs:
       - name: "Check and rebuild the assets"
         run: bash webapp/deploy/test-third-party-assets.sh --rebuild
 
-      - name: "Check the engine counts against the engine tables"
-        # Pull requests and every deploy: a count the pages state by hand
-        # must equal the rows of the engine tables on the site and in the
-        # README. Perl without modules.
-        run: bash webapp/deploy/test-claims.sh
-
       - name: "Test the checks themselves"
         # Each case breaks a copy of webapp/ the way the site could regress and
         # expects the matching check to fail. Pull requests only: these test
@@ -81,7 +101,6 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           bash webapp/deploy/test-third-party-assets-mutations.sh
-          bash webapp/deploy/test-claims-mutations.sh
           bash webapp/deploy/test-fetch-vendored.sh
 
       - name: "Install the pinned Python"

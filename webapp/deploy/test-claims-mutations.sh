@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tests test-claims.sh: each case copies the pages and README, breaks the
-# copy the way the site has drifted before, and expects test-claims.sh to
-# fail on it. The unbroken copy must pass, or every case passes trivially.
+# Tests test-claims.sh: each case copies the pages, README and Package.swift,
+# breaks the copy the way the site has drifted before, and expects
+# test-claims.sh to fail on it. The unbroken copy must pass, or every case
+# passes trivially.
 #
 # Usage:  webapp/deploy/test-claims-mutations.sh
 set -uo pipefail
@@ -19,7 +20,7 @@ fresh_copy() {
     rm -rf "$SANDBOX/repo"
     mkdir -p "$SANDBOX/repo/webapp"
     cp "$REPO/webapp/index.html" "$REPO/webapp/docs.html" "$SANDBOX/repo/webapp/"
-    cp "$REPO/README.md" "$SANDBOX/repo/"
+    cp "$REPO/README.md" "$REPO/Package.swift" "$SANDBOX/repo/"
 }
 
 expect() { # name want(pass|fail)
@@ -75,6 +76,15 @@ expect "a wrong count on the All filter" fail
 fresh_copy
 mutate webapp/index.html "s/(\\{ cat: )'sql'(, name: 'libSQL')/\${1}'doc'\$2/"
 expect "an engine filed under another category than its filter count" fail
+
+# A removed feature named again, in another case than the banned phrase.
+fresh_copy
+mutate webapp/docs.html "s/(<section id=\"drivers\")/<p>visual explain profiler<\\/p>\$1/"
+expect "a removed feature named again" fail
+
+fresh_copy
+mutate Package.swift "s/^(\\/\\/ swift-tools-version: *)[0-9][0-9.]*/\${1}9.9/"
+expect "a README Swift badge that differs from swift-tools-version" fail
 
 echo
 if [ "$FAIL" -eq 0 ]; then echo "all $PASS passed"; else echo "$FAIL failed, $PASS passed"; exit 1; fi
