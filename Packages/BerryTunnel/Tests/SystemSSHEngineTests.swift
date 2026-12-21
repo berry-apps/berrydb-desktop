@@ -14,6 +14,8 @@ final class LocalSSHServer: @unchecked Sendable {
     let hostKeyFingerprint: String
     private let process = Process()
 
+    var pid: pid_t { process.processIdentifier }
+
     /// `extraConfig` is appended to the sshd_config.
     init(extraConfig: String = "") throws {
         directory = URL(fileURLWithPath: "/tmp/bse-\(UUID().uuidString.prefix(8))")
@@ -44,6 +46,12 @@ final class LocalSSHServer: @unchecked Sendable {
         try config.write(to: configPath, atomically: true, encoding: .utf8)
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/sshd")
         process.arguments = ["-D", "-e", "-f", configPath.path]
+        // None of this process's standard descriptors: sshd outlives this
+        // process should it die, and swift test reads its output until
+        // every holder of the pipe has closed it. A CI run hung that way,
+        // with four of these sshd holding the pipe and no test process.
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()
         for _ in 0..<250 {
@@ -166,6 +174,9 @@ final class CountingTarget: @unchecked Sendable {
 /// test can kill the parent, with the agent served by this process on the
 /// socket the shell passes on as descriptor 3. A background command's input
 /// would be /dev/null without the explicit redirection.
+/// The shell's standard error is /dev/null: it and the supervisor outlive
+/// this process should it die, and swift test reads this process's output
+/// until every holder of the pipe has closed it.
 final class ShellParentedSupervisor {
     let parent: pid_t
     let supervisor: pid_t
@@ -182,7 +193,7 @@ final class ShellParentedSupervisor {
         parent = try Spawn.start(
             "/bin/sh", arguments: ["sh", "-c", "exec 9<&0; \(quoted) <&9 & echo \"supervisor $!\"; wait"],
             environment: ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "TMPDIR": NSTemporaryDirectory()],
-            stdin: .descriptor(stdin.read), stdout: .descriptor(stdout.write), stderr: .inherit, newSession: false,
+            stdin: .descriptor(stdin.read), stdout: .descriptor(stdout.write), stderr: .devNull, newSession: false,
             directory: directory, descriptors: agent.descriptors)
         close(stdin.read)
         close(stdout.write)
@@ -209,6 +220,16 @@ final class ShellParentedSupervisor {
         var ignored: Int32 = 0
         waitpid(parent, &ignored, WNOHANG)
     }
+}
+
+/// The path of the file `descriptor` of process `pid` has open, or nil
+/// when it is not a file, such as a pipe, by the call `lsof` uses
+/// (libproc.h).
+func openPath(of pid: pid_t, descriptor: Int32) -> String? {
+    var info = vnode_fdinfowithpath()
+    let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+    guard proc_pidfdinfo(pid, descriptor, PROC_PIDFDVNODEPATHINFO, &info, size) == size else { return nil }
+    return withUnsafeBytes(of: info.pvip.vip_path) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
 }
 
 /// The processes `parent` started, by the call `ps` uses (libproc.h).
@@ -601,6 +622,15 @@ struct SystemSSHEngineTests {
         #expect(message.hasPrefix("SSH: ssh did not open the tunnel in time"), "\(message)")
         #expect(message.contains("ssh: connecting"), "\(message)")
         #expect(!message.contains("Permission denied"), "\(message)")
+    }
+
+    /// The sshd outlives this process should it die, so it must hold none
+    /// of the pipes swift test reads this process's output from.
+    @Test func theLocalSSHDHoldsNoneOfThisProcesssStandardDescriptors() throws {
+        let server = try LocalSSHServer()
+        for descriptor in Int32(0)...2 {
+            #expect(openPath(of: server.pid, descriptor: descriptor) == "/dev/null", "descriptor \(descriptor)")
+        }
     }
 
     /// The supervisor and the app killed together, with the real ssh signed
