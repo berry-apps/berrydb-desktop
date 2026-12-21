@@ -126,4 +126,42 @@ struct ChangeSetTests {
 
         await manager.close(session.id)
     }
+
+    /// The grid shows no SQL before Apply, so its statements go through the
+    /// gate as one request instead of skipping the soft confirms. On
+    /// production, with no prompter, the request is refused.
+    @Test func applyUsesAuthorizationNotPreconfirmFlag() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let path = NSTemporaryDirectory() + "berrydb-changeset-gate-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let manager = ConnectionManager()
+        let session = try await manager.open(.sqlite(path: path, name: "Orders"), isProduction: true)
+        for sql in ["CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)", "INSERT INTO t VALUES (1, 'a'), (2, 'b')"] {
+            for try await _ in session.connection.execute(sql) {}
+        }
+        func count() async throws -> [[BerryValue]] {
+            var rows: [[BerryValue]] = []
+            for try await event in session.connection.execute("SELECT count(*) FROM t") {
+                if case .rows(let batch) = event { rows += batch }
+            }
+            return rows
+        }
+
+        var changeSet = ChangeSet(table: TableRef(name: "t"), pkColumns: ["id"])
+        changeSet.stageDelete(pk: ["id": .int(2)])
+        await #expect(throws: DriverError.self) {
+            try await changeSet.apply(on: session)
+        }
+        #expect(try await count() == [[.int(2)]], "an unapproved delete must not run")
+
+        let prompter = RecordingPrompter(.typeExpectedName)
+        let authorization = try #require(await QueryService.authorize(
+            changeSet.statements(dialect: session.dialect), on: session, presenter: prompter
+        ))
+        #expect(try await changeSet.apply(on: session, authorization: authorization) == 1)
+        #expect(try await count() == [[.int(1)]])
+        #expect(prompter.prompts.count == 1)
+        await manager.close(session.id)
+    }
 }

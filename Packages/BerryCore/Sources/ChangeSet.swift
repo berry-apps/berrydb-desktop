@@ -105,25 +105,24 @@ public struct ChangeSet: Sendable {
 
     /// The dialect's `beginTransactionSQL()` → each statement → COMMIT; any
     /// failure rolls back and rethrows.
-    /// Returns the number of executed statements.
+    /// Returns the number of executed statements. The grid shows no SQL
+    /// before Apply, so the statements are approved here as one request
+    /// unless the caller passes an `authorization`; throws
+    /// `DriverError.cancelled` when refused.
     @discardableResult
-    public func apply(on session: Session) async throws -> Int {
+    public func apply(on session: Session, authorization: WriteAuthorization? = nil) async throws -> Int {
         guard !isEmpty else { return 0 }
+        let sqls = statements(dialect: session.dialect)
+        let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
         let useTransaction = session.capabilities.transactions
 
         func run(_ sql: String) async throws {
-            for try await _ in QueryService.execute(
-                sql, on: session, autoLimit: nil,
-                // The SQL preview the user just approved IS the confirmation
- // (06) — don't stack a second delete dialog, and never
-                // block a headless run on an alert.
-                dangerPreconfirmed: true
-            ) {}
+            for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, authorization: approval) {}
         }
 
         if useTransaction { try await run(session.dialect.beginTransactionSQL()) }
         do {
-            for sql in statements(dialect: session.dialect) {
+            for sql in sqls {
                 try await run(sql)
             }
             if useTransaction { try await run("COMMIT") }

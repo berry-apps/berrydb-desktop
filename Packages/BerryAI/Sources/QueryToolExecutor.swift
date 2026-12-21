@@ -813,11 +813,11 @@ public final class QueryToolExecutor: AIToolExecutor {
         guard let sql = statements.first, !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .failed("No statement under the cursor to explain")
         }
-        let danger = DangerGuard.classify(sql, isProduction: session.isProduction)
+        let danger = DangerGuard.classify(sql, on: session)
         // Same reasoning as `approve(_:)` above: a `.typedConfirm`
         // can't be satisfied by the chat's Deny/Run-only card, and letting
-        // it through to QueryService's `dangerPreconfirmed: true` call below
-        // would surface a second, invisible, blocking NSAlert instead.
+        // it through to the write gate below would surface a second,
+        // invisible, blocking NSAlert instead.
         if case .typedConfirm = danger { return .denied }
 
         let startTime = now()
@@ -999,9 +999,12 @@ public final class QueryToolExecutor: AIToolExecutor {
             var rawRows: [[BerryValue]] = []
             // Same double-gate as drainSample below: `gate.approve` above
             // already classified and confirmed the raw `sql` via the chat
-            // card, so QueryService must not re-confirm the wrapped
+            // card, so the write gate must not re-confirm the wrapped
             // EXPLAIN statement through its own blocking native alert.
-            for try await event in QueryService.execute(explainSQL, on: session, autoLimit: nil, dangerPreconfirmed: true) {
+            let authorization = try await Self.authorizeAfterCard(explainSQL, on: session)
+            for try await event in QueryService.execute(
+                explainSQL, on: session, autoLimit: nil, authorization: authorization
+            ) {
                 try Task.checkCancellation()
                 guard lease.isValid else { throw CancellationError() }
                 switch event {
@@ -1299,10 +1302,9 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// outright rather than routed through the chat's approval card: that
     /// card only has Deny/Run buttons, no field to type the object name, so
  /// it cannot actually satisfy. If "Run anyway" were wired through
-    /// to `QueryService.execute(dangerPreconfirmed: true)` regardless, the
-    /// production-rules-never-downgrade rule there (correctly) leaves the
-    /// statement classified `.typedConfirm`, so `QueryService` falls through
-    /// to `dangerConfirmer.confirm()` a SECOND time — surfacing a blocking
+    /// to the write gate regardless, the gate (correctly) still needs the
+    /// typed name, so `ApprovalCardAlreadyShown` passes the prompt to the
+    /// installed `WritePrompter` — a SECOND confirmation, surfacing a blocking
     /// native `NSAlert` invisible to the chat UI. Nothing in the chat ever
     /// tells the user an alert is waiting, so it sits until the user
     /// stumbles onto it (or never does), pinning the MainActor and every
@@ -1313,8 +1315,13 @@ public final class QueryToolExecutor: AIToolExecutor {
  /// correct outcome for: typing the object name to confirm a
     /// destructive production DDL is deliberately a manual-only action.
     private func approve(_ sql: String, timeoutSeconds: TimeInterval? = nil) async -> AIApprovalDecision {
-        let isProduction = session?.isProduction ?? false
-        let danger = DangerGuard.classify(sql, isProduction: isProduction)
+        // With no session yet the statement cannot run; the card still shows
+        // what it would do anywhere, with no engine rules.
+        let danger = session.map { DangerGuard.classify(sql, on: $0) }
+            ?? DangerGuard.classify(
+                sql, isProduction: false, driver: nil,
+                target: WriteTarget(sessionID: UUID(), connectionName: "", databaseName: nil, driver: nil)
+            )
         if case .typedConfirm = danger { return .denied }
         let autoApprovable = danger == .safe && isReadOnlyThroughout(sql)
         if autoApprovable, options.autoApproveSelects || gate.trustsWithoutCard(sql: sql, danger: danger) {
@@ -1376,7 +1383,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         // With nothing left of the deadline the card would expire as it
         // showed, and the model would read a denial nobody made.
         if let left = remaining(), left <= 0 { throw DeadlineExceeded(seconds: maxDuration ?? 110) }
-        let danger = DangerGuard.classify(sql, isProduction: session.isProduction)
+        let danger = DangerGuard.classify(sql, on: session)
         guard await gate.approveOnSessionConnection(
             sql: sql, danger: danger, reason: reason, timeoutSeconds: remaining() ?? 110
         ) else { return nil }
@@ -1555,18 +1562,26 @@ public final class QueryToolExecutor: AIToolExecutor {
         return box.payload
     }
 
+    /// The write gate's approval for a statement the chat's card already
+    /// approved. Throws `DriverError.cancelled` when refused.
+    private static func authorizeAfterCard(_ sql: String, on session: Session) async throws -> WriteAuthorization {
+        let presenter = ApprovalCardAlreadyShown(forwardingTo: QueryService.writePrompter)
+        guard let authorization = await QueryService.authorize([sql], on: session, presenter: presenter) else {
+            throw DriverError.cancelled
+        }
+        return authorization
+    }
+
     /// `approve(_:)` already gated this exact statement through the chat's
-    /// own card using the same `DangerGuard.classify` QueryService
-    /// recomputes internally — without `dangerPreconfirmed`, a soft
-    /// data-destroying statement (DELETE/DROP/TRUNCATE, non-production)
-    /// hit a SECOND, separate confirmation: QueryService's own
-    /// `dangerConfirmer`, a blocking native NSAlert invisible to the chat
-    /// UI. If the user never noticed it, the whole tool call (and every
-    /// later one queued behind the same MainActor) stalled until the
-    /// gateway's pending-tool timeout gave up. Production/no-WHERE
-    /// guardrails are untouched — `dangerPreconfirmed` only downgrades the
-    /// soft-delete reasons ("production rules
-    /// never downgrade").
+    /// own card using the same classification the write gate applies.
+    /// Without `ApprovalCardAlreadyShown`, a soft data-destroying statement
+    /// (DELETE/DROP/TRUNCATE, non-production) hit a SECOND, separate
+    /// confirmation: the installed `WritePrompter`, a blocking native
+    /// NSAlert invisible to the chat UI. If the user never noticed it, the
+    /// whole tool call (and every later one queued behind the same
+    /// MainActor) stalled until the gateway's pending-tool timeout gave up.
+    /// Production and no-WHERE guardrails are untouched: the card stands in
+    /// only for the soft deletion confirms off production.
     @MainActor
     private func runDatabaseQuery(
         _ sql: String, session: Session, lease: AIExecutionLease, readOnly: ReadOnlyLease?, timeoutSeconds: TimeInterval
@@ -1582,7 +1597,8 @@ public final class QueryToolExecutor: AIToolExecutor {
             let bound = Duration.seconds(timeoutSeconds)
             runner = { connection.executeReadOnly($0, timeout: bound) }
         }
-        for try await event in QueryService.execute(sql, on: session, dangerPreconfirmed: true, via: runner) {
+        let authorization = try await Self.authorizeAfterCard(sql, on: session)
+        for try await event in QueryService.execute(sql, on: session, authorization: authorization, via: runner) {
             try Task.checkCancellation()
             guard lease.isValid else { throw CancellationError() }
             switch event {
@@ -1630,5 +1646,22 @@ public final class QueryToolExecutor: AIToolExecutor {
         guard let data = try? JSONSerialization.data(withJSONObject: object),
               let string = String(data: data, encoding: .utf8) else { return "{}" }
         return string
+    }
+}
+
+/// Answers the write gate for a statement the chat's approval card already
+/// showed. The card stands in only for the soft deletion confirms off
+/// production; anything else, such as a production write or an UPDATE
+/// without WHERE, still goes to the installed prompter, so the card never
+/// lowers a rule the gate would apply to a statement typed in the editor.
+private struct ApprovalCardAlreadyShown: WritePrompter {
+    let forwardingTo: (any WritePrompter)?
+
+    func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+        if !prompt.isProduction, case .confirm(let reason) = prompt.level, reason.isSoftDataDeletion {
+            return .approved(typed: nil)
+        }
+        guard let forwardingTo else { return prompt.isProduction ? .declined : .approved(typed: nil) }
+        return await forwardingTo.present(prompt)
     }
 }

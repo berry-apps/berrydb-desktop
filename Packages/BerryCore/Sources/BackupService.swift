@@ -75,10 +75,13 @@ public enum BackupService {
         return dumped
     }
 
-    /// Run a `.sql` file statement-by-statement. The danger gate is pre-confirmed
-    /// — restoring is the user's explicit intent, so DROP/DELETE inside the dump
-    /// must not each re-prompt. Failures are collected (not fatal unless
-    /// `stopOnError`) so one bad statement doesn't abort the whole restore.
+    /// Run a `.sql` file statement-by-statement. The file is approved once as a
+    /// script, so DROP/DELETE inside the dump do not each re-prompt: on
+    /// production by typing the database name, elsewhere with no prompt, where
+    /// only an UPDATE or DELETE without WHERE still asks. Throws
+    /// `DriverError.cancelled` when refused. Failures are collected (not fatal
+    /// unless `stopOnError`) so one bad statement doesn't abort the whole
+    /// restore.
     @discardableResult
     public static func restoreSQL(
         session: Session,
@@ -91,6 +94,11 @@ public enum BackupService {
         // (Fully streaming the parse would need an incremental SQL lexer;
         // StatementSplitter is whole-string by design — a later refinement.)
         let statements = StatementSplitter.split(try String(contentsOf: url, encoding: .utf8))
+        let byteCount = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+        guard let authorization = await QueryService.authorizeScript(
+            named: url.lastPathComponent, byteCount: byteCount, on: session
+        ) else { throw DriverError.cancelled }
+        defer { authorization.finish() }
         let total = statements.count
         // Report at most ~100 times so a huge dump doesn't spam the UI thread.
         let step = max(1, total / 100)
@@ -99,7 +107,7 @@ public enum BackupService {
         for (index, statement) in statements.enumerated() {
             do {
                 for try await _ in QueryService.execute(
-                    statement.sql, on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true
+                    statement.sql, on: session, autoLimit: nil, recordHistory: false, authorization: authorization
                 ) {}
                 executed += 1
             } catch {
