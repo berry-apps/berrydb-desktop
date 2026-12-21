@@ -14,11 +14,15 @@ final class SystemSSHProcessLogTests {
         SystemSSHProcessLog(fileURL: fileURL)
     }
 
-    /// A process that stands in for ssh: it runs until killed.
+    /// A process that stands in for ssh: it runs until killed. It holds
+    /// none of this process's output, which swift test reads until every
+    /// holder has closed it, since it would outlive this process.
     private func startSleeper() throws -> Process {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sleep")
         process.arguments = ["600"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         try process.run()
         return process
     }
