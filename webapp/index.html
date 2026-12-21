@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BerryDB — Native macOS Database Client &amp; MCP Server Built with Swift 6</title>
-  <meta name="description" content="Native macOS database client built with Swift 6 and AppKit. 0.85s cold start, no Electron. Connect to PostgreSQL, MySQL 8.4, MariaDB, SQLite, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Elasticsearch, and Qdrant with macOS Keychain security, SSH tunnels, Apple Intelligence or Cloud AI SQL Copilot, and Model Context Protocol (MCP) schema and opt-in read-only live queries for Claude Code, Codex, and Antigravity." />
+  <meta name="description" content="Native macOS database client built with Swift 6 and AppKit. 0.85s cold start, no Electron. Connect to PostgreSQL, MySQL 8.4, MariaDB, SQLite, libSQL, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Elasticsearch, and Qdrant with macOS Keychain security, SSH tunnels, Apple Intelligence or Cloud AI SQL Copilot, and Model Context Protocol (MCP) schema and opt-in read-only live queries for Claude Code, Codex, and Antigravity." />
   <meta name="keywords" content="BerryDB, macOS database client, MCP database server, Model Context Protocol, berrydb-mcp, Claude Code database, Codex MCP, Antigravity MCP, PostgreSQL Mac client, MySQL 8.4 client Mac, SQLite viewer macOS, SQL Server Mac client, Redis Valkey GUI Mac, MongoDB GUI macOS, DynamoDB PartiQL client Mac, Qdrant vector GUI, Elasticsearch client Mac, SwiftNIO SSH tunnel, Apple Intelligence SQL Copilot, Swift 6 AppKit" />
   <meta name="author" content="Berry Apps" />
   <meta name="theme-color" content="#05070B" />
@@ -381,7 +381,7 @@
         <a href="#tour" class="hover:t-primary transition">Product Tour</a>
         <a href="#workspace" class="hover:t-primary transition">Studio</a>
         <a href="#mcp" class="hover:t-primary transition">MCP Security</a>
-        <a href="#engines" class="hover:t-primary transition">9 Engines</a>
+        <a href="#engines" class="hover:t-primary transition">10 Engines</a>
         <a href="#gallery" class="hover:t-primary transition">Gallery</a>
         <a href="docs.html" class="hover:t-primary transition">Docs</a>
       </nav>
@@ -451,7 +451,7 @@
               <div class="text-[11px] t-muted mt-0.5">Apple M1 cold launch</div>
             </div>
             <div class="s-card spotlight rounded-xl px-4 py-3 text-left">
-              <div class="font-mono font-bold text-xl sm:text-2xl t-accent tabular-nums">9 Engines</div>
+              <div class="font-mono font-bold text-xl sm:text-2xl t-accent tabular-nums">10 Engines</div>
               <div class="text-[11px] t-muted mt-0.5">SQL · NoSQL · Vector · KV</div>
             </div>
             <div class="s-card spotlight rounded-xl px-4 py-3 text-left">
@@ -822,9 +822,9 @@
               <div class="s-recessed rounded-xl p-3.5 flex items-center justify-between gap-3">
                 <div>
                   <div class="font-semibold t-primary">Unified Native Stack</div>
-                  <div class="text-[11px] t-muted mt-0.5"><code class="font-mono">PostgresNIO</code>, <code class="font-mono">MySQLNIO</code>, <code class="font-mono">libsqlite3</code>, <code class="font-mono">libsybdb</code>, <code class="font-mono">valkey-swift</code>, <code class="font-mono">MongoWireClient</code>, SigV4/REST</div>
+                  <div class="text-[11px] t-muted mt-0.5"><code class="font-mono">PostgresNIO</code>, <code class="font-mono">MySQLNIO</code>, <code class="font-mono">libsqlite3</code>, Hrana over HTTP, <code class="font-mono">libsybdb</code>, <code class="font-mono">valkey-swift</code>, <code class="font-mono">MongoWireClient</code>, SigV4/REST</div>
                 </div>
-                <span class="font-mono font-bold text-sm t-accent tabular-nums">9 engines · 9 tools</span>
+                <span class="font-mono font-bold text-sm t-accent tabular-nums">10 engines · 9 tools</span>
               </div>
             </div>
             <p class="text-xs t-muted pt-2 border-t b-subtle">No bundled Chromium binary, Node.js runtime, or JVM heap.</p>
@@ -854,17 +854,17 @@
       </div>
     </section>
 
-    <!-- ==================== 6. NINE DATABASE ENGINES FILTER + MATRIX ==================== -->
+    <!-- ==================== 6. DATABASE ENGINES FILTER + MATRIX ==================== -->
     <section id="engines" class="reveal-block py-20 border-t b-subtle">
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
           <div>
-            <div class="font-mono text-xs font-semibold uppercase tracking-widest t-accent mb-2">9 Production Database Engines</div>
+            <div class="font-mono text-xs font-semibold uppercase tracking-widest t-accent mb-2">10 Production Database Engines</div>
             <h2 class="font-display text-3xl sm:text-4xl font-extrabold t-primary tracking-tight">One unified workspace across SQL, NoSQL, KV &amp; Vector.</h2>
           </div>
           <div class="flex flex-wrap gap-1.5 text-xs font-medium">
-            <button type="button" onclick="filterEngineCat('all', this)" class="eng-cat px-3 py-1.5 rounded-lg font-semibold btn-primary cursor-pointer">All (9)</button>
-            <button type="button" onclick="filterEngineCat('sql', this)" class="eng-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">Relational SQL (4)</button>
+            <button type="button" onclick="filterEngineCat('all', this)" class="eng-cat px-3 py-1.5 rounded-lg font-semibold btn-primary cursor-pointer">All (10)</button>
+            <button type="button" onclick="filterEngineCat('sql', this)" class="eng-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">Relational SQL (5)</button>
             <button type="button" onclick="filterEngineCat('doc', this)" class="eng-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">Document &amp; Cloud (2)</button>
             <button type="button" onclick="filterEngineCat('vec', this)" class="eng-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">KV &amp; Vector (3)</button>
           </div>
@@ -1138,7 +1138,7 @@
         <button type="button" onclick="runCmdJump('#tour')" class="w-full flex justify-between px-3 py-2.5 rounded-lg hover:s-elevated t-primary cursor-pointer"><span>Product Tour &amp; Hotspots</span><span class="t-muted">#tour</span></button>
         <button type="button" onclick="runCmdJump('#workspace')" class="w-full flex justify-between px-3 py-2.5 rounded-lg hover:s-elevated t-primary cursor-pointer"><span>Interactive Studio Grid</span><span class="t-muted">#workspace</span></button>
         <button type="button" onclick="runCmdJump('#mcp')" class="w-full flex justify-between px-3 py-2.5 rounded-lg hover:s-elevated t-primary cursor-pointer"><span>MCP Live Reads Simulator</span><span class="t-muted">#mcp</span></button>
-        <button type="button" onclick="runCmdJump('#engines')" class="w-full flex justify-between px-3 py-2.5 rounded-lg hover:s-elevated t-primary cursor-pointer"><span>9 Database Engines Matrix</span><span class="t-muted">#engines</span></button>
+        <button type="button" onclick="runCmdJump('#engines')" class="w-full flex justify-between px-3 py-2.5 rounded-lg hover:s-elevated t-primary cursor-pointer"><span>10 Database Engines Matrix</span><span class="t-muted">#engines</span></button>
         <button type="button" onclick="runCmdJump('#gallery')" class="w-full flex justify-between px-3 py-2.5 rounded-lg hover:s-elevated t-primary cursor-pointer"><span>Screen Gallery &amp; Keycaps</span><span class="t-muted">#gallery</span></button>
         <a href="docs.html#coding-agents" class="w-full flex justify-between px-3 py-2.5 rounded-lg hover:s-elevated t-accent"><span>Open MCP Coding Agents Docs</span><span>docs.html →</span></a>
       </div>
@@ -1588,6 +1588,7 @@
       { cat: 'sql', name: 'PostgreSQL', proto: 'Pure Swift (PostgresNIO)', ssh: '✓ SSH Tunnel', edit: '✓ Primary Key', mcp: 'Schema + RO Live Read', desc: 'JSONB formatting, pg_cancel_backend cancellation, custom CA / client cert TLS.' },
       { cat: 'sql', name: 'MySQL & MariaDB', proto: 'Pure Swift (MySQLNIO)', ssh: '✓ SSH Tunnel', edit: '✓ Primary Key', mcp: 'Schema + RO Live Read', desc: 'caching_sha2_password (TLS), mysql_native_password, KILL QUERY cancellation.' },
       { cat: 'sql', name: 'SQLite 3', proto: 'Embedded libsqlite3', ssh: 'N/A (Local)', edit: '✓ Primary Key', mcp: 'Schema + query_only', desc: 'Zero-config local opening with Write-Ahead Logging (WAL) and schema graph cache.' },
+      { cat: 'sql', name: 'libSQL', proto: 'Hrana 3 over HTTP(S)', ssh: 'No (TLS from URL)', edit: '✓ Primary Key', mcp: 'Schema Cache', desc: 'Turso and self-hosted sqld over a libsql://, https:// or http:// URL, with an auth token when the server asks for one. TLS follows the URL scheme.' },
       { cat: 'sql', name: 'SQL Server', proto: 'FreeTDS (libsybdb)', ssh: '✓ SSH Tunnel', edit: '✓ Primary Key', mcp: 'Schema Cache', desc: 'TDS protocol connectivity, T-SQL execution, table inspection, and procedures.' },
       { cat: 'doc', name: 'MongoDB', proto: 'Pure Swift (MongoWireClient)', ssh: '✓ SSH Tunnel', edit: '✓ JSON Editor', mcp: 'Client GUI Only', desc: 'Collection explorer, filter queries, JSON document editor, and Replica Set validation.' },
       { cat: 'doc', name: 'AWS DynamoDB', proto: 'REST + AWS SigV4', ssh: 'Local endpoint', edit: '✓ Item Editor', mcp: 'Schema + Query Only', desc: 'PartiQL syntax queries, item attributes inspector, and partition-key MCP Query tool.' },

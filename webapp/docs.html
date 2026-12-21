@@ -30,7 +30,7 @@
   <meta property="og:url" content="https://db.berryhub.app/docs.html" />
   <meta property="og:site_name" content="BerryHub — Native macOS Apps" />
   <meta property="og:title" content="BerryDB v1.1.0 Documentation — Architecture, Drivers &amp; MCP Guardrails" />
-  <meta property="og:description" content="Complete reference for 9 database engines, Keychain security, SSH tunnels, Apple Intelligence on-device SQL Copilot, and opt-in MCP live reads." />
+  <meta property="og:description" content="Complete reference for 10 database engines, Keychain security, SSH tunnels, Apple Intelligence on-device SQL Copilot, and opt-in MCP live reads." />
   <meta property="og:image" content="https://db.berryhub.app/public/images/og-preview.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
@@ -41,7 +41,7 @@
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:url" content="https://db.berryhub.app/docs.html" />
   <meta name="twitter:title" content="BerryDB v1.1.0 Documentation — Database Client &amp; MCP Server" />
-  <meta name="twitter:description" content="Homebrew setup, 9 database engines, SSH tunnels, Apple Intelligence SQL Copilot, and guarded Model Context Protocol live queries." />
+  <meta name="twitter:description" content="Homebrew setup, 10 database engines, SSH tunnels, Apple Intelligence SQL Copilot, and guarded Model Context Protocol live queries." />
   <meta name="twitter:image" content="https://db.berryhub.app/public/images/og-preview.png" />
 
   <style>
@@ -321,7 +321,7 @@
               <li><a href="#redis-inspector" class="doc-link block px-3 py-1.5 rounded-r-lg t-secondary hover:t-primary hover:s-elevated transition">Redis &amp; Valkey Inspector</a></li>
               <li><a href="#import-export" class="doc-link block px-3 py-1.5 rounded-r-lg t-secondary hover:t-primary hover:s-elevated transition">Import &amp; Export Wizard</a></li>
               <li><a href="#query-history" class="doc-link block px-3 py-1.5 rounded-r-lg t-secondary hover:t-primary hover:s-elevated transition">Query History &amp; Replay</a></li>
-              <li><a href="#drivers" class="doc-link block px-3 py-1.5 rounded-r-lg t-secondary hover:t-primary hover:s-elevated transition">9 Engines &amp; Native Drivers</a></li>
+              <li><a href="#drivers" class="doc-link block px-3 py-1.5 rounded-r-lg t-secondary hover:t-primary hover:s-elevated transition">10 Engines &amp; Native Drivers</a></li>
             </ul>
           </div>
 
@@ -362,7 +362,7 @@
           </h1>
 
           <p class="text-base sm:text-lg t-secondary leading-relaxed max-w-3xl">
-            BerryDB is a native macOS database workbench and Model Context Protocol (<code class="font-mono text-sm t-accent">berrydb-mcp</code>) server compiled to Apple Silicon ARM64 with Swift 6 and AppKit. Rather than wrapping Chromium or a Java runtime, it uses <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">NSTableView</code> virtualized grids, macOS Keychain storage, SSH tunnels on Apple's SwiftNIO SSH or the macOS system ssh, Apple Intelligence or Cloud AI SQL assistance, and opt-in read-only MCP live queries across nine engines.
+            BerryDB is a native macOS database workbench and Model Context Protocol (<code class="font-mono text-sm t-accent">berrydb-mcp</code>) server compiled to Apple Silicon ARM64 with Swift 6 and AppKit. Rather than wrapping Chromium or a Java runtime, it uses <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">NSTableView</code> virtualized grids, macOS Keychain storage, SSH tunnels on Apple's SwiftNIO SSH or the macOS system ssh, Apple Intelligence or Cloud AI SQL assistance across ten engines, and opt-in read-only MCP live queries on PostgreSQL, MySQL, MariaDB, SQLite and DynamoDB.
           </p>
 
           <div class="grid sm:grid-cols-4 gap-3">
@@ -373,7 +373,7 @@
             </div>
             <div class="s-card rounded-xl p-4">
               <div class="font-mono text-[10px] uppercase tracking-wider t-muted">Engines Supported</div>
-              <div class="font-mono text-xl font-bold t-accent mt-1">9 Drivers</div>
+              <div class="font-mono text-xl font-bold t-accent mt-1">10 Drivers</div>
               <div class="text-[11px] t-muted mt-0.5">SQL, NoSQL, KV, Vector</div>
             </div>
             <div class="s-card rounded-xl p-4">
@@ -964,7 +964,7 @@ args = ["--project", "Shop API"]</code></pre>
         <!-- 13. DRIVERS & ENGINES -->
         <section id="drivers" class="doc-section space-y-5">
           <div class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Wire Protocols</div>
-          <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Supported Engines &amp; Native Swift Drivers (9 Engines)</h2>
+          <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Supported Engines &amp; Native Swift Drivers (10 Engines)</h2>
           <p class="t-secondary leading-relaxed">
             BerryDB links native Swift NIO clients, C system libraries, and signed REST transports directly into the arm64 binary — no JDBC bridge or Python sidecar required.
           </p>
@@ -998,6 +998,12 @@ args = ["--project", "Shop API"]</code></pre>
                     <td class="py-2.5 px-4 font-mono">libsqlite3 (local filesystem)</td>
                     <td class="py-2.5 px-4 font-mono t-muted">Local file</td>
                     <td class="py-2.5 px-4 font-mono">SQLite 3</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 px-4 font-semibold t-primary">libSQL</td>
+                    <td class="py-2.5 px-4 font-mono">Hrana 3 over HTTP(S), TLS from the URL scheme</td>
+                    <td class="py-2.5 px-4 font-mono t-muted">Not supported</td>
+                    <td class="py-2.5 px-4 font-mono">libSQL server (sqld) 0.24</td>
                   </tr>
                   <tr>
                     <td class="py-2.5 px-4 font-semibold t-primary">Microsoft SQL Server</td>

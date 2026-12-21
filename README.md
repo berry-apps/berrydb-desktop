@@ -15,7 +15,7 @@
 [![Donate via Ko-fi](https://img.shields.io/badge/Donate-Ko--fi-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/dautay)
 
 <p align="center">
-  <b>Swift 6 + AppKit</b> • <b>9 database engines</b> • <b>AI SQL assistant</b> • <b>Apache 2.0</b>
+  <b>Swift 6 + AppKit</b> • <b>10 database engines</b> • <b>AI SQL assistant</b> • <b>Apache 2.0</b>
 </p>
 
 <p align="center">
@@ -56,6 +56,7 @@ Connect to SQL, NoSQL, Key-Value, and Vector databases all in a unified native w
   - **PostgreSQL**: Native wire protocol (`PostgresNIO`), query cancellation via `pg_cancel_backend`, SSL/TLS.
   - **MySQL & MariaDB**: Native driver (`MySQLNIO`), `caching_sha2_password` (with TLS on) and `mysql_native_password`, SSL/TLS, `KILL QUERY`.
   - **SQLite**: Direct embedded driver via `libsqlite3`, opens WAL-mode databases.
+  - **libSQL**: Turso and self-hosted `sqld` over the Hrana 3 HTTP protocol, from a `libsql://`, `https://` or `http://` URL and an auth token when the server asks for one. TLS follows the URL scheme; there is no SSH tunnel.
   - **Microsoft SQL Server**: TDS protocol via dynamically linked FreeTDS (`libsybdb`). Requires SQL Server 2012 or later; BerryDB refuses to connect to SQL Server 2008 R2 and older.
 - **In-Memory & Key-Value**:
   - **Redis & Valkey**: Valkey-Swift driver, key browser, TTL inspection, and viewers for Strings, Hashes, Lists, Sets, Sorted Sets, and Streams.
@@ -111,6 +112,7 @@ Connect to SQL, NoSQL, Key-Value, and Vector databases all in a unified native w
 | **PostgreSQL** | Pure Swift (`PostgresNIO`) | ✅ | ✅ | ✅ | ✅ |
 | **MySQL / MariaDB** | Pure Swift (`MySQLNIO`) | ✅ | ✅ | ✅ | ✅ |
 | **SQLite** (3.x) | Embedded (`libsqlite3`) | ✅ | N/A | ✅ | ✅ |
+| **libSQL** | Hrana 3 over HTTP(S) | ✅ | ❌ | ✅ | ✅ |
 | **Microsoft SQL Server** | FreeTDS (`libsybdb`) | ✅ | ✅ | ✅ | ✅ |
 | **Redis / Valkey** | Pure Swift (`valkey-swift`) | ✅ | ✅ | ✅ (KV Editor) | ✅ (Keyspace) |
 | **MongoDB** | Pure Swift (`MongoWireClient`) | ✅ | ✅ | ✅ (JSON Edit) | ✅ (Collections) |
