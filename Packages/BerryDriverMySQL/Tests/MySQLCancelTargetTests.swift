@@ -161,57 +161,52 @@ struct MySQLCancelTargetTests {
         #expect(MySQLDriverConnection.killQuery(connectionID: 42) == "KILL QUERY 42")
         #expect(
             MySQLDriverConnection.runningStatementQuery(connectionID: 42)
-                == "SELECT LEFT(INFO, \(MySQLDriverConnection.infoLength)) "
-                + "FROM information_schema.PROCESSLIST WHERE ID = 42"
+                == "SELECT LEFT(INFO, 1) FROM information_schema.PROCESSLIST WHERE ID = 42"
         )
     }
 }
 
-/// How the server's `INFO` for the connection is matched to the statement
-/// the cancel was sent for.
-@Suite("MySQL running statement matched by its text")
-struct MySQLRunningStatementTests {
-    private func statement(_ text: String, binds: Bool = false) -> MySQLRunningStatement {
-        MySQLRunningStatement(text: text, hasBinds: binds)
+/// What decides, after the second connection is open, whether the KILL
+/// still goes out.
+@Suite("MySQL cancel checked again before the KILL")
+struct MySQLCancelRecheckTests {
+    private func box() -> MySQLCancelBox {
+        let box = MySQLCancelBox(config: ConnectionConfig(driver: .mysql, name: "cancel-box", host: "127.0.0.1"))
+        box.connectionID = 7
+        return box
     }
 
-    @Test func theSameTextIsTheStatement() {
-        #expect(statement("SELECT SLEEP(3)").isListed(as: "SELECT SLEEP(3)"))
+    @Test func theStatementTheCancelWasForStillRuns() throws {
+        let box = box()
+        let statement = StatementTurn()
+        box.started(by: statement)
+
+        let target = try #require(box.cancelTarget(of: statement))
+
+        #expect(target.connectionID == 7)
+        #expect(box.isRunning(target.owner))
     }
 
-    /// `infoLength` cuts a long statement's text.
-    @Test func aCutTextIsTheStatement() {
-        #expect(statement("SELECT 1, 2, 3 FROM t").isListed(as: "SELECT 1, 2"))
+    /// Once the statement ends, the connection's next statement may be
+    /// running by the time the KILL would go out; it must not get the KILL.
+    @Test func aStatementThatEndedIsNotTheOneRunning() throws {
+        let box = box()
+        let first = StatementTurn()
+        box.started(by: first)
+        let target = try #require(box.cancelTarget())
+
+        box.ended(by: first)
+        let next = StatementTurn()
+        box.started(by: next)
+
+        #expect(!box.isRunning(target.owner))
+        #expect(box.cancelTarget(of: first) == nil)
     }
 
-    /// The server may drop the whitespace and the semicolon around a
-    /// statement; neither tells two statements apart.
-    @Test func whitespaceAndATrailingSemicolonAreIgnored() {
-        #expect(statement("  SELECT 1;\n").isListed(as: "SELECT 1"))
-        #expect(statement("SELECT 1").isListed(as: "SELECT 1 ;"))
-    }
-
-    @Test func anotherStatementIsNot() {
-        #expect(!statement("SELECT SLEEP(3)").isListed(as: "SELECT SLEEP(10)"))
-        #expect(!statement("SELECT 1").isListed(as: "SELECT 10"))
-    }
-
-    @Test func nothingRunningIsNot() {
-        #expect(!statement("SELECT 1").isListed(as: nil))
-        #expect(!statement("SELECT 1").isListed(as: ""))
-        #expect(!statement("SELECT 1").isListed(as: "  "))
-    }
-
-    /// A statement with binds may be listed with its values in place of
-    /// the placeholders, so only the text before the first placeholder is
-    /// compared.
-    @Test func aStatementWithBindsMatchesUpToItsFirstPlaceholder() {
-        let read = statement("SELECT * FROM t WHERE id = ? AND name = ?", binds: true)
-
-        #expect(read.isListed(as: "SELECT * FROM t WHERE id = ? AND name = ?"))
-        #expect(read.isListed(as: "SELECT * FROM t WHERE id = 42 AND name = 'a'"))
-        #expect(read.isListed(as: "SELECT * FROM t WH"))
-        #expect(!read.isListed(as: "SELECT * FROM u WHERE id = 42 AND name = 'a'"))
+    @Test func nothingIsListedForAConnectionThatIsGoneOrIdle() {
+        #expect(!MySQLDriverConnection.runsAStatement(listed: nil))
+        #expect(!MySQLDriverConnection.runsAStatement(listed: [.null]))
+        #expect(MySQLDriverConnection.runsAStatement(listed: [.text("S")]))
     }
 }
 

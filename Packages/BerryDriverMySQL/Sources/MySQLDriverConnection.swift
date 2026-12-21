@@ -8,12 +8,11 @@ import MySQLNIO
 
 /// What a cancel needs from outside the actor: MySQL cancels a statement
 /// with `KILL QUERY <connection_id>` sent on a second connection, so the box
-/// keeps the connection ID and the statement that holds the connection's
-/// turn.
+/// keeps the connection ID and the turn of the stream whose statement runs.
 final class MySQLCancelBox: @unchecked Sendable {
     private let lock = NSLock()
     private var _connectionID: UInt64?
-    private var running: (statement: MySQLRunningStatement, owner: ObjectIdentifier)?
+    private var running: StatementTurn?
     private var _cancelsSent = 0
     let config: ConnectionConfig
 
@@ -24,27 +23,34 @@ final class MySQLCancelBox: @unchecked Sendable {
         set { lock.withLock { _connectionID = newValue } }
     }
 
-    /// Records `statement` as running for `owner`, the turn of the stream
-    /// that sends it, until `ended(by:)`.
-    func started(_ statement: MySQLRunningStatement, by owner: StatementTurn) {
-        lock.withLock { running = (statement, ObjectIdentifier(owner)) }
+    /// Records the statement of the stream whose turn is `owner` as running
+    /// until `ended(by:)`.
+    func started(by owner: StatementTurn) {
+        lock.withLock { running = owner }
     }
 
     func ended(by owner: StatementTurn) {
         lock.withLock {
-            if running?.owner == ObjectIdentifier(owner) { running = nil }
+            if running === owner { running = nil }
         }
     }
 
-    /// The connection a cancel sent now goes to and the statement it may
-    /// stop there; nil when no statement runs, no connection ID is known,
-    /// or `owner` is given and the statement running is not its own.
-    func cancelTarget(of owner: StatementTurn? = nil) -> (connectionID: UInt64, statement: MySQLRunningStatement)? {
+    /// The connection a cancel sent now goes to and the turn whose
+    /// statement it is for; nil when no statement runs, no connection ID is
+    /// known, or `owner` is given and the statement running is not its own.
+    /// The target holds the turn, so no later stream's turn can take its
+    /// address and pass for it in `isRunning(_:)`.
+    func cancelTarget(of owner: StatementTurn? = nil) -> (connectionID: UInt64, owner: StatementTurn)? {
         lock.withLock {
             guard let connectionID = _connectionID, let running else { return nil }
-            if let owner, ObjectIdentifier(owner) != running.owner { return nil }
-            return (connectionID, running.statement)
+            if let owner, owner !== running { return nil }
+            return (connectionID, running)
         }
+    }
+
+    /// Whether the statement of the stream whose turn is `owner` still runs.
+    func isRunning(_ owner: StatementTurn) -> Bool {
+        lock.withLock { running === owner }
     }
 
     /// How many cancels went out to a second connection, so a test without
@@ -52,39 +58,6 @@ final class MySQLCancelBox: @unchecked Sendable {
     var cancelsSent: Int { lock.withLock { _cancelsSent } }
 
     func countCancel() { lock.withLock { _cancelsSent += 1 } }
-}
-
-/// A statement as the driver sent it, matched against the `INFO` column the
-/// server lists for its connection
-/// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-processlist-table.html,
-/// https://mariadb.com/kb/en/information-schema-processlist-table/).
-struct MySQLRunningStatement: Equatable, Sendable {
-    let text: String
-    let hasBinds: Bool
-
-    /// Whether `info` is this statement's text, whole or cut short, as
-    /// `MySQLDriverConnection.runningStatementQuery(connectionID:)` cuts it.
-    /// Whitespace around a statement and a final semicolon are not
-    /// compared, since they tell no two statements apart. A statement with
-    /// binds may be listed with each value in place of its placeholder, so
-    /// only the text before its first placeholder is compared. Unicode
-    /// scalars, not characters, are compared, because the server cuts the
-    /// text by code point and a cut can split a character.
-    func isListed(as info: String?) -> Bool {
-        guard let info else { return false }
-        let listed = Self.trimmed(info).unicodeScalars
-        guard !listed.isEmpty else { return false }
-        let sent = Self.trimmed(text).unicodeScalars
-        guard hasBinds, let placeholder = sent.firstIndex(of: "?") else {
-            return sent.starts(with: listed)
-        }
-        let head = sent[..<placeholder]
-        return listed.starts(with: head) || head.starts(with: listed)
-    }
-
-    private static func trimmed(_ text: String) -> String {
-        text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ";")))
-    }
 }
 
 public actor MySQLDriverConnection: StatementBoundingConnection {
@@ -487,11 +460,14 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
         started: ContinuousClock.Instant,
         into continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async throws -> QueryStats {
-        cancelBox.started(MySQLRunningStatement(text: sql, hasBinds: !binds.isEmpty), by: owner)
+        cancelBox.started(by: owner)
         defer { cancelBox.ended(by: owner) }
-        // A cancel that came before the statement was recorded found no
-        // statement to send a KILL for. The task's cancellation is all that
-        // is left of it, and the statement must not run.
+        // A cancel that came before the statement was recorded, such as one
+        // during the read-only preamble, sent no KILL. A KILL then would have
+        // reached a connection with nothing running, or one between two
+        // preamble statements, and been lost there (verified against MySQL
+        // 8.4.11 and MariaDB 11.8.9). The task's cancellation is all that is
+        // left of it, and the statement must not run.
         guard !Task.isCancelled else { throw DriverError.cancelled }
         await beforeStatement?(sql)
         // The onRow callback runs sequentially on the connection's event loop →
@@ -721,59 +697,61 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
         sendCancel(to: target)
     }
 
-    /// Sends `KILL QUERY` on a second connection once the server still
-    /// lists the statement as running there. MySQL has no conditional KILL:
-    /// `KILL QUERY` ends whatever the connection runs when the server reads
-    /// it (https://dev.mysql.com/doc/refman/8.4/en/kill.html,
+    /// Sends `KILL QUERY` on a second connection while the statement still
+    /// runs. MySQL has no conditional KILL: `KILL QUERY` ends whatever the
+    /// connection runs when the server reads it
+    /// (https://dev.mysql.com/doc/refman/8.4/en/kill.html,
     /// https://mariadb.com/kb/en/kill/). Opening the second connection takes
     /// several round trips, and in that time the statement can end and the
-    /// connection's next statement start; reading `INFO` just before the
-    /// KILL narrows that window to one round trip. A read that fails, as
-    /// on a server or proxy that hides the process list, sends the KILL
-    /// anyway, so Stop still works there.
-    private nonisolated func sendCancel(to target: (connectionID: UInt64, statement: MySQLRunningStatement)) {
+    /// next one start. So the KILL goes out only when, after that connect,
+    /// the server lists a statement as running on the connection and this
+    /// connection still records the same statement as its own. The text the
+    /// server lists is not compared with the statement sent: for a CALL it
+    /// is the innermost statement the procedure runs
+    /// (https://dev.mysql.com/doc/refman/8.4/en/show-processlist.html), so
+    /// Stop would never end a procedure. A read of the process list that
+    /// fails, as on a server or proxy that hides it, sends the KILL anyway.
+    private nonisolated func sendCancel(to target: (connectionID: UInt64, owner: StatementTurn)) {
         cancelBox.countCancel()
-        let config = cancelBox.config
+        let cancelBox = cancelBox
         Task {
-            guard let companion = try? await Self.makeRawConnection(config) else { return }
-            if await Self.stillRuns(target.statement, connectionID: target.connectionID, on: companion) {
+            guard let companion = try? await Self.makeRawConnection(cancelBox.config) else { return }
+            if await Self.runsAStatement(target.connectionID, on: companion), cancelBox.isRunning(target.owner) {
                 _ = try? await companion.simpleQuery(Self.killQuery(connectionID: target.connectionID)).get()
             }
             try? await companion.close().get()
         }
     }
 
-    private static func stillRuns(
-        _ statement: MySQLRunningStatement, connectionID: UInt64, on companion: MySQLConnection
-    ) async -> Bool {
-        let rows: [MySQLRow]
+    /// Whether the server lists a statement as running on `connectionID`;
+    /// true when the list cannot be read.
+    private static func runsAStatement(_ connectionID: UInt64, on companion: MySQLConnection) async -> Bool {
         do {
-            rows = try await companion.simpleQuery(runningStatementQuery(connectionID: connectionID)).get()
+            let rows = try await companion.simpleQuery(runningStatementQuery(connectionID: connectionID)).get()
+            return runsAStatement(listed: rows.first.map(berryValues(from:)))
         } catch {
             return true
         }
-        // No row: the connection is gone. NULL: it runs nothing.
-        guard let row = rows.first else { return false }
-        let info: String? = switch berryValues(from: row).first {
-        case .text(let text)?: text
-        case .bytes(let bytes)?: String(decoding: bytes, as: UTF8.self)
-        default: nil
-        }
-        return statement.isListed(as: info)
     }
 
-    /// Characters of a running statement's text read back, so a statement
-    /// of several megabytes, such as a large INSERT, is not sent back whole.
-    static let infoLength = 1024
+    /// `row` is the connection's row of the process list, nil when the
+    /// server lists no such connection; its INFO is NULL while the
+    /// connection runs nothing.
+    static func runsAStatement(listed row: [BerryValue]?) -> Bool {
+        guard let info = row?.first else { return false }
+        return info != .null
+    }
 
-    /// The running statement's text for `connectionID`. A user without the
-    /// PROCESS privilege still sees the threads of its own account
+    /// The running statement's first characters for `connectionID`, as
+    /// many as tell NULL from a statement without sending back a statement
+    /// of several megabytes. A user without the PROCESS privilege still
+    /// sees the threads of its own account
     /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-processlist-table.html),
     /// and the second connection logs in as the same account. MySQL and
     /// MariaDB both have this table, and the live cancel test in
-    /// `MySQLErrorMappingTests` finds a running statement by its text in it.
+    /// `MySQLErrorMappingTests` finds a running statement in it.
     static func runningStatementQuery(connectionID: UInt64) -> String {
-        "SELECT LEFT(INFO, \(infoLength)) FROM information_schema.PROCESSLIST WHERE ID = \(connectionID)"
+        "SELECT LEFT(INFO, 1) FROM information_schema.PROCESSLIST WHERE ID = \(connectionID)"
     }
 
     static func killQuery(connectionID: UInt64) -> String {
@@ -1124,16 +1102,6 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
             return
         }
         await afterReadOnlyPreamble?()
-        // A KILL QUERY sent while the preamble ran can land between two of
-        // its statements, on a connection with nothing running, and is lost
-        // there; the statement then ran to its end (verified against MySQL
-        // 8.4.11 and MariaDB 11.8.9). The stream's cancellation is all that
-        // is left of it.
-        guard !Task.isCancelled else {
-            _ = try? await connection.simpleQuery("ROLLBACK").get()
-            continuation.finish(throwing: DriverError.cancelled)
-            return
-        }
         do {
             let sql = Self.statement(statement, form: form, timeout: timeout, groupConcatMaxLength: nil)
             let stats = try await stream(
