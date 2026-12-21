@@ -8,7 +8,9 @@
 # The helper relays bytes to the app and links system libraries only. The case
 # that matters most is a berrydb-mcp that still loads libsybdb from Homebrew:
 # it runs on the build machine and on no user's Mac, so only a guard on the
-# packaged bundle catches it.
+# packaged bundle catches it. The later cases cover the checks every Mach-O
+# in the bundle is held to: where its libraries load from, no weak import in
+# code built from C sources, and the exact file list of Contents/Frameworks.
 set -eu
 
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/check-size.sh"
@@ -54,23 +56,69 @@ build_exe() {
     clang -mmacosx-version-min="$MINOS" -o "$out" "$TMP/main.c" "$@"
 }
 
+# An OpenSSL libcrypto the way scripts/check-bundled-library-versions.sh
+# reads one: dylib version 4.0.0 and the "OpenSSL <version> <date>" string.
+# $1=output path
+build_libcrypto() {
+    printf '__attribute__((used)) static const char v[] = "OpenSSL 4.1.1 1 Dec 2026";\nint crypto_fixture(void) { return 1; }\n' > "$TMP/crypto.c"
+    clang -dynamiclib -mmacosx-version-min="$MINOS" -install_name "@rpath/$(basename "$1")" \
+        -current_version 4.0.0 -compatibility_version 4.0.0 -o "$1" "$TMP/crypto.c"
+}
+
+# Code with one weak import, the way a C library built against a newer SDK
+# than its deployment target ends up with one: getpid is weak, while getppid
+# stays a strong import from the same library, so libSystem keeps an
+# ordinary LC_LOAD_DYLIB and only the symbol is weak.
+# $1=output path, then extra clang arguments (-dynamiclib, dylib paths, ...).
+build_weak_import() {
+    out="$1"; shift
+    printf 'extern int getpid(void) __attribute__((weak_import));\nextern int getppid(void);\nint main(void) { return (getpid ? getpid() : 0) + getppid(); }\n' > "$TMP/weak.c"
+    clang -mmacosx-version-min="$MINOS" -o "$out" "$TMP/weak.c" "$@"
+}
+
 # The two libsybdb stand-ins: the embedded copy make_app.sh produces, and the
 # Homebrew original whose install name a helper keeps if nothing rewrites it.
+# The other four are the rest of what make_app.sh embeds today.
 mkdir -p "$TMP/libs"
 build_dylib "$TMP/libs/embedded-libsybdb.5.dylib" "@rpath/libsybdb.5.dylib"
 build_dylib "$TMP/libs/homebrew-libsybdb.5.dylib" "$HOMEBREW_SYBDB"
 build_dylib "$TMP/libs/libother.dylib" "@rpath/libother.dylib"
+build_libcrypto "$TMP/libs/libcrypto.4.dylib"
+printf 'int ssl_fixture(void) { return 1; }\n' > "$TMP/ssl.c"
+clang -dynamiclib -mmacosx-version-min="$MINOS" -install_name "@rpath/libssl.4.dylib" \
+    -current_version 4.0.0 -compatibility_version 4.0.0 -o "$TMP/libs/libssl.4.dylib" "$TMP/ssl.c" \
+    "$TMP/libs/libcrypto.4.dylib"
+build_release_dylib "$TMP/libs/liblz4.1.dylib" 1.11.1
+build_release_dylib "$TMP/libs/libzstd.1.dylib" 1.6.0
+
+# Sparkle.framework as the Developer ID build embeds it. Sparkle ships
+# universal (arm64 and x86_64) binaries, and the real one weak-imports two
+# libSystem symbols (nm -m on Sparkle 2.x in a 1.2.2 release bundle), so the
+# stand-in does both.
+SPARKLE_BIN=Sparkle.framework/Versions/B/Sparkle
+mkdir -p "$TMP/libs/Sparkle.framework/Versions/B"
+printf 'extern int getpid(void) __attribute__((weak_import));\nextern int getppid(void);\nint sparkle_fixture(void) { return (getpid ? getpid() : 0) + getppid(); }\n' > "$TMP/sparkle.c"
+clang -arch arm64 -arch x86_64 -dynamiclib -mmacosx-version-min="$MINOS" \
+    -install_name "@rpath/$SPARKLE_BIN" -o "$TMP/libs/$SPARKLE_BIN" "$TMP/sparkle.c"
 
 # A fixture repository root holding dist/BerryDB.app as make_app.sh lays it
-# out: the main binary linking the embedded libsybdb through its rpath, a
-# helper linking only system libraries, and the LGPL texts check-size.sh
-# requires whenever libsybdb is linked. Prints the root.
+# out for the App Store variant: the main binary linking the embedded
+# libsybdb through its rpath, helpers linking only system libraries, the six
+# dylibs Contents/Frameworks holds, the LGPL texts check-size.sh requires
+# whenever libsybdb is linked, and the OpenSSL, LZ4 and Zstd pins the
+# embedded copies match. Prints the root.
 make_repo() {
     root="$TMP/repo"
     rm -rf "$root"
     app="$root/dist/BerryDB.app/Contents"
-    mkdir -p "$app/MacOS" "$app/Helpers" "$app/Frameworks" "$app/Resources"
+    mkdir -p "$app/MacOS" "$app/Helpers" "$app/Frameworks" "$app/Resources" "$root/deploy"
     cp "$TMP/libs/embedded-libsybdb.5.dylib" "$app/Frameworks/libsybdb.5.dylib"
+    for lib in libcrypto.4.dylib libssl.4.dylib liblz4.1.dylib libzstd.1.dylib; do
+        cp "$TMP/libs/$lib" "$app/Frameworks/$lib"
+    done
+    echo 4.1.1 > "$root/deploy/openssl-version.txt"
+    echo 1.11.1 > "$root/deploy/lz4-version.txt"
+    echo 1.6.0 > "$root/deploy/zstd-version.txt"
     build_exe "$app/MacOS/BerryDB" "$app/Frameworks/libsybdb.5.dylib" \
         -Wl,-rpath,@loader_path/../Frameworks
     build_exe "$app/Helpers/berrydb-mcp"
@@ -82,6 +130,17 @@ make_repo() {
     done
     : > "$app/Resources/LGPL-2.1.txt"
     : > "$app/Resources/NOTICE-FreeTDS.txt"
+    echo "$root"
+}
+
+# make_repo plus Sparkle.framework, linked by the main binary: the Developer
+# ID variant. Prints the root.
+make_sparkle_repo() {
+    root="$(make_repo)"
+    app="$root/dist/BerryDB.app/Contents"
+    cp -R "$TMP/libs/Sparkle.framework" "$app/Frameworks/Sparkle.framework"
+    build_exe "$app/MacOS/BerryDB" "$app/Frameworks/libsybdb.5.dylib" "$app/Frameworks/$SPARKLE_BIN" \
+        -Wl,-rpath,@loader_path/../Frameworks
     echo "$root"
 }
 
@@ -260,9 +319,9 @@ case "$OUT" in
     *) fail "failure names psql and libreadline" "$OUT" ;;
 esac
 
-# 10b. The readline guard on its own: psql links @rpath/libreadline, which is
-#      embedded in Frameworks, has the rpath and no Homebrew path. Only the
-#      libreadline rule can reject it.
+# 10b. The readline guard: psql links @rpath/libreadline, which is embedded
+#      in Frameworks, has the rpath and no Homebrew path. The Frameworks file
+#      list rejects the extra dylib too; the failure must still name psql.
 ROOT="$(make_repo)"
 build_dylib "$ROOT/dist/BerryDB.app/Contents/Frameworks/libreadline.8.dylib" "@rpath/libreadline.8.dylib"
 build_exe "$ROOT/dist/BerryDB.app/Contents/Helpers/psql" \
@@ -346,6 +405,154 @@ run_check "$ROOT"
 [ "$CODE" -ne 0 ] \
     && pass "fails when psql has no rpath into Contents/Frameworks" \
     || fail "fails when psql has no rpath into Contents/Frameworks" "exit=$CODE out: $OUT"
+
+# expect_gate <name> <text the failure must contain>: the last run_check
+# failed, and its output carries the text, which names the gate and the file.
+expect_gate() {
+    if [ "$CODE" -eq 0 ]; then
+        fail "$1" "exit=0 out: $OUT"
+    else
+        case "$OUT" in
+            *"$2"*) pass "$1" ;;
+            *) fail "$1" "exit=$CODE but the output does not contain '$2': $OUT" ;;
+        esac
+    fi
+}
+
+# 14. The Developer ID shape passes: Sparkle.framework, linked by the main
+#     binary, with universal binaries and weak imports of its own.
+ROOT="$(make_sparkle_repo)"
+run_check "$ROOT"
+[ "$CODE" -eq 0 ] \
+    && pass "passes the Developer ID bundle with Sparkle.framework" \
+    || fail "passes the Developer ID bundle with Sparkle.framework" "exit=$CODE out: $OUT"
+
+# 15. Weak imports in code built from C sources. A newer SDK than the
+#     deployment target turns a call to a newer API into a weak import, which
+#     is null on an older macOS and crashes when called.
+ROOT="$(make_repo)"
+APPC="$ROOT/dist/BerryDB.app/Contents"
+build_weak_import "$APPC/Helpers/pg_restore" "$APPC/Frameworks/libpq.5.dylib" \
+    -Wl,-rpath,@executable_path/../Frameworks
+run_check "$ROOT"
+expect_gate "fails when pg_restore weak-imports a symbol" \
+    "Contents/Helpers/pg_restore weak-imports _getpid"
+
+ROOT="$(make_repo)"
+APPC="$ROOT/dist/BerryDB.app/Contents"
+build_weak_import "$APPC/Frameworks/libpq.5.dylib" -dynamiclib -install_name @rpath/libpq.5.dylib
+run_check "$ROOT"
+expect_gate "fails when an embedded dylib weak-imports a symbol" \
+    "Contents/Frameworks/libpq.5.dylib weak-imports _getpid"
+
+ROOT="$(make_repo)"
+APPC="$ROOT/dist/BerryDB.app/Contents"
+printf 'int sybdb_fixture(void) { return 1; }\n' > "$TMP/sybdb.c"
+clang -dynamiclib -mmacosx-version-min="$MINOS" -install_name @rpath/libsybdb.5.dylib \
+    -o "$APPC/Frameworks/libsybdb.5.dylib" "$TMP/sybdb.c" -Wl,-weak_library,"$APPC/Frameworks/libcrypto.4.dylib"
+run_check "$ROOT"
+expect_gate "fails when an embedded dylib weak-links a library" \
+    "Contents/Frameworks/libsybdb.5.dylib weak-links @rpath/libcrypto.4.dylib"
+
+# 15b. The Swift helpers are exempt: the Swift compiler weak-links its
+#      overlays and weak-imports newer runtime entry points, which code
+#      guarded by #available calls only where they exist.
+ROOT="$(make_repo)"
+build_weak_import "$ROOT/dist/BerryDB.app/Contents/Helpers/berrydb-mcp"
+run_check "$ROOT"
+[ "$CODE" -eq 0 ] \
+    && pass "passes when the Swift helper weak-imports a symbol" \
+    || fail "passes when the Swift helper weak-imports a symbol" "exit=$CODE out: $OUT"
+
+# 16. Load commands outside /usr/lib, /System/Library, @rpath and
+#     @loader_path. A dylib linking OpenSSL by its absolute path in a build
+#     prefix that is not Homebrew's: it resolves on the build machine only.
+ROOT="$(make_repo)"
+APPC="$ROOT/dist/BerryDB.app/Contents"
+mkdir -p "$TMP/prefix/lib"
+build_dylib "$TMP/prefix/lib/libssl.4.dylib" "$TMP/prefix/lib/libssl.4.dylib"
+clang -dynamiclib -mmacosx-version-min="$MINOS" -install_name @rpath/libsybdb.5.dylib \
+    -o "$APPC/Frameworks/libsybdb.5.dylib" "$TMP/sybdb.c" "$TMP/prefix/lib/libssl.4.dylib"
+run_check "$ROOT"
+expect_gate "fails when an embedded dylib links a library by a build-prefix path" \
+    "Contents/Frameworks/libsybdb.5.dylib links $TMP/prefix/lib/libssl.4.dylib"
+
+# 16b. The main binary links libsybdb from Homebrew. Its own dependency rule
+#      allows any path naming libsybdb, so only this gate rejects it.
+ROOT="$(make_repo)"
+build_exe "$ROOT/dist/BerryDB.app/Contents/MacOS/BerryDB" "$TMP/libs/homebrew-libsybdb.5.dylib" \
+    -Wl,-rpath,@loader_path/../Frameworks
+run_check "$ROOT"
+expect_gate "fails when the main binary links libsybdb from Homebrew" \
+    "Contents/MacOS/BerryDB links $HOMEBREW_SYBDB"
+
+# 16c. Inside Sparkle.framework, whose binaries no other rule reads.
+ROOT="$(make_sparkle_repo)"
+APPC="$ROOT/dist/BerryDB.app/Contents"
+build_exe "$APPC/Frameworks/Sparkle.framework/Versions/B/Autoupdate" "$TMP/libs/homebrew-libsybdb.5.dylib"
+run_check "$ROOT"
+expect_gate "fails when a binary inside Sparkle.framework links a Homebrew path" \
+    "Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate links $HOMEBREW_SYBDB"
+
+# 16d. @executable_path in a dylib's load command: it resolves against
+#      whichever executable loads the dylib, the app or a helper, so no
+#      embedded library uses it.
+ROOT="$(make_repo)"
+APPC="$ROOT/dist/BerryDB.app/Contents"
+build_dylib "$TMP/libs/exe-libcrypto.4.dylib" "@executable_path/../Frameworks/libcrypto.4.dylib"
+clang -dynamiclib -mmacosx-version-min="$MINOS" -install_name @rpath/libssl.4.dylib \
+    -current_version 4.0.0 -compatibility_version 4.0.0 -o "$APPC/Frameworks/libssl.4.dylib" \
+    "$TMP/ssl.c" "$TMP/libs/exe-libcrypto.4.dylib"
+run_check "$ROOT"
+expect_gate "fails when an embedded dylib links through @executable_path" \
+    "Contents/Frameworks/libssl.4.dylib links @executable_path/../Frameworks/libcrypto.4.dylib"
+
+# 16e. @loader_path is allowed: it resolves against the dylib's own folder.
+ROOT="$(make_repo)"
+APPC="$ROOT/dist/BerryDB.app/Contents"
+build_dylib "$TMP/libs/loader-libcrypto.4.dylib" "@loader_path/libcrypto.4.dylib"
+clang -dynamiclib -mmacosx-version-min="$MINOS" -install_name @rpath/libssl.4.dylib \
+    -current_version 4.0.0 -compatibility_version 4.0.0 -o "$APPC/Frameworks/libssl.4.dylib" \
+    "$TMP/ssl.c" "$TMP/libs/loader-libcrypto.4.dylib"
+run_check "$ROOT"
+[ "$CODE" -eq 0 ] \
+    && pass "passes when an embedded dylib links through @loader_path" \
+    || fail "passes when an embedded dylib links through @loader_path" "exit=$CODE out: $OUT"
+
+# 17. Contents/Frameworks holds exactly what make_app.sh embeds. An extra
+#     dylib nothing links still ships, signed with the release identity.
+ROOT="$(make_repo)"
+cp "$TMP/libs/libother.dylib" "$ROOT/dist/BerryDB.app/Contents/Frameworks/libother.dylib"
+run_check "$ROOT"
+expect_gate "fails when Contents/Frameworks holds an unexpected dylib" \
+    "unexpected in Contents/Frameworks: libother.dylib"
+
+ROOT="$(make_repo)"
+rm "$ROOT/dist/BerryDB.app/Contents/Frameworks/libzstd.1.dylib"
+run_check "$ROOT"
+expect_gate "fails when Contents/Frameworks lacks an expected dylib" \
+    "missing from Contents/Frameworks: libzstd.1.dylib"
+
+# 17b. A second OpenSSL major beside the expected one.
+ROOT="$(make_repo)"
+cp "$TMP/libs/libssl.4.dylib" "$ROOT/dist/BerryDB.app/Contents/Frameworks/libssl.3.dylib"
+run_check "$ROOT"
+expect_gate "fails when Contents/Frameworks holds another OpenSSL major" \
+    "unexpected in Contents/Frameworks: libssl.3.dylib"
+
+# 17c. Sparkle.framework belongs only beside a main binary that links it:
+#      the App Store variant has no updater.
+ROOT="$(make_repo)"
+cp -R "$TMP/libs/Sparkle.framework" "$ROOT/dist/BerryDB.app/Contents/Frameworks/Sparkle.framework"
+run_check "$ROOT"
+expect_gate "fails when Sparkle.framework is embedded but not linked" \
+    "unexpected in Contents/Frameworks: Sparkle.framework"
+
+ROOT="$(make_sparkle_repo)"
+rm -rf "$ROOT/dist/BerryDB.app/Contents/Frameworks/Sparkle.framework"
+run_check "$ROOT"
+expect_gate "fails when the main binary links Sparkle and Sparkle.framework is missing" \
+    "missing from Contents/Frameworks: Sparkle.framework"
 
 echo
 if [ "$FAILURES" -eq 0 ]; then
