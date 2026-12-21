@@ -297,6 +297,30 @@ public struct ImportSQLSheet: View {
         for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false, authorization: authorization) {}
     }
 
+    /// Runs `client`, a command-line client or `pg_restore` that reads the
+    /// file at `fileURL` itself, once the file is approved as a script. The
+    /// tool sends its statements without `QueryService`, so this approval
+    /// is the only one they get. On production the database name is typed
+    /// first, as for a direct import. Off production nothing is asked, and
+    /// nothing checks the statements the tool sends. Throws
+    /// `DriverError.cancelled` without calling `client` when refused.
+    @MainActor
+    static func runApprovedClient<T>(
+        reading fileURL: URL,
+        on session: Session,
+        presenter: (any WritePrompter)? = QueryService.writePrompter,
+        _ client: () async throws -> T
+    ) async throws -> T {
+        let byteCount = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+        guard let authorization = await QueryService.authorizeScript(
+            named: fileURL.lastPathComponent, byteCount: byteCount, on: session, presenter: presenter
+        ) else {
+            throw DriverError.cancelled
+        }
+        defer { authorization.finish() }
+        return try await client()
+    }
+
     /// The client run that imports `fileURL` into `session`, and the
     /// script options it runs with: `requested` resolved for the session's
     /// driver, so a driver without transactions is never asked for one.
@@ -415,7 +439,9 @@ public struct ImportSQLSheet: View {
                     progressMessage = String(format: L("Importing via %@…"), cliExe.binaryName)
                 }
                 do {
-                    try await runCLIImport(fileURL: fileURL, executable: cliExe, exeURL: exeURL, options: importOptions)
+                    try await Self.runApprovedClient(reading: fileURL, on: session) {
+                        try await runCLIImport(fileURL: fileURL, executable: cliExe, exeURL: exeURL, options: importOptions)
+                    }
                     await MainActor.run {
                         executedCount = 1
                         progressMessage = nil
