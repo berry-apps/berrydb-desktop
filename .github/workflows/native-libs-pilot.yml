@@ -10,13 +10,37 @@ name: Native Libraries Pilot
 # image GitHub retires in November 2027
 # (https://github.com/actions/runner-images/issues/15456).
 #
-# It is a separate workflow, so a failure here does not fail ci.yml, and no
-# ruleset on main requires it. It runs on a push to any branch that changes
-# its inputs, which covers a pull request from a branch of this repository
-# without a second, identical run for the pull_request event.
+# It is a separate workflow, so a build failure here does not fail ci.yml,
+# and no ruleset on main requires it. ci.yml does run
+# scripts/test-build-native-libs.sh, whose first case validates the real
+# deploy/<name>-source.sha256 pins, so a version bump without its digest
+# fails there too (deploy/README.md).
+#
+# It runs for pull requests that change its inputs, from this repository or
+# from a fork, for pushes to main that change them, and by hand. Pushes to
+# other branches do not start it, so a pull request from a branch of this
+# repository runs it once. With a branch filter, a tag push does not match
+# either (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onpushbranchestagsbranches-ignoretags-ignore).
+# The token is read-only and the checkout keeps no credentials, as the job
+# runs code from the pull request.
 
 on:
+  pull_request:
+    paths:
+      - ".github/workflows/native-libs-pilot.yml"
+      - "scripts/build-native-libs.sh"
+      - "scripts/test-build-native-libs.sh"
+      - "deploy/openssl-version.txt"
+      - "deploy/openssl-source.sha256"
+      - "deploy/freetds-version.txt"
+      - "deploy/freetds-source.sha256"
+      - "deploy/lz4-version.txt"
+      - "deploy/lz4-source.sha256"
+      - "deploy/zstd-version.txt"
+      - "deploy/zstd-source.sha256"
   push:
+    branches:
+      - main
     paths:
       - ".github/workflows/native-libs-pilot.yml"
       - "scripts/build-native-libs.sh"
@@ -54,16 +78,23 @@ jobs:
             xcode: /Applications/Xcode_26.3.app
             xcode_version: "26.3"
             xcode_build: 17C529
-          # The image's default Xcode, which ci.yml and release.yml build the
-          # PostgreSQL tools with today, before they select another one.
+          # The image's default Xcode, which ci.yml uses for everything and
+          # release.yml uses to build the PostgreSQL tools before it selects
+          # Xcode 26.
           - image: macos-15
             xcode: /Applications/Xcode_16.4.app
             xcode_version: "16.4"
             xcode_build: 16F6
           # Paths and builds as listed in
           # https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md.
-          # Xcode_27.3.app is a symlink the image keeps to the 27.3 install;
-          # the build number tells a later 27.3 apart from 27C47.
+          # Xcode_27.3.app is a symlink the image keeps to the 27.3 install,
+          # which is the Release Candidate today
+          # (/Applications/Xcode_27.3_Release_Candidate.app, build 27C47).
+          # The build number tells a later 27.3, such as the final release,
+          # apart from it: the Select step then fails, and the pin needs
+          # updating. These pins are checked only when a run starts, so a
+          # change of the image shows up at the next pull request, push to
+          # main or manual run.
           - image: xcode-27
             xcode: /Applications/Xcode_27.3.app
             xcode_version: "27.3"
@@ -72,6 +103,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Script tests
         # Argument and checksum handling, against a stub of curl.

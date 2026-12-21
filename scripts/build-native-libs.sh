@@ -34,7 +34,13 @@
 #   - otool -L of each library equals the 1.2.1 bundle's once the prefix is
 #     read as @rpath (scripts/make_app.sh rewrites it so when it embeds):
 #     libsybdb links Kerberos.framework, libssl, libcrypto, /usr/lib/libiconv.2
-#     and libSystem; libssl links libcrypto and libSystem; the others libSystem;
+#     and libSystem; libssl links libcrypto and libSystem; the others libSystem.
+#     FreeTDS always builds libct next to libsybdb (src/Makefile.am); the
+#     bundle does not embed it, and it must link what libsybdb links;
+#   - libsybdb converts character sets with the system iconv: it imports
+#     iconv_open and does not carry the "Using trivial iconv" log message,
+#     which only FreeTDS's built-in converter (src/replacements/iconv.c,
+#     compiled when config.h lacks HAVE_ICONV) contains;
 #   - every Mach-O is arm64 only, declares minos exactly 15.0 and has no weak
 #     import (the 1.2.1 bundle has none);
 #   - libsybdb exports _dbopen, which the app imports and FreeTDS compiles only
@@ -202,16 +208,19 @@ check_prefix() {
     v_openssl="$(pinned_version openssl)"; v_freetds="$(pinned_version freetds)"
     v_lz4="$(pinned_version lz4)"; v_zstd="$(pinned_version zstd)"
     ssl_major="${v_openssl%%.*}"; lz4_major="${v_lz4%%.*}"; zstd_major="${v_zstd%%.*}"
-    crypto="libcrypto.$ssl_major.dylib"; ssl="libssl.$ssl_major.dylib"; sybdb=libsybdb.5.dylib
+    crypto="libcrypto.$ssl_major.dylib"; ssl="libssl.$ssl_major.dylib"
+    sybdb=libsybdb.5.dylib; ct=libct.4.dylib
     lz4="liblz4.$lz4_major.dylib"; zstd="libzstd.$zstd_major.dylib"
 
-    for name in "$crypto" "$ssl" "$sybdb" "$lz4" "$zstd"; do
+    for name in "$crypto" "$ssl" "$sybdb" "$ct" "$lz4" "$zstd"; do
         [ -f "$prefix/lib/$name" ] || fail "$prefix/lib/$name was not built"
     done
 
-    expect_links "$prefix" "$sybdb" \
-        /System/Library/Frameworks/Kerberos.framework/Versions/A/Kerberos \
-        "@rpath/$ssl" "@rpath/$crypto" /usr/lib/libiconv.2.dylib /usr/lib/libSystem.B.dylib
+    for name in "$sybdb" "$ct"; do
+        expect_links "$prefix" "$name" \
+            /System/Library/Frameworks/Kerberos.framework/Versions/A/Kerberos \
+            "@rpath/$ssl" "@rpath/$crypto" /usr/lib/libiconv.2.dylib /usr/lib/libSystem.B.dylib
+    done
     expect_links "$prefix" "$ssl" "@rpath/$crypto" /usr/lib/libSystem.B.dylib
     expect_links "$prefix" "$crypto" /usr/lib/libSystem.B.dylib
     expect_links "$prefix" "$lz4" /usr/lib/libSystem.B.dylib
@@ -226,10 +235,20 @@ check_prefix() {
         [ "$archs" = arm64 ] || problem "$rel has architectures '$archs', expected arm64 only"
         minos="$(minos_values "$file" | sort -u | tr '\n' ' ' | sed 's/ $//')"
         [ "$minos" = "$MIN_MACOS" ] || problem "$rel declares minos '${minos:-none}', expected $MIN_MACOS"
-        weak="$(nm -m -u "$file" 2>/dev/null | grep '(undefined) weak external' || true)"
-        [ -z "$weak" ] || problem "$rel has weak imports: $(printf '%s\n' "$weak" | awk '{print $4}' | tr '\n' ' ')"
-        ! strings -a "$file" | grep -F /opt/homebrew >/dev/null || problem "$rel contains a /opt/homebrew path"
-        echo "    $rel: arm64, minos $minos, no weak imports"
+        # The tools' output is captured first, so a failing nm or strings
+        # is a problem rather than an empty, passing result.
+        if undefined="$(nm -m -u "$file")"; then
+            weak="$(printf '%s\n' "$undefined" | grep '(undefined) weak external' || true)"
+            [ -z "$weak" ] || problem "$rel has weak imports: $(printf '%s\n' "$weak" | awk '{print $4}' | tr '\n' ' ')"
+        else
+            problem "nm -m -u failed on $rel"
+        fi
+        if text="$(strings -a "$file")"; then
+            ! printf '%s\n' "$text" | grep -F /opt/homebrew >/dev/null || problem "$rel contains a /opt/homebrew path"
+        else
+            problem "strings failed on $rel"
+        fi
+        echo "    $rel: arm64, minos $minos, checked for weak imports and /opt/homebrew paths"
     done
     [ "$machos" -gt 0 ] || problem "no Mach-O file under $prefix"
 
@@ -237,6 +256,14 @@ check_prefix() {
         || problem "lib/$sybdb does not export _dbopen; FreeTDS was configured without --enable-sybase-compat"
     nm -u "$prefix/lib/$sybdb" | grep -x '_gss_init_sec_context' >/dev/null \
         || problem "lib/$sybdb does not import gss_init_sec_context; FreeTDS was built without Kerberos (ENABLE_KRB5)"
+    # With HAVE_ICONV, FreeTDS's tds_sys_iconv_open is a macro for iconv_open
+    # (include/freetds/tds/iconv.h); without it, src/replacements/iconv.c
+    # defines its own and logs "Using trivial iconv" on first use.
+    nm -u "$prefix/lib/$sybdb" | grep -x '_iconv_open' >/dev/null \
+        || problem "lib/$sybdb does not import iconv_open; FreeTDS was built with its own iconv instead of /usr/lib/libiconv.2"
+    sybdb_text="$(strings -a "$prefix/lib/$sybdb")" || problem "strings failed on lib/$sybdb"
+    ! printf '%s\n' "$sybdb_text" | grep -F 'Using trivial iconv' >/dev/null \
+        || problem "lib/$sybdb contains FreeTDS's built-in iconv (src/replacements/iconv.c); configure did not define HAVE_ICONV"
 
     freetds="$(strings -a "$prefix/lib/$sybdb" | grep -oE 'freetds v[0-9]+\.[0-9]+(\.[0-9]+)?' | sed 's/freetds v//' | sort -u | tr '\n' ' ' | sed 's/ $//')"
     echo "    FreeTDS version string: ${freetds:-none} (pinned $v_freetds)"
@@ -262,7 +289,7 @@ check_prefix() {
     done
 
     [ "$PROBLEMS" -eq 0 ] || exit 1
-    echo "OK: $machos Mach-O files under $prefix link what the bundle links, are arm64 with minos $MIN_MACOS and no weak imports, and carry the pinned versions"
+    echo "OK: under $prefix, $sybdb, $ssl, $crypto, $lz4 and $zstd link what the bundle links and $ct links what $sybdb links; all $machos Mach-O files are arm64 with minos $MIN_MACOS and no weak imports; the libraries carry the pinned versions"
 }
 
 # --- Build ----------------------------------------------------------------------
@@ -306,8 +333,9 @@ build() {
     # target's -O3. no-legacy and no-module: the bundle embeds no provider
     # module, so the legacy algorithms and module loading are left out.
     # enable-ec_nistp_64_gcc_128 is in Homebrew's openssl@4 formula, which
-    # built the libcrypto shipped today; dropping it would slow P-224, P-256
-    # and P-521.
+    # built the libcrypto shipped today; dropping it would slow P-224 and
+    # P-521 (P-256 uses the nistz256 assembly on arm64 either way,
+    # crypto/ec/ec_curve.c of openssl-4.1.1).
     cd "$(source_dir openssl)"
     run_logged openssl-configure.log /usr/bin/perl ./Configure darwin64-arm64 \
         shared no-apps no-docs no-tests no-legacy no-module enable-ec_nistp_64_gcc_128 \
@@ -326,18 +354,34 @@ build() {
     # found to this OpenSSL. --enable-krb5 only searches for GSSAPI and
     # builds without it when the search fails, so config.h is checked.
     # CFLAGS keeps autoconf's default -O2, which setting it would drop.
-    # am_cv_func_iconv_works=yes: the iconv test FreeTDS 1.6.5's configure
-    # takes from gnulib (m4/iconv.m4) rejects the iconv of macOS 14.4 and
-    # later, which transliterates a character it cannot convert instead of
-    # failing. FreeTDS then builds its own iconv in place of
-    # /usr/lib/libiconv.2, and that converts only ISO-8859-1, ASCII, CP1252,
-    # UTF-16, UCS-4 and UTF-8 (src/replacements/iconv.c), so a server
-    # collation on another code page could not be read. Homebrew sets the
-    # same variable on macOS 14 and later
-    # (https://github.com/Homebrew/brew/blob/bc9d20f4fef149e83bb30406d5c95d22a49511bd/Library/Homebrew/extend/os/mac/extend/ENV/super.rb#L140),
-    # so the libsybdb shipped today links the system iconv. Remove the
-    # variable once configure without it defines HAVE_ICONV on the build
-    # images, that is once gnulib's test or macOS's iconv changes.
+    #
+    # am_cv_func_iconv_works=yes works around a configure check that rejects
+    # the iconv of macOS 14.4 and later. FreeTDS 1.6.5's configure takes the
+    # "checking for working iconv" test from gnulib's m4/iconv.m4, which
+    # since gnulib commit bab130878fe57086921fa7024d328341758ed453
+    # ("iconv: Reject the broken macOS 14.4 iconv implementation") fails when
+    # converting U+0142 from UTF-8 to ISO-8859-1 returns 0: Apple's iconv
+    # writes "l" instead of failing with EILSEQ. The gnulib maintainer
+    # rejects that iconv on purpose and recommends GNU libiconv instead
+    # (https://lists.gnu.org/archive/html/bug-gnulib/2024-05/msg00375.html).
+    # configure then leaves HAVE_ICONV undefined without an error, and
+    # FreeTDS compiles its own converter (src/replacements/iconv.c), which
+    # handles only ISO-8859-1, ASCII, CP1252, UTF-16, UCS-4 and UTF-8, so
+    # text in a server collation on another code page could not be read.
+    # Homebrew sets the same variable for every formula on macOS 14 and later
+    # (https://github.com/Homebrew/brew/blob/bc9d20f4fef149e83bb30406d5c95d22a49511bd/Library/Homebrew/extend/os/mac/extend/ENV/super.rb#L133-L140),
+    # which is why the libsybdb shipped today links /usr/lib/libiconv.2.
+    # Reported upstream as https://github.com/FreeTDS/freetds/issues/766.
+    # Trade-off: Apple's iconv transliterates some characters the target
+    # code page lacks and reports success. That affects only conversion on
+    # the client into the server's code page, that is char and varchar RPC
+    # parameters and bulk copy; the app sends SQL text with dbcmd, which
+    # TDS 7.3 carries as UTF-16, and uses neither dbrpcparam nor bcp.
+    # check_prefix fails if libsybdb still contains the built-in converter.
+    # Remove the variable when the build switches to GNU libiconv with
+    # --with-libiconv-prefix, or when configure without it prints
+    # "checking for working iconv... yes" on the oldest macOS the build
+    # images run.
     cd "$(source_dir freetds)"
     run_logged freetds-configure.log ./configure --prefix="$PREFIX" --sysconfdir="$FREETDS_SYSCONFDIR" \
         --with-tdsver=7.3 --enable-krb5 --enable-sybase-compat \
@@ -349,7 +393,7 @@ build() {
     no_homebrew FreeTDS config.log
     for define in ENABLE_KRB5 HAVE_OPENSSL TDS_SYBASE_COMPAT HAVE_ICONV; do
         grep -Eq "^#define $define 1\$" include/config.h \
-            || fail "FreeTDS: include/config.h does not define $define; see freetds-config.log"
+            || fail "FreeTDS: include/config.h does not define $define; see $(basename "$(source_dir freetds)")-config.log"
     done
     run_logged freetds-build.log make -j "$JOBS" V=1
     compile_flags FreeTDS freetds-build.log
@@ -366,11 +410,13 @@ build() {
     run_logged lz4-install.log CFLAGS="$AVAILABILITY_FLAG" \
         make -C lib install BUILD_STATIC=no PREFIX="$PREFIX" DESTDIR="$STAGE"
 
-    # Zstandard, single-threaded: of the PostgreSQL tools the bundle ships
-    # pg_restore, which only reads archives, and not pg_dump, whose zstd
-    # "workers" option is what needs a multithreaded libzstd
-    # (https://www.postgresql.org/docs/current/app-pgdump.html). MOREFLAGS,
-    # not CFLAGS, which would replace the library's -O3.
+    # Zstandard, single-threaded: ZSTD_MULTITHREAD only adds multithreaded
+    # compression (ZSTD_c_nbWorkers in lib/zstd.h: "how many threads will be
+    # spawned to compress in parallel"), and of the PostgreSQL tools the
+    # bundle ships pg_restore, which only decompresses. pg_dump does not
+    # support the zstd "workers" option either (src/bin/pg_dump/pg_dump.c of
+    # REL_19_0 warns that it "is not currently supported by pg_dump").
+    # MOREFLAGS, not CFLAGS, which would replace the library's -O3.
     cd "$(source_dir zstd)"
     run_logged zstd-build.log make -C lib -j "$JOBS" lib-nomt PREFIX="$PREFIX" MOREFLAGS="$AVAILABILITY_FLAG" V=1
     compile_flags Zstd zstd-build.log
