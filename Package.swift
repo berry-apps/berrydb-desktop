@@ -556,6 +556,9 @@ let package = Package(
         ),
 
         // MARK: Tests
+        // A SIGPIPE handler that every test bundle links, added to each test
+        // target below the package declaration. BrokenPipeGuard.c says why.
+        .target(name: "TestBrokenPipeGuard", path: "Tests/broken-pipe-guard"),
         .target(
             name: "BerryDriverTestKit",
             dependencies: [
@@ -862,3 +865,7 @@ let package = Package(
         ),
     ]
 )
+
+for target in package.targets where target.type == .test {
+    target.dependencies.append("TestBrokenPipeGuard")
+}

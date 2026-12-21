@@ -442,6 +442,38 @@ struct MCPRelayServerTests {
         #expect(await third.line() == nil)
     }
 
+    /// A host can send its handshake and close before the relay accepts
+    /// the connection. A reply written to that socket raises SIGPIPE unless
+    /// the socket has SO_NOSIGPIPE, and setsockopt(2) refuses that option
+    /// with EINVAL once the peer is gone. In a burst of such hosts most
+    /// are accepted after they closed. Each must be dropped without a
+    /// reply, and the relay must keep serving.
+    @Test func hostsThatCloseBeforeTheirConnectionIsAcceptedAreDropped() async throws {
+        let folder = try ShortFolder()
+        defer { folder.remove() }
+        let store = try RelayTestStore()
+        defer { store.remove() }
+        let relay = try Self.start(store, at: folder.socket)
+        defer { stopSoon(relay) }
+
+        for _ in 0..<64 {
+            // A malformed line is answered with a refusal; the client
+            // closes as it goes out of scope.
+            let client = try RelayClient(path: folder.socket.path)
+            try client.write("not json\n")
+        }
+        // Refusals still in their handshake can hold every handshake slot
+        // for a moment, and a host beyond the limit is closed unanswered.
+        var served = false
+        for _ in 0..<50 where !served {
+            let client = try RelayClient(path: folder.socket.path)
+            try? client.handshake(cwd: "/")
+            served = await client.line() == Self.okLine
+            if !served { try await Task.sleep(for: .milliseconds(100)) }
+        }
+        #expect(served)
+    }
+
     @Test func lockHeldByAnotherServerIsReported() async throws {
         let folder = try ShortFolder()
         defer { folder.remove() }
