@@ -80,18 +80,84 @@ struct MySQLDialectTests {
             == "ALTER USER `app`@`localhost` IDENTIFIED BY 'it''s'")
     }
 
-    /// No quoted form carries a backslash the same way in every `sql_mode`.
-    /// Under the default mode `\'` escapes one quote of a doubled pair, so
-    /// with only quotes doubled the third password here would end the
-    /// string early and add a second account, `evil`@`%`, with no password.
-    /// The fourth is a backslash followed by a combining mark, one
-    /// `Character`. Neither statement is built, and the dialect says why.
+    /// Under the default `sql_mode` a backslash starts an escape sequence
+    /// inside `'…'`, so it is doubled, and `\'` could otherwise end the
+    /// string early: with only quotes doubled, the third password here
+    /// would close the string and add a second account, `evil`@`%`, with no
+    /// password. The fourth is a backslash followed by a combining mark, one
+    /// `Character`. Compared as UTF-8 bytes, since `String` equality treats
+    /// canonically equivalent spellings as equal.
+    @Test(arguments: [
+        (#"a\b"#, #"'a\\b'"#),
+        (#"x\"#, #"'x\\'"#),
+        (#"\', `evil`@`%` -- "#, #"'\\'', `evil`@`%` -- '"#),
+        ("\\\u{0301}", "'\\\\\u{0301}'"),
+    ])
+    func plainQuotedStringEscapesBackslashUnderDefaultMode(_ value: (text: String, expected: String)) throws {
+        let dialect: any SQLDialect = MySQLDialect(noBackslashEscapes: false)
+        #expect(Array(dialect.plainQuotedString(value.text).utf8) == Array(value.expected.utf8))
+        #expect(dialect.passwordRejection(value.text) == nil)
+        let create = try #require(dialect.createUserSQL(username: "app", password: value.text, host: nil))
+        #expect(Array(create.utf8) == Array("CREATE USER `app`@`%` IDENTIFIED BY \(value.expected)".utf8))
+    }
+
+    /// Under `NO_BACKSLASH_ESCAPES` a backslash is an ordinary character
+    /// (https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html#sqlmode_no_backslash_escapes),
+    /// so only the quote is doubled.
+    @Test(arguments: [
+        (#"a\b"#, #"'a\b'"#),
+        (#"x\"#, #"'x\'"#),
+        (#"\', `evil`@`%` -- "#, #"'\'', `evil`@`%` -- '"#),
+    ])
+    func plainQuotedStringKeepsBackslashUnderNoBackslashEscapes(_ value: (text: String, expected: String)) throws {
+        let dialect: any SQLDialect = MySQLDialect(noBackslashEscapes: true)
+        #expect(dialect.plainQuotedString(value.text) == value.expected)
+        #expect(dialect.alterUserPasswordSQL(username: "app", password: value.text, host: "localhost")
+            == "ALTER USER `app`@`localhost` IDENTIFIED BY \(value.expected)")
+    }
+
+    /// Before the session's `sql_mode` is read, no quoted form of a
+    /// backslash is known to be right, so no statement is built and the
+    /// dialect says why. The plain quoted form, which needs no mode, still
+    /// works, and `plainQuotedString` falls back to the hexadecimal form,
+    /// which `IDENTIFIED BY` rejects as a syntax error instead of setting
+    /// another password.
     @Test(arguments: [#"a\b"#, #"x\"#, #"\', `evil`@`%` -- "#, "\\\u{0301}"])
-    func passwordWithBackslashIsRefused(password: String) {
+    func passwordWithBackslashNeedsTheSessionMode(password: String) {
         #expect(dialect.createUserSQL(username: "app", password: password, host: nil) == nil)
         #expect(dialect.alterUserPasswordSQL(username: "app", password: password, host: "localhost") == nil)
-        let reason = dialect.passwordRejection(password)
-        #expect(reason?.contains("backslash") == true)
+        #expect(dialect.passwordRejection(password)?.contains("sql_mode") == true)
+        #expect(dialect.plainQuotedString(password).hasPrefix("_utf8mb4 X'"))
+        #expect(dialect.plainQuotedString("it's") == "'it''s'")
+    }
+
+    /// The mode is read with `SELECT @@SESSION.sql_mode`, a comma-separated
+    /// list of mode names (https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html).
+    @Test func sessionModeSelectsTheBackslashEscaping() {
+        #expect(dialect.quotingSettingsSQL() == "SELECT @@SESSION.sql_mode")
+        let strict = dialect.adjustedForQuotingSettings(.text("STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION"))
+        #expect(strict.plainQuotedString(#"a\b"#) == #"'a\\b'"#)
+        let noEscapes = dialect.adjustedForQuotingSettings(.text("ANSI_QUOTES,NO_BACKSLASH_ESCAPES"))
+        #expect(noEscapes.plainQuotedString(#"a\b"#) == #"'a\b'"#)
+        #expect(dialect.adjustedForQuotingSettings(.text("")).plainQuotedString(#"a\b"#) == #"'a\\b'"#)
+        // A mode name that only contains the word is a different mode.
+        let other = dialect.adjustedForQuotingSettings(.text("XNO_BACKSLASH_ESCAPES"))
+        #expect(other.plainQuotedString(#"a\b"#) == #"'a\\b'"#)
+        let unread = dialect.adjustedForQuotingSettings(nil)
+        #expect(unread.passwordRejection(#"a\b"#) != nil)
+        #expect(dialect.adjustedForQuotingSettings(.null).passwordRejection(#"a\b"#) != nil)
+        // Values that hold no backslash never depend on the mode.
+        #expect(unread.literal(.text(#"a\b"#)) == "_utf8mb4 X'615c62'")
+    }
+
+    /// MySQL writes a timestamp without an offset whether the column is
+    /// `DATETIME` or `TIMESTAMP`: the driver decodes both as the session's
+    /// wall-clock time taken as UTC, so the same text written back is the
+    /// same value in any session time zone.
+    @Test func timestampLiteralHasNoOffset() {
+        let date = Date(timeIntervalSince1970: 1_700_000_000.123456)
+        #expect(dialect.literal(.timestamp(date, hasTimezone: true)) == "'2023-11-14 22:13:20.123456'")
+        #expect(dialect.literal(.timestamp(date, hasTimezone: false)) == "'2023-11-14 22:13:20.123456'")
     }
 
     /// A quote followed by a combining mark is one `Character`; the quote is

@@ -1,5 +1,6 @@
 import BerryDriverKit
 import BerryDriverMySQL
+import BerryDriverSQLite
 import BerryDriverTestKit
 import Foundation
 import Testing
@@ -72,6 +73,46 @@ struct UserDesignTests {
             "CREATE USER `app`@`%` IDENTIFIED BY 'a''b'",
             "GRANT SELECT ON `shop`.* TO `app`@`%`",
         ])
+    }
+
+    /// Once the session's `sql_mode` is read, a password with a backslash
+    /// is escaped for that mode and the design is accepted.
+    @Test func backslashPasswordFollowsTheSessionMode() {
+        let design = UserDesign(username: "app", password: #"a\b"#)
+        let defaultMode = MySQLDriver.dialect.adjustedForQuotingSettings(.text("STRICT_TRANS_TABLES"))
+        #expect(design.rejection(dialect: defaultMode) == nil)
+        #expect(design.statements(dialect: defaultMode) == [#"CREATE USER `app`@`%` IDENTIFIED BY 'a\\b'"#])
+        let noEscapes = MySQLDriver.dialect.adjustedForQuotingSettings(.text("NO_BACKSLASH_ESCAPES"))
+        #expect(design.statements(dialect: noEscapes) == [#"CREATE USER `app`@`%` IDENTIFIED BY 'a\b'"#])
+    }
+
+    /// A dialect whose quoting depends on no session setting reads nothing
+    /// and keeps the session's dialect.
+    @Test func sessionWithoutQuotingSettingsKeepsItsDialect() async throws {
+        let (session, path) = try await sqliteSession()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let dialect = await UserDesign.dialect(for: session)
+        #expect(dialect.quotingSettingsSQL() == nil)
+        #expect(dialect.plainQuotedString("it's") == "'it''s'")
+    }
+
+    /// The statements shown are the ones that run: when the statements
+    /// built at apply time differ from the preview, nothing runs.
+    @Test func applyRefusesStatementsThatDifferFromThePreview() async throws {
+        let (session, path) = try await sqliteSession()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let design = UserDesign(username: "alice", password: "s3cret")
+        await #expect(throws: DriverError.self) {
+            try await design.apply(on: session, previewed: ["CREATE USER alice"])
+        }
+        #expect(try await design.apply(on: session, previewed: []) == 0)
+    }
+
+    private func sqliteSession() async throws -> (Session, String) {
+        DriverRegistry.register(SQLiteDriver.self)
+        let path = NSTemporaryDirectory() + "berrydb-userdesign-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        return (try await ConnectionManager().open(.sqlite(path: path)), path)
     }
 
     @Test func validityRequiresUsernamePasswordAndCompleteGrants() {

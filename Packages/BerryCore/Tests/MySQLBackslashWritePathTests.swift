@@ -129,6 +129,38 @@ struct MySQLBackslashWritePathTests {
         if let failure { throw failure }
     }
 
+    /// Two rows in one multi-row `INSERT`: under the default mode a quoted
+    /// first value ending in `\` would escape its closing quote, end the
+    /// string at the next row's opening quote, and run the second value as
+    /// SQL. Both must be stored as given, in their own rows.
+    @Test(arguments: TestServer.mysqlFamily, Mode.allCases)
+    func csvTrailingBackslashDoesNotSpliceNextValue(server: TestServer, mode: Mode) async throws {
+        let fixture = try await fixture(server, mode)
+        let values = [#"x\"#, ", (SELECT CURRENT_USER())) -- "]
+        var failure: (any Error)?
+        do {
+            let result = try await CSVImporter.import(
+                records: values.enumerated().map { CSVParser.Record(line: $0.offset + 2, fields: ["\($0.offset + 1)", $0.element]) },
+                into: TableRef(name: fixture.table),
+                mapping: [
+                    CSVImporter.ColumnMapping(csvIndex: 0, tableColumn: "id"),
+                    CSVImporter.ColumnMapping(csvIndex: 1, tableColumn: "v"),
+                ],
+                on: fixture.session
+            )
+            #expect(result.failure == nil, "\(server.label) \(mode): \(String(describing: result.failure))")
+            let stored = try await MySQLBackslash.rows("SELECT id, HEX(v) FROM `\(fixture.table)` ORDER BY id", on: fixture.session)
+            #expect(stored.map { $0.map(\.displayString) } == [
+                ["1", MySQLBackslash.hex(values[0])],
+                ["2", MySQLBackslash.hex(values[1])],
+            ], "\(server.label) \(mode)")
+        } catch {
+            failure = error
+        }
+        await fixture.close()
+        if let failure { throw failure }
+    }
+
     /// Grid updates and deletes, the filter builder and the foreign key
     /// lookup compare a column with the dialect's literal rather than store
     /// it. The hexadecimal form must match like a quoted literal against a

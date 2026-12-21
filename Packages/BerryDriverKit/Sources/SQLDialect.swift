@@ -25,6 +25,32 @@ public protocol SQLDialect: Sendable {
     /// and would always run the default. T-SQL needs `N'...'` for text
     /// outside ASCII, MySQL a form for the backslash (`MySQLStringLiteral`).
     func stringLiteral(_ s: String) -> String
+    /// A string literal in the plain quoted form, for positions whose
+    /// grammar takes nothing else, such as a password after MySQL's
+    /// `IDENTIFIED BY`, where `stringLiteral`'s hexadecimal form for a
+    /// backslash is a syntax error. No default, so each dialect states how
+    /// its server reads a quoted string.
+    func plainQuotedString(_ s: String) -> String
+    /// Renders a value as a SQL literal. A requirement so that a dialect's
+    /// own rendering is reached through `any SQLDialect`, the type grid
+    /// edits, CSV import, the SQL export and the clipboard hold; the default
+    /// builds it from the typed literals below.
+    func literal(_ value: BerryValue) -> String
+    /// A calendar date, without a time or an offset.
+    func dateLiteral(_ components: DateComponents) -> String
+    /// An instant as a literal. `hasTimezone` is the flag the driver decoded
+    /// the value with: true for a column that stores an instant, such as
+    /// PostgreSQL's `timestamptz`, false for a wall-clock time decoded as
+    /// UTC.
+    func timestampLiteral(_ date: Date, hasTimezone: Bool) -> String
+    /// A query whose first value tells `adjustedForQuotingSettings(_:)` how
+    /// the session reads a quoted string now, or nil when
+    /// `plainQuotedString` writes the same text for every session.
+    func quotingSettingsSQL() -> String?
+    /// This dialect with `plainQuotedString` fitted to a session whose
+    /// `quotingSettingsSQL` returned `value`, or nil `value` when it could not
+    /// be read.
+    func adjustedForQuotingSettings(_ value: BerryValue?) -> any SQLDialect
     /// A `LIKE` pattern that matches `text` character for character, and
     /// the escape character its `ESCAPE` clause must name, or nil when the
     /// pattern needs no `ESCAPE` clause. A requirement so that callers
@@ -199,10 +225,9 @@ extension SQLDialect {
         case .bytes(let data):
             return blobLiteral(data)
         case .date(let components):
-            let y = components.year ?? 0, m = components.month ?? 0, d = components.day ?? 0
-            return stringLiteral(String(format: "%04d-%02d-%02d", y, m, d))
-        case .timestamp(let date, _):
-            return stringLiteral(Self.timestampFormatter.string(from: date))
+            return dateLiteral(components)
+        case .timestamp(let date, let hasTimezone):
+            return timestampLiteral(date, hasTimezone: hasTimezone)
         case .uuid(let uuid):
             return stringLiteral(uuid.uuidString.lowercased())
         case .unknown(let raw, _):
@@ -210,28 +235,77 @@ extension SQLDialect {
         }
     }
 
-    /// `'…'` with each `'` doubled, the standard SQL string literal. SQL is
-    /// built as text because `DatabaseDriver.execute` has no separate
-    /// parameter-binding path. A dialect whose server reads another
-    /// character inside quotes as special overrides this, as `MySQLDialect`
-    /// does for the backslash. A quote followed by a combining mark is
-    /// doubled too; see `SQLQuoting` for why that needs care.
-    public func stringLiteral(_ s: String) -> String {
-        SQLQuoting.quoted(s, open: "'", close: "'")
+    /// `'yyyy-MM-dd'`, the ISO 8601 form, which PostgreSQL reads the same
+    /// under every `DateStyle`
+    /// (https://www.postgresql.org/docs/current/datatype-datetime.html#DATATYPE-DATETIME-INPUT),
+    /// MySQL takes as a date literal
+    /// (https://dev.mysql.com/doc/refman/8.4/en/date-and-time-literals.html),
+    /// and SQLite's date functions take as a time value
+    /// (https://www.sqlite.org/lang_datefunc.html). SQL Server reads this
+    /// form by `SET DATEFORMAT` when the target is `datetime`; its driver
+    /// decodes no `.date` value.
+    public func dateLiteral(_ components: DateComponents) -> String {
+        let y = components.year ?? 0, m = components.month ?? 0, d = components.day ?? 0
+        return stringLiteral(String(format: "%04d-%02d-%02d", y, m, d))
     }
+
+    /// `'yyyy-MM-dd HH:mm:ss.ffffff'` in UTC, without an offset. Six
+    /// fraction digits hold the microseconds of a PostgreSQL `timestamp`
+    /// (https://www.postgresql.org/docs/current/datatype-datetime.html) and
+    /// of a MySQL `DATETIME(6)` or `TIMESTAMP(6)`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/fractional-seconds.html), so
+    /// a key compared in a `WHERE` clause still matches and an edited row
+    /// keeps the value it had. Both servers round a literal with more digits
+    /// than the column holds, as they did the three digits written before;
+    /// SQLite stores the text as given.
+    public func timestampLiteral(_ date: Date, hasTimezone: Bool) -> String {
+        stringLiteral(SQLTimestampText.utc(date, fractionDigits: 6))
+    }
+
+    public func quotingSettingsSQL() -> String? { nil }
+
+    public func adjustedForQuotingSettings(_ value: BerryValue?) -> any SQLDialect { self }
 }
 
-/// Space-separated UTC timestamp accepted by SQLite, Postgres, and MySQL.
-private let _timestampFormatter: DateFormatter = {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone(identifier: "UTC")
-    formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
-    return formatter
-}()
+/// An instant as UTC text for a SQL literal.
+public enum SQLTimestampText {
+    /// `yyyy-MM-dd HH:mm:ss` in UTC, followed by a dot and `fractionDigits`
+    /// digits of the second when `fractionDigits` is above zero.
+    ///
+    /// The fraction is the exact difference between the instant and the
+    /// whole second at or below it, so an instant before 1970 keeps a
+    /// fraction counted forward from its second. It is rounded to
+    /// `fractionDigits` digits, and a fraction that rounds up to a whole
+    /// second carries into the second instead of printing an extra digit.
+    /// Scaling the whole instant instead would round twice: near 2023 a
+    /// `Double` count of seconds is spaced about 2.4e-7 apart, and the
+    /// product with 10^6 is spaced 0.25 apart, which moves a fraction just
+    /// under half a microsecond up. `DateFormatter` truncates the fraction
+    /// to milliseconds and is not used for it.
+    public static func utc(_ date: Date, fractionDigits: Int) -> String {
+        let instant = date.timeIntervalSince1970
+        guard instant.isFinite else { return formatter.string(from: date) }
+        var scale = 1.0
+        for _ in 0..<fractionDigits { scale *= 10 }
+        var second = instant.rounded(.down)
+        var fraction = ((instant - second) * scale).rounded()
+        if fraction >= scale {
+            second += 1
+            fraction -= scale
+        }
+        let text = formatter.string(from: Date(timeIntervalSince1970: second))
+        guard fractionDigits > 0 else { return text }
+        let digits = String(Int64(fraction))
+        return text + "." + String(repeating: "0", count: fractionDigits - digits.count) + digits
+    }
 
-extension SQLDialect {
-    static var timestampFormatter: DateFormatter { _timestampFormatter }
+    private static let formatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter
+    }()
 }
 
 extension SQLDialect {
@@ -282,6 +356,17 @@ public struct SQLiteDialect: SQLDialect {
 
     public func boolLiteral(_ value: Bool) -> String {
         value ? "1" : "0"
+    }
+
+    /// `'…'` with `'` doubled: inside a string literal SQLite reads only a
+    /// doubled quote as special, and a backslash as itself
+    /// (https://www.sqlite.org/lang_expr.html#literal_values_constants_).
+    public func stringLiteral(_ s: String) -> String {
+        SQLQuoting.quoted(s, open: "'", close: "'")
+    }
+
+    public func plainQuotedString(_ s: String) -> String {
+        stringLiteral(s)
     }
 
     /// SQLite's readable plan variant; plain EXPLAIN dumps VM opcodes.

@@ -40,8 +40,10 @@
 ///
 /// The hexadecimal form is an expression, not a string token, so it is not
 /// accepted where MySQL's grammar requires a quoted string, such as the
-/// password of `IDENTIFIED BY`. `quoted(_:)` serves those positions and
-/// returns nil for text with a backslash, which no quoted form can carry.
+/// password of `IDENTIFIED BY`. `quoted(_:)` returns the quoted form for
+/// text without a backslash and nil otherwise: no quoted form of a backslash
+/// is right in every mode, so `MySQLDialect.plainQuotedString` escapes one
+/// for the mode read from the session.
 /// This lives in BerryDriverKit, not the MySQL driver, because the
 /// statistics harvester builds MySQL catalog queries without depending on
 /// any driver module.

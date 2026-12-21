@@ -384,7 +384,9 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
                 return .bytes(Data(try cell.decode(ByteBuffer.self).readableBytesView))
             case .uuid:
                 return .uuid(try cell.decode(UUID.self))
-            case .date, .timestamp:
+            case .date:
+                return dateValue(from: cell)
+            case .timestamp:
                 return .timestamp(try cell.decode(Date.self), hasTimezone: false)
             case .timestamptz:
                 return .timestamp(try cell.decode(Date.self), hasTimezone: true)
@@ -397,6 +399,39 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             // Decode failure → keep the raw bytes instead of crashing/losing data.
             return unknownValue(from: cell)
         }
+    }
+
+    /// A `date` as its calendar day, not an instant: decoded as a `Date` at
+    /// midnight UTC it displays as the day before in a time zone west of
+    /// UTC. The binary wire value is a signed count of days from 2000-01-01,
+    /// and `infinity` and `-infinity` are the largest and smallest 32-bit
+    /// values (`DATEVAL_NOEND` and `DATEVAL_NOBEGIN` in PostgreSQL's
+    /// `src/include/datatype/timestamp.h`); those two are kept as the words
+    /// the server reads back. The day is computed on the proleptic Gregorian
+    /// calendar the server uses for every date
+    /// (https://www.postgresql.org/docs/current/datetime-units-history.html),
+    /// with the days-to-civil algorithm from
+    /// https://howardhinnant.github.io/date_algorithms.html#civil_from_days,
+    /// since Foundation's Gregorian calendar switches to the Julian calendar
+    /// before 1582.
+    static func dateValue(from cell: PostgresCell) -> BerryValue {
+        guard cell.format == .binary, var buffer = cell.bytes, buffer.readableBytes == 4,
+              let days = buffer.readInteger(as: Int32.self) else {
+            return unknownValue(from: cell)
+        }
+        if days == .max { return .text("infinity") }
+        if days == .min { return .text("-infinity") }
+        // Days from 0000-03-01, where the algorithm's 400-year eras start.
+        let z = Int64(days) + 730_425
+        let era = (z >= 0 ? z : z - 146_096) / 146_097
+        let dayOfEra = z - era * 146_097
+        let yearOfEra = (dayOfEra - dayOfEra / 1_460 + dayOfEra / 36_524 - dayOfEra / 146_096) / 365
+        let dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100)
+        let shiftedMonth = (5 * dayOfYear + 2) / 153
+        let day = dayOfYear - (153 * shiftedMonth + 2) / 5 + 1
+        let month = shiftedMonth < 10 ? shiftedMonth + 3 : shiftedMonth - 9
+        let year = yearOfEra + era * 400 + (month <= 2 ? 1 : 0)
+        return .date(DateComponents(year: Int(year), month: Int(month), day: Int(day)))
     }
 
     private static func unknownValue(from cell: PostgresCell) -> BerryValue {

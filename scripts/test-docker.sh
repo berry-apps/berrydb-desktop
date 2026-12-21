@@ -121,9 +121,11 @@ MySQL driver conformance
 MySQL errors told apart by number
 MySQL family smoke
 MySQL login with a password longer than the nonce
+MySQL password with a backslash
 MySQL read-only connection
 MySQL rows read by position
 MySQL statements bounded one by one
+MySQL timestamps in a non-UTC session
 pg_restore of lz4 and zstd archives
 Plan harvester on SQL Server
 Postgres aborted transaction reproduction
@@ -136,6 +138,7 @@ Postgres driver conformance
 Postgres family smoke
 Postgres read-only connection
 Postgres Save for Replay reproduction
+Postgres temporal literals in a non-UTC session
 Qdrant driver conformance
 Qdrant family smoke
 Redis driver conformance
