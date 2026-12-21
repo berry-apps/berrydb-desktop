@@ -32,6 +32,12 @@ import NIOSSH
 /// once its non-blocking connect to the target completes or fails
 /// (`server_input_channel_open` in serverloop.c and
 /// `channel_post_connecting` in channels.c of OpenSSH 10.0p1).
+///
+/// The connections and the relays run on `group`, by default the event
+/// loops every other test of the process shares. A test that depends on
+/// the server answering within a set time, such as a keepalive test,
+/// passes a group of its own, so work another test does on a shared loop
+/// cannot hold the server's replies back.
 public final class LoopbackSSHServer: Sendable {
     public static let username = "tester"
     public static let password = "loopback-only"
@@ -50,18 +56,21 @@ public final class LoopbackSSHServer: Sendable {
     /// The byte at `index` of what a direct-tcpip channel sends after its
     /// greeting.
     public static func payloadByte(at index: Int) -> UInt8 {
-        UInt8(truncatingIfNeeded: index % 251)
+        UInt8(truncatingIfNeeded: index % payloadCycle)
     }
+
+    private static let payloadCycle = 251
 
     public static func start(
         hostKey: NIOSSHPrivateKey = NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey()),
         authorizedKeys: [NIOSSHPublicKey] = [],
         routes: [String: Int] = [:],
         unansweredRoutes: [String: TimeAmount] = [:],
-        targetPayload: Int = 0
+        targetPayload: Int = 0,
+        group: any EventLoopGroup = MultiThreadedEventLoopGroup.singleton
     ) async throws -> LoopbackSSHServer {
         let state = State(authorizedKeys: authorizedKeys)
-        let channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+        let channel = try await ServerBootstrap(group: group)
             .childChannelInitializer { child in
                 child.eventLoop.makeCompletedFuture {
                     state.accepted(child)
@@ -388,7 +397,19 @@ public final class LoopbackSSHServer: Sendable {
         func channelActive(context: ChannelHandlerContext) {
             state.box.withLockedValue { $0.targets.append(target) }
             var bytes = ByteBuffer(string: greeting)
-            bytes.writeBytes((0..<payload).lazy.map(LoopbackSSHServer.payloadByte(at:)))
+            // A whole cycle of the pattern at a time. Written a byte at a
+            // time, 7.5 MiB held this event loop for 1.3 s in a debug build
+            // and for over 2 s with the CPUs busy, and every connection on
+            // the loop, other tests' servers among them, went unanswered
+            // for that long.
+            let cycle = (0..<LoopbackSSHServer.payloadCycle).map(LoopbackSSHServer.payloadByte(at:))
+            bytes.reserveCapacity(bytes.readableBytes + payload)
+            var remaining = payload
+            while remaining > 0 {
+                let count = min(remaining, cycle.count)
+                bytes.writeBytes(cycle[..<count])
+                remaining -= count
+            }
             let data = SSHChannelData(type: .channel, data: .byteBuffer(bytes))
             context.writeAndFlush(wrapOutboundOut(data), promise: nil)
             let state = state
