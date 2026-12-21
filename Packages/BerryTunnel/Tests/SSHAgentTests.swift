@@ -782,7 +782,9 @@ struct SSHAgentServerTests {
     /// a thread spawning `/usr/bin/true` in a loop, 273 of 1300 connects
     /// made right after `close` succeeded, and 0 of 300 without it (macOS
     /// 27.3). Each of those connections ended without being accepted, so
-    /// the test requires the end, not a refused connect.
+    /// the test requires the end, not a refused connect. A request goes out
+    /// first, so an agent that still served a late connection would answer
+    /// it and fail the test however soon it closed the connection.
     @Test func closingEndsOpenConnectionsAndTheListener() throws {
         let folder = try Folder()
         let server = try start(folder, hops: [SSHAgentHop(username: "berry", key: try decodedKey("ed25519"), trustsHostKey: { _ in true })])
@@ -794,6 +796,10 @@ struct SSHAgentServerTests {
         #expect(Self.exchange(client, [11]) == nil)
         if let late = Self.connectTo(folder.socket(0)) {
             defer { close(late) }
+            // The write fails with EPIPE when the connection has already
+            // ended; either way no reply may arrive before the end.
+            let request = SSHAgentFrames.frame([11])
+            _ = request.withUnsafeBytes { write(late, $0.baseAddress, $0.count) }
             #expect(Self.waitForClose(late))
         }
         server.close()
