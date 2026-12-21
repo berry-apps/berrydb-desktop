@@ -458,9 +458,10 @@ struct MCPRelayServerTests {
 
         for _ in 0..<64 {
             // A malformed line is answered with a refusal; the client
-            // closes as it goes out of scope.
+            // closes as it goes out of scope. A host beyond the handshake
+            // limit is closed at once, so its write may fail.
             let client = try RelayClient(path: folder.socket.path)
-            try client.write("not json\n")
+            try? client.write("not json\n")
         }
         // Refusals still in their handshake can hold every handshake slot
         // for a moment, and a host beyond the limit is closed unanswered.
