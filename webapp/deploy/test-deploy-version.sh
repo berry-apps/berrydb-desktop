@@ -29,8 +29,7 @@ setup() {
     mkdir -p "$SANDBOX/root/webapp/deploy" "$SANDBOX/root/deploy" "$SANDBOX/live"
     cp "$SCRIPT_UNDER_TEST" "$SANDBOX/root/webapp/deploy/deploy.sh"
     if [ -f "$REAL_PAGES/index.html" ]; then
-        cp "$REAL_PAGES/index.html" "$SANDBOX/root/webapp/index.html"
-        [ -f "$REAL_PAGES/docs.html" ] && cp "$REAL_PAGES/docs.html" "$SANDBOX/root/webapp/docs.html"
+        for page in "$REAL_PAGES"/*.html; do cp "$page" "$SANDBOX/root/webapp/"; done
     else
         echo '<h1>BerryDB v0.0.0</h1>' > "$SANDBOX/root/webapp/index.html"
     fi
@@ -46,6 +45,25 @@ run_deploy() {
     if [ "$STATUS" -ne 0 ]; then echo "exit:$STATUS"; return; fi
     grep -oE '"version": "[^"]+"' "$SANDBOX/root/webapp/public/version.json" \
         | head -1 | awk -F'"' '{print $4}'
+}
+
+# The string value of KEY in the version.json deploy.sh wrote, or "absent".
+published_field() { # key
+    local f="$SANDBOX/root/webapp/public/version.json"
+    if grep -qE "\"$1\": " "$f" 2>/dev/null; then
+        grep -oE "\"$1\": \"[^\"]*\"" "$f" | head -1 | awk -F'"' '{print $4}'
+    else
+        echo absent
+    fi
+}
+
+# Lists every page of the sandbox that differs from the committed one.
+changed_pages() {
+    local page out=""
+    for page in "$REAL_PAGES"/*.html; do
+        cmp -s "$page" "$SANDBOX/root/webapp/$(basename "$page")" || out="$out $(basename "$page")"
+    done
+    echo "$out"
 }
 
 check() { # name expected actual
@@ -112,6 +130,83 @@ for page in index.html docs.html; do
     [ -n "$HITS" ] && STALE="$STALE $page:$(echo "$HITS" | tr '\n' ',')"
 done
 check "no page still advertises an older version" "" "$STALE"
+teardown
+
+# 7. The pages carry a placeholder, not a version. Any literal version committed
+#    to a page is out of date after the next release: softwareVersion in the
+#    structured data still said 1.1.0 after the 1.1.1 and 1.2.2 releases,
+#    because the old rewrite only matched a "v" prefix and that field has none.
+STALE_SOURCE=""
+for page in "$REAL_PAGES"/*.html; do
+    HITS=$(grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' "$page" | sort -u | tr '\n' ',' || true)
+    [ -n "$HITS" ] && STALE_SOURCE="$STALE_SOURCE $(basename "$page"):$HITS"
+done
+check "no committed page carries a literal version" "" "$STALE_SOURCE"
+check "committed softwareVersion is the placeholder" '"softwareVersion": "{{BERRYDB_VERSION}}"' \
+    "$(grep -oE '"softwareVersion": "[^"]*"' "$REAL_PAGES/index.html")"
+
+# 8. The structured data search engines read follows the published version.
+setup
+BERRYDB_VERSION=2.4.6 run_deploy >/dev/null
+check "softwareVersion follows the published version" '"softwareVersion": "2.4.6"' \
+    "$(grep -oE '"softwareVersion": "[^"]*"' "$SANDBOX/root/webapp/index.html")"
+LEFT=""
+for page in "$SANDBOX"/root/webapp/*.html; do
+    grep -q '{{' "$page" && LEFT="$LEFT $(basename "$page")"
+done
+check "the placeholder is replaced in every page" "" "$LEFT"
+check "every label in the pages carries the published version" "" \
+    "$(grep -ohE 'v[0-9]+\.[0-9]+\.[0-9]+' "$SANDBOX"/root/webapp/*.html | sort -u | grep -v '^v2\.4\.6$' || true)"
+teardown
+
+# 9. The App Store build ships on its own schedule. A deploy told nothing about
+#    it keeps the value already live, read by its exact key: the live file names
+#    appStoreVersion before version here, so a reader that took the first
+#    "...version" field would publish the App Store number as the DMG one.
+setup
+mkdir -p "$SANDBOX/live/current"
+printf '{\n  "appStoreVersion": "1.0.8",\n  "version": "1.0.9"\n}\n' > "$SANDBOX/live/current/version.json"
+check "live version.json with an appStoreVersion field: DMG version" "1.0.9" "$(run_deploy)"
+check "live version.json with an appStoreVersion field: App Store version kept" "1.0.8" \
+    "$(published_field appStoreVersion)"
+check "version stays the first field of version.json" '"version": "1.0.9",' \
+    "$(grep -m1 -oE '"[a-zA-Z]+ersion": "[^"]*",' "$SANDBOX/root/webapp/public/version.json")"
+teardown
+
+# 10. A version given for the App Store channel wins over the live one.
+setup
+mkdir -p "$SANDBOX/live/current"
+echo '{"version": "1.0.9", "appStoreVersion": "1.0.8"}' > "$SANDBOX/live/current/version.json"
+BERRYDB_APP_STORE_VERSION=1.0.9 run_deploy >/dev/null
+check "BERRYDB_APP_STORE_VERSION wins over the live value" "1.0.9" "$(published_field appStoreVersion)"
+teardown
+
+# 11. Nothing known about the App Store channel: the field is left out rather
+#     than guessed, and version.json is still the shape it always had.
+setup
+BERRYDB_VERSION=1.2.2 run_deploy >/dev/null
+check "no App Store version anywhere: field left out" "absent" "$(published_field appStoreVersion)"
+teardown
+
+# 12. Versions end up in HTML and JSON, so anything but x.y.z is refused before
+#     a page is touched.
+setup
+check "a DMG version that is not x.y.z is refused" "exit:1" \
+    "$(BERRYDB_VERSION='1.2.3"><script>' run_deploy)"
+check "a refused DMG version leaves every page unchanged" "" "$(changed_pages)"
+check "an App Store version that is not x.y.z is refused" "exit:1" \
+    "$(BERRYDB_VERSION=1.2.3 BERRYDB_APP_STORE_VERSION='1.2' run_deploy)"
+check "a refused App Store version leaves every page unchanged" "" "$(changed_pages)"
+teardown
+
+# 13. A placeholder deploy.sh does not know would be published as literal
+#     braces. Refused before anything is written.
+setup
+echo '<p>{{BERRYDB_APPSTORE_VERSION}}</p>' >> "$SANDBOX/root/webapp/index.html"
+cp "$SANDBOX/root/webapp/index.html" "$SANDBOX/index.before"
+check "an unknown placeholder is refused" "exit:1" "$(BERRYDB_VERSION=1.2.3 run_deploy)"
+check "an unknown placeholder leaves the page unchanged" "same" \
+    "$(cmp -s "$SANDBOX/index.before" "$SANDBOX/root/webapp/index.html" && echo same || echo changed)"
 teardown
 
 echo

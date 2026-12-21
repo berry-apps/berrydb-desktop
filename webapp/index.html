@@ -50,7 +50,7 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "BerryDB",
-    "softwareVersion": "1.1.0",
+    "softwareVersion": "{{BERRYDB_VERSION}}",
     "operatingSystem": "macOS 15.0+",
     "applicationCategory": "DeveloperApplication",
     "license": "https://www.apache.org/licenses/LICENSE-2.0",
@@ -373,7 +373,7 @@
         <img src="/public/images/berrydb-logo.png" alt="BerryDB" class="w-9 h-9 rounded-xl object-contain" />
         <div class="flex items-center gap-2">
           <span class="font-display font-bold text-lg tracking-tight t-primary">BerryDB</span>
-          <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold badge-accent">BerryDB v1.1.0</span>
+          <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold badge-accent">BerryDB v{{BERRYDB_VERSION}}</span>
         </div>
       </a>
 
@@ -1710,7 +1710,7 @@
 
     const INSTALL_CMDS = {
       brew: `<div class="flex flex-wrap items-center justify-between gap-2"><code>brew install --cask berry-apps/tap/berrydb</code><button type="button" onclick="copyCmd('brew install --cask berry-apps/tap/berrydb', this)" class="copy-tag px-2.5 py-1 rounded s-card t-primary text-[10px] cursor-pointer">Copy</button></div><div class="text-[11px] t-muted">Alternative tap formula: <code>brew tap berry-apps/tap &amp;&amp; brew install --cask berrydb</code></div>`,
-      dmg: `<div class="flex flex-wrap items-center justify-between gap-2"><span>https://download-db.berryhub.app/BerryDB-latest.dmg</span><a href="https://download-db.berryhub.app/BerryDB-latest.dmg" class="px-3 py-1 rounded-lg font-bold badge-emerald">Download v1.1.0</a></div><div class="text-[11px] t-muted">Apple Silicon (arm64) · Signed &amp; Apple Notarized Universal Archive</div>`,
+      dmg: `<div class="flex flex-wrap items-center justify-between gap-2"><span>https://download-db.berryhub.app/BerryDB-latest.dmg</span><a href="https://download-db.berryhub.app/BerryDB-latest.dmg" class="px-3 py-1 rounded-lg font-bold badge-emerald">Download v{{BERRYDB_VERSION}}</a></div><div class="text-[11px] t-muted">Apple Silicon (arm64) · Signed &amp; Apple Notarized Universal Archive</div>`,
       src: `<pre class="overflow-x-auto leading-relaxed">git clone https://github.com/berry-apps/berrydb-desktop.git &amp;&amp; cd berrydb-desktop\nbrew install freetds\ncp .env.example .env &amp;&amp; make run</pre>`
     };
     function setInstallTab(tab, btn) {

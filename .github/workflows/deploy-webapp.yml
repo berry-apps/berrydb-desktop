@@ -15,6 +15,10 @@ on:
         description: "Force specific version (leave empty for auto-detect from deploy/last-release.json)"
         required: false
         default: ""
+      app_store_version:
+        description: "App Store version now live, without the leading v. Set it once App Review has released a build; leave empty to keep the published one."
+        required: false
+        default: ""
   workflow_call:
     inputs:
       version:
@@ -56,13 +60,17 @@ jobs:
 
       - name: "Extract & Sync Version"
         id: version_step
+        # Inputs reach the script through env, not ${{ }} inside it, so a
+        # value is never parsed as shell.
+        env:
+          CALLER_VERSION: ${{ inputs.version || github.event.inputs.force_version }}
         run: |
           # Only what this workflow actually knows. When nothing was passed --
           # a push that touched webapp/ -- leave it empty and let deploy.sh
           # decide, because it can see what is currently live and this cannot.
           # The hardcoded "1.0.2" that used to sit here was not a default: it was
           # a wrong answer given confidently, and deploy.sh carried the same one.
-          VERSION="${{ inputs.version || github.event.inputs.force_version }}"
+          VERSION="$CALLER_VERSION"
           if [ -n "$VERSION" ]; then
             echo "Version supplied by the caller: v$VERSION"
           else
@@ -117,9 +125,14 @@ jobs:
           fi
 
       - name: "Deploy WebApp to Production Slot"
+        env:
+          BERRYDB_VERSION: ${{ steps.version_step.outputs.version }}
+          # Empty unless dispatched by hand with app_store_version; deploy.sh
+          # then keeps the App Store version already live.
+          BERRYDB_APP_STORE_VERSION: ${{ github.event.inputs.app_store_version }}
         run: |
           chmod +x webapp/deploy/deploy.sh
-          BERRYDB_VERSION="${{ steps.version_step.outputs.version }}" bash webapp/deploy/deploy.sh
+          bash webapp/deploy/deploy.sh
 
       - name: "Verify Deployment & Health Check"
         run: |
