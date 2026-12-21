@@ -48,6 +48,25 @@ struct SQLServerFamilySmokeTests {
         #expect(version.hasPrefix("Microsoft SQL Server"))
     }
 
+    /// The gate lets a connection through as `.undetermined` when it cannot
+    /// read the probe's values, so a decode that returned `.unknown` or NULL
+    /// would leave every server connecting, SQL Server 2008 R2 included,
+    /// and the connection itself would not show it. This runs the probe
+    /// through the same row decoder as `SQLServerConnection.checkServerVersion`
+    /// and requires both values as text and a `.supported` decision.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func versionProbeIsReadAndAccepted(server: TestServer) async throws {
+        let conn = try await connect(server)
+        defer { Task { await conn.close() } }
+        let row = try #require(try await conn.queryAll(SQLServerVersionGate.probeSQL).first)
+        try #require(row.count == 2)
+        guard case .text(let version) = row[0], case .text(let edition) = row[1] else {
+            Issue.record("probe values were not decoded as text: \(row)")
+            return
+        }
+        #expect(SQLServerVersionGate.decide(productVersion: version, engineEdition: edition) == .supported)
+    }
+
     @Test(arguments: TestServer.sqlServerFamily)
     func roundTripsBasicTypes(server: TestServer) async throws {
         let harness = DriverConformance { try await connect(server) }

@@ -101,6 +101,7 @@ on:
       - "scripts/test-check-comment-hygiene.sh"
       - "scripts/check-size.sh"
       - "scripts/test-check-size.sh"
+      - "scripts/check-bundle-linkage.sh"
       - "scripts/check-minos.sh"
       - "scripts/test-check-minos.sh"
       - "scripts/make_app.sh"
@@ -307,6 +308,15 @@ jobs:
           swift build -c debug --scratch-path "$BERRYDB_BUILD_DIR"
           sh scripts/make_app.sh debug
           sh scripts/check-app-store-bundle.sh dist/BerryDB.app
+
+      - name: Check library paths, weak imports and the Frameworks list
+        # The script check-size.sh runs on the release and App Store bundles,
+        # run on this one, so a gate that refuses a legitimate bundle fails a
+        # pull request rather than a release. --pull-request only warns when
+        # an embedded OpenSSL, LZ4 or Zstd is another major release than its
+        # pin: that follows the runner's Homebrew, not the pull request. The
+        # release and App Store builds still fail on it.
+        run: sh scripts/check-bundle-linkage.sh --pull-request dist/BerryDB.app
 
       - name: Record the embedded OpenSSL, LZ4 and Zstd releases
         # The release and App Store workflows fail when these differ from the
