@@ -20,17 +20,24 @@ struct PostgresDecodeTests {
     /// the proleptic Gregorian calendar the server uses for every date, so
     /// a date before 1582 is not shifted onto the Julian calendar.
     @Test(arguments: [
-        (Int32(8825), 2024, 2, 29),
-        (Int32(0), 2000, 1, 1),
-        (Int32(-1), 1999, 12, 31),
-        (Int32(-182_562), 1500, 3, 1),
-        (Int32(-730_119), 1, 1, 1),
-        (Int32(2_921_939), 9999, 12, 31),
+        (Int32(8825), DateComponents(year: 2024, month: 2, day: 29)),
+        (Int32(0), DateComponents(year: 2000, month: 1, day: 1)),
+        (Int32(-1), DateComponents(year: 1999, month: 12, day: 31)),
+        (Int32(-182_562), DateComponents(year: 1500, month: 3, day: 1)),
+        (Int32(-730_119), DateComponents(year: 1, month: 1, day: 1)),
+        (Int32(2_921_939), DateComponents(year: 9999, month: 12, day: 31)),
     ])
-    func dateColumnDecodesAsDate(days: Int32, year: Int, month: Int, day: Int) {
-        let value = PostgresDriverConnection.berryValue(from: dateCell(days: days))
-        #expect(value == .date(DateComponents(year: year, month: month, day: day)))
-        #expect(value.displayString == String(format: "%04d-%02d-%02d", year, month, day))
+    func dateColumnDecodesAsDate(_ value: (days: Int32, expected: DateComponents)) {
+        let decoded = PostgresDriverConnection.berryValue(from: dateCell(days: value.days))
+        #expect(decoded == .date(value.expected))
+        let (year, month, day) = (value.expected.year ?? 0, value.expected.month ?? 0, value.expected.day ?? 0)
+        #expect(decoded.displayString == String(format: "%04d-%02d-%02d", year, month, day))
+    }
+
+    /// The day before 0001-01-01 is 0001-12-31 BC; there is no year 0.
+    @Test func dateBeforeYearOneKeepsTheServerSpelling() {
+        #expect(PostgresDriverConnection.berryValue(from: dateCell(days: -730_120)) == .text("0001-12-31 BC"))
+        #expect(PostgresDriverConnection.berryValue(from: dateCell(days: -746_117)) == .text("0044-03-15 BC"))
     }
 
     /// `infinity` and `-infinity` are sent as the largest and smallest

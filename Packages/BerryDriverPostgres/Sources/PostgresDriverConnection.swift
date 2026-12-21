@@ -406,14 +406,17 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     /// UTC. The binary wire value is a signed count of days from 2000-01-01,
     /// and `infinity` and `-infinity` are the largest and smallest 32-bit
     /// values (`DATEVAL_NOEND` and `DATEVAL_NOBEGIN` in PostgreSQL's
-    /// `src/include/datatype/timestamp.h`); those two are kept as the words
-    /// the server reads back. The day is computed on the proleptic Gregorian
+    /// `src/include/utils/date.h`); those two are kept as the words the
+    /// server reads back. The day is computed on the proleptic Gregorian
     /// calendar the server uses for every date
     /// (https://www.postgresql.org/docs/current/datetime-units-history.html),
     /// with the days-to-civil algorithm from
     /// https://howardhinnant.github.io/date_algorithms.html#civil_from_days,
     /// since Foundation's Gregorian calendar switches to the Julian calendar
-    /// before 1582.
+    /// before 1582. The algorithm counts 1 BC as year 0, which PostgreSQL
+    /// does not accept as input, so a date before year 1 is kept as the
+    /// text PostgreSQL writes for it, such as `0044-03-15 BC`
+    /// (https://www.postgresql.org/docs/current/datatype-datetime.html#DATATYPE-DATETIME-OUTPUT).
     static func dateValue(from cell: PostgresCell) -> BerryValue {
         guard cell.format == .binary, var buffer = cell.bytes, buffer.readableBytes == 4,
               let days = buffer.readInteger(as: Int32.self) else {
@@ -431,6 +434,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let day = dayOfYear - (153 * shiftedMonth + 2) / 5 + 1
         let month = shiftedMonth < 10 ? shiftedMonth + 3 : shiftedMonth - 9
         let year = yearOfEra + era * 400 + (month <= 2 ? 1 : 0)
+        if year < 1 { return .text(String(format: "%04lld-%02lld-%02lld BC", 1 - year, month, day)) }
         return .date(DateComponents(year: Int(year), month: Int(month), day: Int(day)))
     }
 

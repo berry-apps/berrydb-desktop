@@ -215,5 +215,11 @@ struct ExportEngineTests {
         )
         let content = try String(contentsOf: url, encoding: .utf8)
         #expect(content == "INSERT INTO `t` (`id`, `name`, `note`) VALUES\n  (1, _utf8mb4 X'785c', ', (SELECT 1)) -- ');\n")
+        var statements: [String] = []
+        for try await statement in SQLStreamReader.statements(from: url, syntax: .mysql) {
+            statements.append(statement.sql)
+        }
+        #expect(statements.count == 1)
+        #expect(statements.first?.contains(", ', (SELECT 1)) -- ')") == true)
     }
 }

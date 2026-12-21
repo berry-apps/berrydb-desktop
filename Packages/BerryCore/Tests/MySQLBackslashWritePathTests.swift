@@ -129,34 +129,41 @@ struct MySQLBackslashWritePathTests {
         if let failure { throw failure }
     }
 
-    /// Two rows in one multi-row `INSERT`: under the default mode a quoted
-    /// first value ending in `\` would escape its closing quote, end the
-    /// string at the next row's opening quote, and run the second value as
-    /// SQL. Both must be stored as given, in their own rows.
+    /// One CSV row with two text fields. Under the default mode a quoted
+    /// first field ending in `\` would escape its closing quote, so the
+    /// string would end at the second field's opening quote and the second
+    /// field would run as SQL: the row would store `x', ` and the current
+    /// user. Both fields must be stored as given.
     @Test(arguments: TestServer.mysqlFamily, Mode.allCases)
     func csvTrailingBackslashDoesNotSpliceNextValue(server: TestServer, mode: Mode) async throws {
         let fixture = try await fixture(server, mode)
+        let table = fixture.table + "_two"
         let values = [#"x\"#, ", (SELECT CURRENT_USER())) -- "]
         var failure: (any Error)?
         do {
+            _ = try await MySQLBackslash.rows(
+                "CREATE TABLE `\(table)` (id INT PRIMARY KEY, a VARCHAR(100), b VARCHAR(100)) DEFAULT CHARSET = utf8mb4",
+                on: fixture.session
+            )
             let result = try await CSVImporter.import(
-                records: values.enumerated().map { CSVParser.Record(line: $0.offset + 2, fields: ["\($0.offset + 1)", $0.element]) },
-                into: TableRef(name: fixture.table),
+                records: [CSVParser.Record(line: 2, fields: ["1"] + values)],
+                into: TableRef(name: table),
                 mapping: [
                     CSVImporter.ColumnMapping(csvIndex: 0, tableColumn: "id"),
-                    CSVImporter.ColumnMapping(csvIndex: 1, tableColumn: "v"),
+                    CSVImporter.ColumnMapping(csvIndex: 1, tableColumn: "a"),
+                    CSVImporter.ColumnMapping(csvIndex: 2, tableColumn: "b"),
                 ],
                 on: fixture.session
             )
             #expect(result.failure == nil, "\(server.label) \(mode): \(String(describing: result.failure))")
-            let stored = try await MySQLBackslash.rows("SELECT id, HEX(v) FROM `\(fixture.table)` ORDER BY id", on: fixture.session)
+            let stored = try await MySQLBackslash.rows("SELECT id, HEX(a), HEX(b) FROM `\(table)` ORDER BY id", on: fixture.session)
             #expect(stored.map { $0.map(\.displayString) } == [
-                ["1", MySQLBackslash.hex(values[0])],
-                ["2", MySQLBackslash.hex(values[1])],
+                ["1", MySQLBackslash.hex(values[0]), MySQLBackslash.hex(values[1])],
             ], "\(server.label) \(mode)")
         } catch {
             failure = error
         }
+        _ = try? await MySQLBackslash.rows("DROP TABLE IF EXISTS `\(table)`", on: fixture.session)
         await fixture.close()
         if let failure { throw failure }
     }
