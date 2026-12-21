@@ -493,10 +493,18 @@ struct NIOSSHEngineTests {
     /// Ten keepalives may go unanswered, so the connection survives the
     /// server's event loop pausing for up to a second: with two, a run of
     /// the BerryTunnel suites next to the Docker test servers ended the
-    /// live connection after a pause of a few hundred milliseconds.
+    /// live connection after a pause of a few hundred milliseconds. The
+    /// server runs on an event loop of its own, so no other test's work on
+    /// a shared loop can pause it (`aSilentJumpHostEndsTheTunnelThroughItsKeepalives`).
     @Test func keepalivesKeepAnIdleConnectionAndEndADeadOne() async throws {
-        let server = try await LoopbackSSHServer.start()
-        defer { Task { await server.close() } }
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let server = try await LoopbackSSHServer.start(group: group)
+        defer {
+            Task {
+                await server.close()
+                try? await group.shutdownGracefully()
+            }
+        }
         let keepAlive = SSHKeepAlive(interval: .milliseconds(100), maxMissed: 10)
         let transport = try await NIOSSHEngine().connect(
             to: hop(port: server.port, keepAlive: keepAlive), forwardingTo: target)
@@ -642,12 +650,15 @@ private struct Chain {
     let middle: LoopbackSSHServer
     let final: LoopbackSSHServer
 
-    static func start(authorizedKeys: [NIOSSHPublicKey] = [], middlePort: Int? = nil) async throws -> Chain {
-        let final = try await LoopbackSSHServer.start(authorizedKeys: authorizedKeys)
+    static func start(
+        authorizedKeys: [NIOSSHPublicKey] = [], middlePort: Int? = nil,
+        group: any EventLoopGroup = MultiThreadedEventLoopGroup.singleton
+    ) async throws -> Chain {
+        let final = try await LoopbackSSHServer.start(authorizedKeys: authorizedKeys, group: group)
         let middle = try await LoopbackSSHServer.start(
-            authorizedKeys: authorizedKeys, routes: ["final.internal:22": final.port])
+            authorizedKeys: authorizedKeys, routes: ["final.internal:22": final.port], group: group)
         let edge = try await LoopbackSSHServer.start(
-            authorizedKeys: authorizedKeys, routes: ["middle.internal:22": middlePort ?? middle.port])
+            authorizedKeys: authorizedKeys, routes: ["middle.internal:22": middlePort ?? middle.port], group: group)
         return Chain(edge: edge, middle: middle, final: final)
     }
 
@@ -948,12 +959,27 @@ struct NIOSSHJumpHostTests {
     /// Keepalives run on every hop: a jump host that stops answering ends
     /// the tunnel even while the servers behind it are still there.
     /// Twenty-five keepalives 200 ms apart may go unanswered, so a hop
-    /// survives its event loop pausing for about five seconds. On a 3-vCPU
-    /// CI runner, with two missed keepalives allowed at 100 ms and then
-    /// ten, a hop ended while the later hops signed in.
+    /// survives its server pausing for about five seconds.
+    ///
+    /// The servers run on an event loop of their own. On the shared loops,
+    /// a 3-vCPU CI runner reported `NIOSSHError.tcpShutdown` for jump host
+    /// 2 or for the last server: the stand-in target of another test held
+    /// a loop for seconds while it built its payload, a server of this
+    /// chain on that loop answered no keepalive meanwhile, and the hop
+    /// before ended while the next one signed in over it. Holding the
+    /// edge's loop for 2.3 s against a budget of one second gives the same
+    /// errors. A client loop held up costs at most one missed keepalive:
+    /// the loop reads what arrived before it runs the timer that counts
+    /// it (`SelectableEventLoop.run` in swift-nio 2.101.3).
     @Test func aSilentJumpHostEndsTheTunnelThroughItsKeepalives() async throws {
-        let chain = try await Chain.start()
-        defer { Task { await chain.close() } }
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let chain = try await Chain.start(group: group)
+        defer {
+            Task {
+                await chain.close()
+                try? await group.shutdownGracefully()
+            }
+        }
         let knownHosts = makeIsolatedKnownHosts()
         let keepAlive = SSHKeepAlive(interval: .milliseconds(200), maxMissed: 25)
         let transport = try await NIOSSHEngine().connect(
