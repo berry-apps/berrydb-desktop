@@ -1045,8 +1045,11 @@ struct NIOSSHJumpHostTests {
     /// before ended while the next one signed in over it. Holding the
     /// edge's loop for 2.3 s against a budget of one second gives the same
     /// errors. A client loop held up costs at most one missed keepalive:
-    /// the loop reads what arrived before it runs the timer that counts
-    /// it (`SelectableEventLoop.run` in swift-nio 2.101.3).
+    /// `KeepAliveHandler` schedules its next check only when a check has
+    /// run, so the check that falls due during the hold runs once, and the
+    /// loop reads the reply before the next one. Holding every shared loop
+    /// twice for 2.3 s, during and after the sign-in, against a budget of
+    /// one second, left the route up.
     @Test func aSilentJumpHostEndsTheTunnelThroughItsKeepalives() async throws {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let chain = try await Chain.start(group: group)
