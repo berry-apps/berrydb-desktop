@@ -39,7 +39,13 @@ struct SQLStatementClassifier {
             }
         }
         if isAmbiguous(lexed) {
-            operations.append(ClassifiedOperation(effect: .unknown, display: Self.masked(source, tokens: [])))
+            let shown = Self.maskedAmbiguous(source, lexed: lexed)
+            if shown != source {
+                // The statements were masked where this lexer saw literals,
+                // which need not be where the server sees them.
+                operations = operations.map { ClassifiedOperation(effect: $0.effect, display: shown, typedName: $0.typedName) }
+            }
+            operations.append(ClassifiedOperation(effect: .unknown, display: shown))
         }
         return operations
     }
@@ -127,8 +133,12 @@ struct SQLStatementClassifier {
             // settings (https://dev.mysql.com/doc/refman/8.4/en/reset.html);
             // PostgreSQL's resets a session setting.
             return [operation(driver == .postgres ? .sessionState : .serverSideEffect)]
-        case "USE", "DISCARD", "LISTEN", "UNLISTEN", "PREPARE", "DEALLOCATE", "DECLARE", "FETCH", "MOVE", "CLOSE", "OPEN":
+        case "USE", "DISCARD", "LISTEN", "UNLISTEN", "PREPARE", "DEALLOCATE", "FETCH", "MOVE", "CLOSE", "OPEN":
             return [operation(.sessionState)]
+        case "DECLARE":
+            // A cursor runs its query when it is fetched, and FETCH names
+            // only the cursor, so the query is read here like a SELECT.
+            return [operation(.sessionState)] + extras(tokens, from: leadIndex, readLike: true, operation: operation)
         case "INSERT", "UPSERT":
             return [operation(.dataWrite(.insert, hasTopLevelWhere: true))]
                 + extras(tokens, from: leadIndex, readLike: false, operation: operation)
@@ -164,7 +174,9 @@ struct SQLStatementClassifier {
             if Self.accountWords.contains(word(1) ?? "") {
                 return [operation(.accountDrop, objectName(tokens, from: leadIndex + 1, single: true))]
             }
-            return [operation(.schemaDrop(.drop), objectName(tokens, from: leadIndex + 1, single: true))]
+            // `DROP OWNED BY role` names a role, not the objects it drops.
+            let named = word(1) == "OWNED" ? nil : objectName(tokens, from: leadIndex + 1, single: true)
+            return [operation(.schemaDrop(.drop), named)]
         case "TRUNCATE":
             return [operation(.schemaDrop(.truncate), objectName(tokens, from: leadIndex + 1, single: true))]
         case "RENAME":
@@ -220,10 +232,21 @@ struct SQLStatementClassifier {
         }
         for index in tokens.indices where index > leadIndex {
             steps += 1
-            guard let word = tokens[index].word else { continue }
-            let previous = tokens[index - 1]
             let next = index + 1 < tokens.count ? tokens[index + 1] : nil
             let opensCall = next?.kind == .punctuation("(")
+            if tokens[index].kind == .quotedIdentifier {
+                // A quoted name calls the same function as the bare one,
+                // as in `"pg_terminate_backend"(42)` or `[OPENQUERY](…)`.
+                // A name that is not called, such as a column-alias list
+                // in `AS "g"(n)`, is matched against nothing and stays a
+                // read.
+                if opensCall, let effect = callEffect(ofQuoted: tokens[index].text(in: source)) {
+                    add(effect, effect == .sessionControl ? sessionArgument(tokens, open: index + 1) : nil)
+                }
+                continue
+            }
+            guard let word = tokens[index].word else { continue }
+            let previous = tokens[index - 1]
 
             let startsStatement = previous.kind == .punctuation("(") || previous.kind == .punctuation(")")
             if startsStatement, let kind = Self.dataWriteKind(word, opensCall: opensCall) {
@@ -231,15 +254,9 @@ struct SQLStatementClassifier {
                     ? hasWhere(tokens, writeAt: index) : true))
                 continue
             }
-            if opensCall {
-                if word == "PG_TERMINATE_BACKEND" || word == "PG_CANCEL_BACKEND" {
-                    add(.sessionControl, sessionArgument(tokens, open: index + 1))
-                    continue
-                }
-                if SQLReadProof.isSideEffectFunction(word) {
-                    add(.serverSideEffect)
-                    continue
-                }
+            if opensCall, let effect = Self.callEffect(of: word) {
+                add(effect, effect == .sessionControl ? sessionArgument(tokens, open: index + 1) : nil)
+                continue
             }
             // MariaDB also accepts `seq.NEXTVAL` without parentheses, and
             // `NEXT VALUE FOR` advances a SQL Server or MariaDB sequence.
@@ -263,6 +280,24 @@ struct SQLStatementClassifier {
             }
         }
         return found
+    }
+
+    /// What calling the function named `name`, uppercased, does: nil for a
+    /// function with no side effect on the list.
+    private static func callEffect(of name: String) -> WriteEffect? {
+        if name == "PG_TERMINATE_BACKEND" || name == "PG_CANCEL_BACKEND" { return .sessionControl }
+        if name == "NEXTVAL" || name == "SETVAL" || SQLReadProof.isSideEffectFunction(name) { return .serverSideEffect }
+        return nil
+    }
+
+    /// `callEffect(of:)` for a quoted name. A PostgreSQL `U&"…"` name can
+    /// spell any function with escapes
+    /// (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-IDENTIFIERS-UESCAPE),
+    /// so a quoted name with a backslash is not proven harmless.
+    private func callEffect(ofQuoted text: String) -> WriteEffect? {
+        let name = Self.unquoted(text)
+        if name.contains("\\") { return .unknown }
+        return Self.callEffect(of: name.uppercased())
     }
 
     /// `KILL`-style session id inside `pg_terminate_backend(…)`: only a
@@ -310,7 +345,10 @@ struct SQLStatementClassifier {
                 break
             }
         }
-        guard analyzes, let target else { return [operation(.read, nil)] }
+        guard analyzes else { return [operation(.read, nil)] }
+        // ANALYZE runs the statement, so one the list does not name is not
+        // proven to be a read.
+        guard let target else { return [operation(.unknown, nil)] }
         return classifyStatement(Array(tokens[target...]), display: display)
     }
 
@@ -504,7 +542,11 @@ struct SQLStatementClassifier {
     private mutating func isAmbiguous(_ lexed: SQLLexResult) -> Bool {
         guard let driver else { return !lexed.hazards.isEmpty }
         if !lexed.hazards.isDisjoint(with: [.controlCharacter, .unterminated, .nonWordCharacter]) { return true }
-        guard lexed.hazards.contains(.backslash) else { return false }
+        // SQL Server, SQLite and libSQL never escape with a backslash in a
+        // literal (https://learn.microsoft.com/en-us/sql/t-sql/data-types/constants-transact-sql,
+        // https://www.sqlite.org/lang_expr.html#literal_values_constants_), so
+        // there it reads one way.
+        guard driver == .mysql || driver == .postgres, lexed.hazards.contains(.backslash) else { return false }
         for statement in lexed.statements {
             for token in statement.tokens where token.kind == .string {
                 steps += 1
@@ -547,7 +589,7 @@ struct SQLStatementClassifier {
         }
         var text = ""
         var cursor = first.range.lowerBound
-        for (index, token) in tokens.enumerated() where token.kind == .string && index > 0 {
+        for (index, token) in tokens.enumerated() where index > 0 && Self.isLiteral(token.kind) {
             let previous = tokens[index - 1]
             let secret = previous.word == "PASSWORD"
                 || previous.word == "BY" && words.contains("IDENTIFIED")
@@ -558,6 +600,25 @@ struct SQLStatementClassifier {
         }
         text += String(source.unicodeScalars[cursor..<last.range.upperBound])
         return text
+    }
+
+    private static func isLiteral(_ kind: SQLToken.Kind) -> Bool {
+        if case .dollarBody = kind { return true }
+        return kind == .string
+    }
+
+    /// The whole text of an ambiguous request, shown as one operation. The
+    /// lexer's literals may not be where the server sees them, so nothing
+    /// after the first PASSWORD or IDENTIFIED is shown.
+    private static func maskedAmbiguous(_ source: String, lexed: SQLLexResult) -> String {
+        for statement in lexed.statements {
+            for token in statement.tokens where token.kind == .word {
+                let word = String(source.unicodeScalars[token.range]).uppercased()
+                guard word == "PASSWORD" || word == "IDENTIFIED" else { continue }
+                return String(source.unicodeScalars[source.startIndex..<token.range.upperBound]) + " ********"
+            }
+        }
+        return source
     }
 
     /// A quoted name or literal without its quotes: `"a""b"` → `a"b`,

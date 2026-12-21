@@ -273,6 +273,68 @@ struct DangerGuardTests {
         #expect(classify(#"SELECT 'a\' FROM t"#, isProduction: false) == .safe)
     }
 
+    /// SQL Server, SQLite and libSQL never read a backslash as an escape in
+    /// a literal, so a path ending in one reads only one way there.
+    @Test(arguments: [DriverID.sqlserver, .sqlite, .libsql])
+    func backslashBeforeQuoteIsPlainTextWhereNoEngineEscapes(driver: DriverID) {
+        #expect(classify(#"SELECT * FROM files WHERE path = 'C:\'"#, isProduction: true, driver: driver) == .safe)
+    }
+
+    /// PostgreSQL's EXPLAIN ANALYZE runs only the statements its grammar
+    /// lists; anything else is not proven to be a read.
+    @Test func explainAnalyzeOfUnlistedStatementIsNotARead() {
+        #expect(classify("EXPLAIN ANALYZE REFRESH MATERIALIZED VIEW v", isProduction: true, driver: .postgres)
+            == .confirm(.unrecognizedOnProduction))
+        #expect(classify("EXPLAIN ANALYZE", isProduction: true, driver: .mysql) == .confirm(.unrecognizedOnProduction))
+    }
+
+    // MARK: Calls behind quoting or a cursor
+
+    @Test func quotedSideEffectFunctionNameIsStillACall() {
+        #expect(classify(#"SELECT "pg_terminate_backend"(4242)"#, isProduction: true, driver: .postgres)
+            == .typedConfirm(objectName: "4242", reason: .terminateSession))
+        #expect(classify(#"SELECT pg_catalog."pg_cancel_backend"(7)"#, isProduction: false, driver: .postgres)
+            == .confirm(.terminateSession))
+        let calls: [(String, DriverID)] = [
+            (#"SELECT "setval"('s', 1)"#, .postgres),
+            (#"SELECT "lo_unlink"(42)"#, .postgres),
+            ("SELECT `sleep`(10)", .mysql),
+            ("SELECT * FROM [OPENQUERY](remote, 'DELETE FROM t')", .sqlserver),
+            (#"SELECT "load_extension"('x')"#, .sqlite),
+        ]
+        for (sql, driver) in calls {
+            #expect(effects(sql, driver: driver) == [.serverSideEffect], "\(sql)")
+            #expect(classify(sql, isProduction: true, driver: driver) == .confirm(.writeOnProduction), "\(sql)")
+        }
+        // A Unicode escape can spell any name, so the call is not proven
+        // harmless.
+        #expect(classify(#"SELECT U&"\0070g_sleep"(1)"#, isProduction: true, driver: .postgres)
+            == .confirm(.unrecognizedOnProduction))
+        // A quoted name that is a column-alias list, or calls nothing listed,
+        // stays a read.
+        for sql in [
+            #"WITH "recent"(id) AS (SELECT 1) SELECT * FROM "recent""#,
+            #"SELECT * FROM generate_series(1, 3) AS "g"(n)"#,
+            #"SELECT "lower"(name) FROM t"#,
+        ] {
+            #expect(classify(sql, isProduction: true, driver: .postgres) == .safe, "\(sql)")
+        }
+    }
+
+    /// A cursor runs its query when it is fetched, and FETCH names only the
+    /// cursor, so the query is classified where the cursor is declared.
+    @Test func cursorQueryIsClassifiedWhereItIsDeclared() {
+        #expect(classify(
+            "DECLARE c CURSOR FOR SELECT pg_terminate_backend(pid) FROM pg_stat_activity",
+            isProduction: true, driver: .postgres
+        ) == .typedConfirm(objectName: "appdb", reason: .terminateSession))
+        #expect(classify(
+            "DECLARE c CURSOR FOR SELECT * FROM OPENQUERY(remote, 'SELECT 1')", isProduction: true, driver: .sqlserver
+        ) == .confirm(.writeOnProduction))
+        #expect(classify("DECLARE c CURSOR FOR SELECT * FROM t", isProduction: true, driver: .postgres) == .safe)
+        #expect(classify("DECLARE @n int = 1", isProduction: true, driver: .sqlserver) == .safe)
+    }
+
     // MARK: Reads never ask
 
     @Test(arguments: [DriverID.postgres, .mysql, .sqlite, .libsql, .sqlserver, .dynamodb])
@@ -378,6 +440,24 @@ struct DangerGuardTests {
         #expect(altered.allSatisfy { !$0.display.contains("hunter2") })
     }
 
+    /// Text the engine could read two ways is shown as an extra operation,
+    /// and a password in a dollar-quoted literal is still a password.
+    @Test func passwordStaysMaskedInAmbiguousOrDollarQuotedText() {
+        let statements: [(String, DriverID)] = [
+            (#"ALTER USER 'bob'@'%' IDENTIFIED BY 'hun\'ter2'"#, .mysql),
+            (#"ALTER ROLE bob WITH PASSWORD 'hun\'ter2'"#, .postgres),
+            ("ALTER ROLE bob PASSWORD $$hunter2$$", .postgres),
+            ("ALTER ROLE bob PASSWORD $pw$hunter2$pw$", .postgres),
+        ]
+        for (sql, driver) in statements {
+            let operations = DangerGuard.classify(sql, driver: driver)
+            #expect(!operations.isEmpty, "\(sql)")
+            for operation in operations {
+                #expect(!operation.display.contains("ter2"), "\(sql) shown as \(operation.display)")
+            }
+        }
+    }
+
     @Test func mysqlSetGlobalConfirmsOnProduction() {
         for sql in [
             "SET GLOBAL max_connections = 500", "SET PERSIST max_connections = 500",
@@ -473,6 +553,10 @@ struct DangerGuardTests {
         #expect(classify("TRUNCATE a, b CASCADE", isProduction: true, driver: .postgres)
             == .typedConfirm(objectName: "appdb", reason: .truncateOnProduction))
         #expect(classify("DROP TABLE a; DROP TABLE b", isProduction: true, driver: .postgres)
+            == .typedConfirm(objectName: "appdb", reason: .dropOnProduction))
+        // DROP OWNED names a role, not an object: every object the role
+        // owns goes, so the database name is typed.
+        #expect(classify("DROP OWNED BY bob CASCADE", isProduction: true, driver: .postgres)
             == .typedConfirm(objectName: "appdb", reason: .dropOnProduction))
     }
 
