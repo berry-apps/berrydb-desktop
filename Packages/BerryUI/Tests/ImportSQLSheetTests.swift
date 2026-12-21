@@ -292,20 +292,15 @@ private struct ImportScriptFile {
 }
 
 /// A direct import on production is approved once, as a script, by typing
-/// the database name. The prompter slot is process-wide, so the test
-/// prompter answers only for its own session and acts as if absent for any
-/// other.
-@Suite("ImportSQLSheet production approval", .serialized)
+/// the database name. The tests pass their prompter to the import rather
+/// than installing it process-wide.
+@Suite("ImportSQLSheet production approval")
 struct ImportSQLSheetProductionApprovalTests {
     private struct ScriptedPrompter: WritePrompter {
-        let sessionID: UUID
         let typed: String?
         let log: Log
 
         func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
-            guard prompt.target.sessionID == sessionID else {
-                return prompt.isProduction ? .declined : .approved(typed: prompt.expectedTypedName)
-            }
             log.append(prompt.level)
             return .approved(typed: typed)
         }
@@ -336,12 +331,10 @@ struct ImportSQLSheetProductionApprovalTests {
         let (session, connection) = productionSession()
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
         let log = Log()
-        let previous = QueryService.writePrompter
-        QueryService.writePrompter = ScriptedPrompter(sessionID: session.id, typed: "shop", log: log)
-        defer { QueryService.writePrompter = previous }
 
         let result = await ImportSQLSheet.importDirectly(
-            from: script.url, on: session, options: ImportSQLOptions(stopOnError: true), report: { _ in }
+            from: script.url, on: session, options: ImportSQLOptions(stopOnError: true),
+            presenter: ScriptedPrompter(typed: "shop", log: log), report: { _ in }
         )
 
         #expect(log.all.count == 1)
@@ -360,12 +353,10 @@ struct ImportSQLSheetProductionApprovalTests {
         defer { script.remove() }
         let (session, connection) = productionSession()
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
-        let previous = QueryService.writePrompter
-        QueryService.writePrompter = ScriptedPrompter(sessionID: session.id, typed: "shop2", log: Log())
-        defer { QueryService.writePrompter = previous }
 
         let result = await ImportSQLSheet.importDirectly(
-            from: script.url, on: session, options: ImportSQLOptions(stopOnError: true), report: { _ in }
+            from: script.url, on: session, options: ImportSQLOptions(stopOnError: true),
+            presenter: ScriptedPrompter(typed: "shop2", log: Log()), report: { _ in }
         )
 
         #expect(!result.succeeded)

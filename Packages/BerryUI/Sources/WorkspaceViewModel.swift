@@ -4260,9 +4260,11 @@ enum DestructiveStatementRunner {
     /// Returns an error message on failure, nil on success OR user cancel
     /// (same "can't distinguish, and doesn't need to" shape as
     /// `WorkspaceViewModel.applyDataSourceWrite`).
-    static func run(_ statements: [String], on session: Session) async -> String? {
+    static func run(
+        _ statements: [String], on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
         // One approval for the whole batch, as `EditorDocument` asks for a run.
-        guard let authorization = await QueryService.authorize(statements, on: session) else { return nil }
+        guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else { return nil }
         defer { authorization.finish() }
         for statement in statements {
             do {

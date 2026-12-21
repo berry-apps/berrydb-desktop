@@ -68,14 +68,11 @@ public enum QueryService {
         ProtectionPolicy(isProduction: session.isProduction, softDeletionConfirms: confirmsDataDeletion)
     }
 
-    /// One approval for a run of statements, asked through the installed
-    /// prompter. Nil when refused.
-    public static func authorize(_ statements: [String], on session: Session) async -> WriteAuthorization? {
-        await authorize(statements, on: session, presenter: writePrompter)
-    }
-
+    /// One approval for a run of statements, asked through `presenter`,
+    /// the installed prompter unless a caller passes its own. Nil when
+    /// refused.
     public static func authorize(
-        _ statements: [String], on session: Session, presenter: (any WritePrompter)?
+        _ statements: [String], on session: Session, presenter: (any WritePrompter)? = writePrompter
     ) async -> WriteAuthorization? {
         await ProtectionGate.authorize(
             .sqlStatements(statements, target: WriteTarget(session: session)),
@@ -95,10 +92,12 @@ public enum QueryService {
 
     /// One approval for a script run statement by statement, such as an
     /// import. The caller calls `finish()` on it once the script ends.
-    public static func authorizeScript(named name: String, byteCount: Int64?, on session: Session) async -> WriteAuthorization? {
+    public static func authorizeScript(
+        named name: String, byteCount: Int64?, on session: Session, presenter: (any WritePrompter)? = writePrompter
+    ) async -> WriteAuthorization? {
         await ProtectionGate.authorize(
             .sqlStream(name: name, byteCount: byteCount, target: WriteTarget(session: session)),
-            policy: policy(for: session), presenter: writePrompter
+            policy: policy(for: session), presenter: presenter
         )
     }
 

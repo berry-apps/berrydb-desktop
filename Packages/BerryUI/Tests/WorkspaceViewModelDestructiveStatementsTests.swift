@@ -14,12 +14,10 @@ import Testing
 /// The user expects a confirm-then-run flow, not an editor tab.
 ///
 /// Tests the free function against a bare `Session` built via
-/// `ConnectionManager`. `QueryService.writePrompter` is process-wide, and
-/// only the app installs the NSAlert-based one. The test prompter answers
-/// only for the session it was made for and acts as if absent for any other,
-/// so a suite running at the same time is never answered by it. `.serialized`
-/// protects this suite's own tests from each other, since they all swap the
-/// same global.
+/// `ConnectionManager`. Each test passes its prompter to the run rather than
+/// installing it process-wide, where suites running at the same time would
+/// answer each other's prompts. `.serialized` remains because the tests
+/// switch the process-wide data-deletion confirms on.
 @Suite("DestructiveStatementRunner.run", .serialized)
 struct WorkspaceViewModelDestructiveStatementsTests {
     private func makeSession() async throws -> Session {
@@ -35,14 +33,10 @@ struct WorkspaceViewModelDestructiveStatementsTests {
     }
 
     private struct CountingPrompter: WritePrompter {
-        let sessionID: UUID
         let approve: Bool
         let count: CountBox
 
         func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
-            guard prompt.target.sessionID == sessionID else {
-                return prompt.isProduction ? .declined : .approved(typed: prompt.expectedTypedName)
-            }
             count.increment()
             return approve ? .approved(typed: prompt.expectedTypedName) : .declined
         }
@@ -60,17 +54,15 @@ struct WorkspaceViewModelDestructiveStatementsTests {
         try await exec("CREATE TABLE t (x INTEGER)", on: session)
         try await exec("INSERT INTO t VALUES (1), (2)", on: session)
 
-        let previous = QueryService.writePrompter
         let previousConfirms = QueryService.confirmsDataDeletion
         let count = CountBox()
-        QueryService.writePrompter = CountingPrompter(sessionID: session.id, approve: true, count: count)
+        let prompter = CountingPrompter(approve: true, count: count)
         QueryService.confirmsDataDeletion = true
         defer {
-            QueryService.writePrompter = previous
             QueryService.confirmsDataDeletion = previousConfirms
         }
 
-        let error = await DestructiveStatementRunner.run(["DELETE FROM t"], on: session)
+        let error = await DestructiveStatementRunner.run(["DELETE FROM t"], on: session, presenter: prompter)
 
         #expect(error == nil)
         #expect(count.value == 1)
@@ -83,17 +75,15 @@ struct WorkspaceViewModelDestructiveStatementsTests {
         try await exec("CREATE TABLE t (x INTEGER)", on: session)
         try await exec("INSERT INTO t VALUES (1), (2)", on: session)
 
-        let previous = QueryService.writePrompter
         let previousConfirms = QueryService.confirmsDataDeletion
         let count = CountBox()
-        QueryService.writePrompter = CountingPrompter(sessionID: session.id, approve: false, count: count)
+        let prompter = CountingPrompter(approve: false, count: count)
         QueryService.confirmsDataDeletion = true
         defer {
-            QueryService.writePrompter = previous
             QueryService.confirmsDataDeletion = previousConfirms
         }
 
-        let error = await DestructiveStatementRunner.run(["DELETE FROM t"], on: session)
+        let error = await DestructiveStatementRunner.run(["DELETE FROM t"], on: session, presenter: prompter)
 
         #expect(error == nil, "a user cancel is not an error")
         #expect(count.value == 1)
@@ -108,18 +98,16 @@ struct WorkspaceViewModelDestructiveStatementsTests {
         try await exec("CREATE TABLE a (x INTEGER)", on: session)
         try await exec("CREATE TABLE b (x INTEGER)", on: session)
 
-        let previous = QueryService.writePrompter
         let previousConfirms = QueryService.confirmsDataDeletion
         let count = CountBox()
-        QueryService.writePrompter = CountingPrompter(sessionID: session.id, approve: true, count: count)
+        let prompter = CountingPrompter(approve: true, count: count)
         QueryService.confirmsDataDeletion = true
         defer {
-            QueryService.writePrompter = previous
             QueryService.confirmsDataDeletion = previousConfirms
         }
 
         let error = await DestructiveStatementRunner.run(
-            ["DROP TABLE IF EXISTS a;", "DROP TABLE IF EXISTS b;"], on: session
+            ["DROP TABLE IF EXISTS a;", "DROP TABLE IF EXISTS b;"], on: session, presenter: prompter
         )
 
         #expect(error == nil)
@@ -131,17 +119,15 @@ struct WorkspaceViewModelDestructiveStatementsTests {
     @Test func aFailingStatementReturnsItsErrorMessage() async throws {
         let session = try await makeSession()
 
-        let previous = QueryService.writePrompter
         let previousConfirms = QueryService.confirmsDataDeletion
-        QueryService.writePrompter = CountingPrompter(sessionID: session.id, approve: true, count: CountBox())
+        let prompter = CountingPrompter(approve: true, count: CountBox())
         QueryService.confirmsDataDeletion = true
         defer {
-            QueryService.writePrompter = previous
             QueryService.confirmsDataDeletion = previousConfirms
         }
 
         // No "IF EXISTS" — dropping a table that was never created fails.
-        let error = await DestructiveStatementRunner.run(["DROP TABLE never_existed;"], on: session)
+        let error = await DestructiveStatementRunner.run(["DROP TABLE never_existed;"], on: session, presenter: prompter)
 
         #expect(error != nil)
     }

@@ -235,6 +235,7 @@ public struct ImportSQLSheet: View {
         from fileURL: URL,
         on session: Session,
         options requested: ImportSQLOptions,
+        presenter: (any WritePrompter)? = QueryService.writePrompter,
         report: (DirectImportResult) -> Void
     ) async -> DirectImportResult {
         let options = requested.resolved(for: session.capabilities)
@@ -243,7 +244,7 @@ public struct ImportSQLSheet: View {
 
         let byteCount = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
         guard let authorization = await QueryService.authorizeScript(
-            named: fileURL.lastPathComponent, byteCount: byteCount, on: session
+            named: fileURL.lastPathComponent, byteCount: byteCount, on: session, presenter: presenter
         ) else {
             result.errorMessage = DriverError.cancelled.localizedDescription
             return result

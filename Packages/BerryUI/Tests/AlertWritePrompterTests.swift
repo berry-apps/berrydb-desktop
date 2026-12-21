@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDriverKit
+import Foundation
 import Testing
 
 @testable import BerryUI
@@ -20,5 +21,32 @@ struct AlertWritePrompterTests {
 
         #expect(AlertWritePrompter.effectSummary(reads) == nil)
         #expect(AlertWritePrompter.effectSummary([]) == nil)
+    }
+
+    @Test func dialogStringsHaveAVietnameseEntry() throws {
+        let path = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj"))
+        let bundle = try #require(Bundle(path: path))
+        for key in [
+            "Type “%@” to confirm.",
+            "This drops a column or constraint and the data in it.",
+            "This ends another database session.",
+            "This drops a database account.",
+            "Statement not recognized as a read on a PRODUCTION connection.",
+            "Run %lld statements on a PRODUCTION connection?",
+            "Run a script on a PRODUCTION connection?",
+            "…and %lld more",
+            "Show All %lld Statements",
+            "Connection “%@”, database “%@”",
+            "Connection “%@”",
+            "locking read", "column or constraint drop", "schema change", "privilege change", "account drop",
+            "session termination", "server-side effect", "procedure or block", "unrecognized statement",
+            "Drops a column or constraint", "Ends another session", "Drops a database account",
+            "Not recognized as a read on a production database",
+            "Contains %lld statements for a production database",
+            "Runs %@ on a production database",
+        ] {
+            let missing = "\u{0}missing"
+            #expect(bundle.localizedString(forKey: key, value: missing, table: nil) != missing, "vi.lproj has no entry for \(key)")
+        }
     }
 }

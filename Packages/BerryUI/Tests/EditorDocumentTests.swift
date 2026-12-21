@@ -163,20 +163,16 @@ struct EditorDocumentTests {
 }
 
 /// A run of the editor on production asks once for the whole run, and the
-/// statements it approved then run without asking again. The prompter slot
-/// is process-wide, so the test prompter answers only for this suite's
-/// session and acts as if absent for any other.
+/// statements it approved then run without asking again. The test passes
+/// its prompter to the run rather than installing it process-wide, where
+/// suites running at the same time would answer each other's prompts.
 @MainActor
-@Suite("EditorDocument write approval", .serialized)
+@Suite("EditorDocument write approval")
 struct EditorDocumentWriteApprovalTests {
     private struct CountingPrompter: WritePrompter {
-        let sessionID: UUID
         let prompts: PromptLog
 
         func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
-            guard prompt.target.sessionID == sessionID else {
-                return prompt.isProduction ? .declined : .approved(typed: prompt.expectedTypedName)
-            }
             prompts.append(prompt.level)
             return .approved(typed: prompt.expectedTypedName)
         }
@@ -199,16 +195,13 @@ struct EditorDocumentWriteApprovalTests {
         for try await _ in session.connection.execute("CREATE TABLE t (x INTEGER)") {}
 
         let log = PromptLog()
-        let previous = QueryService.writePrompter
-        QueryService.writePrompter = CountingPrompter(sessionID: session.id, prompts: log)
-        defer { QueryService.writePrompter = previous }
 
         let document = EditorDocument(
             title: "Batch",
             text: "INSERT INTO t VALUES (1);\nINSERT INTO t VALUES (2);\nDELETE FROM t WHERE x = 1;\nSELECT count(*) FROM t;"
         )
         await withCheckedContinuation { continuation in
-            document.run(.all, on: session) { continuation.resume() }
+            document.run(.all, on: session, presenter: CountingPrompter(prompts: log)) { continuation.resume() }
         }
 
         #expect(log.all == [.typedConfirm(objectName: "Orders", reason: .batchOnProduction(count: 3))])
