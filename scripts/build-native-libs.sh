@@ -335,7 +335,9 @@ build() {
     # collation on another code page could not be read. Homebrew sets the
     # same variable on macOS 14 and later
     # (https://github.com/Homebrew/brew/blob/bc9d20f4fef149e83bb30406d5c95d22a49511bd/Library/Homebrew/extend/os/mac/extend/ENV/super.rb#L140),
-    # so the libsybdb shipped today links the system iconv.
+    # so the libsybdb shipped today links the system iconv. Remove the
+    # variable once configure without it defines HAVE_ICONV on the build
+    # images, that is once gnulib's test or macOS's iconv changes.
     cd "$(source_dir freetds)"
     run_logged freetds-configure.log ./configure --prefix="$PREFIX" --sysconfdir="$FREETDS_SYSCONFDIR" \
         --with-tdsver=7.3 --enable-krb5 --enable-sybase-compat \

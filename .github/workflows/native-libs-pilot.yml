@@ -1,10 +1,11 @@
 name: Native Libraries Pilot
 
 # Builds OpenSSL, FreeTDS, LZ4 and Zstd from their pinned source releases with
-# scripts/build-native-libs.sh, on the image the release uses today and on the
-# newest image with Xcode 27, and checks the result against what the shipped
-# bundle links. Nothing built here is uploaded or shipped: the release still
-# embeds Homebrew's copies. The run shows whether those sources build with the
+# scripts/build-native-libs.sh, on the image the release uses today (with two
+# of its Xcode versions) and on the newest image with Xcode 27, and checks the
+# result against what the shipped bundle links. Only the logs are uploaded; no
+# library built here is shipped, as the release still embeds Homebrew's
+# copies. The run shows whether those sources build with the
 # newer SDKs before the release moves off Homebrew and off macos-15, whose
 # image GitHub retires in November 2027
 # (https://github.com/actions/runner-images/issues/15456).
@@ -53,6 +54,12 @@ jobs:
             xcode: /Applications/Xcode_26.3.app
             xcode_version: "26.3"
             xcode_build: 17C529
+          # The image's default Xcode, which ci.yml and release.yml build the
+          # PostgreSQL tools with today, before they select another one.
+          - image: macos-15
+            xcode: /Applications/Xcode_16.4.app
+            xcode_version: "16.4"
+            xcode_build: 16F6
           # Paths and builds as listed in
           # https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md.
           # Xcode_27.3.app is a symlink the image keeps to the 27.3 install;
@@ -98,7 +105,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-libs-logs-${{ matrix.image }}
+          name: native-libs-logs-${{ matrix.image }}-xcode-${{ matrix.xcode_version }}
           path: ${{ runner.temp }}/native-logs
           if-no-files-found: ignore
           retention-days: 14
