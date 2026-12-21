@@ -18,6 +18,19 @@ public protocol SQLDialect: Sendable {
     func boolLiteral(_ value: Bool) -> String
     /// Blob literal — X'..' for SQLite/MySQL, '\x..' for Postgres.
     func blobLiteral(_ data: Data) -> String
+    /// String literal that the server reads back as `s`, for `literal(_:)`
+    /// and the user-management statements. A requirement, not only an
+    /// extension method, so that callers holding `any SQLDialect` reach a
+    /// dialect's own spelling: an extension method is dispatched statically
+    /// and would always run the default. T-SQL needs `N'...'` for text
+    /// outside ASCII, MySQL a form for the backslash (`MySQLStringLiteral`).
+    func stringLiteral(_ s: String) -> String
+    /// A `LIKE` pattern that matches `text` character for character, and
+    /// the escape character its `ESCAPE` clause must name, or nil when the
+    /// pattern needs no `ESCAPE` clause. A requirement so that callers
+    /// holding `any SQLDialect` reach SQL Server's form, which writes no
+    /// clause.
+    func likePattern(matching text: String) -> (pattern: String, escape: Unicode.Scalar?)
  /// EXPLAIN prefix — "EXPLAIN QUERY PLAN" on SQLite,
     /// "EXPLAIN [ANALYZE]" elsewhere.
     func explainPrefix(analyze: Bool) -> String
@@ -44,6 +57,10 @@ public protocol SQLDialect: Sendable {
     func createUserSQL(username: String, password: String, host: String?) -> String?
     /// Changes an existing user's password — nil when unsupported.
     func alterUserPasswordSQL(username: String, password: String, host: String?) -> String?
+    /// Why `createUserSQL` and `alterUserPasswordSQL` cannot set `password`,
+    /// or nil when they can. Both return nil for a password refused here, so
+    /// a caller that gets nil from them reads the reason from this method.
+    func passwordRejection(_ password: String) -> String?
     /// Drops a user — nil when unsupported. Can fail server-side if the user
     /// still owns objects; that error is surfaced as-is (no automatic
     /// REASSIGN/DROP OWNED).
@@ -66,6 +83,13 @@ public protocol SQLDialect: Sendable {
     /// increment sequence reset too) — SQLite has no `TRUNCATE` statement,
     /// so its dialect overrides this to `DELETE FROM` instead.
     func truncateSQL(_ table: TableRef) -> String
+
+    /// Statement that opens a transaction on the session. Every app path
+    /// that wraps its statements in a transaction sends this, so an engine
+    /// whose spelling differs overrides it once instead of at each path.
+    /// The commit and rollback statements stay `COMMIT` and `ROLLBACK`,
+    /// which every engine with `capabilities.transactions` accepts.
+    func beginTransactionSQL() -> String
 }
 
 extension SQLDialect {
@@ -79,6 +103,30 @@ extension SQLDialect {
 
     public func requiresOrderByForLimit() -> Bool { false }
 
+    /// `%`, `_` and `!` each preceded by `!`, with `!` named in the
+    /// `ESCAPE` clause. PostgreSQL
+    /// (https://www.postgresql.org/docs/current/functions-matching.html#FUNCTIONS-LIKE),
+    /// SQLite (https://www.sqlite.org/lang_expr.html#like) and MySQL
+    /// (https://dev.mysql.com/doc/refman/8.4/en/string-comparison-functions.html#operator_like)
+    /// define only the wildcards `%` and `_`. The clause is always written
+    /// because without it MySQL's escape character is `\` under the default
+    /// `sql_mode` and there is none under `NO_BACKSLASH_ESCAPES`, and SQLite
+    /// has none at all, so no escaped pattern would mean the same on every
+    /// engine. `!` holds no backslash and no quote, so its literal reads as
+    /// itself in every dialect and `sql_mode`, and none of the engines
+    /// treats it as a wildcard. Built on Unicode scalars, so a `%` followed
+    /// by a combining mark, which `Character` comparison sees as a
+    /// different character, is still escaped.
+    public func likePattern(matching text: String) -> (pattern: String, escape: Unicode.Scalar?) {
+        let escape: Unicode.Scalar = "!"
+        var pattern = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if scalar == escape || scalar == "%" || scalar == "_" { pattern.append(escape) }
+            pattern.append(scalar)
+        }
+        return (String(pattern), escape)
+    }
+
     public func processListSQL() -> String? { nil }
 
     public func killSessionSQL(id: String) -> String? { nil }
@@ -86,6 +134,7 @@ extension SQLDialect {
     public func listUsersSQL() -> String? { nil }
     public func createUserSQL(username: String, password: String, host: String?) -> String? { nil }
     public func alterUserPasswordSQL(username: String, password: String, host: String?) -> String? { nil }
+    public func passwordRejection(_ password: String) -> String? { nil }
     public func dropUserSQL(username: String, host: String?) -> String? { nil }
     public func grantSQL(privilege: String, on target: String, to username: String, host: String?) -> String? { nil }
     public func revokeSQL(privilege: String, on target: String, from username: String, host: String?) -> String? { nil }
@@ -94,6 +143,15 @@ extension SQLDialect {
     public func truncateSQL(_ table: TableRef) -> String {
         "TRUNCATE TABLE \(qualifiedName(of: table));"
     }
+
+    /// A plain `BEGIN` opens a transaction on SQLite
+    /// (https://www.sqlite.org/lang_transaction.html), PostgreSQL
+    /// (https://www.postgresql.org/docs/current/sql-begin.html) and MySQL,
+    /// where it is an alias of `START TRANSACTION` outside stored programs
+    /// (https://dev.mysql.com/doc/refman/8.4/en/commit.html). The leading
+    /// `BEGIN` is also the word the DynamoDB and libSQL connections and the
+    /// session state tracker read to recognise a transaction start.
+    public func beginTransactionSQL() -> String { "BEGIN" }
 
     /// True when `id` is a bare server process id safe to embed in a KILL /
  /// pg_terminate_backend call. The value comes from the pid column
@@ -107,9 +165,10 @@ extension SQLDialect {
     }
 
     /// Renders a BerryValue as a safe SQL literal. ChangeSet-generated SQL
- /// embeds literals because the driver contract
-    /// executes plain SQL; every string goes through '' doubling and every
-    /// non-obvious type through a typed renderer — nothing is interpolated raw.
+    /// embeds literals because the driver contract executes plain SQL. Every
+    /// string goes through the dialect's `stringLiteral` and every
+    /// non-obvious type through a typed renderer, so nothing is interpolated
+    /// raw.
     public func literal(_ value: BerryValue) -> String {
         switch value {
         case .null:
@@ -119,14 +178,22 @@ extension SQLDialect {
         case .int(let i):
             return String(i)
         case .double(let d):
+            guard d.isFinite else {
+                // `String(d)` spells these `inf`, `-inf` and `nan`, which SQL
+                // reads as identifiers, so `nan` could silently name a column.
+                // Quoted in the spelling PostgreSQL documents for float and
+                // numeric input
+                // (https://www.postgresql.org/docs/current/datatype-numeric.html).
+                if d.isNaN { return stringLiteral("NaN") }
+                return stringLiteral(d < 0 ? "-Infinity" : "Infinity")
+            }
             return String(d)
         case .decimal(let s):
-            // DECIMAL arrives verbatim from the DBMS; only pass it back raw
-            // when it still looks like a number, otherwise quote defensively.
-            let numeric = CharacterSet(charactersIn: "0123456789.+-eE")
-            return s.unicodeScalars.allSatisfy { numeric.contains($0) } && !s.isEmpty
-                ? s
-                : stringLiteral(s)
+            // `.decimal` carries text, not a parsed number, and grid edits
+            // produce it from typed text, so raw output is limited to a
+            // well-formed number; anything else is quoted for the server to
+            // convert or reject.
+            return SQLNumericLiteral.isValid(s) ? s : stringLiteral(s)
         case .text(let s), .json(let s):
             return stringLiteral(s)
         case .bytes(let data):
@@ -143,13 +210,14 @@ extension SQLDialect {
         }
     }
 
-    /// Quotes and escapes a plain string as a SQL string literal ('' doubling)
- /// shared by `literal(_:)` and the user-management primitives
-    /// (`createUserSQL`/`alterUserPasswordSQL` embed a password this way,
-    /// since `DatabaseDriver.execute` takes raw SQL text with no separate
-    /// parameter-binding path).
+    /// `'…'` with each `'` doubled, the standard SQL string literal. SQL is
+    /// built as text because `DatabaseDriver.execute` has no separate
+    /// parameter-binding path. A dialect whose server reads another
+    /// character inside quotes as special overrides this, as `MySQLDialect`
+    /// does for the backslash. A quote followed by a combining mark is
+    /// doubled too; see `SQLQuoting` for why that needs care.
     public func stringLiteral(_ s: String) -> String {
-        "'" + s.replacingOccurrences(of: "'", with: "''") + "'"
+        SQLQuoting.quoted(s, open: "'", close: "'")
     }
 }
 
@@ -167,7 +235,7 @@ extension SQLDialect {
 }
 
 extension SQLDialect {
-    /// SELECT an entire table — the single SQL generation path for the grid (principle N1).
+    /// SELECT an entire table — the single SQL generation path for the grid.
     public func selectAll(from table: TableRef, limit: Int?) -> String {
         select(from: table, whereClause: nil, orderBy: nil, limit: limit)
     }
@@ -205,7 +273,7 @@ public struct SQLiteDialect: SQLDialect {
     public init() {}
 
     public func quoteIdentifier(_ identifier: String) -> String {
-        "\"" + identifier.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        SQLQuoting.quoted(identifier, open: "\"", close: "\"")
     }
 
     public func limitClause(_ limit: Int) -> String {

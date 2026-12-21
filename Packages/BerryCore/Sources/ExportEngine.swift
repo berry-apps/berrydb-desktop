@@ -13,7 +13,7 @@ public enum ExportFormat: Sendable {
 
 /// Streaming exporter: rows are encoded and
 /// appended to the file batch by batch — RAM stays flat regardless of result
-/// size (principle N3).
+/// size.
 public enum ExportEngine {
     /// Export a live stream (no auto-LIMIT — the caller builds the stream).
     /// Returns the number of exported rows.
@@ -209,7 +209,7 @@ struct NDJSONRowEncoder: RowEncoder {
 
 /// INSERT-statement encoder: buffers up to `batchSize` rows into one
 /// multi-row `INSERT … VALUES (…),(…)` statement — RAM stays flat because the
-/// buffer never exceeds one batch (principle N3). Values render through the
+/// buffer never exceeds one batch. Values render through the
 /// dialect's literal escaping, the same safe path as ChangeSet.
 struct SQLInsertRowEncoder: RowEncoder {
     let table: TableRef

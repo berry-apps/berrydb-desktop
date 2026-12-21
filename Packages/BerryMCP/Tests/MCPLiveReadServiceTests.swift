@@ -130,26 +130,23 @@ struct MCPLiveReadServiceTests {
     @Test func aConnectionThatNeverOpensTimesOut() async throws {
         let gate = AsyncGate()
         let harness = Harness(openBudget: .milliseconds(200), open: { await gate.wait() })
-        let clock = ContinuousClock()
-        let started = clock.now
-        let error = await harness.failure("SELECT 1")
-        let waited = clock.now - started
+        // No time is taken, and the guards only catch a hang: the budget's
+        // timer and every step after it wait for a thread of Swift's
+        // cooperative pool. That pool has been starved for 40-55 s in the
+        // combined CI test process, and there this 200 ms budget was observed
+        // to end the read after 8 s, 29 s, 58 s and 61.2 s, the last past the
+        // 60 s guard other tests use. Without the open budget the
+        // 30 s request limit would apply, and that limit reports a different
+        // error, so the equality checks are what show the open budget fired.
+        let error = await harness.failure("SELECT 1", guardedFor: .seconds(300))
         // The statement never ran, so the text names the connection, not the
         // query: an agent must not shorten its SQL to fix a network problem.
         #expect(error == .openTimedOut(seconds: 1))
         #expect(error?.description == "BerryDB could not open a connection to this database within 1 seconds.")
-        // Without the open budget the 30 s request limit would apply, and that
-        // limit reports a different error, so the equality checks above are
-        // what show the open budget fired. This bound only catches a hang.
-        // The whole suite runs in parallel on shared CI runners, where this
-        // 200 ms deadline has been observed to fire after 8 s and then after
-        // 29 s, so the bound sits well above that and below the 60 s guards
-        // used for the cleanup below.
-        #expect(waited < .seconds(55))
         // The abandoned request still closes what it opens once the open returns.
         await gate.open()
         let tracker = harness.tracker
-        try await withDeadline(.seconds(60)) { await tracker.waitForCloses(1) }
+        try await withDeadline(.seconds(300)) { await tracker.waitForCloses(1) }
     }
 
     @Test func aDriverErrorIsOneSanitizedLine() async throws {
@@ -656,9 +653,15 @@ struct MCPLiveReadConcurrencyTests {
         let connection = heldConnection(gate)
         let fifthOpen = AsyncGate()
         let opens = OpenCounter()
-        // The slot must reach the fifth read before its budget runs out;
-        // five seconds leaves a loaded runner time for the handover.
-        let harness = Harness(connection: connection, openBudget: .seconds(5), open: {
+        // The slot must reach the fifth read before its budget runs out:
+        // with five seconds, a full run on a 3-vCPU CI runner spent the
+        // whole budget before the test saw the read waiting. The four held
+        // reads stay in their statements until the budget has run out, and
+        // a live read's statement may take 30 s (`MCPResultLimits.liveRead`),
+        // so the budget stays well under that. The test lasts as long as the
+        // budget, since the fifth open never returns.
+        let budget = Duration.seconds(15)
+        let harness = Harness(connection: connection, openBudget: budget, open: {
             if await opens.next() == 5 { await fifthOpen.wait() }
         })
         let held = try await holdFourReads(harness, on: connection)
@@ -669,7 +672,7 @@ struct MCPLiveReadConcurrencyTests {
         try await eventually { await slots.waiting == 1 }
 
         await gate.letOneThrough()
-        #expect(try await withDeadline(.seconds(60)) { await outcome(of: fifth) } == "\(MCPLiveReadError.tooManyConcurrentReads(limit: 4))")
+        #expect(try await withDeadline(budget + .seconds(60)) { await outcome(of: fifth) } == "\(MCPLiveReadError.tooManyConcurrentReads(limit: 4))")
         // Five opens: the fifth read got the slot and ran out of its budget
         // while opening, not while it waited.
         #expect(await harness.tracker.factoryCalls == 5)
@@ -892,18 +895,22 @@ private struct Harness {
         MCPLiveReadRequest(profileID: profileID, dialect: dialect, sql: sql, parameters: parameters, rowLimit: rowLimit)
     }
 
+    /// `guardedFor` only ends a read that hangs.
     func read(
-        _ sql: String, parameters: [SQLParameter] = [], rowLimit: Int? = nil, dialect: MCPSQLDialect = .sqlite
+        _ sql: String, parameters: [SQLParameter] = [], rowLimit: Int? = nil, dialect: MCPSQLDialect = .sqlite,
+        guardedFor guardLimit: Duration = .seconds(60)
     ) async throws -> MCPLiveReadResult {
         let service = self.service
         let request = self.request(sql, parameters: parameters, rowLimit: rowLimit, dialect: dialect)
-        return try await withDeadline(.seconds(60)) { try await service.run(request) }
+        return try await withDeadline(guardLimit) { try await service.run(request) }
     }
 
     /// The service's refusal; records an issue when it returned or threw anything else.
-    func failure(_ sql: String, dialect: MCPSQLDialect = .sqlite) async -> MCPLiveReadError? {
+    func failure(
+        _ sql: String, dialect: MCPSQLDialect = .sqlite, guardedFor guardLimit: Duration = .seconds(60)
+    ) async -> MCPLiveReadError? {
         do {
-            let result = try await read(sql, dialect: dialect)
+            let result = try await read(sql, dialect: dialect, guardedFor: guardLimit)
             Issue.record("expected a refusal, got \(result)")
         } catch let error as MCPLiveReadError {
             return error

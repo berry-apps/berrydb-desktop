@@ -8,8 +8,8 @@
   <meta name="author" content="Berry Apps" />
   <meta name="theme-color" content="#05070B" />
 
-  <link rel="icon" type="image/png" href="public/images/favicon.png" />
-  <link rel="apple-touch-icon" href="public/images/berrydb-logo.png" />
+  <link rel="icon" type="image/png" href="/public/images/favicon.png" />
+  <link rel="apple-touch-icon" href="/public/images/berrydb-logo.png" />
   <link rel="canonical" href="https://db.berryhub.app/privacy" />
 
   <!-- Restore saved Light/Dark theme before first paint (matches index.html) -->
@@ -22,28 +22,6 @@
         document.documentElement.classList.add('dark');
       }
     })();
-  </script>
-
-  <!-- Typography -->
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
-
-  <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
-            display: ['"Plus Jakarta Sans"', '-apple-system', 'sans-serif'],
-            mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
-          }
-        }
-      }
-    };
   </script>
 
   <style>
@@ -208,12 +186,17 @@
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
   </style>
+  <!-- Fonts and Tailwind utilities, compiled ahead of time by
+       webapp/deploy/build-assets.mjs. Linked after the inline style so that
+       utilities win ties with it, as they did when Tailwind's in-browser
+       compiler appended its style element to the end of the head. -->
+  <link rel="stylesheet" href="/public/css/site.01d76bfdcb1cdcb0.css" />
 </head>
 <body class="antialiased selection:bg-blue-600 selection:text-white">
   <header class="sticky top-0 z-40 border-b b-subtle backdrop-blur-xl" style="background-color: var(--bg-nav);">
     <div class="max-w-3xl mx-auto px-4 sm:px-6 h-16 flex items-center">
       <a href="index.html" class="flex items-center gap-2.5">
-        <img src="public/images/berrydb-logo.png" alt="BerryDB" class="w-9 h-9 rounded-xl object-contain" />
+        <img src="/public/images/berrydb-logo.png" alt="BerryDB" class="w-9 h-9 rounded-xl object-contain" />
         <span class="font-display font-bold text-lg tracking-tight t-primary">BerryDB</span>
       </a>
     </div>

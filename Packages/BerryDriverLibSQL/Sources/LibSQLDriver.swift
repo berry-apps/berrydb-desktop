@@ -55,6 +55,7 @@ public struct LibSQLDriver: DatabaseDriver {
         )
         do {
             try await connection.verifyConnection()
+            await connection.detectAutocommitCondition()
             return connection
         } catch {
             await connection.close()

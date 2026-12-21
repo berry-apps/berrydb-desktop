@@ -358,7 +358,7 @@ public struct MCPLiveReadService: Sendable {
             // opening, it is a connection that could not be opened.
             case .connectionLost where wasRead:
                 return MCPLiveReadError.connectionLost
-            case .connectionFailed, .connectionLost, .notConnected, .sshHostKeyChanged:
+            case .connectionFailed, .connectionLost, .notConnected, .sshHostKeyChanged, .sshLegacyAlgorithmsRequired:
                 return MCPLiveReadError.connectionFailed
             case .queryFailed(let message, _) where wasRead:
                 return MCPLiveReadError.queryFailed(sanitized(message))

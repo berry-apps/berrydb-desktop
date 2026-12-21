@@ -53,7 +53,7 @@ public struct PartiQLDialect: SQLDialect {
     /// attribute names/WHERE targets against dynamodb-local (`"Artist"`,
     /// `"TableName"."IndexName"` in AWS's own SELECT-with-index docs).
     public func quoteIdentifier(_ identifier: String) -> String {
-        "\"" + identifier.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        SQLQuoting.quoted(identifier, open: "\"", close: "\"")
     }
 
     /// No-op — verified empirically: `SELECT * FROM "T" LIMIT 10` fails on

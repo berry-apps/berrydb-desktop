@@ -242,6 +242,49 @@ struct PostgresBulkIntrospectionTests {
         #expect(try await introspector.foreignKeys(scope: .schemas(["bd_other"])).isEmpty)
     }
 
+    /// A quote followed by a combining mark is one `Character`, which does
+    /// not equal the quote. Every catalog query that names the schema, as a
+    /// string or inside a `regclass` literal, doubles that quote, so the
+    /// name stays inside its literal and each query finds its own objects.
+    @Test func schemaNameWithAQuoteBeforeACombiningMarkStaysInItsLiteral() async throws {
+        let schema = "bd_q'\u{0301}s"
+        let quotedSchema = "\"\(schema)\""
+        let drops = ["DROP SCHEMA IF EXISTS \(quotedSchema) CASCADE"]
+        let connection = try await openConnection(dropping: drops)
+        defer { closeAfterDropping(drops, on: connection) }
+        for sql in [
+            "CREATE SCHEMA \(quotedSchema)",
+            "CREATE TABLE \(quotedSchema).t (id int PRIMARY KEY)",
+            "CREATE VIEW \(quotedSchema).v AS SELECT id FROM \(quotedSchema).t",
+            "CREATE FUNCTION \(quotedSchema).f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$",
+            "CREATE TRIGGER tr BEFORE INSERT ON \(quotedSchema).t FOR EACH ROW EXECUTE FUNCTION \(quotedSchema).f()",
+        ] {
+            try await exec(sql, on: connection)
+        }
+        let introspector = connection.introspector
+        let table = ref("t", in: schema)
+
+        let summaries = try await introspector.objectSummaries(scope: .schemas([schema]))
+        #expect(Set(summaries.map(\.ref)) == [table, ref("v", in: schema)])
+        let objects = try await introspector.objects(in: schema)
+        #expect(objects.contains { $0.kind == .table && $0.name == "t" && $0.database == schema })
+
+        let detail = try await introspector.tableDetail(table)
+        #expect(detail.columns.map(\.name) == ["id"])
+        let details = try await introspector.tableDetails([table])
+        #expect(details.map(\.ref) == [table])
+        #expect(details.first?.columns == detail.columns)
+        let stats = try await introspector.tableStats(table)
+        #expect(stats.sizeBytes != nil)
+
+        let view = try #require(objects.first { $0.kind == .view && $0.name == "v" })
+        #expect(try await introspector.ddl(of: view).hasPrefix("CREATE VIEW"))
+        let function = try #require(objects.first { $0.kind == .function && $0.name == "f()" })
+        #expect(try await introspector.ddl(of: function).contains("RETURN NEW"))
+        let trigger = try #require(objects.first { $0.kind == .trigger && $0.name == "tr" })
+        #expect(try await introspector.ddl(of: trigger).contains("BEFORE INSERT"))
+    }
+
     // MARK: - Tier 2 foreign keys and tier 3 details
 
     @Test func detailsForAChunkMatchPerTableDetail() async throws {

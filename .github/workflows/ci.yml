@@ -11,13 +11,51 @@ on:
       - "Tests/**"
       - "Package.resolved"
       - "Package.swift"
-      - ".github/workflows/ci.yml"
-      - ".github/workflows/release.yml"
+      # Every workflow, because the dependency source check reads their
+      # `uses:` lines.
+      - ".github/workflows/**"
+      - "deploy/upstreams.json"
+      - "deploy/requirements.in"
+      - "deploy/requirements.txt"
+      - "scripts/check-dependency-sources.sh"
+      - "scripts/test-check-dependency-sources.sh"
+      - "scripts/check-resolved-pins.sh"
+      - "scripts/test-check-resolved-pins.sh"
+      - "deploy/postgresql-version.txt"
+      - "deploy/freetds-version.txt"
+      - "deploy/freetds-source.sha256"
+      - "scripts/fetch-freetds-source.sh"
+      - "scripts/test-fetch-freetds-source.sh"
+      - "scripts/build-pg-tools.sh"
+      - "deploy/openssl-version.txt"
+      - "deploy/lz4-version.txt"
+      - "deploy/zstd-version.txt"
+      - "scripts/check-bundled-library-versions.sh"
+      - "scripts/test-check-bundled-library-versions.sh"
+      - "scripts/check-embed-source.sh"
+      - "scripts/test-check-embed-source.sh"
       - "Makefile"
       - "scripts/test-docker.sh"
       - "scripts/test-test-docker.sh"
       - "deploy/upload-release.py"
       - "deploy/test_upload_release.py"
+      - "scripts/sign-update.sh"
+      - "scripts/test-sign-update.sh"
+      - "scripts/sign-appcast.sh"
+      - "scripts/sparkle-feed-signature.swift"
+      - "scripts/verify-live-appcast.sh"
+      - "scripts/test-appcast-signing.sh"
+      - "scripts/test-make-app-sparkle-keys.sh"
+      - "deploy/test-release-workflow.sh"
+      - "scripts/build-delta.sh"
+      - "scripts/test-build-delta.sh"
+      - "scripts/check-sandboxed-ssh.sh"
+      - "scripts/sandboxed-ssh-launcher.swift"
+      - "scripts/test-check-sandboxed-ssh.sh"
+      - "scripts/sandbox-gate.sh"
+      - "scripts/test-sandbox-gate.sh"
+      - "scripts/run-test-suite.sh"
+      - "scripts/test-run-test-suite.sh"
   pull_request:
     branches:
       - main
@@ -28,8 +66,27 @@ on:
       - "Tests/**"
       - "Package.resolved"
       - "Package.swift"
-      - ".github/workflows/ci.yml"
-      - ".github/workflows/release.yml"
+      - ".github/workflows/**"
+      - "deploy/upstreams.json"
+      - "deploy/requirements.in"
+      - "deploy/requirements.txt"
+      - "scripts/check-dependency-sources.sh"
+      - "scripts/test-check-dependency-sources.sh"
+      - "scripts/check-resolved-pins.sh"
+      - "scripts/test-check-resolved-pins.sh"
+      - "deploy/postgresql-version.txt"
+      - "deploy/freetds-version.txt"
+      - "deploy/freetds-source.sha256"
+      - "scripts/fetch-freetds-source.sh"
+      - "scripts/test-fetch-freetds-source.sh"
+      - "scripts/build-pg-tools.sh"
+      - "deploy/openssl-version.txt"
+      - "deploy/lz4-version.txt"
+      - "deploy/zstd-version.txt"
+      - "scripts/check-bundled-library-versions.sh"
+      - "scripts/test-check-bundled-library-versions.sh"
+      - "scripts/check-embed-source.sh"
+      - "scripts/test-check-embed-source.sh"
       - "scripts/check-comment-hygiene.sh"
       - "scripts/test-check-comment-hygiene.sh"
       - "scripts/check-size.sh"
@@ -41,6 +98,10 @@ on:
       - "scripts/test-check-app-store-bundle.sh"
       - "deploy/sign.sh"
       - "deploy/test-sign.sh"
+      - "deploy/dmg.sh"
+      - "deploy/test-dmg.sh"
+      - "deploy/staple.sh"
+      - "deploy/test-staple.sh"
       - "deploy/app-store.sh"
       - "deploy/test-app-store.sh"
       - "scripts/stamp-helper-info-plist.sh"
@@ -53,6 +114,23 @@ on:
       - "scripts/test-test-docker.sh"
       - "deploy/upload-release.py"
       - "deploy/test_upload_release.py"
+      - "scripts/sign-update.sh"
+      - "scripts/test-sign-update.sh"
+      - "scripts/sign-appcast.sh"
+      - "scripts/sparkle-feed-signature.swift"
+      - "scripts/verify-live-appcast.sh"
+      - "scripts/test-appcast-signing.sh"
+      - "scripts/test-make-app-sparkle-keys.sh"
+      - "deploy/test-release-workflow.sh"
+      - "scripts/build-delta.sh"
+      - "scripts/test-build-delta.sh"
+      - "scripts/check-sandboxed-ssh.sh"
+      - "scripts/sandboxed-ssh-launcher.swift"
+      - "scripts/test-check-sandboxed-ssh.sh"
+      - "scripts/sandbox-gate.sh"
+      - "scripts/test-sandbox-gate.sh"
+      - "scripts/run-test-suite.sh"
+      - "scripts/test-run-test-suite.sh"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -70,11 +148,20 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The comment-hygiene check diffs against the merge base with the
           # target branch, which a depth-1 checkout does not contain.
           fetch-depth: 0
+
+      - name: Dependency sources
+        # Every Swift package, binary target, action, Python package and
+        # vendored file has to come from the source deploy/upstreams.json
+        # allows. This runs before any swift command, so a pin from another
+        # source fails the job before SwiftPM fetches it. Its tests and the
+        # check of action tags upstream run in dependency-sources.yml, which
+        # has no path filter.
+        run: scripts/check-dependency-sources.sh
 
       - name: Comment hygiene (lines added by this pull request)
         if: github.event_name == 'pull_request'
@@ -85,20 +172,38 @@ jobs:
       - name: Bundle guard script tests
         # The release workflow relies on these guards; their tests build tiny
         # Mach-O fixtures with clang and need no FreeTDS or signing identity.
+        # The FreeTDS source download runs against stubs of curl and brew,
+        # and the package pin check against a stub of swift.
         # The signing test signs its fixture ad hoc; the App Store test runs
         # deploy/app-store.sh against stubs of the build and Apple tools.
+        # The DMG and stapling helpers run against stubs of hdiutil and xcrun.
         # The Docker test runner and the release upload run against stubs
-        # of docker, swift and S3, with no server and no credentials.
+        # of docker, swift, S3 and the HTTPS downloads, with no server and no
+        # credentials, and the delta builder against a stub of BinaryDelta.
+        # The workflow test reads release.yml, ci.yml and appcast-watch.yml.
+        # The sandbox gate's checks run on broken input and a stub gate,
+        # without signing, Docker or a bastion.
         run: |
           scripts/test-check-size.sh
+          scripts/test-check-resolved-pins.sh
+          scripts/test-fetch-freetds-source.sh
+          scripts/test-check-bundled-library-versions.sh
+          scripts/test-check-embed-source.sh
           scripts/test-check-minos.sh
           scripts/test-check-app-store-bundle.sh
           deploy/test-sign.sh
+          deploy/test-dmg.sh
+          deploy/test-staple.sh
           deploy/test-app-store.sh
           scripts/test-stamp-helper-info-plist.sh
           scripts/test-launch-smoke.sh
           scripts/test-test-docker.sh
-          python3 deploy/test_upload_release.py
+          python3 -I deploy/test_upload_release.py
+          scripts/test-build-delta.sh
+          scripts/test-make-app-sparkle-keys.sh
+          deploy/test-release-workflow.sh
+          scripts/test-sandbox-gate.sh
+          scripts/test-run-test-suite.sh
 
       - name: Install FreeTDS dependency
         # Same FreeTDS as the release build, whatever runner image the job
@@ -123,7 +228,7 @@ jobs:
         # without readline (GPL-3.0), which Homebrew's psql links. The build
         # takes minutes, so the prefix is cached on everything that decides
         # its content.
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build-pg-tools
           key: pg-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/postgresql-version.txt', 'scripts/build-pg-tools.sh') }}-${{ steps.pg_inputs.outputs.hash }}
@@ -142,59 +247,61 @@ jobs:
           security unlock-keychain -p "" ci.keychain
           security list-keychains -d user -s ci.keychain $(security list-keychains -d user | tr -d '"' | tr '\n' ' ')
 
+      - name: Check the package pins
+        # Resolves the packages and fails unless every pin stays as committed
+        # in Package.resolved, so the builds and tests below compile only the
+        # revisions it pins. The script says why this stands in for
+        # --force-resolved-versions on this runner's Swift 6.1.
+        run: scripts/check-resolved-pins.sh
+
       - name: Build BerryDB
         run: |
           swift build -c debug
 
-      - name: Run Test Suite
-        # A test process whose output stops for three minutes is sampled
-        # (every thread's stack, printed) and the step fails, so a hang names
-        # its cause instead of ending silently at the job timeout.
-        #
-        # BerryMCPStdioTests runs in a second process. Its relay answers the
-        # helper subprocess from a task on the test process's cooperative
-        # pool, and the helper gives up after its shipped 30 s reply timeout.
-        # In the full run on the 3-core runner, tasks waited 30-40 s for a
-        # pool thread, sampled with every thread busy in other tests'
-        # subprocess reads and SQLite migrations, so the helper fell back to
-        # "app did not answer" with nothing wrong in the relay.
-        shell: bash
+      - name: Sandboxed ssh check tests
+        # After the build, which makes the supervisor these tests sign ad hoc
+        # and start in the App Sandbox, as the release workflow starts the
+        # signed one; ssh -G opens no connection.
+        run: scripts/test-check-sandboxed-ssh.sh
+
+      - name: Appcast signing tests
+        # After the build, so .build/artifacts holds the pinned Sparkle's
+        # sign_update and the cases that sign with the real binary run
+        # instead of being skipped; a stand-in cannot show that the verifier
+        # reads what sign_update writes. Every key is a throwaway one the
+        # test generates. REQUIRE_REAL_SIGN_UPDATE makes a sign_update
+        # missing from the path the release step's SPARKLE_BIN names fail
+        # here instead of skipping those cases.
+        env:
+          REQUIRE_REAL_SIGN_UPDATE: "1"
         run: |
-          : > test-output.log
-          (
-            set +e
-            swift test --skip BerryMCPStdioTests 2>&1 | tee test-output.log
-            main=${PIPESTATUS[0]}
-            swift test --filter BerryMCPStdioTests 2>&1 | tee -a test-output.log
-            stdio=${PIPESTATUS[0]}
-            if [ "$main" -ne 0 ]; then echo "$main"; else echo "$stdio"; fi > test-exit-code
-          ) &
-          last=-1
-          quiet=0
-          while [ ! -f test-exit-code ]; do
-            sleep 20
-            lines=$(wc -l < test-output.log)
-            if [ "$lines" = "$last" ]; then quiet=$((quiet + 1)); else quiet=0; fi
-            last=$lines
-            if [ "$quiet" -ge 9 ]; then
-              echo "::error::No test output for three minutes; sampling the test process."
-              for pid in $(pgrep -f 'BerryDBPackageTests.xctest/Contents/MacOS/BerryDBPackageTests'); do
-                sample "$pid" 5 -file "sample-$pid.txt" > /dev/null 2>&1
-                cat "sample-$pid.txt"
-              done
-              exit 1
-            fi
-          done
-          exit "$(cat test-exit-code)"
+          scripts/test-sign-update.sh
+          scripts/test-appcast-signing.sh
+
+      - name: Run Test Suite
+        # The script's header says why BerryMCPStdioTests runs in a second
+        # process, and how a hang is sampled and fails the step instead of
+        # ending silently at the job timeout.
+        shell: bash
+        run: scripts/run-test-suite.sh
 
       - name: Build the App Store variant (no Sparkle)
         # A separate scratch path: flipping BERRYDB_APP_STORE inside the
         # existing .build left BerryApp linked against Sparkle.
         run: |
           export BERRYDB_APP_STORE=1 BERRYDB_BUILD_DIR=.build-app-store
+          scripts/check-resolved-pins.sh --scratch-path "$BERRYDB_BUILD_DIR" --allow-removed sparkle
           swift build -c debug --scratch-path "$BERRYDB_BUILD_DIR"
           sh scripts/make_app.sh debug
           sh scripts/check-app-store-bundle.sh dist/BerryDB.app
+
+      - name: Record the embedded OpenSSL, LZ4 and Zstd releases
+        # The release and App Store workflows fail when these differ from the
+        # releases pinned in deploy/ (scripts/check-size.sh). Here a mismatch
+        # only marks the step, so a Homebrew update shows up before a release
+        # without failing pull requests that did not cause it.
+        continue-on-error: true
+        run: sh scripts/check-bundled-library-versions.sh dist/BerryDB.app
 
       - name: Launch the App Store variant
         # Unit tests never start the app; this catches a crash during launch

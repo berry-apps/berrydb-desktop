@@ -56,6 +56,16 @@ struct ChangeSetTests {
         ])
     }
 
+    /// Written unquoted, `1--` would turn `WHERE "id" = 5` into a comment and
+    /// the UPDATE into a write to every row.
+    @Test func decimalValueCannotCommentOutWhere() {
+        var changeSet = ChangeSet(table: table, pkColumns: ["id"])
+        changeSet.stageUpdate(pk: ["id": .int(5)], column: "price", value: .decimal("1--"))
+        #expect(changeSet.statements(dialect: dialect) == [
+            #"UPDATE "users" SET "price" = '1--' WHERE "id" = 5"#
+        ])
+    }
+
     @Test func tableWithoutPKIsReadOnly() {
         let changeSet = ChangeSet(table: table, pkColumns: [])
         #expect(!changeSet.canEdit)

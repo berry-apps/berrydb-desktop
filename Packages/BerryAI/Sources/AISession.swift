@@ -1222,10 +1222,10 @@ public final class AISession {
         let newCursor: Int?
     }
 
- /// Client-built turn context (Q17): the last `recentWindow` local
+    /// Client-built turn context: the last `recentWindow` local
     /// messages, plus the last *successfully persisted* rolling summary and
     /// whatever hasn't been folded into it yet, sent as raw messages instead
-    /// of waiting on a fresh fold (Task 7.1) — no network call happens here.
+    /// of waiting on a fresh fold — no network call happens here.
     /// The actual fold (`applySummaryFold`) runs in the background after this
     /// turn persists; `summaryThroughSeq` only ever advances there, and only
     /// after a successful response, so a slow/failed fold just leaves later
@@ -1381,8 +1381,8 @@ public final class AISession {
         try? store.saveAIThread(thread)
     }
 
- /// Persists the turn locally (Q17) — the backend no longer does this
- /// (stateless `post_message`). Only the display-level user/assistant
+    /// Persists the turn locally — the backend no longer does this
+    /// (stateless `post_message`). Only the display-level user/assistant
     /// text is kept, not intermediate tool-call/tool-result messages (unlike
     /// the old backend's full raw history) — the next turn's context is
     /// slightly less detailed there, but display/summary continuity holds.
@@ -2484,8 +2484,9 @@ public final class AISession {
     public var currentConnectionKey: String? { connectionKey }
 
     /// The device's saved conversations for this dialect + connection, most-recent
- /// first (Q17,, connectionKey per v28). No real
-    /// pagination needed locally; prefix to limit while preserving public signature.
+    /// first. No pagination is needed locally: `beforeUpdatedAt` and
+    /// `beforeID` stay in the signature for source compatibility and are
+    /// ignored; the result is cut to `limit`.
     public func availableThreads(limit: Int = 50, beforeUpdatedAt: Int? = nil, beforeID: String? = nil) async -> [AIThreadSummary] {
         let records = (try? store.aiThreads(dialect: dialect, connectionKey: connectionKey)) ?? []
         return Array(records.prefix(limit).map { record in
@@ -3421,7 +3422,7 @@ public final class AISession {
         )
     }
 
- /// The thread id is now purely local (Q17) — a fresh UUID, saved to
+    /// The thread id is now purely local — a fresh UUID, saved to
     /// `BerryStore` right away so the first `appendAIMessage` in
     /// `persistTurn` has a parent row to attach to. No backend round trip:
     /// `schemaDigest` (still accepted for API-source compatibility) is
@@ -3531,11 +3532,41 @@ public final class AISession {
     /// account's email with a mailed code.
     public nonisolated static let signInRequiredCode = "signin_required"
 
+    /// What `describe` gives a 5xx response with no message a person can
+    /// read, such as a reverse proxy's error page, followed by the status.
+    /// A code rather than a sentence, because BerryAI has no translations:
+    /// the panel turns it into a translated sentence with the status in it.
+    public nonisolated static let serverUnavailableCodePrefix = "ai_server_unavailable:"
+
+    /// The same as `serverUnavailableCodePrefix`, for any other status.
+    public nonisolated static let unexpectedStatusCodePrefix = "ai_server_unexpected_status:"
+
+    /// The HTTP status in a `serverUnavailableCodePrefix` code, or nil when
+    /// `error` is any other text.
+    public nonisolated static func serverUnavailableStatus(in error: String) -> Int? {
+        status(in: error, after: serverUnavailableCodePrefix)
+    }
+
+    /// The HTTP status in an `unexpectedStatusCodePrefix` code, or nil when
+    /// `error` is any other text.
+    public nonisolated static func unexpectedStatus(in error: String) -> Int? {
+        status(in: error, after: unexpectedStatusCodePrefix)
+    }
+
+    private nonisolated static func status(in error: String, after prefix: String) -> Int? {
+        guard error.hasPrefix(prefix) else { return nil }
+        return Int(error.dropFirst(prefix.count))
+    }
+
     static func describe(_ error: Error) -> String {
         if let transport = error as? AITransportError {
             switch transport {
             case let .badResponse(code, message):
-                if let message, !message.isEmpty {
+                // `AIClient` already drops an HTML body; this also covers a
+                // message from any other source that is a whole page. Only a
+                // page start counts, so a backend message such as
+                // "<thread_id> is invalid" is still shown.
+                if let message, !message.isEmpty, !AIErrorBody.looksLikePage(message) {
                     // The bare code, so the panel can offer sign-in rather
                     // than show a raw server error.
                     if message == signInRequiredCode { return message }
@@ -3544,7 +3575,10 @@ public final class AISession {
                     }
                     return "AI Server error (HTTP \(code)): \(message)"
                 }
-                return "AI Server returned an unexpected status (HTTP \(code))."
+                if (500...599).contains(code) {
+                    return serverUnavailableCodePrefix + String(code)
+                }
+                return unexpectedStatusCodePrefix + String(code)
             case .notAuthorized:
                 return "Your session has expired or is not authorized (401)."
             case .clientUpdateRequired:

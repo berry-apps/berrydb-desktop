@@ -1,0 +1,13 @@
+# Mermaid release vendored as mermaid.min.js in this directory: the
+# package/dist/mermaid.min.js entry of the npm registry tarball below, copied
+# unmodified. The tarball was checked against the registry's integrity value
+# and its registry signature before extraction. sha256 is the digest of
+# mermaid.min.js itself. MermaidVendoredScriptTests reads this file and fails
+# when the script or the version disagree with it;
+# scripts/check-dependency-sources.sh and scripts/upstream-watch.py read the
+# version and digest from it too, so it is the only record of either. Excluded
+# from the BerryUI resource bundle in Package.swift.
+version 11.17.2
+source https://registry.npmjs.org/mermaid/-/mermaid-11.17.2.tgz
+integrity sha512-V6K3C8EBdEsPFZXSKMJe6ppQOENxuHARr9GvHX4hh47lAbhMRD9qf4oEK7LoaRQxULMa80/qt5gHO73aCleBBg==
+sha256 581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390eb8

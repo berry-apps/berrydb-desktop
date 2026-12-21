@@ -43,10 +43,10 @@ public protocol DataSourceConnection: Actor {
     /// - `ElasticsearchConnection`: `PUT /{ref.name}` with an empty body —
     ///   `options` is ignored for v1 (same as Mongo); ES's dynamic mapping
     ///   infers field types from the first document indexed, so no upfront
- /// mapping is required to get a usable index.
+    /// mapping is required to get a usable index.
     func createCollection(_ ref: CollectionRef, options: BerryDocument) async throws
 
-    /// ALWAYS returns a stream, batched 500–1000 items (N3) — the
+    /// ALWAYS returns a stream, batched 500–1000 items — the
     /// non-SQL analogue of `DriverConnection.execute`. `nonisolated` because
     /// it only creates and returns the stream; the real work runs in a Task
     /// on the actor.
@@ -64,10 +64,10 @@ public protocol DataSourceConnection: Actor {
     func ping() async -> Bool
     func close() async
 
- // MARK: User management (Phase C)
+    // MARK: User management
     //
     // Default-unsupported via the extension below, same "nil/throw when
- // unsupported" spirit as SQLDialect's primitives — only
+    // unsupported" spirit as SQLDialect's primitives — only
     // MongoConnection overrides these. A driver whose
     // DataSourceCapabilities.userManagement is false (Qdrant) never has them
     // called (the UI gates on that flag), so the throwing default is

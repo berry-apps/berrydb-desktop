@@ -1,10 +1,10 @@
 import Foundation
 import GRDB
 
-/// A locally-owned chat thread — client is the source of truth (Q17,
-/// scoped by dialect + `connectionKey`
-/// (v28) so switching between two connections that share a dialect (e.g. two
-/// Postgres servers) can't surface one connection's history under another's.
+/// A locally-owned chat thread; the client is the source of truth. Scoped by
+/// dialect + `connectionKey` (store migration v28) so switching between two
+/// connections that share a dialect (e.g. two Postgres servers) can't surface
+/// one connection's history under another's.
 public struct AIThreadRecord: Codable, Sendable, Equatable, FetchableRecord, PersistableRecord, Identifiable {
     public var id: UUID
     public var dialect: String

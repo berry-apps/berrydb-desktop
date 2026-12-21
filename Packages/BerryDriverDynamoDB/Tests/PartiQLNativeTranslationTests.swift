@@ -83,6 +83,43 @@ struct PartiQLNativeTranslationTests {
         ))
     }
 
+    /// A quote followed by a combining mark is one `Character`, which does
+    /// not equal the quote. The lexer reads quotes by Unicode scalar, the
+    /// way the dialect writes them, so a doubled quote before a mark is one
+    /// quote of the value and the `,` and `)` after it stay inside it.
+    @Test func quotesBeforeACombiningMarkStayInsideTheirLiterals() throws {
+        let dialect = PartiQLDialect()
+        let column = "c\"\u{0301}", value = "x'\u{0301}, y)"
+        let sql = "INSERT INTO \"Music\" (\(dialect.quoteIdentifier(column)), \"Artist\")"
+            + " VALUES (\(dialect.literal(.text(value))), 'Acme')"
+        let write = try #require(PartiQLNativeTranslation.write(sql))
+        guard case .insert(let table, let item) = write else {
+            Issue.record("expected an insert, got \(write)")
+            return
+        }
+        #expect(table == "Music")
+        #expect(item.count == 2)
+        #expect(item["Artist"] == .string("Acme"))
+        let stored = try #require(item.first { Array($0.key.utf8) == Array(column.utf8) }?.value)
+        guard case .string(let text) = stored else {
+            Issue.record("expected a string, got \(stored)")
+            return
+        }
+        #expect(Array(text.utf8) == Array(value.utf8))
+    }
+
+    /// An opening quote followed by a combining mark is one `Character`, so
+    /// a lexer over `Character` reads it as part of a bare word and then
+    /// finds the quotes unbalanced. Read by Unicode scalar, the quote opens
+    /// the name or string.
+    @Test func aNameOrValueStartingWithACombiningMarkIsRead() throws {
+        let sql = "INSERT INTO \"Music\" (\"\u{0301}k\", \"Artist\") VALUES ('\u{0301}x', 'Acme')"
+        let write = try #require(PartiQLNativeTranslation.write(sql))
+        #expect(write == .insert(
+            table: "Music", item: ["\u{0301}k": .string("\u{0301}x"), "Artist": .string("Acme")]
+        ))
+    }
+
     @Test func deleteInChangeSetShape() {
         let sql = #"DELETE FROM "Music" WHERE "Artist" = 'Acme' AND "SongTitle" = 'Hit'"#
         #expect(PartiQLNativeTranslation.write(sql) == .delete(
@@ -93,8 +130,8 @@ struct PartiQLNativeTranslationTests {
     @Test(arguments: [
         // Binary has no PartiQL literal; the PartiQL error must surface, not an S of hex.
         #"UPDATE "Music" SET "Blob" = \#(PartiQLDialect().literal(.bytes(Data([0xde, 0xad])))) WHERE "Artist" = 'a'"#,
-        // String(Double.infinity) == "inf" — not a valid N.
-        #"UPDATE "Music" SET "Score" = \#(PartiQLDialect().literal(.double(.infinity))) WHERE "Artist" = 'a'"#,
+        // A bare word that is not a number is not a valid N.
+        #"UPDATE "Music" SET "Score" = inf WHERE "Artist" = 'a'"#,
         #"DELETE FROM "Music" WHERE "Artist" IS NULL"#,
         #"DELETE FROM "Music" WHERE "Artist" = NULL"#,
         #"DELETE FROM "Music" WHERE "Artist" = 'a' AND "Artist" = 'b'"#,

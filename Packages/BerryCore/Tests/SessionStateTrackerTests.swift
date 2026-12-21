@@ -41,7 +41,10 @@ struct SessionStateTrackerTests {
         #expect(tracker.state(for: session) == State(hasSessionLocalState: true, hasOpenTransaction: false))
     }
 
-    @Test(arguments: ["BEGIN", "begin;", "BEGIN WORK", "BEGIN IMMEDIATE", "START TRANSACTION", "start transaction read write"])
+    @Test(arguments: [
+        "BEGIN", "begin;", "BEGIN WORK", "BEGIN IMMEDIATE", "BEGIN TRANSACTION", "START TRANSACTION",
+        "start transaction read write",
+    ])
     func aStatementThatOpensATransactionIsTracked(_ sql: String) {
         let tracker = SessionStateTracker()
         let session = UUID()
@@ -233,6 +236,45 @@ struct SessionStateTrackerTests {
 
         tracker.forget(sessionID: first)
         #expect(tracker.state(for: first) == State())
+    }
+
+    @Test func serverNoneKeepsAutocommitOff() {
+        let tracker = SessionStateTracker()
+        let session = UUID()
+
+        tracker.recordSucceeded("SET autocommit = 0", sessionID: session)
+        tracker.recordServerTransactionState(.open, sessionID: session)
+        tracker.recordServerTransactionState(.none, sessionID: session)
+
+        #expect(tracker.state(for: session) == State(isAutocommitOff: true))
+    }
+
+    @Test func serverOpenRecordsTheTransaction() {
+        let tracker = SessionStateTracker()
+        let session = UUID()
+
+        tracker.recordServerTransactionState(.open, sessionID: session)
+        #expect(tracker.state(for: session) == State(hasOpenTransaction: true))
+    }
+
+    @Test func serverNoneOnASessionWithNothingRecordedAddsNoEntry() {
+        let tracker = SessionStateTracker()
+        let session = UUID()
+
+        tracker.recordServerTransactionState(.none, sessionID: session)
+        #expect(!tracker.isTracking(sessionID: session))
+    }
+
+    @Test func serverUnknownKeepsWhatTheKeywordsSaid() {
+        let tracker = SessionStateTracker()
+        let session = UUID()
+
+        tracker.recordServerTransactionState(.unknown, sessionID: session)
+        #expect(!tracker.isTracking(sessionID: session))
+
+        tracker.recordSucceeded("BEGIN", sessionID: session)
+        tracker.recordServerTransactionState(.unknown, sessionID: session)
+        #expect(tracker.state(for: session) == State(hasOpenTransaction: true))
     }
 }
 

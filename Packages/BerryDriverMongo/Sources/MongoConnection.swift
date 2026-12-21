@@ -27,7 +27,7 @@ public actor MongoConnection: DataSourceConnection {
     private nonisolated let database: String
     private var isClosed = false
 
- /// N3: 500-1000 documents per batch — used both
+    /// Documents per batch (results stream in batches of 500-1000) — used both
     /// as the `batchSize` sent to `find`/`aggregate`/`getMore` (so mongod
     /// itself pages results, never a full-result buffer on our side) and as
     /// the size of each `.items` chunk yielded to callers.
@@ -151,7 +151,7 @@ public actor MongoConnection: DataSourceConnection {
     /// Drains a Mongo cursor via `getMore` until it's exhausted
     /// (`cursorID == 0`) or `limit` is reached, yielding each page as one
     /// `.items` batch — server-side paging, never buffering the full result
-    /// set (N3).
+    /// set.
     private func streamCursor(
         _ firstPage: MongoWireClient.CursorPage, collection: String, limit: Int?,
         continuation: AsyncThrowingStream<DataSourceEvent, Error>.Continuation
@@ -256,7 +256,7 @@ public actor MongoConnection: DataSourceConnection {
         return DataSourceWriteResult(affectedCount: count)
     }
 
- // MARK: - User management (Phase C)
+    // MARK: - User management
 
     public func listUsers() async throws -> [DataSourceUserInfo] {
         guard !isClosed else { throw DataSourceError.notConnected }

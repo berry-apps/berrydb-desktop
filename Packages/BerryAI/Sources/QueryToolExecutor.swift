@@ -773,7 +773,9 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// asks (EXPLAIN ANALYZE actually runs the statement); classifies the original
     /// SQL so the danger level is real. Keeps raw columns/rows for the tree parser.
     private func explainQuery(analyze: Bool, lease: AIExecutionLease) async -> ToolOutcome {
-        guard let session else { return .failed("EXPLAIN unavailable for this connection") }
+        guard let session, session.capabilities.explain else {
+            return .failed("EXPLAIN is not available for this connection")
+        }
         let statements = activeTabStatements("cursor")
         guard let sql = statements.first, !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .failed("No statement under the cursor to explain")
@@ -1474,7 +1476,7 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// abandoning it.
     private let aiQueryTimeoutSeconds: TimeInterval
 
-    /// Drains a statement through the single SQL path (N1) into a bounded result
+    /// Drains a statement through the single SQL path into a bounded result
     /// payload. Keeps reading past the cap so history records a clean success;
     /// auto-LIMIT already bounds the total.
     private func drainSample(

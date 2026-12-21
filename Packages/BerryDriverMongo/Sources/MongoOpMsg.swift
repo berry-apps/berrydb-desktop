@@ -7,7 +7,7 @@ import Foundation
 ///
 /// Only "kind 0" (single body document) sections are built when encoding a
 /// request — "kind 1" document-sequence sections are a wire-size
-/// optimization this driver's modest batch sizes (N3, 500-1000) don't need.
+/// optimization this driver's modest batch sizes (500-1000 documents) don't need.
 /// Kind-1 sections in a REPLY are still parsed (and skipped) so an
 /// unexpected server reply shape doesn't corrupt framing for the rest of the
 /// message.

@@ -3,7 +3,7 @@ import Foundation
 
 /// `DatabaseDriver` for SQL Server via FreeTDS DB-Library
 /// V2⚠️) — the one deliberate exception to this app's pure-Swift/no-FFI
-/// rule (Q8). Bridges to FreeTDS (LGPL, dynamically linked) because TDS has no
+/// rule. Bridges to FreeTDS (LGPL, dynamically linked) because TDS has no
 /// REST/JSON surface to reuse the way DynamoDB/Qdrant do, and no
 /// production-viable pure-Swift TDS implementation exists yet — see
 /// for the researched alternatives and why
@@ -33,7 +33,13 @@ public struct SQLServerDriver: DatabaseDriver {
         cancelQuery: false,
         multipleDatabases: true,    // USE <db> on the same connection
         schemas: true,
-        explain: true,              // SET SHOWPLAN_XML ON — see SQLServerDialect.explainPrefix
+        // Off until plans are requested with a SET ... ON / statement /
+        // SET ... OFF sequence. The text prefix below puts SET SHOWPLAN_XML
+        // in the same batch as the statement, which the documentation does
+        // not allow, and a connection left with it on returns a plan for
+        // every later statement instead of running it
+        // (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-showplan-xml-transact-sql).
+        explain: false,
         processList: true,
         serverSideCursor: true,
         keyValueBrowser: false,
@@ -53,7 +59,7 @@ public struct SQLServerDialect: SQLDialect {
     public init() {}
 
     public func quoteIdentifier(_ identifier: String) -> String {
-        "[" + identifier.replacingOccurrences(of: "]", with: "]]") + "]"
+        SQLQuoting.quoted(identifier, open: "[", close: "]")
     }
 
     /// `OFFSET...FETCH` (SQL Server 2012+), not `TOP N` — `TOP` is a PREFIX
@@ -68,8 +74,81 @@ public struct SQLServerDialect: SQLDialect {
 
     public func requiresOrderByForLimit() -> Bool { true }
 
+    /// T-SQL opens a transaction with `BEGIN { TRAN | TRANSACTION }`
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/begin-transaction-transact-sql).
+    /// A plain `BEGIN` starts a `BEGIN...END` block instead and fails with
+    /// "Incorrect syntax near 'BEGIN'" (verified against the SQL Server of
+    /// `Tests/docker/compose.yml`).
+    public func beginTransactionSQL() -> String { "BEGIN TRANSACTION" }
+
+    /// `%`, `_` and `[` each wrapped in brackets, with no escape character.
+    /// The T-SQL `LIKE` reference
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/like-transact-sql)
+    /// applies to SQL Server, Azure SQL and Azure Synapse Analytics; its
+    /// Syntax section states that `ESCAPE` is not supported in Azure Synapse
+    /// Analytics, which connects through this dialect, so an `ESCAPE` clause
+    /// would fail there. Its section "Use wildcard characters as literals"
+    /// gives `[%]`, `[_]` and `[[]` as the literal forms of the three
+    /// wildcards. The other characters stay as typed: the same table lists
+    /// `LIKE ']'` as matching `]`, so `]` outside a set is ordinary, and the
+    /// reference gives `^` a meaning only as the first character inside
+    /// brackets, the negated set `[^]` of its Arguments table. A set written
+    /// here holds exactly one wildcard, so no `^`, `-` or `]` ever lands
+    /// inside one. `!` is ordinary too, since no `ESCAPE` clause names it.
+    ///
+    /// A set holds the wildcard together with the combining marks after it,
+    /// the whole `Character`. A mark written after the closing bracket
+    /// attaches to the `]` instead: against SQL Server 2022 (16.0.4335.5,
+    /// `SQL_Latin1_General_CP1_CI_AS`), `[%]` followed by U+0301 matched
+    /// `%` and not `%` followed by U+0301, while `[%` U+0301 `]` matched
+    /// only the latter, as `ESCAPE` does.
+    public func likePattern(matching text: String) -> (pattern: String, escape: Unicode.Scalar?) {
+        var pattern = ""
+        for character in text {
+            if let first = character.unicodeScalars.first, first == "%" || first == "_" || first == "[" {
+                pattern.unicodeScalars.append("[")
+                pattern.unicodeScalars.append(contentsOf: character.unicodeScalars)
+                pattern.unicodeScalars.append("]")
+            } else {
+                pattern.unicodeScalars.append(contentsOf: character.unicodeScalars)
+            }
+        }
+        return (pattern, nil)
+    }
+
     public func blobLiteral(_ data: Data) -> String {
         "0x" + data.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// A string constant, written as a Unicode constant `N'...'` when the
+    /// text holds a character outside ASCII and as a plain `'...'` otherwise.
+    ///
+    /// T-SQL types a literal without the `N` as non-Unicode text in the code
+    /// page of the database's collation, so a character outside that code
+    /// page is replaced before the value reaches an `NVARCHAR` column or is
+    /// compared with a catalog name
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/nchar-and-nvarchar-transact-sql).
+    /// Observed against SQL Server 2022 with the collation
+    /// `SQL_Latin1_General_CP1_CI_AS`: Vietnamese letters written without the
+    /// prefix were stored as "?", and a schema name holding them equalled no
+    /// schema name.
+    ///
+    /// The prefix is not written on every string because an `nvarchar`
+    /// constant changes how a `varchar` column compares with it: `nvarchar`
+    /// has the higher data type precedence, so the column is converted
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-type-precedence-transact-sql),
+    /// and under a SQL collation such as `SQL_Latin1_General_CP1_CI_AS` that
+    /// conversion turns an index seek on the column into a scan
+    /// (https://sqlquantumleap.com/2017/07/10/impact-on-indexes-when-mixing-varchar-and-nvarchar-types/).
+    /// Primary-key matches of grid edits and foreign-key navigation compare
+    /// such columns, mostly with ASCII values. A plain literal loses nothing
+    /// for ASCII text: every Windows and OEM code page encodes 0x00 through
+    /// 0x7F as ASCII (https://learn.microsoft.com/en-us/windows/win32/intl/code-pages),
+    /// and so does UTF-8, the encoding of the UTF-8 collations
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/collations/collation-and-unicode-support).
+    public func stringLiteral(_ s: String) -> String {
+        let quoted = SQLQuoting.quoted(s, open: "'", close: "'")
+        return s.utf8.allSatisfy { $0 < 0x80 } ? quoted : "N" + quoted
     }
 
     /// `SET SHOWPLAN_XML ON` is a session-state toggle applied BEFORE the
@@ -81,9 +160,8 @@ public struct SQLServerDialect: SQLDialect {
     /// results). This doesn't fit `explainPrefix(analyze:) -> String`'s
     /// single-string-prefix shape at all; returning a prefix here would
     /// silently produce a broken/no-op EXPLAIN rather than a real plan.
-    /// `capabilities.explain` stays `true` per the architecture doc's matrix,
- /// but the UI-level EXPLAIN feature needs its own SQL-Server-aware
-    /// multi-statement path — tracked as a known v1 gap, not implemented here.
+    /// So `capabilities.explain` is false for this driver, and every caller
+    /// checks it before building a statement from this prefix.
     public func explainPrefix(analyze: Bool) -> String {
         "SET SHOWPLAN_XML ON;\n-- BerryDB: SQL Server's plan output needs a multi-statement SET/run/SET sequence, not a text prefix — see SQLServerDialect.explainPrefix's doc comment. This EXPLAIN is a known v1 gap."
     }

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Package dist/BerryDB.app from the SwiftPM binaries: the app and the
-# berrydb-mcp helper.
+# berrydb-mcp and berrydb-ssh-supervisor helpers.
 # Version/build and the Sparkle feed come from the environment so the release
 # pipeline (deploy/release.sh) can stamp them; signing + notarization happen in
 # deploy/release.sh.
@@ -19,6 +19,13 @@ BIN="${BUILD_ROOT}/${CONFIG}/BerryApp"
 HELPER_BIN="${BUILD_ROOT}/${CONFIG}/berrydb-mcp"
 APP="dist/BerryDB.app"
 HELPER="$APP/Contents/Helpers/berrydb-mcp"
+# Runs /usr/bin/ssh, and ends it with the app, for every tunnel route that
+# signs in with an RSA key or reaches a server sharing no algorithm with the
+# in-process SwiftNIO SSH client, such as a server with only an RSA host key.
+# Without it such a route fails with an error naming the missing helper, so
+# it is required for every configuration too.
+SSH_SUPERVISOR_BIN="${BUILD_ROOT}/${CONFIG}/berrydb-ssh-supervisor"
+SSH_SUPERVISOR="$APP/Contents/Helpers/berrydb-ssh-supervisor"
 
 # Release identity — overridable from .env / the environment.
 VERSION="${BERRYDB_VERSION:-0.1.0}"
@@ -39,11 +46,16 @@ SU_PUBLIC_ED_KEY="${SU_PUBLIC_ED_KEY:-}"
     echo "berrydb-mcp not built yet: run 'swift build -c ${CONFIG}' without --product, or add 'swift build -c ${CONFIG} --product berrydb-mcp'" >&2
     exit 1
 }
+[ -x "$SSH_SUPERVISOR_BIN" ] || {
+    echo "berrydb-ssh-supervisor not built yet: run 'swift build -c ${CONFIG}' without --product, or add 'swift build -c ${CONFIG} --product berrydb-ssh-supervisor'" >&2
+    exit 1
+}
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN" "$APP/Contents/MacOS/BerryDB"
 cp "$HELPER_BIN" "$HELPER"
+cp "$SSH_SUPERVISOR_BIN" "$SSH_SUPERVISOR"
 
 BIN_DIR="$(dirname "$BIN")"
 
@@ -106,6 +118,11 @@ embed_nonsystem_dep() {
     local dep_name dep_dest nested_deps nested
     dep_name="$(basename "$dep_path")"
     dep_dest="$APP/Contents/Frameworks/$dep_name"
+    # Fails when a different file of the same name is already embedded, or
+    # when libssl and libcrypto would come from different OpenSSL
+    # directories. Runs before the check below, which keeps the first file
+    # of each name.
+    sh "$(dirname "$0")/check-embed-source.sh" "$EMBED_LEDGER" "$dep_path"
     if [ -f "$dep_dest" ]; then return; fi   # already embedded (shared dep, e.g. libcrypto)
     cp "$dep_path" "$dep_dest"
     chmod u+w "$dep_dest"
@@ -163,9 +180,13 @@ done
 
 EMBEDDED_FREETDS=0
 EMBEDDED_OPENSSL=0
+# Where each file in Contents/Frameworks was copied from, for
+# scripts/check-embed-source.sh.
+EMBED_LEDGER="$(mktemp)"
 embed_deps_of "$APP/Contents/MacOS/BerryDB"
 embed_deps_of "$APP/Contents/Helpers/psql"
 embed_deps_of "$APP/Contents/Helpers/pg_restore"
+rm -f "$EMBED_LEDGER"
 
 # LGPL/attribution NOTICE for whatever got embedded above — only when it
 # actually applies to this build (a version without FreeTDS linked ships
@@ -207,6 +228,15 @@ cp deploy/third-party-notices/LICENSE-PostgreSQL.txt "$APP/Contents/Resources/LI
 # their BSD licences carry the same notice obligation.
 cp deploy/third-party-notices/LICENSE-lz4.txt "$APP/Contents/Resources/LICENSE-lz4.txt"
 cp deploy/third-party-notices/LICENSE-zstd.txt "$APP/Contents/Resources/LICENSE-zstd.txt"
+# bcrypt_pbkdf and Blowfish, compiled into the app from OpenSSH sources
+# (Packages/BerryTunnel/Sources/CBcryptPBKDF); the 3-clause BSD licence of
+# blowfish.c requires its notice in binary distributions.
+cp deploy/third-party-notices/LICENSE-OpenSSH-bcrypt.txt "$APP/Contents/Resources/LICENSE-OpenSSH-bcrypt.txt"
+# mermaid.min.js in the BerryUI resource bundle is one file holding Mermaid
+# and code from more than 70 other packages, most of them under MIT, ISC or
+# BSD licenses, which require their notices in every copy; the minified file
+# keeps only a few of them.
+cp deploy/third-party-notices/NOTICE-Mermaid.txt "$APP/Contents/Resources/NOTICE-Mermaid.txt"
 
 # Read by macOS once, when the sandboxed app first launches and its container
 # is created: it moves Application Support/BerryDB into the container, where
@@ -323,12 +353,25 @@ fi
 # With the key false, Sparkle 2.11.0 rejects a package item in the feed and its
 # installer refuses one (SUAppcastDriver.m and AppInstaller.m at that tag;
 # https://sparkle-project.org/documentation/customization/).
+# SUVerifyUpdateBeforeExtraction makes Sparkle check the download's EdDSA
+# signature before it extracts anything from it, so a tampered archive is
+# refused before its contents are unpacked. A full update whose EdDSA check
+# fails is still accepted when the DMG's Developer ID team matches the
+# installed app's, which is how the EdDSA key can be rotated; a delta never
+# is (Autoupdate/AppInstaller.m and Sparkle/SUUpdateValidator.m at 2.11.0).
+# Every DMG is signed with the EdDSA key after stapling (deploy/release.sh),
+# and every delta in the feed is too (scripts/sign-appcast.sh). It is set only beside
+# SUPublicEDKey: with no EdDSA public key, Sparkle 2.11.0 refuses to start
+# the updater when the key is set (SPUUpdater.m,
+# checkIfConfiguredProperlyAndRequireFeedURL:, at that tag).
+# scripts/test-make-app-sparkle-keys.sh checks this block.
 SPARKLE_KEYS=""
 if [ -n "$SU_PUBLIC_ED_KEY" ]; then
     SPARKLE_KEYS="    <key>SUFeedURL</key><string>${SU_FEED_URL}</string>
     <key>SUPublicEDKey</key><string>${SU_PUBLIC_ED_KEY}</string>
     <key>SUEnableInstallerLauncherService</key><true/>
-    <key>SUAllowsPackageUpdates</key><false/>"
+    <key>SUAllowsPackageUpdates</key><false/>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>"
 fi
 
 # Load local dev env if available (.env.prod as a base, .env wins for

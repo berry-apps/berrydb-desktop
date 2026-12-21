@@ -38,6 +38,7 @@
 "No connection" = "No connection";
 "Create a connection (⇧⌘N) or open a SQLite file (⌘O)" = "Create a connection (⇧⌘N) or open a SQLite file (⌘O)";
 "Connecting…" = "Connecting…";
+"Unlocking the SSH key…" = "Unlocking the SSH key…";
 "Loading…" = "Loading…";
 "%lld rows" = "%lld rows";
 "Cancelled — kept %lld received rows" = "Cancelled — kept %lld received rows";
@@ -94,6 +95,31 @@
 "Private key (optional)" = "Private key (optional)";
 "Key passphrase" = "Key passphrase";
 
+/* SSH jump hosts */
+"Private key" = "Private key";
+"Edit" = "Edit";
+"Move up" = "Move up";
+"Move down" = "Move down";
+"Jump Hosts" = "Jump Hosts";
+"Add Jump Host…" = "Add Jump Host…";
+"Add a jump host" = "Add a jump host";
+"The tunnel connects to each jump host in order, then to the SSH host." = "The tunnel connects to each jump host in order, then to the SSH host.";
+"Jump host %lld: %@, %@" = "Jump host %lld: %@, %@";
+"Move jump host %lld up" = "Move jump host %lld up";
+"Move jump host %lld down" = "Move jump host %lld down";
+"Edit jump host %lld" = "Edit jump host %lld";
+"Remove jump host %lld" = "Remove jump host %lld";
+"New Jump Host" = "New Jump Host";
+"Edit Jump Host" = "Edit Jump Host";
+"(keep saved passphrase)" = "(keep saved passphrase)";
+"Choose a private key for the jump host" = "Choose a private key for the jump host";
+"Enter the jump host's address." = "Enter the jump host's address.";
+"The jump host's address cannot contain spaces." = "The jump host's address cannot contain spaces.";
+"Enter the user name for the jump host." = "Enter the user name for the jump host.";
+"The user name cannot contain spaces." = "The user name cannot contain spaces.";
+"The port must be a number from 1 to 65535." = "The port must be a number from 1 to 65535.";
+"Enter a password or choose a private key." = "Enter a password or choose a private key.";
+
 /* SQL editor (M2) */
 "Untitled" = "Untitled";
 "New SQL Tab" = "New SQL Tab";
@@ -127,6 +153,7 @@
 "Discard" = "Discard";
 "Review & Apply…" = "Review & Apply…";
 "Read-only: table has no primary key" = "Read-only: table has no primary key";
+"“%@” is not a valid number for this column" = "“%@” is not a valid number for this column";
 "SQL Preview" = "SQL Preview";
 "Runs in a transaction — any failure rolls back" = "Runs in a transaction — any failure rolls back";
 "Apply" = "Apply";
@@ -430,6 +457,11 @@
 "Schema" = "Schema";
 "Index" = "Index";
 "Performance" = "Performance";
+"Workload not analyzed: %@" = "Workload not analyzed: %@";
+"the connection is not a saved profile" = "the connection is not a saved profile";
+"the connection is labelled production" = "the connection is labelled production";
+"EXPLAIN is not available for this connection" = "EXPLAIN is not available for this connection";
+"a transaction or session setting is open on the connection" = "a transaction or session setting is open on the connection";
 
 /* Graph Explorer */
 "Graph Explorer" = "Graph Explorer";
@@ -728,6 +760,8 @@
 "The local AI capability set is invalid." = "The local AI capability set is invalid.";
 "An AI capability is not available." = "An AI capability is not available.";
 "AI capability negotiation failed." = "AI capability negotiation failed.";
+"The AI Server is temporarily unavailable (HTTP %lld). Please try again in a moment." = "The AI Server is temporarily unavailable (HTTP %lld). Please try again in a moment.";
+"AI Server returned an unexpected status (HTTP %lld)." = "AI Server returned an unexpected status (HTTP %lld).";
 "Your response may have been received, so BerryDB will not send it again automatically." = "Your response may have been received, so BerryDB will not send it again automatically.";
 "The result may have been received, so BerryDB stopped safely instead of sending it twice." = "The result may have been received, so BerryDB stopped safely instead of sending it twice.";
 "The AI interaction could not be verified." = "The AI interaction could not be verified.";
@@ -1002,3 +1036,28 @@
 "This sign-in was issued for a different Mac. Sign in again on this Mac." = "This sign-in was issued for a different Mac. Sign in again on this Mac.";
 "Privacy Policy" = "Privacy Policy";
 "Privacy Policy:" = "Privacy Policy:";
+
+/* Outdated SSH algorithms */
+"Allow an Outdated Algorithm?" = "Allow an Outdated Algorithm?";
+"Allow & Reconnect" = "Allow & Reconnect";
+"Algorithm:" = "Algorithm:";
+"This server only offers an outdated algorithm, and allowing it weakens the connection to this server only." = "This server only offers an outdated algorithm, and allowing it weakens the connection to this server only.";
+"Outdated Algorithms" = "Outdated Algorithms";
+"Revoke" = "Revoke";
+"Revoke the outdated algorithms allowed for %@" = "Revoke the outdated algorithms allowed for %@";
+"These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again." = "These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again.";
+"Allow SHA-1 RSA Sign-In?" = "Allow SHA-1 RSA Sign-In?";
+"This server accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, and allowing them weakens the sign-in to this server only." = "This server accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, and allowing them weakens the sign-in to this server only.";
+
+/* An SSH tunnel that ended on its own */
+"SSH Connection Ended" = "SSH Connection Ended";
+"Reconnect" = "Reconnect";
+"The SSH server stopped answering keepalive messages, so the connection was closed; reconnect to continue." = "The SSH server stopped answering keepalive messages, so the connection was closed; reconnect to continue.";
+"The SSH server or the network closed the connection; reconnect to continue." = "The SSH server or the network closed the connection; reconnect to continue.";
+
+/* Asking before a reconnect or a tab close drops unsaved changes */
+"Unsaved Changes" = "Unsaved Changes";
+"Close Anyway" = "Close Anyway";
+"There are %lld tab(s) with unsaved changes. Are you sure you want to close them?" = "There are %lld tab(s) with unsaved changes. Are you sure you want to close them?";
+"Reconnect Anyway" = "Reconnect Anyway";
+"There are %lld tab(s) with unsaved changes. Reconnecting closes them and discards the changes." = "There are %lld tab(s) with unsaved changes. Reconnecting closes them and discards the changes.";

@@ -1,7 +1,7 @@
 import BerryDriverKit
 import Foundation
 
-/// The app's single SQL execution path (principle N1) — grid, editor,
+/// The app's single SQL execution path — grid, editor,
 /// designer, import, and the future AI agent all go through here, so
 /// auto-LIMIT, DangerGuard, and history only need one hook.
 public enum QueryService {
@@ -78,7 +78,7 @@ public enum QueryService {
 
     /// Pass-through stream that (1) gates dangerous statements behind the
     /// confirmer and (2) reports the outcome to the history sink. One hook
-    /// covers every SQL path in the app (N1). The inner stream is built
+    /// covers every SQL path in the app. The inner stream is built
     /// LAZILY — drivers must not start work before the user confirms.
     private static func instrumented(
         sql: String,
@@ -93,6 +93,11 @@ public enum QueryService {
  // also honor the connection's history switch, not just the
         // per-call opt-out used by background harvesters.
         let shouldRecord = recordHistory && session.recordHistory
+        // Asked after every run on the session's own connection, failed runs
+        // included, because an error can end a transaction or leave one open
+        // without a keyword saying so. A run on another connection leaves
+        // nothing on this one, so it asks nothing.
+        let stateReporter = tracksSessionState ? session.connection as? any TransactionStateReporting : nil
  // Soft data-deletion confirms: skipped when the user turned
         // them off, or when the whole run was already confirmed in one summary
  // dialog. Production rules never downgrade.
@@ -129,6 +134,12 @@ public enum QueryService {
                     ))
                 }
 
+                func recordServerTransactionState() async {
+                    guard let stateReporter else { return }
+                    let serverState = await stateReporter.serverTransactionState()
+                    SessionStateTracker.shared.recordServerTransactionState(serverState, sessionID: sessionID)
+                }
+
                 if danger != .safe, let confirmer = dangerConfirmer {
                     guard await confirmer.confirm(danger, sql: sql) else {
                         report(.cancelled)
@@ -149,6 +160,7 @@ public enum QueryService {
                     if tracksSessionState {
                         SessionStateTracker.shared.recordSucceeded(sql, sessionID: sessionID)
                     }
+                    await recordServerTransactionState()
                     continuation.finish()
                 } catch let error as DriverError {
                     if case .cancelled = error {
@@ -156,9 +168,11 @@ public enum QueryService {
                     } else {
                         report(.failed, error: error.localizedDescription)
                     }
+                    await recordServerTransactionState()
                     continuation.finish(throwing: error)
                 } catch {
                     report(.failed, error: error.localizedDescription)
+                    await recordServerTransactionState()
                     continuation.finish(throwing: error)
                 }
             }
@@ -170,10 +184,10 @@ public enum QueryService {
         }
     }
 
- // MARK: - Auto-LIMIT
+    // MARK: - Auto-LIMIT
 
     /// Add a LIMIT to a single SELECT that has none. Simple token-level check;
-    /// the tree-sitter parser in M2 will replace this detection.
+    /// it does not parse the SQL.
     static func applyAutoLimitIfNeeded(_ sql: String, dialect: any SQLDialect, limit: Int?) -> String {
         guard let limit else { return sql }
         var trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -3,7 +3,7 @@ import BerryDriverKit
 import SwiftUI
 
 /// Create-user form: username/password, host
-/// (MySQL only — `'user'@'host'`), and an optional list of initial grants
+/// (MySQL only — `` `user`@`host` ``), and an optional list of initial grants
 /// from a curated privilege picker (no
 /// per-table/per-column grants, no role membership). The generated SQL is
 /// ALWAYS shown before Create, same "preview before apply" rule as
@@ -12,6 +12,10 @@ import SwiftUI
 struct UserDesignerSheet: View {
     let driver: DriverID
     let preview: (UserDesign) -> [String]
+    /// The dialect's reason it cannot create the design, such as a password
+    /// MySQL cannot set. The preview is empty then, so the reason is shown
+    /// in the footer and Create stays disabled.
+    let rejection: (UserDesign) -> String?
     let onApply: (UserDesign) async -> String?
     let onClose: () -> Void
 
@@ -118,10 +122,10 @@ struct UserDesignerSheet: View {
 
     private var footer: some View {
         HStack {
-            if let applyError {
-                Label(applyError, systemImage: "xmark.octagon.fill")
+            if let message = applyError ?? rejection(design) {
+                Label(message, systemImage: "xmark.octagon.fill")
                     .font(.caption).foregroundStyle(.red)
-                    .lineLimit(2)
+                    .lineLimit(3)
             }
             Spacer()
             Button(L("Cancel")) { onClose() }
@@ -139,7 +143,7 @@ struct UserDesignerSheet: View {
             }
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
-            .disabled(!design.isValid || isApplying)
+            .disabled(!design.isValid || rejection(design) != nil || isApplying)
         }
         .padding(10)
     }

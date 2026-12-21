@@ -82,8 +82,8 @@ sign_app() {
   done < <(find "$app/Contents/Frameworks" -path '*/Sparkle.framework' -prune -o -type f -print 2>/dev/null)
 
   # 2. Executables in Contents/Helpers other than berrydb-mcp, which is
-  #    signed with its own entitlements below: psql, pg_restore and any tool
-  #    added later. The sandboxed app runs them as child processes, so each
+  #    signed with its own entitlements below: psql, pg_restore,
+  #    berrydb-ssh-supervisor and any tool added later. The sandboxed app runs them as child processes, so each
   #    carries the App Sandbox and the inherit entitlement and nothing else
   #    (deploy/pg-tool.entitlements).
   for item in "$app"/Contents/Helpers/*; do

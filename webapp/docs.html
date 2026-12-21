@@ -4,13 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BerryDB v1.1.0 Documentation — Native macOS Database Client &amp; MCP Server</title>
-  <meta name="description" content="Official BerryDB v1.1.0 technical manual. Install on macOS via Homebrew Cask or DMG, connect PostgreSQL, MySQL 8.4, MariaDB, SQLite, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Elasticsearch, and Qdrant over Citadel SSH tunnels, run Apple Intelligence or Cloud AI SQL Copilot, and configure Model Context Protocol (MCP) schema caching and opt-in read-only live queries for Claude Code, Codex, and Antigravity." />
-  <meta name="keywords" content="BerryDB documentation, BerryDB v1.1.0, MCP, Model Context Protocol, berrydb-mcp, Claude Code, Codex, Antigravity, PostgreSQL, MySQL 8.4, MariaDB, SQLite, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Qdrant, Elasticsearch, Citadel SSH tunnel, Apple Intelligence SQL Copilot, macOS Keychain, Swift 6 AppKit" />
+  <meta name="description" content="Official BerryDB v1.1.0 technical manual. Install on macOS via Homebrew Cask or DMG, connect PostgreSQL, MySQL 8.4, MariaDB, SQLite, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Elasticsearch, and Qdrant over SSH tunnels, run Apple Intelligence or Cloud AI SQL Copilot, and configure Model Context Protocol (MCP) schema caching and opt-in read-only live queries for Claude Code, Codex, and Antigravity." />
+  <meta name="keywords" content="BerryDB documentation, BerryDB v1.1.0, MCP, Model Context Protocol, berrydb-mcp, Claude Code, Codex, Antigravity, PostgreSQL, MySQL 8.4, MariaDB, SQLite, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Qdrant, Elasticsearch, SwiftNIO SSH tunnel, Apple Intelligence SQL Copilot, macOS Keychain, Swift 6 AppKit" />
   <meta name="author" content="Berry Apps" />
   <meta name="theme-color" content="#05070B" />
 
-  <link rel="icon" type="image/png" href="public/images/favicon.png" />
-  <link rel="apple-touch-icon" href="public/images/berrydb-logo.png" />
+  <link rel="icon" type="image/png" href="/public/images/favicon.png" />
+  <link rel="apple-touch-icon" href="/public/images/berrydb-logo.png" />
   <link rel="canonical" href="https://db.berryhub.app/docs.html" />
 
   <!-- Restore saved Light/Dark theme before first paint (matches index.html) -->
@@ -30,7 +30,7 @@
   <meta property="og:url" content="https://db.berryhub.app/docs.html" />
   <meta property="og:site_name" content="BerryHub — Native macOS Apps" />
   <meta property="og:title" content="BerryDB v1.1.0 Documentation — Architecture, Drivers &amp; MCP Guardrails" />
-  <meta property="og:description" content="Complete reference for 9 database engines, Keychain security, Citadel SSH tunnels, Apple Intelligence on-device SQL Copilot, and opt-in MCP live reads." />
+  <meta property="og:description" content="Complete reference for 9 database engines, Keychain security, SSH tunnels, Apple Intelligence on-device SQL Copilot, and opt-in MCP live reads." />
   <meta property="og:image" content="https://db.berryhub.app/public/images/og-preview.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
@@ -41,30 +41,8 @@
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:url" content="https://db.berryhub.app/docs.html" />
   <meta name="twitter:title" content="BerryDB v1.1.0 Documentation — Database Client &amp; MCP Server" />
-  <meta name="twitter:description" content="Homebrew setup, 9 database engines, Citadel SSH tunnels, Apple Intelligence SQL Copilot, and guarded Model Context Protocol live queries." />
+  <meta name="twitter:description" content="Homebrew setup, 9 database engines, SSH tunnels, Apple Intelligence SQL Copilot, and guarded Model Context Protocol live queries." />
   <meta name="twitter:image" content="https://db.berryhub.app/public/images/og-preview.png" />
-
-  <!-- Typography -->
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
-
-  <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
-            display: ['"Plus Jakarta Sans"', '-apple-system', 'sans-serif'],
-            mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
-          }
-        }
-      }
-    };
-  </script>
 
   <style>
     /* Machined Titanium & Single-Hue Optical Cobalt Design System */
@@ -228,6 +206,11 @@
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
   </style>
+  <!-- Fonts and Tailwind utilities, compiled ahead of time by
+       webapp/deploy/build-assets.mjs. Linked after the inline style so that
+       utilities win ties with it, as they did when Tailwind's in-browser
+       compiler appended its style element to the end of the head. -->
+  <link rel="stylesheet" href="/public/css/site.01d76bfdcb1cdcb0.css" />
 </head>
 <body class="antialiased selection:bg-blue-600 selection:text-white">
 
@@ -243,7 +226,7 @@
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
       <div class="flex items-center gap-3">
         <a href="index.html" class="flex items-center gap-2.5">
-          <img src="public/images/berrydb-logo.png" alt="BerryDB" class="w-9 h-9 rounded-xl object-contain" />
+          <img src="/public/images/berrydb-logo.png" alt="BerryDB" class="w-9 h-9 rounded-xl object-contain" />
           <div class="flex items-center gap-2">
             <span class="font-display font-bold text-lg tracking-tight t-primary">BerryDB</span>
             <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold badge-accent">BerryDB v1.1.0</span>
@@ -379,7 +362,7 @@
           </h1>
 
           <p class="text-base sm:text-lg t-secondary leading-relaxed max-w-3xl">
-            BerryDB is a native macOS database workbench and Model Context Protocol (<code class="font-mono text-sm t-accent">berrydb-mcp</code>) server compiled to Apple Silicon ARM64 with Swift 6 and AppKit. Rather than wrapping Chromium or a Java runtime, it uses <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">NSTableView</code> virtualized grids, macOS Keychain storage, Citadel pure-Swift SSH tunnels, Apple Intelligence or Cloud AI SQL assistance, and opt-in read-only MCP live queries across nine engines.
+            BerryDB is a native macOS database workbench and Model Context Protocol (<code class="font-mono text-sm t-accent">berrydb-mcp</code>) server compiled to Apple Silicon ARM64 with Swift 6 and AppKit. Rather than wrapping Chromium or a Java runtime, it uses <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">NSTableView</code> virtualized grids, macOS Keychain storage, SSH tunnels on Apple's SwiftNIO SSH or the macOS system ssh, Apple Intelligence or Cloud AI SQL assistance, and opt-in read-only MCP live queries across nine engines.
           </p>
 
           <div class="grid sm:grid-cols-4 gap-3">
@@ -406,7 +389,7 @@
           </div>
 
           <figure class="s-window rounded-2xl overflow-hidden">
-            <img src="public/images/Capture-1786694680.png" alt="BerryDB v1.1.0 Multi-Engine Native Workspace" class="w-full h-auto block" />
+            <img src="/public/images/Capture-1786694680.png" alt="BerryDB v1.1.0 Multi-Engine Native Workspace" class="w-full h-auto block" />
             <figcaption class="px-5 py-3 border-t b-subtle s-elevated flex flex-wrap items-center justify-between gap-2 text-xs t-muted">
               <span>Figure 1 — Native macOS three-pane workbench displaying multi-engine catalog navigation, SQL tab execution, and inline JSON inspector.</span>
               <span class="font-mono t-accent">2762×1740 Retina</span>
@@ -464,7 +447,7 @@
           </div>
 
           <figure class="s-window rounded-2xl overflow-hidden">
-            <img src="public/images/Screenshot-C676D002-6AEF-4B29-91FD-45B2D417D483.png" alt="BerryDB Command Palette Quick Jump" class="w-full h-auto block" />
+            <img src="/public/images/Screenshot-C676D002-6AEF-4B29-91FD-45B2D417D483.png" alt="BerryDB Command Palette Quick Jump" class="w-full h-auto block" />
             <figcaption class="px-5 py-3 border-t b-subtle s-elevated text-xs t-muted">
               Figure 2 — <kbd class="font-mono px-1.5 py-0.5 rounded s-recessed">⌘K</kbd> Command Palette indexing tables, recent queries, AI actions, and connection switches instantaneously.
             </figcaption>
@@ -550,7 +533,7 @@ make app    # Assemble BerryDB.app bundle + berrydb-mcp helper</code></pre>
             <li class="s-card rounded-xl p-4"><strong class="block t-primary mb-1">Atomic Staged Commits</strong>Preview exact generated <code class="font-mono">UPDATE</code>/<code class="font-mono">DELETE</code> SQL statements before pressing <kbd class="font-mono">⌘S</kbd>.</li>
           </ul>
           <figure class="s-window rounded-2xl overflow-hidden">
-            <img src="public/images/Screenshot-FDADEF7C-75A2-479E-832F-386FA3974B33.png" alt="BerryDB Streaming DataGrid with Staged Edit Diff Bar" class="w-full h-auto block" />
+            <img src="/public/images/Screenshot-FDADEF7C-75A2-479E-832F-386FA3974B33.png" alt="BerryDB Streaming DataGrid with Staged Edit Diff Bar" class="w-full h-auto block" />
             <figcaption class="px-5 py-3 border-t b-subtle s-elevated text-xs t-muted">
               Figure 3 — Virtualized DataGrid showing staged inline cell updates, explicit SQL diff preview bar, and side-panel JSON inspector.
             </figcaption>
@@ -594,7 +577,7 @@ make app    # Assemble BerryDB.app bundle + berrydb-mcp helper</code></pre>
           </div>
 
           <figure class="s-window rounded-2xl overflow-hidden">
-            <img src="public/images/Screenshot-9E1F8A3F-0E70-4F56-90AD-E3B6CC9DA071.png" alt="Apple Intelligence On-Device SQL Copilot with Read-Only Connection Badge" class="w-full h-auto block" />
+            <img src="/public/images/Screenshot-9E1F8A3F-0E70-4F56-90AD-E3B6CC9DA071.png" alt="Apple Intelligence On-Device SQL Copilot with Read-Only Connection Badge" class="w-full h-auto block" />
             <figcaption class="px-5 py-3 border-t b-subtle s-elevated text-xs t-muted">
               Figure 4 — AI SQL Copilot operating with the on-device Apple Intelligence runtime and isolated read-only execution indicator.
             </figcaption>
@@ -699,7 +682,7 @@ make app    # Assemble BerryDB.app bundle + berrydb-mcp helper</code></pre>
           </div>
 
           <figure class="s-window rounded-2xl overflow-hidden">
-            <img src="public/images/Screenshot-MCP-Agents.png" alt="BerryDB Settings AI Agents Opt-In Live Reads and HMAC Audit Log" class="w-full h-auto block" />
+            <img src="/public/images/Screenshot-MCP-Agents.png" alt="BerryDB Settings AI Agents Opt-In Live Reads and HMAC Audit Log" class="w-full h-auto block" />
             <figcaption class="px-5 py-3 border-t b-subtle s-elevated text-xs t-muted">
               Figure 5 — Settings → AI Agents panel showing per-connection Opt-In Live Reads toggles, TTL expiry (<code class="font-mono">live_read_until</code>), masked column filters, and HMAC-SHA256 Recent Activity trail.
             </figcaption>
@@ -854,21 +837,30 @@ args = ["--project", "Shop API"]</code></pre>
         <!-- 7. CONNECTION MANAGER & SSH -->
         <section id="connection-manager" class="doc-section space-y-5">
           <div class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Security &amp; Networking</div>
-          <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Connection Profiles, macOS Keychain &amp; Citadel SSH</h2>
+          <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Connection Profiles, macOS Keychain &amp; SSH Tunnels</h2>
           <p class="t-secondary leading-relaxed">
-            Connection metadata persists locally while passwords, SSH passphrases, AWS IAM secrets, and API bearer tokens reside strictly in <strong>macOS Keychain</strong>. SSH tunneling runs in-process over pure Swift using <strong>Citadel</strong> — eliminating external SSH subprocess leakage or orphaned port forwards.
+            Connection metadata persists locally while passwords, SSH passphrases, AWS IAM secrets, and API bearer tokens reside strictly in <strong>macOS Keychain</strong>. SSH tunnels run in-process on Apple's <strong>SwiftNIO SSH</strong>, which signs in with a password or an Ed25519 or ECDSA key. A route where any server signs in with an RSA key, or where a server shares no algorithm with SwiftNIO SSH, such as a server with only an RSA host key, goes through the macOS system <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">ssh</code> under a helper bundled with the app, which ends it when the app quits. BerryDB does not use your <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">ssh-agent</code> or <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">~/.ssh/config</code>. The decrypted key never leaves BerryDB: the system <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">ssh</code> asks BerryDB itself for the one signature each server needs to sign in, and BerryDB signs only for that server's pinned host key or, on a first connection, the key just accepted. The system <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">ssh</code> signs in with private keys only, so such a server needs a key, never a password. An outdated algorithm that the system <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">ssh</code> no longer offers by default, such as an <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">ssh-rsa</code> host key signature, SHA-1 key exchange, a CBC cipher or signing in with an RSA key by a SHA-1 <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">ssh-rsa</code> signature, is used only for a server that offers nothing else, and BerryDB asks before using each outdated algorithm a server needs; the SSH tab of the connection lists these servers and revokes the consent. SHA-1 sign-in, asked about as <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">ssh-rsa sign-in</code>, is a question of its own: allowing the <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">ssh-rsa</code> host key does not allow it. Only a server that accepts no SHA-2 RSA signature, such as one older than OpenSSH 7.2, needs it.
+          </p>
+          <p class="t-secondary leading-relaxed">
+            A tunnel can also pass through <strong>jump hosts</strong> before the SSH host, like OpenSSH's <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">ProxyJump</code>. Add them under <strong>Jump Hosts</strong> on the SSH tab: the tunnel connects to each in the order listed, each through the one before, then to the SSH host, and the arrow buttons reorder them. Every server signs in with its own password or private key, keeps its own pinned host key, and an error names the server it came from whenever the message identifies one. When any server on the route needs the system <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">ssh</code>, the whole route runs on it, so no server on that route can sign in with a password, and the route takes at most 15 jump hosts; the in-process engine sets no limit. An IPv6 interface zone such as <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">%en0</code> is accepted only on the first server, the one this Mac connects to directly.
+          </p>
+          <p class="t-secondary leading-relaxed">
+            An SSH server may start a new <strong>key exchange</strong> at any time after the sign-in (RFC 4253, section 9, recommends one after each gigabyte or each hour, and OpenSSH's <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">RekeyLimit</code> sets when its server does). Tunnels on both engines carry on through it, and the data in flight is neither lost nor reordered. When a tunnel ends for another reason, such as unanswered keepalives or the server closing the connection, BerryDB says why and offers to reconnect, which opens a new tunnel.
+          </p>
+          <p class="t-secondary leading-relaxed">
+            A server's host key is trusted without asking on the first connection and pinned in BerryDB's own store, not <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">~/.ssh/known_hosts</code>. If the key changes later, the connection is refused. When you connect from the workspace, BerryDB then shows an alert with the trusted and the new fingerprint and reconnects only if you choose <strong>Trust New Key &amp; Reconnect</strong>; on a route through the system <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">ssh</code> it can offer this only when the output of <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">ssh</code> identifies the server and its new key. Test Connection and MCP reads show only the error text. When a server has sent nothing for 15 seconds, BerryDB checks that it is still there, and three unanswered checks in a row end the SSH connection. Private keys are read in OpenSSH or PEM (PKCS#1, SEC1, PKCS#8) format; certificates and hardware security keys (FIDO) are not supported. The key passphrase is entered on the SSH tab and saved in the Keychain; a protected key without one fails to connect with an error that says so.
           </p>
           <div class="grid md:grid-cols-2 gap-5">
             <figure class="s-window rounded-2xl overflow-hidden">
-              <img src="public/images/Screenshot-F9B778A3-D0F0-4ECB-8935-5B7511BB6991.png" alt="PostgreSQL Connection Profile Sheet with Environment Color Badge and TLS Options" class="w-full h-auto block" />
+              <img src="/public/images/Screenshot-F9B778A3-D0F0-4ECB-8935-5B7511BB6991.png" alt="PostgreSQL Connection Profile Sheet with Environment Color Badge and TLS Options" class="w-full h-auto block" />
               <figcaption class="px-4 py-3 border-t b-subtle s-elevated text-xs t-muted">
                 Figure 6 — Unified connection configuration dialog supporting TLS mode verification and environment badges.
               </figcaption>
             </figure>
             <figure class="s-window rounded-2xl overflow-hidden">
-              <img src="public/images/Screenshot-CAE594E6-3EAE-4CB7-87FF-EA2A34FF278E.png" alt="Citadel Pure-Swift SSH Tunnel Configuration Sheet" class="w-full h-auto block" />
+              <img src="/public/images/Screenshot-CAE594E6-3EAE-4CB7-87FF-EA2A34FF278E.png" alt="SSH Tunnel Configuration Sheet" class="w-full h-auto block" />
               <figcaption class="px-4 py-3 border-t b-subtle s-elevated text-xs t-muted">
-                Figure 7 — Citadel SSH tunnel sheet supporting password authentication, Ed25519/RSA private key files, and Keychain passphrase prompts.
+                Figure 7 — SSH tunnel sheet supporting password authentication, Ed25519, ECDSA and RSA private keys (OpenSSH or PEM, passphrase-protected or not), with the key passphrase saved in macOS Keychain.
               </figcaption>
             </figure>
           </div>
@@ -885,13 +877,13 @@ args = ["--project", "Shop API"]</code></pre>
           </p>
           <div class="grid md:grid-cols-2 gap-5">
             <figure class="s-window rounded-2xl overflow-hidden">
-              <img src="public/images/Screenshot-C07EBF19-E582-4E57-AC61-7B020C5921B5.png" alt="Schema Columns Constraints and Indexes Inspector" class="w-full h-auto block" />
+              <img src="/public/images/Screenshot-C07EBF19-E582-4E57-AC61-7B020C5921B5.png" alt="Schema Columns Constraints and Indexes Inspector" class="w-full h-auto block" />
               <figcaption class="px-4 py-3 border-t b-subtle s-elevated text-xs t-muted">
                 Figure 8 — Structured columns, B-tree / GIN index definitions, and DDL preview panel.
               </figcaption>
             </figure>
             <figure class="s-window rounded-2xl overflow-hidden">
-              <img src="public/images/Screenshot-08DA90A1-82AD-4990-A954-11FD562D07D6.png" alt="Interactive Entity Relationship Graph and Blast Radius Trace" class="w-full h-auto block" />
+              <img src="/public/images/Screenshot-08DA90A1-82AD-4990-A954-11FD562D07D6.png" alt="Interactive Entity Relationship Graph and Blast Radius Trace" class="w-full h-auto block" />
               <figcaption class="px-4 py-3 border-t b-subtle s-elevated text-xs t-muted">
                 Figure 9 — Visual ER Graph highlighting downstream foreign-key blast radius dependencies.
               </figcaption>
@@ -909,7 +901,7 @@ args = ["--project", "Shop API"]</code></pre>
             Press <kbd class="font-mono text-xs px-1.5 py-0.5 rounded s-recessed">⇧⌘E</kbd> on PostgreSQL or MySQL/MariaDB statements to render an interactive execution plan tree highlighting sequential scans, hash join spills, buffer hits, and relative wall-clock cost percentages.
           </p>
           <figure class="s-window rounded-2xl overflow-hidden">
-            <img src="public/images/Screenshot-47E670EA-CE85-45EA-A846-4B55A9AA58CD.png" alt="BerryDB Visual EXPLAIN ANALYZE Execution Tree" class="w-full h-auto block" />
+            <img src="/public/images/Screenshot-47E670EA-CE85-45EA-A846-4B55A9AA58CD.png" alt="BerryDB Visual EXPLAIN ANALYZE Execution Tree" class="w-full h-auto block" />
             <figcaption class="px-5 py-3 border-t b-subtle s-elevated text-xs t-muted">
               Figure 10 — Visual execution plan tree surfacing cost weights, buffer statistics, and index-scan timings per operator node.
             </figcaption>
@@ -926,7 +918,7 @@ args = ["--project", "Shop API"]</code></pre>
             Built directly on <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">valkey-swift</code>, the inspector traverses prefixed namespaces (<code class="font-mono">session:*</code>, <code class="font-mono">queue:*</code>), displays live TTL countdowns and memory estimates, and edits strings, hashes, lists, sets, and sorted sets natively.
           </p>
           <figure class="s-window rounded-2xl overflow-hidden">
-            <img src="public/images/Screenshot-35D4A78D-6AA1-4483-9815-EBE8AB262A26.png" alt="Redis and Valkey Key-Space Inspector" class="w-full h-auto block" />
+            <img src="/public/images/Screenshot-35D4A78D-6AA1-4483-9815-EBE8AB262A26.png" alt="Redis and Valkey Key-Space Inspector" class="w-full h-auto block" />
             <figcaption class="px-5 py-3 border-t b-subtle s-elevated text-xs t-muted">
               Figure 11 — Key-space prefix grouping, TTL controls, and formatted JSON value inspector for Redis and Valkey clusters.
             </figcaption>
@@ -943,7 +935,7 @@ args = ["--project", "Shop API"]</code></pre>
             Import structured CSV files with header auto-mapping, delimiter configuration, null-string rules, and live row preview, or stream query outputs cleanly into CSV, JSON, and reproducible SQL <code class="font-mono text-xs">INSERT</code> scripts.
           </p>
           <figure class="s-window rounded-2xl overflow-hidden">
-            <img src="public/images/Screenshot-150574A9-3368-4F2A-9B08-2717518D840B.png" alt="BerryDB CSV Import and Export Preview Wizard" class="w-full h-auto block" />
+            <img src="/public/images/Screenshot-150574A9-3368-4F2A-9B08-2717518D840B.png" alt="BerryDB CSV Import and Export Preview Wizard" class="w-full h-auto block" />
             <figcaption class="px-5 py-3 border-t b-subtle s-elevated text-xs t-muted">
               Figure 12 — Batch Import &amp; Export Wizard validating delimiter parsing and column mappings with live CSV preview rows.
             </figcaption>
@@ -960,7 +952,7 @@ args = ["--project", "Shop API"]</code></pre>
             Search executed statements by connection profile, execution duration, or row count, inspect execution outcomes, and reopen historical queries directly inside a fresh editor tab.
           </p>
           <figure class="s-window rounded-2xl overflow-hidden">
-            <img src="public/images/Screenshot-566C26C5-CC0E-4B6B-B400-A397634FC76E.png" alt="BerryDB Query History and Statement Replay Log" class="w-full h-auto block" />
+            <img src="/public/images/Screenshot-566C26C5-CC0E-4B6B-B400-A397634FC76E.png" alt="BerryDB Query History and Statement Replay Log" class="w-full h-auto block" />
             <figcaption class="px-5 py-3 border-t b-subtle s-elevated text-xs t-muted">
               Figure 13 — Filterable local Query History recording execution latency, row counts, status pills, and one-click tab replay.
             </figcaption>
@@ -984,7 +976,7 @@ args = ["--project", "Shop API"]</code></pre>
                   <tr>
                     <th class="py-3 px-4">Engine</th>
                     <th class="py-3 px-4">Underlying Driver / Transport</th>
-                    <th class="py-3 px-4">Citadel SSH Tunnel</th>
+                    <th class="py-3 px-4">SSH Tunnel</th>
                     <th class="py-3 px-4">Verified Test Target</th>
                   </tr>
                 </thead>
@@ -1047,6 +1039,10 @@ args = ["--project", "Shop API"]</code></pre>
               </table>
             </div>
           </div>
+
+          <p class="text-xs t-muted">
+            Microsoft SQL Server connections require SQL Server 2012 or later.
+          </p>
 
           <p class="text-xs t-muted">
             Analytical engines such as DuckDB and ClickHouse are tracked on the open-source roadmap via dedicated C-ABI / HTTP driver packages.
@@ -1151,7 +1147,7 @@ args = ["--project", "Shop API"]</code></pre>
   <footer class="relative z-10 border-t b-subtle s-card py-10 mt-8">
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs t-muted">
       <div class="flex items-center gap-3">
-        <img src="public/images/berrydb-logo.png" alt="BerryDB" class="w-7 h-7 rounded-lg object-contain" />
+        <img src="/public/images/berrydb-logo.png" alt="BerryDB" class="w-7 h-7 rounded-lg object-contain" />
         <div>
           <span class="font-semibold t-primary">BerryDB</span>
           <span class="mx-2">·</span>

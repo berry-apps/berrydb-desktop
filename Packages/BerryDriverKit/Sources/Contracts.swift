@@ -17,7 +17,7 @@ public protocol DriverConnection: Actor {
     nonisolated var id: UUID { get }
 
     /// ALWAYS returns a stream — even for DDL/UPDATE (stream has only `.complete`).
-    /// The single SQL execution path (principle N1). `nonisolated` because it only
+    /// The single SQL execution path. `nonisolated` because it only
     /// creates and returns the stream; the real work runs in a Task on the actor.
     nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error>
 
@@ -100,6 +100,30 @@ extension ReadOnlyExecuting {
         }
         return executeReadOnly(sql, timeout: timeout)
     }
+}
+
+/// Whether the server holds a transaction open on a connection, as the
+/// server itself reports it rather than as the statements' keywords suggest.
+public enum ServerTransactionState: Sendable, Equatable {
+    /// No transaction is open.
+    case none
+    /// A transaction is open.
+    case open
+    /// The connection cannot tell, so whatever the caller has read from the
+    /// statements stands.
+    case unknown
+}
+
+/// A connection that can say whether a transaction is open on its server
+/// session. A statement can end a transaction its text does not name, as
+/// SQLite does when an error rolls the whole transaction back, so reading
+/// keywords alone can report a transaction that is gone, or miss one a
+/// failed script left open. Found with `as? any TransactionStateReporting`,
+/// like `StatementBoundingConnection`.
+public protocol TransactionStateReporting: DriverConnection {
+    /// The state after the last statement this connection finished. Asking
+    /// must not wait for a statement that is still running.
+    func serverTransactionState() async -> ServerTransactionState
 }
 
 /// The catalog reads of one harvest pass or statistics refresh, which a

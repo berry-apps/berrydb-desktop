@@ -576,9 +576,8 @@ public final class AIPanelController {
     public private(set) var aiSession: AISession?
     private var executor: QueryToolExecutor?
 
- /// Local chat history + sqlite-vec RAG (Q17,
- /// Independent connection from `WorkspaceViewModel`'s own `BerryStore`
-    /// (same pattern that already uses — GRDB/SQLite is fine with multiple
+    /// Local chat history and sqlite-vec RAG, on a connection independent of
+    /// `WorkspaceViewModel`'s own `BerryStore` (GRDB/SQLite is fine with multiple
     /// connections to the same store.sqlite). Falls back to an in-memory store
     /// if `store.sqlite` can't be opened, so a rare disk error degrades to
     /// "chat doesn't persist" instead of the whole AI panel breaking.
@@ -1368,7 +1367,7 @@ public final class AIPanelController {
                 return value?.isEmpty == false ? value : nil
             }
         )
- // search_conversation (Q17) runs entirely local now — no gateway
+        // search_conversation runs entirely local now — no gateway
         // interception needed, just another client-executed tool like graph_query.
         routes["search_conversation"] = SearchConversationToolExecutor(
             store: store, transport: transport, currentThreadID: { [weak self] in self?.aiSession?.currentThreadID }

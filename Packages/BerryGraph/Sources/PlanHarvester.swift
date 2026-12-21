@@ -2,25 +2,54 @@ import BerryCore
 import BerryDriverKit
 import Foundation
 
+/// What one harvest produced, and why it stopped sending probes if it did.
+public struct PlanHarvestResult: Sendable {
+    public let insights: [Insight]
+    /// Set when the policy refused a probe, before the first one or part way
+    /// through; the insights then cover only the statements probed before.
+    public let skipped: ProbeSkipReason?
+
+    public init(insights: [Insight], skipped: ProbeSkipReason?) {
+        self.insights = insights
+        self.skipped = skipped
+    }
+}
+
 /// Harvests execution plans for the recent workload
 /// For each distinct recent SELECT it runs plain `EXPLAIN` — which
 /// estimates the plan WITHOUT executing the query, so no user rows are read
-/// (Q6) — parses the plan, and feeds the Query Analyzer.
+/// — parses the plan, and feeds the Query Analyzer.
 ///
 /// Best-effort: statements that fail to plan (stale schema, dialect quirks) are
-/// skipped. EXPLAIN goes through the single SQL path (N1) but opts out of query
+/// skipped. EXPLAIN goes through the single SQL path but opts out of query
 /// history so plan probes never masquerade as user queries.
 public enum PlanHarvester {
     /// Analyze up to `limit` distinct recent SELECTs from the workload.
+    ///
+    /// `shouldProbe` is asked before every probe, not once, because the user
+    /// can open a transaction on the same connection while the harvest runs.
+    /// A session whose driver has no EXPLAIN sends nothing, whatever
+    /// `shouldProbe` answers.
     public static func analyze(
-        statements: [String], session: Session, limit: Int = 30
-    ) async -> [Insight] {
+        statements: [String], session: Session, limit: Int = 30,
+        shouldProbe: @Sendable () async -> ProbeDecision
+    ) async -> PlanHarvestResult {
+        let candidates = candidates(statements, limit: limit)
+        guard !candidates.isEmpty else { return PlanHarvestResult(insights: [], skipped: nil) }
+        guard session.capabilities.explain else {
+            return PlanHarvestResult(insights: [], skipped: .planUnsupported)
+        }
         var analyzed: [AnalyzedQuery] = []
-        for sql in candidates(statements, limit: limit) {
+        var skipped: ProbeSkipReason?
+        for sql in candidates {
+            if case let .skip(reason) = await shouldProbe() {
+                skipped = reason
+                break
+            }
             guard let plan = await explain(sql, session: session) else { continue }
             analyzed.append(AnalyzedQuery(sql: sql, plan: plan))
         }
-        return QueryPlanAnalyzer.analyze(analyzed)
+        return PlanHarvestResult(insights: QueryPlanAnalyzer.analyze(analyzed), skipped: skipped)
     }
 
     // MARK: - Candidate selection
@@ -63,7 +92,7 @@ public enum PlanHarvester {
         return QueryPlanParser.parse(rows: rows, dialect: session.config.driver)
     }
 
-    /// Runs a plan probe through the single SQL path (N1) with NO auto-LIMIT
+    /// Runs a plan probe through the single SQL path with NO auto-LIMIT
     /// (it would corrupt the EXPLAIN) and NO history recording. Best-effort —
     /// any error yields no rows and the statement is skipped.
     private static func rows(of sql: String, _ session: Session) async -> [[String: String]] {

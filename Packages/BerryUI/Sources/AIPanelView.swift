@@ -1065,23 +1065,42 @@ struct AIPanelView: View {
         .padding(.bottom, BerryTheme.Space.sm)
     }
 
-    private func errorBar(_ error: String) -> some View {
-        let displayError = switch error {
+    /// The text shown for `error`, a session error that is either a sentence
+    /// or one of the codes BerryAI hands over for translation. `bundle`
+    /// holds the translations; tests pass a single language's.
+    static func displayError(for error: String, bundle: Bundle = berryModuleBundle) -> String {
+        if let status = AISession.serverUnavailableStatus(in: error) {
+            return String(
+                localized: "The AI Server is temporarily unavailable (HTTP \(status)). Please try again in a moment.",
+                bundle: bundle
+            )
+        }
+        if let status = AISession.unexpectedStatus(in: error) {
+            return String(localized: "AI Server returned an unexpected status (HTTP \(status)).", bundle: bundle)
+        }
+        return switch error {
         case "agent_step_limit":
-            L("The assistant reached its tool-step limit. Try a more specific request.")
+            String(localized: "The assistant reached its tool-step limit. Try a more specific request.", bundle: bundle)
         case "invalid_interaction_contract":
-            L("The AI interaction could not be verified.")
+            String(localized: "The AI interaction could not be verified.", bundle: bundle)
         case "insufficient_credit":
-            L("Your AI credit balance is empty.")
+            String(localized: "Your AI credit balance is empty.", bundle: bundle)
         case "quota_exceeded":
-            L("AI token quota exhausted for this billing period.")
+            String(localized: "AI token quota exhausted for this billing period.", bundle: bundle)
         case "trial_reactivation_required":
-            L("Your trial predates email-based usage tracking. Sign out and start a new trial to keep using AI.")
+            String(
+                localized: "Your trial predates email-based usage tracking. Sign out and start a new trial to keep using AI.",
+                bundle: bundle
+            )
         case AISession.signInRequiredCode:
-            L("Confirm your email with a sign-in code to use AI on this Mac.")
+            String(localized: "Confirm your email with a sign-in code to use AI on this Mac.", bundle: bundle)
         default:
             error
         }
+    }
+
+    private func errorBar(_ error: String) -> some View {
+        let displayError = Self.displayError(for: error)
         return HStack(spacing: 8) {
             Label(displayError, systemImage: "xmark.octagon.fill")
                 .font(.caption).foregroundStyle(.red)

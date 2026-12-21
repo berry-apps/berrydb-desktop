@@ -38,6 +38,7 @@
 "No connection" = "Chưa có kết nối";
 "Create a connection (⇧⌘N) or open a SQLite file (⌘O)" = "Tạo kết nối mới (⇧⌘N) hoặc mở file SQLite (⌘O)";
 "Connecting…" = "Đang kết nối…";
+"Unlocking the SSH key…" = "Đang mở khóa SSH…";
 "Loading…" = "Đang tải…";
 "%lld rows" = "%lld dòng";
 "Cancelled — kept %lld received rows" = "Đã hủy — giữ %lld dòng đã nhận";
@@ -94,6 +95,31 @@
 "Private key (optional)" = "Private key (tùy chọn)";
 "Key passphrase" = "Passphrase của key";
 
+/* SSH jump hosts */
+"Private key" = "Private key";
+"Edit" = "Sửa";
+"Move up" = "Chuyển lên";
+"Move down" = "Chuyển xuống";
+"Jump Hosts" = "Jump host";
+"Add Jump Host…" = "Thêm jump host…";
+"Add a jump host" = "Thêm một jump host";
+"The tunnel connects to each jump host in order, then to the SSH host." = "Tunnel kết nối lần lượt qua từng jump host, rồi tới SSH host.";
+"Jump host %lld: %@, %@" = "Jump host %lld: %@, %@";
+"Move jump host %lld up" = "Chuyển jump host %lld lên";
+"Move jump host %lld down" = "Chuyển jump host %lld xuống";
+"Edit jump host %lld" = "Sửa jump host %lld";
+"Remove jump host %lld" = "Xóa jump host %lld";
+"New Jump Host" = "Jump host mới";
+"Edit Jump Host" = "Sửa jump host";
+"(keep saved passphrase)" = "(giữ passphrase đã lưu)";
+"Choose a private key for the jump host" = "Chọn private key cho jump host";
+"Enter the jump host's address." = "Nhập địa chỉ của jump host.";
+"The jump host's address cannot contain spaces." = "Địa chỉ của jump host không được chứa khoảng trắng.";
+"Enter the user name for the jump host." = "Nhập tên người dùng cho jump host.";
+"The user name cannot contain spaces." = "Tên người dùng không được chứa khoảng trắng.";
+"The port must be a number from 1 to 65535." = "Port phải là số từ 1 đến 65535.";
+"Enter a password or choose a private key." = "Nhập mật khẩu hoặc chọn private key.";
+
 /* SQL editor (M2) */
 "Untitled" = "Chưa đặt tên";
 "New SQL Tab" = "Tab SQL mới";
@@ -127,6 +153,7 @@
 "Discard" = "Hủy thay đổi";
 "Review & Apply…" = "Xem SQL & Áp dụng…";
 "Read-only: table has no primary key" = "Chỉ đọc: bảng không có primary key";
+"“%@” is not a valid number for this column" = "“%@” không phải là số hợp lệ cho cột này";
 "SQL Preview" = "Xem trước SQL";
 "Runs in a transaction — any failure rolls back" = "Chạy trong transaction — lỗi là rollback toàn bộ";
 "Apply" = "Áp dụng";
@@ -430,6 +457,11 @@
 "Schema" = "Schema";
 "Index" = "Index";
 "Performance" = "Hiệu năng";
+"Workload not analyzed: %@" = "Chưa phân tích các truy vấn gần đây: %@";
+"the connection is not a saved profile" = "kết nối không phải là hồ sơ đã lưu";
+"the connection is labelled production" = "kết nối được gắn nhãn production";
+"EXPLAIN is not available for this connection" = "kết nối này không hỗ trợ EXPLAIN";
+"a transaction or session setting is open on the connection" = "kết nối đang có transaction hoặc thiết lập phiên chưa đóng";
 
 /* Graph Explorer */
 "Graph Explorer" = "Bản đồ quan hệ";
@@ -728,6 +760,8 @@
 "The local AI capability set is invalid." = "Bộ capability AI cục bộ không hợp lệ.";
 "An AI capability is not available." = "Một capability AI hiện không khả dụng.";
 "AI capability negotiation failed." = "Không thể thương lượng capability AI.";
+"The AI Server is temporarily unavailable (HTTP %lld). Please try again in a moment." = "Máy chủ AI tạm thời không khả dụng (HTTP %lld). Hãy thử lại sau giây lát.";
+"AI Server returned an unexpected status (HTTP %lld)." = "Máy chủ AI trả về trạng thái không mong đợi (HTTP %lld).";
 "Your response may have been received, so BerryDB will not send it again automatically." = "Phản hồi của bạn có thể đã được nhận, vì vậy BerryDB sẽ không tự động gửi lại.";
 "The result may have been received, so BerryDB stopped safely instead of sending it twice." = "Kết quả có thể đã được nhận, vì vậy BerryDB đã dừng an toàn thay vì gửi hai lần.";
 "The AI interaction could not be verified." = "Không thể xác minh yêu cầu tương tác của AI.";
@@ -1002,3 +1036,28 @@
 "This sign-in was issued for a different Mac. Sign in again on this Mac." = "Thông tin đăng nhập này được cấp cho một máy Mac khác. Hãy đăng nhập lại trên máy Mac này.";
 "Privacy Policy" = "Chính sách quyền riêng tư";
 "Privacy Policy:" = "Chính sách quyền riêng tư:";
+
+/* Outdated SSH algorithms */
+"Allow an Outdated Algorithm?" = "Cho phép thuật toán lỗi thời?";
+"Allow & Reconnect" = "Cho phép & Kết nối lại";
+"Algorithm:" = "Thuật toán:";
+"This server only offers an outdated algorithm, and allowing it weakens the connection to this server only." = "Server này chỉ hỗ trợ một thuật toán đã lỗi thời, và cho phép thuật toán này sẽ làm kết nối tới riêng server này kém an toàn hơn.";
+"Outdated Algorithms" = "Thuật toán lỗi thời";
+"Revoke" = "Thu hồi";
+"Revoke the outdated algorithms allowed for %@" = "Thu hồi các thuật toán lỗi thời đã cho phép với %@";
+"These servers only offer outdated algorithms. Revoking stops their use; the next connection asks again." = "Các server này chỉ hỗ trợ thuật toán đã lỗi thời. Thu hồi sẽ ngừng dùng chúng; lần kết nối sau sẽ hỏi lại.";
+"Allow SHA-1 RSA Sign-In?" = "Cho phép đăng nhập bằng chữ ký RSA SHA-1?";
+"This server accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, and allowing them weakens the sign-in to this server only." = "Server này chỉ chấp nhận chữ ký RSA SHA-1 (ssh-rsa), vốn đã lỗi thời, và cho phép chữ ký này sẽ làm việc đăng nhập vào riêng server này kém an toàn hơn.";
+
+/* An SSH tunnel that ended on its own */
+"SSH Connection Ended" = "Kết nối SSH đã kết thúc";
+"Reconnect" = "Kết nối lại";
+"The SSH server stopped answering keepalive messages, so the connection was closed; reconnect to continue." = "Máy chủ SSH đã ngừng trả lời các tin nhắn keepalive nên kết nối đã bị đóng; hãy kết nối lại để tiếp tục.";
+"The SSH server or the network closed the connection; reconnect to continue." = "Máy chủ SSH hoặc mạng đã đóng kết nối; hãy kết nối lại để tiếp tục.";
+
+/* Asking before a reconnect or a tab close drops unsaved changes */
+"Unsaved Changes" = "Thay đổi chưa lưu";
+"Close Anyway" = "Vẫn đóng";
+"There are %lld tab(s) with unsaved changes. Are you sure you want to close them?" = "Có %lld tab có thay đổi chưa lưu. Đóng các tab này?";
+"Reconnect Anyway" = "Vẫn kết nối lại";
+"There are %lld tab(s) with unsaved changes. Reconnecting closes them and discards the changes." = "Có %lld tab có thay đổi chưa lưu. Kết nối lại sẽ đóng các tab này và bỏ các thay đổi.";

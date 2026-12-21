@@ -3,9 +3,9 @@ import BerryAI
 import BerryLicense
 import SwiftUI
 
-/// License management sheet (M5): shows the current entitlement, activates a
+/// License management sheet: shows the current entitlement, activates a
 /// key, starts a trial, and lists server-driven plans. Wired to
-/// `LicenseManager`; all verification is offline (N4).
+/// `LicenseManager`; all verification is offline.
 struct LicenseView: View {
     @Bindable var license: LicenseManager
     @ObservedObject var purchases: AppStorePurchases

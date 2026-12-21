@@ -2,9 +2,10 @@ import BerryDriverKit
 import Foundation
 
 /// The four `AttributeValue` scalars `PartiQLDialect.literal(_:)` can render
-/// for a ChangeSet edit. A literal outside this set (`X'…'` binary, `inf`)
-/// has no faithful native encoding here, so translation returns nil and the
-/// original PartiQL error reaches the user instead of a guess.
+/// for a ChangeSet edit. A literal outside this set (`X'…'` binary, a bare
+/// word such as `inf`) has no faithful native encoding here, so translation
+/// returns nil and the original PartiQL error reaches the user instead of a
+/// guess.
 enum DynamoDBScalar: Equatable, Sendable {
     case string(String)
     /// Verbatim text — DynamoDB `N` is arbitrary precision, never round-tripped through `Double`.
@@ -93,34 +94,40 @@ enum PartiQLNativeTranslation {
 /// Minimal lexer over the text `PartiQLDialect` renders: `"identifiers"` and
 /// `'strings'` (both with doubled-quote escaping), the punctuation `( ) , =`,
 /// and bare words (keywords, numbers, `*`, and anything unexpected).
+///
+/// It reads by Unicode scalar, so it finds every quote the dialect doubles
+/// (`SQLQuoting`). A quote followed by a combining mark is one `Character`,
+/// which does not equal the quote, so a lexer over `Character` would end
+/// the string `'x''` U+0301 `'` at its doubled quote, and would not see the
+/// opening quote of `'` U+0301 `x'` at all.
 private struct PartiQLTokens {
     private enum Token: Equatable {
         case identifier(String)
         case string(String)
         case word(String)
-        case punct(Character)
+        case punct(Unicode.Scalar)
     }
 
-    private static let punctuation: Set<Character> = ["(", ")", ",", "="]
+    private static let punctuation: Set<Unicode.Scalar> = ["(", ")", ",", "="]
 
     private var tokens: [Token] = []
     private var position = 0
 
     /// nil on an unterminated quote.
     init?(_ sql: String) {
-        let chars = Array(sql)
+        let scalars = Array(sql.unicodeScalars)
         var i = 0
-        while i < chars.count {
-            let c = chars[i]
-            if c.isWhitespace {
+        while i < scalars.count {
+            let c = scalars[i]
+            if c.properties.isWhitespace {
                 i += 1
             } else if c == "\"" || c == "'" {
-                var text = ""
+                var text = String.UnicodeScalarView()
                 var closed = false
                 i += 1
-                while i < chars.count {
-                    if chars[i] == c {
-                        if i + 1 < chars.count, chars[i + 1] == c {
+                while i < scalars.count {
+                    if scalars[i] == c {
+                        if i + 1 < scalars.count, scalars[i + 1] == c {
                             text.append(c)
                             i += 2
                             continue
@@ -129,29 +136,29 @@ private struct PartiQLTokens {
                         i += 1
                         break
                     }
-                    text.append(chars[i])
+                    text.append(scalars[i])
                     i += 1
                 }
                 guard closed else { return nil }
-                tokens.append(c == "\"" ? .identifier(text) : .string(text))
+                tokens.append(c == "\"" ? .identifier(String(text)) : .string(String(text)))
             } else if Self.punctuation.contains(c) {
                 tokens.append(.punct(c))
                 i += 1
             } else {
-                var word = ""
-                while i < chars.count, !chars[i].isWhitespace, !Self.punctuation.contains(chars[i]),
-                      chars[i] != "\"", chars[i] != "'" {
-                    word.append(chars[i])
+                var word = String.UnicodeScalarView()
+                while i < scalars.count, !scalars[i].properties.isWhitespace, !Self.punctuation.contains(scalars[i]),
+                      scalars[i] != "\"", scalars[i] != "'" {
+                    word.append(scalars[i])
                     i += 1
                 }
-                tokens.append(.word(word))
+                tokens.append(.word(String(word)))
             }
         }
     }
 
     var isAtEnd: Bool { position == tokens.count }
 
-    mutating func punct(_ c: Character) -> Bool { take(.punct(c)) }
+    mutating func punct(_ c: Unicode.Scalar) -> Bool { take(.punct(c)) }
 
     mutating func word(_ w: String) -> Bool { take(.word(w)) }
 

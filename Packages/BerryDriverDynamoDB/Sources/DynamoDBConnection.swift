@@ -49,7 +49,8 @@ public actor DynamoDBConnection: DriverConnection {
     private var keySchemas: [String: DynamoDBKeySchema] = [:]
 
     /// Page-size hint for `ExecuteStatement`'s request-level `Limit` field —
-    /// also bounds each `.rows` batch to N3's 500–1000 range. Verified
+    /// also bounds each `.rows` batch to the 500–1000 rows per batch that
+    /// `ResultEvent.rows` specifies. Verified
     /// against dynamodb-local: a page's `Items` count can never exceed this,
     /// since DynamoDB stops evaluating once it hits `Limit`.
     static let batchSize = 1000

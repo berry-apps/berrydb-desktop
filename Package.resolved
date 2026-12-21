@@ -1,23 +1,6 @@
 {
-  "originHash" : "1c1fb8a7e20b85724b0c757d44f7905313744fe603b03a0e06ae1110a837c9ad",
+  "originHash" : "1ff4a2806c351953a3cf72a07c70f14f8c9f1cca1571485eb15060a6ddd0d4b1",
   "pins" : [
-    {
-      "identity" : "bigint",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/attaswift/BigInt.git",
-      "state" : {
-        "revision" : "e07e00fa1fd435143a2dcf8b7eec9a7710b2fdfe",
-        "version" : "5.7.0"
-      }
-    },
-    {
-      "identity" : "citadel",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/quangtaned/Citadel.git",
-      "state" : {
-        "revision" : "aef7eebf90860a6abca4580c31e85b88ab9ce832"
-      }
-    },
     {
       "identity" : "eventsource",
       "kind" : "remoteSourceControl",
@@ -39,9 +22,10 @@
     {
       "identity" : "mysql-nio",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/quangtaned/mysql-nio.git",
+      "location" : "https://github.com/vapor/mysql-nio.git",
       "state" : {
-        "revision" : "83334f57047109cd185c5daf4dd6685cc078dd69"
+        "revision" : "ebd173639b3dd0483166b2f5011f234f4fd00314",
+        "version" : "1.10.0"
       }
     },
     {
@@ -164,10 +148,9 @@
     {
       "identity" : "swift-nio-ssh",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/Wellz26/swift-nio-ssh.git",
+      "location" : "https://github.com/quangtaned/swift-nio-ssh.git",
       "state" : {
-        "revision" : "053c2aaa300c8c5bca0f3ed39b2eacfa6de07615",
-        "version" : "0.3.8"
+        "revision" : "4466f6e7717a8bd5e48b09bced52fa62d84220cd"
       }
     },
     {

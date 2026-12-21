@@ -13,10 +13,10 @@ import Foundation
 /// never answers do not pile up connection attempts.
 ///
 /// Such an open need not return at all: a PostgreSQL connection opened
-/// with PostgresNIO over a Citadel SSH tunnel, to a listener that accepts
-/// the connection and never answers, had not returned 40 seconds after it
-/// was cancelled (checked against the linuxserver openssh-server bastion of
-/// the test containers). So the
+/// with PostgresNIO over an SSH tunnel, to a listener that accepts the
+/// connection and never answers, had not returned 40 seconds after it was
+/// cancelled (checked against the linuxserver openssh-server bastion of the
+/// test containers, when the tunnel ran on the Citadel SSH client). So the
 /// connection is held back until that open returns or for `holdBack`,
 /// whichever comes first; one read may then try it again while the others
 /// are refused, and once a read of it opens (`opened`) it is no longer held

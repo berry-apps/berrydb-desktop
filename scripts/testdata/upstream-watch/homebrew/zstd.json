@@ -1,0 +1,17 @@
+{
+ "name": "zstd",
+ "versions": {
+  "stable": "1.6.0",
+  "head": "HEAD",
+  "bottle": true
+ },
+ "revision": 0,
+ "dependencies": [
+  "lz4",
+  "xz"
+ ],
+ "deprecated": false,
+ "disabled": false,
+ "deprecation_reason": null,
+ "disable_reason": null
+}

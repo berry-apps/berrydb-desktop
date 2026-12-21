@@ -262,6 +262,15 @@ struct EditorTabView: View {
                     }
                     .help(Text(verbatim: "ROLLBACK"))
                 }
+                if let failure = transaction.lastError {
+                    // A refused COMMIT can find the transaction already
+                    // ended on the server, which removes the badge above as
+                    // a commit would; the failure stays in view here.
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                        .help(Text(verbatim: failure))
+                        .accessibilityLabel(Text(verbatim: failure))
+                }
                 Toggle(L("Auto-commit"), isOn: Binding(
                     get: { transaction.autoCommit },
                     set: { newValue in
@@ -550,7 +559,7 @@ struct EditorTabView: View {
                     showsProductionBadge: isProduction,
                     pendingCount: result.editing.pendingCount,
                     isApplying: result.editing.isApplying,
-                    applyError: result.editing.applyError,
+                    applyError: result.editing.editError ?? result.editing.applyError,
                     readOnlyReason: result.editing.readOnlyReason,
                     canEdit: result.editing.canEdit,
                     onDiscard: { result.editing.discard() },

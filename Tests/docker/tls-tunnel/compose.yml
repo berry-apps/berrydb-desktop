@@ -19,10 +19,11 @@
 # loaded together (see ../compose.yml), which is why the bastion is
 # `tls-bastion`, not `sshd`.
 # A service whose image declares a VOLUME mounts a tmpfs at that path, so
-# `down` leaves no anonymous volume behind.
+# `down` leaves no anonymous volume behind. Images are pinned as tag@digest,
+# resolved on 2026-12-18, for the reason given in ../compose.yml.
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     environment:
       POSTGRES_USER: berry
       POSTGRES_PASSWORD: berrypass
@@ -52,7 +53,7 @@ services:
         aliases: [postgres-alias]
 
   mysql:
-    image: mysql:8.4
+    image: mysql:8.4.13@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
     environment:
       MYSQL_ROOT_PASSWORD: berrypass
       MYSQL_DATABASE: berrydb_test
@@ -74,7 +75,7 @@ services:
         aliases: [mysql-alias]
 
   valkey:
-    image: valkey/valkey:8
+    image: valkey/valkey:8@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd
     volumes:
       - ${BERRYDB_TLS_CERTS:?set BERRYDB_TLS_CERTS}:/certs:ro
     command:
@@ -101,15 +102,28 @@ services:
         aliases: [valkey-alias]
 
   tls-bastion:
-    image: lscr.io/linuxserver/openssh-server:latest
+    # Set up as `sshd` of ../compose.yml, whose comment says why: the shared
+    # entrypoint enables TCP forwarding, and the healthcheck waits for sshd's
+    # greeting. A relative path in this file resolves against the directory
+    # of ../compose.yml, the first file of the project (verified with
+    # `docker compose config`, Compose v5.5.0), so `./ssh-keys` is
+    # Tests/docker/ssh-keys.
+    image: lscr.io/linuxserver/openssh-server:latest@sha256:8cdd15198d23b44b2d5f2c229927f02f02a4cdce2e11cb430d0ef406160fb210
     ports: ["127.0.0.1:27341:2222"]
     environment:
       PASSWORD_ACCESS: "true"
       USER_NAME: berry
       USER_PASSWORD: berrypass
-      DOCKER_MODS: linuxserver/mods:openssh-server-ssh-tunnel
+    entrypoint: ["sh", "/fixtures/provision.sh", "password"]
+    volumes:
+      - ./ssh-keys:/fixtures:ro
     tmpfs:
       - /config
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/2222 && head -c 7 <&3 | grep -qx SSH-2.0"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     networks:
       - tls-net
 

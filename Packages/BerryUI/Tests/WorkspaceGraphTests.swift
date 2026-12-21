@@ -80,7 +80,7 @@ struct WorkspaceGraphTests {
         try await vm.refreshObjects()
         await vm.harvestGraphNow()
 
-        let insights = await vm.analyzeInsights()
+        let insights = await vm.analyzeInsights().insights
         #expect(insights.contains { $0.id == "schema.missing_pk.logs" })
         #expect(insights.contains { $0.id == "schema.all_nullable.logs" })
 
@@ -93,7 +93,7 @@ struct WorkspaceGraphTests {
 
     @Test func analyzeInsightsEmptyWithoutHarvest() async throws {
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
-        let empty = await vm.analyzeInsights()
+        let empty = await vm.analyzeInsights().insights
         #expect(empty.isEmpty)
     }
 
@@ -148,12 +148,12 @@ struct WorkspaceGraphTests {
         try await vm.refreshObjects()
         await vm.harvestGraphNow()
 
-        let before = await vm.analyzeInsights()
+        let before = await vm.analyzeInsights().insights
         #expect(before.contains { $0.id == "schema.missing_pk.logs" })
 
         vm.recordInsightDismissed("schema.missing_pk.logs")
 
-        let after = await vm.analyzeInsights()
+        let after = await vm.analyzeInsights().insights
         #expect(!after.contains { $0.id == "schema.missing_pk.logs" })
         // A different, non-dismissed insight on the same table still shows.
         #expect(after.contains { $0.id == "schema.all_nullable.logs" })
@@ -272,6 +272,150 @@ struct WorkspaceGraphTests {
 
         let planJSON = try #require(comparison.later.planJSON)
         #expect(planJSON.contains("\"text\""))
+
+        vm.disconnect()
+    }
+
+    // MARK: Plan probes and the session they run on
+
+    /// Runs `sql` through `QueryService`, the path that tells
+    /// `SessionStateTracker` a transaction was opened or closed; `exec`
+    /// bypasses it.
+    private func runTracked(_ sql: String, on session: Session) async throws {
+        for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {}
+    }
+
+    /// A harvested table without a primary key, which the offline analyzers
+    /// report, and a recent SELECT on it that only a plan probe reports as a
+    /// full scan. The statement is written to this view model's own store:
+    /// `QueryService.historySink` is process-wide and replaced by every view
+    /// model other suites create.
+    private func workspaceWithLogsWorkload(
+        _ profile: ConnectionProfile
+    ) async throws -> (WorkspaceViewModel, Session) {
+        let (vm, session) = try await connectedWorkspace(profile)
+        try await exec("CREATE TABLE logs (msg TEXT, note TEXT)", on: session)
+        try await vm.refreshObjects()
+        await vm.harvestGraphNow()
+        StoreHistorySink(store: try #require(vm.store)).record(ExecutedStatement(
+            profileID: profile.id, sql: "SELECT * FROM logs WHERE msg = 'a'", startedAt: Date(),
+            duration: .milliseconds(1), status: .success, rowCount: 0, errorMessage: nil
+        ))
+        return (vm, session)
+    }
+
+    /// A time at which a digest is due whatever the refresh at connect
+    /// stored in the background, which runs with the real clock.
+    private func dueLater() -> Date { Date().addingTimeInterval(21 * 3600) }
+
+    private func isSame(_ stored: Date?, as expected: Date) -> Bool {
+        stored.map { abs($0.timeIntervalSince(expected)) < 1 } ?? false
+    }
+
+    @Test func analyzeInsightsKeepsOfflineInsightsWhenProbesSkipped() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, session) = try await workspaceWithLogsWorkload(profile)
+
+        try await runTracked("BEGIN", on: session)
+        let inside = await vm.analyzeInsights()
+        #expect(inside.workloadSkipped == .sessionHoldsHiddenState)
+        #expect(inside.insights.contains { $0.id == "schema.missing_pk.logs" })
+        #expect(!inside.insights.contains { $0.id == "query.full_scan.logs" })
+
+        try await runTracked("COMMIT", on: session)
+        let after = await vm.analyzeInsights()
+        #expect(after.workloadSkipped == nil)
+        #expect(after.insights.contains { $0.id == "query.full_scan.logs" })
+
+        vm.disconnect()
+    }
+
+    @Test func dailyReviewSendsNoProbeInsideOpenTransaction() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, session) = try await workspaceWithLogsWorkload(profile)
+        let store = try #require(vm.store)
+        let due = dueLater()
+
+        try await runTracked("BEGIN", on: session)
+        await vm.maybeGenerateDailyReview(now: due)
+        // A digest stored now would hold back the full one for 20 hours.
+        #expect(!isSame(try store.latestDailyReview(profileID: profile.id)?.generatedAt, as: due))
+
+        try await runTracked("COMMIT", on: session)
+        await vm.maybeGenerateDailyReview(now: due)
+        let record = try #require(try store.latestDailyReview(profileID: profile.id))
+        #expect(isSame(record.generatedAt, as: due))
+        let summary = try #require(DailyReviewBuilder.decode(record.summaryJSON))
+        #expect(summary.workloadSkipped == nil)
+
+        vm.disconnect()
+    }
+
+    @Test func dailyReviewSendsNoProbeOnProductionProfile() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, _) = try await workspaceWithLogsWorkload(profile)
+        let store = try #require(vm.store)
+        // The same profile, relabelled: production profiles are never
+        // harvested, so the graph comes from before the label changed.
+        var production = profile
+        production.envColor = "production"
+        await vm.connect(profile: production)
+        #expect(vm.session?.isProduction == true)
+        let due = dueLater()
+
+        await vm.maybeGenerateDailyReview(now: due)
+
+        let record = try #require(try store.latestDailyReview(profileID: profile.id))
+        #expect(isSame(record.generatedAt, as: due))
+        let summary = try #require(DailyReviewBuilder.decode(record.summaryJSON))
+        #expect(summary.workloadSkipped == .production)
+        #expect(summary.criticalCount + summary.warningCount + summary.infoCount > 0)
+        let report = await vm.analyzeInsights()
+        #expect(report.workloadSkipped == .production)
+        #expect(report.insights.contains { $0.id == "schema.missing_pk.logs" })
+        #expect(!report.insights.contains { $0.id == "query.full_scan.logs" })
+
+        vm.disconnect()
+    }
+
+    @Test func probeDecisionSkipsWhileTheToolbarHoldsATransaction() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, session) = try await connectedWorkspace(profile)
+        #expect(vm.probeDecision(for: session) == .run)
+
+        #expect(await vm.transaction.begin(session: session))
+        // The toolbar's BEGIN also reaches the tracker. Forgetting it leaves
+        // the toolbar's own flag as the only signal, as after a BEGIN the
+        // tracker did not see, so the skip below comes from that flag.
+        SessionStateTracker.shared.forget(sessionID: session.id)
+        #expect(vm.probeDecision(for: session) == .skip(.sessionHoldsHiddenState))
+        #expect(await vm.transaction.commit(session: session))
+        #expect(vm.probeDecision(for: session) == .run)
+
+        // A session the workspace no longer shows is never probed.
+        let other = Session(
+            id: UUID(), profileID: profile.id, isProduction: false, config: session.config,
+            connection: session.connection, capabilities: session.capabilities, dialect: session.dialect,
+            driverDisplayName: session.driverDisplayName, tunnel: nil, recordHistory: false
+        )
+        #expect(vm.probeDecision(for: other) == .skip(.sessionHoldsHiddenState))
+
+        vm.disconnect()
+    }
+
+    /// The workspace's session reporting no EXPLAIN: same id, so the check
+    /// that the workspace still shows it passes and the capability decides.
+    @Test func probeDecisionSkipsWithoutExplainCapability() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, session) = try await connectedWorkspace(profile)
+        #expect(vm.probeDecision(for: session) == .run)
+
+        let withoutExplain = Session(
+            id: session.id, profileID: profile.id, isProduction: false, config: session.config,
+            connection: session.connection, capabilities: Capabilities(explain: false), dialect: session.dialect,
+            driverDisplayName: session.driverDisplayName, tunnel: nil, recordHistory: false
+        )
+        #expect(vm.probeDecision(for: withoutExplain) == .skip(.planUnsupported))
 
         vm.disconnect()
     }

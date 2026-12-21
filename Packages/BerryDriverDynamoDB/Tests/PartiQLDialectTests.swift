@@ -13,6 +13,17 @@ struct PartiQLDialectTests {
         #expect(dialect.quoteIdentifier("a\"b") == "\"a\"\"b\"")
     }
 
+    /// A quote followed by a combining mark is one `Character`, which does
+    /// not equal the quote; the quote is still doubled in a name and in a
+    /// string. Compared as UTF-8 bytes, since `String` equality treats
+    /// canonically equivalent spellings as equal.
+    @Test func quoteBeforeACombiningMarkIsDoubled() {
+        #expect(Array(dialect.quoteIdentifier("a\"\u{0301}b").utf8) == Array("\"a\"\"\u{0301}b\"".utf8))
+        #expect(Array(dialect.literal(.text("x'\u{0301}")).utf8) == Array("'x''\u{0301}'".utf8))
+        #expect(Array(dialect.quoteIdentifier("\u{0301}a").utf8) == Array("\"\u{0301}a\"".utf8))
+        #expect(Array(dialect.literal(.text("\u{0301}a")).utf8) == Array("'\u{0301}a'".utf8))
+    }
+
     /// Verified against dynamodb-local: `SELECT * FROM "T" LIMIT 10` fails
     /// with `ValidationException: Unsupported clause: LIMIT` — PartiQL SELECT
     /// has no LIMIT clause in its grammar at all, so this MUST be a no-op,

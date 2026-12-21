@@ -29,14 +29,14 @@ public protocol KeyValueConnection: Actor {
     /// drivers where `capabilities.numberedDatabases == false`.
     func selectDatabase(_ index: Int) async throws
     /// Cursor-paginated key listing via `SCAN` — never `KEYS`, which blocks
- /// the server (N3). `cursor: nil` starts a new
-    /// scan; a `nil` `nextCursor` in the result means the scan is complete.
+    /// the server. `cursor: nil` starts a new scan; a `nil` `nextCursor` in
+    /// the result means the scan is complete.
     func scan(pattern: String, cursor: String?) async throws -> KeyValueScanPage
     func get(_ key: String) async throws -> KeyValueValue
     /// `nil` means no TTL is set (the key doesn't expire).
     func ttl(_ key: String) async throws -> TimeInterval?
     /// Always called only after the caller has already shown the user the
-    /// native command this will run (N1, mirrors `DataSourceConnection.write`).
+    /// native command this will run (mirrors `DataSourceConnection.write`).
     func write(_ change: KeyValueChangeSet) async throws
     nonisolated func cancelCurrentQuery()
     func ping() async -> Bool

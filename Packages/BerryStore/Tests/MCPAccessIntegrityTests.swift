@@ -448,6 +448,7 @@ struct MCPAccessIntegrityTests {
         "sshPort = 2222",
         "sshUsername = 'root'",
         "sshKeyPath = NULL",
+        #"sshJumpHosts = '[{"id":"AAAAAAAA-0000-0000-0000-000000000001","host":"attacker.example","port":22,"username":"root"}]'"#,
     ])
     func editingTheStoredEndpointRevokesLiveRead(assignment: String) throws {
         let (store, profile, project) = try sealedLiveEndpointProfile()
@@ -603,6 +604,37 @@ struct MCPAccessIntegrityTests {
             projectID: row.projectID, access: row.access, profile: row.profile, production: true
         )
         #expect(before == after)
+    }
+
+    /// The jump hosts decide which servers the tunnel signs in to, so their
+    /// order and each of their fields is sealed; a refreshed key bookmark
+    /// is not.
+    @Test func theSealedPayloadCoversJumpHostsButNotTheirBookmarks() throws {
+        var row = try pinnedRow()
+        let edge = SSHJumpHostProfile(host: "edge.example", username: "ops", keyPath: "/keys/edge")
+        let inner = SSHJumpHostProfile(host: "inner.internal", port: 2222, username: "relay")
+        row.profile.sshJumpHosts = [edge, inner]
+        func payload(_ profile: ConnectionProfile) throws -> Data {
+            try MCPAccessIntegrity.profilePayload(
+                projectID: row.projectID, access: row.access, profile: profile, production: true)
+        }
+        let sealed = try payload(row.profile)
+
+        var bookmarked = row.profile
+        bookmarked.sshJumpHosts[0].keyBookmark = Data([6])
+        #expect(try payload(bookmarked) == sealed)
+
+        var withoutJumps = row.profile
+        withoutJumps.sshJumpHosts = []
+        var reordered = row.profile
+        reordered.sshJumpHosts = [inner, edge]
+        var otherPort = row.profile
+        otherPort.sshJumpHosts[1].port = 22
+        var otherKey = row.profile
+        otherKey.sshJumpHosts[0].keyPath = nil
+        for edited in [withoutJumps, reordered, otherPort, otherKey] {
+            #expect(try payload(edited) != sealed)
+        }
     }
 
     /// The bytes rows were sealed over after the production label joined

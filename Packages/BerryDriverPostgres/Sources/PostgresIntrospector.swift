@@ -28,7 +28,7 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
 
     public func objects(in database: String?) async throws -> [SchemaObject] {
         let filter = database.map { schema in
-            "AND n.nspname = '\(schema.replacingOccurrences(of: "'", with: "''"))'"
+            "AND n.nspname = \(dialect.stringLiteral(schema))"
         } ?? "AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')"
 
         let relRows = try await connection.queryAll(
@@ -98,9 +98,9 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
         // reserved-word table (e.g. "User") wouldn't resolve — double-quote both
         // parts inside the literal so the exact name is used. The whole thing is
         // a single-quoted SQL literal, so single quotes are still escaped.
-        let qualified = "'" + escaped(
-            quotedIdentifier(ref.database ?? "public") + "." + quotedIdentifier(ref.name)
-        ) + "'"
+        let qualified = dialect.stringLiteral(
+            dialect.quoteIdentifier(ref.database ?? "public") + "." + dialect.quoteIdentifier(ref.name)
+        )
 
         let columnRows = try await connection.queryAll(
             """
@@ -191,9 +191,9 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
     /// real "0 rows counted yet" state, distinct from "no stats row exists at
     /// all" (a table with zero rows ever inserted), so it's surfaced as-is.
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
-        let qualified = "'" + escaped(
-            quotedIdentifier(ref.database ?? "public") + "." + quotedIdentifier(ref.name)
-        ) + "'"
+        let qualified = dialect.stringLiteral(
+            dialect.quoteIdentifier(ref.database ?? "public") + "." + dialect.quoteIdentifier(ref.name)
+        )
         let rows = try await connection.queryAll(
             """
             SELECT
@@ -216,9 +216,9 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
         switch object.kind {
         case .view:
             let rows = try await connection.queryAll(
-                "SELECT pg_get_viewdef('" + escaped(
-                    quotedIdentifier(schema) + "." + quotedIdentifier(object.name)
-                ) + "'::regclass, true)"
+                "SELECT pg_get_viewdef(" + dialect.stringLiteral(
+                    dialect.quoteIdentifier(schema) + "." + dialect.quoteIdentifier(object.name)
+                ) + "::regclass, true)"
             )
             if case .text(let def)? = rows.first?.first {
                 return "CREATE VIEW \(dialect.quoteIdentifier(schema)).\(dialect.quoteIdentifier(object.name)) AS\n\(def)"
@@ -231,10 +231,10 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                 SELECT pg_get_functiondef(p.oid)
                 FROM pg_proc p
                 JOIN pg_namespace n ON n.oid = p.pronamespace
-                WHERE n.nspname = '\(escaped(schema))'
+                WHERE n.nspname = \(dialect.stringLiteral(schema))
                   AND (
-                    (p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')') = '\(escaped(object.name))'
-                    OR p.proname = '\(escaped(object.name))'
+                    (p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')') = \(dialect.stringLiteral(object.name))
+                    OR p.proname = \(dialect.stringLiteral(object.name))
                   )
                   AND p.prokind IN ('f', 'p')
                 ORDER BY p.oid
@@ -255,8 +255,8 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                 JOIN pg_class c ON c.oid = t.tgrelid
                 JOIN pg_namespace n ON n.oid = c.relnamespace
                 WHERE NOT t.tgisinternal
-                  AND t.tgname = '\(escaped(object.name))'
-                  AND n.nspname = '\(escaped(schema))'
+                  AND t.tgname = \(dialect.stringLiteral(object.name))
+                  AND n.nspname = \(dialect.stringLiteral(schema))
                 """
             )
             let defs = rows.compactMap { row -> String? in
@@ -413,7 +413,7 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
         guard !refs.isEmpty else { return [] }
         func resolved(_ ref: TableRef) -> TableRef { TableRef(database: ref.database ?? "public", name: ref.name) }
 
-        let pairs = Set(refs.map(resolved)).map { "('\(escaped($0.database ?? ""))', '\(escaped($0.name))')" }
+        let pairs = Set(refs.map(resolved)).map { "(\(dialect.stringLiteral($0.database ?? "")), \(dialect.stringLiteral($0.name)))" }
         let oidRows = try await connection.queryAll(
             """
             SELECT n.nspname, c.relname, c.oid::bigint
@@ -509,17 +509,7 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                 """
         case .schemas(let names):
             guard !names.isEmpty else { return "FALSE" }
-            return "\(column) IN (" + names.map { "'\(escaped($0))'" }.joined(separator: ", ") + ")"
+            return "\(column) IN (" + names.map { dialect.stringLiteral($0) }.joined(separator: ", ") + ")"
         }
-    }
-
-    private func escaped(_ identifier: String) -> String {
-        identifier.replacingOccurrences(of: "'", with: "''")
-    }
-
-    /// Double-quote an identifier (doubling any embedded quote) so PascalCase /
-    /// reserved-word names survive regclass resolution.
-    private func quotedIdentifier(_ identifier: String) -> String {
-        "\"" + identifier.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 }

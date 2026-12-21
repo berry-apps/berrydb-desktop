@@ -26,6 +26,7 @@ let package = Package(
     products: [
         .executable(name: "BerryApp", targets: ["BerryApp"]),
         .executable(name: "berrydb-mcp", targets: ["BerryDBMCP"]),
+        .executable(name: "berrydb-ssh-supervisor", targets: ["BerrySSHSupervisor"]),
         .library(name: "BerryDriverKit", targets: ["BerryDriverKit"]),
         .library(name: "BerryDataSourceKit", targets: ["BerryDataSourceKit"]),
         .library(name: "BerryCore", targets: ["BerryCore"]),
@@ -40,19 +41,15 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
         .package(url: "https://github.com/vapor/postgres-nio.git", from: "1.21.0"),
-        // Forked from vapor/mysql-nio at tag 1.9.1 (7fa8530) with one
-        // change: `MySQLConnection.connect` takes `requireTLS`, and with it
-        // set the handshake fails with `MySQLError.secureConnectionRequired`
-        // before any packet is written when the server's greeting lacks
-        // CLIENT_SSL. Release 1.9.1 answers such a greeting with a plaintext
-        // login, and the pull request that added an option to require TLS
-        // was closed unmerged (https://github.com/vapor/mysql-nio/pull/134).
-        // Return to vapor/mysql-nio once a release can require TLS before
-        // the login.
-        .package(url: "https://github.com/quangtaned/mysql-nio.git", revision: "83334f57047109cd185c5daf4dd6685cc078dd69"),
- // Redis/Valkey driver (KV-*). RediStack (the design
-        // doc's original pick) is deprecated by the Swift Server Workgroup in
-        // favor of this: https://forums.swift.org/t/deprecating-redistack-
+        // 1.10.0 is the first release whose `MySQLConnection.connect` takes
+        // `enforceTLS`: with it set, a server greeting that lacks CLIENT_SSL
+        // fails the handshake with `MySQLError.secureConnectionRequired`
+        // before the login is written
+        // (https://github.com/vapor/mysql-nio/pull/140). Earlier releases
+        // answer such a greeting with a plaintext login.
+        .package(url: "https://github.com/vapor/mysql-nio.git", from: "1.10.0"),
+        // Redis/Valkey driver. RediStack (the original pick) is deprecated by
+        // the Swift Server Workgroup in favor of this: https://forums.swift.org/t/deprecating-redistack-
         // transitioning-to-valkey-swift/86172. Valkey is the Linux Foundation's
         // wire-compatible fork of Redis (post relicensing); valkey-swift is 1.0,
         // Swift 6 native, and connects to real Redis servers too (compatible up
@@ -64,27 +61,30 @@ let package = Package(
         // BerryDriverTestKit can run a TLS stub server for their tests.
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
         .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.30.0"),
-        // Forked from orlandos-nl/Citadel at ae8562f (the tip when forked)
-        // with upstream PR #135 (RFC 8332 rsa-sha2-256/512) cherry-picked on
-        // top, because OpenSSH 8.8+ servers reject Citadel's SHA-1-only
-        // `ssh-rsa` by default. Re-point at upstream once that PR merges and
-        // a release including it ships.
-        //
-        // This revision resolves its SSH transport, Wellz26/swift-nio-ssh,
-        // in "0.3.4" ..< "0.4.0". The swift-nio-ssh entry below raises that
-        // floor to 0.3.8, the first release in the range with the fix for
-        // GHSA-998x-vgvp-xwpc (CVE-2026-43798):
-        // an out-of-bounds stack write through an oversized ECDSA signature,
-        // which a malicious or intercepting server can send before its host
-        // key is verified
-        // (https://github.com/apple/swift-nio-ssh/security/advisories/GHSA-998x-vgvp-xwpc,
-        // backported in https://github.com/Wellz26/swift-nio-ssh/releases/tag/0.3.8).
-        // Do not widen that range to 0.4.x: the fork's 0.4.0 tag is older
-        // than 0.3.8 and still carries the vulnerable code.
-        .package(url: "https://github.com/quangtaned/Citadel.git", revision: "aef7eebf90860a6abca4580c31e85b88ab9ce832"),
-        // Same URL as Citadel's own requirement, so both name one package and
-        // no resolution can select a release without that fix.
-        .package(url: "https://github.com/Wellz26/swift-nio-ssh.git", "0.3.8" ..< "0.4.0"),
+        // Already in the graph through the SSH transport; named here for two
+        // products. `_CryptoExtras` has the ChaCha20 keystream that reads
+        // private keys encrypted with chacha20-poly1305@openssh.com, and the
+        // RSA keys the ssh-agent of BerryTunnel signs and checks signatures
+        // with. `Crypto` has the Ed25519 and ECDSA keys that BerryTunnel and
+        // the test SSH server sign with.
+        // `Insecure.ChaCha20CTR` first shipped in 2.5.0; the floor follows
+        // the 3.x line the SSH transport already resolves.
+        .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0" ..< "5.0.0"),
+        // The SSH transport of the in-process engine, from a fork in the
+        // project owner's account: apple/swift-nio-ssh 0.15.5 plus upstream
+        // pull requests #253 (channel writes and window adjustments held
+        // back during a key exchange instead of dropped), #267 (a CHANNEL_EOF
+        // after the server's), #277 (channelInactive passed on) and #278
+        // (queued writes failed when a channel closes), none merged yet;
+        // THIRD-PARTY-NOTICES.md links each. 0.15.5 includes the fix for
+        // GHSA-998x-vgvp-xwpc, first released in 0.14.1
+        // (https://github.com/apple/swift-nio-ssh/security/advisories/GHSA-998x-vgvp-xwpc).
+        // Switch back to apple/swift-nio-ssh once a release includes #253,
+        // #267, #277 and #278.
+        .package(
+            url: "https://github.com/quangtaned/swift-nio-ssh.git",
+            revision: "4466f6e7717a8bd5e48b09bced52fa62d84220cd"
+        ),
         // Sparkle auto-update — present in every ordinary build
         // (`swift build`/`swift test`/`swift run`), so `canImport(Sparkle)` in
         // AppUpdater.swift is true there, not only in a packaged release.
@@ -229,15 +229,14 @@ let package = Package(
             path: "Packages/BerryDriverDynamoDB/Sources"
         ),
 
- // MARK: SQL Server driver (V2⚠️) — the one
-        // deliberate exception to this app's pure-Swift/no-FFI rule (Q8): TDS
+        // MARK: SQL Server driver
+        // The one deliberate exception to this app's pure-Swift/no-FFI rule: TDS
         // has no REST/JSON surface to reuse the way DynamoDB/Qdrant do, and no
         // production-viable pure-Swift TDS implementation exists yet (both
         // candidates found in research are alpha-stage, evaluated and
- // rejected). Bridges to
-        // FreeTDS's DB-Library C API (`-lsybdb`), LGPL, must stay dynamically
- // linked (NOTICE requirement). Homebrew's
-        // freetds formula ships no pkg-config file, hence the explicit
+        // rejected). Bridges to FreeTDS's DB-Library C API (`-lsybdb`), which
+        // is LGPL and must stay dynamically linked (NOTICE requirement).
+        // Homebrew's freetds formula ships no pkg-config file, hence the explicit
         // include/library search paths instead of `pkgConfig:`.
         .systemLibrary(name: "CFreeTDS", path: "Packages/BerryDriverSQLServer/Sources/CFreeTDS"),
         .target(
@@ -261,9 +260,9 @@ let package = Package(
             ]
         ),
 
- // MARK: Redis/Valkey driver (KV-*) — implements
-        // KeyValueDriver (BerryKeyValueKit), the third contract family, on top
-        // of valkey-swift. @available(macOS 15, *) throughout (see
+        // MARK: Redis/Valkey driver
+        // Implements KeyValueDriver (BerryKeyValueKit), the third contract
+        // family, on top of valkey-swift. @available(macOS 15, *) throughout (see
         // RedisDriver.swift's doc comment).
         .target(
             name: "BerryDriverRedis",
@@ -295,17 +294,66 @@ let package = Package(
             path: "Packages/BerryDriverBootstrap/Sources"
         ),
 
- // MARK: SSH tunnel — local forwarder over Citadel
+        // MARK: SSH tunnel — local forwarder over SwiftNIO SSH or the system ssh
         .target(
             name: "BerryTunnel",
             dependencies: [
                 "BerryAppGroup",
                 "BerryDriverKit",
-                .product(name: "Citadel", package: "Citadel"),
-                // KnownHosts and SSHTunnel import NIOSSH directly.
+                "BerrySSHSupervisorCore",
+                "CBcryptPBKDF",
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOConcurrencyHelpers", package: "swift-nio"),
                 .product(name: "NIOSSH", package: "swift-nio-ssh"),
+                .product(name: "Crypto", package: "swift-crypto"),
+                .product(name: "_CryptoExtras", package: "swift-crypto"),
             ],
-            path: "Packages/BerryTunnel/Sources"
+            path: "Packages/BerryTunnel/Sources",
+            exclude: ["CBcryptPBKDF"],
+            // libbsm: `audit_token_to_pid`, for the peer check of the
+            // ssh-agent socket the system SSH engine serves.
+            linkerSettings: [.linkedLibrary("bsm")]
+        ),
+
+        // MARK: ssh supervisor — runs /usr/bin/ssh for the system SSH engine
+        // The helper the app starts for each tunnel on the system engine:
+        // it binds the agent sockets the app serves, runs ssh, answers
+        // ssh's host key question as its askpass program, and ends ssh
+        // when the app goes away. It runs in the app's sandbox (the inherit
+        // entitlement), so it links nothing but the system libraries and
+        // this core, which BerryTunnel shares for the parts both sides of
+        // the pipe between them must agree on.
+        .target(
+            name: "BerrySSHSupervisorCore",
+            path: "Packages/BerrySSHSupervisor/Sources/BerrySSHSupervisorCore"
+        ),
+        .executableTarget(
+            name: "BerrySSHSupervisor",
+            dependencies: ["BerrySSHSupervisorCore"],
+            path: "Packages/BerrySSHSupervisor/Sources/BerrySSHSupervisor"
+        ),
+
+        // MARK: sandbox gate — a test tool, never packaged
+        // Opens a tunnel from inside the App Sandbox so scripts/sandbox-gate.sh
+        // can check the signed, sandboxed system ssh engine: see
+        // Tests/sandbox-gate/README.md. A target of this package, not a
+        // package of its own, so it resolves the same pins and CI compiles it;
+        // scripts/make_app.sh copies only the executables it names.
+        .executableTarget(
+            name: "BerryDBSandboxGate",
+            dependencies: ["BerryTunnel", "BerryDriverKit"],
+            path: "Tests/sandbox-gate/Sources"
+        ),
+
+        // MARK: bcrypt_pbkdf (vendored C from OpenSSH 10.6p2)
+        // The key derivation function of passphrase-protected OpenSSH
+        // private keys. Provenance, file hashes and licences:
+        // Packages/BerryTunnel/Sources/CBcryptPBKDF/README.md.
+        .target(
+            name: "CBcryptPBKDF",
+            path: "Packages/BerryTunnel/Sources/CBcryptPBKDF",
+            exclude: ["README.md"]
         ),
 
         // MARK: Business logic — no UI, no concrete drivers
@@ -315,11 +363,11 @@ let package = Package(
             path: "Packages/BerryCore/Sources"
         ),
 
-        // MARK: sqlite-vec (vendored C amalgamation, v0.1.9) — statically linked
- // vector-search SQLite extension for local chat-message RAG
- // architecture). SQLITE_CORE links it directly against the
+        // MARK: sqlite-vec (vendored C amalgamation, v0.1.9)
+        // Statically linked vector-search SQLite extension for local
+        // chat-message RAG. SQLITE_CORE links it directly against the
         // system libsqlite3 symbols instead of the loadable-extension API, so
- // it can be registered once via sqlite3_auto_extension without
+        // it can be registered once via sqlite3_auto_extension without
         // shipping/loading a separate .dylib.
         .target(
             name: "CSQLiteVec",
@@ -328,7 +376,7 @@ let package = Package(
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
 
- // MARK: Local persistence — profiles/history/prefs
+        // MARK: Local persistence — profiles/history/prefs
         .target(
             name: "BerryStore",
             dependencies: [
@@ -341,7 +389,7 @@ let package = Package(
             exclude: ["CSQLiteVec"]
         ),
 
- // MARK: Licensing & commercialization client
+        // MARK: Licensing & commercialization client
         // Offline Ed25519 verification + activation/trial/pricing against
         // berrydb-backend. No driver/UI dependencies.
         .target(
@@ -351,24 +399,23 @@ let package = Package(
             swiftSettings: appStoreSettings
         ),
 
- // MARK: Database Intelligence graph — in-memory
-        // DSG + pure-Swift algorithms. Depends only on the driver contracts for
-        // schema types; no module depends on BerryGraph (removing V1.5 leaves
-        // 1.0 intact). Store persistence + harvesters land in later chunks.
+        // MARK: Database Intelligence graph
+        // In-memory schema graph, pure-Swift algorithms over it, and the
+        // harvesters that fill it. Depends on the driver contracts for schema
+        // types, on BerryStore, which persists the graph, and on BerryCore.
         .target(
             name: "BerryGraph",
             dependencies: ["BerryDriverKit", "BerryStore", "BerryCore"],
             path: "Packages/BerryGraph/Sources"
         ),
 
- // MARK: AI agent client — SSE consumer + tool
-        // executor. Tools run through BerryCore (QueryService/SchemaCatalog);
-        // Bearer token comes from BerryLicense. BerryGraph backs the local
- // graph_query tool. BerryStore: local chat history + sqlite-vec
- // RAG (Q17) — already reachable
-        // transitively via BerryGraph, this just makes the edge direct since
-        // AISession/search_conversation use it directly. No module depends on
-        // BerryAI.
+        // MARK: AI agent client
+        // SSE consumer + tool executor. Tools run through BerryCore
+        // (QueryService/SchemaCatalog); the Bearer token comes from
+        // BerryLicense. BerryGraph backs the local graph_query tool.
+        // BerryStore holds the local chat history and the sqlite-vec RAG
+        // index. It is already reachable through BerryGraph; the direct edge
+        // is there because AISession and search_conversation use it directly.
         .target(
             name: "BerryAI",
             dependencies: ["BerryCore", "BerryDriverKit", "BerryLicense", "BerryGraph", "BerryStore"],
@@ -377,7 +424,7 @@ let package = Package(
         ),
 
         // MARK: UI (SwiftUI + AppKit) — never imports drivers directly.
- // BerryGraph backs harvest-on-refresh + the graph_query tool.
+        // BerryGraph backs harvest-on-refresh + the graph_query tool.
         .target(
             name: "BerryUI",
             // BerryDataSourceKit: the Mongo/Qdrant sidebar/tab/grid path
@@ -402,6 +449,9 @@ let package = Package(
                 "BerryDataSourceKit", "BerryKeyValueKit", "BerryTunnel", "BerryMCP", "BerryAppGroup",
             ],
             path: "Packages/BerryUI/Sources",
+            // The provenance record of the vendored mermaid.min.js is read by
+            // tests from the source tree and has no use inside the app.
+            exclude: ["Resources/mermaid-version.txt"],
             resources: [.process("Resources")],
             swiftSettings: appStoreSettings
         ),
@@ -512,8 +562,12 @@ let package = Package(
                 "BerryDriverKit",
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOConcurrencyHelpers", package: "swift-nio"),
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
                 .product(name: "NIOTLS", package: "swift-nio"),
+                // LoopbackSSHServer, the in-process SSH server of the tunnel tests.
+                .product(name: "NIOSSH", package: "swift-nio-ssh"),
+                .product(name: "Crypto", package: "swift-crypto"),
             ],
             path: "Packages/BerryDriverTestKit/Sources"
         ),
@@ -618,13 +672,29 @@ let package = Package(
             path: "Packages/BerryDriverMongo/Tests"
         ),
         .testTarget(
+            name: "BerrySSHSupervisorTests",
+            // The executable is a dependency so that `swift test` builds
+            // the binary the lifecycle tests run.
+            dependencies: ["BerrySSHSupervisorCore", "BerrySSHSupervisor"],
+            path: "Packages/BerrySSHSupervisor/Tests"
+        ),
+        .testTarget(
             name: "BerryTunnelTests",
             dependencies: [
                 "BerryTunnel", "BerryDriverKit", "BerryDriverTestKit",
+                // Built for the suites that run the system SSH engine.
+                "BerrySSHSupervisor",
                 "BerryDriverPostgres",
-                .product(name: "Citadel", package: "Citadel"),
+                .product(name: "NIOEmbedded", package: "swift-nio"),
+                .product(name: "NIOSSH", package: "swift-nio-ssh"),
+                .product(name: "_CryptoExtras", package: "swift-crypto"),
             ],
-            path: "Packages/BerryTunnel/Tests"
+            path: "Packages/BerryTunnel/Tests",
+            // Private keys written by ssh-keygen, read from the source tree
+            // through #filePath. Not a resource: make_app.sh copies every
+            // resource bundle in the build directory into the app, and test
+            // keys must never ship.
+            exclude: ["Fixtures"]
         ),
         .testTarget(
             name: "BerryCoreTests",
@@ -633,9 +703,8 @@ let package = Package(
             // BerryDriverPostgres, BerryDriverMySQL, BerryDriverTestKit: tests read the statement bound of a
             // metadata connection from a real server.
             // BerryTunnel: a session's client tool invocation is checked
-            // against a real SSH tunnel.
-            // NIOSSH: runs an SSH server inside the test process, so a tunnel
-            // opens without the docker bastion.
+            // against a real SSH tunnel, opened through BerryDriverTestKit's
+            // LoopbackSSHServer, so it needs no docker bastion.
             // BerryDriverRedis: TLS through a real SSH tunnel is checked for
             // the key-value driver too.
             // BerryDriverSQLServer: the SQL Server session smoke test opens a
@@ -645,7 +714,6 @@ let package = Package(
                 "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverRedis", "BerryDriverTestKit", "BerryTunnel",
                 "BerryDriverSQLServer",
-                .product(name: "NIOSSH", package: "swift-nio-ssh"),
             ],
             path: "Packages/BerryCore/Tests"
         ),
@@ -674,10 +742,12 @@ let package = Package(
  // BerryDriverSQLite: the Query Analyzer plans EXPLAIN output
             // against an in-process SQLite database — deterministic, no Docker.
             // GRDB: the reader tests record the statements the store runs.
+            // BerryDriverSQLServer: the plan harvester runs on a real SQL
+            // Server session.
             dependencies: [
                 "BerryGraph", "BerryDriverKit", "BerryStore", "BerryCore",
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverSQLite",
-                "BerryDriverTestKit",
+                "BerryDriverTestKit", "BerryDriverSQLServer",
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Packages/BerryGraph/Tests"
@@ -695,11 +765,13 @@ let package = Package(
             // conformance suite here too, same pattern as Mongo/Qdrant above.
             // BerryLicense: the schema embedding consent rule takes a licence
             // status.
+            // BerryDriverPostgres: Save for Replay runs through the
+            // workspace on a real PostgreSQL server.
             dependencies: [
                 "BerryUI", "BerryCore", "BerryCredentials", "BerryStore", "BerryGraph", "BerryAI", "BerryLicense",
                 "BerryDriverKit", "BerryDriverSQLite", "BerryAppGroup",
                 "BerryDataSourceKit", "BerryDriverMongo", "BerryDriverQdrant", "BerryDriverTestKit",
-                "BerryKeyValueKit", "BerryDriverRedis",
+                "BerryKeyValueKit", "BerryDriverRedis", "BerryDriverPostgres",
             ],
             path: "Packages/BerryUI/Tests",
             // The tests that tell the two builds apart branch on APP_STORE
@@ -773,8 +845,9 @@ let package = Package(
             path: "MCP/Tests"
         ),
 
- // MARK: Performance benchmarks (M7) — opt-in
-        // via `make bench` (BERRYDB_BENCH=1 + Docker matrix); skipped otherwise.
+        // MARK: Performance benchmarks
+        // Opt-in via `make bench` (BERRYDB_BENCH=1 + Docker matrix); skipped
+        // otherwise.
         .testTarget(
             name: "BerryBenchmarks",
             // GRDB: the schema graph scale suite writes a store in an earlier

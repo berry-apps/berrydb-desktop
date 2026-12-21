@@ -60,9 +60,15 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
     }()
 
     public init(config: ConnectionConfig) async throws {
+        try await self.init(config: config, connectTimeout: Self.connectTimeout)
+    }
+
+    /// `connectTimeout` is a parameter so a test can bound a connect to a
+    /// silent server in milliseconds.
+    init(config: ConnectionConfig, connectTimeout: Duration) async throws {
         self.config = config
         self.cancelBox = MySQLCancelBox(config: config)
-        self.connection = try await Self.makeRawConnection(config)
+        self.connection = try await Self.makeRawConnection(config, within: connectTimeout)
         await refreshConnectionID()
     }
 
@@ -124,7 +130,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
     /// The TLS configuration MySQLNIO gets for the profile, nil with TLS
     /// off. MySQLNIO asks for TLS only when the server's greeting offers it,
     /// so `prefer` and `require` send the same configuration; they differ in
-    /// the `requireTLS` argument `makeRawConnection` passes to
+    /// the `enforceTLS` argument `makeRawConnection` passes to
     /// `MySQLConnection.connect`, which stops the plaintext fallback.
     static func tlsConfiguration(for config: ConnectionConfig) throws -> TLSConfiguration? {
         switch config.tlsMode {
@@ -156,7 +162,44 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
         "The server did not offer TLS, and the connection profile requires it (\(mode.rawValue))."
     }
 
-    private static func makeRawConnection(_ config: ConnectionConfig) async throws -> MySQLConnection {
+    /// The longest a connect may take, from the TCP connect through the
+    /// login and the TLS check. MySQLNIO 1.10.0 bounds only the TCP connect,
+    /// through `ClientBootstrap`, and nothing bounds the wait for the
+    /// server's greeting or the login after it (`MySQLConnection.connect`).
+    /// A full test run once waited over an hour in a connect to MariaDB
+    /// while the server listed no session for it and every event loop was
+    /// idle. Ten seconds is the bound the MongoDB driver sets on its
+    /// connect and TLS handshake and the Redis driver on its first ping, so
+    /// every driver gives up on a silent server alike, and it stays under
+    /// the 15 seconds the read-only pool allows for a connect and its setup
+    /// together. It equals the per-attempt TCP connect timeout of SwiftNIO's
+    /// `ClientBootstrap` (swift-nio 2.101.3), so for a host that never
+    /// answers the TCP connect either SwiftNIO's `ChannelError.connectTimeout`
+    /// or this deadline may come first. Both reach the caller as
+    /// `connectionFailed`.
+    static let connectTimeout: Duration = .seconds(10)
+
+    /// Connects, logs in and checks TLS, failing with `connectionFailed`
+    /// once `limit` passes. The host name is resolved before the limit
+    /// starts.
+    ///
+    /// The connect is not awaited past the limit, because nothing may ever
+    /// end it: awaiting an `EventLoopFuture` does not respond to task
+    /// cancellation, so a task group racing it against a sleep would still
+    /// wait for it. The connect and its TLS check answer from the event loop
+    /// and the timer from a Dispatch queue, so neither waits for a thread of
+    /// the cooperative pool, which was tens of seconds late on CI
+    /// (`hangLimit` in BerryDriverTestKit records the measurement), and the
+    /// timer fires even when the loop never moves the connect on.
+    ///
+    /// A connect that succeeds after the limit closes its connection. One
+    /// that never completes cannot be stopped from here: MySQLNIO creates
+    /// the channel inside `MySQLConnection.connect` and hands it out only
+    /// with a finished connection, so its socket stays open until the
+    /// server closes it.
+    private static func makeRawConnection(
+        _ config: ConnectionConfig, within limit: Duration = connectTimeout
+    ) async throws -> MySQLConnection {
         let endpoint = try endpoint(for: config)
         let tls = try tlsConfiguration(for: config)
 
@@ -165,40 +208,61 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
             // TCP port: `ConnectionConfig.tunnelSocketPath` says why.
             let address = try config.tunnelSocketPath.map { try SocketAddress(unixDomainSocketPath: $0) }
                 ?? SocketAddress.makeAddressResolvingHost(endpoint.host, port: endpoint.port)
-            // `MySQLConnection.connect` must start on the event loop it is
-            // given. It calls `ClientBootstrap.connect(to:)` and adds the
-            // MySQL handlers in a `flatMap` on the result (mysql-nio 1.9.1,
-            // and the revision this package pins). Called from another
-            // thread, swift-nio 2.101.3 runs the channel setup and attaches
-            // that `flatMap` callback as two separate event-loop tasks. When
-            // the caller is preempted between them, the loop finishes the
-            // connect and reads the server's greeting into a pipeline that
-            // has no MySQL handlers yet, which discards it; the handlers then
-            // wait for a greeting that already came while the server waits
-            // for a login, and the connect never completes. Observed on
-            // GitHub's macOS runner and, under CPU load, in about 1 of 100
-            // processes running the TLS stub-server tests. On the loop, the setup
-            // runs inline and the callback is attached before the task ends,
-            // and activation only registers interest in reading, so no read
-            // can happen first. Remove this once a mysql-nio release, or the
-            // pinned revision, adds its handlers in the bootstrap's
-            // `channelInitializer`, as https://github.com/vapor/mysql-nio/pull/121 does.
-            let loop = MultiThreadedEventLoopGroup.singleton.next()
-            let connection = try await loop.flatSubmit {
-                MySQLConnection.connect(
-                    to: address,
-                    username: config.username ?? "root",
-                    database: config.database ?? "",
-                    password: config.password,
-                    tlsConfiguration: tls,
-                    requireTLS: requiresTLS(config.tlsMode),
-                    serverHostname: endpoint.serverHostname,
-                    logger: logger,
-                    on: loop
-                )
-            }.get()
-            try await requireTLS(on: connection, config: config)
-            return connection
+            return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<MySQLConnection, any Error>) in
+                let answer = ConnectAnswer(continuation)
+                // `MySQLConnection.connect` must start on the event loop it is
+                // given. It calls `ClientBootstrap.connect(to:)` and adds the MySQL
+                // handlers in a `flatMap` on the result (mysql-nio 1.9.1 and
+                // 1.10.0). Called from another thread, swift-nio 2.101.3 runs the
+                // channel setup and attaches that `flatMap` callback as two
+                // separate event-loop tasks. When the caller is preempted between
+                // them, the loop finishes the connect and reads the server's
+                // greeting into a pipeline that has no MySQL handlers yet, which
+                // discards it; the handlers then wait for a greeting that already
+                // came while the server waits for a login, and the connect never
+                // completes. Observed on GitHub's macOS runner and, under CPU load,
+                // in about 1 of 100 processes running the TLS stub-server tests. On
+                // the loop, the setup runs inline and the callback is attached
+                // before the task ends, and activation only registers interest in
+                // reading, so no read can happen first. Remove this once a
+                // mysql-nio release adds its handlers in the bootstrap's
+                // `channelInitializer`, as
+                // https://github.com/vapor/mysql-nio/pull/121 does.
+                let loop = MultiThreadedEventLoopGroup.singleton.next()
+                loop.flatSubmit {
+                    MySQLConnection.connect(
+                        to: address,
+                        username: config.username ?? "root",
+                        database: config.database ?? "",
+                        password: config.password,
+                        tlsConfiguration: tls,
+                        enforceTLS: requiresTLS(config.tlsMode),
+                        serverHostname: endpoint.serverHostname,
+                        logger: logger,
+                        on: loop
+                    )
+                }
+                .flatMap { connection in Self.requireTLS(on: connection, config: config) }
+                .whenComplete { result in
+                    if !answer.give(result), case .success(let late) = result {
+                        // MySQLConnection asserts on deinit that its channel
+                        // is closed, and over TLS the channel stays open
+                        // after `close()` returns: swift-nio-ssl 2.37.2's
+                        // `NIOSSLHandler` sends close_notify and closes the
+                        // channel only on the server's reply or its own
+                        // shutdown timeout. The callback keeps the
+                        // connection alive until then.
+                        late.close().whenComplete { _ in withExtendedLifetime(late) {} }
+                    }
+                }
+                let (seconds, attoseconds) = limit.components
+                let nanoseconds = Int(seconds) * 1_000_000_000 + Int(attoseconds / 1_000_000_000)
+                DispatchQueue.global().asyncAfter(deadline: .now() + .nanoseconds(nanoseconds)) {
+                    _ = answer.give(.failure(DriverError.connectionFailed(
+                        "No answer from the MySQL server within \(limit): the connection, greeting or login timed out."
+                    )))
+                }
+            }
         } catch let error as DriverError {
             throw error
         } catch MySQLError.secureConnectionRequired where requiresTLS(config.tlsMode) {
@@ -208,28 +272,51 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
         }
     }
 
-    /// A second guard behind MySQLNIO's `requireTLS`: refuses a connection
+    /// Resumes a connect's caller with whichever comes first, the connect's
+    /// result or its deadline.
+    private final class ConnectAnswer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<MySQLConnection, any Error>?
+
+        init(_ continuation: CheckedContinuation<MySQLConnection, any Error>) {
+            self.continuation = continuation
+        }
+
+        /// False when another answer came first; a connection in `result`
+        /// then stays the giver's to close.
+        func give(_ result: Result<MySQLConnection, any Error>) -> Bool {
+            let waiting: CheckedContinuation<MySQLConnection, any Error>? = lock.withLock {
+                defer { continuation = nil }
+                return continuation
+            }
+            waiting?.resume(with: result)
+            return waiting != nil
+        }
+    }
+
+    /// A second guard behind MySQLNIO's `enforceTLS`: refuses a connection
     /// that finished its login without TLS when the profile's mode requires
-    /// it. Release 1.9.1 of vapor/mysql-nio has no such option and logs in
-    /// over plaintext when the server's greeting lacks CLIENT_SSL; the pull
-    /// request that added one was closed unmerged
-    /// (https://github.com/vapor/mysql-nio/pull/134), so the package pins a
-    /// fork that closes the connection before the login instead. This check
-    /// does not depend on that fork being correct: it reads the local
+    /// it. Two changes would bring back the plaintext login that MySQLNIO
+    /// otherwise falls back to, and both still compile: a call without the
+    /// `enforceTLS` argument, which selects the overload that defaults it
+    /// to false, and a nil TLS configuration for a mode that requires TLS,
+    /// since `enforceTLS` acts only when a configuration is given
+    /// (MySQLConnection.swift and MySQLConnectionHandler.swift, 1.10.0).
+    /// This check does not depend on MySQLNIO's handshake: it reads the local
     /// pipeline, where MySQLNIO adds `NIOSSLClientHandler` once TLS is
     /// negotiated, rather than asking the server, whose answer to a query
     /// such as `SHOW STATUS LIKE 'Ssl_cipher'` a hostile server can forge.
-    /// Remove it together with the fork, once a vapor/mysql-nio release can
-    /// require TLS before the login.
-    static func requireTLS(on connection: MySQLConnection, config: ConnectionConfig) async throws {
-        guard requiresTLS(config.tlsMode) else { return }
-        do {
-            try await connection.channel.pipeline.containsHandler(type: NIOSSLClientHandler.self).get()
-        } catch {
-            // MySQLConnection asserts on deinit that its channel is closed.
-            try? await connection.close().get()
-            throw DriverError.connectionFailed(missingTLSMessage(config.tlsMode))
-        }
+    static func requireTLS(on connection: MySQLConnection, config: ConnectionConfig) -> EventLoopFuture<MySQLConnection> {
+        guard requiresTLS(config.tlsMode) else { return connection.eventLoop.makeSucceededFuture(connection) }
+        let refusal = DriverError.connectionFailed(missingTLSMessage(config.tlsMode))
+        return connection.channel.pipeline.containsHandler(type: NIOSSLClientHandler.self)
+            .map { _ in connection }
+            .flatMapError { _ in
+                // MySQLConnection asserts on deinit that its channel is closed.
+                connection.close()
+                    .recover { _ in }
+                    .flatMapThrowing { _ -> MySQLConnection in throw refusal }
+            }
     }
 
     /// Test hook: whether MySQLNIO has seen the connection close, so a test

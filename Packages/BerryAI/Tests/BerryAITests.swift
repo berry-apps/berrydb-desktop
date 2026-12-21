@@ -742,7 +742,7 @@ private final class MockTransport: AITransport, @unchecked Sendable {
     let beforeToolResult: [AIEvent]
     let afterToolResult: [AIEvent]
     private var continuation: AsyncThrowingStream<AIStreamEvent, Error>.Continuation?
-    /// The thread id `postMessage` was actually called with (Q17: now a local
+    /// The thread id `postMessage` was actually called with (now a local
     /// UUID minted by `AISession.ensureThread`, not transport-issued) — events
     /// echo it back, same as the real gateway echoing whatever `thread_id`
     /// came in on the request.
@@ -2194,6 +2194,26 @@ private func sessionWithRejectedMCPTool() -> (AISession, MockTransport, AIReject
 }
 
 @MainActor
+@Test func proxyErrorPageIsNotShownAsTheSessionError() async throws {
+    let transport = MockTransport(before: [], after: [])
+    transport.responseError = AITransportError.badResponse(statusCode: 500, message: nginxErrorPage)
+    let session = AISession(
+        transport: transport,
+        executor: SchemaExecutor(outcome: .ok("{}")),
+        dialect: "postgres",
+        schemaDigest: "x",
+        store: makeStore()
+    )
+
+    await session.send("inspect this schema")
+
+    let error = try #require(session.lastError)
+    #expect(!error.contains("<html>"))
+    #expect(!error.contains("script"))
+    #expect(AISession.serverUnavailableStatus(in: error) == 500)
+}
+
+@MainActor
 @Test func preservesPartialAssistantTextAfterProviderError() async {
     let transport = MockTransport(
         before: [
@@ -3480,7 +3500,7 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
     #expect(weakSession == nil)
 }
 
-// MARK: - Q17: client-authoritative chat history
+// MARK: - Client-authoritative chat history
 
 @MainActor
 @Test func availableThreadsReturnsLocallySavedThreadsNewestUpdatedFirst() async throws {
@@ -4066,10 +4086,10 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
     #expect(try store.aiThread(id: threadID)?.summaryThroughSeq == 191)
 }
 
-/// perf plan (item A1): `buildContext`'s SQLite read must
-/// overlap with a slow `resolveTools`/skill-rank round trip instead of
-/// waiting for it — otherwise every send pays both latencies back to back
-/// instead of just the slower of the two.
+/// `buildContext`'s SQLite read must overlap with a slow
+/// `resolveTools`/skill-rank round trip instead of waiting for it —
+/// otherwise every send pays both latencies back to back instead of just the
+/// slower of the two.
 @MainActor
 @Test func buildContextOverlapsWithSlowSkillRanking() async throws {
     let transport = MockTransport(before: [.delta("answer"), .complete(totalTokens: 1)], after: [])

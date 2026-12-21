@@ -1,12 +1,11 @@
 import BerryStore
 import Foundation
 
-/// Client-executed replacement for the old gateway-handled `search_conversation`
-/// (Q17) — RAG over this thread's earlier
-/// (summarized-away) messages. Message vectors and cosine-KNN live locally in
-/// `BerryStore`; vector creation uses the stateless `/v1/ai/embed` endpoint.
-/// Registered the same
-/// way as `graph_query`/`get_stats`.
+/// Client-executed replacement for the old gateway-handled
+/// `search_conversation`: RAG over this thread's earlier (summarized-away)
+/// messages. Message vectors and cosine-KNN live locally in `BerryStore`;
+/// vector creation uses the stateless `/v1/ai/embed` endpoint. Registered
+/// the same way as `graph_query`/`get_stats`.
 @MainActor
 public final class SearchConversationToolExecutor: AIToolExecutor {
     private let store: BerryStore

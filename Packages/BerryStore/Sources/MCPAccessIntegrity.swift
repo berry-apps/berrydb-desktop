@@ -73,7 +73,10 @@ enum MCPAccessIntegrity {
     /// TLS certificate/key paths; `mongoAdditionalHosts` and
     /// `mongoReplicaSet`; `elasticsearchAPIKeyEnabled`, which picks the
     /// secret sent; and `sshEnabled`, `sshHost`, `sshPort`, `sshUsername`
-    /// and `sshKeyPath` (key versus password authentication).
+    /// and `sshKeyPath` (key versus password authentication); and each of
+    /// `sshJumpHosts` but its bookmark, in order, since the tunnel signs in
+    /// to every one of them. A profile without jump hosts leaves the field
+    /// out, so its bytes are those of rows sealed before jump hosts existed.
     ///
     /// A profile-access tag covers this fingerprint as it was when the app
     /// sealed the row, and verification recomputes it from the profile row
@@ -104,6 +107,14 @@ enum MCPAccessIntegrity {
         let sshPort: Int?
         let sshUsername: String?
         let sshKeyPath: String?
+        let sshJumpHosts: [JumpHost]?
+
+        struct JumpHost: Encodable {
+            let host: String
+            let port: Int
+            let username: String
+            let keyPath: String?
+        }
 
         init(_ profile: ConnectionProfile) {
             driverID = profile.driverID
@@ -124,6 +135,9 @@ enum MCPAccessIntegrity {
             sshPort = profile.sshPort
             sshUsername = profile.sshUsername
             sshKeyPath = profile.sshKeyPath
+            sshJumpHosts = profile.sshJumpHosts.isEmpty ? nil : profile.sshJumpHosts.map {
+                JumpHost(host: $0.host, port: $0.port, username: $0.username, keyPath: $0.keyPath)
+            }
         }
     }
 

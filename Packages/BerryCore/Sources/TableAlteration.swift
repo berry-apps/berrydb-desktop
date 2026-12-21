@@ -143,7 +143,7 @@ public struct TableAlteration {
         return result
     }
 
-    /// Runs the alteration through the single SQL path (N1), transactionally
+    /// Runs the alteration through the single SQL path, transactionally
     /// when supported. Returns the number of statements executed.
     @discardableResult
     public func apply(on session: Session) async throws -> Int {
@@ -161,7 +161,7 @@ public struct TableAlteration {
             ) {}
         }
 
-        if useTransaction { try await run("BEGIN") }
+        if useTransaction { try await run(session.dialect.beginTransactionSQL()) }
         do {
             for sql in sqls { try await run(sql) }
             if useTransaction { try await run("COMMIT") }

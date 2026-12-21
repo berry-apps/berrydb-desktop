@@ -119,7 +119,9 @@ struct BackupSheet: View {
 
     private func create() {
         let chosen = objects.filter { selected.contains($0.id) }
-        let url = directory.appendingPathComponent("\(name.trimmingCharacters(in: .whitespaces)).sql")
+        // The Name field is free text, prefilled with the connection name;
+        // a `/` in it would otherwise point outside the backups folder.
+        let url = directory.appendingPathComponent("\(safeFileComponent(name.trimmingCharacters(in: .whitespaces))).sql")
         isRunning = true
         status = nil
         progress.reset()

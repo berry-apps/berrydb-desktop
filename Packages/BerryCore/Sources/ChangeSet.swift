@@ -7,7 +7,7 @@ import Foundation
 /// PK/unique key stay read-only (`canEdit == false`), matching the safety
 /// rule in the flow. Nothing touches the DBMS until `apply` — and even then
 /// the generated SQL is shown to the user first (SQL preview) and runs
-/// through the single QueryService path (N1) inside a transaction.
+/// through the single QueryService path inside a transaction.
 public struct ChangeSet: Sendable {
     public typealias RowKey = [String: BerryValue]
 
@@ -103,7 +103,8 @@ public struct ChangeSet: Sendable {
 
  // MARK: - Apply
 
-    /// BEGIN → each statement → COMMIT; any failure rolls back and rethrows.
+    /// The dialect's `beginTransactionSQL()` → each statement → COMMIT; any
+    /// failure rolls back and rethrows.
     /// Returns the number of executed statements.
     @discardableResult
     public func apply(on session: Session) async throws -> Int {
@@ -120,7 +121,7 @@ public struct ChangeSet: Sendable {
             ) {}
         }
 
-        if useTransaction { try await run("BEGIN") }
+        if useTransaction { try await run(session.dialect.beginTransactionSQL()) }
         do {
             for sql in statements(dialect: session.dialect) {
                 try await run(sql)

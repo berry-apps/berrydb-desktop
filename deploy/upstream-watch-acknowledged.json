@@ -1,0 +1,49 @@
+{
+  "acknowledged": [
+    {
+      "id": "GHSA-p7hq-f8v8-57jp",
+      "pin": "freetds@1.6.5",
+      "reason": "In the v1.6.5 source, tds_process_compute_result in src/tds/token.c returns TDS_FAIL when the server's column count exceeds the count allocated from COMPUTE_NAMES, the check the advisory says was missing."
+    },
+    {
+      "id": "GHSA-ggxg-8qfh-jq86",
+      "pin": "freetds@1.6.5",
+      "reason": "In the v1.6.5 source, the zeroing loop of tds_numeric_change_prec_scale in src/tds/numeric.c starts at (bytes + 3) / 4 and decrements before writing, so precision 75 to 77 writes packet[7] at most, inside the 8-word array."
+    },
+    {
+      "id": "GHSA-vw5f-647m-rgx5",
+      "pin": "freetds@1.6.5",
+      "reason": "Fixed by commit b90e181b (tds: Avoid row size overflow with many large columns), which limits a result to 16000 columns and rejects 2-byte column sizes above 8000. It is the commit tagged v1.6.3, one commit after v1.6.2. The v1.6.5 source has both checks: MAX_COLUMNS in src/tds/mem.c and the column_size > 8000 test in src/tds/data.c. The advisory states <= 1.6 and names no patched version."
+    },
+    {
+      "id": "GHSA-xf33-qhj9-w2pc",
+      "pin": "freetds@1.6.5",
+      "reason": "The advisory names a 1.7 development snapshot. In the v1.6.5 source, src/odbc/bcp.c reserves the destination with tds_reserve_bcp_column_data, which grows the buffer to the copy size, before every BCP write."
+    },
+    {
+      "id": "GHSA-3x7w-j75x-ppq5",
+      "pin": "sparkle-project/Sparkle@2.11.0",
+      "reason": "Fixed in 2.9.6 by f6bc73a (Harden safety of installer moving the download archive). Its change on the main branch, 8b73733 (#2898), has the same patch ID and is an ancestor of the 2.11.0 tag. In the 2.11.0 source, the SPUInstallationData handling in Autoupdate/AppInstaller.m validates resolvedDownloadURL (realpath through -[SUFileManager resolveSymlinksInURL:isDirectory:error:]) and moves that same URL with -renameItemAtResolvedSymlinkURL:toResolvedSymlinkURL:error:, which in Sparkle/SUFileManager.m renames with RENAME_NOFOLLOW_ANY on macOS 13 and later, or with renameat() from parent directories opened with O_NOFOLLOW_ANY; a failed rename falls back to copying, not to a path-based move. Between 2.9.6 and 2.11.0 that download validation and move code changed only by a removed macOS 11 availability check (the deployment target is macOS 12), and Sparkle/SUFileManager.m did not change."
+    },
+    {
+      "id": "GHSA-4v99-qgq9-6pxp",
+      "pin": "sparkle-project/Sparkle@2.11.0",
+      "reason": "Fixed in 2.9.6 by c34faae (Don't copy progress tool for root user), which removed the root path that built the launcher cache under the console user's home. Its change on the main branch, dcfe48d (#2897), has the same patch ID and is an ancestor of the 2.11.0 tag, and 14d644c (#2900) then stopped copying the progress tool for any user. In the 2.11.0 source, InstallerLauncher/SUInstallerLauncher.m submits the bundled progress tool from its resource path and calls no SPULocalCacheDirectory method, and Sparkle/SPULocalCacheDirectory.m has no cache path variant for another user's home."
+    },
+    {
+      "id": "GHSA-gmj2-gq3j-vqmj",
+      "pin": "sparkle-project/Sparkle@2.11.0",
+      "reason": "Fixed in 2.9.5 by 77669ea (Harden patching delta file against symbolic link at destination path). Its change on the main branch, 4a84bf2 (#2891), has the same patch ID and is an ancestor of the 2.11.0 tag. In the 2.11.0 source, Autoupdate/SUBinaryDeltaApply.m decides writability with lstat, rejecting a symbolic link, before access(W_OK), so the destination is removed first; Vendor/bsdiff/bspatch.c opens the output with O_NOFOLLOW and is unchanged since 2.9.6; and Autoupdate/SPUSparkleDeltaArchive.m rejects an item index past the path table (SPARKLE_DELTA_ARCHIVE_ERROR_CODE_BAD_ITEM_INDEX)."
+    },
+    {
+      "id": "GHSA-gcjm-h3jh-p2vc",
+      "pin": "sparkle-project/Sparkle@2.11.0",
+      "reason": "The flaw is in Sparkle's package (.pkg) installer, which has no downgrade check. Releases ship only a DMG holding the .app (deploy/release.sh signs and publishes the DMG as the update), and scripts/make_app.sh sets SUAllowsPackageUpdates to false in every build that carries the updater key. With the key false, Sparkle 2.11.0 rejects a feed item that is not an application update (Sparkle/SUAppcastDriver.m lines 270 to 279) and its installer refuses to install one (Autoupdate/AppInstaller.m lines 478 to 481). The advisory states the range \"All\"."
+    },
+    {
+      "id": "GHSA-998x-vgvp-xwpc",
+      "pin": "quangtaned/swift-nio-ssh@4466f6e7717a",
+      "reason": "The pin is a fork of apple/swift-nio-ssh 0.15.5. The advisory names <= 0.14.0 and the fix 0.14.1, and the 0.14.1 tag of apple/swift-nio-ssh is an ancestor of 4466f6e7717a8bd5e48b09bced52fa62d84220cd (git merge-base --is-ancestor 0.14.1 4466f6e). The fork changes only Sources/NIOSSH/Child Channels, Sources/NIOSSH/Connection State Machine/SSHConnectionStateMachine.swift and Sources/NIOSSH/NIOSSHHandler.swift over 0.15.5, none of the ECDSA signature parsing the advisory concerns."
+    }
+  ]
+}

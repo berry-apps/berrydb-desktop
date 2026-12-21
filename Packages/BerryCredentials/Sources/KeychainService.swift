@@ -13,6 +13,10 @@ public enum KeychainService {
         /// Elasticsearch API-key auth mode — a real second secret shape, not
         /// another `password`-reuse hack like Qdrant's API key.
         case elasticsearchAPIKey = "esapikey"
+        /// The passwords and key passphrases of all the profile's SSH jump
+        /// hosts, in one item, so deleting or duplicating the profile,
+        /// which go through every kind, cover them.
+        case sshJumpHosts = "sshjump"
     }
 
     private static let log = Logger(subsystem: "dev.berrydb", category: "keychain")
@@ -103,14 +107,18 @@ public struct ConnectionSecrets: Sendable {
     public var sshPassword: String?
     public var sshPassphrase: String?
     public var elasticsearchAPIKey: String?
+    /// The whole `sshJumpHosts` item to store, already merged with what was
+    /// stored, since it holds the secrets of every jump host.
+    public var sshJumpHosts: String?
 
     public init(
         dbPassword: String? = nil, sshPassword: String? = nil, sshPassphrase: String? = nil,
-        elasticsearchAPIKey: String? = nil
+        elasticsearchAPIKey: String? = nil, sshJumpHosts: String? = nil
     ) {
         self.dbPassword = dbPassword
         self.sshPassword = sshPassword
         self.sshPassphrase = sshPassphrase
         self.elasticsearchAPIKey = elasticsearchAPIKey
+        self.sshJumpHosts = sshJumpHosts
     }
 }

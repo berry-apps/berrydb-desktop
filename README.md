@@ -56,7 +56,7 @@ Connect to SQL, NoSQL, Key-Value, and Vector databases all in a unified native w
   - **PostgreSQL**: Native wire protocol (`PostgresNIO`), query cancellation via `pg_cancel_backend`, SSL/TLS.
   - **MySQL & MariaDB**: Native driver (`MySQLNIO`), `caching_sha2_password` (with TLS on) and `mysql_native_password`, SSL/TLS, `KILL QUERY`.
   - **SQLite**: Direct embedded driver via `libsqlite3`, opens WAL-mode databases.
-  - **Microsoft SQL Server**: TDS protocol via dynamically linked FreeTDS (`libsybdb`).
+  - **Microsoft SQL Server**: TDS protocol via dynamically linked FreeTDS (`libsybdb`). Requires SQL Server 2012 or later; BerryDB refuses to connect to SQL Server 2008 R2 and older.
 - **In-Memory & Key-Value**:
   - **Redis & Valkey**: Valkey-Swift driver, key browser, TTL inspection, and viewers for Strings, Hashes, Lists, Sets, Sorted Sets, and Streams.
 - **Document & Cloud NoSQL**:
@@ -67,8 +67,13 @@ Connect to SQL, NoSQL, Key-Value, and Vector databases all in a unified native w
   - **Qdrant**: Vector collections browser and distance metric inspector.
 
 ### 🔒 Keychain & Connection Security
-- **Keychain secrets**: Passwords, API keys, SSH passwords, and SSH key passphrases are stored in the macOS Keychain. SSH private keys stay in their own files; BerryDB stores only the path.
-- **Built-in SSH Tunneling**: Powered by Citadel (pure Swift SSH client) for secure bastion jump hosts without relying on external terminal sessions.
+- **Keychain secrets**: Passwords, API keys, SSH passwords, and SSH key passphrases are stored in the macOS Keychain. SSH private keys stay in their own files; BerryDB stores only the path and a bookmark that lets it open the file.
+- **Built-in SSH Tunneling**: Runs in-process on Apple's SwiftNIO SSH, which signs in with a password or an Ed25519 or ECDSA key, so no external terminal session is needed. A route where any server signs in with an RSA key, or where a server shares no algorithm with SwiftNIO SSH (such as a server with only an RSA host key), runs on the macOS system `ssh` instead. The system `ssh` signs in with private keys only, so no server on such a route can use a password.
+  - **Keys**: OpenSSH or PEM (PKCS#1, SEC1, PKCS#8) private keys, with or without a passphrase; certificates and hardware security keys (FIDO) are not supported. BerryDB decrypts each key itself and does not use your `ssh-agent` or `~/.ssh/config`; the system `ssh` gets only the signatures it asks BerryDB for.
+  - **Jump hosts**: A tunnel can pass through jump hosts before the SSH host (like OpenSSH's `ProxyJump`). Each server signs in with its own password or private key, and an error names the server it came from whenever the message identifies one. A route on the system `ssh` takes at most 15 jump hosts; the in-process engine sets no limit.
+  - **Host keys**: Each server's key is trusted without asking on the first connection and pinned in BerryDB's own store, not `~/.ssh/known_hosts`. A changed key refuses the connection. When the connection was opened from the workspace, BerryDB then shows an alert with the trusted and the new fingerprint and asks whether to trust the new key; on a route through the system `ssh` it can do so only when the output of `ssh` identifies the server and its new key. Test Connection and MCP reads show only the error text.
+  - **Outdated algorithms**: An algorithm the system `ssh` no longer offers by default (an `ssh-rsa` host key signature, SHA-1 Diffie-Hellman key exchange, a CBC cipher, or signing in with an RSA key by a SHA-1 `ssh-rsa` signature) is used only for a server that offers nothing else, and BerryDB asks before using each outdated algorithm a server needs; the consent can be revoked in the connection's SSH settings. SHA-1 sign-in, asked about as `ssh-rsa sign-in`, is a question of its own: allowing the `ssh-rsa` host key does not allow it. Only a server that accepts no SHA-2 RSA signature, such as one older than OpenSSH 7.2, needs it.
+  - **Key exchanges the server starts**: An SSH server may start a new key exchange at any time after the sign-in (RFC 4253, section 9, recommends one after each gigabyte or each hour, and OpenSSH's `RekeyLimit` sets when its server does). Tunnels on both engines carry on through it, and the data in flight is neither lost nor reordered. When a tunnel ends for another reason, such as unanswered keepalives or the server closing the connection, BerryDB says why and offers to reconnect, which opens a new tunnel.
 - **TLS/SSL Encryption**: Verify modes, a custom CA, and client certificates for PostgreSQL and MySQL; TLS on/off with system trust for MongoDB, Redis, Elasticsearch, Qdrant, and DynamoDB.
 
 ### 🤖 Intelligent AI SQL Copilot
@@ -113,7 +118,7 @@ Connect to SQL, NoSQL, Key-Value, and Vector databases all in a unified native w
 | **Elasticsearch** | REST Client | ✅ | ✅ | ✅ (JSON Edit) | ✅ (Indices) |
 | **Qdrant** | REST Client | ✅ | ✅ | ✅ (JSON Edit) | ✅ (Collections) |
 
-Integration tests target PostgreSQL 16, MySQL 8.4, MariaDB 11.8, SQL Server 2022, MongoDB 7, Valkey 9.2, Elasticsearch 9.5, Qdrant 1.10, dynamodb-local 3.3, and libSQL server (`sqld`) 0.24 (see `Tests/docker/compose.yml`). Other versions may work but are not tested.
+Integration tests target PostgreSQL 16, MySQL 8.4, MariaDB 11.8, SQL Server 2022, MongoDB 7, Valkey 9.2, Elasticsearch 9.5, Qdrant 1.10, dynamodb-local 3.3, and libSQL server (`sqld`) 0.24 (see `Tests/docker/compose.yml`). A smoke test (connect, version, read and write) also runs against the newest release of each line: PostgreSQL 19, MySQL 9.7 and 26.10, MariaDB 13.1, SQL Server 2025, MongoDB 9.0, Elasticsearch 9.6 and Qdrant 1.20. Other versions may work but are not tested.
 
 ---
 
@@ -180,7 +185,7 @@ make run
 1. Click **New Connection** (⇧⌘N) or select the `+` button in the sidebar.
 2. Choose your database type (PostgreSQL, MySQL, SQLite, Redis, MongoDB, SQL Server, etc.).
 3. Enter your connection credentials (Host, Port, User, Password, Database).
-   - *Optional*: Toggle **SSH Tunnel** to route traffic through a jump server.
+   - *Optional*: Toggle **SSH Tunnel** to route traffic through an SSH server. Under **Jump Hosts** on the same tab, add the servers to pass through on the way, in order; the arrows reorder them.
    - *Optional*: Toggle **SSL/TLS** for secure encrypted connections.
 4. Click **Test Connection** to verify connectivity, then click **Save**. Passwords are encrypted securely in your macOS Keychain.
 

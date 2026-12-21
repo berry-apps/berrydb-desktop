@@ -5,13 +5,14 @@ import SwiftUI
 /// Server user/role list: the DBMS's own
 /// users, with a per-row Drop action and a "New User…" sheet. Columns are
 /// normalized by the dialect to user/host/superuser/can_login. Every
-/// statement still goes through the single SQL path (N1).
+/// statement still goes through the single SQL path.
 struct UserManagementView: View {
     let buffer: ResultBuffer
     let driver: DriverID
     let onReload: () -> Void
     let onDrop: (_ username: String, _ host: String?) async -> String?
     let designPreview: (UserDesign) -> [String]
+    let designRejection: (UserDesign) -> String?
     let onCreate: (UserDesign) async -> String?
 
  /// Close this tool tab.
@@ -40,6 +41,7 @@ struct UserManagementView: View {
             UserDesignerSheet(
                 driver: driver,
                 preview: designPreview,
+                rejection: designRejection,
                 onApply: { design in
                     let error = await onCreate(design)
                     if error == nil { onReload() }

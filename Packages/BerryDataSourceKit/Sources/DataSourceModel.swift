@@ -38,7 +38,7 @@ public enum DataSourceQuery: Sendable {
 }
 
 /// Result stream event — mirrors `ResultEvent` (BerryDriverKit): batched
-/// 500–1000 items (principle N3), terminated by `.complete`.
+/// 500–1000 items, terminated by `.complete`.
 public enum DataSourceEvent: Sendable {
     case items([BerryDocument])
     case complete(DataSourceStats)

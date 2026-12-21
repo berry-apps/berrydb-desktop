@@ -1,4 +1,4 @@
-import BerryCore
+@testable import BerryCore
 import BerryDriverKit
 import BerryDriverSQLite
 import BerryStore
@@ -855,37 +855,34 @@ struct QueryToolExecutorTests {
         #expect(stmts.first?["error"] as? String == "Execution stopped: tool deadline (110s) exceeded")
     }
 
+    /// The second approval takes longer than the whole budget on the
+    /// executor's clock, so the second statement reports the deadline.
     @Test func runTabStatementsStopsEarlyWhenCumulativeExecutionExceedsBudget() async throws {
-        final class DelayOnSecondStatementGate: AIApprovalGate {
+        final class SlowSecondApprovalGate: AIApprovalGate {
+            let clock: TestClock
             var count = 0
+            init(clock: TestClock) { self.clock = clock }
             func approve(sql: String, danger: DangerLevel, autoApprovable: Bool, timeoutSeconds: TimeInterval) async -> Bool {
-                count += 1
-                if count == 2 {
-                    try? await Task.sleep(nanoseconds: 250_000_000) // 250ms
-                }
-                return true
+                approve()
             }
             func approve(sql: String, danger: DangerLevel, autoApprovable: Bool) async -> Bool {
+                approve()
+            }
+            private func approve() -> Bool {
                 count += 1
-                if count == 2 {
-                    try? await Task.sleep(nanoseconds: 250_000_000) // 250ms
-                }
+                if count == 2 { clock.advance(by: 0.25) }
                 return true
             }
         }
-        let gate = DelayOnSecondStatementGate()
+        let clock = TestClock()
         let executor = QueryToolExecutor(
-            gate: gate,
+            gate: SlowSecondApprovalGate(clock: clock),
             options: .init(autoApproveSelects: false),
             onPropose: { _, _ in },
             activeTabStatements: { _ in ["SELECT 1", "SELECT 2"] },
-            executeStatement: { sql, lease, _ in
-                if sql == "SELECT 1" {
-                    try? await Task.sleep(nanoseconds: 30_000_000) // 30ms
-                }
-                return .payload(["rows": []])
-            },
-            executionDeadlineSeconds: 0.2 // 200ms budget
+            executeStatement: { _, _, _ in .payload(["rows": []]) },
+            executionDeadlineSeconds: 0.2,
+            now: { clock.now }
         )
 
         let outcome = await executor.execute(AIToolCall(id: "c", name: "run_tab_statements", args: ["which": "all"]))
@@ -894,24 +891,29 @@ struct QueryToolExecutorTests {
         let obj = decode(outcome)
         #expect(obj["stopped_early"] as? Bool == true)
         let stmts = obj["statements"] as? [[String: Any]] ?? []
-        #expect(stmts.count == 2)
+        try #require(stmts.count == 2)
         #expect(stmts[0]["sql"] as? String == "SELECT 1")
         #expect(stmts[1]["sql"] as? String == "SELECT 2")
         #expect((stmts[1]["error"] as? String)?.contains("deadline") == true)
     }
 
+    /// The executor's clock stands still, so the second statement starts
+    /// with the whole budget left and the query's own timeout, which is
+    /// real time, ends it.
     @Test func runTabStatementsQueryTimesOutWhenRemainingBudgetIsExceeded() async throws {
+        let clock = TestClock()
         let executor = QueryToolExecutor(
             gate: ScriptedGate(true),
             onPropose: { _, _ in },
             activeTabStatements: { _ in ["SELECT 1", "SELECT 2"] },
             executeStatement: { sql, lease, _ in
                 if sql == "SELECT 2" {
-                    try? await Task.sleep(nanoseconds: 500_000_000) // 500ms
+                    try? await Task.sleep(for: .seconds(10))
                 }
                 return .payload(["rows": []])
             },
-            executionDeadlineSeconds: 0.15 // 150ms budget
+            executionDeadlineSeconds: 0.15,
+            now: { clock.now }
         )
 
         let outcome = await executor.execute(AIToolCall(id: "c", name: "run_tab_statements", args: ["which": "all"]))
@@ -920,7 +922,7 @@ struct QueryToolExecutorTests {
         let obj = decode(outcome)
         #expect(obj["stopped_early"] as? Bool == true)
         let stmts = obj["statements"] as? [[String: Any]] ?? []
-        #expect(stmts.count == 2)
+        try #require(stmts.count == 2)
         #expect(stmts[0]["sql"] as? String == "SELECT 1")
         #expect(stmts[1]["sql"] as? String == "SELECT 2")
         #expect((stmts[1]["error"] as? String)?.contains("timed out") == true)
@@ -941,6 +943,29 @@ struct QueryToolExecutorTests {
         let plan = decode(outcome)["plan"] as? [[String: Any]]
         #expect(plan != nil)
         #expect((plan?.isEmpty ?? true) == false)
+    }
+
+    /// The SQLite connection runs the plan when asked; the capability the
+    /// session reports is what must stop it, before the approval card.
+    @Test func explainQueryFailsWithoutExplainCapability() async throws {
+        let sqlite = try await makeSession()
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: sqlite.config,
+            connection: sqlite.connection, capabilities: Capabilities(explain: false), dialect: sqlite.dialect,
+            driverDisplayName: sqlite.driverDisplayName, tunnel: nil, recordHistory: false
+        )
+        let gate = ScriptedGate(true)
+        let executor = QueryToolExecutor(
+            session: session, catalog: SchemaCatalog(session: session), gate: gate,
+            onPropose: { _, _ in },
+            activeTabStatements: { _ in ["SELECT id FROM t"] }
+        )
+
+        let outcome = await executor.execute(AIToolCall(id: "c", name: "explain_query", args: [:]))
+
+        #expect(outcome.status == "error")
+        #expect(outcome.resultJSON?.contains("EXPLAIN is not available for this connection") == true)
+        #expect(gate.asked.isEmpty)
     }
 
     @Test func explainQueryAlwaysAsksAndHonorsDenial() async throws {
@@ -1172,22 +1197,24 @@ struct QueryToolExecutorTests {
 
     @Test func explainQueryStopsWhenExecutionDeadlineExpires() async throws {
         let session = try await makeSession()
-        final class DelayedApprovalGate: AIApprovalGate {
-            let delayNanos: UInt64
-            init(delayNanos: UInt64) { self.delayNanos = delayNanos }
+        final class SlowApprovalGate: AIApprovalGate {
+            let clock: TestClock
+            init(clock: TestClock) { self.clock = clock }
             func approve(sql: String, danger: DangerLevel, autoApprovable: Bool) async -> Bool { true }
             func approve(sql: String, danger: DangerLevel, autoApprovable: Bool, timeoutSeconds: TimeInterval) async -> Bool {
-                try? await Task.sleep(nanoseconds: delayNanos)
+                clock.advance(by: 0.15)
                 return true
             }
         }
+        let clock = TestClock()
         let executor = QueryToolExecutor(
             session: session,
             catalog: SchemaCatalog(session: session),
-            gate: DelayedApprovalGate(delayNanos: 150_000_000),
+            gate: SlowApprovalGate(clock: clock),
             onPropose: { _, _ in },
             activeTabStatements: { _ in ["SELECT id FROM t"] },
-            executionDeadlineSeconds: 0.08
+            executionDeadlineSeconds: 0.08,
+            now: { clock.now }
         )
 
         let outcome = await executor.execute(AIToolCall(id: "c", name: "explain_query", args: [:]))

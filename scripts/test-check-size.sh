@@ -36,6 +36,16 @@ build_versioned_sybdb() {
     clang -dynamiclib -mmacosx-version-min="$MINOS" -install_name "@rpath/libsybdb.5.dylib" -o "$1" "$TMP/versioned.c"
 }
 
+# An embedded library the way LZ4 and Zstd build it: the release number is
+# both the dylib's current version and a string compiled in, which is what
+# scripts/check-bundled-library-versions.sh reads.
+# $1=output path $2=version, e.g. 1.11.1
+build_release_dylib() {
+    printf '__attribute__((used)) static const char v[] = "%s";\nint release_fixture(void) { return 1; }\n' "$2" > "$TMP/release.c"
+    clang -dynamiclib -mmacosx-version-min="$MINOS" -install_name "@rpath/$(basename "$1")" \
+        -current_version "$2" -compatibility_version 1.0.0 -o "$1" "$TMP/release.c"
+}
+
 # An executable linked against the dylibs given after any linker flags.
 # $1=output path, then extra clang arguments (dylib paths, -Wl,... flags).
 build_exe() {
@@ -64,6 +74,7 @@ make_repo() {
     build_exe "$app/MacOS/BerryDB" "$app/Frameworks/libsybdb.5.dylib" \
         -Wl,-rpath,@loader_path/../Frameworks
     build_exe "$app/Helpers/berrydb-mcp"
+    build_exe "$app/Helpers/berrydb-ssh-supervisor"
     build_dylib "$app/Frameworks/libpq.5.dylib" "@rpath/libpq.5.dylib"
     for tool in psql pg_restore; do
         build_exe "$app/Helpers/$tool" "$app/Frameworks/libpq.5.dylib" \
@@ -117,6 +128,33 @@ run_check "$ROOT"
 case "$OUT" in
     *Contents/Helpers/berrydb-mcp*) pass "failure names the missing helper path" ;;
     *) fail "failure names the missing helper path" "$OUT" ;;
+esac
+
+# 3b. A bundle without the ssh supervisor fails: tunnel routes that sign in
+#     with an RSA key, or reach a server that shares no algorithm with the
+#     in-process client, would then fail with an error naming the helper.
+ROOT="$(make_repo)"
+rm "$ROOT/dist/BerryDB.app/Contents/Helpers/berrydb-ssh-supervisor"
+run_check "$ROOT"
+[ "$CODE" -ne 0 ] \
+    && pass "fails when the ssh supervisor is missing" \
+    || fail "fails when the ssh supervisor is missing" "exit=$CODE out: $OUT"
+case "$OUT" in
+    *Contents/Helpers/berrydb-ssh-supervisor*) pass "failure names the missing ssh supervisor path" ;;
+    *) fail "failure names the missing ssh supervisor path" "$OUT" ;;
+esac
+
+# 3c. The ssh supervisor may link system libraries only, like berrydb-mcp.
+ROOT="$(make_repo)"
+build_exe "$ROOT/dist/BerryDB.app/Contents/Helpers/berrydb-ssh-supervisor" \
+    "$ROOT/dist/BerryDB.app/Contents/Frameworks/libsybdb.5.dylib" -Wl,-rpath,@executable_path/../Frameworks
+run_check "$ROOT"
+[ "$CODE" -ne 0 ] \
+    && pass "fails when the ssh supervisor links an embedded dylib" \
+    || fail "fails when the ssh supervisor links an embedded dylib" "exit=$CODE out: $OUT"
+case "$OUT" in
+    *berrydb-ssh-supervisor*@rpath/libsybdb.5.dylib*) pass "failure names the ssh supervisor and the dylib" ;;
+    *) fail "failure names the ssh supervisor and the dylib" "$OUT" ;;
 esac
 
 # 4. The main binary's allowance does not carry over: the helper may link no
@@ -240,19 +278,39 @@ case "$OUT" in
     *) fail "failure names psql and the embedded libreadline" "$OUT" ;;
 esac
 
-# 10c. pg_restore may link the embedded lz4 and zstd libraries.
-ROOT="$(make_repo)"
-build_dylib "$ROOT/dist/BerryDB.app/Contents/Frameworks/liblz4.1.dylib" "@rpath/liblz4.1.dylib"
-build_dylib "$ROOT/dist/BerryDB.app/Contents/Frameworks/libzstd.1.dylib" "@rpath/libzstd.1.dylib"
-build_exe "$ROOT/dist/BerryDB.app/Contents/Helpers/pg_restore" \
-    "$ROOT/dist/BerryDB.app/Contents/Frameworks/libpq.5.dylib" \
-    "$ROOT/dist/BerryDB.app/Contents/Frameworks/liblz4.1.dylib" \
-    "$ROOT/dist/BerryDB.app/Contents/Frameworks/libzstd.1.dylib" \
-    -Wl,-rpath,@executable_path/../Frameworks
+# 10c. pg_restore may link the embedded lz4 and zstd libraries, when they are
+#      the releases deploy/ pins.
+# $1=LZ4 version embedded $2=LZ4 version pinned
+make_lz4_repo() {
+    root="$(make_repo)"
+    mkdir -p "$root/deploy"
+    echo "$2" > "$root/deploy/lz4-version.txt"
+    echo 1.6.0 > "$root/deploy/zstd-version.txt"
+    build_release_dylib "$root/dist/BerryDB.app/Contents/Frameworks/liblz4.1.dylib" "$1"
+    build_release_dylib "$root/dist/BerryDB.app/Contents/Frameworks/libzstd.1.dylib" 1.6.0
+    build_exe "$root/dist/BerryDB.app/Contents/Helpers/pg_restore" \
+        "$root/dist/BerryDB.app/Contents/Frameworks/libpq.5.dylib" \
+        "$root/dist/BerryDB.app/Contents/Frameworks/liblz4.1.dylib" \
+        "$root/dist/BerryDB.app/Contents/Frameworks/libzstd.1.dylib" \
+        -Wl,-rpath,@executable_path/../Frameworks
+    echo "$root"
+}
+ROOT="$(make_lz4_repo 1.11.1 1.11.1)"
 run_check "$ROOT"
 [ "$CODE" -eq 0 ] \
     && pass "passes when pg_restore links embedded liblz4 and libzstd" \
     || fail "passes when pg_restore links embedded liblz4 and libzstd" "exit=$CODE out: $OUT"
+
+# 10d. An embedded library that is not the pinned release fails the bundle.
+ROOT="$(make_lz4_repo 1.11.2 1.11.1)"
+run_check "$ROOT"
+[ "$CODE" -ne 0 ] \
+    && pass "fails when the embedded LZ4 is not the pinned release" \
+    || fail "fails when the embedded LZ4 is not the pinned release" "exit=$CODE out: $OUT"
+case "$OUT" in
+    *"deploy/lz4-version.txt"*) pass "failure names the LZ4 pin" ;;
+    *) fail "failure names the LZ4 pin" "$OUT" ;;
+esac
 
 # 11. pg_restore linking libpq from a Homebrew path fails.
 ROOT="$(make_repo)"

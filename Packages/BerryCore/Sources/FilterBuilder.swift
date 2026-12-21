@@ -3,9 +3,13 @@ import Foundation
 
 /// Visual filter builder: turns a list of column/operator/value
 /// conditions into a WHERE fragment for the grid. Values are emitted as quoted
-/// string literals — engines coerce them for numeric comparisons — and every
-/// value goes through '' doubling. Anything more expressive (OR, functions,
-/// subqueries) still uses the raw WHERE field, which stays the source of truth.
+/// string literals — engines coerce them for numeric comparisons — built by
+/// the dialect's `stringLiteral`, the escaping every other generated
+/// statement uses. `contains` and `startsWith` match the typed value as
+/// text: the dialect's `likePattern(matching:)` escapes its wildcards.
+/// Anything more expressive (OR, functions, subqueries, a pattern with
+/// wildcards) still uses the raw WHERE field, which stays the source of
+/// truth.
 public enum FilterBuilder {
     public enum Operator: String, CaseIterable, Sendable {
         case equals
@@ -54,19 +58,33 @@ public enum FilterBuilder {
         case .isNotNull: return "\(ident) IS NOT NULL"
         default:
             guard !condition.value.isEmpty else { return nil }
-            let escaped = condition.value.replacingOccurrences(of: "'", with: "''")
+            let value = condition.value
             switch condition.op {
-            case .equals: return "\(ident) = '\(escaped)'"
-            case .notEquals: return "\(ident) <> '\(escaped)'"
-            case .greater: return "\(ident) > '\(escaped)'"
-            case .greaterOrEqual: return "\(ident) >= '\(escaped)'"
-            case .less: return "\(ident) < '\(escaped)'"
-            case .lessOrEqual: return "\(ident) <= '\(escaped)'"
-            case .contains: return "\(ident) LIKE '%\(escaped)%'"
-            case .startsWith: return "\(ident) LIKE '\(escaped)%'"
+            case .equals: return "\(ident) = \(dialect.stringLiteral(value))"
+            case .notEquals: return "\(ident) <> \(dialect.stringLiteral(value))"
+            case .greater: return "\(ident) > \(dialect.stringLiteral(value))"
+            case .greaterOrEqual: return "\(ident) >= \(dialect.stringLiteral(value))"
+            case .less: return "\(ident) < \(dialect.stringLiteral(value))"
+            case .lessOrEqual: return "\(ident) <= \(dialect.stringLiteral(value))"
+            case .contains: return like(ident, value, anywhere: true, dialect: dialect)
+            case .startsWith: return like(ident, value, anywhere: false, dialect: dialect)
             case .isNull, .isNotNull: return nil   // handled above
             }
         }
+    }
+
+    /// A `LIKE` predicate on `ident` that holds when the column contains
+    /// `value` as typed, or starts with it when `anywhere` is false. The
+    /// `ESCAPE` clause is written only when the dialect's
+    /// `likePattern(matching:)` names an escape character;
+    /// `SQLServerDialect.likePattern(matching:)` explains a dialect that
+    /// names none.
+    private static func like(_ ident: String, _ value: String, anywhere: Bool, dialect: any SQLDialect) -> String {
+        let escaped = dialect.likePattern(matching: value)
+        let pattern = (anywhere ? "%" : "") + escaped.pattern + "%"
+        let predicate = "\(ident) LIKE \(dialect.stringLiteral(pattern))"
+        guard let escape = escaped.escape else { return predicate }
+        return predicate + " ESCAPE \(dialect.stringLiteral(String(Character(escape))))"
     }
 
     /// Combine every valid condition with AND. Empty when none are valid.

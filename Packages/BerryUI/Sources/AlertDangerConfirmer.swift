@@ -3,7 +3,7 @@ import BerryCore
 
 /// NSAlert-based implementation of the DangerGuard confirmation gate
 /// Wired into QueryService at startup — every SQL
-/// path in the app funnels through it (principle N1).
+/// path in the app funnels through it.
 public struct AlertDangerConfirmer: DangerConfirmer {
     public init() {}
 

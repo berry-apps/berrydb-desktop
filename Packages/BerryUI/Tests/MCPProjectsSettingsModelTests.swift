@@ -916,6 +916,34 @@ struct MCPProjectsSettingsModelTests {
             """#)
     }
 
+    /// A quote followed by a combining mark is one `Character`, which does
+    /// not equal `'`, while the shell reads the quote on its own and closes
+    /// the quotes there (see `shellQuoted`). The quote is still written as
+    /// `'\''`, so the rest of the name stays one literal argument, and a
+    /// mark at the start of a name stays inside the quotes. Compared as
+    /// UTF-8 bytes, since `String` equality treats canonically equivalent
+    /// spellings as equal.
+    @Test func shellQuotingFindsAQuoteBeforeACombiningMark() throws {
+        let (store, _, _) = try makeStore()
+        let helper = URL(fileURLWithPath: "/Applications/BerryDB.app/Contents/Helpers/berrydb-mcp")
+        let model = makeModel(store, KeyBox(), helperURL: helper)
+        let draft = try savedDraft(named: "x'\u{0301} y '", in: model)
+
+        let command = try #require(model.configurationSnippets(project: draft.id).suffix(2).first?.text)
+
+        #expect(Array(command.utf8) == Array(
+            ("claude mcp add --scope project berrydb -- '/Applications/BerryDB.app/Contents/Helpers/berrydb-mcp'"
+                + " --project 'x'\\''\u{0301} y '\\'''").utf8
+        ))
+
+        let leading = try savedDraft(named: "\u{0301}x", in: model)
+        let leadingCommand = try #require(model.configurationSnippets(project: leading.id).suffix(2).first?.text)
+        #expect(Array(leadingCommand.utf8) == Array(
+            ("claude mcp add --scope project berrydb -- '/Applications/BerryDB.app/Contents/Helpers/berrydb-mcp'"
+                + " --project '\u{0301}x'").utf8
+        ))
+    }
+
     /// TOML 1.0 basic strings escape `"` and `\` and every control
     /// character, with the short form where one exists
     /// (https://toml.io/en/v1.0.0#string).

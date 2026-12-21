@@ -32,15 +32,20 @@ env:
   DOMAIN: db.berryhub.app
 
 jobs:
+  assets:
+    name: "Check third-party assets"
+    uses: ./.github/workflows/webapp-assets.yml
+
   deploy:
     name: "Build, Sync Version & Deploy WebApp"
+    needs: assets
     if: github.repository == 'berry-apps/berrydb-desktop'
     runs-on: [self-hosted, berrydb]
     timeout-minutes: 10
 
     steps:
       - name: "Checkout source"
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: true
 
@@ -72,6 +77,24 @@ jobs:
           # step had the right number. One generator, one answer.
           echo "✅ Version resolved: v$VERSION"
 
+      - name: "Test version resolution"
+        run: bash webapp/deploy/test-deploy-version.sh
+
+      - name: "Fetch the vendored files that are not committed"
+        # GSAP's licence does not allow redistributing it in this repository,
+        # so it comes from its npm tarball, checked against package-lock.json's
+        # sha512 and the sha256 in third-party-assets.tsv. Needs only curl, tar,
+        # base64, od and Perl without modules.
+        run: bash webapp/deploy/fetch-vendored.sh
+
+      - name: "Test third-party assets"
+        # The checks that need no Node.js, against the exact checkout about to
+        # be deployed: recorded sha256 of every vendored file, no other origin,
+        # and every local reference resolving after deploy.sh runs. Before the
+        # nginx step, which writes to where the next nginx reload reads, so a
+        # failure here leaves the live configuration as it was.
+        run: bash webapp/deploy/test-third-party-assets.sh
+
       - name: "Deploy Nginx Configuration"
         run: |
           CONF_SRC="webapp/deploy/nginx.conf"
@@ -92,9 +115,6 @@ jobs:
             sudo nginx -t
             echo "✅ Nginx configuration syntax is valid."
           fi
-
-      - name: "Test version resolution"
-        run: bash webapp/deploy/test-deploy-version.sh
 
       - name: "Deploy WebApp to Production Slot"
         run: |

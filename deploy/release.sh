@@ -5,13 +5,15 @@
 # (hardening) + (distribution).
 #
 # Secrets come from deploy/.env (gitignored) — never hardcode. Nothing here
-# uploads; run deploy/upload-release.py after this to publish.
+# uploads; run `make upload` after this to publish.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 # shellcheck source=deploy/staple.sh
 . "$ROOT/deploy/staple.sh"
+# shellcheck source=deploy/dmg.sh
+. "$ROOT/deploy/dmg.sh"
 # shellcheck source=deploy/sign.sh
 . "$ROOT/deploy/sign.sh"
 
@@ -43,6 +45,11 @@ need SU_PUBLIC_ED_KEY
 BERRYDB_HELPER_INFO_PLIST="$(scripts/stamp-helper-info-plist.sh "$VERSION" "$BUILD" "$ROOT/.build/helper-info")"
 export BERRYDB_HELPER_INFO_PLIST
 
+echo "▸ Checking the package pins…"
+# Fails unless resolving keeps every pin committed in Package.resolved, so the
+# build compiles only the versions the repository pins.
+bash scripts/check-resolved-pins.sh
+
 echo "▸ Building release binary…"
 swift build -c release
 
@@ -73,7 +80,7 @@ sign_app "$APP" "$SIGNING_IDENTITY"
 
 # verify_app checks every Mach-O it finds, so a helper missing from the
 # bundle would pass it unnoticed; each one the release ships is required here.
-for helper in berrydb-mcp psql pg_restore; do
+for helper in berrydb-mcp berrydb-ssh-supervisor psql pg_restore; do
   [ -f "$APP/Contents/Helpers/$helper" ] \
     || { echo "✗ Contents/Helpers/$helper is missing from the bundle" >&2; exit 1; }
 done
@@ -109,8 +116,7 @@ echo "▸ Building DMG…"
 rm -rf "$STAGING"; mkdir -p "$STAGING"
 cp -R "$APP" "$STAGING/"
 ln -s /Applications "$STAGING/Applications"   # drag target
-rm -f "$DMG"
-hdiutil create -volname "BerryDB" -srcfolder "$STAGING" -ov -format UDZO "$DMG" >/dev/null
+create_dmg "$STAGING" "$DMG"
 rm -rf "$STAGING"
 codesign --force --timestamp --sign "$SIGNING_IDENTITY" "$DMG"
 
@@ -143,4 +149,4 @@ cat > deploy/last-release.json <<JSON
 JSON
 
 echo "✓ Release ready: ${DMG}"
-echo "  Next: python3 deploy/upload-release.py   (uploads + updates the appcast)"
+echo "  Next: make upload   (signs the appcast, uploads, updates the feed)"

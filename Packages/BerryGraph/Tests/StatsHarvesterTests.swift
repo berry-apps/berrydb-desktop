@@ -134,12 +134,25 @@ struct StatsHarvesterTests {
         #expect(StatsHarvester.postgresScope(.schemas([])) == "FALSE")
     }
 
-    @Test func mysqlScopeFiltersOnTheSchemaNameAndEscapesBackslashes() {
+    /// A quote followed by a combining mark is one `Character`, which does
+    /// not equal the quote; the quote is still doubled. Compared as UTF-8
+    /// bytes, since `String` equality treats canonically equivalent
+    /// spellings as equal.
+    @Test func postgresScopeDoublesAQuoteBeforeACombiningMark() {
+        let scope = StatsHarvester.postgresScope(.schemas(["a'\u{0301}b"]))
+        #expect(Array(scope.utf8) == Array("schemaname IN ('a''\u{0301}b')".utf8))
+        let leading = StatsHarvester.postgresScope(.schemas(["\u{0301}a"]))
+        #expect(Array(leading.utf8) == Array("schemaname IN ('\u{0301}a')".utf8))
+    }
+
+    /// A name with a backslash is written as a hexadecimal utf8mb4 literal,
+    /// which MySQL reads the same with or without `NO_BACKSLASH_ESCAPES`.
+    @Test func mysqlScopeFiltersOnTheSchemaNameUnderEverySQLMode() {
         #expect(StatsHarvester.mysqlScope(.allUserSchemas, currentDatabase: nil)
             == "TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')")
         #expect(StatsHarvester.mysqlScope(.allUserSchemas, currentDatabase: "it's") == "TABLE_SCHEMA = 'it''s'")
         #expect(StatsHarvester.mysqlScope(.schemas(["shop", "a'b"]), currentDatabase: "shop") == "TABLE_SCHEMA IN ('shop', 'a''b')")
-        #expect(StatsHarvester.mysqlScope(.schemas(["back\\slash"]), currentDatabase: nil) == #"TABLE_SCHEMA IN ('back\\slash')"#)
+        #expect(StatsHarvester.mysqlScope(.schemas(["back\\slash"]), currentDatabase: nil) == "TABLE_SCHEMA IN (_utf8mb4 X'6261636b5c736c617368')")
         #expect(StatsHarvester.mysqlScope(.schemas([]), currentDatabase: nil) == "FALSE")
     }
 }

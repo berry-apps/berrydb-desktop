@@ -1,0 +1,16 @@
+{
+ "name": "openssl@4",
+ "versions": {
+  "stable": "4.1.1",
+  "head": null,
+  "bottle": true
+ },
+ "revision": 0,
+ "dependencies": [
+  "ca-certificates"
+ ],
+ "deprecated": false,
+ "disabled": false,
+ "deprecation_reason": null,
+ "disable_reason": null
+}

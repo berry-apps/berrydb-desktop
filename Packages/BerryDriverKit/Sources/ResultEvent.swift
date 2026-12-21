@@ -27,7 +27,7 @@ public struct QueryStats: Sendable {
 /// Every kind of statement returns this stream (DDL/DML only emit `.complete`).
 public enum ResultEvent: Sendable {
     case columns([ColumnMeta])
-    /// Batches of 500–1000 rows (principle N3 — stream first, buffer later).
+    /// Batches of 500–1000 rows (stream first, buffer later).
     case rows([[BerryValue]])
     case complete(QueryStats)
 }

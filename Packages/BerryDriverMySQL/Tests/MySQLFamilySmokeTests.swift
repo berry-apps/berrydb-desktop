@@ -5,16 +5,18 @@ import Testing
 
 @testable import BerryDriverMySQL
 
-/// Connects to every server of `TestServer.mysqlFamily`, MySQL from
-/// `BERRYDB_TEST_MYSQL` and MariaDB from `BERRYDB_TEST_MARIADB`, and runs the
-/// same three checks on each; skipped when neither variable is set. Each case
-/// is named after the variable its server was read from, so a log line says
-/// which engine a failure belongs to.
+/// Connects to every server of `TestServer.mysqlFamily`, the baseline
+/// MySQL and MariaDB from `BERRYDB_TEST_MYSQL` and `BERRYDB_TEST_MARIADB`
+/// and the newest from `BERRYDB_TEST_MYSQL97`, `BERRYDB_TEST_MYSQL2610` and
+/// `BERRYDB_TEST_MARIADB131`, and runs the same three checks on each; skipped
+/// when no variable is set. Each case is named after the variable its server
+/// was read from, so a log line says which engine and release a failure
+/// belongs to.
 ///
 /// `scripts/test-docker.sh` reads the `MySQLFamilySmokeTests VERSION()` line
 /// this suite prints once per server: a case that never ran prints nothing,
 /// and a parameterized suite whose argument list shrinks still passes, so the
-/// line is the only evidence that MariaDB was reached.
+/// line is the only evidence that each server was reached.
 @Suite("MySQL family smoke", .enabled(if: !TestServer.mysqlFamily.isEmpty))
 struct MySQLFamilySmokeTests {
     private func connect(_ server: TestServer) async throws -> MySQLDriverConnection {

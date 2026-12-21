@@ -97,22 +97,22 @@ public struct WorkspaceView: View {
  /// Collapsed schema-tree groups — expanded by default.
     @State private var collapsedKinds: Set<SchemaObjectKind> = []
     @State private var collapsedGroupKeys: Set<String> = []
- /// Object whose DDL is being shown.
+    /// Object whose DDL is being shown.
     @State private var ddlObject: SchemaObject?
- /// Object whose quick-info stats are being shown.
+    /// Object whose quick-info stats are being shown.
     @State private var statsObject: SchemaObject?
-    /// The pane a tab is currently being dragged over (D2 drop zones).
+    /// The pane a tab is currently being dragged over, for its drop highlight.
     @State private var dropTargetGroup: String?
- /// ⌘S save-query prompt.
+    /// ⌘S save-query prompt.
     @State private var showSaveSQL = false
     @State private var saveSQLName = ""
- /// Soft data-deletion warnings switch — persisted; production
- /// rules are unaffected.
+    /// Soft data-deletion warnings switch — persisted; production
+    /// rules are unaffected.
     @AppStorage("berry.warnDataDeletion") private var warnDataDeletion = true
- /// Label mode for the icon action buttons: show titles next to
+    /// Label mode for the icon action buttons: show titles next to
     /// the icons in the header and exec clusters.
     @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
- /// Opens detached-tab windows (D1).
+    /// Opens detached-tab windows.
     @Environment(\.openWindow) private var openWindow
 
     public init(checkForUpdates: (() -> Void)? = nil) {
@@ -289,23 +289,11 @@ public struct WorkspaceView: View {
                 }
             )
         }
-        .alert(
-            L("SSH host key changed"),
-            isPresented: Binding(
-                get: { viewModel.hostKeyChange != nil },
-                set: { if !$0 { viewModel.dismissHostKeyChange() } }
-            )
-        ) {
-            Button(L("Cancel"), role: .cancel) { viewModel.dismissHostKeyChange() }
-            Button(L("Trust New Key & Reconnect"), role: .destructive) {
-                guard let profile = viewModel.admitTrustChangedHostKey() else { return }
-                Task { await viewModel.connect(profile: profile) }
-            }
-        } message: {
-            if let change = viewModel.hostKeyChange {
-                Text(hostKeyChangeMessage(change))
-            }
-        }
+        .modifier(SSHConnectionAlerts(
+            viewModel: viewModel,
+            hostKeyChangeMessage: hostKeyChangeMessage,
+            reconnectAfterTunnelEnd: reconnectAfterTunnelEnd
+        ))
         .alert(L("Save SQL"), isPresented: $showSaveSQL) {
             TextField(L("Name"), text: $saveSQLName)
             Button(L("Save")) {
@@ -430,9 +418,8 @@ public struct WorkspaceView: View {
                         existing.apply(sql, reuseTitle)
                     } else {
                         // Otherwise open a single new query tab, matching this
- // connection's native query shape (-adjacent fix:
-                        // Qdrant/Elasticsearch used to fall through to a SQL
-                        // editor tab here, which can't run their queries).
+                        // connection's native query shape. A SQL editor tab
+                        // can't run Qdrant or Elasticsearch queries.
                         switch viewModel.dataSourceSession?.kind {
                         case .document: viewModel.newMongoShellTab(text: sql)
                         case .vector: viewModel.newQdrantQueryTab(rawJSON: sql, title: title)
@@ -525,17 +512,16 @@ public struct WorkspaceView: View {
                     trustedMcpServers: encode(settings.trustedMCPServers)
                 ))
             }
- // Local graph_query tool over the persisted DSG — only when
-            // the license unlocks Intelligence (Q15 tier gate).
+            // Local graph_query tool over the persisted DSG — only when
+            // the license unlocks Intelligence.
             aiController.makeGraphExecutor = { profileID in
                 license.hasFeature(LicenseFeature.intelligence)
                     ? viewModel.graphExecutor(profileID: profileID) : nil
             }
-            // Detached-tab windows resolve their tab through this workspace
- // (D1).
+            // Detached-tab windows resolve their tab through this workspace.
             DetachedWorkspace.shared.viewModel = viewModel
             syncIntelligenceEntitlement()
- // Apply the persisted data-deletion-warning switch.
+            // Apply the persisted data-deletion-warning switch.
             QueryService.confirmsDataDeletion = warnDataDeletion
             // Pull a subscription the backend already granted this device (e.g. a
             // Paddle payment whose post-checkout poll had timed out) so AI unlocks
@@ -619,8 +605,8 @@ public struct WorkspaceView: View {
 
     /// SQL/script text + tab title for the active tab, when it's a kind that
     /// can be saved as a query (`.editor` or `.mongoShell`) — nil otherwise.
-    /// Shared by "Save SQL" (⌘S) and the naming alert below (Q15: Mongo shell
- /// tabs save the same way SQL editor tabs do, item 2).
+    /// Shared by "Save SQL" (⌘S) and the naming alert below (Mongo shell
+    /// tabs save the same way SQL editor tabs do).
     private var activeQuery: (sql: String, title: String)? {
         switch viewModel.activeTab {
         case .editor(let document): return (document.text, document.title)
@@ -679,7 +665,7 @@ public struct WorkspaceView: View {
         )
     }
 
-    /// Q15: keep the DSG harvest/analyze gate in sync with the license tier.
+    /// Keeps the DSG harvest/analyze gate in sync with the license tier.
     private func syncIntelligenceEntitlement() {
         viewModel.intelligenceEntitled = license.hasFeature(LicenseFeature.intelligence)
     }
@@ -815,10 +801,10 @@ public struct WorkspaceView: View {
     private var menuActions: WorkspaceMenuActions {
         WorkspaceMenuActions(
             hasSession: viewModel.session != nil,
-            // SQL, OR Mongo (not Qdrant — no shell-script "New Query" concept
- // in this plan) — lets Mongo users reach
-            // `newQueryTab()` from the menu/⌘T, not just by double-clicking a
-            // collection in the sidebar.
+            // Any SQL or data-source session: `newQueryTab()` opens the
+            // matching query surface, so document, vector and search
+            // connections reach it from the menu/⌘T, not just by
+            // double-clicking a collection in the sidebar.
             canOpenQueryTab: viewModel.session != nil || viewModel.dataSourceSession != nil,
             // History recording and the saved-queries panel are meaningful for
             // SQL, Mongo, AND Qdrant sessions alike.
@@ -828,9 +814,9 @@ public struct WorkspaceView: View {
             processListSupported: viewModel.processListSupported,
             userManagementSupported: viewModel.userManagementSupported,
             focusedTabIsEditor: viewModel.focusedTabIsEditor,
-            // Run/Save SQL also work on `.mongoShell` tabs (Q15); Format/Toggle
+            // Run/Save SQL also work on `.mongoShell` tabs; Format/Toggle
             // Comment stay editor-only above — Mongo shell has no formatter or
-            // comment-toggler (this plan's Global Constraints).
+            // comment-toggler.
             focusedTabIsQueryable: {
                 switch viewModel.activeTab {
                 case .editor, .mongoShell: return true
@@ -2108,6 +2094,62 @@ public struct WorkspaceView: View {
     private var detail: some View {
         detailContent
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) { tunnelEndNotice }
+    }
+
+    /// Keeps a connection whose SSH tunnel ended visibly dead after its
+    /// alert is closed: every statement on it fails until a reconnect.
+    @ViewBuilder
+    private var tunnelEndNotice: some View {
+        if viewModel.showsTunnelEndNotice, let ended = viewModel.tunnelEnd {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Label(L("SSH Connection Ended"), systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(ended.message)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .help(ended.message)
+                    Spacer(minLength: 8)
+                    Button(L("Reconnect")) { reconnectAfterTunnelEnd() }
+                }
+                .font(.callout)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.12))
+                Divider()
+            }
+        }
+    }
+
+    /// Reconnects the profile whose SSH tunnel ended, from the alert or
+    /// the notice. A reconnect closes every tab, so changes it would drop
+    /// are confirmed first, the way closing tabs confirms them. The
+    /// confirmation starts on the next main-queue turn, once the alert
+    /// whose button ran this has been dismissed, so the two are never up
+    /// together; Cancel there leaves the notice.
+    private func reconnectAfterTunnelEnd() {
+        guard let profile = viewModel.admitReconnectAfterTunnelEnd() else { return }
+        let unsavedCount = viewModel.tabsLosingChangesOnReconnect
+        guard unsavedCount > 0 else {
+            reconnect(to: profile)
+            return
+        }
+        DispatchQueue.main.async {
+            confirmDiscardingUnsavedChanges(
+                message: String(
+                    localized: "There are \(unsavedCount) tab(s) with unsaved changes. Reconnecting closes them and discards the changes.",
+                    bundle: berryModuleBundle
+                ),
+                confirmTitle: String(localized: "Reconnect Anyway", bundle: berryModuleBundle),
+                action: { reconnect(to: profile) }
+            )
+        }
+    }
+
+    private func reconnect(to profile: ConnectionProfile) {
+        guard viewModel.beginConnect() else { return }
+        Task { await viewModel.connect(profile: profile, alreadyBegun: true) }
     }
 
     @ViewBuilder
@@ -2123,7 +2165,7 @@ public struct WorkspaceView: View {
                 }
             }
         } else if viewModel.isConnecting {
-            ProgressView(L("Connecting…"))
+            ProgressView(viewModel.connectingStatus)
         } else if let keyValueSession = viewModel.keyValueSession {
             // Redis has no tabs/collections — shown directly as the main
  // content, bypassing paneContainer entirely.
@@ -2163,7 +2205,7 @@ public struct WorkspaceView: View {
     private var actionHeaderBar: some View {
         HStack(spacing: 3) {
             headerButton(L("New SQL Tab"), "plus.square.on.square",
- // SQL, OR Mongo (Q15) — mirrors
+                         // Enabled for any SQL or data-source session, mirroring
                          // `canOpenQueryTab` in `menuActions` above so this header
                          // button stays consistent with the menu-bar entry point.
                          enabled: viewModel.session != nil || viewModel.dataSourceSession != nil) { viewModel.newQueryTab() }
@@ -2317,7 +2359,7 @@ public struct WorkspaceView: View {
                     .frame(height: 2)
                     .opacity(isFocused ? 1 : 0)
             }
-            // Highlight the pane while a tab is dragged over it (D2). isTargeted
+            // Highlight the pane while a tab is dragged over it. isTargeted
             // reliably clears — a DropDelegate can get swallowed by the editor.
             .overlay {
                 if dropTargetGroup == group.id {
@@ -2332,15 +2374,10 @@ public struct WorkspaceView: View {
             .simultaneousGesture(TapGesture().onEnded {
                 viewModel.focusedGroupID = group.id
             })
-            // Drop a tab: near an edge splits a new pane off that side, the
- // middle moves it into this pane (D2). A wide center
-            // keeps ordinary moves reliable; only the outer 18% is a split edge.
-            // Dropping a tab on a pane MOVES it there — always. Deriving a split
-            // edge from the drop point proved unreliable across coordinate spaces
-            // and kept hijacking ordinary moves; splitting is on the Split
- // Right/Down buttons instead.
-            // The drop location is pane-local (verified). Near an edge splits a
-            // new pane off that side; the wide center moves the tab here (D2).
+            // Drop a tab: the drop location is pane-local (verified), and
+            // `dropZone(for:in:)` maps it to an edge, which splits a new pane
+            // off that side, or to the center, which moves the tab into this
+            // pane.
             .dropDestination(for: String.self) { items, location in
                 dropTargetGroup = nil
                 guard let payload = items.first else { return false }
@@ -2356,8 +2393,9 @@ public struct WorkspaceView: View {
 
     /// Which edge (or the center) of a pane a pane-local drop point falls in.
     /// The tab-strip band at the top ALWAYS means "move here" — dropping onto
- /// another pane's tabs must never split. Below that, a wide
- /// center moves and only the outer 12% is a split edge (D2).
+    /// another pane's tabs must never split. Below that, a wide center moves
+    /// and only the outer 12% is a split edge, so ordinary moves stay
+    /// reliable.
     static func dropZone(for point: CGPoint, in size: CGSize) -> WorkspaceViewModel.DropZone {
         if point.y < 44 { return .center } // tab strip + margin
         let x = min(max(point.x / max(size.width, 1), 0), 1)
@@ -2465,8 +2503,8 @@ public struct WorkspaceView: View {
         .contentShape(Rectangle())
         .onTapGesture { viewModel.focusTab(tab.id, inGroup: group.id) }
         .contextMenu {
- // D1 — a tab can live in its own window; tools stay in
-            // the main window (singleton chrome).
+            // A tab can live in its own window; tools stay in the main
+            // window (singleton chrome).
             if case .tool = tab {} else {
                 Button(L("Move to New Window")) {
                     viewModel.detachTab(tab.id)
@@ -2501,14 +2539,27 @@ public struct WorkspaceView: View {
             action()
             return
         }
+        confirmDiscardingUnsavedChanges(
+            message: String(
+                localized: "There are \(unsavedCount) tab(s) with unsaved changes. Are you sure you want to close them?",
+                bundle: berryModuleBundle
+            ),
+            confirmTitle: String(localized: "Close Anyway", bundle: berryModuleBundle),
+            action: action
+        )
+    }
+
+    /// Asks before unsaved changes are dropped: a sheet on the key window,
+    /// or a modal alert when no window is key. `action` runs only on
+    /// `confirmTitle`.
+    private func confirmDiscardingUnsavedChanges(
+        message: String, confirmTitle: String, action: @escaping () -> Void
+    ) {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = String(localized: "Unsaved Changes", bundle: berryModuleBundle)
-        alert.informativeText = String(
-            localized: "There are \(unsavedCount) tab(s) with unsaved changes. Are you sure you want to close them?",
-            bundle: berryModuleBundle
-        )
-        alert.addButton(withTitle: String(localized: "Close Anyway", bundle: berryModuleBundle))
+        alert.informativeText = message
+        alert.addButton(withTitle: confirmTitle)
         alert.addButton(withTitle: String(localized: "Cancel", bundle: berryModuleBundle))
         if let window = NSApp.keyWindow ?? NSApp.mainWindow {
             alert.beginSheetModal(for: window) { response in
@@ -2697,6 +2748,7 @@ public struct WorkspaceView: View {
                     onReload: { viewModel.loadUsers(into: usersBuffer) },
                     onDrop: { username, host in await viewModel.dropUser(username: username, host: host) },
                     designPreview: { design in viewModel.userDesignPreview(design) },
+                    designRejection: { design in viewModel.userDesignRejection(design) },
                     onCreate: { design in await viewModel.applyUserDesign(design) },
                     onClose: close
                 )
@@ -2796,6 +2848,66 @@ private enum ConnectionSheetTarget: Identifiable {
         case .new: return nil
         case .edit(let profile): return profile
         }
+    }
+}
+
+/// The questions and notices about the SSH tunnel: a changed host key, a
+/// tunnel that ended on its own, and an outdated algorithm a server needs.
+/// They are kept out of `WorkspaceView.body` so the compiler type-checks them
+/// as a separate expression.
+private struct SSHConnectionAlerts: ViewModifier {
+    let viewModel: WorkspaceViewModel
+    let hostKeyChangeMessage: (WorkspaceViewModel.HostKeyChange) -> String
+    let reconnectAfterTunnelEnd: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                L("SSH host key changed"),
+                isPresented: Binding(
+                    get: { viewModel.hostKeyChange != nil },
+                    set: { if !$0 { viewModel.dismissHostKeyChange() } }
+                )
+            ) {
+                Button(L("Cancel"), role: .cancel) { viewModel.dismissHostKeyChange() }
+                Button(L("Trust New Key & Reconnect"), role: .destructive) {
+                    guard let profile = viewModel.admitTrustChangedHostKey() else { return }
+                    Task { await viewModel.connect(profile: profile) }
+                }
+            } message: {
+                if let change = viewModel.hostKeyChange {
+                    Text(hostKeyChangeMessage(change))
+                }
+            }
+            .alert(
+                L("SSH Connection Ended"),
+                isPresented: Binding(
+                    get: { viewModel.isTunnelEndAlertPresented },
+                    set: { if !$0 { viewModel.dismissTunnelEndAlert() } }
+                )
+            ) {
+                Button(L("Cancel"), role: .cancel) { viewModel.dismissTunnelEndAlert() }
+                Button(L("Reconnect")) { reconnectAfterTunnelEnd() }
+            } message: {
+                Text(viewModel.tunnelEnd?.message ?? "")
+            }
+            .alert(
+                viewModel.legacyAlgorithmRequest?.title ?? L("Allow an Outdated Algorithm?"),
+                isPresented: Binding(
+                    get: { viewModel.legacyAlgorithmRequest != nil },
+                    set: { if !$0 { viewModel.dismissLegacyAlgorithmRequest() } }
+                )
+            ) {
+                Button(L("Cancel"), role: .cancel) { viewModel.dismissLegacyAlgorithmRequest() }
+                Button(L("Allow & Reconnect")) {
+                    guard let profile = viewModel.admitLegacyAlgorithms() else { return }
+                    Task { await viewModel.connect(profile: profile) }
+                }
+            } message: {
+                if let request = viewModel.legacyAlgorithmRequest {
+                    Text(request.message)
+                }
+            }
     }
 }
 

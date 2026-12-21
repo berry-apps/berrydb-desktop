@@ -23,7 +23,7 @@ public actor ElasticsearchConnection: DataSourceConnection {
     private var isClosed = false
 
     /// Batch/page size for `.esScroll` and for chunking `.esSearch` results —
- /// N3's 500-1000 floor.
+    /// the low end of the 500-1000 items per batch a result stream carries.
     static let batchSize = 500
 
     /// `session` is a test's stub; without one the client makes its own.

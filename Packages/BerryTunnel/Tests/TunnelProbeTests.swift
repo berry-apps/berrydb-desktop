@@ -53,3 +53,56 @@ struct TunnelProbeTests {
                 "unexpected SSLRequest answer: \(answer)")
     }
 }
+
+/// A tunnel from the `sshd` bastion to its own sshd, so it needs no other
+/// server: the greeting comes back through the local port and through the
+/// local socket, after keepalives have gone out and been answered.
+@Suite("SSH tunnel to the bastion itself", .enabled(if: TestServer.ssh != nil), .timeLimit(.minutes(1)))
+struct TunnelToTheBastionTests {
+    @Test func greetingArrivesThroughThePortAndTheSocketAfterKeepalives() async throws {
+        let server = TestServer.ssh!
+        let config = SSHConfig(host: server.host, port: server.port, username: server.username, password: server.password)
+        var hop = try await SSHTunnel.hop(for: config, knownHosts: makeIsolatedKnownHosts())
+        hop.keepAlive = SSHKeepAlive(interval: .milliseconds(200), maxMissed: 2)
+        let tunnel = try await SSHTunnel.open(
+            hop: hop, targetHost: "127.0.0.1", targetPort: 2222, engine: NIOSSHEngine())
+        defer { Task { await tunnel.close() } }
+
+        // Five intervals with nothing else on the connection: OpenSSH must
+        // answer the probes, or the engine closes after two misses.
+        try await Task.sleep(for: .seconds(1))
+        #expect(tunnel.transport.isConnected)
+
+        let throughPort = try await readGreeting(port: tunnel.localPort)
+        #expect(throughPort.hasPrefix("SSH-2.0-OpenSSH_"), "read through the port: \(throughPort)")
+        let throughSocket = try readSocketGreeting(atPath: tunnel.localSocketPath)
+        #expect(throughSocket.hasPrefix("SSH-2.0-OpenSSH_"), "read through the socket: \(throughSocket)")
+        #expect(tunnel.transport.isConnected)
+        await tunnel.close()
+    }
+
+    /// The first line read from the Unix domain socket at `path`.
+    private func readSocketGreeting(atPath path: String) throws -> String {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(fd) }
+        var timeout = timeval(tv_sec: 8, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+            path.utf8CString.withUnsafeBytes { buffer.copyBytes(from: $0.prefix(buffer.count - 1)) }
+        }
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connected == 0 else { throw DriverError.connectionFailed("connect to the socket: errno \(errno)") }
+        var line: [UInt8] = []
+        var byte: UInt8 = 0
+        while line.count < 255, read(fd, &byte, 1) == 1, byte != UInt8(ascii: "\n") {
+            line.append(byte)
+        }
+        return String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

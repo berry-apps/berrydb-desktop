@@ -5,7 +5,7 @@ import Foundation
 /// Mirrors `TableDesign`'s shape: the
 /// form edits this model, the dialect renders DDL, the SQL preview is ALWAYS
 /// shown before applying, and apply runs through the single QueryService
-/// path (N1).
+/// path.
 ///
 /// v1 scope: create only (no edit-existing-user mode — password rotation and
 /// per-grant revoke are separate per-row actions in the user list, not part
@@ -26,7 +26,7 @@ public struct UserGrantDesign: Sendable, Equatable, Identifiable {
 public struct UserDesign: Sendable, Equatable {
     public var username: String
     public var password: String
-    /// MySQL only (`'user'@'host'`) — ignored by dialects with no host-scoped
+    /// MySQL only (`` `user`@`host` ``) — ignored by dialects with no host-scoped
     /// user concept (Postgres). `nil`/empty defaults to `%` at the dialect level.
     public var host: String
     public var grants: [UserGrantDesign]
@@ -52,12 +52,21 @@ public struct UserDesign: Sendable, Equatable {
             }
     }
 
+    /// Why `dialect` cannot create this user as designed, or nil when it can.
+    public func rejection(dialect: any SQLDialect) -> String? {
+        dialect.passwordRejection(password)
+    }
+
+    /// Empty when the dialect builds no `CREATE USER`, the grants included:
+    /// a GRANT for an account that was never created fails, or on MariaDB
+    /// without `NO_AUTO_CREATE_USER` in its `sql_mode` creates the account
+    /// with no password (https://mariadb.com/kb/en/sql-mode/).
     public func statements(dialect: any SQLDialect) -> [String] {
-        var result: [String] = []
         let effectiveHost = host.trimmingCharacters(in: .whitespaces).isEmpty ? nil : host
-        if let create = dialect.createUserSQL(username: username, password: password, host: effectiveHost) {
-            result.append(create)
+        guard let create = dialect.createUserSQL(username: username, password: password, host: effectiveHost) else {
+            return []
         }
+        var result = [create]
         for grant in grants {
             if let sql = dialect.grantSQL(
                 privilege: grant.privilege, on: grant.database, to: username, host: effectiveHost
@@ -68,11 +77,14 @@ public struct UserDesign: Sendable, Equatable {
         return result
     }
 
-    /// Runs the generated DDL through the single SQL path (N1), inside a
+    /// Runs the generated DDL through the single SQL path, inside a
     /// transaction when the driver supports it — same shape as
     /// `TableDesign.apply`.
     @discardableResult
     public func apply(on session: Session) async throws -> Int {
+        // An empty run returns 0, which a caller reports as success, so a
+        // refused design throws instead.
+        if let reason = rejection(dialect: session.dialect) { throw DriverError.unsupported(reason) }
         let sqls = statements(dialect: session.dialect)
         guard !sqls.isEmpty else { return 0 }
         let useTransaction = session.capabilities.transactions
@@ -86,7 +98,7 @@ public struct UserDesign: Sendable, Equatable {
             ) {}
         }
 
-        if useTransaction { try await run("BEGIN") }
+        if useTransaction { try await run(session.dialect.beginTransactionSQL()) }
         do {
             for sql in sqls { try await run(sql) }
             if useTransaction { try await run("COMMIT") }
