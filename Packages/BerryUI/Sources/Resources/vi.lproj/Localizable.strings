@@ -1061,3 +1061,11 @@
 "There are %lld tab(s) with unsaved changes. Are you sure you want to close them?" = "Có %lld tab có thay đổi chưa lưu. Đóng các tab này?";
 "Reconnect Anyway" = "Vẫn kết nối lại";
 "There are %lld tab(s) with unsaved changes. Reconnecting closes them and discards the changes." = "Có %lld tab có thay đổi chưa lưu. Kết nối lại sẽ đóng các tab này và bỏ các thay đổi.";
+"Diagram took too long to render" = "Sơ đồ vẽ quá lâu";
+"The diagram renderer is missing from this copy of the app" = "Bản cài đặt này của ứng dụng thiếu bộ vẽ sơ đồ";
+"The diagram renderer stopped: %@" = "Bộ vẽ sơ đồ đã dừng: %@";
+"its process exited" = "tiến trình của nó đã thoát";
+"no reply from the page" = "trang không trả lời";
+"the diagram has no usable size" = "sơ đồ không có kích thước dùng được";
+"Diagram: %@" = "Sơ đồ: %@";
+"Render Again" = "Vẽ lại";

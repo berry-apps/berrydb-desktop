@@ -1,83 +1,159 @@
 import AppKit
+import PDFKit
 import SwiftUI
 import Testing
 import WebKit
 @testable import BerryUI
 
-/// Reported live: a large diagram's preview height "shrank" — really, it
-/// never grew past a near-zero floor. Root cause: inside a `LazyVStack`,
-/// `MermaidWebView.makeNSView` can call `loadHTMLString` while AppKit has
-/// only given the view a 0x0 frame (SwiftUI lays it out on a later pass).
-/// Mermaid renders against that zero-width viewport, and since the height
-/// was only ever measured once (right after `mermaid.run()`), the tiny
-/// result stuck forever even after the real frame arrived — reproduces with
-/// plain `WKWebView` too, unrelated to the `NonScrollingWKWebView` scroll
-/// fix that was in place when it was reported.
+/// The chat block and the tab show the drawing `MermaidRenderer.shared`
+/// made, as a vector image and a `PDFView`, with no web view of their own.
 @MainActor
-@Suite("Mermaid inline block sizing inside a LazyVStack")
+@Suite("Mermaid chat block and tab", .serialized)
 struct MermaidViewTests {
-    private static let sample = """
-    erDiagram
-      USER ||--o{ ORDER : places
-      ORDER ||--|{ LINE_ITEM : contains
-      PRODUCT ||--o{ LINE_ITEM : "ordered in"
-      USER {
-        int id
-        string name
-        string email
-      }
-      ORDER {
-        int id
-        int userId
-        string status
-      }
-    """
-
-    private func findWebView(_ view: NSView) -> WKWebView? {
-        if let webView = view as? WKWebView { return webView }
-        for sub in view.subviews {
-            if let found = findWebView(sub) { return found }
-        }
-        return nil
+    /// A unique source per test, so the shared renderer's cache does not
+    /// answer for a diagram another test drew.
+    private static func sample() -> String {
+        """
+        erDiagram
+          USER ||--o{ ORDER : places
+          ORDER ||--|{ LINE_ITEM : contains
+          USER {
+            int id
+            string email "\(UUID().uuidString.prefix(8))"
+          }
+        """
     }
 
-    private struct Harness: View {
-        var body: some View {
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    MermaidBlock(source: sample).id("diagram")
-                }
-            }
-            .frame(width: 500, height: 300)
-        }
+    private func views<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+        var found: [T] = []
+        if let match = view as? T { found.append(match) }
+        for sub in view.subviews { found += views(type, in: sub) }
+        return found
     }
 
-    @Test func diagramMeasuresItsRealHeightEvenWhenFirstLaidOutAtZeroSize() async throws {
-        let hosting = NSHostingView(rootView: Harness())
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
-            styleMask: [.titled], backing: .buffered, defer: false
-        )
+    /// Hosts `view` in a window that is never ordered on screen, so no test
+    /// puts a window on the developer's display or takes keyboard focus.
+    /// The views are pinned to the light appearance, which the tests read
+    /// the renderer's cache for; a machine in dark mode would otherwise draw
+    /// the dark variant.
+    private func host<V: View>(_ view: V, size: NSSize) -> (NSWindow, NSHostingView<some View>) {
+        let hosting = NSHostingView(rootView: view.environment(\.colorScheme, .light))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = hosting
-        // Deliberately NOT ordered on screen. `makeKeyAndOrderFront` put a real
-        // window on the developer's display for the length of the run — titled but
-        // with no close or resize control, because the style mask omits them — and
-        // stole keyboard focus while it was there. `backing: .buffered, defer: false`
-        // already allocates the backing store at init, so the view tree has a window
-        // and a valid geometry context without being visible, and WebKit still lays
-        // the page out — checked by running this test with the window never ordered
-        // in. The polling loop below, not this layout call, is what the measurement
-        // ultimately waits on.
         hosting.layoutSubtreeIfNeeded()
+        return (window, hosting)
+    }
 
-        for _ in 0..<60 {
-            try await Task.sleep(nanoseconds: 50_000_000)
-            if let webView = findWebView(hosting), webView.frame.height > 100 {
-                break
-            }
+    /// The height the block asks for at a width of 500 points, as a
+    /// transcript's `VStack` lays it out: the width is given, the height is
+    /// the block's own.
+    private func height(of source: String) -> CGFloat {
+        let controller = NSHostingController(rootView: MermaidBlock(source: source).environment(\.colorScheme, .light))
+        return controller.sizeThatFits(in: CGSize(width: 500, height: 100_000)).height
+    }
+
+    private func drawn(_ source: String) async throws -> MermaidRendering {
+        try await waitUntil(seconds: 60) { MermaidRenderer.shared.cachedResult(source: source, isDark: false) != nil }
+        return try #require(try MermaidRenderer.shared.cachedResult(source: source, isDark: false)?.get())
+    }
+
+    /// The block's height follows the drawing's size, scaled to the width it
+    /// gets, inside a `LazyVStack` like the transcript's. A block first laid
+    /// out at zero size used to keep a near-zero height measured by its page.
+    @Test func inlineBlockHeightComesFromRenderedSize() async throws {
+        let source = Self.sample()
+        let block = ScrollView {
+            LazyVStack(spacing: 0) { MermaidBlock(source: source) }
         }
+        .frame(width: 500, height: 300)
+        let (window, hosting) = host(block, size: NSSize(width: 600, height: 400))
+        _ = window
+        #expect(views(WKWebView.self, in: hosting).isEmpty)
 
-        let webView = try #require(findWebView(hosting))
-        #expect(webView.frame.height > 100, "diagram stuck at the near-zero measurement floor: \(webView.frame.height)")
+        let rendering = try await drawn(source)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        hosting.layoutSubtreeIfNeeded()
+        let measured = height(of: source)
+        let width = min(rendering.size.width, 500 - 16)
+        let expected = rendering.size.height * width / rendering.size.width + 16
+        #expect(abs(measured - expected) < 2, "height \(measured), expected \(expected) for \(rendering.size)")
+        #expect(measured > MermaidBlock.placeholderHeight)
+        #expect(views(WKWebView.self, in: hosting).isEmpty)
+    }
+
+    /// A block created again for a diagram already drawn, as a transcript
+    /// does when it scrolls back, lays out at the drawn size at once instead
+    /// of growing under the reader.
+    @Test func recreatedBlockLaysOutAtItsDrawnSizeAtOnce() async throws {
+        let source = Self.sample()
+        _ = try await MermaidRenderer.shared.render(source: source, isDark: false)
+        let rendering = try #require(try MermaidRenderer.shared.cachedResult(source: source, isDark: false)?.get())
+        let width = min(rendering.size.width, 500 - 16)
+        #expect(abs(height(of: source) - (rendering.size.height * width / rendering.size.width + 16)) < 2)
+    }
+
+    @Test func failedDiagramShowsTheMessageAsText() async throws {
+        let source = "flowchart LR\n  A --> <b>\(UUID().uuidString.prefix(8))"
+        let (window, hosting) = host(MermaidBlock(source: source).frame(width: 500), size: NSSize(width: 600, height: 400))
+        _ = window
+        try await waitUntil(seconds: 60) { MermaidRenderer.shared.cachedResult(source: source, isDark: false) != nil }
+        guard case .failure(.invalidSource(let message))? = MermaidRenderer.shared.cachedResult(source: source, isDark: false) else {
+            Issue.record("expected a parse error")
+            return
+        }
+        #expect(message.contains("<b>"))
+        #expect(views(WKWebView.self, in: hosting).isEmpty)
+    }
+
+    @Test func tabShowsTheDrawingInAPDFViewFittedToThePane() async throws {
+        let chain = (0..<14).map { "N\($0)[Table \($0)]" }.joined(separator: " --> ")
+        let source = "flowchart LR\n  \(chain)\n  %% \(UUID().uuidString.prefix(8))"
+        let (window, hosting) = host(MermaidTabView(source: source), size: NSSize(width: 500, height: 300))
+        _ = window
+        let rendering = try await drawn(source)
+        try await waitUntil { !views(PDFView.self, in: hosting).isEmpty }
+        let pdfView = try #require(views(PDFView.self, in: hosting).first)
+        try await waitUntil { pdfView.scaleFactor < 1 }
+        #expect(rendering.size.width > 500)
+        #expect(pdfView.scaleFactor < 1)
+        #expect(pdfView.scaleFactor >= CGFloat(MermaidTabView.minZoom))
+        #expect(views(WKWebView.self, in: hosting).isEmpty)
+    }
+
+    /// `PDFView` puts the page on white paper, so the tab draws the light
+    /// theme in dark mode too.
+    @Test func tabDrawsTheLightThemeInDarkMode() async throws {
+        let source = "flowchart LR\n  A --> B\n  %% \(UUID().uuidString.prefix(8))"
+        let hosting = NSHostingView(rootView: MermaidTabView(source: source).environment(\.colorScheme, .dark))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        _ = try await drawn(source)
+        #expect(MermaidRenderer.shared.cachedResult(source: source, isDark: true) == nil)
+    }
+
+    @Test func tabKeepsASmallDiagramAtFullSize() async throws {
+        let source = "flowchart LR\n  A --> B\n  %% \(UUID().uuidString.prefix(8))"
+        let (window, hosting) = host(MermaidTabView(source: source), size: NSSize(width: 500, height: 300))
+        _ = window
+        _ = try await drawn(source)
+        try await waitUntil { !views(PDFView.self, in: hosting).isEmpty }
+        let pdfView = try #require(views(PDFView.self, in: hosting).first)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(pdfView.scaleFactor == 1)
+    }
+
+    /// A `click … href` or a label link becomes a link in the PDF; its URL
+    /// comes from the diagram source, so the tab's document drops it.
+    @Test func linksInTheDrawingAreNotKept() async throws {
+        let source = """
+        flowchart LR
+          A[Docs] --> B
+          click A href "https://example.com/docs" _blank
+        """
+        let rendering = try await MermaidRenderer.shared.render(source: source, isDark: false)
+        let document = try #require(MermaidPDFView.document(rendering.pdf))
+        let page = try #require(document.page(at: 0))
+        #expect(page.annotations.allSatisfy { $0.type != "Link" })
     }
 }

@@ -1061,3 +1061,11 @@
 "There are %lld tab(s) with unsaved changes. Are you sure you want to close them?" = "There are %lld tab(s) with unsaved changes. Are you sure you want to close them?";
 "Reconnect Anyway" = "Reconnect Anyway";
 "There are %lld tab(s) with unsaved changes. Reconnecting closes them and discards the changes." = "There are %lld tab(s) with unsaved changes. Reconnecting closes them and discards the changes.";
+"Diagram took too long to render" = "Diagram took too long to render";
+"The diagram renderer is missing from this copy of the app" = "The diagram renderer is missing from this copy of the app";
+"The diagram renderer stopped: %@" = "The diagram renderer stopped: %@";
+"its process exited" = "its process exited";
+"no reply from the page" = "no reply from the page";
+"the diagram has no usable size" = "the diagram has no usable size";
+"Diagram: %@" = "Diagram: %@";
+"Render Again" = "Render Again";

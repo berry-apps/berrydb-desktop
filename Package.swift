@@ -449,9 +449,9 @@ let package = Package(
                 "BerryDataSourceKit", "BerryKeyValueKit", "BerryTunnel", "BerryMCP", "BerryAppGroup",
             ],
             path: "Packages/BerryUI/Sources",
-            // The provenance record of the vendored mermaid.min.js is read by
-            // tests from the source tree and has no use inside the app.
-            exclude: ["Resources/mermaid-version.txt"],
+            // Resources include mermaid-version.txt, the provenance record of
+            // the vendored mermaid.min.js: `MermaidRenderer` reads its SHA-256
+            // line and refuses to run a script that differs.
             resources: [.process("Resources")],
             swiftSettings: appStoreSettings
         ),
@@ -774,6 +774,9 @@ let package = Package(
                 "BerryKeyValueKit", "BerryDriverRedis", "BerryDriverPostgres",
             ],
             path: "Packages/BerryUI/Tests",
+            // Fixtures/Mermaid: the diagram sources `MermaidCorpusTests`
+            // draws, each with the outcome it expects.
+            resources: [.copy("Fixtures")],
             // The tests that tell the two builds apart branch on APP_STORE
             // the same way BerryUI does.
             swiftSettings: appStoreSettings

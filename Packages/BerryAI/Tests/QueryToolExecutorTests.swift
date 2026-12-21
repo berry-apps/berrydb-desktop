@@ -1255,6 +1255,30 @@ struct QueryToolExecutorTests {
         #expect(rts?.parametersJSON.contains("cursor") == true)
     }
 
+    /// Both the SQL and the document tool lists describe `open_mermaid_tab`
+    /// and its `diagram` parameter with the gateway's Mermaid rule: the
+    /// version the app draws with and the seven diagram types it is told to
+    /// use, so a model that reads only the tool list writes diagrams the app
+    /// draws.
+    @Test func openMermaidTabCarriesTheMermaidGuidance() async throws {
+        let session = try await makeSession()
+        let sql = makeExecutor(session: session, gate: ScriptedGate(false))
+        let document = QueryToolExecutor(gate: ScriptedGate(false), onPropose: { _, _ in })
+        let guidance = QueryToolExecutor.mermaidGuidance
+        #expect(guidance.contains("Mermaid 11."))
+        #expect(guidance.contains("`erDiagram`, `flowchart`, `sequenceDiagram`, `classDiagram`, `stateDiagram-v2`, `gantt`, `pie`."))
+        for executor in [sql, document] {
+            let spec = try #require(executor.toolSpecs.first { $0.name == "open_mermaid_tab" })
+            #expect(spec.description.hasSuffix(guidance))
+            let schema = try #require(
+                try JSONSerialization.jsonObject(with: Data(spec.parametersJSON.utf8)) as? [String: Any]
+            )
+            let properties = try #require(schema["properties"] as? [String: [String: Any]])
+            #expect((properties["diagram"]?["description"] as? String)?.hasSuffix(guidance) == true)
+            #expect(schema["required"] as? [String] == ["diagram"])
+        }
+    }
+
     /// Reported live: the model had no tool that opened a `.mermaidDiagram`
     /// tab, so it reused `create_debug_tab` for a diagram, landing the raw
     /// Mermaid source in a plain SQL editor tab with no rendering at all.

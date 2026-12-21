@@ -1,0 +1,20 @@
+erDiagram
+  "public.customer" ||--o{ "public.order" : places
+  "public.order" ||--|{ "public.order_item" : contains
+  "public.product" }o--o{ "public.order_item" : "listed in"
+  "public.customer" |o--|| "public.address" : "lives at"
+  "public.customer" {
+    int id PK "surrogate key"
+    string email UK "unique login"
+    int address_id FK
+  }
+  "public.order" {
+    int id PK
+    int customer_id FK "references customer"
+    decimal total
+  }
+  "public.order_item" {
+    int order_id PK, FK
+    int product_id PK, FK
+    int quantity
+  }

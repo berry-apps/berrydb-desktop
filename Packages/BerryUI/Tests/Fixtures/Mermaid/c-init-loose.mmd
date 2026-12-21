@@ -1,0 +1,4 @@
+%%{init: {"securityLevel": "loose", "htmlLabels": true, "flowchart": {"htmlLabels": true}}}%%
+flowchart LR
+  A["<b onclick='window.webkit.messageHandlers.probe.postMessage(3)' id='loose'>click</b>"] --> B
+  click A call window.webkit.messageHandlers.probe.postMessage(4)
