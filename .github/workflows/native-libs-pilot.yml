@@ -17,12 +17,25 @@ name: Native Libraries Pilot
 # fails there too (deploy/README.md).
 #
 # It runs for pull requests that change its inputs, from this repository or
-# from a fork, for pushes to main that change them, and by hand. Pushes to
-# other branches do not start it, so a pull request from a branch of this
-# repository runs it once. With a branch filter, a tag push does not match
-# either (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onpushbranchestagsbranches-ignoretags-ignore).
+# from a fork, for pushes to main that change them, by hand, and once a week
+# (Mondays at 04:23 UTC).
+# Pushes to other branches do not start it, so a pull request from a branch
+# of this repository runs it once. With a branch filter, a tag push does not
+# match either (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onpushbranchestagsbranches-ignoretags-ignore).
 # The token is read-only and the checkout keeps no credentials, as the job
 # runs code from the pull request.
+#
+# The weekly run catches a change of the runner images (a new Xcode build, a
+# removed Xcode, a new SDK) when nothing in the repository changed. GitHub's
+# documentation for the schedule event
+# (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+# states that scheduled workflows run on the latest commit of the default
+# branch only, so the schedule takes effect once this file is on main, and
+# that in a public repository they are disabled automatically after 60 days
+# without repository activity. The start of every hour is a high-load time,
+# hence the minute below. A scheduled run shares the concurrency group of
+# pushes to main; either one cancelling the other still leaves a run of the
+# newest commit on main.
 
 on:
   pull_request:
@@ -54,6 +67,8 @@ on:
       - "deploy/zstd-version.txt"
       - "deploy/zstd-source.sha256"
   workflow_dispatch:
+  schedule:
+    - cron: "23 4 * * 1"
 
 permissions:
   contents: read
@@ -75,30 +90,19 @@ jobs:
           # (the newest Xcode_26*), and SDK 26 is newer than the SDK the
           # Homebrew bottles shipped today were built with.
           - image: macos-15
-            xcode: /Applications/Xcode_26.3.app
             xcode_version: "26.3"
-            xcode_build: 17C529
           # The image's default Xcode, which ci.yml uses for everything and
           # release.yml uses to build the PostgreSQL tools before it selects
           # Xcode 26.
           - image: macos-15
-            xcode: /Applications/Xcode_16.4.app
             xcode_version: "16.4"
-            xcode_build: 16F6
-          # Paths and builds as listed in
-          # https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md.
-          # Xcode_27.3.app is a symlink the image keeps to the 27.3 install,
-          # which is the Release Candidate today
-          # (/Applications/Xcode_27.3_Release_Candidate.app, build 27C47).
-          # The build number tells a later 27.3, such as the final release,
-          # apart from it: the Select step then fails, and the pin needs
-          # updating. These pins are checked only when a run starts, so a
-          # change of the image shows up at the next pull request, push to
-          # main or manual run.
+          # Xcode 27.3 is the Release Candidate today
+          # (https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md).
+          # Only the version is pinned, not the build, so the final 27.3
+          # replacing it on the image needs no change here; the Select step
+          # prints the build each run used.
           - image: xcode-27
-            xcode: /Applications/Xcode_27.3.app
             xcode_version: "27.3"
-            xcode_build: 27C47
 
     steps:
       - name: Checkout repository
@@ -112,19 +116,50 @@ jobs:
 
       - name: Select Xcode ${{ matrix.xcode_version }}
         # Before any native build, so nothing compiles with the image's
-        # default Xcode.
+        # default Xcode. The install is found by the version it reports
+        # (CFBundleShortVersionString), not by its folder name: the images
+        # name a version's install Xcode_<version>.app, sometimes as a link
+        # to a folder such as Xcode_27.3_Release_Candidate.app, and a later
+        # Xcode_26.3.1.app must not match 26.3. Xcode_<version>.app is
+        # preferred when it reports the version; otherwise the last match in
+        # name order is used. The run fails only when no install reports the
+        # version.
         env:
-          XCODE: ${{ matrix.xcode }}
-          XCODE_BUILD: ${{ matrix.xcode_build }}
           XCODE_VERSION: ${{ matrix.xcode_version }}
         run: |
           set -eu
-          [ -d "$XCODE" ] || { echo "no $XCODE on this image; installed: $(ls -d /Applications/Xcode*.app | tr '\n' ' ')" >&2; exit 1; }
+          APPS=/Applications
+          plist_value() {
+            /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null || true
+          }
+          echo "Installed Xcode versions:"
+          for app in "$APPS"/Xcode*.app; do
+            [ -e "$app" ] || continue
+            echo "  $app: $(plist_value "$app/Contents/Info.plist" CFBundleShortVersionString)" \
+              "($(plist_value "$app/Contents/version.plist" ProductBuildVersion))"
+          done
+          XCODE=""
+          if [ "$(plist_value "$APPS/Xcode_$XCODE_VERSION.app/Contents/Info.plist" CFBundleShortVersionString)" = "$XCODE_VERSION" ]; then
+            XCODE="$APPS/Xcode_$XCODE_VERSION.app"
+          else
+            for app in "$APPS"/Xcode*.app; do
+              if [ "$(plist_value "$app/Contents/Info.plist" CFBundleShortVersionString)" = "$XCODE_VERSION" ]; then
+                XCODE="$app"
+              fi
+            done
+          fi
+          if [ -z "$XCODE" ]; then
+            echo "no Xcode $XCODE_VERSION on this image (see the list above)" >&2
+            exit 1
+          fi
+          echo "Selecting $XCODE"
           sudo xcode-select -s "$XCODE"
           xcodebuild -version
-          ACTUAL="$(xcodebuild -version | awk '/^Xcode / { v = $2 } /^Build version/ { b = $3 } END { print v " " b }')"
-          [ "$ACTUAL" = "$XCODE_VERSION $XCODE_BUILD" ] \
-            || { echo "selected Xcode is $ACTUAL, expected $XCODE_VERSION $XCODE_BUILD" >&2; exit 1; }
+          ACTUAL="$(xcodebuild -version | awk '/^Xcode / && v == "" { v = $2 } END { print v }')"
+          if [ "$ACTUAL" != "$XCODE_VERSION" ]; then
+            echo "selected Xcode reports $ACTUAL, expected $XCODE_VERSION" >&2
+            exit 1
+          fi
           sw_vers
 
       - name: Build and check the libraries
