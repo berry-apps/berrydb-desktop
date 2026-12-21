@@ -271,7 +271,11 @@ struct MermaidCorpusTests {
 
     /// Strict mode keeps an `<img>` with a remote `src` and a `style` with a
     /// remote `url()` in a label (observed with 10.9.3 and 11.17.2). Whatever
-    /// survives the sanitizer, the page reaches no server.
+    /// survives the sanitizer, the page reaches no server. Every source has
+    /// to render, or the payload never reached the page. A flowchart `style`
+    /// or `classDef` cannot carry `url()`: its grammar has no parentheses in
+    /// a style value (11.17.2 fails to parse it), so the state diagram's
+    /// `classDef`, which takes the rest of the line, carries it instead.
     @Test func diagramCannotLoadRemoteResources() async throws {
         let server = try await LoopbackHTTPServer.start()
         defer { server.stop() }
@@ -287,12 +291,16 @@ struct MermaidCorpusTests {
             %%{init: {"htmlLabels": true, "themeCSS": ".node rect { fill: url(\(server.url("/theme-css"))) }"}}%%
             flowchart LR
               A["<img src='\(server.url("/html-label"))'>"] --> B
-              style A fill:url(\(server.url("/style")))
+            """,
+            """
+            stateDiagram-v2
               classDef remote fill:url(\(server.url("/classdef")))
-              class B remote
+              [*] --> Idle
+              class Idle remote
             """,
         ] {
-            _ = await renderer.result(source: source, isDark: false)
+            let result = await renderer.result(source: source, isDark: false)
+            #expect(outcome(result) == "rendered", "\(outcome(result))")
         }
         try await Task.sleep(nanoseconds: 500_000_000)
         #expect(server.requests.isEmpty, "the page reached the network: \(server.requests)")

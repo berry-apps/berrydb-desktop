@@ -1,5 +1,5 @@
+%% A remote url() in a flowchart style. The flowchart grammar has no
+%% parentheses in a style value, so Mermaid refuses the source.
 flowchart LR
   A --> B
   style A fill:#f00,background-image:url(//127.0.0.1/style)
-  classDef remote fill:#0f0,background-image:url(//127.0.0.1/classdef)
-  class B remote
