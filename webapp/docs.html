@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BerryDB v1.1.0 Documentation — Native macOS Database Client &amp; MCP Server</title>
-  <meta name="description" content="Official BerryDB v1.1.0 technical manual. Install on macOS via Homebrew Cask or DMG, connect PostgreSQL, MySQL 8.4, MariaDB, SQLite, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Elasticsearch, and Qdrant over SSH tunnels, run Apple Intelligence or Cloud AI SQL Copilot, and configure Model Context Protocol (MCP) schema caching and opt-in read-only live queries for Claude Code, Codex, and Antigravity." />
-  <meta name="keywords" content="BerryDB documentation, BerryDB v1.1.0, MCP, Model Context Protocol, berrydb-mcp, Claude Code, Codex, Antigravity, PostgreSQL, MySQL 8.4, MariaDB, SQLite, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Qdrant, Elasticsearch, SwiftNIO SSH tunnel, Apple Intelligence SQL Copilot, macOS Keychain, Swift 6 AppKit" />
+  <title>BerryDB v{{BERRYDB_VERSION}} Documentation — Native macOS Database Client &amp; MCP Server</title>
+  <meta name="description" content="Official BerryDB v{{BERRYDB_VERSION}} technical manual. Install on macOS via Homebrew Cask or DMG, connect PostgreSQL, MySQL 8.4, MariaDB, SQLite, libSQL, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Elasticsearch, and Qdrant, open SSH tunnels, run Apple Intelligence or Cloud AI SQL Copilot, and configure Model Context Protocol (MCP) schema caching and opt-in read-only live queries for Claude Code, Codex, and Antigravity." />
+  <meta name="keywords" content="BerryDB documentation, BerryDB v{{BERRYDB_VERSION}}, MCP, Model Context Protocol, berrydb-mcp, Claude Code, Codex, Antigravity, PostgreSQL, MySQL 8.4, MariaDB, SQLite, libSQL, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Qdrant, Elasticsearch, SwiftNIO SSH tunnel, Apple Intelligence SQL Copilot, macOS Keychain, Swift 6 AppKit" />
   <meta name="author" content="Berry Apps" />
   <meta name="theme-color" content="#05070B" />
 
@@ -29,8 +29,8 @@
   <meta property="og:type" content="article" />
   <meta property="og:url" content="https://db.berryhub.app/docs.html" />
   <meta property="og:site_name" content="BerryHub — Native macOS Apps" />
-  <meta property="og:title" content="BerryDB v1.1.0 Documentation — Architecture, Drivers &amp; MCP Guardrails" />
-  <meta property="og:description" content="Complete reference for 9 database engines, Keychain security, SSH tunnels, Apple Intelligence on-device SQL Copilot, and opt-in MCP live reads." />
+  <meta property="og:title" content="BerryDB v{{BERRYDB_VERSION}} Documentation — Architecture, Drivers &amp; MCP Guardrails" />
+  <meta property="og:description" content="Complete reference for 10 database engines, Keychain security, SSH tunnels, Apple Intelligence on-device SQL Copilot, and opt-in MCP live reads." />
   <meta property="og:image" content="https://db.berryhub.app/public/images/og-preview.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
@@ -40,8 +40,8 @@
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:url" content="https://db.berryhub.app/docs.html" />
-  <meta name="twitter:title" content="BerryDB v1.1.0 Documentation — Database Client &amp; MCP Server" />
-  <meta name="twitter:description" content="Homebrew setup, 9 database engines, SSH tunnels, Apple Intelligence SQL Copilot, and guarded Model Context Protocol live queries." />
+  <meta name="twitter:title" content="BerryDB v{{BERRYDB_VERSION}} Documentation — Database Client &amp; MCP Server" />
+  <meta name="twitter:description" content="Homebrew setup, 10 database engines, SSH tunnels, Apple Intelligence SQL Copilot, and guarded Model Context Protocol live queries." />
   <meta name="twitter:image" content="https://db.berryhub.app/public/images/og-preview.png" />
 
   <style>
@@ -229,7 +229,7 @@
           <img src="/public/images/berrydb-logo.png" alt="BerryDB" class="w-9 h-9 rounded-xl object-contain" />
           <div class="flex items-center gap-2">
             <span class="font-display font-bold text-lg tracking-tight t-primary">BerryDB</span>
-            <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold badge-accent">BerryDB v1.1.0</span>
+            <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold badge-accent">BerryDB v{{BERRYDB_VERSION}}</span>
           </div>
         </a>
         <span class="hidden sm:inline-block t-muted">/</span>
@@ -282,8 +282,8 @@
         <a href="#ai-copilot" class="mobile-doc-link px-2.5 py-1.5 rounded hover:s-elevated t-secondary">AI SQL Copilot</a>
         <a href="#coding-agents" class="mobile-doc-link px-2.5 py-1.5 rounded hover:s-elevated t-accent font-semibold">Coding Agents (MCP)</a>
         <a href="#connection-manager" class="mobile-doc-link px-2.5 py-1.5 rounded hover:s-elevated t-secondary">Connections &amp; SSH</a>
-        <a href="#schema-designer" class="mobile-doc-link px-2.5 py-1.5 rounded hover:s-elevated t-secondary">Schema &amp; ER Graph</a>
-        <a href="#explain-plan" class="mobile-doc-link px-2.5 py-1.5 rounded hover:s-elevated t-secondary">Visual EXPLAIN</a>
+        <a href="#schema-designer" class="mobile-doc-link px-2.5 py-1.5 rounded hover:s-elevated t-secondary">Schema &amp; Graph Explorer</a>
+        <a href="#explain-plan" class="mobile-doc-link px-2.5 py-1.5 rounded hover:s-elevated t-secondary">Explain</a>
         <a href="#redis-inspector" class="mobile-doc-link px-2.5 py-1.5 rounded hover:s-elevated t-secondary">Redis &amp; Valkey</a>
         <a href="#import-export" class="mobile-doc-link px-2.5 py-1.5 rounded hover:s-elevated t-secondary">Import &amp; Export</a>
         <a href="#query-history" class="mobile-doc-link px-2.5 py-1.5 rounded hover:s-elevated t-secondary">Query History</a>
@@ -316,12 +316,12 @@
             <ul class="space-y-0.5 text-[13px]">
               <li><a href="#datagrid" class="doc-link block px-3 py-1.5 rounded-r-lg t-secondary hover:t-primary hover:s-elevated transition">Streaming DataGrid</a></li>
               <li><a href="#connection-manager" class="doc-link block px-3 py-1.5 rounded-r-lg t-secondary hover:t-primary hover:s-elevated transition">Connections, Keychain &amp; SSH</a></li>
-              <li><a href="#schema-designer" class="doc-link block px-3 py-1.5 rounded-r-lg t-secondary hover:t-primary hover:s-elevated transition">Schema Explorer &amp; ER Graph</a></li>
-              <li><a href="#explain-plan" class="doc-link block px-3 py-1.5 rounded-r-lg t-secondary hover:t-primary hover:s-elevated transition">Visual EXPLAIN ANALYZE</a></li>
+              <li><a href="#schema-designer" class="doc-link block px-3 py-1.5 rounded-r-lg t-secondary hover:t-primary hover:s-elevated transition">Schema &amp; Graph Explorer</a></li>
+              <li><a href="#explain-plan" class="doc-link block px-3 py-1.5 rounded-r-lg t-secondary hover:t-primary hover:s-elevated transition">Explain</a></li>
               <li><a href="#redis-inspector" class="doc-link block px-3 py-1.5 rounded-r-lg t-secondary hover:t-primary hover:s-elevated transition">Redis &amp; Valkey Inspector</a></li>
-              <li><a href="#import-export" class="doc-link block px-3 py-1.5 rounded-r-lg t-secondary hover:t-primary hover:s-elevated transition">Import &amp; Export Wizard</a></li>
+              <li><a href="#import-export" class="doc-link block px-3 py-1.5 rounded-r-lg t-secondary hover:t-primary hover:s-elevated transition">Import &amp; Export</a></li>
               <li><a href="#query-history" class="doc-link block px-3 py-1.5 rounded-r-lg t-secondary hover:t-primary hover:s-elevated transition">Query History &amp; Replay</a></li>
-              <li><a href="#drivers" class="doc-link block px-3 py-1.5 rounded-r-lg t-secondary hover:t-primary hover:s-elevated transition">9 Engines &amp; Native Drivers</a></li>
+              <li><a href="#drivers" class="doc-link block px-3 py-1.5 rounded-r-lg t-secondary hover:t-primary hover:s-elevated transition">10 Engines &amp; Native Drivers</a></li>
             </ul>
           </div>
 
@@ -350,7 +350,7 @@
         <!-- 1. INTRO / OVERVIEW -->
         <section id="intro" class="doc-section space-y-6">
           <div class="inline-flex flex-wrap items-center gap-2 px-3 py-1 rounded-full font-mono text-xs font-semibold badge-accent">
-            <span>BerryDB v1.1.0 Documentation</span>
+            <span>BerryDB v{{BERRYDB_VERSION}} Documentation</span>
             <span>·</span>
             <span>Swift 6 + AppKit</span>
             <span>·</span>
@@ -362,7 +362,7 @@
           </h1>
 
           <p class="text-base sm:text-lg t-secondary leading-relaxed max-w-3xl">
-            BerryDB is a native macOS database workbench and Model Context Protocol (<code class="font-mono text-sm t-accent">berrydb-mcp</code>) server compiled to Apple Silicon ARM64 with Swift 6 and AppKit. Rather than wrapping Chromium or a Java runtime, it uses <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">NSTableView</code> virtualized grids, macOS Keychain storage, SSH tunnels on Apple's SwiftNIO SSH or the macOS system ssh, Apple Intelligence or Cloud AI SQL assistance, and opt-in read-only MCP live queries across nine engines.
+            BerryDB is a native macOS database workbench and Model Context Protocol (<code class="font-mono text-sm t-accent">berrydb-mcp</code>) server compiled to Apple Silicon ARM64 with Swift 6 and AppKit. Rather than wrapping Chromium or a Java runtime, it uses <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">NSTableView</code> virtualized grids, macOS Keychain storage, SSH tunnels on Apple's SwiftNIO SSH or the macOS system ssh, Apple Intelligence or Cloud AI SQL assistance, and opt-in read-only MCP live queries on PostgreSQL, MySQL, MariaDB, SQLite and DynamoDB.
           </p>
 
           <div class="grid sm:grid-cols-4 gap-3">
@@ -373,7 +373,7 @@
             </div>
             <div class="s-card rounded-xl p-4">
               <div class="font-mono text-[10px] uppercase tracking-wider t-muted">Engines Supported</div>
-              <div class="font-mono text-xl font-bold t-accent mt-1">9 Drivers</div>
+              <div class="font-mono text-xl font-bold t-accent mt-1">10 Drivers</div>
               <div class="text-[11px] t-muted mt-0.5">SQL, NoSQL, KV, Vector</div>
             </div>
             <div class="s-card rounded-xl p-4">
@@ -389,9 +389,9 @@
           </div>
 
           <figure class="s-window rounded-2xl overflow-hidden">
-            <img src="/public/images/Capture-1786694680.png" alt="BerryDB v1.1.0 Multi-Engine Native Workspace" class="w-full h-auto block" />
+            <img src="/public/images/Capture-1786694680.png" alt="BerryDB v{{BERRYDB_VERSION}} Multi-Engine Native Workspace" class="w-full h-auto block" />
             <figcaption class="px-5 py-3 border-t b-subtle s-elevated flex flex-wrap items-center justify-between gap-2 text-xs t-muted">
-              <span>Figure 1 — Native macOS three-pane workbench displaying multi-engine catalog navigation, SQL tab execution, and inline JSON inspector.</span>
+              <span>Figure 1 — Three-pane workspace: schema sidebar, SQL editor with its results grid, and the AI assistant panel.</span>
               <span class="font-mono t-accent">2762×1740 Retina</span>
             </figcaption>
           </figure>
@@ -404,17 +404,17 @@
           <div class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Studio Layout</div>
           <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Workspace Anatomy &amp; Navigation</h2>
           <p class="t-secondary leading-relaxed">
-            Every BerryDB window isolates connection pools, SSH tunnels, staged edits, and AI threads cleanly into three synchronized panes driven by standard AppKit split views and keyboard responders:
+            A BerryDB window arranges connections and schema, editors and results, and the AI assistant in three panes built on standard AppKit split views:
           </p>
 
           <div class="grid md:grid-cols-2 gap-4">
             <div class="s-card rounded-xl p-5 space-y-2">
               <h3 class="font-semibold text-sm t-primary flex items-center gap-2">
                 <span class="font-mono text-xs px-2 py-0.5 rounded badge-accent">01</span>
-                Left Catalog &amp; Environment Navigator
+                Left Connections &amp; Schema Sidebar
               </h3>
               <p class="text-xs t-secondary leading-relaxed">
-                Groups connections by environment tag (<span class="t-emerald font-mono">LOCAL</span>, <span class="t-amber font-mono">STAGING</span>, <span class="t-danger font-mono">PRODUCTION</span>), schemas, tables, views, collections, and vector indexes. Production tags trigger strict read-only guardrails across AI Copilot and MCP live reads.
+                Lists saved connections, grouped by an optional group name, then the schemas, tables, views and collections of the open one. A connection labeled production turns the AI assistant off by default and gets stricter MCP live-read rules.
               </p>
             </div>
             <div class="s-card rounded-xl p-5 space-y-2">
@@ -423,7 +423,7 @@
                 Center SQL Editor &amp; Streaming Grid
               </h3>
               <p class="text-xs t-secondary leading-relaxed">
-                Multi-tab syntax-highlighted query workspace paired with a bottom streaming <code class="font-mono text-[11px] t-primary">NSTableView</code> split, inline diff staging bar, and Visual EXPLAIN viewer.
+                Multi-tab syntax-highlighted query workspace paired with a bottom streaming <code class="font-mono text-[11px] t-primary">NSTableView</code> split, a pending-changes bar for staged edits, and an Explain plan tree.
               </p>
             </div>
             <div class="s-card rounded-xl p-5 space-y-2">
@@ -438,20 +438,14 @@
             <div class="s-card rounded-xl p-5 space-y-2">
               <h3 class="font-semibold text-sm t-primary flex items-center gap-2">
                 <span class="font-mono text-xs px-2 py-0.5 rounded badge-accent">04</span>
-                Universal Command Palette (<kbd class="font-mono">⌘K</kbd>)
+                Command Palette (<kbd class="font-mono">⌘K</kbd>)
               </h3>
               <p class="text-xs t-secondary leading-relaxed">
-                Fuzzy-jump directly to any cached table, saved query, recent statement, visual EXPLAIN run, or connection switch without lifting hands from the keyboard.
+                Search a fixed list of workspace actions by name, such as New SQL Tab, Go to Table, History, Saved Queries, Graph Explorer, Import CSV, Backup and New Connection, without leaving the keyboard.
               </p>
             </div>
           </div>
 
-          <figure class="s-window rounded-2xl overflow-hidden">
-            <img src="/public/images/Screenshot-C676D002-6AEF-4B29-91FD-45B2D417D483.png" alt="BerryDB Command Palette Quick Jump" class="w-full h-auto block" />
-            <figcaption class="px-5 py-3 border-t b-subtle s-elevated text-xs t-muted">
-              Figure 2 — <kbd class="font-mono px-1.5 py-0.5 rounded s-recessed">⌘K</kbd> Command Palette indexing tables, recent queries, AI actions, and connection switches instantaneously.
-            </figcaption>
-          </figure>
         </section>
 
         <hr class="b-subtle" />
@@ -485,7 +479,7 @@
                 <h3 class="font-display font-bold text-base t-primary">Option 2 — Pre-Built DMG Archive</h3>
                 <span class="font-mono text-[10px] px-2 py-0.5 rounded badge-accent">macOS 15.0+</span>
               </div>
-              <p class="text-xs t-secondary">Direct disk image containing the Apple Silicon universal workbench bundle and standalone MCP executable.</p>
+              <p class="text-xs t-secondary">Disk image containing the Apple Silicon (arm64) app bundle and its <code class="font-mono">berrydb-mcp</code> helper.</p>
               <a href="https://download-db.berryhub.app/BerryDB-latest.dmg"
                 class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold btn-primary">
                 Download BerryDB-latest.dmg
@@ -525,17 +519,17 @@ make app    # Assemble BerryDB.app bundle + berrydb-mcp helper</code></pre>
           <div class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Grid &amp; Staging</div>
           <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Streaming DataGrid &amp; Staged Transactions</h2>
           <p class="t-secondary leading-relaxed">
-            Result grids stream directly from wire decoders into an AppKit <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">NSTableView</code> capped at <strong>1,000 rows per interactive query</strong> to protect responsiveness. Double-click cells to stage inline modifications highlighted in cobalt and commit everything atomically inside an explicit reviewable transaction.
+            Result grids stream directly from wire decoders into an AppKit <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">NSTableView</code> capped at <strong>1,000 rows per interactive query</strong> to protect responsiveness. Double-click a cell to stage an edit (the result needs a primary key); staged values show in orange, and Apply writes every staged change in one transaction.
           </p>
           <ul class="grid sm:grid-cols-3 gap-3 text-xs t-secondary">
-            <li class="s-card rounded-xl p-4"><strong class="block t-primary mb-1">Pin Columns &amp; Quick Filter</strong>Lock key identifiers while scrolling wide analytical projections horizontally.</li>
-            <li class="s-card rounded-xl p-4"><strong class="block t-primary mb-1">JSON &amp; UUID Popovers</strong>Inspect nested <code class="font-mono">jsonb</code> documents, arrays, timestamps, and explicit <code class="font-mono">NULL</code> tokens cleanly.</li>
-            <li class="s-card rounded-xl p-4"><strong class="block t-primary mb-1">Atomic Staged Commits</strong>Preview exact generated <code class="font-mono">UPDATE</code>/<code class="font-mono">DELETE</code> SQL statements before pressing <kbd class="font-mono">⌘S</kbd>.</li>
+            <li class="s-card rounded-xl p-4"><strong class="block t-primary mb-1">Server-Side Filter</strong>Build a <code class="font-mono">WHERE</code> clause for a table tab; the database filters the rows, not the grid.</li>
+            <li class="s-card rounded-xl p-4"><strong class="block t-primary mb-1">Cell Viewer &amp; Row Details</strong>Open a long text or JSON value in a viewer, or show every field of the selected row side by side.</li>
+            <li class="s-card rounded-xl p-4"><strong class="block t-primary mb-1">Apply or Discard</strong>The status bar counts pending edits; Apply commits them in one transaction and Discard drops them.</li>
           </ul>
           <figure class="s-window rounded-2xl overflow-hidden">
-            <img src="/public/images/Screenshot-FDADEF7C-75A2-479E-832F-386FA3974B33.png" alt="BerryDB Streaming DataGrid with Staged Edit Diff Bar" class="w-full h-auto block" />
+            <img src="/public/images/Screenshot-FDADEF7C-75A2-479E-832F-386FA3974B33.png" alt="BerryDB DataGrid with a staged cell edit" class="w-full h-auto block" />
             <figcaption class="px-5 py-3 border-t b-subtle s-elevated text-xs t-muted">
-              Figure 3 — Virtualized DataGrid showing staged inline cell updates, explicit SQL diff preview bar, and side-panel JSON inspector.
+              Figure 2 — Table tab with a staged cell edit, the Apply and Discard controls, and a <code class="font-mono">WHERE</code> filter.
             </figcaption>
           </figure>
         </section>
@@ -558,8 +552,8 @@ make app    # Assemble BerryDB.app bundle + berrydb-mcp helper</code></pre>
               </div>
               <ul class="space-y-2 text-xs t-secondary leading-relaxed">
                 <li><strong>Apple Intelligence (macOS 26+):</strong> Runs locally on Apple Silicon Foundation Models — <strong>its turns send nothing to BerryDB's service</strong> or external model hosts.</li>
-                <li><strong>Cloud Mode:</strong> Dispatches schema metadata and user prompts over TLS to the configured cloud provider for multi-table analytical queries.</li>
-                <li><strong>Cloud Switching Caveat:</strong> Switching an existing on-device conversation to Cloud mode warns explicitly before sharing prior local turn context with remote APIs.</li>
+                <li><strong>Cloud Mode:</strong> Sends your questions, the database type, table and column names, and up to 100 rows of each query the assistant runs over TLS to BerryDB's AI service. Table sample rows are sent only when <em>Allow sending sample rows</em> is on.</li>
+                <li><strong>Switching Back to Cloud:</strong> When an on-device conversation switches to Cloud mode, its earlier messages go with the next question as context.</li>
               </ul>
             </div>
 
@@ -579,7 +573,7 @@ make app    # Assemble BerryDB.app bundle + berrydb-mcp helper</code></pre>
           <figure class="s-window rounded-2xl overflow-hidden">
             <img src="/public/images/Screenshot-9E1F8A3F-0E70-4F56-90AD-E3B6CC9DA071.png" alt="Apple Intelligence On-Device SQL Copilot with Read-Only Connection Badge" class="w-full h-auto block" />
             <figcaption class="px-5 py-3 border-t b-subtle s-elevated text-xs t-muted">
-              Figure 4 — AI SQL Copilot operating with the on-device Apple Intelligence runtime and isolated read-only execution indicator.
+              Figure 3 — AI SQL Copilot operating with the on-device Apple Intelligence runtime and isolated read-only execution indicator.
             </figcaption>
           </figure>
         </section>
@@ -590,7 +584,7 @@ make app    # Assemble BerryDB.app bundle + berrydb-mcp helper</code></pre>
         <section id="coding-agents" class="doc-section space-y-6">
           <div class="flex flex-wrap items-center gap-2">
             <span class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Model Context Protocol (MCP)</span>
-            <span class="font-mono text-[10px] px-2 py-0.5 rounded badge-emerald">Updated for BerryDB v1.1.0</span>
+            <span class="font-mono text-[10px] px-2 py-0.5 rounded badge-emerald">Updated for BerryDB v{{BERRYDB_VERSION}}</span>
           </div>
           <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Coding Agents &amp; Guarded MCP Live Reads (<code class="font-mono text-xl sm:text-2xl t-accent">berrydb-mcp</code>)</h2>
           <p class="t-secondary leading-relaxed">
@@ -684,7 +678,7 @@ make app    # Assemble BerryDB.app bundle + berrydb-mcp helper</code></pre>
           <figure class="s-window rounded-2xl overflow-hidden">
             <img src="/public/images/Screenshot-MCP-Agents.png" alt="BerryDB Settings AI Agents Opt-In Live Reads and HMAC Audit Log" class="w-full h-auto block" />
             <figcaption class="px-5 py-3 border-t b-subtle s-elevated text-xs t-muted">
-              Figure 5 — Settings → AI Agents panel showing per-connection Opt-In Live Reads toggles, TTL expiry (<code class="font-mono">live_read_until</code>), masked column filters, and HMAC-SHA256 Recent Activity trail.
+              Figure 4 — Settings → AI Agents panel showing per-connection Opt-In Live Reads toggles, TTL expiry (<code class="font-mono">live_read_until</code>), masked column filters, and HMAC-SHA256 Recent Activity trail.
             </figcaption>
           </figure>
 
@@ -717,6 +711,12 @@ make app    # Assemble BerryDB.app bundle + berrydb-mcp helper</code></pre>
                     </tr>
                     <tr>
                       <td class="py-2.5 px-4 font-semibold t-primary">Microsoft SQL Server</td>
+                      <td class="py-2.5 px-4 font-mono t-emerald">Available</td>
+                      <td class="py-2.5 px-4 font-mono t-muted">Excluded</td>
+                      <td class="py-2.5 px-4">Cached schema metadata available; MCP live reads excluded in this release.</td>
+                    </tr>
+                    <tr>
+                      <td class="py-2.5 px-4 font-semibold t-primary">libSQL</td>
                       <td class="py-2.5 px-4 font-mono t-emerald">Available</td>
                       <td class="py-2.5 px-4 font-mono t-muted">Excluded</td>
                       <td class="py-2.5 px-4">Cached schema metadata available; MCP live reads excluded in this release.</td>
@@ -852,15 +852,15 @@ args = ["--project", "Shop API"]</code></pre>
           </p>
           <div class="grid md:grid-cols-2 gap-5">
             <figure class="s-window rounded-2xl overflow-hidden">
-              <img src="/public/images/Screenshot-F9B778A3-D0F0-4ECB-8935-5B7511BB6991.png" alt="PostgreSQL Connection Profile Sheet with Environment Color Badge and TLS Options" class="w-full h-auto block" />
+              <img src="/public/images/Screenshot-F9B778A3-D0F0-4ECB-8935-5B7511BB6991.png" alt="PostgreSQL connection sheet" class="w-full h-auto block" />
               <figcaption class="px-4 py-3 border-t b-subtle s-elevated text-xs t-muted">
-                Figure 6 — Unified connection configuration dialog supporting TLS mode verification and environment badges.
+                Figure 5 — Connection sheet: name, optional group, server and credentials, with Advanced, TLS and SSH Tunnel tabs.
               </figcaption>
             </figure>
             <figure class="s-window rounded-2xl overflow-hidden">
               <img src="/public/images/Screenshot-CAE594E6-3EAE-4CB7-87FF-EA2A34FF278E.png" alt="SSH Tunnel Configuration Sheet" class="w-full h-auto block" />
               <figcaption class="px-4 py-3 border-t b-subtle s-elevated text-xs t-muted">
-                Figure 7 — SSH tunnel sheet supporting password authentication, Ed25519, ECDSA and RSA private keys (OpenSSH or PEM, passphrase-protected or not), with the key passphrase saved in macOS Keychain.
+                Figure 6 — SSH tunnel sheet supporting password authentication, Ed25519, ECDSA and RSA private keys (OpenSSH or PEM, passphrase-protected or not), with the key passphrase saved in macOS Keychain.
               </figcaption>
             </figure>
           </div>
@@ -868,44 +868,30 @@ args = ["--project", "Shop API"]</code></pre>
 
         <hr class="b-subtle" />
 
-        <!-- 8. SCHEMA EXPLORER & ER GRAPH -->
+        <!-- 8. SCHEMA EXPLORER & GRAPH EXPLORER -->
         <section id="schema-designer" class="doc-section space-y-5">
-          <div class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Structural Topology</div>
-          <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Schema &amp; Indexes Explorer + ER Blast Radius</h2>
+          <div class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Schema</div>
+          <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Schema, Indexes &amp; Graph Explorer</h2>
           <p class="t-secondary leading-relaxed">
-            Audit columns, nullable constraints, default expressions, partial/composite indexes, and foreign-key cascades in structured detail, or open the interactive <strong>ER Graph &amp; Blast Radius</strong> canvas before running breaking migrations.
-          </p>
-          <div class="grid md:grid-cols-2 gap-5">
-            <figure class="s-window rounded-2xl overflow-hidden">
-              <img src="/public/images/Screenshot-C07EBF19-E582-4E57-AC61-7B020C5921B5.png" alt="Schema Columns Constraints and Indexes Inspector" class="w-full h-auto block" />
-              <figcaption class="px-4 py-3 border-t b-subtle s-elevated text-xs t-muted">
-                Figure 8 — Structured columns, B-tree / GIN index definitions, and DDL preview panel.
-              </figcaption>
-            </figure>
-            <figure class="s-window rounded-2xl overflow-hidden">
-              <img src="/public/images/Screenshot-08DA90A1-82AD-4990-A954-11FD562D07D6.png" alt="Interactive Entity Relationship Graph and Blast Radius Trace" class="w-full h-auto block" />
-              <figcaption class="px-4 py-3 border-t b-subtle s-elevated text-xs t-muted">
-                Figure 9 — Visual ER Graph highlighting downstream foreign-key blast radius dependencies.
-              </figcaption>
-            </figure>
-          </div>
-        </section>
-
-        <hr class="b-subtle" />
-
-        <!-- 9. VISUAL EXPLAIN ANALYZE -->
-        <section id="explain-plan" class="doc-section space-y-5">
-          <div class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Query Telemetry</div>
-          <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Visual EXPLAIN ANALYZE</h2>
-          <p class="t-secondary leading-relaxed">
-            Press <kbd class="font-mono text-xs px-1.5 py-0.5 rounded s-recessed">⇧⌘E</kbd> on PostgreSQL or MySQL/MariaDB statements to render an interactive execution plan tree highlighting sequential scans, hash join spills, buffer hits, and relative wall-clock cost percentages.
+            Browse tables, views, functions, procedures and triggers in the sidebar, and open <strong>Edit Table…</strong> or <strong>Show DDL</strong> for columns, keys and indexes. <strong>Graph Explorer</strong> (Intelligence menu) lists, for a chosen table, the tables it depends on, the tables that depend on it and its blast radius, with the recent queries in history that touch it. For a diagram, ask the AI assistant: it can draw a Mermaid ER diagram of the schema and open it in a tab.
           </p>
           <figure class="s-window rounded-2xl overflow-hidden">
-            <img src="/public/images/Screenshot-47E670EA-CE85-45EA-A846-4B55A9AA58CD.png" alt="BerryDB Visual EXPLAIN ANALYZE Execution Tree" class="w-full h-auto block" />
+            <img src="/public/images/Screenshot-C07EBF19-E582-4E57-AC61-7B020C5921B5.png" alt="Schema Columns Constraints and Indexes Inspector" class="w-full h-auto block" />
             <figcaption class="px-5 py-3 border-t b-subtle s-elevated text-xs t-muted">
-              Figure 10 — Visual execution plan tree surfacing cost weights, buffer statistics, and index-scan timings per operator node.
+              Figure 7 — Columns, keys and index definitions of one table.
             </figcaption>
           </figure>
+        </section>
+
+        <hr class="b-subtle" />
+
+        <!-- 9. EXPLAIN -->
+        <section id="explain-plan" class="doc-section space-y-5">
+          <div class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Query Plans</div>
+          <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Explain</h2>
+          <p class="t-secondary leading-relaxed">
+            Press <kbd class="font-mono text-xs px-1.5 py-0.5 rounded s-recessed">⌘E</kbd> or the <strong>Explain</strong> button in a SQL editor on PostgreSQL, MySQL/MariaDB, SQLite or libSQL to run <code class="font-mono text-xs">EXPLAIN</code> on the statement at the cursor. A PostgreSQL plan, or SQLite's <code class="font-mono text-xs">EXPLAIN QUERY PLAN</code>, appears as an expandable tree of the plan's text lines; other output, such as MySQL's tabular <code class="font-mono text-xs">EXPLAIN</code>, appears in the results grid. The plan is the database's own text: no charts, timings or buffer statistics are added.
+          </p>
         </section>
 
         <hr class="b-subtle" />
@@ -915,14 +901,8 @@ args = ["--project", "Shop API"]</code></pre>
           <div class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Key-Value &amp; Cache</div>
           <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Redis &amp; Valkey Key-Space Inspector</h2>
           <p class="t-secondary leading-relaxed">
-            Built directly on <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">valkey-swift</code>, the inspector traverses prefixed namespaces (<code class="font-mono">session:*</code>, <code class="font-mono">queue:*</code>), displays live TTL countdowns and memory estimates, and edits strings, hashes, lists, sets, and sorted sets natively.
+            Built on <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">valkey-swift</code>, the key browser scans keys by pattern (<code class="font-mono">session:*</code>, <code class="font-mono">queue:*</code>) and switches between numbered databases 0–15. A selected key shows its value and its TTL, as read when the key opened. Hashes, lists, sets, sorted sets and streams can be edited in place; string values are shown read-only. <strong>New Key…</strong> creates a string key with an optional TTL.
           </p>
-          <figure class="s-window rounded-2xl overflow-hidden">
-            <img src="/public/images/Screenshot-35D4A78D-6AA1-4483-9815-EBE8AB262A26.png" alt="Redis and Valkey Key-Space Inspector" class="w-full h-auto block" />
-            <figcaption class="px-5 py-3 border-t b-subtle s-elevated text-xs t-muted">
-              Figure 11 — Key-space prefix grouping, TTL controls, and formatted JSON value inspector for Redis and Valkey clusters.
-            </figcaption>
-          </figure>
         </section>
 
         <hr class="b-subtle" />
@@ -930,16 +910,10 @@ args = ["--project", "Shop API"]</code></pre>
         <!-- 11. IMPORT & EXPORT -->
         <section id="import-export" class="doc-section space-y-5">
           <div class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Data Interchange</div>
-          <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Batch Import &amp; Streaming Export Wizard</h2>
+          <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">CSV Import &amp; Export</h2>
           <p class="t-secondary leading-relaxed">
-            Import structured CSV files with header auto-mapping, delimiter configuration, null-string rules, and live row preview, or stream query outputs cleanly into CSV, JSON, and reproducible SQL <code class="font-mono text-xs">INSERT</code> scripts.
+            Import a CSV file into a table: choose the delimiter and whether the first row is a header, map file columns to table columns (columns with matching names map themselves), and check a preview of the first rows. Empty cells are imported as <code class="font-mono text-xs">NULL</code>. Results export to CSV, TSV, JSON or NDJSON, and a table exports to SQL <code class="font-mono text-xs">INSERT</code> statements, optionally with its <code class="font-mono text-xs">CREATE TABLE</code>.
           </p>
-          <figure class="s-window rounded-2xl overflow-hidden">
-            <img src="/public/images/Screenshot-150574A9-3368-4F2A-9B08-2717518D840B.png" alt="BerryDB CSV Import and Export Preview Wizard" class="w-full h-auto block" />
-            <figcaption class="px-5 py-3 border-t b-subtle s-elevated text-xs t-muted">
-              Figure 12 — Batch Import &amp; Export Wizard validating delimiter parsing and column mappings with live CSV preview rows.
-            </figcaption>
-          </figure>
         </section>
 
         <hr class="b-subtle" />
@@ -949,14 +923,8 @@ args = ["--project", "Shop API"]</code></pre>
           <div class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Audit &amp; Reuse</div>
           <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Query History &amp; Statement Replay</h2>
           <p class="t-secondary leading-relaxed">
-            Search executed statements by connection profile, execution duration, or row count, inspect execution outcomes, and reopen historical queries directly inside a fresh editor tab.
+            History lists the statements run on the current connection, newest first, with when each ran, its duration, its row count and any error. Search matches the statement text. One click inserts a statement into a new SQL tab.
           </p>
-          <figure class="s-window rounded-2xl overflow-hidden">
-            <img src="/public/images/Screenshot-566C26C5-CC0E-4B6B-B400-A397634FC76E.png" alt="BerryDB Query History and Statement Replay Log" class="w-full h-auto block" />
-            <figcaption class="px-5 py-3 border-t b-subtle s-elevated text-xs t-muted">
-              Figure 13 — Filterable local Query History recording execution latency, row counts, status pills, and one-click tab replay.
-            </figcaption>
-          </figure>
         </section>
 
         <hr class="b-subtle" />
@@ -964,7 +932,7 @@ args = ["--project", "Shop API"]</code></pre>
         <!-- 13. DRIVERS & ENGINES -->
         <section id="drivers" class="doc-section space-y-5">
           <div class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Wire Protocols</div>
-          <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Supported Engines &amp; Native Swift Drivers (9 Engines)</h2>
+          <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Supported Engines &amp; Native Swift Drivers (10 Engines)</h2>
           <p class="t-secondary leading-relaxed">
             BerryDB links native Swift NIO clients, C system libraries, and signed REST transports directly into the arm64 binary — no JDBC bridge or Python sidecar required.
           </p>
@@ -998,6 +966,12 @@ args = ["--project", "Shop API"]</code></pre>
                     <td class="py-2.5 px-4 font-mono">libsqlite3 (local filesystem)</td>
                     <td class="py-2.5 px-4 font-mono t-muted">Local file</td>
                     <td class="py-2.5 px-4 font-mono">SQLite 3</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 px-4 font-semibold t-primary">libSQL</td>
+                    <td class="py-2.5 px-4 font-mono">Hrana 3 over HTTP(S), TLS from the URL scheme</td>
+                    <td class="py-2.5 px-4 font-mono t-muted">Not supported</td>
+                    <td class="py-2.5 px-4 font-mono">libSQL server (sqld) 0.24</td>
                   </tr>
                   <tr>
                     <td class="py-2.5 px-4 font-semibold t-primary">Microsoft SQL Server</td>
@@ -1055,6 +1029,9 @@ args = ["--project", "Shop API"]</code></pre>
         <section id="shortcuts-ref" class="doc-section space-y-5">
           <div class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Keyboard Discipline</div>
           <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Keyboard Shortcuts Reference</h2>
+          <p class="t-secondary leading-relaxed">
+            These are the default keys. Settings → Shortcuts can change the keys of the menu commands: Run, Format, Toggle Comment, Save SQL, New SQL Tab, Split Editor, History, Saved Queries, Refresh Schema, AI Assistant, Go to Table and Command Palette. The keys of the SQL editor itself and of toolbar buttons stay as listed.
+          </p>
           <div class="s-card rounded-xl overflow-hidden">
             <div class="overflow-x-auto">
               <table class="w-full text-left text-xs">
@@ -1066,16 +1043,26 @@ args = ["--project", "Shop API"]</code></pre>
                   </tr>
                 </thead>
                 <tbody class="divide-y b-subtle t-secondary">
-                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘K</td><td class="py-2.5 px-4 t-primary font-medium">Open Universal Command Palette / Filter Docs</td><td class="py-2.5 px-4">Global</td></tr>
-                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘↵ / ⌘R</td><td class="py-2.5 px-4 t-primary font-medium">Execute Current SQL Statement or Buffer</td><td class="py-2.5 px-4">SQL Editor</td></tr>
-                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⇧⌘↵</td><td class="py-2.5 px-4 t-primary font-medium">Execute Highlighted Selection Only</td><td class="py-2.5 px-4">SQL Editor</td></tr>
-                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⇧⌘E</td><td class="py-2.5 px-4 t-primary font-medium">Run Visual EXPLAIN ANALYZE</td><td class="py-2.5 px-4">PostgreSQL / MySQL</td></tr>
-                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘S</td><td class="py-2.5 px-4 t-primary font-medium">Commit Staged Inline DataGrid Changes</td><td class="py-2.5 px-4">DataGrid</td></tr>
-                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘T</td><td class="py-2.5 px-4 t-primary font-medium">Open New Query Tab</td><td class="py-2.5 px-4">Workspace</td></tr>
-                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘W</td><td class="py-2.5 px-4 t-primary font-medium">Close Active Tab</td><td class="py-2.5 px-4">Workspace</td></tr>
-                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘,</td><td class="py-2.5 px-4 t-primary font-medium">Open Settings (General, Appearance &amp; AI Agents)</td><td class="py-2.5 px-4">Global</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘K</td><td class="py-2.5 px-4 t-primary font-medium">Open the Command Palette</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘↵ / ⌘R</td><td class="py-2.5 px-4 t-primary font-medium">Run the selected text, or every statement when nothing is selected</td><td class="py-2.5 px-4">SQL Editor</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⇧⌘↵</td><td class="py-2.5 px-4 t-primary font-medium">Run every statement, ignoring the selection</td><td class="py-2.5 px-4">SQL Editor</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘E</td><td class="py-2.5 px-4 t-primary font-medium">Explain the statement at the cursor</td><td class="py-2.5 px-4">SQL Editor (PostgreSQL, MySQL/MariaDB, SQLite, libSQL)</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌃⌘F / ⇧⌘L</td><td class="py-2.5 px-4 t-primary font-medium">Format SQL (Query menu / editor toolbar)</td><td class="py-2.5 px-4">SQL Editor</td></tr>
                   <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘/</td><td class="py-2.5 px-4 t-primary font-medium">Toggle Line Comment (<code class="font-mono">--</code>)</td><td class="py-2.5 px-4">SQL Editor</td></tr>
-                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘\</td><td class="py-2.5 px-4 t-primary font-medium">Show / Hide Left Catalog Sidebar</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌃Space</td><td class="py-2.5 px-4 t-primary font-medium">Show Completions</td><td class="py-2.5 px-4">SQL Editor</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘S</td><td class="py-2.5 px-4 t-primary font-medium">Save the Editor's SQL to Saved Queries</td><td class="py-2.5 px-4">SQL Editor</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘R</td><td class="py-2.5 px-4 t-primary font-medium">Reload</td><td class="py-2.5 px-4">Table Tab, Processes, Users</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘T</td><td class="py-2.5 px-4 t-primary font-medium">New SQL Tab</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘\</td><td class="py-2.5 px-4 t-primary font-medium">Split Editor</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘P</td><td class="py-2.5 px-4 t-primary font-medium">Go to Table</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘Y</td><td class="py-2.5 px-4 t-primary font-medium">History</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘B</td><td class="py-2.5 px-4 t-primary font-medium">Saved Queries</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘J</td><td class="py-2.5 px-4 t-primary font-medium">Show / Hide the AI Assistant</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⇧⌘R</td><td class="py-2.5 px-4 t-primary font-medium">Refresh Schema</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⇧⌘N</td><td class="py-2.5 px-4 t-primary font-medium">New Connection</td><td class="py-2.5 px-4">Global</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘O</td><td class="py-2.5 px-4 t-primary font-medium">Open Database or SQL File</td><td class="py-2.5 px-4">Global</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌥⌘I</td><td class="py-2.5 px-4 t-primary font-medium">Import SQL File</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘,</td><td class="py-2.5 px-4 t-primary font-medium">Open Settings (Shortcuts &amp; AI Agents)</td><td class="py-2.5 px-4">Global</td></tr>
                 </tbody>
               </table>
             </div>

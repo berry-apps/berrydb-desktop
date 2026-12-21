@@ -82,6 +82,8 @@ bash test-third-party-assets-mutations.sh   # when changing the checks themselve
 
 GSAP is not open source and is not committed (see `THIRD-PARTY-NOTICES.md`). `node build-assets.mjs` copies it from the npm package, or `bash webapp/deploy/fetch-vendored.sh` downloads it without Node.js. The pages load their assets from the site root (`/public/...`), so preview them through a local web server, not as files: `python3 -m http.server --directory webapp`.
 
+The pages name the app version only as `{{BERRYDB_VERSION}}`; `webapp/deploy/deploy.sh` fills in the released version at deploy, so a local preview shows the placeholder. Use the placeholder for a new version label too: `webapp/deploy/test-deploy-version.sh` fails on a literal `v<x.y.z>` or `softwareVersion` in a committed page.
+
 `webapp/deploy/build-fonts.py` rebuilds the self-hosted fonts with the Python version in `webapp/deploy/.python-version`; its header explains how. `webapp/deploy/third-party-assets.tsv` records the source and sha256 of every third-party file the site serves.
 
 ### Git & Pull Request Workflow
