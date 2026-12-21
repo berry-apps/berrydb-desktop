@@ -52,21 +52,18 @@ public actor SQLServerConnection: DriverConnection {
         self.handle = handle
         let dbproc = handle.dbproc
 
-        // An init that throws never reaches `close()`, so the handle is
-        // freed here.
+        // An init that throws never reaches `close()`, so every failure after
+        // login, a refused server version or a database that cannot be
+        // selected, frees the handle here. The error is built from the
+        // handle's messages before `dbclose` runs.
         do {
             try Self.checkServerVersion(dbproc)
+            if let database = config.database, !database.isEmpty {
+                try Self.runCommand(dbproc, "USE \(SQLServerDialect().quoteIdentifier(database))")
+            }
         } catch {
             dbclose(dbproc)
             throw (error as? UnreadResults)?.reported ?? error
-        }
-
-        if let database = config.database, !database.isEmpty {
-            do {
-                try Self.runCommand(dbproc, "USE \(SQLServerDialect().quoteIdentifier(database))")
-            } catch let unread as UnreadResults {
-                throw unread.reported
-            }
         }
     }
 
