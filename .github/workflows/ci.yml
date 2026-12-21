@@ -54,6 +54,8 @@ on:
       - "scripts/test-check-sandboxed-ssh.sh"
       - "scripts/sandbox-gate.sh"
       - "scripts/test-sandbox-gate.sh"
+      - "scripts/run-test-suite.sh"
+      - "scripts/test-run-test-suite.sh"
   pull_request:
     branches:
       - main
@@ -123,6 +125,8 @@ on:
       - "scripts/test-check-sandboxed-ssh.sh"
       - "scripts/sandbox-gate.sh"
       - "scripts/test-sandbox-gate.sh"
+      - "scripts/run-test-suite.sh"
+      - "scripts/test-run-test-suite.sh"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -192,6 +196,7 @@ jobs:
           scripts/test-make-app-sparkle-keys.sh
           deploy/test-release-workflow.sh
           scripts/test-sandbox-gate.sh
+          scripts/test-run-test-suite.sh
 
       - name: Install FreeTDS dependency
         # Same FreeTDS as the release build, whatever runner image the job
@@ -267,45 +272,11 @@ jobs:
           scripts/test-appcast-signing.sh
 
       - name: Run Test Suite
-        # A test process whose output stops for three minutes is sampled
-        # (every thread's stack, printed) and the step fails, so a hang names
-        # its cause instead of ending silently at the job timeout.
-        #
-        # BerryMCPStdioTests runs in a second process. Its relay answers the
-        # helper subprocess from a task on the test process's cooperative
-        # pool, and the helper gives up after its shipped 30 s reply timeout.
-        # In the full run on the 3-core runner, tasks waited 30-40 s for a
-        # pool thread, sampled with every thread busy in other tests'
-        # subprocess reads and SQLite migrations, so the helper fell back to
-        # "app did not answer" with nothing wrong in the relay.
+        # The script's header says why BerryMCPStdioTests runs in a second
+        # process, and how a hang is sampled and fails the step instead of
+        # ending silently at the job timeout.
         shell: bash
-        run: |
-          : > test-output.log
-          (
-            set +e
-            swift test --skip BerryMCPStdioTests 2>&1 | tee test-output.log
-            main=${PIPESTATUS[0]}
-            swift test --filter BerryMCPStdioTests 2>&1 | tee -a test-output.log
-            stdio=${PIPESTATUS[0]}
-            if [ "$main" -ne 0 ]; then echo "$main"; else echo "$stdio"; fi > test-exit-code
-          ) &
-          last=-1
-          quiet=0
-          while [ ! -f test-exit-code ]; do
-            sleep 20
-            lines=$(wc -l < test-output.log)
-            if [ "$lines" = "$last" ]; then quiet=$((quiet + 1)); else quiet=0; fi
-            last=$lines
-            if [ "$quiet" -ge 9 ]; then
-              echo "::error::No test output for three minutes; sampling the test process."
-              for pid in $(pgrep -f 'BerryDBPackageTests.xctest/Contents/MacOS/BerryDBPackageTests'); do
-                sample "$pid" 5 -file "sample-$pid.txt" > /dev/null 2>&1
-                cat "sample-$pid.txt"
-              done
-              exit 1
-            fi
-          done
-          exit "$(cat test-exit-code)"
+        run: scripts/run-test-suite.sh
 
       - name: Build the App Store variant (no Sparkle)
         # A separate scratch path: flipping BERRYDB_APP_STORE inside the
