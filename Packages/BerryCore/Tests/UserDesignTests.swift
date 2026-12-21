@@ -133,7 +133,13 @@ struct UserDesignTests {
         let design = UserDesign(username: "alice", password: "s3cret-pw", host: "%")
         let dialect = MySQLDialect()
         let statements = design.statements(dialect: dialect)
-        let connection = RecordedConnection(replies: statements.map { .completes($0) })
+        // `apply` reads the session's sql_mode before it builds the
+        // statements; the read needs no approval, the writes do.
+        let modeRead = try #require(dialect.quotingSettingsSQL())
+        let connection = RecordedConnection(
+            replies: [.rows(modeRead, columns: ["@@SESSION.sql_mode"], rows: [[.text("STRICT_TRANS_TABLES")]])]
+                + statements.map { .completes($0) }
+        )
         let session = Session(
             id: UUID(), profileID: nil, isProduction: true,
             config: ConnectionConfig(driver: .mysql, name: "Shop", database: "shop"),
@@ -144,12 +150,12 @@ struct UserDesignTests {
         await #expect(throws: DriverError.self) {
             try await design.apply(on: session)
         }
-        #expect(connection.statements.isEmpty)
+        #expect(connection.statements == [modeRead])
 
         let prompter = RecordingPrompter(.typeExpectedName)
         let authorization = try #require(await QueryService.authorize(statements, on: session, presenter: prompter))
         #expect(try await design.apply(on: session, authorization: authorization) == statements.count)
-        #expect(connection.statements == statements)
+        #expect(connection.statements == [modeRead, modeRead] + statements)
         // The dialog never shows the new password.
         let shown = prompter.prompts.flatMap(\.operations).map(\.display)
         #expect(!shown.isEmpty)

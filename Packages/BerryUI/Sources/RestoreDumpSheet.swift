@@ -261,7 +261,9 @@ public struct RestoreDumpSheet: View {
                             )
                         }
                         if let exeURL = SQLCLIImporter.findExecutable(.pg_restore) {
-                            let (outcome, log) = try await runPGRestore(fileURL: url, exeURL: exeURL, session: session)
+                            let (outcome, log) = try await ImportSQLSheet.runApprovedClient(reading: url, on: session) {
+                                try await runPGRestore(fileURL: url, exeURL: exeURL, session: session)
+                            }
                             let shownLog = log.isEmpty ? nil : RestoreLog.truncated(log, maxLines: Self.maxLogLines)
                             await MainActor.run {
                                 restoreLog = shownLog
