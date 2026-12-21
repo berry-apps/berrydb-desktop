@@ -16,7 +16,7 @@ struct RestoreAndSQLToolsIntegrationTests {
 
     private func exec(_ sql: String, on session: Session) async throws -> [[BerryValue]] {
         var rows: [[BerryValue]] = []
-        for try await event in QueryService.execute(sql, on: session, autoLimit: nil, dangerPreconfirmed: true) {
+        for try await event in QueryService.execute(sql, on: session, autoLimit: nil) {
             if case .rows(let batch) = event { rows += batch }
         }
         return rows
@@ -76,7 +76,7 @@ struct RestoreAndSQLToolsIntegrationTests {
 
         var statementCount = 0
         for try await stmt in SQLStreamReader.statements(from: dumpURL, syntax: .sqlite) {
-            for try await _ in QueryService.execute(stmt.sql, on: targetSession, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
+            for try await _ in QueryService.execute(stmt.sql, on: targetSession, autoLimit: nil, recordHistory: false) {}
             statementCount += 1
         }
         #expect(statementCount >= 2)

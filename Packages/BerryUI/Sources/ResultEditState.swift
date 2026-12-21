@@ -268,6 +268,9 @@ final class ResultEditState {
             try await combined.apply(on: session)
             discard()
             succeeded = true
+        } catch DriverError.cancelled {
+            // Declined in the confirmation dialog: the staged edits stay, and
+            // there is no error to show.
         } catch {
             applyError = error.localizedDescription
         }

@@ -128,4 +128,31 @@ struct UserDesignTests {
             grants: [UserGrantDesign(privilege: "SELECT", database: "appdb")]
         ).isValid)
     }
+
+    @Test func applyRequestsAuthorization() async throws {
+        let design = UserDesign(username: "alice", password: "s3cret-pw", host: "%")
+        let dialect = MySQLDialect()
+        let statements = design.statements(dialect: dialect)
+        let connection = RecordedConnection(replies: statements.map { .completes($0) })
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: true,
+            config: ConnectionConfig(driver: .mysql, name: "Shop", database: "shop"),
+            connection: connection, capabilities: Capabilities(), dialect: dialect,
+            driverDisplayName: "MySQL", tunnel: nil, recordHistory: false
+        )
+
+        await #expect(throws: DriverError.self) {
+            try await design.apply(on: session)
+        }
+        #expect(connection.statements.isEmpty)
+
+        let prompter = RecordingPrompter(.typeExpectedName)
+        let authorization = try #require(await QueryService.authorize(statements, on: session, presenter: prompter))
+        #expect(try await design.apply(on: session, authorization: authorization) == statements.count)
+        #expect(connection.statements == statements)
+        // The dialog never shows the new password.
+        let shown = prompter.prompts.flatMap(\.operations).map(\.display)
+        #expect(!shown.isEmpty)
+        #expect(shown.allSatisfy { !$0.contains("s3cret-pw") })
+    }
 }

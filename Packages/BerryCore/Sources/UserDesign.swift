@@ -96,14 +96,17 @@ public struct UserDesign: Sendable, Equatable {
     }
 
     /// Runs the generated DDL through the single SQL path, inside a
-    /// transaction when the driver supports it — same shape as
-    /// `TableDesign.apply`. The statements are built with
+    /// transaction when the driver supports it, approved as one request —
+    /// same shape as `TableDesign.apply`. The prompt shows the statements
+    /// with the password masked. The statements are built with
     /// `dialect(for:)`, read again here. When `previewed` is given and the
     /// statements differ from it, because the session's settings changed
-    /// after the preview was built, nothing runs: the preview the user
-    /// approved is the confirmation, so it must be what runs.
+    /// after the preview was built, nothing runs: the statements shown in
+    /// the designer must be the ones that run.
     @discardableResult
-    public func apply(on session: Session, previewed: [String]? = nil) async throws -> Int {
+    public func apply(
+        on session: Session, previewed: [String]? = nil, authorization: WriteAuthorization? = nil
+    ) async throws -> Int {
         let dialect = await Self.dialect(for: session)
         // An empty run returns 0, which a caller reports as success, so a
         // refused design throws instead.
@@ -115,15 +118,11 @@ public struct UserDesign: Sendable, Equatable {
             )
         }
         guard !sqls.isEmpty else { return 0 }
+        let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
         let useTransaction = session.capabilities.transactions
 
         func run(_ sql: String) async throws {
-            for try await _ in QueryService.execute(
-                sql, on: session, autoLimit: nil,
-                // The SQL preview the user just approved IS the confirmation,
-                // same reasoning as TableDesign.apply.
-                dangerPreconfirmed: true
-            ) {}
+            for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, authorization: approval) {}
         }
 
         if useTransaction { try await run(session.dialect.beginTransactionSQL()) }

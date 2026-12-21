@@ -216,20 +216,18 @@ public struct TableDesign: Sendable, Equatable {
 
     /// Runs the generated DDL through the single SQL path, inside a
     /// transaction when the driver supports it. Returns statements executed.
+    /// The statements are approved as one request: `authorization` when the
+    /// caller holds one, otherwise one prompt now. Throws
+    /// `DriverError.cancelled` when refused.
     @discardableResult
-    public func apply(on session: Session) async throws -> Int {
+    public func apply(on session: Session, authorization: WriteAuthorization? = nil) async throws -> Int {
         let sqls = statements(dialect: session.dialect)
         guard !sqls.isEmpty else { return 0 }
+        let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
         let useTransaction = session.capabilities.transactions
 
         func run(_ sql: String) async throws {
-            for try await _ in QueryService.execute(
-                sql, on: session, autoLimit: nil,
-                // The SQL preview the user just approved IS the confirmation
- // (06) — don't stack a second delete dialog, and never
-                // block a headless run on an alert.
-                dangerPreconfirmed: true
-            ) {}
+            for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, authorization: approval) {}
         }
 
         if useTransaction { try await run(session.dialect.beginTransactionSQL()) }

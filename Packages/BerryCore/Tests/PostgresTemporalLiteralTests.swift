@@ -144,7 +144,7 @@ enum PostgresTemporal {
     static func rows(_ sql: String, on session: Session) async throws -> [[BerryValue]] {
         var rows: [[BerryValue]] = []
         for try await event in QueryService.execute(
-            sql, on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true
+            sql, on: session, autoLimit: nil, recordHistory: false
         ) {
             if case .rows(let batch) = event { rows += batch }
         }
