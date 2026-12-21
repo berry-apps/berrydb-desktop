@@ -28,6 +28,10 @@ struct NIOSSHEngine: SSHTransportEngine {
     /// one, the case of servers with only an RSA host key; nil reports the
     /// failure instead.
     var fallback: (any SSHTransportEngine)? = nil
+    /// The group the connection to the first server of a route runs on;
+    /// each later connection runs over a channel of the one before it, on
+    /// the same loop.
+    var eventLoopGroup: any EventLoopGroup = MultiThreadedEventLoopGroup.singleton
 
     func connect(
         through jumps: [SSHHop], to hop: SSHHop, forwardingTo target: SSHForwardTarget
@@ -200,7 +204,7 @@ struct NIOSSHEngine: SSHTransportEngine {
     private func signIn(
         hop: SSHHop, offer: NIOSSHUserAuthenticationOffer.Offer, validator: TOFUHostKeyValidator
     ) async throws -> Channel {
-        let loop = MultiThreadedEventLoopGroup.singleton.next()
+        let loop = eventLoopGroup.next()
         let username = hop.username
         let loginTimeout = loginTimeout
         let attempts = NIOLockedValueBox([SignInAttempt]())
