@@ -25,6 +25,7 @@ case "$1" in
     # output pipe: the reader waits with nothing below it but itself, as
     # swift test does, and the holder belongs to launchd.
     orphan) echo "main suite"; mkdir -p "$TMP/reports"; cp "$TMP/crash.ips" "$TMP/reports/helper.ips"
+            cp "$TMP/jetsam.ips" "$TMP/reports/JetsamEvent.ips"
             ( /bin/sleep 600 & echo \$! > "$TMP/sleeper" ) | /bin/cat ;;
 esac
 STUB
@@ -36,7 +37,7 @@ STUB
 run() {
     rm -f "$TMP/sleeper"
     (cd "$TMP" && SWIFT="$TMP/swift" TEST_WATCHDOG_QUIET_SECONDS=2 TEST_WATCHDOG_POLL_SECONDS=1 \
-        TEST_WATCHDOG_CRASH_REPORTS="$TMP/reports" exec "$SCRIPT" "$TMP/test-output.log" > "$TMP/stdout" 2>&1) &
+        TEST_WATCHDOG_CRASH_REPORTS="$TMP/reports" TEST_WATCHDOG_LOG="$TMP/log" exec "$SCRIPT" "$TMP/test-output.log" > "$TMP/stdout" 2>&1) &
     local script=$! waited=0
     while kill -0 "$script" 2> /dev/null && [ "$waited" -lt 60 ]; do sleep 1; waited=$((waited + 1)); done
     if kill -0 "$script" 2> /dev/null; then
@@ -52,6 +53,20 @@ cat > "$TMP/crash.ips" <<'IPS'
 {"app_name":"swiftpm-testing-helper","bug_type":"309"}
 {"procPath":"/usr/libexec/swift/pm/swiftpm-testing-helper","exception":{"type":"EXC_BREAKPOINT","signal":"SIGTRAP"},"faultingThread":0,"usedImages":[{"name":"BerryTunnelTests"}],"threads":[{"name":"NIO-SGLTN-0-#1","frames":[{"imageIndex":0,"symbol":"EventLoopFuture.deinit","sourceFile":"EventLoopFuture.swift","sourceLine":479}]}]}
 IPS
+
+# A jetsam report: the system's record of the processes it killed for memory.
+cat > "$TMP/jetsam.ips" <<'IPS'
+{"bug_type":"298"}
+{"largestProcess":"swiftpm-testing-helper","processes":[{"name":"swiftpm-testing-helper","pid":4242,"rpages":900000,"reason":"vm-pageshortage"},{"name":"sshd","pid":4300,"rpages":800}]}
+IPS
+
+# Stands in for log(1): echoes the options it got, then a kernel line.
+cat > "$TMP/log" <<'LOG'
+#!/bin/sh
+echo "log options: $*"
+echo "kernel: memorystatus: killing_specific_process pid 4242 [swiftpm-testing-helper] (vm-pageshortage)"
+LOG
+chmod +x "$TMP/log"
 
 stand_in pass
 run; status=$?
@@ -103,6 +118,16 @@ if grep -q "exception: EXC_BREAKPOINT SIGTRAP" "$TMP/stdout" && grep -q "BerryTu
     pass "a hang prints the crash reports written during the run"
 else
     fail "a hang prints the crash reports written during the run" "output: $(grep -A4 'crash report' "$TMP/stdout")"
+fi
+if grep -q "killed: swiftpm-testing-helper pid 4242 reason vm-pageshortage" "$TMP/stdout" && ! grep -q "killed: sshd" "$TMP/stdout"; then
+    pass "a hang prints the processes a jetsam report says were killed"
+else
+    fail "a hang prints the processes a jetsam report says were killed" "output: $(grep -A3 'JetsamEvent' "$TMP/stdout")"
+fi
+if grep -q "log options: show .*--start [0-9-]* [0-9:]* " "$TMP/stdout" && grep -q "memorystatus: killing_specific_process pid 4242" "$TMP/stdout"; then
+    pass "a hang prints the kernel's log of killed processes since the run started"
+else
+    fail "a hang prints the kernel's log of killed processes since the run started" "output: $(grep -A2 'kernel log' "$TMP/stdout")"
 fi
 
 [ "$FAILURES" -eq 0 ] || { echo "$FAILURES failure(s)"; exit 1; }

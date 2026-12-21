@@ -25,8 +25,15 @@
 #   leaves swift test waiting with no test process below it. A CI run
 #   stopped that way, its last line cut off mid-word;
 # - each of those processes sampled, every thread's stack printed;
-# - a summary of each crash report written since the run started
-#   (~/Library/Logs/DiagnosticReports), with the faulting thread's frames.
+# - a summary of each crash report written since the run started, with
+#   the faulting thread's frames, and of each jetsam report, with the
+#   processes the system killed for memory. Crash reports of user processes
+#   go to ~/Library/Logs/DiagnosticReports, jetsam reports to
+#   /Library/Logs/DiagnosticReports;
+# - the kernel's log lines since the run started about processes it
+#   killed. A test process that died without a crash report and with its
+#   last line cut off was killed by a signal, and memorystatus (jetsam)
+#   logs each process it kills for memory.
 #
 # Usage: scripts/run-test-suite.sh [log file]   (default test-output.log)
 set -u
@@ -35,7 +42,8 @@ log="${1:-test-output.log}"
 quiet_limit="${TEST_WATCHDOG_QUIET_SECONDS:-180}"
 poll="${TEST_WATCHDOG_POLL_SECONDS:-20}"
 swift="${SWIFT:-swift}"
-reports="${TEST_WATCHDOG_CRASH_REPORTS:-$HOME/Library/Logs/DiagnosticReports}"
+reports="${TEST_WATCHDOG_CRASH_REPORTS:-$HOME/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports}"
+log_command="${TEST_WATCHDOG_LOG:-log}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 status_file="$work/status"
@@ -92,7 +100,8 @@ pipe_holders() {
         $5 == "PIPE" && ($6 in end) { print $2 }' | sort -u
 }
 
-# The process, exception and faulting thread of a .ips crash report.
+# The process, exception and faulting thread of a .ips crash report, or
+# the killed processes of a jetsam report.
 summarize_crash() {
     python3 -I - "$1" << 'EOF'
 import json, sys
@@ -102,6 +111,13 @@ try:
     report = json.loads(body)
 except ValueError:
     print(text[:4000])
+    sys.exit(0)
+if "processes" in report:
+    print("jetsam report, largest process:", report.get("largestProcess", "?"))
+    for process in report["processes"]:
+        if process.get("reason"):
+            print("  killed:", process.get("name", "?"), "pid", process.get("pid", "?"),
+                  "reason", process["reason"], "resident pages", process.get("rpages", "?"))
     sys.exit(0)
 exception = report.get("exception", {})
 print("process:", report.get("procPath", "?"), "exception:", exception.get("type"), exception.get("signal"))
@@ -142,10 +158,17 @@ while [ ! -f "$status_file" ]; do
             echo "== sample of process $pid"
             sample "$pid" 5 -file "sample-$pid.txt" > /dev/null 2>&1 && cat "sample-$pid.txt"
         done
-        for report in $(find "$reports" -newer "$work/started" -name '*.ips' 2> /dev/null); do
+        # shellcheck disable=SC2086
+        for report in $(find $reports -newer "$work/started" -name '*.ips' 2> /dev/null); do
             echo "== crash report $report"
             summarize_crash "$report"
         done
+        # log show can take minutes on a busy runner, so it is given two.
+        echo "== kernel log of killed processes since the run started"
+        perl -e 'alarm shift; exec @ARGV' 120 "$log_command" show --style compact \
+            --start "$(date -r "$started_at" '+%Y-%m-%d %H:%M:%S')" \
+            --predicate 'process == "kernel" AND eventMessage CONTAINS[c] "kill"' \
+            2>&1 | tail -n 60
         for pid in $all; do kill -9 "$pid" 2> /dev/null; done
         exit 1
     fi
