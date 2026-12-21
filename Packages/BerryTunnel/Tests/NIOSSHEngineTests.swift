@@ -173,16 +173,19 @@ private final class HeldBackClient: Sendable {
         close(fd)
     }
 
+    func shutDownWriting() throws {
+        guard shutdown(fd, SHUT_WR) == 0 else {
+            throw DriverError.connectionFailed("shutdown errno \(errno)")
+        }
+    }
+
     /// Everything read up to the end of input; throws on an error, a reset
     /// included, or when nothing arrives for 10 seconds.
-    func shutDownWritingThenReadToEnd() async throws -> [UInt8] {
+    func readToEnd() async throws -> [UInt8] {
         let fd = fd
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global().async {
                 continuation.resume(with: Result {
-                    guard shutdown(fd, SHUT_WR) == 0 else {
-                        throw DriverError.connectionFailed("shutdown errno \(errno)")
-                    }
                     var received: [UInt8] = []
                     var buffer = [UInt8](repeating: 0, count: 64 << 10)
                     while true {
@@ -270,20 +273,25 @@ struct NIOSSHEngineTests {
     /// and the channel holds the last of the bytes with the server's
     /// CHANNEL_EOF behind them, so the tunnel ends its own output after the
     /// server's has arrived but before the glue has seen it. The channel
-    /// stays open: the client gets every byte and the end of input, and the
-    /// target gets the end of the client's output. At swift-nio-ssh 0.15.5
-    /// that CHANNEL_EOF failed the channel ("Sent EOF out of sequence"),
-    /// which closed the local connection with bytes still held.
+    /// stays open: the target gets the end of the client's output while
+    /// the client still reads nothing, then the client gets every byte and
+    /// the end of input. At swift-nio-ssh 0.15.5 that CHANNEL_EOF failed
+    /// the channel ("Sent EOF out of sequence"), which closed the local
+    /// connection with bytes still held.
     ///
     /// The payload fits in one channel window, 64 packets of 128 KiB, so
     /// the server's CHANNEL_EOF goes out without waiting for a window
     /// adjustment. It is also larger than the client's receive buffer, set
     /// small here, and the local socket's send buffer together, which
-    /// macOS grows to at most 4 MiB (`net.inet.tcp.autosndbufmax`). Where
-    /// the kernel takes it all, the glue sees the server's CHANNEL_EOF
-    /// before the client's end of output, closes the channel instead of
-    /// ending its output, and the target never sees an end of input; with
-    /// a 64 KiB payload that happens here.
+    /// macOS grows to at most 4 MiB (`net.inet.tcp.autosndbufmax`), so the
+    /// glue cannot have seen the server's CHANNEL_EOF while the client
+    /// reads nothing. The client waits for the target's end of input
+    /// before it reads anything, so that holds until the end of input has
+    /// arrived. When it read right after shutting down, a release dry run
+    /// on a 3-vCPU runner received every byte but the target never saw an
+    /// end of input, which is what happens when the glue has reached the
+    /// server's CHANNEL_EOF first (`anEndOfInputAfterThePeersClosesTheChannel`
+    /// in GlueHandlerHalfCloseTests).
     @Test func theClientEndsItsOutputAfterTheTargetWhileTheTunnelHoldsItsBytes() async throws {
         let payload = (15 << 20) / 2
         let server = try await LoopbackSSHServer.start(targetPayload: payload)
@@ -296,17 +304,18 @@ struct NIOSSHEngineTests {
         try await waitUntil { server.targetsThatEndedTheirOutput == 1 }
         #expect(server.targetsThatEndedTheirOutput == 1)
         try await Task.sleep(for: .milliseconds(300))
-        let received = try await client.shutDownWritingThenReadToEnd()
+        try client.shutDownWriting()
+        try await waitUntil { server.targetsThatReachedTheEndOfInput == 1 }
+        #expect(
+            server.targetsThatReachedTheEndOfInput == 1,
+            "the client's end of output was lost while the tunnel held the target's bytes")
+        let received = try await client.readToEnd()
 
         #expect(received.count == greeting.count + payload)
         #expect(received.prefix(greeting.count).elementsEqual(greeting))
         #expect(received.dropFirst(greeting.count).enumerated().allSatisfy {
             $0.element == LoopbackSSHServer.payloadByte(at: $0.offset)
         })
-        try await waitUntil { server.targetsThatReachedTheEndOfInput == 1 }
-        #expect(
-            server.targetsThatReachedTheEndOfInput == 1,
-            "the tunnel never held the target's bytes, or the client's end of output was lost")
         #expect(tunnel.transport.isConnected)
         await tunnel.close()
     }
