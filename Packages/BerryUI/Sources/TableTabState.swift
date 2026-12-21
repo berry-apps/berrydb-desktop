@@ -197,18 +197,27 @@ public final class TableTabState: @preconcurrency Identifiable {
     /// menu item when isEditable), same trust boundary ChangeSet itself uses.
     public func pasteRows(_ text: String) {
         guard !buffer.columns.isEmpty else { return }
+        insertedRows.append(contentsOf: Self.pastedRows(text, columnCount: buffer.columns.count))
+    }
+
+    /// The rows `pasteRows` stages, shared with `ResultEditState.pasteRows`.
+    /// A field that "Copy as CSV" protected against spreadsheet formulas
+    /// loses that apostrophe again (`CSVFormulaProtection.unprotect`), so a
+    /// copied value pastes as stored. Text from elsewhere that starts with
+    /// an apostrophe and then a formula character loses one apostrophe too;
+    /// the protection writes that shape on purpose, other sources rarely do.
+    static func pastedRows(_ text: String, columnCount: Int) -> [[BerryValue]] {
         let delimiter: Character = text.contains("\t") ? "\t" : ","
-        let columnCount = buffer.columns.count
-        for record in CSVParser.parse(text, delimiter: delimiter) {
+        return CSVParser.parse(text, delimiter: delimiter).map { record in
             var row = record.fields.map { field in
-                field.isEmpty ? BerryValue.null : BerryValue.text(field)
+                field.isEmpty ? BerryValue.null : BerryValue.text(CSVFormulaProtection.unprotect(field))
             }
             if row.count > columnCount {
                 row = Array(row.prefix(columnCount))
             } else if row.count < columnCount {
                 row.append(contentsOf: Array(repeating: .null, count: columnCount - row.count))
             }
-            insertedRows.append(row)
+            return row
         }
     }
 

@@ -4,8 +4,14 @@ import Foundation
 /// Copy-as builders: selection → CSV / JSON / SQL INSERT / Markdown.
 /// Pure string builders so every format is unit-testable.
 public enum ClipboardFormatter {
-    public static func csv(columns: [ColumnMeta], rows: [[BerryValue]]) -> String {
-        var encoder = CSVRowEncoder(delimiter: ",", includeHeader: true)
+    /// Protected against formulas by default, like a CSV file: a copied
+    /// range pasted into a spreadsheet runs formulas the same way an opened
+    /// file does. `TableTabState.pasteRows` removes the protection again when
+    /// the text is pasted back into a grid.
+    public static func csv(
+        columns: [ColumnMeta], rows: [[BerryValue]], formulaProtection: Bool = true
+    ) -> String {
+        var encoder = CSVRowEncoder(delimiter: ",", includeHeader: true, formulaProtection: formulaProtection)
         var out = Data()
         if let head = encoder.begin(columns: columns) { out.append(head) }
         for row in rows { out.append(encoder.encode(row: row)) }

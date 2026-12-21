@@ -45,6 +45,14 @@ struct TableTabStatePasteTests {
         #expect(state.insertedRows == [[.text("1"), .null]])
     }
 
+    /// A cell written by "Copy as CSV" with its formula protection pastes
+    /// back as the stored value; an apostrophe before anything else is data.
+    @Test func protectedCellsPasteAsTheirValues() async {
+        let state = await makeState(columns: ["a", "b", "c"])
+        state.pasteRows("\"'=1+1\",\"''-x\",'plain")
+        #expect(state.insertedRows == [[.text("=1+1"), .text("'-x"), .text("'plain")]])
+    }
+
     @Test func rowWidthIsNormalizedToColumnCount() async {
         let state = await makeState(columns: ["id", "name"])
         state.pasteRows("1\tAlice\tExtra\n2")
