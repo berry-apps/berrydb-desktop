@@ -82,12 +82,28 @@ entry() { # python expression selecting the swift_packages entry with identity $
     printf 'next(e for e in d["swift_packages"] if e["identity"] == "%s")' "$1"
 }
 
-# Makes the sandbox $1 resolve swift-numerics, which Package.swift does not
-# name, from a fork, recorded in upstreams.json as an exception with the
-# condition that removes it: the shape any future exception must take.
+# Makes the sandbox $1 resolve swift-numerics from a fork in the project
+# owner's account, declared in Package.swift by the commit recorded in
+# upstreams.json as an exception with the condition that removes it: the
+# shape any exception must take.
+FORK_REVISION="1111111111111111111111111111111111111111"
 fork_with_exception() { # fork_with_exception <sandbox>
-    edit_json "$1/Package.resolved" "$(pin swift-numerics)['location'] = 'https://github.com/quangtaned/swift-numerics.git'"
-    edit_json "$1/deploy/upstreams.json" "e = $(entry swift-numerics); e['location'] = 'https://github.com/quangtaned/swift-numerics.git'; e['owner'] = 'quangtaned'; e['exception'] = {'reason': 'A fix not yet released upstream.', 'tracking': 'https://github.com/apple/swift-numerics/pull/1', 'removal_condition': 'Remove when a release includes the fix.'}"
+    edit_json "$1/Package.resolved" "p = $(pin swift-numerics); p['location'] = 'https://github.com/quangtaned/swift-numerics.git'; p['state'] = {'revision': '$FORK_REVISION'}"
+    edit_json "$1/deploy/upstreams.json" "e = $(entry swift-numerics); e['location'] = 'https://github.com/quangtaned/swift-numerics.git'; e['owner'] = 'quangtaned'; e['exception'] = {'reason': 'A fix not yet released upstream.', 'tracking': 'https://github.com/apple/swift-numerics/pull/1', 'revision': '$FORK_REVISION', 'removal_condition': 'Remove when a release includes the fix.'}"
+    declare_fork "$1" "revision: \"$FORK_REVISION\""
+}
+
+# Appends a declaration of the swift-numerics fork to Package.swift, with
+# the requirement $2.
+declare_fork() { # declare_fork <sandbox> <requirement>
+    printf '\nlet forked: [Package.Dependency] = [\n    .package(url: "https://github.com/quangtaned/swift-numerics.git", %s)\n]\n' "$2" >> "$1/Package.swift"
+}
+
+# Moves the fork of the sandbox $1 to the owner $2, everywhere it is named.
+move_fork_to() { # move_fork_to <sandbox> <owner>
+    edit_json "$1/Package.resolved" "$(pin swift-numerics)['location'] = 'https://github.com/$2/swift-numerics.git'"
+    edit_json "$1/deploy/upstreams.json" "e = $(entry swift-numerics); e['location'] = 'https://github.com/$2/swift-numerics.git'; e['owner'] = '$2'"
+    sed -i.bak "s#github.com/quangtaned/swift-numerics#github.com/$2/swift-numerics#" "$1/Package.swift"
 }
 
 echo "testing $SCRIPT"
@@ -96,22 +112,31 @@ echo "testing $SCRIPT"
 
 expect_pass "the repository's dependencies all come from allowed sources" "$ROOT"
 
-# Every source is its canonical upstream: no package is an exception.
+# Every source is its canonical upstream but one: swift-nio-ssh, from the
+# project owner's fork, pinned by commit, with the condition that removes it.
 EXCEPTIONS="$(python3 -I -c '
 import json, sys
 d = json.load(open(sys.argv[1]))
 for e in d["swift_packages"]:
     x = e.get("exception")
     if x:
-        print(e["identity"], e["owner"], bool(x.get("removal_condition", "").strip()))
+        print(e["identity"], e["owner"], x.get("revision"), bool(x.get("removal_condition", "").strip()))
 for section in ("github_actions", "python_packages", "native"):
     for e in d[section]:
         if e.get("exception"):
             print(section, e.get("repository") or e.get("name"))
 ' "$ROOT/deploy/upstreams.json")"
-[ -z "$EXCEPTIONS" ] \
-    && pass "no source is an exception to its official upstream" \
-    || fail "no source is an exception to its official upstream" "$EXCEPTIONS"
+[ "$EXCEPTIONS" = "swift-nio-ssh quangtaned 4466f6e7717a8bd5e48b09bced52fa62d84220cd True" ] \
+    && pass "the only exception to an official upstream is the swift-nio-ssh fork, pinned by commit" \
+    || fail "the only exception to an official upstream is the swift-nio-ssh fork, pinned by commit" "$EXCEPTIONS"
+
+D="$(make_sandbox)"
+edit_json "$D/Package.resolved" "$(pin swift-nio-ssh)['state'] = {'revision': '5' * 40}"
+expect_fail "the swift-nio-ssh fork resolved at another commit fails" "$D" "5555555555"
+
+D="$(make_sandbox)"
+sed -i.bak 's/revision: "4466f6e7717a8bd5e48b09bced52fa62d84220cd"/branch: "berrydb\/0.15.5-patched"/' "$D/Package.swift"
+expect_fail "the swift-nio-ssh fork declared by its branch fails" "$D" "branch"
 
 D="$(make_sandbox)"
 fork_with_exception "$D"
@@ -197,6 +222,75 @@ D="$(make_sandbox)"
 fork_with_exception "$D"
 edit_json "$D/deploy/upstreams.json" "del $(entry swift-numerics)['exception']"
 expect_fail "a non-canonical source without an exception fails" "$D" "swift-numerics"
+
+# --- Forks: the project owner's, pinned by commit ------------------------------
+
+D="$(make_sandbox)"
+fork_with_exception "$D"
+edit_json "$D/deploy/upstreams.json" "del $(entry swift-numerics)['exception']['revision']"
+expect_fail "an exception without the commit it is pinned to fails" "$D" "revision"
+
+D="$(make_sandbox)"
+fork_with_exception "$D"
+edit_json "$D/deploy/upstreams.json" "$(entry swift-numerics)['exception']['revision'] = 'main'"
+expect_fail "an exception whose revision is not a full commit SHA fails" "$D" "revision"
+
+D="$(make_sandbox)"
+fork_with_exception "$D"
+edit_json "$D/Package.resolved" "$(pin swift-numerics)['state']['revision'] = '2' * 40"
+expect_fail "a fork resolved at another commit than the exception records fails" "$D" "2222222222"
+
+D="$(make_sandbox)"
+fork_with_exception "$D"
+edit_json "$D/Package.resolved" "$(pin swift-numerics)['state']['branch'] = 'main'"
+expect_fail "a fork resolved from a branch fails" "$D" "branch"
+
+D="$(make_sandbox)"
+edit_json "$D/Package.resolved" "$(pin swift-log)['state'] = {'branch': 'main', 'revision': '3' * 40}"
+expect_fail "a canonical package resolved from a branch fails" "$D" "branch"
+
+D="$(make_sandbox)"
+fork_with_exception "$D"
+sed -i.bak '/let forked/,/^]/d' "$D/Package.swift"
+expect_fail "a fork that Package.swift does not declare by its commit fails" "$D" "swift-numerics"
+
+D="$(make_sandbox)"
+fork_with_exception "$D"
+sed -i.bak '/let forked/,/^]/d' "$D/Package.swift"
+declare_fork "$D" 'branch: "main"'
+expect_fail "a fork declared by a branch in Package.swift fails" "$D" "branch"
+
+D="$(make_sandbox)"
+fork_with_exception "$D"
+sed -i.bak '/let forked/,/^]/d' "$D/Package.swift"
+declare_fork "$D" 'from: "1.0.0"'
+expect_fail "a fork declared by a version in Package.swift fails" "$D" "revision"
+
+D="$(make_sandbox)"
+fork_with_exception "$D"
+sed -i.bak '/let forked/,/^]/d' "$D/Package.swift"
+declare_fork "$D" "revision: \"$(printf '4%.0s' $(seq 40))\""
+expect_fail "a fork declared at another commit in Package.swift fails" "$D" "4444444444"
+
+D="$(make_sandbox)"
+printf '\nlet extra: [Package.Dependency] = [.package(url: "https://github.com/apple/swift-log.git", branch: "main")]\n' >> "$D/Package.swift"
+expect_fail "a canonical package declared by a branch in Package.swift fails" "$D" "branch"
+
+# A fork is allowed only in the project owner's account or organisation,
+# whatever upstreams.json says.
+D="$(make_sandbox)"
+fork_with_exception "$D"
+move_fork_to "$D" someone
+expect_fail "a fork held by an outside owner fails even with an exception" "$D" "someone"
+
+D="$(make_sandbox)"
+fork_with_exception "$D"
+move_fork_to "$D" berry-apps
+expect_pass "a fork in the project's organisation passes" "$D"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "d['fork_owners'] = []"
+expect_fail "an empty list of fork owners fails" "$D" "fork_owners"
 
 D="$(make_sandbox)"
 edit_json "$D/deploy/upstreams.json" "$(entry swift-log)['exception'] = {'reason': 'x', 'removal_condition': 'y'}"

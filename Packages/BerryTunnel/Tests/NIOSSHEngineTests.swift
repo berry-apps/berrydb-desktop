@@ -141,6 +141,67 @@ private func readToEndThenReply(port: Int, reply: String) async throws -> String
     }
 }
 
+/// A blocking client of the tunnel's port that reads nothing until it has
+/// shut down its writing side. Its receive buffer is set to 64 KiB before
+/// it connects, which also keeps the kernel from growing it.
+private final class HeldBackClient: Sendable {
+    private let fd: Int32
+
+    init(port: Int) throws {
+        fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw DriverError.connectionFailed("socket errno \(errno)") }
+        var size: Int32 = 64 << 10
+        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, socklen_t(MemoryLayout<Int32>.size))
+        var timeout = timeval(tv_sec: 10, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(UInt16(port)).bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard connected == 0 else {
+            close(fd)
+            throw DriverError.connectionFailed("connect errno \(errno)")
+        }
+    }
+
+    deinit {
+        close(fd)
+    }
+
+    func shutDownWriting() throws {
+        guard shutdown(fd, SHUT_WR) == 0 else {
+            throw DriverError.connectionFailed("shutdown errno \(errno)")
+        }
+    }
+
+    /// Everything read up to the end of input; throws on an error, a reset
+    /// included, or when nothing arrives for 10 seconds.
+    func readToEnd() async throws -> [UInt8] {
+        let fd = fd
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(with: Result {
+                    var received: [UInt8] = []
+                    var buffer = [UInt8](repeating: 0, count: 64 << 10)
+                    while true {
+                        let count = read(fd, &buffer, buffer.count)
+                        if count == 0 { return received }
+                        guard count > 0 else {
+                            throw DriverError.connectionFailed("read errno \(errno) after \(received.count) bytes")
+                        }
+                        received += buffer[0..<count]
+                    }
+                })
+            }
+        }
+    }
+}
+
 private func decodedKey(_ type: String) throws -> SSHPrivateKey {
     guard case .decoded(let key) = try SSHPrivateKey.prepare(
         fileContents: try OpenSSHKeyFixtures.unencrypted(type), passphrase: nil)
@@ -167,7 +228,11 @@ private func connectionFailure(_ body: () async throws -> Void) async -> String?
     }
 }
 
-private func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool) async throws {
+/// Polls `condition` until it holds or `timeout` has passed. The timeout
+/// only ends a wait that would otherwise never end: on a 3-vCPU CI runner,
+/// with the whole suite in one process, the work a condition waits for can
+/// itself wait 40 s or more for a thread of the cooperative pool.
+private func waitUntil(timeout: Duration = .seconds(60), _ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + timeout
     while !condition(), ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(20))
@@ -202,6 +267,59 @@ struct NIOSSHEngineTests {
         await tunnel.close()
     }
 
+    /// The target sends megabytes and ends its output while the local
+    /// client reads nothing, then the client shuts down its writing side.
+    /// The local socket fills, the glue stops taking the channel's reads,
+    /// and the channel holds the last of the bytes with the server's
+    /// CHANNEL_EOF behind them, so the tunnel ends its own output after the
+    /// server's has arrived but before the glue has seen it. The channel
+    /// stays open: the target gets the end of the client's output while
+    /// the client still reads nothing, then the client gets every byte and
+    /// the end of input. At swift-nio-ssh 0.15.5 that CHANNEL_EOF failed
+    /// the channel ("Sent EOF out of sequence"), which closed the local
+    /// connection with bytes still held.
+    ///
+    /// The payload fits in one channel window, 64 packets of 128 KiB, so
+    /// the server's CHANNEL_EOF goes out without waiting for a window
+    /// adjustment. It is also larger than the client's receive buffer, set
+    /// small here, and the local socket's send buffer together, which
+    /// macOS grows to at most 4 MiB (`net.inet.tcp.autosndbufmax`), so the
+    /// glue cannot have seen the server's CHANNEL_EOF while the client
+    /// reads nothing. The client waits for the target's end of input
+    /// before it reads anything, so that holds until the end of input has
+    /// arrived. When it read right after shutting down, a release dry run
+    /// on a 3-vCPU runner received every byte but the target never saw an
+    /// end of input, which is what happens when the glue has reached the
+    /// server's CHANNEL_EOF first (`anEndOfInputAfterThePeersClosesTheChannel`
+    /// in GlueHandlerHalfCloseTests).
+    @Test func theClientEndsItsOutputAfterTheTargetWhileTheTunnelHoldsItsBytes() async throws {
+        let payload = (15 << 20) / 2
+        let server = try await LoopbackSSHServer.start(targetPayload: payload)
+        defer { Task { await server.close() } }
+        let tunnel = try await SSHTunnel.open(
+            hop: hop(port: server.port), targetHost: target.host, targetPort: target.port, engine: NIOSSHEngine())
+        let greeting = Array(LoopbackSSHServer.greeting(host: target.host, port: target.port).utf8)
+
+        let client = try HeldBackClient(port: tunnel.localPort)
+        try await waitUntil { server.targetsThatEndedTheirOutput == 1 }
+        #expect(server.targetsThatEndedTheirOutput == 1)
+        try await Task.sleep(for: .milliseconds(300))
+        try client.shutDownWriting()
+        try await waitUntil { server.targetsThatReachedTheEndOfInput == 1 }
+        #expect(
+            server.targetsThatReachedTheEndOfInput == 1,
+            "the client's end of output was lost while the tunnel held the target's bytes")
+        let received = try await client.readToEnd()
+
+        #expect(received.count == greeting.count + payload)
+        #expect(received.prefix(greeting.count).elementsEqual(greeting))
+        #expect(received.dropFirst(greeting.count).enumerated().allSatisfy {
+            $0.element == LoopbackSSHServer.payloadByte(at: $0.offset)
+        })
+        #expect(tunnel.transport.isConnected)
+        await tunnel.close()
+    }
+
     /// Several megabytes are far more than one SSH channel window (64
     /// packets of 128 KiB in swift-nio-ssh 0.15.5), so they cross only if
     /// the window is replenished and the glue waits while it is full.
@@ -212,7 +330,7 @@ struct NIOSSHEngineTests {
             hop: hop(port: server.port), targetHost: target.host, targetPort: target.port, engine: NIOSSHEngine())
         let payload = String(repeating: "0123456789abcdef", count: 512 * 1024)
         _ = try await readToEndThenReply(port: tunnel.localPort, reply: payload)
-        try await waitUntil(timeout: .seconds(20)) { server.receivedData.utf8.count == payload.utf8.count }
+        try await waitUntil { server.receivedData.utf8.count == payload.utf8.count }
         #expect(server.receivedData == payload)
         await tunnel.close()
     }
@@ -371,16 +489,21 @@ struct NIOSSHEngineTests {
     /// the server stops answering, the connection ends after the allowed
     /// number of missed replies and says so through `onDisconnect`, with
     /// the missed keepalives as the reason.
+    ///
+    /// Ten keepalives may go unanswered, so the connection survives the
+    /// server's event loop pausing for up to a second: with two, a run of
+    /// the BerryTunnel suites next to the Docker test servers ended the
+    /// live connection after a pause of a few hundred milliseconds.
     @Test func keepalivesKeepAnIdleConnectionAndEndADeadOne() async throws {
         let server = try await LoopbackSSHServer.start()
         defer { Task { await server.close() } }
-        let keepAlive = SSHKeepAlive(interval: .milliseconds(100), maxMissed: 2)
+        let keepAlive = SSHKeepAlive(interval: .milliseconds(100), maxMissed: 10)
         let transport = try await NIOSSHEngine().connect(
             to: hop(port: server.port, keepAlive: keepAlive), forwardingTo: target)
         let ended = NIOLockedValueBox(0)
         transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
 
-        try await Task.sleep(for: .milliseconds(700))
+        try await waitUntil { server.cancelForwardRequests >= 2 }
         #expect(server.cancelForwardRequests >= 2)
         #expect(transport.isConnected)
         #expect(ended.withLockedValue { $0 } == 0)
@@ -594,7 +717,7 @@ struct NIOSSHJumpHostTests {
             targetHost: target.host, targetPort: target.port, engine: NIOSSHEngine())
         let payload = String(repeating: "0123456789abcdef", count: 512 * 1024)
         _ = try await readToEndThenReply(port: tunnel.localPort, reply: payload)
-        try await waitUntil(timeout: .seconds(30)) { chain.final.receivedData.utf8.count == payload.utf8.count }
+        try await waitUntil { chain.final.receivedData.utf8.count == payload.utf8.count }
         #expect(chain.final.receivedData == payload)
         await tunnel.close()
     }
@@ -656,15 +779,17 @@ struct NIOSSHJumpHostTests {
     /// so no wait for a thread of Swift's cooperative pool changes which
     /// fires first; a time taken here would include those waits, and the
     /// cooperative pool is starved for 40-55 s in the combined CI test
-    /// process, where 3.8 to 4.1 s were measured for this 200 ms timeout.
-    /// The login timeout is far beyond the refusal, so it cannot end the
-    /// attempt first.
+    /// process, where 3.8 to 4.1 s were measured for a 200 ms timeout.
+    /// The timeout is 2 s rather than 200 ms: with 200 ms, a run of the
+    /// tunnel suites timed out before the edge had recorded the open, as
+    /// an event loop paused for longer than that. The login timeout is far
+    /// beyond the refusal, so it cannot end the attempt first.
     @Test(arguments: [true, false])
     func aJumpHostThatNeverAnswersTheOpenTimesOut(nextIsAJumpHost: Bool) async throws {
         let edge = try await LoopbackSSHServer.start(unansweredRoutes: ["middle.internal:22": .seconds(5)])
         defer { Task { await edge.close() } }
         let knownHosts = makeIsolatedKnownHosts()
-        let engine = NIOSSHEngine(connectTimeout: .milliseconds(200), loginTimeout: .minutes(10))
+        let engine = NIOSSHEngine(connectTimeout: .seconds(2), loginTimeout: .minutes(10))
         let first = hop(port: edge.port, knownHosts: knownHosts)
         let middle = hop(host: "middle.internal", port: 22, knownHosts: knownHosts)
         let message = await connectionFailure {
@@ -677,8 +802,9 @@ struct NIOSSHJumpHostTests {
         }
         let label = nextIsAJumpHost ? "jump host 2" : "SSH host"
         #expect(message == "SSH, \(label) (middle.internal:22): connecting to middle.internal:22 timed out")
+        try await waitUntil { edge.requestedTargets == ["middle.internal:22"] }
         #expect(edge.requestedTargets == ["middle.internal:22"])
-        try await waitUntil(timeout: .seconds(30)) { edge.openConnections == 0 }
+        try await waitUntil { edge.openConnections == 0 }
         #expect(edge.openConnections == 0)
     }
 
@@ -821,11 +947,15 @@ struct NIOSSHJumpHostTests {
 
     /// Keepalives run on every hop: a jump host that stops answering ends
     /// the tunnel even while the servers behind it are still there.
+    /// Twenty-five keepalives 200 ms apart may go unanswered, so a hop
+    /// survives its event loop pausing for about five seconds. On a 3-vCPU
+    /// CI runner, with two missed keepalives allowed at 100 ms and then
+    /// ten, a hop ended while the later hops signed in.
     @Test func aSilentJumpHostEndsTheTunnelThroughItsKeepalives() async throws {
         let chain = try await Chain.start()
         defer { Task { await chain.close() } }
         let knownHosts = makeIsolatedKnownHosts()
-        let keepAlive = SSHKeepAlive(interval: .milliseconds(100), maxMissed: 2)
+        let keepAlive = SSHKeepAlive(interval: .milliseconds(200), maxMissed: 25)
         let transport = try await NIOSSHEngine().connect(
             through: [
                 hop(port: chain.edge.port, knownHosts: knownHosts, keepAlive: keepAlive),
@@ -840,7 +970,7 @@ struct NIOSSHJumpHostTests {
         // keepalives and replies too. When the three timers drift so that
         // inner traffic lands in every interval of the edge, the edge asks
         // later, so the wait is for the asks rather than a fixed time.
-        try await waitUntil(timeout: .seconds(30)) {
+        try await waitUntil {
             chain.edge.cancelForwardRequests >= 1 && chain.final.cancelForwardRequests >= 1
         }
         #expect(chain.edge.cancelForwardRequests >= 1)

@@ -11,16 +11,20 @@ import NIOSSH
 /// It accepts one user name with a password or with any of the authorized
 /// public keys. Every direct-tcpip channel stands in for its target: it
 /// records the target the client asked for and what the client sends,
-/// sends `greeting` and then ends its output (CHANNEL_EOF), the way a
-/// server that speaks first and closes its side does. It answers
+/// sends `greeting`, then `targetPayload` bytes of `payloadByte(at:)`, and
+/// then ends its output (CHANNEL_EOF), the way a server that speaks first
+/// and closes its side does. It answers
 /// cancel-tcpip-forward requests with a failure, as OpenSSH answers one
 /// for a forward that does not exist, and counts them.
 ///
 /// A target listed in `routes` is reached for real instead: the server
 /// connects to the listed port of 127.0.0.1 and relays the channel to it,
 /// so another server can stand behind this one as the next server of a
-/// chain. A routed target that does not accept the connection is refused
-/// with CHANNEL_OPEN_FAILURE, as OpenSSH refuses a direct-tcpip channel it
+/// chain. The relay reads one side only while the other takes writes, so
+/// a target that reads slowly slows the client down through the channel's
+/// window instead of the bytes piling up in the relay. A routed target
+/// that does not accept the connection is refused with
+/// CHANNEL_OPEN_FAILURE, as OpenSSH refuses a direct-tcpip channel it
 /// cannot connect. A target listed in `unansweredRoutes` gets no answer
 /// until its delay has passed, when the open is refused, or until the
 /// connection ends, as from a server whose own connect to the target fails
@@ -38,16 +42,23 @@ public final class LoopbackSSHServer: Sendable {
     private let channel: Channel
     private let state: State
 
-    /// What a direct-tcpip channel sends before ending its output.
+    /// What a direct-tcpip channel sends first.
     public static func greeting(host: String, port: Int) -> String {
         "hello from \(host):\(port)\n"
+    }
+
+    /// The byte at `index` of what a direct-tcpip channel sends after its
+    /// greeting.
+    public static func payloadByte(at index: Int) -> UInt8 {
+        UInt8(truncatingIfNeeded: index % 251)
     }
 
     public static func start(
         hostKey: NIOSSHPrivateKey = NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey()),
         authorizedKeys: [NIOSSHPublicKey] = [],
         routes: [String: Int] = [:],
-        unansweredRoutes: [String: TimeAmount] = [:]
+        unansweredRoutes: [String: TimeAmount] = [:],
+        targetPayload: Int = 0
     ) async throws -> LoopbackSSHServer {
         let state = State(authorizedKeys: authorizedKeys)
         let channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
@@ -78,7 +89,7 @@ public final class LoopbackSSHServer: Sendable {
                                 try channel.pipeline.syncOperations.addHandler(TargetStandIn(
                                     target: "\(request.targetHost):\(request.targetPort)",
                                     greeting: greeting(host: request.targetHost, port: request.targetPort),
-                                    state: state))
+                                    payload: targetPayload, state: state))
                             }
                         }
                     ))
@@ -110,6 +121,12 @@ public final class LoopbackSSHServer: Sendable {
 
     /// The cancel-tcpip-forward requests answered so far.
     public var cancelForwardRequests: Int { state.box.withLockedValue { $0.cancelRequests } }
+
+    /// The direct-tcpip channels whose CHANNEL_EOF has gone to the client.
+    public var targetsThatEndedTheirOutput: Int { state.box.withLockedValue { $0.outputsEnded } }
+
+    /// The direct-tcpip channels that received the client's CHANNEL_EOF.
+    public var targetsThatReachedTheEndOfInput: Int { state.box.withLockedValue { $0.inputsEnded } }
 
     /// Stops reading from every connection accepted so far, as a server or
     /// network that went away without closing would: nothing the client
@@ -160,6 +177,28 @@ public final class LoopbackSSHServer: Sendable {
         }.get()
     }
 
+    /// Runs `body` on the event loop of the first connection accepted, with
+    /// that connection and its SSH handler, and returns what the future it
+    /// returns gives. A test reaches SwiftNIO SSH's internal API through it,
+    /// such as `NIOSSHHandler._rekey()`, which starts a key exchange from the
+    /// server: only a test target imports NIOSSH with `@testable`, since a
+    /// release build compiles NIOSSH without testability.
+    public func withSSHHandler<Value: Sendable>(
+        _ body: @escaping @Sendable (NIOSSHHandler, Channel) throws -> EventLoopFuture<Value>
+    ) async throws -> Value {
+        guard let connection = state.box.withLockedValue({ $0.connections.first }) else {
+            throw ServerError.noConnection
+        }
+        return try await connection.eventLoop.flatSubmit { () -> EventLoopFuture<Value> in
+            do {
+                let ssh = try connection.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                return try body(ssh, connection)
+            } catch {
+                return connection.eventLoop.makeFailedFuture(error)
+            }
+        }.get()
+    }
+
     public func close() async {
         let connections = state.box.withLockedValue { $0.connections }
         for connection in connections {
@@ -197,8 +236,11 @@ public final class LoopbackSSHServer: Sendable {
             }
     }
 
-    private final class ChannelToSocket: ChannelInboundHandler {
+    /// The socket and the channel share one event loop: the relay connects
+    /// the socket on the channel's loop.
+    private final class ChannelToSocket: ChannelDuplexHandler {
         typealias InboundIn = SSHChannelData
+        typealias OutboundIn = Any
         let socket: Channel
 
         init(socket: Channel) {
@@ -210,14 +252,24 @@ public final class LoopbackSSHServer: Sendable {
             socket.writeAndFlush(bytes, promise: nil)
         }
 
+        func read(context: ChannelHandlerContext) {
+            if socket.isWritable { context.read() }
+        }
+
+        func channelWritabilityChanged(context: ChannelHandlerContext) {
+            if context.channel.isWritable { socket.read() }
+            context.fireChannelWritabilityChanged()
+        }
+
         func channelInactive(context: ChannelHandlerContext) {
             socket.close(promise: nil)
             context.fireChannelInactive()
         }
     }
 
-    private final class SocketToChannel: ChannelInboundHandler {
+    private final class SocketToChannel: ChannelDuplexHandler {
         typealias InboundIn = ByteBuffer
+        typealias OutboundIn = Any
         let channel: Channel
 
         init(channel: Channel) {
@@ -227,6 +279,15 @@ public final class LoopbackSSHServer: Sendable {
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
             let bytes = unwrapInboundIn(data)
             channel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(bytes)), promise: nil)
+        }
+
+        func read(context: ChannelHandlerContext) {
+            if channel.isWritable { context.read() }
+        }
+
+        func channelWritabilityChanged(context: ChannelHandlerContext) {
+            if context.channel.isWritable { channel.read() }
+            context.fireChannelWritabilityChanged()
         }
 
         func channelInactive(context: ChannelHandlerContext) {
@@ -247,6 +308,8 @@ public final class LoopbackSSHServer: Sendable {
             var targets: [String] = []
             var received = ""
             var cancelRequests = 0
+            var outputsEnded = 0
+            var inputsEnded = 0
         }
 
         let authorizedKeys: [NIOSSHPublicKey]
@@ -312,19 +375,26 @@ public final class LoopbackSSHServer: Sendable {
 
         private let target: String
         private let greeting: String
+        private let payload: Int
         private let state: State
 
-        init(target: String, greeting: String, state: State) {
+        init(target: String, greeting: String, payload: Int, state: State) {
             self.target = target
             self.greeting = greeting
+            self.payload = payload
             self.state = state
         }
 
         func channelActive(context: ChannelHandlerContext) {
             state.box.withLockedValue { $0.targets.append(target) }
-            let data = SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(string: greeting)))
+            var bytes = ByteBuffer(string: greeting)
+            bytes.writeBytes((0..<payload).lazy.map(LoopbackSSHServer.payloadByte(at:)))
+            let data = SSHChannelData(type: .channel, data: .byteBuffer(bytes))
             context.writeAndFlush(wrapOutboundOut(data), promise: nil)
-            context.close(mode: .output, promise: nil)
+            let state = state
+            context.close(mode: .output).whenSuccess {
+                state.box.withLockedValue { $0.outputsEnded += 1 }
+            }
             context.fireChannelActive()
         }
 
@@ -336,6 +406,7 @@ public final class LoopbackSSHServer: Sendable {
 
         func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
             if case ChannelEvent.inputClosed = event {
+                state.box.withLockedValue { $0.inputsEnded += 1 }
                 context.close(promise: nil)
             }
             context.fireUserInboundEventTriggered(event)

@@ -28,8 +28,9 @@ private final class ChannelRecorder: ChannelOutboundHandler {
     }
 
     private(set) var events: [Event] = []
-    /// Writes whose promises are held instead of succeeded, as a socket
-    /// holds the writes its peer has not read yet.
+    /// Writes, and an end of output asked for behind them, whose promises
+    /// are held instead of succeeded, as a socket holds the writes its peer
+    /// has not read yet and shuts down for writing only after them.
     var holdsWrites = false
     private var heldWrites: [EventLoopPromise<Void>?] = []
     /// Runs on every read the glue passes on, after it is recorded.
@@ -62,7 +63,11 @@ private final class ChannelRecorder: ChannelOutboundHandler {
         switch mode {
         case .output:
             events.append(.closeOutput)
-            promise?.succeed(())
+            if holdsWrites {
+                heldWrites.append(promise)
+            } else {
+                promise?.succeed(())
+            }
         case .all:
             events.append(.close)
             if keepsChannelOpen {
@@ -146,11 +151,11 @@ struct GlueHandlerHalfCloseTests {
         #expect(pair.remoteRecorder.operations == [.write("request"), .closeOutput, .close])
     }
 
-    /// The target ends first. swift-nio-ssh 0.15.5 fails the channel on a
-    /// CHANNEL_EOF sent after the server's, so the client's end of input
-    /// after that closes the forwarded channel instead, after the bytes
-    /// written before it.
-    @Test func anEndOfInputAfterThePeersClosesInsteadOfSendingASecondEOF() throws {
+    /// The target ends first. The client's end of input after that ends
+    /// the forwarded channel's last open direction, so the channel closes,
+    /// after the bytes written before it, instead of sending a CHANNEL_EOF
+    /// and waiting for someone to close it.
+    @Test func anEndOfInputAfterThePeersClosesTheChannel() throws {
         let pair = GluedPair()
         GluedPair.receive("greeting", on: pair.remote)
         GluedPair.endOfInput(on: pair.remote)
@@ -164,89 +169,53 @@ struct GlueHandlerHalfCloseTests {
     }
 
     /// While the glue holds reads back, an SSH child channel can hold a
-    /// CHANNEL_EOF it has not passed on yet. The glue reads before ending
-    /// the output, so a held EOF is seen and the channel closes instead of
-    /// failing on a second EOF.
-    @Test func heldBackReadsAreTakenBeforeTheOutputEnds() throws {
+    /// CHANNEL_EOF it has not passed on yet. swift-nio-ssh at the pinned
+    /// revision accepts a CHANNEL_EOF sent after the server's
+    /// (`SwiftNIOSSHBehaviourTests`), so the output ends without taking the
+    /// held reads first, and the reads stay held until the local side can
+    /// take them.
+    @Test func theOutputEndsWhileReadsAreHeldBack() throws {
         let pair = GluedPair()
         pair.local.isWritable = false
         pair.local.pipeline.fireChannelWritabilityChanged()
         pair.remote.pipeline.read()
         #expect(!pair.remoteRecorder.events.contains(.read))
 
-        pair.remoteRecorder.onRead = { [remote = pair.remote] in
-            GluedPair.endOfInput(on: remote)
-        }
         GluedPair.endOfInput(on: pair.local)
-        #expect(pair.remoteRecorder.events.contains(.read))
-        #expect(pair.remoteRecorder.operations == [.close])
-    }
-
-    /// Reads can be held back again while the end of output waits for the
-    /// last write, and the channel can hold a CHANNEL_EOF behind them. The
-    /// glue reads once more when the write has gone, before it ends the
-    /// output, so that EOF is seen and the channel closes instead.
-    @Test func readsHeldBackWhileTheLastWriteIsPendingAreTakenBeforeTheOutputEnds() throws {
-        let pair = GluedPair()
-        pair.remoteRecorder.holdsWrites = true
-        GluedPair.receive("request", on: pair.local)
-        GluedPair.endOfInput(on: pair.local)
-        #expect(pair.remoteRecorder.operations == [.write("request")])
-
-        pair.local.isWritable = false
-        pair.local.pipeline.fireChannelWritabilityChanged()
-        pair.remote.pipeline.read()
         #expect(!pair.remoteRecorder.events.contains(.read))
-
-        pair.remoteRecorder.onRead = { [remote = pair.remote] in
-            GluedPair.endOfInput(on: remote)
-        }
-        pair.remoteRecorder.releaseHeldWrites()
-        #expect(pair.remoteRecorder.events.contains(.read))
-        #expect(pair.remoteRecorder.operations == [.write("request"), .close])
-    }
-
-    @Test func heldBackReadsWithoutAnEOFStillEndTheOutput() throws {
-        let pair = GluedPair()
-        pair.local.isWritable = false
-        pair.local.pipeline.fireChannelWritabilityChanged()
-        pair.remote.pipeline.read()
-
-        GluedPair.endOfInput(on: pair.local)
-        #expect(pair.remoteRecorder.events.contains(.read))
         #expect(pair.remoteRecorder.operations == [.closeOutput])
         #expect(pair.remote.isActive)
+
+        // The server's EOF, delivered once the reads resume, closes the
+        // channel: both directions are over.
+        pair.remoteRecorder.onRead = { [remote = pair.remote] in
+            GluedPair.endOfInput(on: remote)
+        }
+        pair.local.isWritable = true
+        pair.local.pipeline.fireChannelWritabilityChanged()
+        pair.remote.embeddedEventLoop.run()
+        #expect(pair.remoteRecorder.events.contains(.read))
+        #expect(pair.remoteRecorder.operations == [.closeOutput, .close])
     }
 
-    /// swift-nio-ssh 0.15.5 queues a CHANNEL_EOF behind the data still
-    /// waiting to go out and checks it against the channel's state only
-    /// when it goes. The forwarded side ends its output only once its last
-    /// write has gone, so an EOF from the peer that arrives in that time
-    /// is seen first and the channel closes instead of failing on an EOF
-    /// sent after the peer's.
-    @Test func thePeersEOFWhileTheLastWriteIsPendingClosesInsteadOfEndingTheOutput() throws {
+    /// The forwarded side asks for its end of output right behind its last
+    /// write, without waiting for the write: swift-nio-ssh queues the
+    /// CHANNEL_EOF behind the data still waiting to go out. An EOF from the
+    /// peer in the meantime closes the channel once the end of output has
+    /// gone, not before.
+    @Test func theForwardedSideEndsItsOutputBehindItsLastWrite() throws {
         let pair = GluedPair()
         pair.remoteRecorder.holdsWrites = true
         GluedPair.receive("request", on: pair.local)
         GluedPair.endOfInput(on: pair.local)
-        #expect(pair.remoteRecorder.operations == [.write("request")])
-
-        GluedPair.endOfInput(on: pair.remote)
-        pair.remoteRecorder.releaseHeldWrites()
-        #expect(pair.remoteRecorder.operations == [.write("request"), .close])
-        #expect(!pair.remote.isActive)
-    }
-
-    @Test func theForwardedSideEndsItsOutputOnceTheLastWriteHasGone() throws {
-        let pair = GluedPair()
-        pair.remoteRecorder.holdsWrites = true
-        GluedPair.receive("request", on: pair.local)
-        GluedPair.endOfInput(on: pair.local)
-        #expect(pair.remoteRecorder.operations == [.write("request")])
-
-        pair.remoteRecorder.releaseHeldWrites()
         #expect(pair.remoteRecorder.operations == [.write("request"), .closeOutput])
         #expect(pair.remote.isActive)
+
+        GluedPair.endOfInput(on: pair.remote)
+        #expect(pair.remoteRecorder.operations == [.write("request"), .closeOutput])
+        pair.remoteRecorder.releaseHeldWrites()
+        #expect(pair.remoteRecorder.operations == [.write("request"), .closeOutput, .close])
+        #expect(!pair.remote.isActive)
     }
 
     /// A full close drops writes the channel has not sent yet (NIO's
@@ -304,10 +273,10 @@ struct GlueHandlerHalfCloseTests {
         GluedPair.receive("request", on: pair.local)
         GluedPair.endOfInput(on: pair.local)
         GluedPair.endOfInput(on: pair.remote)
-        #expect(pair.remoteRecorder.operations == [.write("request")])
+        #expect(pair.remoteRecorder.operations == [.write("request"), .closeOutput])
 
         pair.remote.embeddedEventLoop.advanceTime(by: GlueHandler.closeWaitLimit)
-        #expect(pair.remoteRecorder.operations == [.write("request"), .close])
+        #expect(pair.remoteRecorder.operations == [.write("request"), .closeOutput, .close])
         #expect(!pair.remote.isActive)
     }
 
