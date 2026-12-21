@@ -35,9 +35,28 @@ enum GridCopy {
         guard let text = text(
             format: format, buffer: buffer, rowIndexes: rowIndexes, tableRef: tableRef, dialect: dialect
         ) else { return }
-        let pasteboard = NSPasteboard.general
+        write(text, formulaProtected: format == .csv)
+    }
+
+    /// Marks clipboard text whose cells this app protected with
+    /// `CSVFormulaProtection`. Any other program that writes to the
+    /// clipboard clears the whole item, mark included.
+    static let formulaProtectedType = NSPasteboard.PasteboardType("com.berrydb.formula-protected-text")
+
+    /// Puts `text` on `pasteboard`, marked when its cells carry the
+    /// protection, so a paste into a grid removes exactly what was added.
+    static func write(_ text: String, formulaProtected: Bool, to pasteboard: NSPasteboard = .general) {
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
+        if formulaProtected { pasteboard.setData(Data(), forType: formulaProtectedType) }
+    }
+
+    /// The clipboard text for a paste into a grid, and whether this app
+    /// protected it. Text from anywhere else is pasted with every apostrophe
+    /// it has: `'+84…` copied from another program is data, not protection.
+    static func pasteText(from pasteboard: NSPasteboard = .general) -> (text: String, formulaProtected: Bool)? {
+        guard let text = pasteboard.string(forType: .string) else { return nil }
+        return (text, pasteboard.types?.contains(formulaProtectedType) == true)
     }
 
     /// The clipboard payload for the picked rows, or nil when there is

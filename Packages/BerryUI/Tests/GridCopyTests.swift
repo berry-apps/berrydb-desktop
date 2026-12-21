@@ -1,3 +1,4 @@
+import AppKit
 import BerryCore
 import BerryDriverKit
 import Testing
@@ -43,12 +44,33 @@ struct GridCopyTests {
         state.buffer.consume(AsyncThrowingStream { $0.finish() })
         await state.buffer.waitUntilFinished()
         state.buffer.seedColumnsIfEmpty(source.columns)
-        state.pasteRows(text)
+        state.pasteRows(text, removingFormulaProtection: true)
         #expect(state.insertedRows == [
             [.text("id"), .text("name")],
             [.text("-1"), .text("=HYPERLINK(\"https://example.com\")")],
             [.text("2"), .text("＠SUM(A1)")],
         ])
+    }
+
+    /// The clipboard says whether this app protected the text, so a paste
+    /// into a grid removes the apostrophes it added and no others.
+    @Test func clipboardMarksProtectedText() throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("berrydb-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        GridCopy.write("\"'=1\"", formulaProtected: true, to: pasteboard)
+        let marked = try #require(GridCopy.pasteText(from: pasteboard))
+        #expect(marked.text == "\"'=1\"")
+        #expect(marked.formulaProtected)
+
+        GridCopy.write("[1]", formulaProtected: false, to: pasteboard)
+        #expect(GridCopy.pasteText(from: pasteboard)?.formulaProtected == false)
+
+        // Another program writing to the clipboard clears the mark.
+        pasteboard.clearContents()
+        pasteboard.setString("'=1", forType: .string)
+        let foreign = try #require(GridCopy.pasteText(from: pasteboard))
+        #expect(foreign.text == "'=1")
+        #expect(!foreign.formulaProtected)
     }
 
     /// A table in a chat reply copies as TSV for a spreadsheet.

@@ -220,7 +220,7 @@ struct MarkdownTableView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Spacer()
-                CopyButton(text: tsv, help: L("Copy table"))
+                CopyButton(text: tsv, help: L("Copy table"), formulaProtected: true)
             }
             .padding(.horizontal, 8)
             .padding(.top, 5)
@@ -257,13 +257,14 @@ struct MarkdownTableView: View {
 struct CopyButton: View {
     let text: String
     var help: String = ""
+    /// The text carries `CSVFormulaProtection`; the clipboard says so, and a
+    /// paste into a grid removes it (`GridCopy.pasteText`).
+    var formulaProtected = false
     @State private var copied = false
 
     var body: some View {
         Button {
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
+            GridCopy.write(text, formulaProtected: formulaProtected)
             copied = true
             Task {
                 // nanoseconds, not Task.sleep(for:) — see the throttle Task

@@ -6,8 +6,9 @@ import Foundation
 public enum ClipboardFormatter {
     /// Protected against formulas by default, like a CSV file: a copied
     /// range pasted into a spreadsheet runs formulas the same way an opened
-    /// file does. `TableTabState.pasteRows` removes the protection again when
-    /// the text is pasted back into a grid.
+    /// file does. The grid marks the clipboard (`GridCopy.write`), and
+    /// `TableTabState.pasteRows` removes the protection again when the
+    /// marked text is pasted back into a grid.
     public static func csv(
         columns: [ColumnMeta], rows: [[BerryValue]], formulaProtection: Bool = true
     ) -> String {

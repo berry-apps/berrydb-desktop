@@ -49,8 +49,16 @@ struct TableTabStatePasteTests {
     /// back as the stored value; an apostrophe before anything else is data.
     @Test func protectedCellsPasteAsTheirValues() async {
         let state = await makeState(columns: ["a", "b", "c"])
-        state.pasteRows("\"'=1+1\",\"''-x\",'plain")
+        state.pasteRows("\"'=1+1\",\"''-x\",'plain", removingFormulaProtection: true)
         #expect(state.insertedRows == [[.text("=1+1"), .text("'-x"), .text("'plain")]])
+    }
+
+    /// Text this app did not protect keeps every apostrophe: a value such as
+    /// `'+84` copied from another program is stored as written.
+    @Test func unmarkedTextKeepsItsApostrophes() async {
+        let state = await makeState(columns: ["a", "b"])
+        state.pasteRows("'+84 90\t'=1")
+        #expect(state.insertedRows == [[.text("'+84 90"), .text("'=1")]])
     }
 
     @Test func rowWidthIsNormalizedToColumnCount() async {

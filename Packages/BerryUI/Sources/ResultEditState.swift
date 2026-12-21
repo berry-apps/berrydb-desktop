@@ -149,9 +149,11 @@ final class ResultEditState {
     /// grids follow the same empty→null/truncate/pad rules; only guards on
     /// having columns (not `canInsert`) since the view layer already gates
     /// whether the Paste menu item is offered at all (isEditable).
-    func pasteRows(_ text: String) {
+    func pasteRows(_ text: String, removingFormulaProtection: Bool = false) {
         guard let buffer, !buffer.columns.isEmpty else { return }
-        insertedRows.append(contentsOf: TableTabState.pastedRows(text, columnCount: buffer.columns.count))
+        insertedRows.append(contentsOf: TableTabState.pastedRows(
+            text, columnCount: buffer.columns.count, removingFormulaProtection: removingFormulaProtection
+        ))
     }
 
     func stageEdit(row: Int, column: Int, text: String) {

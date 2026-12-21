@@ -195,22 +195,25 @@ public final class TableTabState: @preconcurrency Identifiable {
     /// pad/truncate against — the "is this table insertable right now" check
     /// (canInsert) is the view layer's job (DataGridView only wires the Paste
     /// menu item when isEditable), same trust boundary ChangeSet itself uses.
-    public func pasteRows(_ text: String) {
+    ///
+    /// `removingFormulaProtection` is true when this app wrote the text with
+    /// `CSVFormulaProtection` (`GridCopy.pasteText`): each field loses the
+    /// apostrophe the protection added, so a copied value pastes as stored.
+    public func pasteRows(_ text: String, removingFormulaProtection: Bool = false) {
         guard !buffer.columns.isEmpty else { return }
-        insertedRows.append(contentsOf: Self.pastedRows(text, columnCount: buffer.columns.count))
+        insertedRows.append(contentsOf: Self.pastedRows(
+            text, columnCount: buffer.columns.count, removingFormulaProtection: removingFormulaProtection
+        ))
     }
 
     /// The rows `pasteRows` stages, shared with `ResultEditState.pasteRows`.
-    /// A field that "Copy as CSV" protected against spreadsheet formulas
-    /// loses that apostrophe again (`CSVFormulaProtection.unprotect`), so a
-    /// copied value pastes as stored. Text from elsewhere that starts with
-    /// an apostrophe and then a formula character loses one apostrophe too;
-    /// the protection writes that shape on purpose, other sources rarely do.
-    static func pastedRows(_ text: String, columnCount: Int) -> [[BerryValue]] {
+    static func pastedRows(_ text: String, columnCount: Int, removingFormulaProtection: Bool) -> [[BerryValue]] {
         let delimiter: Character = text.contains("\t") ? "\t" : ","
         return CSVParser.parse(text, delimiter: delimiter).map { record in
             var row = record.fields.map { field in
-                field.isEmpty ? BerryValue.null : BerryValue.text(CSVFormulaProtection.unprotect(field))
+                field.isEmpty
+                    ? BerryValue.null
+                    : BerryValue.text(removingFormulaProtection ? CSVFormulaProtection.unprotect(field) : field)
             }
             if row.count > columnCount {
                 row = Array(row.prefix(columnCount))
