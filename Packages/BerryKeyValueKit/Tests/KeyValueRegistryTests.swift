@@ -32,13 +32,14 @@ struct KeyValueRegistryTests {
         // swift_checkMetadataState below `__checkBinaryOperation` (crash
         // report of a release-mode run on the macos-15 runner). Runtime fix:
         // https://github.com/swiftlang/swift/pull/84921, not in macOS 15.
-        // Related reports of the inference:
-        // https://github.com/swiftlang/swift/issues/85121 and
-        // https://github.com/swiftlang/swift/issues/89402. No upstream issue
-        // covers this exact case, the inferred type crashing on the macOS 15
-        // runtime (searched 2026-12-21). The plain
-        // comparison can return once the oldest macOS the tests run on has
-        // that runtime fix, or the toolchain no longer infers the type.
+        // The inference is tracked in
+        // https://github.com/swiftlang/swift/issues/89402; the macOS 15 crash
+        // is reported there in
+        // https://github.com/swiftlang/swift/issues/89402#issuecomment-7912168525,
+        // and https://github.com/swiftlang/swift/pull/89400 would stop the
+        // compiler emitting this metadata. The plain comparison can return
+        // once the oldest macOS the tests run on has the runtime fix, or the
+        // toolchain no longer infers the type.
         #expect(KeyValueRegistry.driverType(for: .mongodb)?.id == nil)
     }
 }
