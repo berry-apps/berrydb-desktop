@@ -775,6 +775,14 @@ struct SSHAgentServerTests {
 
     /// The agent closes once ssh has signed in: the open connection ends and
     /// no new one is accepted, so a request after readiness gets nothing.
+    ///
+    /// A connect after `close` can still succeed. A process that another
+    /// thread of this process spawns at that moment holds a copy of every
+    /// descriptor, the listener included, until its exec closes them. With
+    /// a thread spawning `/usr/bin/true` in a loop, 273 of 1300 connects
+    /// made right after `close` succeeded, and 0 of 300 without it (macOS
+    /// 27.3). Each of those connections ended without being accepted, so
+    /// the test requires the end, not a refused connect.
     @Test func closingEndsOpenConnectionsAndTheListener() throws {
         let folder = try Folder()
         let server = try start(folder, hops: [SSHAgentHop(username: "berry", key: try decodedKey("ed25519"), trustsHostKey: { _ in true })])
@@ -784,7 +792,10 @@ struct SSHAgentServerTests {
 
         server.close()
         #expect(Self.exchange(client, [11]) == nil)
-        #expect(Self.connectTo(folder.socket(0)) == nil)
+        if let late = Self.connectTo(folder.socket(0)) {
+            defer { close(late) }
+            #expect(Self.waitForClose(late))
+        }
         server.close()
     }
 }
