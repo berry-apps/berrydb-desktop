@@ -18,7 +18,8 @@
 #   on the macos-15 runner the test bundle runs in a helper whose command
 #   line a pattern on the bundle's path did not match, and a hung main CI
 #   run printed no stack at all;
-# - every other process that holds one of their pipes. swift test reads
+# - every orphaned process of this user started during the run that holds
+#   one of their pipes. swift test reads
 #   the test process's output until the end of the pipe, so a test process
 #   that dies while a process it started still holds the pipe's writing end
 #   leaves swift test waiting with no test process below it. A CI run
@@ -39,6 +40,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 status_file="$work/status"
 touch "$work/started"
+started_at=$(date +%s)
 
 : > "$log"
 (
@@ -59,17 +61,35 @@ descendants() {
     done
 }
 
-# Processes other than $@ that hold either end of a pipe one of $@ holds.
-# lsof names a pipe end by its address and the other end's ("->0x...").
+# Processes of this user that launchd adopted after the run started: what
+# a test process started and left behind when it died.
+orphans_since_start() {
+    local elapsed=$(( $(date +%s) - started_at ))
+    ps -axo pid=,ppid=,uid=,etime= | awk -v uid="$(id -u)" -v limit="$elapsed" '
+        function seconds(t,   days, parts, n) {
+            days = 0
+            if (index(t, "-")) { split(t, parts, "-"); days = parts[1]; t = parts[2] }
+            n = split(t, parts, ":")
+            if (n == 3) return days * 86400 + parts[1] * 3600 + parts[2] * 60 + parts[3]
+            return days * 86400 + parts[1] * 60 + parts[2]
+        }
+        $2 == 1 && $3 == uid && seconds($4) <= limit { print $1 }'
+}
+
+# Of the processes in $2..., those holding either end of a pipe one of the
+# processes in $1 holds. lsof names a pipe end by its address and the
+# other end's ("->0x..."). Only these candidates are listed: lsof over every
+# process of a CI runner can run for minutes.
 pipe_holders() {
-    local pids="$*" ends
+    local pids="$1" candidates="$2" ends
+    [ -n "$candidates" ] || return 0
     ends=$(for pid in $pids; do
         lsof -n -P -p "$pid" 2> /dev/null | awk '$5 == "PIPE" { print $6; sub("^->", "", $8); print $8 }'
     done | sort -u | grep '^0x' | tr '\n' ' ')
     [ -n "$ends" ] || return 0
-    lsof -n -P 2> /dev/null | awk -v ends="$ends" -v pids="$pids" '
-        BEGIN { split(ends, e, " "); for (i in e) end[e[i]] = 1; split(pids, p, " "); for (i in p) own[p[i]] = 1 }
-        $5 == "PIPE" && ($6 in end) && !($2 in own) { print $2 }' | sort -u
+    lsof -n -P -p "$(echo $candidates | tr ' ' ',')" 2> /dev/null | awk -v ends="$ends" '
+        BEGIN { split(ends, e, " "); for (i in e) end[e[i]] = 1 }
+        $5 == "PIPE" && ($6 in end) { print $2 }' | sort -u
 }
 
 # The process, exception and faulting thread of a .ips crash report.
@@ -111,8 +131,7 @@ while [ ! -f "$status_file" ]; do
     if [ "$quiet" -ge "$quiet_limit" ]; then
         echo "::error::No test output for $quiet_limit seconds; sampling every test process."
         pids=$(descendants "$runner")
-        # shellcheck disable=SC2086
-        holders=$(pipe_holders $pids)
+        holders=$(pipe_holders "$pids" "$(orphans_since_start)")
         # shellcheck disable=SC2086
         all=$(echo $pids $holders | tr ' ' '\n' | sort -un | tr '\n' ' ')
         echo "Processes below the run: $(echo $pids)"

@@ -31,10 +31,20 @@ STUB
     chmod +x "$TMP/swift"
 }
 
+# Runs the script with the watchdog cut to seconds, and gives up on it
+# after 60 s, so a regression fails here instead of hanging the CI job.
 run() {
     rm -f "$TMP/sleeper"
     (cd "$TMP" && SWIFT="$TMP/swift" TEST_WATCHDOG_QUIET_SECONDS=2 TEST_WATCHDOG_POLL_SECONDS=1 \
-        TEST_WATCHDOG_CRASH_REPORTS="$TMP/reports" "$SCRIPT" "$TMP/test-output.log" > "$TMP/stdout" 2>&1)
+        TEST_WATCHDOG_CRASH_REPORTS="$TMP/reports" exec "$SCRIPT" "$TMP/test-output.log" > "$TMP/stdout" 2>&1) &
+    local script=$! waited=0
+    while kill -0 "$script" 2> /dev/null && [ "$waited" -lt 60 ]; do sleep 1; waited=$((waited + 1)); done
+    if kill -0 "$script" 2> /dev/null; then
+        kill -9 "$script" 2> /dev/null
+        echo "run-test-suite.sh did not finish within 60 s" >> "$TMP/stdout"
+        [ -f "$TMP/sleeper" ] && kill "$(cat "$TMP/sleeper")" 2> /dev/null
+    fi
+    wait "$script"
 }
 
 # A crash report in the .ips layout: a JSON header line, then the report.
