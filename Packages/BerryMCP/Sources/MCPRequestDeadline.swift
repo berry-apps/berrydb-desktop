@@ -9,6 +9,14 @@ import Synchronization
 /// it opened when it does, or at shutdown. Cancelling the caller throws
 /// `CancellationError` at once, for the same reason.
 enum MCPRequestDeadline {
+    /// Waits out one of the deadline's limits, throwing when its task is
+    /// cancelled. Tests pass their own to expire a limit at a chosen point:
+    /// on a loaded machine, real time can run out before a request has
+    /// reached the step the test is about.
+    typealias Sleep = @Sendable (Duration) async throws -> Void
+
+    static let realTime: Sleep = { try await Task.sleep(for: $0) }
+
     /// Raised by an operation once its connection is open, which ends the
     /// opening limit of `run(_:opening:_:)`.
     final class Opening: Sendable {
@@ -39,7 +47,7 @@ enum MCPRequestDeadline {
     /// connection that did not open rather than as a statement that ran too
     /// long, so an agent does not rewrite its SQL to fix a network problem.
     static func run<T: Sendable>(
-        _ limit: Duration, opening openLimit: Duration,
+        _ limit: Duration, opening openLimit: Duration, sleep: @escaping Sleep = realTime,
         _ operation: @escaping @Sendable (Opening) async throws -> T
     ) async throws -> T {
         let opening = Opening()
@@ -58,15 +66,15 @@ enum MCPRequestDeadline {
                 let timer = Task {
                     do {
                         if openLimit < limit {
-                            try await Task.sleep(for: openLimit)
+                            try await sleep(openLimit)
                             guard let statementLimit = opening.statementLimit else {
                                 expire(.openTimedOut(seconds: wholeSeconds(openLimit)))
                                 return
                             }
-                            try await Task.sleep(for: limit - openLimit)
+                            try await sleep(limit - openLimit)
                             expire(.timedOut(seconds: wholeSeconds(statementLimit)))
                         } else {
-                            try await Task.sleep(for: limit)
+                            try await sleep(limit)
                             expire(.timedOut(seconds: wholeSeconds(limit)))
                         }
                     } catch {
