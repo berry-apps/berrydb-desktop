@@ -644,6 +644,64 @@ struct MySQLReadOnlyTests {
         #expect(ContinuousClock.now - started < .seconds(5))
     }
 
+    /// The same for plain statements: `execute(_:)` takes the connection's
+    /// turn too, so a statement cancelled while it waits never runs, and
+    /// no KILL QUERY reaches the statement ahead of it.
+    @Test func cancellingAQueuedStatementLeavesTheRunningStatementAlone() async throws {
+        let opened = try await open()
+        defer { Task { await close(opened) } }
+
+        let running = Task { try await drain(opened.main.execute("SELECT SLEEP(3), 7")) }
+        try await Task.sleep(for: .milliseconds(500))
+        let queued = Task { try await drain(opened.main.execute("SELECT SLEEP(10)")) }
+        try await Task.sleep(for: .milliseconds(200))
+        queued.cancel()
+        _ = await queued.result
+
+        #expect(try await running.value.first?.map(\.displayString) == ["0", "7"])
+        let started = ContinuousClock.now
+        #expect(try await drain(opened.main.execute("SELECT 1")).first?.first?.displayString == "1")
+        #expect(ContinuousClock.now - started < .seconds(5))
+    }
+
+    /// Cancelling a plain statement's stream sends KILL QUERY once the
+    /// server lists the statement as running: the next statement, which
+    /// waits for the turn, runs at once instead of waiting it out.
+    @Test func cancellingARunningStatementEndsItOnTheServer() async throws {
+        let opened = try await open()
+        defer { Task { await close(opened) } }
+
+        let running = Task { try await drain(opened.main.execute("SELECT SLEEP(10)")) }
+        try await Task.sleep(for: .milliseconds(500))
+        running.cancel()
+        _ = await running.result
+
+        let started = ContinuousClock.now
+        #expect(try await drain(opened.main.execute("SELECT 1")).first?.first?.displayString == "1")
+        #expect(ContinuousClock.now - started < .seconds(5))
+    }
+
+    /// A statement with binds may be listed with its values in place of the
+    /// placeholders; the cancel still finds it by the text before the first
+    /// placeholder and ends it.
+    @Test func cancellingARunningReadWithParametersEndsItOnTheServer() async throws {
+        let opened = try await open()
+        defer { Task { await close(opened) } }
+
+        let read = Task {
+            try await drain(opened.readOnly.executeReadOnly(
+                "SELECT SLEEP(10), ?", parameters: [.int(7)], timeout: .seconds(30)
+            ))
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        read.cancel()
+        _ = await read.result
+
+        let started = ContinuousClock.now
+        #expect(try await readOnly("SELECT 1", on: opened).first?.first?.displayString == "1")
+        #expect(ContinuousClock.now - started < .seconds(5))
+    }
+
     /// A cancel that lands between the preamble and the statement reaches a
     /// connection with nothing running and ends nothing there (verified
     /// against MySQL 8.4.11 and MariaDB 11.8.9). The statement must then
