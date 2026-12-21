@@ -31,7 +31,7 @@ setup() {
     if [ -f "$REAL_PAGES/index.html" ]; then
         for page in "$REAL_PAGES"/*.html; do cp "$page" "$SANDBOX/root/webapp/"; done
     else
-        echo '<h1>BerryDB v0.0.0</h1>' > "$SANDBOX/root/webapp/index.html"
+        echo '<h1>BerryDB v{{BERRYDB_VERSION}}</h1>' > "$SANDBOX/root/webapp/index.html"
     fi
 }
 teardown() { rm -rf "$SANDBOX"; }
@@ -107,7 +107,8 @@ check "refuses to deploy with no version at all" "exit:1" "$(run_deploy)"
 teardown
 
 # 5. The HTML badge must carry the same version as version.json. These are
-#    written by two different mechanisms (heredoc and sed) and have drifted.
+#    written by two different mechanisms (a heredoc and the page rewrite) and
+#    have drifted.
 setup
 BERRYDB_VERSION=2.4.6 run_deploy >/dev/null
 check "index.html badge matches" "BerryDB v2.4.6" \
@@ -188,15 +189,21 @@ BERRYDB_VERSION=1.2.2 run_deploy >/dev/null
 check "no App Store version anywhere: field left out" "absent" "$(published_field appStoreVersion)"
 teardown
 
-# 12. Versions end up in HTML and JSON, so anything but x.y.z is refused before
-#     a page is touched.
+# 12. Versions end up in HTML and JSON, so anything but one to three
+#     period-separated integers is refused before a page is touched.
 setup
-check "a DMG version that is not x.y.z is refused" "exit:1" \
+check "a DMG version with markup in it is refused" "exit:1" \
     "$(BERRYDB_VERSION='1.2.3"><script>' run_deploy)"
 check "a refused DMG version leaves every page unchanged" "" "$(changed_pages)"
-check "an App Store version that is not x.y.z is refused" "exit:1" \
-    "$(BERRYDB_VERSION=1.2.3 BERRYDB_APP_STORE_VERSION='1.2' run_deploy)"
+check "an App Store version with a second line is refused" "exit:1" \
+    "$(BERRYDB_VERSION=1.2.3 BERRYDB_APP_STORE_VERSION="1.2.0
+<script>" run_deploy)"
 check "a refused App Store version leaves every page unchanged" "" "$(changed_pages)"
+teardown
+
+# 12b. Two components is a version App Store Connect accepts.
+setup
+check "a two-component version is published" "1.3" "$(BERRYDB_VERSION=1.3 run_deploy)"
 teardown
 
 # 13. A placeholder deploy.sh does not know would be published as literal

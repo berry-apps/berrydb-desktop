@@ -30,10 +30,13 @@ json_string() { # file key
         | head -n 1 | sed -E 's/.*:[[:space:]]*"([^"]*)"$/\1/' || true
 }
 
-# Every version is written into HTML and JSON as is, so only x.y.z is allowed.
+# Every version is written into HTML and JSON as is, so only one to three
+# period-separated integers are allowed: the form App Store Connect requires
+# of a version (deploy/README.md), which every release tag so far has had.
+# [[ =~ ]] and not grep -x, which would pass a value whose first line matches.
 require_version() { # name value
-    if ! printf '%s' "$2" | grep -qxE '[0-9]+\.[0-9]+\.[0-9]+'; then
-        echo "✗ $1 must be x.y.z, got: $2" >&2
+    if ! [[ "$2" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+        echo "✗ $1 must be one to three period-separated integers, got: $2" >&2
         exit 1
     fi
 }
