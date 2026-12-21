@@ -150,9 +150,10 @@ struct MermaidCorpusTests {
         try await expectProbeReachable(renderer, probe)
     }
 
-    /// The same payloads with no content security policy at all: what stops
-    /// them is Mermaid's own strict mode and sanitizer, and the keys the
-    /// renderer locks against directives.
+    /// The same payloads with no content security policy at all: Mermaid's
+    /// sanitizer stops them by itself. This test passes with a loose
+    /// security level and HTML labels too, so it does not show the strict
+    /// level is in force; `directiveCannotLowerSecurityLevel` does.
     @Test func sanitizerBlocksPayloadsWithCSPDisabled() async throws {
         let probe = ProbeMessages()
         let renderer = renderer(probe: probe, contentSecurityPolicy: nil)
