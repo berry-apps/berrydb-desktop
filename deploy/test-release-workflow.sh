@@ -12,8 +12,10 @@
 # reads only, and pins its actions by full SHA. A workflow edit that moves a
 # secret or an install into the wrong step passes every other check, so it is
 # tested here. So is the step that starts the signed ssh supervisor in the
-# App Sandbox, which must follow the sandbox check and run on dry runs. The
-# files are parsed with Ruby's Psych, as
+# App Sandbox, which must follow the sandbox check and run on dry runs, and
+# the CI step that runs the release's linkage gates on a pull request, with
+# the flag that only warns on a Homebrew major release move, which no release
+# path passes. The files are parsed with Ruby's Psych, as
 # scripts/check-dependency-sources.sh does.
 set -eu
 
@@ -139,6 +141,25 @@ ci_triggers = ci["on"] || ci[true]
 end
 check("ci.yml runs scripts/test-build-delta.sh",
       ci_steps.any? { |s| s["run"].to_s.lines.map(&:strip).include?("scripts/test-build-delta.sh") }, "")
+
+# The linkage gates check-size.sh runs at release time also run on the App
+# Store bundle CI builds, after make_app.sh, so a gate that refuses a
+# legitimate bundle fails a pull request first. CI passes --pull-request,
+# which only warns when an embedded OpenSSL, LZ4 or Zstd is another major
+# release than its pin; the release paths must not pass it, so a release
+# still fails on that.
+check("ci.yml pull_request paths include scripts/check-bundle-linkage.sh",
+      ci_triggers.fetch("pull_request").fetch("paths").include?("scripts/check-bundle-linkage.sh"), "")
+app_store_build = ci_steps.index { |s| s["run"].to_s.include?("BERRYDB_APP_STORE=1") && s["run"].to_s.include?("scripts/make_app.sh") }
+linkage = ci_steps.index { |s| s["run"].to_s.strip == "sh scripts/check-bundle-linkage.sh --pull-request dist/BerryDB.app" }
+check("ci.yml runs the linkage gates on the App Store bundle it builds",
+      app_store_build && linkage && app_store_build < linkage, [app_store_build, linkage].inspect)
+check("check-size.sh runs the same linkage gates",
+      File.read(File.join(root, "scripts/check-size.sh")).include?('sh "$(dirname "$0")/check-bundle-linkage.sh" "$APP"'), "")
+["scripts/check-size.sh", ".github/workflows/release.yml", "deploy/app-store.sh"].each do |path|
+  check("#{path} never runs the linkage gates with --pull-request",
+        !File.read(File.join(root, path)).include?("--pull-request"), "")
+end
 
 # The signed supervisor is started in the App Sandbox and runs ssh -G on the
 # fixture of the longest route, right after the sandbox entitlements are
