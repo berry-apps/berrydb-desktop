@@ -108,6 +108,14 @@ private func readToEndThenReply(port: Int, reply: String) async throws -> String
             continuation.resume(with: Result {
                 let fd = socket(AF_INET, SOCK_STREAM, 0)
                 defer { close(fd) }
+                // A tunnel that closed its side fails the reply with EPIPE
+                // instead of raising SIGPIPE in the test process. Set before
+                // connect: setsockopt(2) refuses it with EINVAL once the
+                // connection has been reset (observed on macOS 27.3).
+                var on: Int32 = 1
+                guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+                    throw DriverError.connectionFailed("SO_NOSIGPIPE errno \(errno)")
+                }
                 var timeout = timeval(tv_sec: 8, tv_usec: 0)
                 setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
                 var address = sockaddr_in()
