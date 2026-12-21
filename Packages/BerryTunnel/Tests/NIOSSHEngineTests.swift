@@ -110,8 +110,8 @@ private func readToEndThenReply(port: Int, reply: String) async throws -> String
                 defer { close(fd) }
                 // A tunnel that closed its side fails the reply with EPIPE
                 // instead of raising SIGPIPE in the test process. Set before
-                // connect: setsockopt(2) refuses it with EINVAL once the peer
-                // is gone (observed on macOS 27.3).
+                // connect: setsockopt(2) refuses it with EINVAL once the
+                // connection has been reset (observed on macOS 27.3).
                 var on: Int32 = 1
                 guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
                     throw DriverError.connectionFailed("SO_NOSIGPIPE errno \(errno)")

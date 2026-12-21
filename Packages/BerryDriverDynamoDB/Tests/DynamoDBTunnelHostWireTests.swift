@@ -43,9 +43,9 @@ private final class OneShotHTTPServer: @unchecked Sendable {
         let listener = socket(AF_INET, SOCK_STREAM, 0)
         guard listener >= 0 else { throw POSIXError(.EIO) }
         // The accepted socket inherits SO_NOSIGPIPE from the listener, even
-        // when the client is already gone (observed on macOS 27.3), so the
-        // response to a client that gave up fails with EPIPE instead of
-        // raising SIGPIPE in the test process.
+        // when the client has already reset the connection (observed on
+        // macOS 27.3), so the response to a client that gave up fails with
+        // EPIPE instead of raising SIGPIPE in the test process.
         var on: Int32 = 1
         guard setsockopt(listener, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
             close(listener)

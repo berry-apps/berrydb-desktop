@@ -140,10 +140,10 @@ final class CountingTarget: @unchecked Sendable {
         let descriptor = socket(AF_INET, SOCK_STREAM, 0)
         self.descriptor = descriptor
         // Each accepted socket inherits SO_NOSIGPIPE from the listener, even
-        // one whose client is already gone, when setting it on the accepted
-        // socket fails with EINVAL (both observed on macOS 27.3). The
-        // greeting to a client that left then fails with EPIPE instead of
-        // raising SIGPIPE in the test process.
+        // one whose client has already reset the connection, when setting
+        // it on the accepted socket fails with EINVAL (both observed on
+        // macOS 27.3). The greeting to a client that left then fails with
+        // EPIPE instead of raising SIGPIPE in the test process.
         var on: Int32 = 1
         guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
             throw DriverError.connectionFailed("target could not set SO_NOSIGPIPE")
