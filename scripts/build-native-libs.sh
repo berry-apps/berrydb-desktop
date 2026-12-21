@@ -154,6 +154,8 @@ fetch_all() {
 
 # --- Checks on a built prefix ---------------------------------------------------
 
+# The pipes below send grep's output to /dev/null rather than use grep -q,
+# which exits at the first match and makes strings or nm fail writing the rest.
 PROBLEMS=0
 problem() { echo "FAIL: $*" >&2; PROBLEMS=1; }
 
@@ -226,26 +228,26 @@ check_prefix() {
         [ "$minos" = "$MIN_MACOS" ] || problem "$rel declares minos '${minos:-none}', expected $MIN_MACOS"
         weak="$(nm -m -u "$file" 2>/dev/null | grep '(undefined) weak external' || true)"
         [ -z "$weak" ] || problem "$rel has weak imports: $(printf '%s\n' "$weak" | awk '{print $4}' | tr '\n' ' ')"
-        ! strings -a "$file" | grep -q /opt/homebrew || problem "$rel contains a /opt/homebrew path"
+        ! strings -a "$file" | grep -F /opt/homebrew >/dev/null || problem "$rel contains a /opt/homebrew path"
         echo "    $rel: arm64, minos $minos, no weak imports"
     done
     [ "$machos" -gt 0 ] || problem "no Mach-O file under $prefix"
 
     nm -gU "$prefix/lib/$sybdb" | awk '$NF == "_dbopen" { found = 1 } END { exit !found }' \
         || problem "lib/$sybdb does not export _dbopen; FreeTDS was configured without --enable-sybase-compat"
-    nm -u "$prefix/lib/$sybdb" | grep -qx '_gss_init_sec_context' \
+    nm -u "$prefix/lib/$sybdb" | grep -x '_gss_init_sec_context' >/dev/null \
         || problem "lib/$sybdb does not import gss_init_sec_context; FreeTDS was built without Kerberos (ENABLE_KRB5)"
 
     freetds="$(strings -a "$prefix/lib/$sybdb" | grep -oE 'freetds v[0-9]+\.[0-9]+(\.[0-9]+)?' | sed 's/freetds v//' | sort -u | tr '\n' ' ' | sed 's/ $//')"
     echo "    FreeTDS version string: ${freetds:-none} (pinned $v_freetds)"
     [ "$freetds" = "$v_freetds" ] || problem "lib/$sybdb carries FreeTDS version '${freetds:-none}', pinned $v_freetds"
-    strings -a "$prefix/lib/$sybdb" | grep -qF "$FREETDS_SYSCONFDIR" \
+    strings -a "$prefix/lib/$sybdb" | grep -F "$FREETDS_SYSCONFDIR" >/dev/null \
         || problem "lib/$sybdb does not name $FREETDS_SYSCONFDIR as its configuration directory"
 
     openssl="$(strings -a "$prefix/lib/$crypto" | sed -nE 's/^OpenSSL ([0-9]+\.[0-9]+\.[0-9]+[a-z]?)([^0-9].*)?$/\1/p' | sort -u | tr '\n' ' ' | sed 's/ $//')"
     echo "    OpenSSL version string: ${openssl:-none} (pinned $v_openssl)"
     [ "$openssl" = "$v_openssl" ] || problem "lib/$crypto carries OpenSSL version '${openssl:-none}', pinned $v_openssl"
-    strings -a "$prefix/lib/$crypto" | grep -qxF "OPENSSLDIR: \"$OPENSSLDIR\"" \
+    strings -a "$prefix/lib/$crypto" | grep -xF "OPENSSLDIR: \"$OPENSSLDIR\"" >/dev/null \
         || problem "lib/$crypto does not report OPENSSLDIR \"$OPENSSLDIR\""
     [ "$(dylib_version "$prefix/lib/$ssl")" = "$(dylib_version "$prefix/lib/$crypto")" ] \
         || problem "lib/$ssl and lib/$crypto have different dylib versions"
@@ -255,7 +257,7 @@ check_prefix() {
         version="$(dylib_version "$prefix/lib/$name")"
         echo "    $name current version: ${version:-none} (pinned $pinned)"
         [ "$version" = "$pinned" ] || problem "lib/$name has dylib version '${version:-none}', pinned $pinned"
-        strings -a "$prefix/lib/$name" | grep -qxF "$pinned" \
+        strings -a "$prefix/lib/$name" | grep -xF "$pinned" >/dev/null \
             || problem "lib/$name does not carry $pinned as its version string"
     done
 
@@ -276,7 +278,8 @@ run_logged() { # run_logged <log name> [NAME=value...] <command>...
 # Fails unless a compile in the log used the availability flag and an
 # optimisation level; prints one such line as the record of the flags used.
 compile_flags() { # compile_flags <library> <log name>
-    line="$(grep -E -- " -c " "$WORK/logs/$2" | grep -F -- "$AVAILABILITY_FLAG" | grep -E -- ' -O[23s]( |$)' | head -1 || true)"
+    line="$(awk -v flag="$AVAILABILITY_FLAG" '
+        !found && / -c / && index($0, flag) && / -O[23s]( |$)/ { print; found = 1 }' "$WORK/logs/$2")"
     [ -n "$line" ] || fail "$1: no compile in $2 used both $AVAILABILITY_FLAG and an optimisation level"
     echo "$1 compile: $(printf '%s' "$line" | cut -c1-400)"
 }
@@ -323,6 +326,16 @@ build() {
     # found to this OpenSSL. --enable-krb5 only searches for GSSAPI and
     # builds without it when the search fails, so config.h is checked.
     # CFLAGS keeps autoconf's default -O2, which setting it would drop.
+    # am_cv_func_iconv_works=yes: the iconv test FreeTDS 1.6.5's configure
+    # takes from gnulib (m4/iconv.m4) rejects the iconv of macOS 14.4 and
+    # later, which transliterates a character it cannot convert instead of
+    # failing. FreeTDS then builds its own iconv in place of
+    # /usr/lib/libiconv.2, and that converts only ISO-8859-1, ASCII, CP1252,
+    # UTF-16, UCS-4 and UTF-8 (src/replacements/iconv.c), so a server
+    # collation on another code page could not be read. Homebrew sets the
+    # same variable on macOS 14 and later
+    # (https://github.com/Homebrew/brew/blob/bc9d20f4fef149e83bb30406d5c95d22a49511bd/Library/Homebrew/extend/os/mac/extend/ENV/super.rb#L140),
+    # so the libsybdb shipped today links the system iconv.
     cd "$(source_dir freetds)"
     run_logged freetds-configure.log ./configure --prefix="$PREFIX" --sysconfdir="$FREETDS_SYSCONFDIR" \
         --with-tdsver=7.3 --enable-krb5 --enable-sybase-compat \
@@ -330,9 +343,9 @@ build() {
         --with-openssl="$S" \
         CFLAGS="-O2 $AVAILABILITY_FLAG" \
         OPENSSL_CFLAGS="-I$S/include" OPENSSL_LIBS="-L$S/lib -lssl -lcrypto" \
-        PKG_CONFIG_LIBDIR="$S/lib/pkgconfig"
+        PKG_CONFIG_LIBDIR="$S/lib/pkgconfig" am_cv_func_iconv_works=yes
     no_homebrew FreeTDS config.log
-    for define in ENABLE_KRB5 HAVE_OPENSSL TDS_SYBASE_COMPAT; do
+    for define in ENABLE_KRB5 HAVE_OPENSSL TDS_SYBASE_COMPAT HAVE_ICONV; do
         grep -Eq "^#define $define 1\$" include/config.h \
             || fail "FreeTDS: include/config.h does not define $define; see freetds-config.log"
     done
