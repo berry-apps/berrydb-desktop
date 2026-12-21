@@ -163,12 +163,15 @@ public struct MySQLDialect: SQLDialect {
 
     /// A password with a backslash needs the session's `sql_mode`, see
     /// `plainQuotedString`; until it is read such a password is refused
-    /// before any SQL is built, instead of being set to another value.
+    /// before any SQL is built, instead of being set to another value. The
+    /// user designer shows this reason while the read is still running and
+    /// after it failed, so the text covers both.
     public func passwordRejection(_ password: String) -> String? {
         guard noBackslashEscapes == nil, MySQLStringLiteral.quoted(password) == nil else { return nil }
         return "A MySQL or MariaDB password with a backslash (\\) can only be set "
-            + "once the session's sql_mode has been read, because the server reads "
-            + "a backslash differently depending on it. The sql_mode could not be read."
+            + "once the session's sql_mode is known, because the server reads "
+            + "a backslash differently depending on it. The sql_mode has not been "
+            + "read yet, or reading it failed."
     }
 
     public func dropUserSQL(username: String, host: String?) -> String? {

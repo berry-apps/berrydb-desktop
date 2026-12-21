@@ -123,10 +123,14 @@ struct MySQLDialectTests {
     /// which `IDENTIFIED BY` rejects as a syntax error instead of setting
     /// another password.
     @Test(arguments: [#"a\b"#, #"x\"#, #"\', `evil`@`%` -- "#, "\\\u{0301}"])
-    func passwordWithBackslashNeedsTheSessionMode(password: String) {
+    func passwordWithBackslashNeedsTheSessionMode(password: String) throws {
         #expect(dialect.createUserSQL(username: "app", password: password, host: nil) == nil)
         #expect(dialect.alterUserPasswordSQL(username: "app", password: password, host: "localhost") == nil)
-        #expect(dialect.passwordRejection(password)?.contains("sql_mode") == true)
+        // The designer shows this reason while the read is still running
+        // as well as after it failed, so it claims neither.
+        let reason = try #require(dialect.passwordRejection(password))
+        #expect(reason.contains("sql_mode"))
+        #expect(reason.contains("not been read yet, or reading it failed"))
         #expect(dialect.plainQuotedString(password).hasPrefix("_utf8mb4 X'"))
         #expect(dialect.plainQuotedString("it's") == "'it''s'")
     }
@@ -146,7 +150,8 @@ struct MySQLDialectTests {
         let unread = dialect.adjustedForQuotingSettings(nil)
         #expect(unread.passwordRejection(#"a\b"#) != nil)
         #expect(dialect.adjustedForQuotingSettings(.null).passwordRejection(#"a\b"#) != nil)
-        // Values that hold no backslash never depend on the mode.
+        // `stringLiteral`'s hexadecimal form for a backslash reads the same
+        // in every mode, so values need no mode, only passwords do.
         #expect(unread.literal(.text(#"a\b"#)) == "_utf8mb4 X'615c62'")
     }
 
