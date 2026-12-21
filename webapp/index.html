@@ -471,7 +471,7 @@
             <div class="flex flex-wrap items-center gap-1.5 text-xs font-mono">
               <button type="button" onclick="selectHeroShot(0)" class="hero-tab px-3 py-1.5 rounded-lg font-semibold btn-primary cursor-pointer">Main Workspace</button>
               <button type="button" onclick="selectHeroShot(1)" class="hero-tab px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">Streaming DataGrid</button>
-              <button type="button" onclick="selectHeroShot(2)" class="hero-tab px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">AI Copilot &amp; RO Pool</button>
+              <button type="button" onclick="selectHeroShot(2)" class="hero-tab px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">AI Copilot &amp; RO Connection</button>
             </div>
             <button type="button" onclick="toggleExplode()" id="explodeToggleBtn"
               class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-[11px] font-mono s-card t-secondary hover:t-primary transition cursor-pointer">
@@ -694,7 +694,7 @@
                   <button type="button" onclick="switchWorkspaceTab('ddl')" id="wsTab-ddl" class="ws-tab px-2.5 py-1 rounded-md t-muted hover:t-primary cursor-pointer">Schema DDL</button>
                   <button type="button" onclick="switchWorkspaceTab('history')" id="wsTab-history" class="ws-tab px-2.5 py-1 rounded-md t-muted hover:t-primary cursor-pointer">History</button>
                 </div>
-                <span class="font-mono text-[10px] t-muted hidden sm:inline" id="studioConnLabel">Northstar Staging · RO Pool</span>
+                <span class="font-mono text-[10px] t-muted hidden sm:inline" id="studioConnLabel">Northstar Staging · RO Connection</span>
               </div>
 
               <div class="px-4 py-3 border-b b-subtle font-mono text-xs s-code overflow-x-auto">
@@ -950,7 +950,7 @@
 
           <div class="md:col-span-6 s-card spotlight rounded-2xl p-6 space-y-2">
             <div class="font-mono text-xs font-bold t-primary">Modular Workspace Diagnostics</div>
-            <p class="text-xs t-secondary leading-relaxed">Mermaid ER diagram generation, searchable query history replay, batch CSV/JSON/SQL wizards, and table storage/scan telemetry in native tabs.</p>
+            <p class="text-xs t-secondary leading-relaxed">Mermaid ER diagram generation, searchable query history replay, CSV import and CSV/JSON/SQL export, and table storage/scan telemetry in native tabs.</p>
           </div>
         </div>
       </div>
@@ -1224,7 +1224,7 @@
         src: '/public/images/Capture-1786694680.png',
         tag: 'NSOutlineView + NSTableView',
         title: 'Multi-Pane SQL Workbench & AI',
-        summary: 'Left object tree, center multi-tab SQL editor and virtualized grid, plus integrated right-hand Copilot pane backed by dedicated read-only pooling.',
+        summary: 'Left object tree, center multi-tab SQL editor and virtualized grid, plus the right-hand AI assistant pane, whose auto-run queries use a separate read-only connection.',
         pins: [
           { x: '11%', y: '34%', title: 'Schema & Row Telemetry', desc: 'Instant filtering across public tables, materialized views, and estimated row totals.' },
           { x: '44%', y: '28%', title: 'Syntax Editor & Read-Only Guard', desc: 'Native AppKit editor with ⌘↩ run, ⌘E EXPLAIN, formatting, and 1,000-row cap.' },
@@ -1294,7 +1294,7 @@
 
     const STUDIO_DATA = {
       postgres: {
-        label: 'Northstar Staging · RO Pool',
+        label: 'Northstar Staging · RO Connection',
         heading: 'public schema (12)',
         objects: ['orders (214k)', 'customers (38.4k)', 'order_items (642k)', 'payments (209k)', 'subscriptions (19.2k)'],
         sql: `SELECT o.order_id, c.account_tier, o.status, p.provider, (o.subtotal_cents / 100.0) AS usd\nFROM public.orders o\nJOIN public.customers c ON c.customer_id = o.customer_id\nJOIN public.payments p ON p.order_id = o.order_id\nORDER BY o.placed_at DESC LIMIT 1000;`,
