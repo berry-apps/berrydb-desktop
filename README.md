@@ -80,7 +80,7 @@ Connect to SQL, NoSQL, Key-Value, and Vector databases all in a unified native w
 - **Context-Aware SQL Generation**: Turn natural language into SQL; the assistant reads your schema through tools.
 - **Query Explanation & Tuning**: `EXPLAIN` analysis, bottleneck detection, and index recommendations.
 - **Chat with Your Database**: Ask questions about your schema, tables, and relationships directly inside the integrated AI panel.
-- **Where the AI runs**: In cloud mode (free trial, then a paid plan), your questions, the database type, your schema (table and column names), and the results of queries the assistant runs (up to 100 rows each) are sent to BerryDB's AI service; table sample rows are shared only if you turn that on. On macOS 26 with Apple Intelligence you can switch to Apple's on-device model for free; its turns send nothing to BerryDB's service, so the assistant's search of earlier conversation does not cover them. If you switch back to cloud mode in the same conversation, the earlier messages go with your next question as context.
+- **Where the AI runs**: In cloud mode (free trial, then prepaid AI credit; no subscription), your questions, the database type, your schema (table and column names), and the results of queries the assistant runs (up to 100 rows each) are sent to BerryDB's AI service; table sample rows are shared only if you turn that on. On macOS 26 with Apple Intelligence you can switch to Apple's on-device model for free; its turns send nothing to BerryDB's service, so the assistant's search of earlier conversation does not cover them. If you switch back to cloud mode in the same conversation, the earlier messages go with your next question as context.
 - **What runs without asking**: Read-only queries the assistant writes run automatically unless you turn off *Auto-run safe SELECTs*; anything that changes data needs your approval. On PostgreSQL, MySQL/MariaDB, and SQLite, a query that runs without asking goes through a separate read-only connection, so the database itself refuses a write; on SQL Server and DynamoDB, BerryDB's own read-only check is the only one. When the read-only connection can't take a query, the approval card shows why. AI is off by default on connections marked as production.
 
 ### 🔌 Schema for Coding Agents (MCP)
@@ -189,7 +189,7 @@ make run
    - *Optional*: Toggle **SSL/TLS** for secure encrypted connections.
 4. Click **Test Connection** to verify connectivity, then click **Save**. Passwords are encrypted securely in your macOS Keychain.
 
-### 2. Navigating Schema & ER Diagrams
+### 2. Navigating the Schema
 - Use the sidebar schema tree to browse tables, views, functions, procedures, and triggers; **Edit Table…** and **Show DDL** show columns, keys, and indexes.
 - Right-click a table for **Open Data**, **Edit Table…**, **Show DDL**, or **Quick Info…**.
 

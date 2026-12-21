@@ -472,7 +472,6 @@
               <button type="button" onclick="selectHeroShot(0)" class="hero-tab px-3 py-1.5 rounded-lg font-semibold btn-primary cursor-pointer">Main Workspace</button>
               <button type="button" onclick="selectHeroShot(1)" class="hero-tab px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">Streaming DataGrid</button>
               <button type="button" onclick="selectHeroShot(2)" class="hero-tab px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">AI Copilot &amp; RO Pool</button>
-              <button type="button" onclick="selectHeroShot(3)" class="hero-tab px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">Graph Explorer</button>
             </div>
             <button type="button" onclick="toggleExplode()" id="explodeToggleBtn"
               class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-[11px] font-mono s-card t-secondary hover:t-primary transition cursor-pointer">
@@ -545,10 +544,8 @@
 
         <div class="flex flex-wrap gap-2 mb-6">
           <button type="button" onclick="selectTourTab(0)" class="tour-tab px-3.5 py-2 rounded-xl text-xs font-semibold btn-primary cursor-pointer">Studio + AI Assistant</button>
-          <button type="button" onclick="selectTourTab(1)" class="tour-tab px-3.5 py-2 rounded-xl text-xs s-card t-secondary hover:t-primary cursor-pointer">Graph Explorer &amp; Blast Radius</button>
-          <button type="button" onclick="selectTourTab(2)" class="tour-tab px-3.5 py-2 rounded-xl text-xs s-card t-secondary hover:t-primary cursor-pointer">Schema &amp; Index Designer</button>
-          <button type="button" onclick="selectTourTab(3)" class="tour-tab px-3.5 py-2 rounded-xl text-xs s-card t-secondary hover:t-primary cursor-pointer">⌘K Command Palette</button>
-          <button type="button" onclick="selectTourTab(4)" class="tour-tab px-3.5 py-2 rounded-xl text-xs s-card t-secondary hover:t-primary cursor-pointer">MCP Settings &amp; Live Reads</button>
+          <button type="button" onclick="selectTourTab(1)" class="tour-tab px-3.5 py-2 rounded-xl text-xs s-card t-secondary hover:t-primary cursor-pointer">Schema &amp; Index Designer</button>
+          <button type="button" onclick="selectTourTab(2)" class="tour-tab px-3.5 py-2 rounded-xl text-xs s-card t-secondary hover:t-primary cursor-pointer">MCP Settings &amp; Live Reads</button>
         </div>
 
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -624,16 +621,16 @@
             <div class="font-mono text-xs font-semibold uppercase tracking-widest t-amber">03 · SSH Bastions, Keychain &amp; Schema Designer</div>
             <h3 class="font-display text-2xl sm:text-3xl font-extrabold t-primary tracking-tight">macOS Keychain credentials and visual structural audits.</h3>
             <p class="text-sm t-secondary leading-relaxed">
-              Every password, API key, and passphrase stays inside the macOS Keychain. SSH tunnels forward bastion connections inline on Apple's SwiftNIO SSH, through jump hosts, with the macOS system ssh for RSA keys and servers SwiftNIO SSH cannot negotiate with, while Schema Designer and Visual EXPLAIN expose index health without raw boilerplate.
+              Every password, API key, and passphrase stays inside the macOS Keychain. SSH tunnels forward bastion connections inline on Apple's SwiftNIO SSH, through jump hosts, with the macOS system ssh for RSA keys and servers SwiftNIO SSH cannot negotiate with, while Edit Table and Explain show columns, indexes and query plans without hand-written catalog queries.
             </p>
             <div class="grid grid-cols-2 gap-3 pt-2">
               <div class="s-card rounded-xl p-3 cursor-pointer hover:b-strong transition" onclick="openLightbox('/public/images/Screenshot-CAE594E6-3EAE-4CB7-87FF-EA2A34FF278E.png', 'SSH Tunnel Sheet')">
                 <div class="text-xs font-bold t-primary">SSH Tunnel Form</div>
                 <div class="text-[11px] t-accent font-mono mt-0.5">Preview dialog ↗</div>
               </div>
-              <div class="s-card rounded-xl p-3 cursor-pointer hover:b-strong transition" onclick="openLightbox('/public/images/Screenshot-47E670EA-CE85-45EA-A846-4B55A9AA58CD.png', 'Visual EXPLAIN ANALYZE Operator Tree')">
-                <div class="text-xs font-bold t-primary">Visual EXPLAIN (⌘E)</div>
-                <div class="text-[11px] t-accent font-mono mt-0.5">Preview profiler ↗</div>
+              <div class="s-card rounded-xl p-3 cursor-pointer hover:b-strong transition" onclick="openLightbox('/public/images/Screenshot-F9B778A3-D0F0-4ECB-8935-5B7511BB6991.png', 'Connection Sheet')">
+                <div class="text-xs font-bold t-primary">Connection Form</div>
+                <div class="text-[11px] t-accent font-mono mt-0.5">Preview dialog ↗</div>
               </div>
             </div>
           </div>
@@ -693,7 +690,7 @@
               <div class="px-3.5 py-2.5 border-b b-subtle flex items-center justify-between gap-2 text-xs" style="background-color: var(--bg-window-bar);">
                 <div class="flex items-center gap-1.5 font-mono">
                   <button type="button" onclick="switchWorkspaceTab('grid')" id="wsTab-grid" class="ws-tab px-2.5 py-1 rounded-md badge-accent font-semibold cursor-pointer">Results Grid</button>
-                  <button type="button" onclick="switchWorkspaceTab('explain')" id="wsTab-explain" class="ws-tab px-2.5 py-1 rounded-md t-muted hover:t-primary cursor-pointer">Visual EXPLAIN</button>
+                  <button type="button" onclick="switchWorkspaceTab('explain')" id="wsTab-explain" class="ws-tab px-2.5 py-1 rounded-md t-muted hover:t-primary cursor-pointer">Explain</button>
                   <button type="button" onclick="switchWorkspaceTab('ddl')" id="wsTab-ddl" class="ws-tab px-2.5 py-1 rounded-md t-muted hover:t-primary cursor-pointer">Schema DDL</button>
                   <button type="button" onclick="switchWorkspaceTab('history')" id="wsTab-history" class="ws-tab px-2.5 py-1 rounded-md t-muted hover:t-primary cursor-pointer">History</button>
                 </div>
@@ -971,8 +968,8 @@
             <div class="flex flex-wrap gap-1.5 text-xs">
               <button type="button" onclick="filterGallery('all', this)" class="gal-cat px-3 py-1.5 rounded-lg font-semibold btn-primary cursor-pointer">All Views</button>
               <button type="button" onclick="filterGallery('studio', this)" class="gal-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">Studio &amp; Grids</button>
-              <button type="button" onclick="filterGallery('ai', this)" class="gal-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">AI, Graph &amp; MCP</button>
-              <button type="button" onclick="filterGallery('conn', this)" class="gal-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">Connections &amp; KV</button>
+              <button type="button" onclick="filterGallery('ai', this)" class="gal-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">AI &amp; MCP</button>
+              <button type="button" onclick="filterGallery('conn', this)" class="gal-cat px-3 py-1.5 rounded-lg s-card t-secondary hover:t-primary cursor-pointer">Connections</button>
             </div>
           </div>
 
@@ -1207,11 +1204,6 @@
         src: '/public/images/Screenshot-9E1F8A3F-0E70-4F56-90AD-E3B6CC9DA071.png',
         winTitle: 'BerryDB — Apple Intelligence On-Device Copilot & Separate RO Connection',
         cap: 'On-device macOS SQL generation with zero cloud egress and isolated read-only connection execution'
-      },
-      {
-        src: '/public/images/Screenshot-08DA90A1-82AD-4990-A954-11FD562D07D6.png',
-        winTitle: 'BerryDB — Graph Explorer & Foreign-Key Blast Radius',
-        cap: 'Dependency edge graph, blast radius counts, and quantified workload queries per table'
       }
     ];
 
@@ -1241,17 +1233,6 @@
         ]
       },
       {
-        src: '/public/images/Screenshot-08DA90A1-82AD-4990-A954-11FD562D07D6.png',
-        tag: 'BerryGraph Engine',
-        title: 'Graph Explorer & Dependency Blast Radius',
-        summary: 'Local schema graph maps foreign-key relationships, blast radius counts, and recurring SQL workload queries before migrations ship.',
-        pins: [
-          { x: '42%', y: '19%', title: 'Upstream & Downstream Counts', desc: 'Quantifies referenced parent tables and dependent child tables immediately.' },
-          { x: '62%', y: '46%', title: 'Foreign-Key Topology', desc: 'Visualizes join paths centered on the inspected table.' },
-          { x: '62%', y: '76%', title: 'Quantified Query Workload', desc: 'Ranks recurring statements affected by structural modifications.' }
-        ]
-      },
-      {
         src: '/public/images/Screenshot-C07EBF19-E582-4E57-AC61-7B020C5921B5.png',
         tag: 'DDL Inspector',
         title: 'Visual Schema & Index Designer',
@@ -1259,16 +1240,6 @@
         pins: [
           { x: '34%', y: '28%', title: 'Columns & Constraints', desc: 'Inspect primary keys, UUID defaults, custom enums, and JSONB payload columns.' },
           { x: '52%', y: '68%', title: 'Index Footprint Breakdown', desc: 'Review BTREE and partial GIN index definitions alongside storage sizes.' }
-        ]
-      },
-      {
-        src: '/public/images/Screenshot-C676D002-6AEF-4B29-91FD-45B2D417D483.png',
-        tag: '⌘K Keyboard Launcher',
-        title: 'Universal Command Palette',
-        summary: 'Trigger query tabs, EXPLAIN trees, MCP AI Agents settings, and CSV/JSON exports without lifting hands from the keyboard.',
-        pins: [
-          { x: '50%', y: '34%', title: 'Instant Action Fuzzy Search', desc: 'Bound globally to ⌘K across every workspace pane and database engine.' },
-          { x: '66%', y: '56%', title: 'Direct MCP Settings Jump', desc: 'Open AI Agents configuration or refresh local schema caches in two keystrokes.' }
         ]
       },
       {
@@ -1355,14 +1326,14 @@
         heading: 'Keyspace · db0 (4,218)',
         objects: ['session:usr_88412 (HASH)', 'cart:ord_51902 (HASH)', 'events:checkout (STRM)', 'leaderboard:skus (ZSET)'],
         sql: `HGETALL session:usr_88412\nTTL session:usr_88412`,
-        cols: ['field', 'type', 'value', 'ttl_s', 'bytes'],
+        cols: ['field', 'value'],
         rows: [
-          ['user_id', 'string', 'usr_88412', '1,420', '9 B'],
-          ['account_tier', 'string', 'enterprise', '1,420', '10 B'],
-          ['region', 'string', 'us-west-2', '1,420', '9 B'],
-          ['mfa_verified', 'boolean', 'true', '1,420', '4 B']
+          ['user_id', 'usr_88412'],
+          ['account_tier', 'enterprise'],
+          ['region', 'us-west-2'],
+          ['mfa_verified', 'true']
         ],
-        ddl: `# Key Inspector Telemetry\nKey: session:usr_88412\nEncoding: listpack (248 bytes)\nIdle Time: 4 seconds`
+        ddl: `# Key\nKey: session:usr_88412\nType: hash (4 fields)\nTTL: 1420 s`
       },
       mongodb: {
         label: 'Telemetry Store · MongoWireClient',
@@ -1430,12 +1401,12 @@
       } else if (activeWsTab === 'explain') {
         container.innerHTML = `
           <div class="p-4 space-y-2.5 font-mono text-xs">
-            <div class="p-2.5 rounded-lg s-elevated flex justify-between"><span>▼ Limit (cost=0.42..18.90 rows=1000)</span><span class="t-emerald font-bold">1.84 ms</span></div>
-            <div class="ml-5 p-2.5 rounded-lg s-card flex justify-between"><span>↳ Hash Join (orders.customer_id = customers.customer_id)</span><span class="t-accent">1.41 ms</span></div>
-            <div class="ml-10 p-2.5 rounded-lg s-card flex justify-between"><span>↳ Index Scan Backward on orders_placed_idx</span><span class="t-emerald">0.72 ms</span></div>
-            <div class="ml-10 p-2.5 rounded-lg s-card flex justify-between"><span>↳ Hash on customers (38,420 rows)</span><span class="t-muted">0.49 ms</span></div>
+            <div class="p-2.5 rounded-lg s-elevated"><span>▼ Limit  (cost=0.42..18.90 rows=1000 width=72)</span></div>
+            <div class="ml-5 p-2.5 rounded-lg s-card"><span>▼ Hash Join  (cost=0.42..1204.11 rows=214000 width=72)</span></div>
+            <div class="ml-10 p-2.5 rounded-lg s-card"><span>Index Scan Backward using orders_placed_idx on orders o</span></div>
+            <div class="ml-10 p-2.5 rounded-lg s-card"><span>Hash  (cost=812.20..812.20 rows=38420 width=24)</span></div>
           </div>`;
-        document.getElementById('studioStatusMsg').textContent = 'Visual EXPLAIN tree · 4 operator nodes · 100% buffer hit';
+        document.getElementById('studioStatusMsg').textContent = 'EXPLAIN plan · shown as a tree of the plan lines';
       } else if (activeWsTab === 'ddl') {
         container.innerHTML = `<pre class="p-4 text-xs font-mono t-primary leading-relaxed overflow-x-auto">${d.ddl}</pre>`;
         document.getElementById('studioStatusMsg').textContent = 'Schema & DDL inspector · read-only preview';
@@ -1443,10 +1414,10 @@
         container.innerHTML = `
           <div class="divide-y b-subtle text-xs font-mono">
             <div class="p-3 flex justify-between"><span class="t-primary">SELECT o.order_id, c.account_tier FROM public.orders...</span><span class="t-emerald">1.8 ms · OK</span></div>
-            <div class="p-3 flex justify-between"><span class="t-secondary">EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT ...</span><span class="t-accent">2.1 ms · OK</span></div>
+            <div class="p-3 flex justify-between"><span class="t-secondary">EXPLAIN SELECT order_id, status FROM public.orders ...</span><span class="t-accent">2.1 ms · OK</span></div>
             <div class="p-3 flex justify-between"><span class="t-secondary">SELECT COUNT(*) FROM public.payments WHERE status = 'settled'</span><span class="t-muted">4.9 ms · OK</span></div>
           </div>`;
-        document.getElementById('studioStatusMsg').textContent = 'Persistent query history · searchable';
+        document.getElementById('studioStatusMsg').textContent = 'Query history · search by statement text';
       }
     }
 
@@ -1505,7 +1476,7 @@
     function applyAiSuggestedQuery() {
       switchStudioEngine('postgres', document.querySelector('.st-conn'));
       document.getElementById('studioSqlDisplay').textContent =
-        "EXPLAIN (ANALYZE, BUFFERS)\nSELECT order_id, status, subtotal_cents FROM public.orders\nWHERE customer_id = 'cus_4019' ORDER BY placed_at DESC LIMIT 50;";
+        "EXPLAIN\nSELECT order_id, status, subtotal_cents FROM public.orders\nWHERE customer_id = 'cus_4019' ORDER BY placed_at DESC LIMIT 50;";
       switchWorkspaceTab('explain');
     }
 
@@ -1591,7 +1562,7 @@
       { cat: 'sql', name: 'SQL Server', proto: 'FreeTDS (libsybdb)', ssh: '✓ SSH Tunnel', edit: '✓ Primary Key', mcp: 'Schema Cache', desc: 'TDS protocol connectivity, T-SQL execution, table inspection, and procedures.' },
       { cat: 'doc', name: 'MongoDB', proto: 'Pure Swift (MongoWireClient)', ssh: '✓ SSH Tunnel', edit: '✓ JSON Editor', mcp: 'Client GUI Only', desc: 'Collection explorer, filter queries, JSON document editor, and Replica Set validation.' },
       { cat: 'doc', name: 'AWS DynamoDB', proto: 'REST + AWS SigV4', ssh: 'Local endpoint', edit: '✓ Item Editor', mcp: 'Schema + Query Only', desc: 'PartiQL syntax queries, item attributes inspector, and partition-key MCP Query tool.' },
-      { cat: 'vec', name: 'Redis & Valkey', proto: 'Pure Swift (valkey-swift)', ssh: '✓ SSH Tunnel', edit: '✓ KV Editor', mcp: 'Client GUI Only', desc: 'Keyspace DB 0-15 browser, TTL tracking, Strings, Hashes, Lists, Sets, ZSets & Streams.' },
+      { cat: 'vec', name: 'Redis & Valkey', proto: 'Pure Swift (valkey-swift)', ssh: '✓ SSH Tunnel', edit: '✓ KV Editor', mcp: 'Client GUI Only', desc: 'Key browser with pattern scan and databases 0-15; TTL label per key; editors for hashes, lists, sets, sorted sets and streams.' },
       { cat: 'vec', name: 'Elasticsearch', proto: 'Native REST Client', ssh: '✓ SSH Tunnel', edit: '✓ JSON Edit', mcp: 'Client GUI Only', desc: 'Index browser, DSL search query execution, and document insert/edit/delete.' },
       { cat: 'vec', name: 'Qdrant', proto: 'Native REST Vector Client', ssh: '✓ SSH Tunnel', edit: '✓ Payload Edit', mcp: 'Client GUI Only', desc: 'Vector collection explorer, distance metrics (Cosine/Dot/Euclid), and point filters.' }
     ];
@@ -1629,10 +1600,9 @@
       { cat: 'studio', src: '/public/images/Screenshot-FDADEF7C-75A2-479E-832F-386FA3974B33.png', tag: 'DataGrid', title: 'Streaming Grid & Inline Edit', desc: 'Virtualized NSTableView with staged transactional edits and WHERE bar.' },
       { cat: 'ai', src: '/public/images/Screenshot-9E1F8A3F-0E70-4F56-90AD-E3B6CC9DA071.png', tag: 'On-Device AI', title: 'Apple Intelligence SQL Copilot', desc: 'Free local SQL generation with zero cloud egress and isolated RO connection.' },
       { cat: 'ai', src: '/public/images/Screenshot-MCP-Agents.png', tag: 'MCP Settings', title: 'AI Agents & Live Reads Guard', desc: 'Per-connection RO policy, timed expiry windows, and keyed activity logs.' },
-      { cat: 'ai', src: '/public/images/Screenshot-08DA90A1-82AD-4990-A954-11FD562D07D6.png', tag: 'Graph', title: 'Graph Explorer & Blast Radius', desc: 'Foreign-key dependency edges and quantified workload queries.' },
-      { cat: 'studio', src: '/public/images/Screenshot-47E670EA-CE85-45EA-A846-4B55A9AA58CD.png', tag: 'EXPLAIN (⌘E)', title: 'Visual Query Plan Profiler', desc: 'Operator cost tree, buffer hit telemetry, and planner diagnostics.' },
       { cat: 'studio', src: '/public/images/Screenshot-C07EBF19-E582-4E57-AC61-7B020C5921B5.png', tag: 'Schema DDL', title: 'Columns & Index Inspector', desc: 'Primary keys, foreign keys, B-Tree and partial GIN index breakdowns.' },
-      { cat: 'conn', src: '/public/images/Screenshot-35D4A78D-6AA1-4483-9815-EBE8AB262A26.png', tag: 'Valkey / Redis', title: 'Key-Value & Hash Browser', desc: 'Inspect TTLs, hashes, sorted sets, and streams over Valkey-Swift.' }
+      { cat: 'conn', src: '/public/images/Screenshot-F9B778A3-D0F0-4ECB-8935-5B7511BB6991.png', tag: 'Connection', title: 'Connection Sheet', desc: 'Server, credentials and an optional group, with TLS and SSH Tunnel tabs.' },
+      { cat: 'conn', src: '/public/images/Screenshot-CAE594E6-3EAE-4CB7-87FF-EA2A34FF278E.png', tag: 'SSH', title: 'SSH Tunnel Tab', desc: 'SSH host, user, password or private key; the key passphrase is kept in the Keychain.' }
     ];
 
     function filterGallery(cat, btn) {
@@ -1684,7 +1654,7 @@
     const SHORTCUTS = [
       ['⌘↩', 'Execute Query', 'Run selected SQL or current script'],
       ['⌘K', 'Command Palette', 'Open actions, tabs, and views'],
-      ['⌘E', 'Visual EXPLAIN', 'Inspect query execution operators'],
+      ['⌘E', 'Explain', 'Show the query plan as a text tree'],
       ['⌃⌘F', 'Format SQL', 'Normalize keywords and alignment'],
       ['⌘T', 'New Query Tab', 'Open new SQL editor workspace tab'],
       ['⌘P', 'Go to Table', 'Jump quickly to table or view'],
@@ -1710,7 +1680,7 @@
 
     const INSTALL_CMDS = {
       brew: `<div class="flex flex-wrap items-center justify-between gap-2"><code>brew install --cask berry-apps/tap/berrydb</code><button type="button" onclick="copyCmd('brew install --cask berry-apps/tap/berrydb', this)" class="copy-tag px-2.5 py-1 rounded s-card t-primary text-[10px] cursor-pointer">Copy</button></div><div class="text-[11px] t-muted">Alternative tap formula: <code>brew tap berry-apps/tap &amp;&amp; brew install --cask berrydb</code></div>`,
-      dmg: `<div class="flex flex-wrap items-center justify-between gap-2"><span>https://download-db.berryhub.app/BerryDB-latest.dmg</span><a href="https://download-db.berryhub.app/BerryDB-latest.dmg" class="px-3 py-1 rounded-lg font-bold badge-emerald">Download v1.1.0</a></div><div class="text-[11px] t-muted">Apple Silicon (arm64) · Signed &amp; Apple Notarized Universal Archive</div>`,
+      dmg: `<div class="flex flex-wrap items-center justify-between gap-2"><span>https://download-db.berryhub.app/BerryDB-latest.dmg</span><a href="https://download-db.berryhub.app/BerryDB-latest.dmg" class="px-3 py-1 rounded-lg font-bold badge-emerald">Download v1.1.0</a></div><div class="text-[11px] t-muted">Apple Silicon (arm64) · Signed &amp; Apple Notarized disk image</div>`,
       src: `<pre class="overflow-x-auto leading-relaxed">git clone https://github.com/berry-apps/berrydb-desktop.git &amp;&amp; cd berrydb-desktop\nbrew install freetds\ncp .env.example .env &amp;&amp; make run</pre>`
     };
     function setInstallTab(tab, btn) {

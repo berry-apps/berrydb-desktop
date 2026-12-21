@@ -7,7 +7,9 @@ name: WebApp Assets
 # pinned Tailwind compiles from the pages, and the committed fonts are exactly
 # what build-fonts.py derives from the upstream releases. Runs on pull
 # requests and before every website deploy (deploy-webapp.yml calls it), on a
-# GitHub-hosted runner, so the deploy runner needs no Node.js or Python.
+# GitHub-hosted runner, so the deploy runner needs no Node.js or Python. The
+# claims job keeps the pages and README from naming a feature the app lacks;
+# through deploy-webapp.yml it gates every deploy as well.
 #
 # The stylesheet and fonts must rebuild byte for byte, so the runner image,
 # Node.js and Python are pinned rather than taken from whatever the image
@@ -20,6 +22,9 @@ on:
       - main
     paths:
       - "webapp/**"
+      # test-claims.sh also reads these two.
+      - "README.md"
+      - "Package.swift"
       - ".github/workflows/webapp-assets.yml"
       - ".github/workflows/deploy-webapp.yml"
   workflow_call:
@@ -28,6 +33,18 @@ permissions:
   contents: read
 
 jobs:
+  claims:
+    name: "Check site claims"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: "Checkout source"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: "Test that the pages and README claim only what the app does"
+        run: bash webapp/deploy/test-claims.sh
+
   assets:
     name: "Check third-party assets"
     runs-on: ubuntu-24.04
