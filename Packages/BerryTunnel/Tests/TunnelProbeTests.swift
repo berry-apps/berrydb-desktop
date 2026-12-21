@@ -26,6 +26,12 @@ struct TunnelProbeTests {
         #expect(fd >= 0)
         defer { close(fd) }
 
+        // A tunnel that closed its side fails the write with EPIPE instead
+        // of raising SIGPIPE in the test process. Set before connect, since
+        // setsockopt(2) refuses it with EINVAL once the peer is gone
+        // (observed on macOS 27.3).
+        var on: Int32 = 1
+        #expect(setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0)
         var timeout = timeval(tv_sec: 8, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
