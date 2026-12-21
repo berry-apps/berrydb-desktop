@@ -83,8 +83,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
     /// runs inside a read-only one's transaction. A cancel goes only to the
     /// statement that holds the turn (`StatementTurn`): MySQLNIO queues a
     /// connection's statements of its own accord (`MySQLConnectionHandler`,
-    /// 1.10.0), and `KILL QUERY` would end whichever one runs. `prepareReadOnly()` takes it too; `ping()`,
-    /// `queryAll(_:)`, `setDatabase(_:)` and the introspector do not. A
+    /// 1.10.0), and `KILL QUERY` would end whichever one runs.
+    /// `prepareReadOnly()` takes it too; `ping()`, `queryAll(_:)`,
+    /// `setDatabase(_:)` and the introspector do not. A
     /// holder never awaits `execute(_:)` or `executeReadOnly`, because the
     /// turn is not reentrant: the read-only path sends its statement through
     /// `stream`, not `run`.
@@ -698,10 +699,12 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
     }
 
     /// Sends `KILL QUERY` on a second connection while the statement still
-    /// runs. MySQL has no conditional KILL: `KILL QUERY` ends whatever the
-    /// connection runs when the server reads it
-    /// (https://dev.mysql.com/doc/refman/8.4/en/kill.html,
-    /// https://mariadb.com/kb/en/kill/). Opening the second connection takes
+    /// runs. `KILL QUERY <connection id>` ends whatever the connection runs
+    /// when the server reads it, and MySQL has no form that names the
+    /// statement (https://dev.mysql.com/doc/refman/8.4/en/kill.html).
+    /// MariaDB's `KILL QUERY ID <query id>` does
+    /// (https://mariadb.com/kb/en/kill/), but the connection-ID form is the
+    /// one both servers share. Opening the second connection takes
     /// several round trips, and in that time the statement can end and the
     /// next one start. So after that connect the KILL goes out only when
     /// the server does not list the connection as idle and this connection
