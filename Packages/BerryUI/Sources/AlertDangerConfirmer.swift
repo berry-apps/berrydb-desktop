@@ -76,6 +76,8 @@ public struct AlertDangerConfirmer: DangerConfirmer {
             String(localized: "TRUNCATE removes every row in the table.", bundle: berryModuleBundle)
         case .deleteBatch(let count):
             String(localized: "This run contains \(count) data-deleting statement(s). Run them all?", bundle: berryModuleBundle)
+        default:
+            String(localized: "Write statement on a PRODUCTION connection.", bundle: berryModuleBundle)
         }
     }
 

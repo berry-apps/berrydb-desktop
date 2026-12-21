@@ -1,0 +1,655 @@
+import BerryDriverKit
+import Foundation
+
+/// Classifies each statement of SQL text into `WriteEffect`s for
+/// `DangerGuard`.
+///
+/// This is looser than `SQLReadProof.isPortablyReadOnly`, which decides
+/// what the assistant may run without showing a card. Here a read is a
+/// statement that opens with a read keyword of its engine, has no write or
+/// procedure call where a statement can start, calls no function with side
+/// effects, selects into nothing and locks nothing. A word such as
+/// `comment` or `load` in a column position does not count, so common reads
+/// on production run without a prompt.
+struct SQLStatementClassifier {
+    let source: String
+    let driver: DriverID?
+    /// Tokens visited, for the linear-cost tests.
+    private(set) var steps = 0
+
+    init(source: String, driver: DriverID?) {
+        self.source = source
+        self.driver = driver
+    }
+
+    struct Token {
+        let kind: SQLToken.Kind
+        let range: Range<String.Index>
+        let depth: Int
+        /// The uppercased text of a word, nil for every other kind.
+        let word: String?
+    }
+
+    mutating func classifyText() -> [ClassifiedOperation] {
+        let lexed = SQLLexer.lex(source, driver: driver)
+        var operations: [ClassifiedOperation] = []
+        for statement in lexed.statements {
+            for piece in pieces(of: statement) {
+                operations += classifyStatement(piece)
+            }
+        }
+        if isAmbiguous(lexed) {
+            operations.append(ClassifiedOperation(effect: .unknown, display: Self.masked(source, tokens: [])))
+        }
+        return operations
+    }
+
+    // MARK: Statements
+
+    /// A statement's tokens, split again where SQL Server would start a new
+    /// statement without a `;`. The split is made for every engine: on the
+    /// others a boundary is marked only before a write or a procedure call,
+    /// and splitting there can only add a prompt. The terminating `;` and
+    /// the opener of a MySQL executable comment, whose text reads as code,
+    /// are dropped.
+    private mutating func pieces(of statement: SQLStatementTokens) -> [[Token]] {
+        let boundaries = Set(statement.transactSQLBoundaries)
+        var pieces: [[Token]] = []
+        var current: [Token] = []
+        for (index, token) in statement.tokens.enumerated() {
+            steps += 1
+            if boundaries.contains(index), !current.isEmpty {
+                pieces.append(current)
+                current = []
+            }
+            if case .executableComment = token.kind { continue }
+            if token.kind == .punctuation(";"), token.depth == 0 { continue }
+            let word: String? = token.kind == .word ? token.text(in: source).uppercased() : nil
+            current.append(Token(kind: token.kind, range: token.range, depth: token.depth, word: word))
+        }
+        if !current.isEmpty { pieces.append(current) }
+        return pieces
+    }
+
+    /// Effects of one statement. `display` overrides the text shown, so a
+    /// statement unwrapped from `EXPLAIN ANALYZE` is shown whole.
+    mutating func classifyStatement(_ tokens: [Token], display: String? = nil) -> [ClassifiedOperation] {
+        guard !tokens.isEmpty else { return [] }
+        let shown = display ?? Self.masked(source, tokens: tokens)
+        func operation(_ effect: WriteEffect, _ typedName: String? = nil) -> ClassifiedOperation {
+            ClassifiedOperation(effect: effect, display: shown, typedName: typedName)
+        }
+
+        var leadIndex = 0
+        while leadIndex < tokens.count, tokens[leadIndex].kind == .punctuation("(") { leadIndex += 1 }
+        guard leadIndex < tokens.count, let lead = tokens[leadIndex].word else {
+            return [operation(.unknown)]
+        }
+        func word(_ offset: Int) -> String? {
+            let index = leadIndex + offset
+            return index < tokens.count ? tokens[index].word : nil
+        }
+
+        switch lead {
+        case "SELECT", "VALUES", "WITH":
+            return readOrExtras(tokens, from: leadIndex, operation: operation)
+        case "TABLE":
+            guard driver == .postgres || driver == .mysql else { return [operation(.unknown)] }
+            return readOrExtras(tokens, from: leadIndex, operation: operation)
+        case "SHOW":
+            // SQL Server has no SHOW statement and runs an unknown word that
+            // opens a batch as a procedure call
+            // (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/execute-transact-sql).
+            return driver == .sqlserver ? [operation(.unknown)] : [operation(.read)]
+        case "DESCRIBE", "DESC":
+            return driver == .mysql ? [operation(.read)] : [operation(.unknown)]
+        case "EXPLAIN":
+            return explain(tokens, leadIndex: leadIndex, display: shown, operation: operation)
+        case "ANALYZE", "ANALYSE":
+            return analyze(tokens, leadIndex: leadIndex, display: shown, operation: operation)
+        case "PRAGMA":
+            return [operation(pragmaEffect(tokens, leadIndex: leadIndex))]
+        case "BEGIN":
+            return [operation(beginEffect(next: word(1)))]
+        case "START":
+            return [operation(word(1) == "TRANSACTION" ? .transactionControl : .serverSideEffect)]
+        case "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "ABORT", "XA":
+            return [operation(.transactionControl)]
+        case "SAVE":
+            return [operation(driver == .sqlserver ? .transactionControl : .unknown)]
+        case "END":
+            // PostgreSQL and SQLite read END as COMMIT; in T-SQL it closes a block.
+            return [operation(driver == .sqlserver ? .procedural : .transactionControl)]
+        case "SET":
+            return [operation(setEffect(tokens, leadIndex: leadIndex))] + extras(tokens, from: leadIndex, readLike: false, operation: operation)
+        case "RESET":
+            // MySQL's RESET clears binary logs, replicas or persisted
+            // settings (https://dev.mysql.com/doc/refman/8.4/en/reset.html);
+            // PostgreSQL's resets a session setting.
+            return [operation(driver == .postgres ? .sessionState : .serverSideEffect)]
+        case "USE", "DISCARD", "LISTEN", "UNLISTEN", "PREPARE", "DEALLOCATE", "DECLARE", "FETCH", "MOVE", "CLOSE", "OPEN":
+            return [operation(.sessionState)]
+        case "INSERT", "UPSERT":
+            return [operation(.dataWrite(.insert, hasTopLevelWhere: true))]
+                + extras(tokens, from: leadIndex, readLike: false, operation: operation)
+        case "UPDATE", "DELETE":
+            let kind: WriteEffect.DataWriteKind = lead == "UPDATE" ? .update : .delete
+            let targeted = hasWhere(tokens, writeAt: leadIndex)
+            return [operation(.dataWrite(kind, hasTopLevelWhere: targeted))]
+                + extras(tokens, from: leadIndex, readLike: false, operation: operation)
+        case "REPLACE":
+            guard tokens.count > leadIndex + 1, tokens[leadIndex + 1].kind != .punctuation("(") else {
+                return [operation(.unknown)]
+            }
+            return [operation(.dataWrite(.replace, hasTopLevelWhere: true))]
+                + extras(tokens, from: leadIndex, readLike: false, operation: operation)
+        case "MERGE":
+            var result = [operation(.dataWrite(.merge, hasTopLevelWhere: true))]
+            // `WHEN MATCHED THEN DELETE` removes the rows the join matched.
+            if zip(tokens, tokens.dropFirst()).contains(where: { $0.word == "THEN" && $1.word == "DELETE" }) {
+                result.append(operation(.dataWrite(.delete, hasTopLevelWhere: true)))
+            }
+            return result + extras(tokens, from: leadIndex, readLike: false, operation: operation)
+        case "CREATE":
+            let effect: WriteEffect = Self.accountWords.contains(word(1) ?? "") ? .privilege : .schemaChange
+            return [operation(effect)] + extras(tokens, from: leadIndex, readLike: false, operation: operation)
+        case "ALTER":
+            if Self.accountWords.contains(word(1) ?? "") { return [operation(.privilege)] }
+            if word(1) == "SYSTEM" { return [operation(.serverSideEffect)] }
+            if dropsData(tokens, leadIndex: leadIndex) {
+                return [operation(.dataLossDDL, objectName(tokens, from: leadIndex + 1, single: false))]
+            }
+            return [operation(.schemaChange)] + extras(tokens, from: leadIndex, readLike: false, operation: operation)
+        case "DROP":
+            if Self.accountWords.contains(word(1) ?? "") {
+                return [operation(.accountDrop, objectName(tokens, from: leadIndex + 1, single: true))]
+            }
+            return [operation(.schemaDrop(.drop), objectName(tokens, from: leadIndex + 1, single: true))]
+        case "TRUNCATE":
+            return [operation(.schemaDrop(.truncate), objectName(tokens, from: leadIndex + 1, single: true))]
+        case "RENAME":
+            return [operation(word(1) == "USER" ? .privilege : .schemaChange)]
+        case "COMMENT", "SECURITY", "IMPORT":
+            return [operation(.schemaChange)]
+        case "GRANT", "REVOKE", "DENY", "REASSIGN":
+            return [operation(.privilege)]
+        case "KILL":
+            let id = tokens[(leadIndex + 1)...].first { $0.kind == .number }.map { $0.text(in: source) }
+            return [operation(.sessionControl, id)]
+        case "DO":
+            // MySQL's DO evaluates expressions; PostgreSQL's runs a block.
+            var result = [operation(.procedural)]
+            if driver == .mysql {
+                result += extras(tokens, from: leadIndex, readLike: false, operation: operation)
+            } else {
+                result += doBody(tokens, leadIndex: leadIndex)
+            }
+            return result
+        case "CALL", "EXEC", "EXECUTE", "IF", "WHILE", "GOTO", "RETURN", "PRINT", "RAISERROR", "THROW":
+            return [operation(.procedural)]
+        default:
+            if Self.serverSideLeads.contains(lead) {
+                return [operation(.serverSideEffect)] + extras(tokens, from: leadIndex, readLike: false, operation: operation)
+            }
+            return [operation(.unknown)]
+        }
+    }
+
+    // MARK: Reads and what they carry
+
+    /// A read, or the writes and side effects found inside it.
+    private mutating func readOrExtras(
+        _ tokens: [Token], from leadIndex: Int, operation: (WriteEffect, String?) -> ClassifiedOperation
+    ) -> [ClassifiedOperation] {
+        let found = extras(tokens, from: leadIndex, readLike: true, operation: operation)
+        return found.isEmpty ? [operation(.read, nil)] : found
+    }
+
+    /// Writes where a statement can start inside another (after `(` or
+    /// after a closing `)`, as in a data-modifying CTE), calls of functions
+    /// with side effects, sequence advances, and, in a read, `SELECT ...
+    /// INTO` and row locks. Each distinct effect is reported once.
+    private mutating func extras(
+        _ tokens: [Token], from leadIndex: Int, readLike: Bool,
+        operation: (WriteEffect, String?) -> ClassifiedOperation
+    ) -> [ClassifiedOperation] {
+        var found: [ClassifiedOperation] = []
+        func add(_ effect: WriteEffect, _ typedName: String? = nil) {
+            let candidate = operation(effect, typedName)
+            if !found.contains(candidate) { found.append(candidate) }
+        }
+        for index in tokens.indices where index > leadIndex {
+            steps += 1
+            guard let word = tokens[index].word else { continue }
+            let previous = tokens[index - 1]
+            let next = index + 1 < tokens.count ? tokens[index + 1] : nil
+            let opensCall = next?.kind == .punctuation("(")
+
+            let startsStatement = previous.kind == .punctuation("(") || previous.kind == .punctuation(")")
+            if startsStatement, let kind = Self.dataWriteKind(word, opensCall: opensCall) {
+                add(.dataWrite(kind, hasTopLevelWhere: kind == .update || kind == .delete
+                    ? hasWhere(tokens, writeAt: index) : true))
+                continue
+            }
+            if opensCall {
+                if word == "PG_TERMINATE_BACKEND" || word == "PG_CANCEL_BACKEND" {
+                    add(.sessionControl, sessionArgument(tokens, open: index + 1))
+                    continue
+                }
+                if SQLReadProof.isSideEffectFunction(word) {
+                    add(.serverSideEffect)
+                    continue
+                }
+            }
+            // MariaDB also accepts `seq.NEXTVAL` without parentheses, and
+            // `NEXT VALUE FOR` advances a SQL Server or MariaDB sequence.
+            if word == "NEXTVAL" || word == "SETVAL" {
+                add(.serverSideEffect)
+                continue
+            }
+            if word == "NEXT", next?.word == "VALUE", index + 2 < tokens.count, tokens[index + 2].word == "FOR" {
+                add(.serverSideEffect)
+                continue
+            }
+            guard readLike else { continue }
+            if word == "INTO", !Self.insertIntoPrefixes.contains(previous.word ?? "") {
+                add(.serverSideEffect)
+            } else if word == "FOR", let following = next?.word, Self.lockingForWords.contains(following) {
+                add(.lockingRead)
+            } else if word == "LOCK", next?.word == "IN" {
+                add(.lockingRead)
+            } else if Self.lockingHints.contains(word) {
+                add(.lockingRead)
+            }
+        }
+        return found
+    }
+
+    /// `KILL`-style session id inside `pg_terminate_backend(…)`: only a
+    /// literal number names one session.
+    private func sessionArgument(_ tokens: [Token], open: Int) -> String? {
+        guard open + 2 < tokens.count, tokens[open + 1].kind == .number,
+              tokens[open + 2].kind == .punctuation(")")
+        else { return nil }
+        return tokens[open + 1].text(in: source)
+    }
+
+    /// True when a `WHERE` belongs to the write at `writeAt` itself: at its
+    /// own parenthesis depth, before the parenthesis around it closes.
+    private mutating func hasWhere(_ tokens: [Token], writeAt index: Int) -> Bool {
+        let depth = tokens[index].depth
+        var position = index + 1
+        while position < tokens.count, tokens[position].depth >= depth {
+            steps += 1
+            if tokens[position].depth == depth, tokens[position].word == "WHERE" { return true }
+            position += 1
+        }
+        return false
+    }
+
+    // MARK: Wrappers
+
+    /// EXPLAIN only plans its statement unless it analyzes it, which runs
+    /// it (https://www.postgresql.org/docs/current/sql-explain.html,
+    /// https://dev.mysql.com/doc/refman/8.4/en/explain.html#explain-analyze).
+    /// SQLite's EXPLAIN never runs the statement
+    /// (https://www.sqlite.org/lang_explain.html).
+    private mutating func explain(
+        _ tokens: [Token], leadIndex: Int, display: String,
+        operation: (WriteEffect, String?) -> ClassifiedOperation
+    ) -> [ClassifiedOperation] {
+        guard driver != .sqlserver else { return [operation(.unknown, nil)] }
+        var target: Int?
+        var analyzes = false
+        for index in tokens.indices where index > leadIndex {
+            steps += 1
+            guard let word = tokens[index].word else { continue }
+            if word == "ANALYZE" || word == "ANALYSE" { analyzes = true }
+            if Self.explainTargets.contains(word) {
+                target = index
+                break
+            }
+        }
+        guard analyzes, let target else { return [operation(.read, nil)] }
+        return classifyStatement(Array(tokens[target...]), display: display)
+    }
+
+    /// MariaDB's ANALYZE runs the statement it wraps: "ANALYZE UPDATE or
+    /// ANALYZE DELETE will actually make updates/deletes"
+    /// (https://mariadb.com/kb/en/analyze-statement/). Followed by anything
+    /// else, ANALYZE only gathers statistics: MySQL's `ANALYZE TABLE`,
+    /// PostgreSQL's and SQLite's `ANALYZE [name]`.
+    private mutating func analyze(
+        _ tokens: [Token], leadIndex: Int, display: String,
+        operation: (WriteEffect, String?) -> ClassifiedOperation
+    ) -> [ClassifiedOperation] {
+        var index = leadIndex + 1
+        while index < tokens.count,
+              tokens[index].word == "FORMAT" || tokens[index].word == "JSON" || tokens[index].kind == .punctuation("=") {
+            steps += 1
+            index += 1
+        }
+        if index < tokens.count, let word = tokens[index].word, Self.analyzeTargets.contains(word) {
+            return classifyStatement(Array(tokens[index...]), display: display)
+        }
+        return [operation(.statistics, nil)]
+    }
+
+    /// A PostgreSQL DO block is lexed again so a DELETE, DROP or TRUNCATE
+    /// inside it is classified like one outside. Dynamic SQL run with
+    /// EXECUTE stays unreadable, which the block's own `.procedural`
+    /// already covers.
+    private mutating func doBody(_ tokens: [Token], leadIndex: Int) -> [ClassifiedOperation] {
+        var bodyText: String?
+        for token in tokens[(leadIndex + 1)...] {
+            steps += 1
+            if case .dollarBody = token.kind {
+                bodyText = SQLToken(kind: token.kind, range: token.range, depth: token.depth).dollarBodyText(in: source)
+                break
+            }
+            if token.kind == .string {
+                bodyText = Self.unquoted(token.text(in: source))
+                break
+            }
+        }
+        guard let bodyText else { return [] }
+        var body = SQLStatementClassifier(source: bodyText, driver: .postgres)
+        let lexed = SQLLexer.lex(bodyText, driver: .postgres)
+        var operations: [ClassifiedOperation] = []
+        for statement in lexed.statements {
+            for piece in body.pieces(of: statement) {
+                let start = piece.indices.first { index in
+                    guard let word = piece[index].word, Self.blockWriteLeads.contains(word) else { return false }
+                    return index == 0 || !Self.clauseWords.contains(piece[index - 1].word ?? "")
+                }
+                if let start {
+                    operations += body.classifyStatement(Array(piece[start...]))
+                } else {
+                    operations += body.extras(piece, from: 0, readLike: false) { effect, name in
+                        ClassifiedOperation(effect: effect, display: Self.masked(bodyText, tokens: piece), typedName: name)
+                    }
+                }
+            }
+        }
+        steps += body.steps
+        return operations
+    }
+
+    // MARK: Statement kinds
+
+    private func beginEffect(next: String?) -> WriteEffect {
+        switch driver {
+        case .sqlserver:
+            // T-SQL's BEGIN opens a block unless TRAN or TRANSACTION follows
+            // (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/begin-end-transact-sql).
+            return ["TRAN", "TRANSACTION", "DISTRIBUTED"].contains(next ?? "") ? .transactionControl : .procedural
+        case .mysql:
+            // MariaDB's `BEGIN NOT ATOMIC` runs a compound statement
+            // (https://mariadb.com/kb/en/begin-end/).
+            return next == "NOT" ? .procedural : .transactionControl
+        default:
+            return .transactionControl
+        }
+    }
+
+    /// SET changes the session, except MySQL's global and persisted
+    /// variables, which change the server for every session
+    /// (https://dev.mysql.com/doc/refman/8.4/en/set-variable.html), and its
+    /// password and default role statements.
+    private mutating func setEffect(_ tokens: [Token], leadIndex: Int) -> WriteEffect {
+        guard driver == .mysql || driver == nil else { return .sessionState }
+        let next = leadIndex + 1 < tokens.count ? tokens[leadIndex + 1].word : nil
+        if next == "PASSWORD" { return .privilege }
+        if next == "DEFAULT", leadIndex + 2 < tokens.count, tokens[leadIndex + 2].word == "ROLE" { return .privilege }
+        for token in tokens[(leadIndex + 1)...] where token.depth == 0 {
+            steps += 1
+            guard let word = token.word else { continue }
+            if Self.serverScopes.contains(word) { return .serverSideEffect }
+            if Self.serverScopes.contains(where: { word == "@@" + $0 || word.hasPrefix("@@" + $0 + ".") }) {
+                return .serverSideEffect
+            }
+        }
+        return .sessionState
+    }
+
+    /// SQLite pragmas that only report, with or without an argument
+    /// (https://www.sqlite.org/pragma.html). An assignment, or an argument
+    /// to any other pragma, changes the database or the connection.
+    private func pragmaEffect(_ tokens: [Token], leadIndex: Int) -> WriteEffect {
+        guard driver == .sqlite || driver == .libsql else { return .unknown }
+        var nameIndex = leadIndex + 1
+        if nameIndex + 2 < tokens.count, tokens[nameIndex + 1].kind == .punctuation(".") { nameIndex += 2 }
+        guard nameIndex < tokens.count, let name = tokens[nameIndex].word else { return .unknown }
+        let rest = tokens[(nameIndex + 1)...]
+        if rest.contains(where: { $0.kind == .punctuation("=") }) { return .serverSideEffect }
+        if rest.first?.kind == .punctuation("(") {
+            return Self.reportingPragmas.contains(name) ? .read : .serverSideEffect
+        }
+        return Self.pragmasWithEffects.contains(name) ? .serverSideEffect : .read
+    }
+
+    /// ALTER loses data when it drops anything but a default, a NOT NULL,
+    /// an identity, a generated expression or an index. A bare
+    /// `DROP name` drops a column on MySQL and PostgreSQL.
+    private mutating func dropsData(_ tokens: [Token], leadIndex: Int) -> Bool {
+        let depth = tokens[leadIndex].depth
+        for index in tokens.indices where index > leadIndex && tokens[index].depth == depth {
+            steps += 1
+            if tokens[index].word == "TRUNCATE" { return true }
+            guard tokens[index].word == "DROP" else { continue }
+            let next = index + 1 < tokens.count ? tokens[index + 1].word : nil
+            if !Self.dropsWithoutDataLoss.contains(next ?? "") { return true }
+        }
+        return false
+    }
+
+    // MARK: Typed names
+
+    /// The object a DROP, TRUNCATE or ALTER names, unqualified and
+    /// unquoted, keeping a `.` inside a quoted name. A MySQL account keeps
+    /// its host: `bob@%`. Nil when no name follows, or, with `single`, when
+    /// several objects are named.
+    private mutating func objectName(_ tokens: [Token], from start: Int, single: Bool) -> String? {
+        var index = start
+        while index < tokens.count, let word = tokens[index].word, Self.objectKindWords.contains(word) {
+            steps += 1
+            index += 1
+        }
+        var name: String?
+        while index < tokens.count, let part = namePart(tokens[index]) {
+            steps += 1
+            name = part
+            index += 1
+            guard index + 1 < tokens.count, tokens[index].kind == .punctuation(".") else { break }
+            index += 1
+        }
+        guard var name, !name.isEmpty else { return nil }
+        if index < tokens.count {
+            if tokens[index].kind == .punctuation("@"), index + 1 < tokens.count, let host = namePart(tokens[index + 1]) {
+                name += "@" + host
+                index += 2
+            } else if let word = tokens[index].word, word.hasPrefix("@") {
+                name += tokens[index].text(in: source)
+                index += 1
+            }
+        }
+        if single {
+            let depth = tokens[start - 1].depth
+            for token in tokens[index...] where token.depth == depth {
+                steps += 1
+                if token.kind == .punctuation(",") { return nil }
+            }
+        }
+        return name
+    }
+
+    private func namePart(_ token: Token) -> String? {
+        switch token.kind {
+        case .word: return token.text(in: source)
+        case .quotedIdentifier, .string: return Self.unquoted(token.text(in: source))
+        default: return nil
+        }
+    }
+
+    // MARK: Ambiguity
+
+    /// With an engine known, the lexer reads each form the way that engine
+    /// does. What stays ambiguous: control characters, unterminated
+    /// literals, unexpected characters, and a backslash before a quote in a
+    /// literal, which MySQL reads as an escape unless NO_BACKSLASH_ESCAPES
+    /// is set (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html)
+    /// and PostgreSQL reads as one unless standard_conforming_strings is on
+    /// (https://www.postgresql.org/docs/current/runtime-config-compatible.html#GUC-STANDARD-CONFORMING-STRINGS).
+    /// With no engine known every hazard is ambiguous.
+    private mutating func isAmbiguous(_ lexed: SQLLexResult) -> Bool {
+        guard let driver else { return !lexed.hazards.isEmpty }
+        if !lexed.hazards.isDisjoint(with: [.controlCharacter, .unterminated, .nonWordCharacter]) { return true }
+        guard lexed.hazards.contains(.backslash) else { return false }
+        for statement in lexed.statements {
+            for token in statement.tokens where token.kind == .string {
+                steps += 1
+                let text = token.text(in: source)
+                // An `E'...'` string escapes on every PostgreSQL server.
+                if driver == .postgres, text.first == "E" || text.first == "e" { continue }
+                if Self.backslashPrecedesQuote(text) { return true }
+            }
+        }
+        return false
+    }
+
+    /// True when an odd run of backslashes stands before the literal's
+    /// quote character, the one place the two readings end the literal
+    /// differently.
+    private static func backslashPrecedesQuote(_ literal: String) -> Bool {
+        guard let quote = literal.unicodeScalars.last else { return false }
+        var run = 0
+        for scalar in literal.unicodeScalars {
+            if scalar == "\\" {
+                run += 1
+                continue
+            }
+            if scalar == quote, run % 2 == 1 { return true }
+            run = 0
+        }
+        return false
+    }
+
+    // MARK: Display
+
+    /// The statement as shown in a prompt, with a literal that follows
+    /// PASSWORD or IDENTIFIED ... BY replaced, so a confirmation never
+    /// shows a new password.
+    static func masked(_ source: String, tokens: [Token]) -> String {
+        guard let first = tokens.first, let last = tokens.last else { return source }
+        let words = Set(tokens.compactMap(\.word))
+        guard words.contains("PASSWORD") || words.contains("IDENTIFIED") else {
+            return String(source.unicodeScalars[first.range.lowerBound..<last.range.upperBound])
+        }
+        var text = ""
+        var cursor = first.range.lowerBound
+        for (index, token) in tokens.enumerated() where token.kind == .string && index > 0 {
+            let previous = tokens[index - 1]
+            let secret = previous.word == "PASSWORD"
+                || previous.word == "BY" && words.contains("IDENTIFIED")
+                || (previous.kind == .punctuation("=") || previous.kind == .punctuation("(")) && words.contains("PASSWORD")
+            guard secret else { continue }
+            text += String(source.unicodeScalars[cursor..<token.range.lowerBound]) + "'********'"
+            cursor = token.range.upperBound
+        }
+        text += String(source.unicodeScalars[cursor..<last.range.upperBound])
+        return text
+    }
+
+    /// A quoted name or literal without its quotes: `"a""b"` → `a"b`,
+    /// `[a]]b]` → `a]b`, `N'x'` → `x`.
+    static func unquoted(_ text: String) -> String {
+        var scalars = Substring(text)
+        while let first = scalars.first, first != "'", first != "\"", first != "`", first != "[" {
+            scalars = scalars.dropFirst()
+        }
+        guard let open = scalars.first else { return text }
+        let close: Character = open == "[" ? "]" : open
+        var inner = scalars.dropFirst()
+        if inner.last == close { inner = inner.dropLast() }
+        return inner.replacingOccurrences(of: String([close, close]), with: String(close))
+    }
+
+    // MARK: Word lists
+
+    private static func dataWriteKind(_ word: String, opensCall: Bool) -> WriteEffect.DataWriteKind? {
+        switch word {
+        case "INSERT", "UPSERT": .insert
+        case "UPDATE": .update
+        case "DELETE": .delete
+        case "MERGE": .merge
+        // `replace(...)` is the string function every engine has.
+        case "REPLACE": opensCall ? nil : .replace
+        default: nil
+        }
+    }
+
+    private static let accountWords: Set<String> = ["USER", "ROLE", "LOGIN", "GROUP"]
+
+    private static let insertIntoPrefixes: Set<String> = [
+        "INSERT", "REPLACE", "MERGE", "UPSERT", "IGNORE", "LOW_PRIORITY", "DELAYED", "HIGH_PRIORITY",
+    ]
+
+    private static let lockingForWords: Set<String> = ["UPDATE", "SHARE", "NO", "KEY"]
+
+    /// SQL Server table hints that take update or exclusive locks, or hold
+    /// shared ones to the end of the transaction
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/queries/hints-transact-sql-table).
+    private static let lockingHints: Set<String> = ["UPDLOCK", "XLOCK", "TABLOCKX", "TABLOCK", "HOLDLOCK"]
+
+    private static let explainTargets: Set<String> = [
+        "SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "WITH", "VALUES", "TABLE", "EXECUTE",
+        "DECLARE", "CREATE",
+    ]
+
+    private static let analyzeTargets: Set<String> = ["SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "WITH"]
+
+    private static let serverScopes: Set<String> = ["GLOBAL", "PERSIST", "PERSIST_ONLY"]
+
+    private static let serverSideLeads: Set<String> = [
+        "COPY", "LOAD", "VACUUM", "REINDEX", "CLUSTER", "REFRESH", "LOCK", "UNLOCK", "CHECKPOINT", "DBCC",
+        "BACKUP", "RESTORE", "SHUTDOWN", "RECONFIGURE", "BULK", "NOTIFY", "ATTACH", "DETACH", "OPTIMIZE",
+        "REPAIR", "FLUSH", "PURGE", "INSTALL", "UNINSTALL", "CHECK", "CHECKSUM", "STOP", "CHANGE", "RESTART",
+        "WAITFOR", "CACHE", "HANDLER",
+    ]
+
+    private static let reportingPragmas: Set<String> = [
+        "TABLE_INFO", "TABLE_XINFO", "TABLE_LIST", "INDEX_LIST", "INDEX_INFO", "INDEX_XINFO",
+        "FOREIGN_KEY_LIST", "FOREIGN_KEY_CHECK", "INTEGRITY_CHECK", "QUICK_CHECK",
+    ]
+
+    /// Pragmas that act even with no argument: they analyze, checkpoint,
+    /// vacuum or free memory.
+    private static let pragmasWithEffects: Set<String> = [
+        "OPTIMIZE", "WAL_CHECKPOINT", "INCREMENTAL_VACUUM", "SHRINK_MEMORY",
+    ]
+
+    private static let dropsWithoutDataLoss: Set<String> = [
+        "DEFAULT", "NOT", "IDENTITY", "EXPRESSION", "INDEX", "KEY", "PERIOD",
+    ]
+
+    /// Words between DROP, TRUNCATE or ALTER and the object's name.
+    private static let objectKindWords: Set<String> = [
+        "TABLE", "VIEW", "INDEX", "SCHEMA", "DATABASE", "FUNCTION", "PROCEDURE", "PROC", "TRIGGER", "SEQUENCE",
+        "IF", "EXISTS", "ONLY", "MATERIALIZED", "USER", "ROLE", "LOGIN", "GROUP", "TEMPORARY", "TEMP", "TYPE",
+        "DOMAIN", "EXTENSION", "CONCURRENTLY", "FOREIGN", "EVENT", "TABLESPACE", "SERVER", "POLICY", "RULE",
+        "COLLATION", "AGGREGATE", "OPERATOR", "PUBLICATION", "SUBSCRIPTION", "STATISTICS", "SYNONYM",
+    ]
+
+    /// Statements inside a PL/pgSQL block that change data or schema.
+    private static let blockWriteLeads: Set<String> = ["INSERT", "UPDATE", "DELETE", "MERGE", "DROP", "TRUNCATE", "ALTER"]
+
+    /// Words after which a write keyword is part of a clause, as in
+    /// `ON DELETE CASCADE` or `FOR UPDATE`, rather than a statement.
+    private static let clauseWords: Set<String> = ["ON", "FOR", "KEY", "OF", "OR", "BEFORE", "AFTER", "INSTEAD"]
+}
+
+extension SQLStatementClassifier.Token {
+    func text(in source: String) -> String {
+        String(source.unicodeScalars[range])
+    }
+}

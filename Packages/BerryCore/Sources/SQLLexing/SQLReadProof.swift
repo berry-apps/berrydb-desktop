@@ -260,7 +260,7 @@ package enum SQLReadProof {
     private static let policyVerbs: [String] = ["ADD_", "ALTER_", "REMOVE_"]
     private static let policyNouns: [String] = ["_POLICY", "_POLICIES"]
 
-    private static func isSideEffectFunction(_ name: String) -> Bool {
+    static func isSideEffectFunction(_ name: String) -> Bool {
         if sideEffectFunctions.contains(name) || extensionSideEffectFunctions.contains(name) { return true }
         if queryTextFunctions.contains(name) || queryTextFunctionPrefixes.contains(where: { name.hasPrefix($0) }) {
             return true
