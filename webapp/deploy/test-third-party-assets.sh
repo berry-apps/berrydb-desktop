@@ -34,10 +34,11 @@
 #      Content-Security-Policy whose sources are only the site itself;
 #   6. after the real deploy.sh runs against a copy of webapp/, every local file
 #      a page or stylesheet references exists in the deployed slot, and none of
-#      the build tooling was published. deploy.sh rewrites every "v<x.y.z>" in
-#      the pages, so an asset path spelled that way would deploy as a 404.
-#      When deploy.sh fails, it has rewritten nothing in webapp/, because it
-#      checks for the recorded files before it writes anything.
+#      the build tooling was published. The check reads the deployed slot, not
+#      webapp/, because deploy.sh fills the version into the pages before it
+#      publishes them. When deploy.sh fails, it has rewritten nothing in
+#      webapp/, because it checks the recorded files, the versions and the
+#      placeholders before it writes anything.
 #   With --rebuild (needs `npm ci` in webapp/deploy first):
 #   7. rebuilding the stylesheet and the vendored scripts from package-lock.json
 #      reproduces the committed files byte for byte, so the stylesheet cannot
