@@ -288,6 +288,19 @@ struct DangerGuardTests {
         #expect(classify("EXPLAIN ANALYZE", isProduction: true, driver: .mysql) == .confirm(.unrecognizedOnProduction))
     }
 
+    /// MySQL's DESCRIBE and DESC are synonyms of EXPLAIN, ANALYZE form
+    /// included, which runs the statement
+    /// (https://dev.mysql.com/doc/refman/8.4/en/explain.html).
+    @Test func mysqlDescribeAnalyzeIsClassifiedByTheStatementItRuns() {
+        #expect(classify("DESC ANALYZE DELETE t1 FROM t1 JOIN t2 ON t1.id = t2.id", isProduction: true, driver: .mysql)
+            == .confirm(.deleteWithoutWhere))
+        #expect(classify("DESCRIBE ANALYZE SELECT sleep(10)", isProduction: true, driver: .mysql)
+            == .confirm(.writeOnProduction))
+        for sql in ["DESC t", "DESCRIBE t col", "DESCRIBE SELECT * FROM t", "DESC FORMAT=JSON SELECT 1"] {
+            #expect(classify(sql, isProduction: true, driver: .mysql) == .safe, "\(sql)")
+        }
+    }
+
     // MARK: Calls behind quoting or a cursor
 
     @Test func quotedSideEffectFunctionNameIsStillACall() {
@@ -301,6 +314,9 @@ struct DangerGuardTests {
             ("SELECT `sleep`(10)", .mysql),
             ("SELECT * FROM [OPENQUERY](remote, 'DELETE FROM t')", .sqlserver),
             (#"SELECT "load_extension"('x')"#, .sqlite),
+            ("SELECT [load_extension]('x')", .sqlite),
+            ("SELECT `load_extension`('x')", .libsql),
+            (#"SELECT * FROM "OPENQUERY"(remote, 'SELECT 1')"#, .sqlserver),
         ]
         for (sql, driver) in calls {
             #expect(effects(sql, driver: driver) == [.serverSideEffect], "\(sql)")
@@ -448,6 +464,8 @@ struct DangerGuardTests {
             (#"ALTER ROLE bob WITH PASSWORD 'hun\'ter2'"#, .postgres),
             ("ALTER ROLE bob PASSWORD $$hunter2$$", .postgres),
             ("ALTER ROLE bob PASSWORD $pw$hunter2$pw$", .postgres),
+            ("ALTER USER 'bob'@'%' IDENTIFIED BY 'new' REPLACE 'hunter2'", .mysql),
+            ("SET PASSWORD FOR 'bob'@'%' = 'new' REPLACE 'hunter2'", .mysql),
         ]
         for (sql, driver) in statements {
             let operations = DangerGuard.classify(sql, driver: driver)
@@ -456,6 +474,9 @@ struct DangerGuardTests {
                 #expect(!operation.display.contains("ter2"), "\(sql) shown as \(operation.display)")
             }
         }
+        // The current password after REPLACE is part of the account change,
+        // not a REPLACE statement.
+        #expect(effects("ALTER USER 'bob'@'%' IDENTIFIED BY 'new' REPLACE 'old'", driver: .mysql) == [.privilege])
     }
 
     @Test func mysqlSetGlobalConfirmsOnProduction() {

@@ -64,7 +64,7 @@ struct SQLStatementClassifier {
         var current: [Token] = []
         for (index, token) in statement.tokens.enumerated() {
             steps += 1
-            if boundaries.contains(index), !current.isEmpty {
+            if boundaries.contains(index), !current.isEmpty, !isPasswordReplaceClause(statement.tokens, at: index) {
                 pieces.append(current)
                 current = []
             }
@@ -75,6 +75,15 @@ struct SQLStatementClassifier {
         }
         if !current.isEmpty { pieces.append(current) }
         return pieces
+    }
+
+    /// MySQL's `IDENTIFIED BY 'new' REPLACE 'current'` names the password
+    /// being replaced (https://dev.mysql.com/doc/refman/8.4/en/alter-user.html).
+    /// A REPLACE statement never goes on with a literal, so this REPLACE
+    /// stays in its statement, where the literal is masked.
+    private func isPasswordReplaceClause(_ tokens: [SQLToken], at index: Int) -> Bool {
+        index + 1 < tokens.count && tokens[index + 1].kind == .string
+            && tokens[index].kind == .word && tokens[index].text(in: source).uppercased() == "REPLACE"
     }
 
     /// Effects of one statement. `display` overrides the text shown, so a
@@ -108,7 +117,10 @@ struct SQLStatementClassifier {
             // (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/execute-transact-sql).
             return driver == .sqlserver ? [operation(.unknown)] : [operation(.read)]
         case "DESCRIBE", "DESC":
-            return driver == .mysql ? [operation(.read)] : [operation(.unknown)]
+            // MySQL reads both as EXPLAIN, ANALYZE form included
+            // (https://dev.mysql.com/doc/refman/8.4/en/explain.html).
+            guard driver == .mysql else { return [operation(.unknown)] }
+            return explain(tokens, leadIndex: leadIndex, display: shown, operation: operation)
         case "EXPLAIN":
             return explain(tokens, leadIndex: leadIndex, display: shown, operation: operation)
         case "ANALYZE", "ANALYSE":
@@ -137,7 +149,9 @@ struct SQLStatementClassifier {
             return [operation(.sessionState)]
         case "DECLARE":
             // A cursor runs its query when it is fetched, and FETCH names
-            // only the cursor, so the query is read here like a SELECT.
+            // only the cursor, so the query is read here like a SELECT
+            // (https://www.postgresql.org/docs/current/sql-declare.html,
+            // https://learn.microsoft.com/en-us/sql/t-sql/language-elements/declare-cursor-transact-sql).
             return [operation(.sessionState)] + extras(tokens, from: leadIndex, readLike: true, operation: operation)
         case "INSERT", "UPSERT":
             return [operation(.dataWrite(.insert, hasTopLevelWhere: true))]
@@ -236,7 +250,9 @@ struct SQLStatementClassifier {
             let opensCall = next?.kind == .punctuation("(")
             if tokens[index].kind == .quotedIdentifier {
                 // A quoted name calls the same function as the bare one,
-                // as in `"pg_terminate_backend"(42)` or `[OPENQUERY](…)`.
+                // as in `"pg_terminate_backend"(42)` or `[OPENQUERY](…)`
+                // (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-IDENTIFIERS,
+                // https://learn.microsoft.com/en-us/sql/relational-databases/databases/database-identifiers).
                 // A name that is not called, such as a column-alias list
                 // in `AS "g"(n)`, is matched against nothing and stays a
                 // read.
@@ -591,8 +607,11 @@ struct SQLStatementClassifier {
         var cursor = first.range.lowerBound
         for (index, token) in tokens.enumerated() where index > 0 && Self.isLiteral(token.kind) {
             let previous = tokens[index - 1]
+            // MySQL's `REPLACE 'current'` names the password being replaced
+            // (https://dev.mysql.com/doc/refman/8.4/en/alter-user.html).
             let secret = previous.word == "PASSWORD"
                 || previous.word == "BY" && words.contains("IDENTIFIED")
+                || previous.word == "REPLACE"
                 || (previous.kind == .punctuation("=") || previous.kind == .punctuation("(")) && words.contains("PASSWORD")
             guard secret else { continue }
             text += String(source.unicodeScalars[cursor..<token.range.lowerBound]) + "'********'"
