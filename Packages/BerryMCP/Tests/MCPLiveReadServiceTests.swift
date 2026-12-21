@@ -653,9 +653,15 @@ struct MCPLiveReadConcurrencyTests {
         let connection = heldConnection(gate)
         let fifthOpen = AsyncGate()
         let opens = OpenCounter()
-        // The slot must reach the fifth read before its budget runs out;
-        // five seconds leaves a loaded runner time for the handover.
-        let harness = Harness(connection: connection, openBudget: .seconds(5), open: {
+        // The slot must reach the fifth read before its budget runs out:
+        // with five seconds, a full run on a 3-vCPU CI runner spent the
+        // whole budget before the test saw the read waiting. The four held
+        // reads stay in their statements until the budget has run out, and
+        // a live read's statement may take 30 s (`MCPResultLimits.liveRead`),
+        // so the budget stays well under that. The test lasts as long as the
+        // budget, since the fifth open never returns.
+        let budget = Duration.seconds(15)
+        let harness = Harness(connection: connection, openBudget: budget, open: {
             if await opens.next() == 5 { await fifthOpen.wait() }
         })
         let held = try await holdFourReads(harness, on: connection)
@@ -666,7 +672,7 @@ struct MCPLiveReadConcurrencyTests {
         try await eventually { await slots.waiting == 1 }
 
         await gate.letOneThrough()
-        #expect(try await withDeadline(.seconds(60)) { await outcome(of: fifth) } == "\(MCPLiveReadError.tooManyConcurrentReads(limit: 4))")
+        #expect(try await withDeadline(budget + .seconds(60)) { await outcome(of: fifth) } == "\(MCPLiveReadError.tooManyConcurrentReads(limit: 4))")
         // Five opens: the fifth read got the slot and ran out of its budget
         // while opening, not while it waited.
         #expect(await harness.tracker.factoryCalls == 5)
