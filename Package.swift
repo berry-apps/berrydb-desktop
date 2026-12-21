@@ -70,14 +70,21 @@ let package = Package(
         // `Insecure.ChaCha20CTR` first shipped in 2.5.0; the floor follows
         // the 3.x line the SSH transport already resolves.
         .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0" ..< "5.0.0"),
-        // The SSH transport of the in-process engine. 0.14.1 is the first
-        // release with the fix for GHSA-998x-vgvp-xwpc (CVE-2026-43798), an
-        // out-of-bounds stack write through an oversized ECDSA signature
-        // that a server can send before its host key is checked
+        // The SSH transport of the in-process engine, from a fork in the
+        // project owner's account: apple/swift-nio-ssh 0.15.5 plus upstream
+        // pull requests #253 (channel writes and window adjustments held
+        // back during a key exchange instead of dropped), #267 (a CHANNEL_EOF
+        // after the server's), #277 (channelInactive passed on) and #278
+        // (queued writes failed when a channel closes), none merged yet;
+        // THIRD-PARTY-NOTICES.md links each. 0.15.5 includes the fix for
+        // GHSA-998x-vgvp-xwpc, first released in 0.14.1
         // (https://github.com/apple/swift-nio-ssh/security/advisories/GHSA-998x-vgvp-xwpc).
-        // The range stops before 0.16.0 because a 0.x minor release may
-        // change the API.
-        .package(url: "https://github.com/apple/swift-nio-ssh.git", "0.15.5" ..< "0.16.0"),
+        // Switch back to apple/swift-nio-ssh once a release includes #253,
+        // #267, #277 and #278.
+        .package(
+            url: "https://github.com/quangtaned/swift-nio-ssh.git",
+            revision: "4466f6e7717a8bd5e48b09bced52fa62d84220cd"
+        ),
         // Sparkle auto-update — present in every ordinary build
         // (`swift build`/`swift test`/`swift run`), so `canImport(Sparkle)` in
         // AppUpdater.swift is true there, not only in a packaged release.

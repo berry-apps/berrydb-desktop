@@ -5,12 +5,18 @@
 # Checked against deploy/upstreams.json:
 #   Package.resolved     every pin is a remote source-control package at
 #                        https://github.com/<owner>/<repo>, listed under its
-#                        identity with that exact repository. A fork is allowed
-#                        only for the one package whose entry carries an
-#                        exception, and an exception must name the condition
-#                        that removes it.
+#                        identity with that exact repository, and none follows
+#                        a branch. A fork is allowed only for a package whose
+#                        entry carries an exception, only in an account that
+#                        fork_owners lists (the project owner's), and only
+#                        resolved at the full commit SHA the exception records.
+#                        An exception must also name the condition that
+#                        removes it.
 #   Package.swift        every dependency is a `.package(url:)` whose URL is a
-#                        listed location; path and registry dependencies fail.
+#                        listed location, and none names a branch; path and
+#                        registry dependencies fail. A fork is declared with
+#                        exactly `url:` and `revision:`, the commit its
+#                        exception records.
 #                        A remote `.binaryTarget` must match a binary_targets
 #                        entry's URL and checksum, and a local one must be a
 #                        vendored file listed under native; a `.systemLibrary`
@@ -135,13 +141,25 @@ for section in SECTIONS:
         fail(f"deploy/upstreams.json: '{section}' must be a list")
         upstreams[section] = []
 # A key this check does not read would record sources that nothing verifies.
-for key in sorted(set(upstreams) - set(SECTIONS) - {"schema", "description"}):
+for key in sorted(set(upstreams) - set(SECTIONS) - {"schema", "description", "fork_owners"}):
     fail(f"deploy/upstreams.json: '{key}' is not a section this check reads; record the input under {', '.join(SECTIONS)}")
+# The accounts a fork may live in: the project owner's account and
+# organisation. A fork anywhere else can change owner, lose tags or take
+# commits nobody here reviewed, whatever an exception says.
+fork_owners = upstreams.get("fork_owners")
+if not isinstance(fork_owners, list) or not fork_owners or not all(
+    isinstance(owner, str) and owner.strip() for owner in fork_owners
+):
+    fail("deploy/upstreams.json: 'fork_owners' must be a non-empty list of the GitHub accounts a fork may live in")
+    fork_owners = []
+fork_owners = {owner.strip().lower() for owner in fork_owners}
+FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 
 # --- Swift packages -----------------------------------------------------------
 
 allowed = {}           # identity -> entry
 allowed_repos = set()  # (owner, repo) of every allowed location
+fork_revisions = {}    # (owner, repo) of a fork -> the commit its exception records
 for entry in upstreams["swift_packages"]:
     identity = text(entry, "identity").lower()
     require_fields("swift_packages", identity or "?", entry, ("identity", "location", "upstream", "owner", "pin"))
@@ -168,6 +186,16 @@ for entry in upstreams["swift_packages"]:
             for key in ("reason", "removal_condition"):
                 if not text(exception, key):
                     fail(f"deploy/upstreams.json swift package '{identity}': the exception has no '{key}'")
+            if location[0] not in fork_owners:
+                fail(
+                    f"swift package '{identity}' resolves from {'/'.join(location)}, a fork held by '{location[0]}', "
+                    f"which is not one of the fork_owners in deploy/upstreams.json; fork it into the project owner's account"
+                )
+            revision = text(exception, "revision")
+            if not FULL_SHA.match(revision):
+                fail(f"deploy/upstreams.json swift package '{identity}': the exception's 'revision' must be the full commit SHA the fork is pinned to, not {revision!r}")
+            else:
+                fork_revisions[location] = revision
             notes.append(
                 f"note: {identity} resolves from {entry['location'].removeprefix('https://github.com/').removesuffix('.git')}, "
                 f"not its upstream {entry['upstream'].removeprefix('https://github.com/')} "
@@ -198,6 +226,17 @@ for pin in resolved["pins"]:
         continue
     if repo != github_repo(entry.get("location")):
         fail(f"Package.resolved pin '{identity}' resolves from {'/'.join(repo)}, but deploy/upstreams.json allows only {entry.get('location')}")
+        continue
+    state = pin.get("state") if isinstance(pin.get("state"), dict) else {}
+    # A branch pin moves whenever the branch does, so the next resolve can
+    # build commits nobody reviewed.
+    if "branch" in state:
+        fail(f"Package.resolved pin '{identity}' follows the branch {state.get('branch')!r}; pin a release or, for a fork, a commit")
+    if repo in fork_revisions and state.get("revision") != fork_revisions[repo]:
+        fail(
+            f"Package.resolved pin '{identity}' resolves the fork {'/'.join(repo)} at {state.get('revision')!r}, "
+            f"but deploy/upstreams.json records the commit {fork_revisions[repo]}"
+        )
 
 for identity in allowed:
     if identity not in seen:
@@ -360,6 +399,7 @@ def package_word_is_not_a_declaration(start, end):
     return bool(re.search(r"\blet\s+$", manifest[:start])) and bool(re.match(r"\s*=\s*Package\s*\(", manifest[end:]))
 
 
+declared_forks = set()
 for position, arguments in calls("package", package_word_is_not_a_declaration):
     if arguments is None:
         fail(f"Package.swift line {line_of(position)}: cannot read this use of `package`; declare dependencies as .package(url: \"https://github.com/<owner>/<repo>.git\", ...)")
@@ -372,6 +412,28 @@ for position, arguments in calls("package", package_word_is_not_a_declaration):
     repo = github_repo(url.group(1))
     if repo is None or repo not in allowed_repos:
         fail(f"Package.swift depends on {url.group(1)}, which is not a location deploy/upstreams.json allows")
+        continue
+    if re.search(r"\bbranch\s*:", arguments):
+        fail(f"Package.swift line {line_of(position)} declares {url.group(1)} by a branch, which moves; declare a release or, for a fork, a commit")
+        continue
+    if repo in fork_revisions:
+        declared_forks.add(repo)
+        values = literal_arguments(arguments)
+        if values is None or set(values) != {"url", "revision"}:
+            fail(
+                f"Package.swift line {line_of(position)} must declare the fork {url.group(1)} as "
+                f".package(url:revision:) with the commit deploy/upstreams.json records, {fork_revisions[repo]}"
+            )
+        elif values["revision"] != fork_revisions[repo]:
+            fail(
+                f"Package.swift line {line_of(position)} declares the fork {url.group(1)} at {values['revision']}, "
+                f"but deploy/upstreams.json records the commit {fork_revisions[repo]}"
+            )
+
+# A fork that only another package depends on would be resolved at whatever
+# commit that package asks for.
+for repo in sorted(set(fork_revisions) - declared_forks):
+    fail(f"Package.swift does not declare the fork {'/'.join(repo)}; declare it with .package(url:revision:) so the build pins its commit")
 
 # A binary target downloads a prebuilt archive (or uses a committed one) that
 # Package.resolved never records. A remote one must be listed with its exact

@@ -70,7 +70,7 @@ Full text: [https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/
 | :--- | :--- | :--- |
 | SwiftNIO | (c) 2017, 2018 The SwiftNIO Project | [apple/swift-nio](https://github.com/apple/swift-nio) |
 | SwiftNIO SSL | (c) 2017, 2018 The SwiftNIO Project | [apple/swift-nio-ssl](https://github.com/apple/swift-nio-ssl) |
-| SwiftNIO SSH | (c) The SwiftNIO Project authors | [apple/swift-nio-ssh](https://github.com/apple/swift-nio-ssh) |
+| SwiftNIO SSH | (c) The SwiftNIO Project authors | [quangtaned/swift-nio-ssh](https://github.com/quangtaned/swift-nio-ssh), a fork of [apple/swift-nio-ssh](https://github.com/apple/swift-nio-ssh); see the note below |
 | SwiftNIO Transport Services | (c) The SwiftNIO Project authors | [apple/swift-nio-transport-services](https://github.com/apple/swift-nio-transport-services) |
 | Swift Crypto | (c) 2019 The SwiftCrypto Project | [apple/swift-crypto](https://github.com/apple/swift-crypto) |
 | SwiftASN1 | (c) 2022 The SwiftASN1 Project | [apple/swift-asn1](https://github.com/apple/swift-asn1) |
@@ -86,6 +86,21 @@ Full text: [https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/
 | Swift Service Context | (c) 2024 The Swift Service Context Project | [apple/swift-service-context](https://github.com/apple/swift-service-context) |
 | Swift Service Lifecycle | (c) 2019-2023 The ServiceLifecycle Project | [swift-server/swift-service-lifecycle](https://github.com/swift-server/swift-service-lifecycle) |
 | Swift Distributed Tracing | (c) The Swift Distributed Tracing project authors | [apple/swift-distributed-tracing](https://github.com/apple/swift-distributed-tracing) |
+
+SwiftNIO SSH comes from the project owner's fork, pinned to commit
+`4466f6e7717a8bd5e48b09bced52fa62d84220cd` on its branch
+`berrydb/0.15.5-patched`. It is apple/swift-nio-ssh release 0.15.5
+(`e5c5ca7f3a57d8a5361e8c773c9ef98d8db3ca7e`) with these upstream pull
+requests, none merged upstream yet, and tests of them:
+
+- [#253](https://github.com/apple/swift-nio-ssh/pull/253): child channel writes and window adjustments made during a key exchange are held back and sent after it, instead of dropped.
+- [#267](https://github.com/apple/swift-nio-ssh/pull/267): a channel's CHANNEL_EOF may follow the peer's.
+- [#277](https://github.com/apple/swift-nio-ssh/pull/277): `NIOSSHHandler` passes `channelInactive` on.
+- [#278](https://github.com/apple/swift-nio-ssh/pull/278): closing a child channel fails the writes still queued on it.
+
+The changes keep the upstream licence, Apache License 2.0. The build
+returns to apple/swift-nio-ssh once a release includes all four pull
+requests.
 
 ### 10. Model Context Protocol Swift SDK
 - **Version:** 0.12.1 (`a0ae212ebf6eab5f754c3129608bc5557637e605`)

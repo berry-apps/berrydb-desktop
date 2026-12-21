@@ -1421,8 +1421,6 @@ public final class WorkspaceViewModel {
         /// are that message's text.
         static func message(for end: SSHTunnelEnd) -> String {
             switch end {
-            case .serverStartedKeyExchange:
-                L("The SSH server started a new key exchange, which this connection does not support yet; reconnect to continue.")
             case .keepAliveUnanswered:
                 L("The SSH server stopped answering keepalive messages, so the connection was closed; reconnect to continue.")
             case .connectionClosed:

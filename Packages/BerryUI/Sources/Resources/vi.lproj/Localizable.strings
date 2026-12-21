@@ -1052,7 +1052,6 @@
 /* An SSH tunnel that ended on its own */
 "SSH Connection Ended" = "Kết nối SSH đã kết thúc";
 "Reconnect" = "Kết nối lại";
-"The SSH server started a new key exchange, which this connection does not support yet; reconnect to continue." = "Máy chủ SSH đã bắt đầu một lần trao đổi khóa mới, điều mà kết nối này chưa hỗ trợ; hãy kết nối lại để tiếp tục.";
 "The SSH server stopped answering keepalive messages, so the connection was closed; reconnect to continue." = "Máy chủ SSH đã ngừng trả lời các tin nhắn keepalive nên kết nối đã bị đóng; hãy kết nối lại để tiếp tục.";
 "The SSH server or the network closed the connection; reconnect to continue." = "Máy chủ SSH hoặc mạng đã đóng kết nối; hãy kết nối lại để tiếp tục.";
 
