@@ -68,15 +68,16 @@ check "the home page lists engines" "yes" "$([ "${ROWS:-0}" -gt 0 ] && echo yes 
 check "the docs engine table has as many rows as the home page matrix" "$ROWS" "$(docs_rows)"
 check "the README matrix has as many rows as the home page matrix" "$ROWS" "$(readme_rows)"
 
-# Every "<n> engines" claim, in digits or words, with any of "production",
-# "database" or "native" between, as in "9 Production Database Engines".
+# Every "<n> engines", "<n> drivers" or "<n> ... databases" claim, in digits
+# or words, with category words between, as in "9 Production Database
+# Engines" or "9 SQL, NoSQL, key-value, and vector databases".
 # Case-insensitive, and HTML comments count: a stale count in a comment is
 # copied into the next edit.
 CLAIMS="$(perl -ne '
     my %w = (one=>1, two=>2, three=>3, four=>4, five=>5, six=>6, seven=>7,
              eight=>8, nine=>9, ten=>10, eleven=>11, twelve=>12);
     my $words = join "|", keys %w;
-    while (/\b([0-9]+|$words)\s+(?:(?:production|database|native)\s+)*(?:engines|drivers)\b/gi) {
+    while (/\b([0-9]+|$words)\s+(?:(?:production|database|native|sql|nosql|key-value|vector|and),?\s+)*(?:engines|drivers|databases)\b/gi) {
         my $n = $1; $n = $w{lc $n} if $n !~ /^[0-9]+$/;
         print "$ARGV:$.:$n\n";
     }

@@ -362,7 +362,7 @@
           </h1>
 
           <p class="text-base sm:text-lg t-secondary leading-relaxed max-w-3xl">
-            BerryDB is a native macOS database workbench and Model Context Protocol (<code class="font-mono text-sm t-accent">berrydb-mcp</code>) server compiled to Apple Silicon ARM64 with Swift 6 and AppKit. Rather than wrapping Chromium or a Java runtime, it uses <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">NSTableView</code> virtualized grids, macOS Keychain storage, SSH tunnels on Apple's SwiftNIO SSH or the macOS system ssh, Apple Intelligence or Cloud AI SQL assistance across ten engines, and opt-in read-only MCP live queries on PostgreSQL, MySQL, MariaDB, SQLite and DynamoDB.
+            BerryDB is a native macOS database workbench and Model Context Protocol (<code class="font-mono text-sm t-accent">berrydb-mcp</code>) server compiled to Apple Silicon ARM64 with Swift 6 and AppKit. Rather than wrapping Chromium or a Java runtime, it uses <code class="font-mono text-xs s-code px-1.5 py-0.5 rounded">NSTableView</code> virtualized grids, macOS Keychain storage, SSH tunnels on Apple's SwiftNIO SSH or the macOS system ssh, Apple Intelligence or Cloud AI SQL assistance, and opt-in read-only MCP live queries on PostgreSQL, MySQL, MariaDB, SQLite and DynamoDB.
           </p>
 
           <div class="grid sm:grid-cols-4 gap-3">
@@ -717,6 +717,12 @@ make app    # Assemble BerryDB.app bundle + berrydb-mcp helper</code></pre>
                     </tr>
                     <tr>
                       <td class="py-2.5 px-4 font-semibold t-primary">Microsoft SQL Server</td>
+                      <td class="py-2.5 px-4 font-mono t-emerald">Available</td>
+                      <td class="py-2.5 px-4 font-mono t-muted">Excluded</td>
+                      <td class="py-2.5 px-4">Cached schema metadata available; MCP live reads excluded in this release.</td>
+                    </tr>
+                    <tr>
+                      <td class="py-2.5 px-4 font-semibold t-primary">libSQL</td>
                       <td class="py-2.5 px-4 font-mono t-emerald">Available</td>
                       <td class="py-2.5 px-4 font-mono t-muted">Excluded</td>
                       <td class="py-2.5 px-4">Cached schema metadata available; MCP live reads excluded in this release.</td>

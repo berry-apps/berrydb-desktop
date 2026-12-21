@@ -53,8 +53,12 @@ mutate README.md "s/<b>$TOTAL database engines<\\/b>/<b>$((TOTAL - 1)) database 
 expect "a stale count in the README" fail
 
 fresh_copy
-mutate webapp/docs.html "s/across \\w+ engines/across eleven engines/"
+mutate webapp/docs.html "s/\\([0-9]+ Engines\\)/(eleven Engines)/"
 expect "a stale count spelled out in words" fail
+
+fresh_copy
+mutate webapp/index.html "s/native client for [0-9]+ SQL, NoSQL/native client for $((TOTAL - 1)) SQL, NoSQL/"
+expect "a stale count of databases with category words between" fail
 
 fresh_copy
 mutate webapp/docs.html 's/(<section id="drivers".*?<tbody[^>]*>\s*)<tr>.*?<\/tr>\s*/$1/s'
