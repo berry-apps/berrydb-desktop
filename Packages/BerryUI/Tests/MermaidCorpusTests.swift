@@ -73,12 +73,14 @@ struct MermaidCorpusTests {
         """
 
     private func renderer(probe: ProbeMessages, contentSecurityPolicy: String? = MermaidRenderer.contentSecurityPolicy) -> MermaidRenderer {
-        MermaidRenderer(contentSecurityPolicy: contentSecurityPolicy, configure: { configuration in
+        MermaidRenderer(
+            contentSecurityPolicy: contentSecurityPolicy, timeout: MermaidRendererTests.jobLimit
+        ) { configuration in
             probe.install(configuration)
             configuration.userContentController.addUserScript(WKUserScript(
                 source: Self.recorder, injectionTime: .atDocumentStart, forMainFrameOnly: true
             ))
-        })
+        }
     }
 
     private func outcome(_ result: Result<MermaidRendering, MermaidRenderError>) -> String {
@@ -177,7 +179,7 @@ struct MermaidCorpusTests {
     }
 
     @Test func directiveCannotRaiseMaxTextSizeOrMaxEdges() async throws {
-        let renderer = MermaidRenderer()
+        let renderer = MermaidRenderer(timeout: MermaidRendererTests.jobLimit)
         // Over 50,000 characters, with a directive asking for more.
         let nodes = (0..<3000).map { "  N\($0)[Node number \($0)]" }.joined(separator: "\n")
         let long = "%%{init: {\"maxTextSize\": 10000000}}%%\nflowchart LR\n" + nodes
@@ -202,7 +204,7 @@ struct MermaidCorpusTests {
     /// mermaid.min.js (https://github.com/mermaid-js/mermaid/releases/tag/v11.0.0);
     /// the layout key is also locked, so the diagram is laid out by dagre.
     @Test func elkLayoutDirectiveFallsBackToDagre() async throws {
-        let renderer = MermaidRenderer()
+        let renderer = MermaidRenderer(timeout: MermaidRendererTests.jobLimit)
         for name in ["b-layout-elk-frontmatter", "b-flowchart-elk"] {
             let rendering = try await renderer.render(source: Self.fixture(name).source, isDark: false)
             #expect(rendering.svg.contains(">A<") || rendering.svg.contains(">A</"), "\(name)")
@@ -215,7 +217,7 @@ struct MermaidCorpusTests {
     /// dark theme with `#1f2020`, and the forest theme with `#cde498`
     /// (https://github.com/mermaid-js/mermaid/tree/mermaid%4011.17.2/packages/mermaid/src/themes).
     @Test func renderedDiagramsUseClassicLookAndConfiguredTheme() async throws {
-        let renderer = MermaidRenderer()
+        let renderer = MermaidRenderer(timeout: MermaidRendererTests.jobLimit)
         let source = Self.fixture("a-flowchart-lr").source
         let light = try await renderer.render(source: source, isDark: false)
         let dark = try await renderer.render(source: source, isDark: true)
@@ -238,7 +240,7 @@ struct MermaidCorpusTests {
     }
 
     @Test func unsupportedTypeShowsMessageNotBlank() async throws {
-        let renderer = MermaidRenderer()
+        let renderer = MermaidRenderer(timeout: MermaidRendererTests.jobLimit)
         for name in ["b-unknown-type", "b-not-a-diagram"] {
             let result = await renderer.result(source: Self.fixture(name).source, isDark: false)
             guard case .failure(.invalidSource(let message)) = result else {
@@ -276,10 +278,15 @@ struct MermaidCorpusTests {
     /// or `classDef` cannot carry `url()`: its grammar has no parentheses in
     /// a style value (11.17.2 fails to parse it), so the state diagram's
     /// `classDef`, which takes the rest of the line, carries it instead.
+    ///
+    /// The locked configuration alone keeps these from loading: the test
+    /// passes with no content security policy too. That the policy blocks a
+    /// remote load by itself is `SandboxedWebRendererTests
+    /// .policyBlocksRemoteImageAndInlineHandler`.
     @Test func diagramCannotLoadRemoteResources() async throws {
         let server = try await LoopbackHTTPServer.start()
         defer { server.stop() }
-        let renderer = MermaidRenderer()
+        let renderer = MermaidRenderer(timeout: MermaidRendererTests.jobLimit)
         for source in [
             """
             flowchart LR
@@ -312,7 +319,7 @@ struct MermaidCorpusTests {
     /// diagram's `<style>` and `<svg>` and place arbitrary elements in the
     /// page. Fixed in 10.9.6 and 11.15.0.
     @Test func stateClassDefCannotEscapeTheDiagram() async throws {
-        let renderer = MermaidRenderer()
+        let renderer = MermaidRenderer(timeout: MermaidRendererTests.jobLimit)
         _ = await renderer.result(source: Self.fixture("c-classdef-css-escape").source, isDark: false)
         #expect(try await page("document.getElementById('escaped-marker') === null", in: renderer) == "true")
     }

@@ -159,6 +159,40 @@ struct SandboxedWebRendererTests {
         #expect(probe.messages == ["served"])
     }
 
+    /// The policy the Mermaid renderer uses stops a remote image and an
+    /// inline event handler by itself, whatever Mermaid's sanitizer lets
+    /// through. Without the policy the same page reaches the server and the
+    /// handler runs, so a quiet server and probe under the policy are the
+    /// policy's doing, and an `onerror` handler does fire in a web view that
+    /// is never in a window.
+    @Test(arguments: [true, false])
+    func policyBlocksRemoteImageAndInlineHandler(withPolicy: Bool) async throws {
+        let server = try await LoopbackHTTPServer.start()
+        defer { server.stop() }
+        let page = try Page(["index.html": """
+            <!DOCTYPE html><html><body>
+            <img src="\(server.url("/remote-image"))">
+            <img src="about:blank" onerror="window.webkit.messageHandlers.probe.postMessage('onerror')">
+            </body></html>
+            """])
+        let probe = ProbeMessages()
+        let renderer = SandboxedWebRenderer(
+            name: "test", files: page.files,
+            contentSecurityPolicy: withPolicy ? MermaidRenderer.contentSecurityPolicy : nil,
+            configure: { configuration in probe.install(configuration) }
+        )
+        _ = try await evaluate("return 'loaded'", in: renderer)
+        if withPolicy {
+            try await Task.sleep(nanoseconds: 500_000_000)
+            #expect(server.requests.isEmpty, "\(server.requests)")
+            #expect(probe.messages.isEmpty, "\(probe.messages)")
+        } else {
+            try await waitUntil { !server.requests.isEmpty && probe.messages.contains("onerror") }
+            #expect(!server.requests.isEmpty)
+            #expect(probe.messages.contains("onerror"))
+        }
+    }
+
     // MARK: - Navigation and windows
 
     @Test func navigationAwayFromRendererIsCancelled() async throws {
