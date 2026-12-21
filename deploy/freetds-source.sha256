@@ -1,7 +1,9 @@
 # SHA-256 of the FreeTDS source release published with every BerryDB release
 # (LGPL-2.1 6(a)/6(d)), one "<sha256>  <file>" line per version, as shasum
 # prints it. scripts/fetch-freetds-source.sh refuses a download that does not
-# match, and a Homebrew freetds formula that builds from a different digest.
+# match, and a Homebrew freetds formula that builds from a different digest;
+# scripts/build-native-libs.sh builds from the same tarball. FreeTDS publishes
+# no signature, only the .md5 file.
 # 1.6.5: computed from https://www.freetds.org/files/stable/freetds-1.6.5.tar.bz2,
 # equal to the checksum in Homebrew's freetds formula; the file's MD5 equals the
 # freetds-1.6.5.tar.bz2.md5 published next to it.

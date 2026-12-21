@@ -1,0 +1,10 @@
+# SHA-256 of the Zstandard source release that scripts/build-native-libs.sh
+# builds, one "<sha256>  <file>" line per version, as shasum prints it.
+# 1.6.0: computed from
+# https://github.com/meta/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz and
+# equal to the .sha256 file published next to it. Its .sig signature verifies
+# with key 4EF4AC63455FC9F4545D9B7DEF8FE99528B52FFD ("Zstandard Release
+# Signing Key <signing@zstd.net>"). That key was found only on
+# keyserver.ubuntu.com, not on a page of the project, so it is trusted on
+# first use.
+2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8  zstd-1.6.0.tar.gz

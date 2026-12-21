@@ -1,0 +1,9 @@
+# SHA-256 of the OpenSSL source release that scripts/build-native-libs.sh
+# builds, one "<sha256>  <file>" line per version, as shasum prints it.
+# 4.1.1: computed from
+# https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz,
+# the download https://openssl-library.org/source/ links; equal to the .sha256
+# file published next to it. Its .asc signature verifies with key
+# C46ED3F2CBEFDA1FDAADA44264ED7B1DCCE71CB2 ("OpenSSL <openssl@openssl.org>"),
+# taken from https://openssl-library.org/source/pubkeys.asc.
+cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62  openssl-4.1.1.tar.gz

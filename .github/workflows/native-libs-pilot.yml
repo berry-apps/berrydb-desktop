@@ -1,0 +1,104 @@
+name: Native Libraries Pilot
+
+# Builds OpenSSL, FreeTDS, LZ4 and Zstd from their pinned source releases with
+# scripts/build-native-libs.sh, on the image the release uses today and on the
+# newest image with Xcode 27, and checks the result against what the shipped
+# bundle links. Nothing built here is uploaded or shipped: the release still
+# embeds Homebrew's copies. The run shows whether those sources build with the
+# newer SDKs before the release moves off Homebrew and off macos-15, whose
+# image GitHub retires in November 2027
+# (https://github.com/actions/runner-images/issues/15456).
+#
+# It is a separate workflow, so a failure here does not fail ci.yml, and no
+# ruleset on main requires it. It runs on a push to any branch that changes
+# its inputs, which covers a pull request from a branch of this repository
+# without a second, identical run for the pull_request event.
+
+on:
+  push:
+    paths:
+      - ".github/workflows/native-libs-pilot.yml"
+      - "scripts/build-native-libs.sh"
+      - "scripts/test-build-native-libs.sh"
+      - "deploy/openssl-version.txt"
+      - "deploy/openssl-source.sha256"
+      - "deploy/freetds-version.txt"
+      - "deploy/freetds-source.sha256"
+      - "deploy/lz4-version.txt"
+      - "deploy/lz4-source.sha256"
+      - "deploy/zstd-version.txt"
+      - "deploy/zstd-source.sha256"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: "Build from source (${{ matrix.image }}, Xcode ${{ matrix.xcode_version }})"
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Xcode 26.3 is what release.yml selects for packaging on this image
+          # (the newest Xcode_26*), and SDK 26 is newer than the SDK the
+          # Homebrew bottles shipped today were built with.
+          - image: macos-15
+            xcode: /Applications/Xcode_26.3.app
+            xcode_version: "26.3"
+            xcode_build: 17C529
+          # Paths and builds as listed in
+          # https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md.
+          # Xcode_27.3.app is a symlink the image keeps to the 27.3 install;
+          # the build number tells a later 27.3 apart from 27C47.
+          - image: xcode-27
+            xcode: /Applications/Xcode_27.3.app
+            xcode_version: "27.3"
+            xcode_build: 27C47
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Script tests
+        # Argument and checksum handling, against a stub of curl.
+        run: scripts/test-build-native-libs.sh
+
+      - name: Select Xcode ${{ matrix.xcode_version }}
+        # Before any native build, so nothing compiles with the image's
+        # default Xcode.
+        env:
+          XCODE: ${{ matrix.xcode }}
+          XCODE_BUILD: ${{ matrix.xcode_build }}
+          XCODE_VERSION: ${{ matrix.xcode_version }}
+        run: |
+          set -eu
+          [ -d "$XCODE" ] || { echo "no $XCODE on this image; installed: $(ls -d /Applications/Xcode*.app | tr '\n' ' ')" >&2; exit 1; }
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+          ACTUAL="$(xcodebuild -version | awk '/^Xcode / { v = $2 } /^Build version/ { b = $3 } END { print v " " b }')"
+          [ "$ACTUAL" = "$XCODE_VERSION $XCODE_BUILD" ] \
+            || { echo "selected Xcode is $ACTUAL, expected $XCODE_VERSION $XCODE_BUILD" >&2; exit 1; }
+          sw_vers
+
+      - name: Build and check the libraries
+        env:
+          BERRYDB_NATIVE_LOG_DIR: ${{ runner.temp }}/native-logs
+        run: scripts/build-native-libs.sh "$RUNNER_TEMP/native-prefix"
+
+      - name: Keep the configure and build logs
+        # The configure logs show which compiler, SDK and OpenSSL each
+        # library was configured with.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-libs-logs-${{ matrix.image }}
+          path: ${{ runner.temp }}/native-logs
+          if-no-files-found: ignore
+          retention-days: 14
