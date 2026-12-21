@@ -12,6 +12,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 # shellcheck source=deploy/staple.sh
 . "$ROOT/deploy/staple.sh"
+# shellcheck source=deploy/dmg.sh
+. "$ROOT/deploy/dmg.sh"
 # shellcheck source=deploy/sign.sh
 . "$ROOT/deploy/sign.sh"
 
@@ -114,8 +116,7 @@ echo "▸ Building DMG…"
 rm -rf "$STAGING"; mkdir -p "$STAGING"
 cp -R "$APP" "$STAGING/"
 ln -s /Applications "$STAGING/Applications"   # drag target
-rm -f "$DMG"
-hdiutil create -volname "BerryDB" -srcfolder "$STAGING" -ov -format UDZO "$DMG" >/dev/null
+create_dmg "$STAGING" "$DMG"
 rm -rf "$STAGING"
 codesign --force --timestamp --sign "$SIGNING_IDENTITY" "$DMG"
 

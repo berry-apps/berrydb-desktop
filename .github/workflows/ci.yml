@@ -98,6 +98,10 @@ on:
       - "scripts/test-check-app-store-bundle.sh"
       - "deploy/sign.sh"
       - "deploy/test-sign.sh"
+      - "deploy/dmg.sh"
+      - "deploy/test-dmg.sh"
+      - "deploy/staple.sh"
+      - "deploy/test-staple.sh"
       - "deploy/app-store.sh"
       - "deploy/test-app-store.sh"
       - "scripts/stamp-helper-info-plist.sh"
@@ -172,6 +176,7 @@ jobs:
         # and the package pin check against a stub of swift.
         # The signing test signs its fixture ad hoc; the App Store test runs
         # deploy/app-store.sh against stubs of the build and Apple tools.
+        # The DMG and stapling helpers run against stubs of hdiutil and xcrun.
         # The Docker test runner and the release upload run against stubs
         # of docker, swift, S3 and the HTTPS downloads, with no server and no
         # credentials, and the delta builder against a stub of BinaryDelta.
@@ -187,6 +192,8 @@ jobs:
           scripts/test-check-minos.sh
           scripts/test-check-app-store-bundle.sh
           deploy/test-sign.sh
+          deploy/test-dmg.sh
+          deploy/test-staple.sh
           deploy/test-app-store.sh
           scripts/test-stamp-helper-info-plist.sh
           scripts/test-launch-smoke.sh
