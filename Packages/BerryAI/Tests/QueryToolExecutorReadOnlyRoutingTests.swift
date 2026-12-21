@@ -33,24 +33,6 @@ private final class RoutingGate: AIApprovalGate {
     }
 }
 
-/// A clock a test moves by hand, readable from any isolation.
-private final class TestClock: @unchecked Sendable {
-    private let lock = NSLock()
-    private var current = Date()
-
-    var now: Date {
-        lock.lock()
-        defer { lock.unlock() }
-        return current
-    }
-
-    func advance(by seconds: TimeInterval) {
-        lock.lock()
-        defer { lock.unlock() }
-        current = current.addingTimeInterval(seconds)
-    }
-}
-
 /// Records each statement and the path it took, and answers it with one
 /// row. Serves as a session's own connection and as its read-only one.
 private actor RecordingConnection: ReadOnlyExecuting {
