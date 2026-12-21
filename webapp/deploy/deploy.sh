@@ -17,6 +17,17 @@ NGINX_CONF_DST="${NGINX_CONF_DST:-/etc/nginx/sites-available/db.berryhub.app}"
 NGINX_CONF_LINK="${NGINX_CONF_LINK:-/etc/nginx/sites-enabled/db.berryhub.app}"
 SUDO_CMD="${SUDO_CMD:-sudo}"
 
+# --check runs every check below that comes before the first write (the
+# versions, the placeholders, the vendored files), then stops. The deploy
+# workflow runs it before its own nginx step, so a bad input stops the deploy
+# before nginx.conf is copied to where the next nginx reload reads it.
+CHECK_ONLY=false
+case "${1:-}" in
+    "") ;;
+    --check) CHECK_ONLY=true ;;
+    *) echo "usage: deploy.sh [--check]" >&2; exit 2 ;;
+esac
+
 echo "🫐 [BerryDB] Starting WebApp Deployment..."
 
 # ── 1. Resolve Version ────────────────────────────────────────────────────────
@@ -116,6 +127,11 @@ if [ -f "$ASSET_MANIFEST" ]; then
         printf '%s\n' "$MISSING_ASSETS"
         exit 1
     fi
+fi
+
+if [ "$CHECK_ONLY" = true ]; then
+    echo "✅ Checks passed; nothing written (--check)"
+    exit 0
 fi
 
 # ── 2. Update Version in HTML & Generate version.json ─────────────────────────

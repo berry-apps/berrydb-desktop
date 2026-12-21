@@ -216,5 +216,25 @@ check "an unknown placeholder leaves the page unchanged" "same" \
     "$(cmp -s "$SANDBOX/index.before" "$SANDBOX/root/webapp/index.html" && echo same || echo changed)"
 teardown
 
+# 14. --check, which the workflow runs before its nginx step, refuses what a
+#     deploy refuses and writes nothing either way.
+check_only() {
+    (cd "$SANDBOX/root/webapp/deploy" && DEPLOY_PATH="$SANDBOX/live" SUDO_CMD=true \
+        bash ./deploy.sh --check >/dev/null 2>&1)
+    echo "exit:$?"
+}
+setup
+check "--check refuses an App Store version with a leading v" "exit:1" \
+    "$(BERRYDB_VERSION=1.2.2 BERRYDB_APP_STORE_VERSION=v1.2.0 check_only)"
+check "--check refuses a deploy with no version" "exit:1" "$(check_only)"
+check "--check passes valid versions" "exit:0" \
+    "$(BERRYDB_VERSION=1.2.2 BERRYDB_APP_STORE_VERSION=1.2.0 check_only)"
+check "--check leaves every page unchanged" "" "$(changed_pages)"
+check "--check writes no version.json" "absent" \
+    "$([ -e "$SANDBOX/root/webapp/public/version.json" ] && echo present || echo absent)"
+check "--check publishes no slot" "absent" \
+    "$([ -e "$SANDBOX/live/current" ] && echo present || echo absent)"
+teardown
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "all $PASS passed"; else echo "$FAIL failed, $PASS passed"; exit 1; fi

@@ -103,6 +103,16 @@ jobs:
         # failure here leaves the live configuration as it was.
         run: bash webapp/deploy/test-third-party-assets.sh
 
+      - name: "Check the versions to publish"
+        # Every check deploy.sh makes before it writes, with nothing written.
+        # Here, before the nginx step: a mistyped app_store_version (such as
+        # "v1.2.0") or a missing version stops the deploy before nginx.conf
+        # is copied, not after.
+        env:
+          BERRYDB_VERSION: ${{ steps.version_step.outputs.version }}
+          BERRYDB_APP_STORE_VERSION: ${{ github.event.inputs.app_store_version }}
+        run: bash webapp/deploy/deploy.sh --check
+
       - name: "Deploy Nginx Configuration"
         run: |
           CONF_SRC="webapp/deploy/nginx.conf"
