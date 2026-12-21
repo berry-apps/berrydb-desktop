@@ -503,7 +503,7 @@ struct NIOSSHEngineTests {
         let ended = NIOLockedValueBox(0)
         transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
 
-        try await Task.sleep(for: .milliseconds(700))
+        try await waitUntil { server.cancelForwardRequests >= 2 }
         #expect(server.cancelForwardRequests >= 2)
         #expect(transport.isConnected)
         #expect(ended.withLockedValue { $0 } == 0)
@@ -779,15 +779,17 @@ struct NIOSSHJumpHostTests {
     /// so no wait for a thread of Swift's cooperative pool changes which
     /// fires first; a time taken here would include those waits, and the
     /// cooperative pool is starved for 40-55 s in the combined CI test
-    /// process, where 3.8 to 4.1 s were measured for this 200 ms timeout.
-    /// The login timeout is far beyond the refusal, so it cannot end the
-    /// attempt first.
+    /// process, where 3.8 to 4.1 s were measured for a 200 ms timeout.
+    /// The timeout is 2 s rather than 200 ms: with 200 ms, a run of the
+    /// tunnel suites timed out before the edge had recorded the open, as
+    /// an event loop paused for longer than that. The login timeout is far
+    /// beyond the refusal, so it cannot end the attempt first.
     @Test(arguments: [true, false])
     func aJumpHostThatNeverAnswersTheOpenTimesOut(nextIsAJumpHost: Bool) async throws {
         let edge = try await LoopbackSSHServer.start(unansweredRoutes: ["middle.internal:22": .seconds(5)])
         defer { Task { await edge.close() } }
         let knownHosts = makeIsolatedKnownHosts()
-        let engine = NIOSSHEngine(connectTimeout: .milliseconds(200), loginTimeout: .minutes(10))
+        let engine = NIOSSHEngine(connectTimeout: .seconds(2), loginTimeout: .minutes(10))
         let first = hop(port: edge.port, knownHosts: knownHosts)
         let middle = hop(host: "middle.internal", port: 22, knownHosts: knownHosts)
         let message = await connectionFailure {
@@ -800,6 +802,7 @@ struct NIOSSHJumpHostTests {
         }
         let label = nextIsAJumpHost ? "jump host 2" : "SSH host"
         #expect(message == "SSH, \(label) (middle.internal:22): connecting to middle.internal:22 timed out")
+        try await waitUntil { edge.requestedTargets == ["middle.internal:22"] }
         #expect(edge.requestedTargets == ["middle.internal:22"])
         try await waitUntil { edge.openConnections == 0 }
         #expect(edge.openConnections == 0)
