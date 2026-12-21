@@ -290,3 +290,76 @@ private struct ImportScriptFile {
         try? FileManager.default.removeItem(at: url)
     }
 }
+
+/// A direct import on production is approved once, as a script, by typing
+/// the database name. The tests pass their prompter to the import rather
+/// than installing it process-wide.
+@Suite("ImportSQLSheet production approval")
+struct ImportSQLSheetProductionApprovalTests {
+    private struct ScriptedPrompter: WritePrompter {
+        let typed: String?
+        let log: Log
+
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+            log.append(prompt.level)
+            return .approved(typed: typed)
+        }
+    }
+
+    private final class Log: @unchecked Sendable {
+        private let lock = NSLock()
+        private var levels: [DangerLevel] = []
+        var all: [DangerLevel] { lock.withLock { levels } }
+        func append(_ level: DangerLevel) { lock.withLock { levels.append(level) } }
+    }
+
+    private func productionSession() -> (Session, RecordedConnection) {
+        let connection = RecordedConnection(matching: .contains)
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: true,
+            config: ConnectionConfig(driver: .postgres, name: "Shop", database: "shop"),
+            connection: connection, capabilities: Capabilities(transactions: false), dialect: TestSQLDialect(),
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+        return (session, connection)
+    }
+
+    @MainActor
+    @Test func thousandStatementImportAsksOnceForTheDatabaseName() async throws {
+        let script = try ImportScriptFile((1...1_000).map { "INSERT INTO t VALUES (\($0));" }.joined(separator: "\n"))
+        defer { script.remove() }
+        let (session, connection) = productionSession()
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let log = Log()
+
+        let result = await ImportSQLSheet.importDirectly(
+            from: script.url, on: session, options: ImportSQLOptions(stopOnError: true),
+            presenter: ScriptedPrompter(typed: "shop", log: log), report: { _ in }
+        )
+
+        #expect(log.all.count == 1)
+        guard case .typedConfirm(let name, .scriptOnProduction) = log.all.first else {
+            Issue.record("expected a typed confirmation for the script, got \(String(describing: log.all.first))")
+            return
+        }
+        #expect(name == "shop")
+        #expect(result.executed == 1_000)
+        #expect(connection.statements.count == 1_000)
+    }
+
+    @MainActor
+    @Test func wrongDatabaseNameRunsNothing() async throws {
+        let script = try ImportScriptFile("INSERT INTO t VALUES (1);\nDROP TABLE t;")
+        defer { script.remove() }
+        let (session, connection) = productionSession()
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let result = await ImportSQLSheet.importDirectly(
+            from: script.url, on: session, options: ImportSQLOptions(stopOnError: true),
+            presenter: ScriptedPrompter(typed: "shop2", log: Log()), report: { _ in }
+        )
+
+        #expect(!result.succeeded)
+        #expect(connection.statements.isEmpty)
+    }
+}

@@ -151,6 +151,22 @@ public struct SQLServerDialect: SQLDialect {
         return s.utf8.allSatisfy { $0 < 0x80 } ? quoted : "N" + quoted
     }
 
+    /// `stringLiteral` already writes a quoted string, `N'…'` outside ASCII,
+    /// which `CREATE LOGIN ... WITH PASSWORD` takes.
+    public func plainQuotedString(_ s: String) -> String {
+        stringLiteral(s)
+    }
+
+    /// Three fraction digits: `datetime` holds no more, and a literal with
+    /// more fails to convert to it
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/datetime-transact-sql).
+    /// Rounded to the millisecond, the precision `datetime` itself rounds
+    /// from to its ticks of .000, .003 and .007 seconds, so a value read back
+    /// and written again lands on the same tick.
+    public func timestampLiteral(_ date: Date, hasTimezone: Bool) -> String {
+        stringLiteral(SQLTimestampText.utc(date, fractionDigits: 3))
+    }
+
     /// `SET SHOWPLAN_XML ON` is a session-state toggle applied BEFORE the
     /// statement, not a text prefix on the statement itself the way
     /// `EXPLAIN`/`EXPLAIN ANALYZE` are for Postgres/MySQL/SQLite — SQL
@@ -202,11 +218,11 @@ public struct SQLServerDialect: SQLDialect {
     }
 
     public func createUserSQL(username: String, password: String, host: String?) -> String? {
-        "CREATE LOGIN \(quoteIdentifier(username)) WITH PASSWORD = \(stringLiteral(password))"
+        "CREATE LOGIN \(quoteIdentifier(username)) WITH PASSWORD = \(plainQuotedString(password))"
     }
 
     public func alterUserPasswordSQL(username: String, password: String, host: String?) -> String? {
-        "ALTER LOGIN \(quoteIdentifier(username)) WITH PASSWORD = \(stringLiteral(password))"
+        "ALTER LOGIN \(quoteIdentifier(username)) WITH PASSWORD = \(plainQuotedString(password))"
     }
 
     public func dropUserSQL(username: String, host: String?) -> String? {

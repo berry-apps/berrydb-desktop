@@ -109,3 +109,85 @@ struct QueryServiceServerTransactionStateTests {
         #expect(!SessionStateTracker.shared.isTracking(sessionID: session.id))
     }
 }
+
+/// QueryService asks the gate for every statement an authorization does
+/// not cover. The production sessions here have no prompter of their own,
+/// so a statement that reaches the gate is refused: a refusal proves the
+/// gate was asked, a run proves it was not. Prompters other suites install
+/// treat these sessions as they would with no prompter at all.
+@Suite("QueryService authorization")
+struct QueryServiceAuthorizationTests {
+    private func productionSession(on connection: RecordedConnection) -> Session {
+        Session(
+            id: UUID(), profileID: nil, isProduction: true,
+            config: ConnectionConfig(driver: .postgres, name: "recorded", database: "appdb"),
+            connection: connection,
+            capabilities: Capabilities(), dialect: TestSQLDialect(),
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+    }
+
+    private func run(_ sql: String, on session: Session, autoLimit: Int? = nil, authorization: WriteAuthorization? = nil) async throws {
+        for try await _ in QueryService.execute(
+            sql, on: session, autoLimit: autoLimit, recordHistory: false, authorization: authorization
+        ) {}
+    }
+
+    @Test func statementOutsideAuthorizationStillPrompts() async throws {
+        let approved = "UPDATE t SET a = 1 WHERE id = 1"
+        let connection = RecordedConnection(replies: [.completes(approved)])
+        let session = productionSession(on: connection)
+        let authorization = try #require(await QueryService.authorize(
+            [approved], on: session, presenter: RecordingPrompter(.typeExpectedName)
+        ))
+
+        try await run(approved, on: session, authorization: authorization)
+        await #expect(throws: DriverError.self) {
+            try await run("DELETE FROM t WHERE id = 2", on: session, authorization: authorization)
+        }
+        // A second run of the approved statement was not part of the approval.
+        await #expect(throws: DriverError.self) {
+            try await run(approved, on: session, authorization: authorization)
+        }
+        #expect(connection.statements == [approved])
+    }
+
+    @Test func authorizedStatementSkipsPrompt() async throws {
+        let statements = ["DELETE FROM t WHERE id = 1", "DROP TABLE u"]
+        let connection = RecordedConnection(replies: statements.map { .completes($0) })
+        let session = productionSession(on: connection)
+        let prompter = RecordingPrompter(.typeExpectedName)
+        let authorization = try #require(await QueryService.authorize(statements, on: session, presenter: prompter))
+
+        for statement in statements {
+            try await run(statement, on: session, authorization: authorization)
+        }
+
+        #expect(prompter.prompts.count == 1)
+        #expect(connection.statements == statements)
+    }
+
+    @Test func coversComparesPreAutoLimitText() async throws {
+        let locking = "SELECT * FROM t FOR UPDATE"
+        let connection = RecordedConnection(replies: [.completes("SELECT * FROM t FOR UPDATE LIMIT 1000")])
+        let session = productionSession(on: connection)
+        let authorization = try #require(await QueryService.authorize(
+            [locking], on: session, presenter: RecordingPrompter(.typeExpectedName)
+        ))
+
+        try await run(locking, on: session, autoLimit: 1000, authorization: authorization)
+
+        #expect(connection.statements == ["SELECT * FROM t FOR UPDATE LIMIT 1000"])
+    }
+
+    @Test func deniedStatementNeverReachesTheConnection() async throws {
+        let connection = RecordedConnection(replies: [.completes("SELECT 1")])
+        let session = productionSession(on: connection)
+
+        await #expect(throws: DriverError.self) {
+            try await run("DELETE FROM t", on: session)
+        }
+        try await run("SELECT 1", on: session)
+        #expect(connection.statements == ["SELECT 1"])
+    }
+}

@@ -344,6 +344,9 @@ public final class TableTabState: @preconcurrency Identifiable {
         do {
             try await combinedChangeSet().apply(on: session)
             reload(session: session)
+        } catch DriverError.cancelled {
+            // Declined in the confirmation dialog: the staged edits stay, and
+            // there is no error to show.
         } catch {
             applyError = error.localizedDescription
         }

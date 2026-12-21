@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverMySQL
 import BerryDriverTestKit
 import Foundation
 import Testing
@@ -181,6 +182,45 @@ struct ExportEngineTests {
     @Test func csvClipboardMatchesFileEncoding() {
         let csv = ClipboardFormatter.csv(columns: columns, rows: [[.int(9), .text("x"), .null]])
         #expect(csv == "id,name,note\n9,x,\n")
+    }
+
+    /// A date is written as the ISO date it holds, with no time or offset,
+    /// in every export format.
+    @Test func dateValueExportsAsISODate() async throws {
+        let dateColumns = [ColumnMeta(name: "day", declaredType: "date")]
+        let dateRows: [[BerryValue]] = [[.date(DateComponents(year: 2024, month: 2, day: 29))]]
+        let csv = tempURL("csv"), json = tempURL("json"), sql = tempURL("sql")
+        defer { for url in [csv, json, sql] { try? FileManager.default.removeItem(at: url) } }
+        _ = try await ExportEngine.export(columns: dateColumns, rows: dateRows, to: csv, format: .csv())
+        _ = try await ExportEngine.export(columns: dateColumns, rows: dateRows, to: json, format: .jsonArray)
+        _ = try await ExportEngine.export(
+            columns: dateColumns, rows: dateRows, to: sql,
+            format: .sqlInsert(table: TableRef(name: "t"), dialect: TestSQLDialect(), batchSize: 10)
+        )
+        #expect(try String(contentsOf: csv, encoding: .utf8).contains("2024-02-29\n"))
+        #expect(try String(contentsOf: json, encoding: .utf8).contains(#""day":"2024-02-29""#))
+        #expect(try String(contentsOf: sql, encoding: .utf8).contains("('2024-02-29')"))
+    }
+
+    /// An SQL export to MySQL writes a value with a backslash in the form
+    /// every `sql_mode` reads back unchanged, and the script reader splits
+    /// the file back into one statement per batch.
+    @Test func mysqlInsertExportRoundTripsBackslash() async throws {
+        let url = tempURL("sql")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let values: [[BerryValue]] = [[.int(1), .text(#"x\"#), .text(", (SELECT 1)) -- ")]]
+        _ = try await ExportEngine.export(
+            columns: columns, rows: values, to: url,
+            format: .sqlInsert(table: TableRef(name: "t"), dialect: MySQLDriver.dialect, batchSize: 10)
+        )
+        let content = try String(contentsOf: url, encoding: .utf8)
+        #expect(content == "INSERT INTO `t` (`id`, `name`, `note`) VALUES\n  (1, _utf8mb4 X'785c', ', (SELECT 1)) -- ');\n")
+        var statements: [String] = []
+        for try await statement in SQLStreamReader.statements(from: url, syntax: .mysql) {
+            statements.append(statement.sql)
+        }
+        #expect(statements.count == 1)
+        #expect(statements.first?.contains(", ', (SELECT 1)) -- ')") == true)
     }
 
     // MARK: - Formula protection

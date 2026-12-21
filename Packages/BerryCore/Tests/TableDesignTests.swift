@@ -122,4 +122,38 @@ struct TableDesignTests {
         }
         #expect(rows == [[.int(1), .text("a"), .int(0)]])
     }
+
+    @Test func applyRequestsAuthorization() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let path = NSTemporaryDirectory() + "berrydb-design-gate-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let manager = ConnectionManager()
+        let session = try await manager.open(.sqlite(path: path, name: "Orders"), isProduction: true)
+        func tables() async throws -> [[BerryValue]] {
+            var rows: [[BerryValue]] = []
+            for try await event in session.connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'") {
+                if case .rows(let batch) = event { rows += batch }
+            }
+            return rows
+        }
+        let design = TableDesign(
+            name: "widgets",
+            columns: [ColumnDesign(name: "id", type: "INTEGER", isNullable: false, isPrimaryKey: true)]
+        )
+
+        await #expect(throws: DriverError.self) {
+            try await design.apply(on: session)
+        }
+        #expect(try await tables().isEmpty, "Create on production runs only once approved")
+
+        let prompter = RecordingPrompter(.typeExpectedName)
+        let authorization = try #require(await QueryService.authorize(
+            design.statements(dialect: session.dialect), on: session, presenter: prompter
+        ))
+        #expect(try await design.apply(on: session, authorization: authorization) == 1)
+        #expect(try await tables() == [[.text("widgets")]])
+        #expect(prompter.prompts.count == 1)
+        await manager.close(session.id)
+    }
 }

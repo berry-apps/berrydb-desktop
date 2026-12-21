@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverMySQL
 import BerryDriverSQLite
 import Foundation
 import Testing
@@ -116,5 +117,19 @@ struct CSVImportTests {
         // All-or-nothing: only the pre-existing row remains.
         let rows = try await exec("SELECT id FROM t ORDER BY id", on: session)
         #expect(rows == [[.int(2)]])
+    }
+
+    /// A field ending in `\` must not swallow the closing quote of its
+    /// literal under MySQL's default `sql_mode`, where the next field would
+    /// then be read as SQL.
+    @Test func mysqlBatchWithTrailingBackslash() {
+        let sql = CSVImporter.insertSQL(
+            [CSVParser.Record(line: 2, fields: [#"x\"#, ", (SELECT CURRENT_USER())) -- "])],
+            into: TableRef(name: "t"),
+            mapping: [.init(csvIndex: 0, tableColumn: "a"), .init(csvIndex: 1, tableColumn: "b")],
+            treatEmptyAsNull: true,
+            dialect: MySQLDriver.dialect
+        )
+        #expect(sql == "INSERT INTO `t` (`a`, `b`) VALUES\n  (_utf8mb4 X'785c', ', (SELECT CURRENT_USER())) -- ')")
     }
 }
