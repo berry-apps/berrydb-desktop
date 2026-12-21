@@ -53,8 +53,8 @@ final class MySQLCancelBox: @unchecked Sendable {
         lock.withLock { running === owner }
     }
 
-    /// How many cancels went out to a second connection, so a test without
-    /// a server can tell whether one was sent.
+    /// How many cancels were started, counted before the second connection
+    /// is opened, so a test without a server can tell whether one was.
     var cancelsSent: Int { lock.withLock { _cancelsSent } }
 
     func countCancel() { lock.withLock { _cancelsSent += 1 } }
@@ -703,9 +703,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
     /// (https://dev.mysql.com/doc/refman/8.4/en/kill.html,
     /// https://mariadb.com/kb/en/kill/). Opening the second connection takes
     /// several round trips, and in that time the statement can end and the
-    /// next one start. So the KILL goes out only when, after that connect,
-    /// the server lists a statement as running on the connection and this
-    /// connection still records the same statement as its own. The text the
+    /// next one start. So after that connect the KILL goes out only when
+    /// the server does not list the connection as idle and this connection
+    /// still records the same statement as its own. The text the
     /// server lists is not compared with the statement sent: for a CALL it
     /// is the innermost statement the procedure runs
     /// (https://dev.mysql.com/doc/refman/8.4/en/show-processlist.html), so
@@ -723,7 +723,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
         }
     }
 
-    /// Whether the server lists a statement as running on `connectionID`;
+    /// False only when the server lists `connectionID` as running nothing;
     /// true when the list cannot be read.
     private static func runsAStatement(_ connectionID: UInt64, on companion: MySQLConnection) async -> Bool {
         do {
@@ -734,12 +734,13 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
         }
     }
 
-    /// `row` is the connection's row of the process list, nil when the
-    /// server lists no such connection; its INFO is NULL while the
-    /// connection runs nothing.
+    /// `row` is the connection's row of the process list; its INFO is NULL
+    /// while the connection runs nothing. A missing row does not stop the
+    /// KILL: on the server itself a KILL for a connection that is gone only
+    /// fails, and behind a proxy the ID the driver read may not be listed
+    /// while the statement runs.
     static func runsAStatement(listed row: [BerryValue]?) -> Bool {
-        guard let info = row?.first else { return false }
-        return info != .null
+        row?.first != .null
     }
 
     /// The running statement's first characters for `connectionID`, as

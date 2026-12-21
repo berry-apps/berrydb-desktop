@@ -8,8 +8,8 @@ import Testing
 /// Runs without a server. `MySQLLoginStubServer` accepts the login and
 /// closes the connection at its first command, so a statement is held
 /// just before it would be sent, which is where the driver counts it as
-/// running, and a cancel is counted when it goes out to a second
-/// connection. `KILL QUERY` ends whatever the connection runs when it
+/// running, and a cancel is counted when it is started, before the second
+/// connection is opened. `KILL QUERY` ends whatever the connection runs when it
 /// arrives (https://dev.mysql.com/doc/refman/8.4/en/kill.html), so a cancel
 /// sent for a statement that waits for the connection's turn would end the
 /// statement ahead of it.
@@ -203,10 +203,10 @@ struct MySQLCancelRecheckTests {
         #expect(box.cancelTarget(of: first) == nil)
     }
 
-    @Test func nothingIsListedForAConnectionThatIsGoneOrIdle() {
-        #expect(!MySQLDriverConnection.runsAStatement(listed: nil))
+    @Test func onlyAConnectionListedAsIdleStopsTheKill() {
         #expect(!MySQLDriverConnection.runsAStatement(listed: [.null]))
         #expect(MySQLDriverConnection.runsAStatement(listed: [.text("S")]))
+        #expect(MySQLDriverConnection.runsAStatement(listed: nil))
     }
 }
 
