@@ -18,6 +18,10 @@
 #       named after one of those variables ran, which is what a wrong filter
 #       or a suite that only reads another variable looks like.
 #
+# A full run also needs the pg_restore the app ships, which the suite
+# "pg_restore of lz4 and zstd archives" runs: the build of
+# scripts/build-pg-tools.sh, or a copy named by BERRYDB_TEST_PG_RESTORE.
+#
 # The run takes several GB of memory and the fixed host ports of the compose
 # files, so only one may run on a machine at a time; the project name is
 # fixed for the same reason, and a run first removes what a killed run left.
@@ -120,6 +124,7 @@ MySQL login with a password longer than the nonce
 MySQL read-only connection
 MySQL rows read by position
 MySQL statements bounded one by one
+pg_restore of lz4 and zstd archives
 Plan harvester on SQL Server
 Postgres aborted transaction reproduction
 Postgres bulk introspection

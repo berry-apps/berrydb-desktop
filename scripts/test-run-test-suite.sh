@@ -12,10 +12,11 @@ pass() { echo "ok   - $1"; }
 fail() { echo "FAIL - $1"; echo "       $2"; FAILURES=$((FAILURES + 1)); }
 
 # A stand-in for swift: `swift test --skip ...` acts as $1 says, `swift test
-# --filter ...` passes.
+# --filter ...` passes. Each call's arguments go to swift.calls.
 stand_in() {
     cat > "$TMP/swift" <<STUB
 #!/bin/bash
+echo "\$*" >> "$TMP/swift.calls"
 if [ "\$2" = "--filter" ]; then echo "stdio suite"; exit 0; fi
 case "$1" in
     pass) echo "main suite"; exit 0 ;;
@@ -34,10 +35,11 @@ STUB
 
 # Runs the script with the watchdog cut to seconds, and gives up on it
 # after 60 s, so a regression fails here instead of hanging the CI job.
+# Arguments after the first go to the script after the log file.
 run() {
-    rm -f "$TMP/sleeper"
+    rm -f "$TMP/sleeper" "$TMP/swift.calls"
     (cd "$TMP" && SWIFT="$TMP/swift" TEST_WATCHDOG_QUIET_SECONDS=2 TEST_WATCHDOG_POLL_SECONDS=1 \
-        TEST_WATCHDOG_CRASH_REPORTS="$TMP/reports" TEST_WATCHDOG_LOG="$TMP/log" exec "$SCRIPT" "$TMP/test-output.log" > "$TMP/stdout" 2>&1) &
+        TEST_WATCHDOG_CRASH_REPORTS="$TMP/reports" TEST_WATCHDOG_LOG="$TMP/log" exec "$SCRIPT" "$TMP/test-output.log" "$@" > "$TMP/stdout" 2>&1) &
     local script=$! waited=0
     while kill -0 "$script" 2> /dev/null && [ "$waited" -lt 60 ]; do sleep 1; waited=$((waited + 1)); done
     if kill -0 "$script" 2> /dev/null; then
@@ -74,6 +76,17 @@ if [ "$status" -eq 0 ] && grep -q "main suite" "$TMP/test-output.log" && grep -q
     pass "both suites passing exits 0 and logs both"
 else
     fail "both suites passing exits 0 and logs both" "status $status, log: $(cat "$TMP/test-output.log")"
+fi
+
+# A release run: both swift test calls build and run the same configuration,
+# or the second would build the whole package again in debug.
+stand_in pass
+run -c release -Xswiftc -enable-testing; status=$?
+if [ "$status" -eq 0 ] && grep -qxF -- "test --skip BerryMCPStdioTests -c release -Xswiftc -enable-testing" "$TMP/swift.calls" \
+    && grep -qxF -- "test --filter BerryMCPStdioTests -c release -Xswiftc -enable-testing" "$TMP/swift.calls"; then
+    pass "options after the log file reach both swift test calls"
+else
+    fail "options after the log file reach both swift test calls" "status $status, calls: $(cat "$TMP/swift.calls" 2> /dev/null)"
 fi
 
 stand_in fail

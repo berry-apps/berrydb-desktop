@@ -35,10 +35,15 @@
 #   last line cut off was killed by a signal, and memorystatus (jetsam)
 #   logs each process it kills for memory.
 #
-# Usage: scripts/run-test-suite.sh [log file]   (default test-output.log)
+# Usage: scripts/run-test-suite.sh [log file [swift test options...]]
+#   The log file defaults to test-output.log. The options go to both
+#   swift test calls, so a run with `-c release -Xswiftc -enable-testing`
+#   builds and tests one configuration instead of building the package again
+#   in debug for the second process.
 set -u
 
 log="${1:-test-output.log}"
+[ "$#" -gt 0 ] && shift
 quiet_limit="${TEST_WATCHDOG_QUIET_SECONDS:-180}"
 poll="${TEST_WATCHDOG_POLL_SECONDS:-20}"
 swift="${SWIFT:-swift}"
@@ -53,9 +58,9 @@ started_at=$(date +%s)
 : > "$log"
 (
     set +e
-    "$swift" test --skip BerryMCPStdioTests 2>&1 | tee "$log"
+    "$swift" test --skip BerryMCPStdioTests "$@" 2>&1 | tee "$log"
     main=${PIPESTATUS[0]}
-    "$swift" test --filter BerryMCPStdioTests 2>&1 | tee -a "$log"
+    "$swift" test --filter BerryMCPStdioTests "$@" 2>&1 | tee -a "$log"
     stdio=${PIPESTATUS[0]}
     if [ "$main" -ne 0 ]; then echo "$main"; else echo "$stdio"; fi > "$status_file"
 ) &
