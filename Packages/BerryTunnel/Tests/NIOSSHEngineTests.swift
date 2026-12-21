@@ -1039,17 +1039,18 @@ struct NIOSSHJumpHostTests {
     ///
     /// The servers run on an event loop of their own. On the shared loops,
     /// a 3-vCPU CI runner reported `NIOSSHError.tcpShutdown` for jump host
-    /// 2 or for the last server: the stand-in target of another test held
-    /// a loop for seconds while it built its payload, a server of this
-    /// chain on that loop answered no keepalive meanwhile, and the hop
-    /// before ended while the next one signed in over it. Holding the
-    /// edge's loop for 2.3 s against a budget of one second gives the same
-    /// errors. A client loop held up costs at most one missed keepalive:
-    /// `KeepAliveHandler` schedules its next check only when a check has
-    /// run, so the check that falls due during the hold runs once, and the
-    /// loop reads the reply before the next one. Holding every shared loop
-    /// twice for 2.3 s, during and after the sign-in, against a budget of
-    /// one second, left the route up.
+    /// 2 or for the last server. The likely cause, measured locally but not
+    /// on the runner: the stand-in target of another test held a loop for
+    /// seconds while it built its payload, a server of this chain on that
+    /// loop answered no keepalive meanwhile, and the hop before ended while
+    /// the next one signed in over it. Holding the edge's loop for 2.3 s
+    /// against a budget of one second gives the same errors. A client loop
+    /// held up costs at most one missed keepalive: `KeepAliveHandler`
+    /// schedules its next check only when a check has run, so the check
+    /// that falls due during the hold runs once, and the loop reads the
+    /// reply before the next one. Holding every shared loop twice for
+    /// 2.3 s, during and after the sign-in, against a budget of one second,
+    /// left the route up.
     @Test func aSilentJumpHostEndsTheTunnelThroughItsKeepalives() async throws {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let chain = try await Chain.start(group: group)
