@@ -1,6 +1,17 @@
 #!/bin/bash
 # Runs the Swift test suite as CI and the release workflow do, and turns a
-# hang into a failure that names its cause.
+# hang or a crash into a failure that names its cause.
+#
+# Swift Testing runs tests in parallel in one process, so when that process
+# dies on a signal, swift test prints only "Exited with unexpected signal
+# code N" and the log does not say which test was running. When a swift
+# test call fails, the script prints a summary of each crash report written
+# since the run started, with the faulting thread's frames. When the call's
+# output has that signal line for a fault of the process itself, it first
+# waits up to TEST_CRASH_REPORT_WAIT_SECONDS (default 90) for ReportCrash to
+# write the report: on the macos-15 runner a report was written 31 s after
+# the test process died. With TEST_CRASH_REPORTS_COPY set to a directory,
+# the reports are also copied there, for the workflow to upload whole.
 #
 # BerryMCPStdioTests runs in a second process. Its relay answers the helper
 # subprocess from a task on the test process's cooperative pool, and the
@@ -35,28 +46,137 @@
 #   last line cut off was killed by a signal, and memorystatus (jetsam)
 #   logs each process it kills for memory.
 #
-# Usage: scripts/run-test-suite.sh [log file]   (default test-output.log)
+# Usage: scripts/run-test-suite.sh [log file [swift test options...]]
+#   The log file defaults to test-output.log. The options go to both
+#   swift test calls, so a run with `-c release -Xswiftc -enable-testing`
+#   builds and tests one configuration instead of building the package again
+#   in debug for the second process.
 set -u
 
 log="${1:-test-output.log}"
+[ "$#" -gt 0 ] && shift
 quiet_limit="${TEST_WATCHDOG_QUIET_SECONDS:-180}"
 poll="${TEST_WATCHDOG_POLL_SECONDS:-20}"
 swift="${SWIFT:-swift}"
 reports="${TEST_WATCHDOG_CRASH_REPORTS:-$HOME/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports}"
 log_command="${TEST_WATCHDOG_LOG:-log}"
+crash_report_wait="${TEST_CRASH_REPORT_WAIT_SECONDS:-90}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 status_file="$work/status"
-touch "$work/started"
+touch "$work/started" "$work/reported"
 started_at=$(date +%s)
+
+# The process, exception and faulting thread of a .ips crash report, or
+# the killed processes of a jetsam report.
+summarize_crash() {
+    python3 -I - "$1" << 'EOF'
+import json, sys
+text = open(sys.argv[1], errors="replace").read()
+header, _, body = text.partition("\n")
+try:
+    report = json.loads(body)
+except ValueError:
+    print(text[:4000])
+    sys.exit(0)
+if "processes" in report:
+    print("jetsam report, largest process:", report.get("largestProcess", "?"))
+    for process in report["processes"]:
+        if process.get("reason"):
+            print("  killed:", process.get("name", "?"), "pid", process.get("pid", "?"),
+                  "reason", process["reason"], "resident pages", process.get("rpages", "?"))
+    sys.exit(0)
+exception = report.get("exception", {})
+print("process:", report.get("procPath", "?"), "exception:", exception.get("type"), exception.get("signal"),
+      exception.get("subtype", ""))
+for key in ("asi", "termination", "vmRegionInfo"):
+    if report.get(key):
+        print(key + ":", json.dumps(report[key])[:600])
+images = report.get("usedImages", [])
+threads = report.get("threads", [])
+index = report.get("faultingThread", 0)
+if index < len(threads):
+    thread = threads[index]
+    print("faulting thread", index, thread.get("queue", ""), thread.get("name", ""))
+    frames = thread.get("frames", [])
+    # A stack overflow repeats one function far down the stack; the frames
+    # that name the test are at the bottom.
+    if len(frames) > 45:
+        frames = frames[:30] + [{"symbol": "... %d frames ..." % (len(frames) - 45)}] + frames[-15:]
+    for frame in frames:
+        image = images[frame["imageIndex"]].get("name", "?") if "imageIndex" in frame and frame["imageIndex"] < len(images) else "?"
+        print("  ", image, frame.get("symbol", "?"), frame.get("sourceFile", ""), frame.get("sourceLine", ""))
+EOF
+}
+
+# Seconds to wait for a crash report after a failed swift test call whose
+# output starts at line $1 of the log. Apple's list of crash report
+# exception types
+# (https://developer.apple.com/documentation/xcode/understanding-the-exception-types-in-a-crash-report)
+# names SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGSEGV and SIGSYS, and
+# EXC_ARITHMETIC, which a process receives as SIGFPE, for a fault of the
+# process itself. SIGKILL, SIGTERM and SIGQUIT, also on that list, come from
+# another process when a test run dies on them, and SIGPIPE is not on it: a
+# CI test process that died on SIGPIPE left no report. An ordinary test failure or build error has no signal
+# line and writes no report either, so the wait would only delay the log.
+report_wait() {
+    local signal
+    signal=$(tail -n +"$1" "$log" | sed -n 's/.*Exited with unexpected signal code \([0-9][0-9]*\).*/\1/p' | tail -n 1)
+    case "$signal" in
+        4 | 5 | 6 | 8 | 10 | 11 | 12) touch "$work/signalled"; echo "$crash_report_wait" ;;
+        *) echo 0 ;;
+    esac
+}
+
+# Prints a summary of each crash or jetsam report written since the run
+# started that has not been printed yet, and copies it to
+# TEST_CRASH_REPORTS_COPY when that names a directory, for the workflow to
+# upload. ReportCrash writes a report after the process has died, so with
+# $1 seconds given this waits up to that long for the first one, with the
+# watchdog paused: the wait writes no test output.
+print_crash_reports() {
+    local wait="${1:-0}" found report
+    touch "$work/collecting"
+    while :; do
+        # shellcheck disable=SC2086
+        found=$(find $reports -newer "$work/started" -name '*.ips' 2> /dev/null | sort)
+        found=$(echo "$found" | grep -vxF -f "$work/reported" | grep . || true)
+        [ -n "$found" ] || [ "$wait" -le 0 ] && break
+        sleep 1
+        wait=$((wait - 1))
+    done
+    # A report found while waiting may still be being written.
+    [ -n "$found" ] && [ "${1:-0}" -gt 0 ] && sleep 2
+    for report in $found; do
+        echo "$report" >> "$work/reported"
+        echo "== crash report $report"
+        summarize_crash "$report"
+        if [ -n "${TEST_CRASH_REPORTS_COPY:-}" ]; then
+            mkdir -p "$TEST_CRASH_REPORTS_COPY" && cp "$report" "$TEST_CRASH_REPORTS_COPY/"
+        fi
+    done
+    rm -f "$work/collecting"
+}
 
 : > "$log"
 (
     set +e
-    "$swift" test --skip BerryMCPStdioTests 2>&1 | tee "$log"
+    "$swift" test --skip BerryMCPStdioTests "$@" 2>&1 | tee "$log"
     main=${PIPESTATUS[0]}
-    "$swift" test --filter BerryMCPStdioTests 2>&1 | tee -a "$log"
+    [ "$main" -eq 0 ] || print_crash_reports "$(report_wait 1)"
+    from=$(($(wc -l < "$log") + 1))
+    "$swift" test --filter BerryMCPStdioTests "$@" 2>&1 | tee -a "$log"
     stdio=${PIPESTATUS[0]}
+    [ "$stdio" -eq 0 ] || print_crash_reports "$(report_wait "$from")"
+    # The second call gave ReportCrash more time for a report of the first.
+    if [ "$main" -ne 0 ] || [ "$stdio" -ne 0 ]; then
+        print_crash_reports 0
+        if [ -f "$work/signalled" ] && [ ! -s "$work/reported" ]; then
+            echo "== no crash report written during the run; the report directories hold:"
+            # shellcheck disable=SC2086
+            ls -lt $reports 2>&1 | head -n 20
+        fi
+    fi
     if [ "$main" -ne 0 ]; then echo "$main"; else echo "$stdio"; fi > "$status_file"
 ) &
 runner=$!
@@ -100,49 +220,13 @@ pipe_holders() {
         $5 == "PIPE" && ($6 in end) { print $2 }' | sort -u
 }
 
-# The process, exception and faulting thread of a .ips crash report, or
-# the killed processes of a jetsam report.
-summarize_crash() {
-    python3 -I - "$1" << 'EOF'
-import json, sys
-text = open(sys.argv[1], errors="replace").read()
-header, _, body = text.partition("\n")
-try:
-    report = json.loads(body)
-except ValueError:
-    print(text[:4000])
-    sys.exit(0)
-if "processes" in report:
-    print("jetsam report, largest process:", report.get("largestProcess", "?"))
-    for process in report["processes"]:
-        if process.get("reason"):
-            print("  killed:", process.get("name", "?"), "pid", process.get("pid", "?"),
-                  "reason", process["reason"], "resident pages", process.get("rpages", "?"))
-    sys.exit(0)
-exception = report.get("exception", {})
-print("process:", report.get("procPath", "?"), "exception:", exception.get("type"), exception.get("signal"))
-for key in ("asi", "termination"):
-    if report.get(key):
-        print(key + ":", json.dumps(report[key])[:600])
-images = report.get("usedImages", [])
-threads = report.get("threads", [])
-index = report.get("faultingThread", 0)
-if index < len(threads):
-    thread = threads[index]
-    print("faulting thread", index, thread.get("queue", ""), thread.get("name", ""))
-    for frame in thread.get("frames", [])[:40]:
-        image = images[frame["imageIndex"]].get("name", "?") if "imageIndex" in frame and frame["imageIndex"] < len(images) else "?"
-        print("  ", image, frame.get("symbol", "?"), frame.get("sourceFile", ""), frame.get("sourceLine", ""))
-EOF
-}
-
 last=-1
 quiet=0
 while [ ! -f "$status_file" ]; do
     sleep "$poll"
     [ -f "$status_file" ] && break
     lines=$(wc -l < "$log")
-    if [ "$lines" = "$last" ]; then quiet=$((quiet + poll)); else quiet=0; fi
+    if [ "$lines" = "$last" ] && [ ! -f "$work/collecting" ]; then quiet=$((quiet + poll)); else quiet=0; fi
     last=$lines
     if [ "$quiet" -ge "$quiet_limit" ]; then
         echo "::error::No test output for $quiet_limit seconds; sampling every test process."
@@ -158,11 +242,7 @@ while [ ! -f "$status_file" ]; do
             echo "== sample of process $pid"
             sample "$pid" 5 -file "sample-$pid.txt" > /dev/null 2>&1 && cat "sample-$pid.txt"
         done
-        # shellcheck disable=SC2086
-        for report in $(find $reports -newer "$work/started" -name '*.ips' 2> /dev/null); do
-            echo "== crash report $report"
-            summarize_crash "$report"
-        done
+        print_crash_reports 0
         # log show can take minutes on a busy runner, so it is given two.
         echo "== kernel log of killed processes since the run started"
         perl -e 'alarm shift; exec @ARGV' 120 "$log_command" show --style compact \

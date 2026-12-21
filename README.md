@@ -56,7 +56,7 @@ Connect to SQL, NoSQL, Key-Value, and Vector databases all in a unified native w
   - **PostgreSQL**: Native wire protocol (`PostgresNIO`), query cancellation via `pg_cancel_backend`, SSL/TLS.
   - **MySQL & MariaDB**: Native driver (`MySQLNIO`), `caching_sha2_password` (with TLS on) and `mysql_native_password`, SSL/TLS, `KILL QUERY`.
   - **SQLite**: Direct embedded driver via `libsqlite3`, opens WAL-mode databases.
-  - **Microsoft SQL Server**: TDS protocol via dynamically linked FreeTDS (`libsybdb`).
+  - **Microsoft SQL Server**: TDS protocol via dynamically linked FreeTDS (`libsybdb`). Requires SQL Server 2012 or later; BerryDB refuses to connect to SQL Server 2008 R2 and older.
 - **In-Memory & Key-Value**:
   - **Redis & Valkey**: Valkey-Swift driver, key browser, TTL inspection, and viewers for Strings, Hashes, Lists, Sets, Sorted Sets, and Streams.
 - **Document & Cloud NoSQL**:
