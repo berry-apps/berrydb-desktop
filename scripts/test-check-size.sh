@@ -9,11 +9,13 @@
 # that matters most is a berrydb-mcp that still loads libsybdb from Homebrew:
 # it runs on the build machine and on no user's Mac, so only a guard on the
 # packaged bundle catches it. The later cases cover the checks every Mach-O
-# in the bundle is held to: where its libraries load from, no weak import in
+# in the bundle is held to, which check-size.sh runs through
+# check-bundle-linkage.sh: where its libraries load from, no weak import in
 # code built from C sources, and the exact file list of Contents/Frameworks.
 set -eu
 
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/check-size.sh"
+LINKAGE="$(cd "$(dirname "$0")" && pwd)/check-bundle-linkage.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FAILURES=0
@@ -92,24 +94,30 @@ build_release_dylib "$TMP/libs/liblz4.1.dylib" 1.11.1
 build_release_dylib "$TMP/libs/libzstd.1.dylib" 1.6.0
 
 # Sparkle.framework as the Developer ID build embeds it. Sparkle ships
-# universal (arm64 and x86_64) binaries, and the real one weak-imports two
-# libSystem symbols (nm -m on Sparkle 2.x in a 1.2.2 release bundle), so the
-# stand-in does both.
+# universal (arm64 and x86_64) binaries, and each of its binaries
+# weak-imports libSystem symbols (nm -m on Sparkle 2.11.0), so the stand-in
+# does both.
 SPARKLE_BIN=Sparkle.framework/Versions/B/Sparkle
 mkdir -p "$TMP/libs/Sparkle.framework/Versions/B"
 printf 'extern int getpid(void) __attribute__((weak_import));\nextern int getppid(void);\nint sparkle_fixture(void) { return (getpid ? getpid() : 0) + getppid(); }\n' > "$TMP/sparkle.c"
 clang -arch arm64 -arch x86_64 -dynamiclib -mmacosx-version-min="$MINOS" \
     -install_name "@rpath/$SPARKLE_BIN" -o "$TMP/libs/$SPARKLE_BIN" "$TMP/sparkle.c"
 
+# The Swift toolchain writes the absolute path of its own runtime directory
+# into the executables it links, after /usr/lib/swift. The fixture's Swift
+# executables carry the same pair, so every case shows that their rpaths
+# stay exempt.
+SWIFT_RPATHS="-Wl,-rpath,/usr/lib/swift -Wl,-rpath,$TMP/toolchain/usr/lib/swift/macosx"
+
 # A fixture repository root holding dist/BerryDB.app as make_app.sh lays it
 # out for the App Store variant: the main binary linking the embedded
 # libsybdb through its rpath, helpers linking only system libraries, the six
 # dylibs Contents/Frameworks holds, the LGPL texts check-size.sh requires
 # whenever libsybdb is linked, and the OpenSSL, LZ4 and Zstd pins the
-# embedded copies match. Prints the root.
-make_repo() {
-    root="$TMP/repo"
-    rm -rf "$root"
+# embedded copies match. Built once into $1; make_repo copies it per case.
+# shellcheck disable=SC2086 # SWIFT_RPATHS is a list of clang arguments.
+build_template() {
+    root="$1"
     app="$root/dist/BerryDB.app/Contents"
     mkdir -p "$app/MacOS" "$app/Helpers" "$app/Frameworks" "$app/Resources" "$root/deploy"
     cp "$TMP/libs/embedded-libsybdb.5.dylib" "$app/Frameworks/libsybdb.5.dylib"
@@ -120,9 +128,9 @@ make_repo() {
     echo 1.11.1 > "$root/deploy/lz4-version.txt"
     echo 1.6.0 > "$root/deploy/zstd-version.txt"
     build_exe "$app/MacOS/BerryDB" "$app/Frameworks/libsybdb.5.dylib" \
-        -Wl,-rpath,@loader_path/../Frameworks
-    build_exe "$app/Helpers/berrydb-mcp"
-    build_exe "$app/Helpers/berrydb-ssh-supervisor"
+        -Wl,-rpath,@loader_path/../Frameworks $SWIFT_RPATHS
+    build_exe "$app/Helpers/berrydb-mcp" $SWIFT_RPATHS
+    build_exe "$app/Helpers/berrydb-ssh-supervisor" $SWIFT_RPATHS
     build_dylib "$app/Frameworks/libpq.5.dylib" "@rpath/libpq.5.dylib"
     for tool in psql pg_restore; do
         build_exe "$app/Helpers/$tool" "$app/Frameworks/libpq.5.dylib" \
@@ -130,18 +138,34 @@ make_repo() {
     done
     : > "$app/Resources/LGPL-2.1.txt"
     : > "$app/Resources/NOTICE-FreeTDS.txt"
-    echo "$root"
 }
 
-# make_repo plus Sparkle.framework, linked by the main binary: the Developer
-# ID variant. Prints the root.
-make_sparkle_repo() {
-    root="$(make_repo)"
-    app="$root/dist/BerryDB.app/Contents"
+# The template plus Sparkle.framework, linked by the main binary: the
+# Developer ID variant.
+# shellcheck disable=SC2086 # SWIFT_RPATHS is a list of clang arguments.
+build_sparkle_template() {
+    cp -R "$TMP/template" "$1"
+    app="$1/dist/BerryDB.app/Contents"
     cp -R "$TMP/libs/Sparkle.framework" "$app/Frameworks/Sparkle.framework"
     build_exe "$app/MacOS/BerryDB" "$app/Frameworks/libsybdb.5.dylib" "$app/Frameworks/$SPARKLE_BIN" \
-        -Wl,-rpath,@loader_path/../Frameworks
-    echo "$root"
+        -Wl,-rpath,@loader_path/../Frameworks $SWIFT_RPATHS
+}
+
+build_template "$TMP/template"
+build_sparkle_template "$TMP/sparkle-template"
+
+# A fresh copy of the App Store fixture. Prints the root.
+make_repo() {
+    rm -rf "$TMP/repo"
+    cp -R "$TMP/template" "$TMP/repo"
+    echo "$TMP/repo"
+}
+
+# A fresh copy of the Developer ID fixture. Prints the root.
+make_sparkle_repo() {
+    rm -rf "$TMP/repo"
+    cp -R "$TMP/sparkle-template" "$TMP/repo"
+    echo "$TMP/repo"
 }
 
 # Runs the real check-size.sh against the fixture in $1; sets OUT and CODE.
@@ -156,7 +180,7 @@ echo "testing $SCRIPT"
 
 # 1. The bundle make_app.sh produces passes. Every failing case below changes
 #    one thing about this fixture, so this case is what makes their failures
-#    mean something.
+#    mean something. Its Swift executables carry absolute rpaths, which pass.
 ROOT="$(make_repo)"
 run_check "$ROOT"
 [ "$CODE" -eq 0 ] \
@@ -553,6 +577,125 @@ rm -rf "$ROOT/dist/BerryDB.app/Contents/Frameworks/Sparkle.framework"
 run_check "$ROOT"
 expect_gate "fails when the main binary links Sparkle and Sparkle.framework is missing" \
     "missing from Contents/Frameworks: Sparkle.framework"
+
+# 18. A dylib's own install name is held to the same paths: an embedded
+#     libsybdb that kept its Homebrew install name fails, as does a top-level
+#     dylib named for another file.
+ROOT="$(make_repo)"
+cp "$TMP/libs/homebrew-libsybdb.5.dylib" "$ROOT/dist/BerryDB.app/Contents/Frameworks/libsybdb.5.dylib"
+run_check "$ROOT"
+expect_gate "fails when an embedded dylib keeps a Homebrew install name" \
+    "Contents/Frameworks/libsybdb.5.dylib has install name $HOMEBREW_SYBDB"
+
+ROOT="$(make_repo)"
+build_dylib "$ROOT/dist/BerryDB.app/Contents/Frameworks/libpq.5.dylib" "@rpath/libother.dylib"
+run_check "$ROOT"
+expect_gate "fails when an embedded dylib's install name names another file" \
+    "Contents/Frameworks/libpq.5.dylib has install name @rpath/libother.dylib, not @rpath/libpq.5.dylib"
+
+# 19. LC_RPATH in code built from C sources. An rpath into a build prefix
+#     makes @rpath/libssl.4.dylib load from that prefix on the build machine
+#     instead of from the bundle. A relative one, such as the
+#     @loader_path/../lib that Homebrew's libzstd carries, passes.
+ROOT="$(make_repo)"
+clang -dynamiclib -mmacosx-version-min="$MINOS" -install_name @rpath/libsybdb.5.dylib \
+    -o "$ROOT/dist/BerryDB.app/Contents/Frameworks/libsybdb.5.dylib" "$TMP/sybdb.c" \
+    -Wl,-rpath,"$TMP/prefix/lib"
+run_check "$ROOT"
+expect_gate "fails when an embedded dylib has an rpath into a build prefix" \
+    "Contents/Frameworks/libsybdb.5.dylib has LC_RPATH $TMP/prefix/lib"
+
+ROOT="$(make_repo)"
+build_exe "$ROOT/dist/BerryDB.app/Contents/Helpers/psql" \
+    "$ROOT/dist/BerryDB.app/Contents/Frameworks/libpq.5.dylib" \
+    -Wl,-rpath,@executable_path/../Frameworks -Wl,-rpath,/usr/local/lib
+run_check "$ROOT"
+expect_gate "fails when psql has an absolute rpath beside its relative one" \
+    "Contents/Helpers/psql has LC_RPATH /usr/local/lib"
+
+ROOT="$(make_repo)"
+clang -dynamiclib -mmacosx-version-min="$MINOS" -install_name @rpath/libzstd.1.dylib \
+    -current_version 1.6.0 -compatibility_version 1.0.0 \
+    -o "$ROOT/dist/BerryDB.app/Contents/Frameworks/libzstd.1.dylib" "$TMP/release.c" \
+    -Wl,-rpath,@loader_path/../lib
+run_check "$ROOT"
+[ "$CODE" -eq 0 ] \
+    && pass "passes when an embedded dylib has an @loader_path rpath" \
+    || fail "passes when an embedded dylib has an @loader_path rpath" "exit=$CODE out: $OUT"
+
+# 20. A path on an allowed prefix still fails when it names a Homebrew
+#     prefix or climbs out with "..", which the prefix alone would let pass.
+ROOT="$(make_repo)"
+APPC="$ROOT/dist/BerryDB.app/Contents"
+build_dylib "$TMP/libs/dotdot-libcrypto.4.dylib" "/usr/lib/../local/lib/libcrypto.4.dylib"
+clang -dynamiclib -mmacosx-version-min="$MINOS" -install_name @rpath/libssl.4.dylib \
+    -current_version 4.0.0 -compatibility_version 4.0.0 -o "$APPC/Frameworks/libssl.4.dylib" \
+    "$TMP/ssl.c" "$TMP/libs/dotdot-libcrypto.4.dylib"
+run_check "$ROOT"
+expect_gate "fails when a library path climbs out of /usr/lib with .." \
+    "Contents/Frameworks/libssl.4.dylib links /usr/lib/../local/lib/libcrypto.4.dylib"
+
+ROOT="$(make_repo)"
+APPC="$ROOT/dist/BerryDB.app/Contents"
+build_dylib "$TMP/libs/rpath-brew-libcrypto.4.dylib" "@rpath/opt/homebrew/lib/libcrypto.4.dylib"
+clang -dynamiclib -mmacosx-version-min="$MINOS" -install_name @rpath/libssl.4.dylib \
+    -current_version 4.0.0 -compatibility_version 4.0.0 -o "$APPC/Frameworks/libssl.4.dylib" \
+    "$TMP/ssl.c" "$TMP/libs/rpath-brew-libcrypto.4.dylib"
+run_check "$ROOT"
+expect_gate "fails when an @rpath library path names /opt/homebrew" \
+    "Contents/Frameworks/libssl.4.dylib links @rpath/opt/homebrew/lib/libcrypto.4.dylib"
+
+# 21. A helper that is a symbolic link to a binary outside the bundle is
+#     read like the file it names.
+ROOT="$(make_repo)"
+build_exe "$TMP/libs/brew-tool" "$TMP/libs/homebrew-libsybdb.5.dylib"
+ln -s "$TMP/libs/brew-tool" "$ROOT/dist/BerryDB.app/Contents/Helpers/brew-tool"
+run_check "$ROOT"
+expect_gate "fails when a symbolic link in Helpers names a binary linking Homebrew" \
+    "Contents/Helpers/brew-tool links $HOMEBREW_SYBDB"
+
+# 22. The OpenSSL, LZ4 and Zstd file names follow the major release pinned
+#     in deploy/, and a missing pin fails rather than expecting a nameless
+#     file.
+ROOT="$(make_repo)"
+echo 5.0.0 > "$ROOT/deploy/openssl-version.txt"
+run_check "$ROOT"
+expect_gate "expects the OpenSSL major release the pin names" \
+    "missing from Contents/Frameworks: libssl.5.dylib"
+expect_gate "refuses the OpenSSL major release the pin no longer names" \
+    "unexpected in Contents/Frameworks: libssl.4.dylib"
+
+ROOT="$(make_repo)"
+rm "$ROOT/deploy/zstd-version.txt"
+run_check "$ROOT"
+expect_gate "fails when a pin the file list reads is missing" \
+    "deploy/zstd-version.txt is missing or names no major release"
+
+# 23. CI runs check-bundle-linkage.sh on its own, from the repository root,
+#     on the App Store bundle it builds.
+run_linkage() {
+    set +e
+    OUT="$(cd "$1" && sh "$LINKAGE" dist/BerryDB.app 2>&1)"
+    CODE=$?
+    set -e
+}
+ROOT="$(make_repo)"
+run_linkage "$ROOT"
+[ "$CODE" -eq 0 ] \
+    && pass "check-bundle-linkage.sh passes the App Store bundle on its own" \
+    || fail "check-bundle-linkage.sh passes the App Store bundle on its own" "exit=$CODE out: $OUT"
+
+ROOT="$(make_sparkle_repo)"
+run_linkage "$ROOT"
+[ "$CODE" -eq 0 ] \
+    && pass "check-bundle-linkage.sh passes the Developer ID bundle on its own" \
+    || fail "check-bundle-linkage.sh passes the Developer ID bundle on its own" "exit=$CODE out: $OUT"
+
+ROOT="$(make_repo)"
+cp "$TMP/libs/libother.dylib" "$ROOT/dist/BerryDB.app/Contents/Frameworks/libother.dylib"
+run_linkage "$ROOT"
+expect_gate "check-bundle-linkage.sh fails on its own" \
+    "unexpected in Contents/Frameworks: libother.dylib"
 
 echo
 if [ "$FAILURES" -eq 0 ]; then

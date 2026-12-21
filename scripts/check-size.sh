@@ -101,7 +101,7 @@ fi
 # it: GNU readline is GPL-3.0 and cannot ship in this app, so the tools are
 # built from source without it (scripts/build-pg-tools.sh). Every other
 # Mach-O in Helpers and Frameworks is held to the no-readline rule; where any
-# of them may load a library from is checked further down.
+# of them may load a library from is checked by check-bundle-linkage.sh.
 PG_FAIL=""
 for tool in psql pg_restore; do
     path="$APP/Contents/Helpers/$tool"
@@ -132,105 +132,10 @@ for f in "$APP"/Contents/Helpers/* "$APP"/Contents/Frameworks/lib*.dylib; do
     done
 done
 
-# --- Load commands of every Mach-O in MacOS, Helpers and Frameworks ---
-# Every library loaded as "<load command> <path>", one per line, read from
-# otool -l. otool -L is not used here: for a universal binary, such as the
-# ones Sparkle ships, it prints a header per architecture whose first field
-# is the file's own absolute path.
-dylib_loads() {
-    otool -l "$1" | awk '
-        /^ *cmd LC_(LOAD|LOAD_WEAK|REEXPORT|LAZY_LOAD|LOAD_UPWARD)_DYLIB$/ { cmd = $2; next }
-        cmd != "" && /^ *name / { print cmd, $2; cmd = "" }'
-}
-
-MACHO_LIST="$(mktemp)"
-trap 'rm -f "$MACHO_LIST"' EXIT
-for dir in "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Frameworks"; do
-    [ -d "$dir" ] || continue
-    find "$dir" -type f -print
-done | while IFS= read -r f; do
-    case "$(file -b "$f")" in *Mach-O*) printf '%s\n' "$f" ;; esac
-done > "$MACHO_LIST"
-
-# A library path outside the OS and the bundle resolves on the build machine
-# only: a Homebrew prefix, /usr/local, or the prefix a library was built into
-# from source. Paths are allowed, not refused, so a new prefix cannot slip
-# through. @rpath and @loader_path resolve inside the bundle. No embedded code
-# loads a library through @executable_path, which would resolve against
-# whichever executable loaded the dylib (otool -l on the 1.2.1 App Store and
-# 1.2.2 Developer ID bundles). LC_RPATH is not checked: the Swift toolchain
-# writes an absolute rpath into its executables, after /usr/lib/swift.
-LOAD_FAIL=""
-# Code built here from C sources must not weak-import anything. Built against
-# a newer SDK than its deployment target, a call to an API the older macOS
-# lacks becomes a weak import: the symbol is null there, and calling it
-# crashes (https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPFrameworks/Concepts/WeakLinking.html).
-# None of these files carries one in the 1.2.1 and 1.2.2 bundles.
-# The Swift executables and Sparkle.framework are exempt: the Swift compiler
-# weak-links its overlays and weak-imports newer runtime entry points, and
-# Sparkle weak-imports two libSystem symbols, all for code that checks
-# availability before calling (nm -m on the same bundles). The weak symbols
-# are read with nm -m, which reports every undefined symbol whose N_WEAK_REF
-# flag ld set in the symbol table, and ships with every Xcode toolchain.
-WEAK_FAIL=""
-while IFS= read -r f; do
-    rel="${f#"$APP"/}"
-    loads="$(dylib_loads "$f")"
-    for dep in $(printf '%s\n' "$loads" | awk 'NF {print $2}' | sort -u); do
-        case "$dep" in
-            /usr/lib/*|/System/Library/*|@rpath/*|@loader_path/*) ;;
-            *) LOAD_FAIL="$LOAD_FAIL
-  $rel links $dep" ;;
-        esac
-    done
-    case "$rel" in
-        Contents/MacOS/*|Contents/Helpers/berrydb-mcp|Contents/Helpers/berrydb-ssh-supervisor) continue ;;
-        Contents/Frameworks/Sparkle.framework/*) continue ;;
-    esac
-    for dep in $(printf '%s\n' "$loads" | awk '$1 == "LC_LOAD_WEAK_DYLIB" {print $2}' | sort -u); do
-        WEAK_FAIL="$WEAK_FAIL
-  $rel weak-links $dep"
-    done
-    if ! symbols="$(nm -m "$f" 2>&1)"; then
-        WEAK_FAIL="$WEAK_FAIL
-  $rel: nm -m could not read its symbols: $symbols"
-        continue
-    fi
-    for sym in $(printf '%s\n' "$symbols" | sed -n 's/^ *(undefined) weak external \([^ ]*\).*/\1/p' | sort -u); do
-        WEAK_FAIL="$WEAK_FAIL
-  $rel weak-imports $sym"
-    done
-done < "$MACHO_LIST"
-
-# --- Contents/Frameworks file list ---
-# Exactly what scripts/make_app.sh embeds: libsybdb for SQL Server, which the
-# app links, libpq for psql and pg_restore, the OpenSSL pair both link,
-# and LZ4 and Zstd for pg_restore. Sparkle.framework belongs there exactly
-# when the main binary links it, which the Developer ID build does and the
-# App Store build does not. Anything else would ship signed with the release
-# identity without any check here having read it. The OpenSSL names carry
-# the major release, so moving deploy/openssl-version.txt to another major
-# changes them here too.
-EXPECTED_FRAMEWORKS="libcrypto.4.dylib liblz4.1.dylib libpq.5.dylib libssl.4.dylib libsybdb.5.dylib libzstd.1.dylib"
-if dylib_loads "$BIN" | grep -q ' @rpath/Sparkle\.framework/'; then
-    EXPECTED_FRAMEWORKS="$EXPECTED_FRAMEWORKS Sparkle.framework"
-fi
-FRAMEWORKS_FAIL=""
-ACTUAL_FRAMEWORKS="$(ls -A "$APP/Contents/Frameworks" 2>/dev/null || true)"
-for name in $EXPECTED_FRAMEWORKS; do
-    printf '%s\n' "$ACTUAL_FRAMEWORKS" | grep -qxF "$name" || FRAMEWORKS_FAIL="$FRAMEWORKS_FAIL
-  missing from Contents/Frameworks: $name"
-done
-while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    case " $EXPECTED_FRAMEWORKS " in
-        *" $name "*) ;;
-        *) FRAMEWORKS_FAIL="$FRAMEWORKS_FAIL
-  unexpected in Contents/Frameworks: $name" ;;
-    esac
-done <<EOF
-$ACTUAL_FRAMEWORKS
-EOF
+# --- Library paths, weak imports and Contents/Frameworks (see check-bundle-linkage.sh) ---
+# CI runs the same script on the App Store bundle of every pull request.
+LINKAGE_FAIL=0
+sh "$(dirname "$0")/check-bundle-linkage.sh" "$APP" || LINKAGE_FAIL=1
 
 # --- LGPL notices ---
 # libsybdb (FreeTDS DB-Library) is LGPL-2.1 and dynamically linked. Shipping the
@@ -300,24 +205,6 @@ if [ -n "$PG_FAIL" ]; then
     FAIL=1
 fi
 
-if [ -n "$LOAD_FAIL" ]; then
-    echo "FAIL: libraries loaded from outside /usr/lib, /System/Library, @rpath and @loader_path:" >&2
-    printf '%s\n' "$LOAD_FAIL" | sed '/^$/d' >&2
-    FAIL=1
-fi
-
-if [ -n "$WEAK_FAIL" ]; then
-    echo "FAIL: weak imports in code built from C sources, which crash on a macOS without the symbol:" >&2
-    printf '%s\n' "$WEAK_FAIL" | sed '/^$/d' >&2
-    FAIL=1
-fi
-
-if [ -n "$FRAMEWORKS_FAIL" ]; then
-    echo "FAIL: Contents/Frameworks does not hold exactly what scripts/make_app.sh embeds:" >&2
-    printf '%s\n' "$FRAMEWORKS_FAIL" | sed '/^$/d' >&2
-    FAIL=1
-fi
-
 if [ -n "$NOTICE_MISSING" ]; then
     echo "FAIL: bundle links libsybdb (LGPL-2.1) but is missing licence texts:" >&2
     for n in $NOTICE_MISSING; do echo "  Contents/Resources/$n" >&2; done
@@ -336,6 +223,10 @@ if [ "$MINOS_FAIL" -ne 0 ]; then
 fi
 
 if [ "$LIBRARY_VERSIONS_FAIL" -ne 0 ]; then
+    FAIL=1
+fi
+
+if [ "$LINKAGE_FAIL" -ne 0 ]; then
     FAIL=1
 fi
 
