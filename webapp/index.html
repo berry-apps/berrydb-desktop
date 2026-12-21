@@ -950,7 +950,7 @@
 
           <div class="md:col-span-6 s-card spotlight rounded-2xl p-6 space-y-2">
             <div class="font-mono text-xs font-bold t-primary">Modular Workspace Diagnostics</div>
-            <p class="text-xs t-secondary leading-relaxed">Mermaid ER diagram generation, searchable query history replay, CSV import and CSV/JSON/SQL export, and table storage/scan telemetry in native tabs.</p>
+            <p class="text-xs t-secondary leading-relaxed">Mermaid ER diagram generation, searchable query history replay, CSV import and CSV/JSON/SQL export, and a Quick Info sheet with a table's estimated row count and size.</p>
           </div>
         </div>
       </div>
@@ -963,7 +963,7 @@
           <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
             <div>
               <div class="font-mono text-xs font-semibold uppercase tracking-widest t-accent mb-2">Screen Showcase</div>
-              <h2 class="font-display text-3xl font-extrabold t-primary tracking-tight">Every workspace dialog &amp; profiler, Retina sharp.</h2>
+              <h2 class="font-display text-3xl font-extrabold t-primary tracking-tight">Workspace views and dialogs, Retina sharp.</h2>
             </div>
             <div class="flex flex-wrap gap-1.5 text-xs">
               <button type="button" onclick="filterGallery('all', this)" class="gal-cat px-3 py-1.5 rounded-lg font-semibold btn-primary cursor-pointer">All Views</button>
@@ -1226,7 +1226,7 @@
         title: 'Multi-Pane SQL Workbench & AI',
         summary: 'Left object tree, center multi-tab SQL editor and virtualized grid, plus the right-hand AI assistant pane, whose auto-run queries use a separate read-only connection.',
         pins: [
-          { x: '11%', y: '34%', title: 'Schema & Row Telemetry', desc: 'Instant filtering across public tables, materialized views, and estimated row totals.' },
+          { x: '11%', y: '34%', title: 'Schema Sidebar', desc: 'Filter tables, views, functions and procedures of the open connection by name.' },
           { x: '44%', y: '28%', title: 'Syntax Editor & Read-Only Guard', desc: 'Native AppKit editor with ⌘↩ run, ⌘E EXPLAIN, formatting, and 1,000-row cap.' },
           { x: '48%', y: '66%', title: 'Streaming Result Grid', desc: 'Reuses only visible row cell views for instant smooth scrolling without RAM spikes.' },
           { x: '84%', y: '44%', title: 'AI Copilot Assistant', desc: 'Switch between macOS Apple Intelligence on-device or Cloud AI SQL reasoning.' }
@@ -1235,11 +1235,11 @@
       {
         src: '/public/images/Screenshot-C07EBF19-E582-4E57-AC61-7B020C5921B5.png',
         tag: 'DDL Inspector',
-        title: 'Visual Schema & Index Designer',
-        summary: 'Audit column nullability, defaults, foreign keys, and B-Tree/GIN index definitions side by side.',
+        title: 'Schema & Index Designer',
+        summary: 'Edit Table lists columns with their types, nullability and defaults, plus indexes and foreign keys; Show DDL shows the CREATE statement.',
         pins: [
           { x: '34%', y: '28%', title: 'Columns & Constraints', desc: 'Inspect primary keys, UUID defaults, custom enums, and JSONB payload columns.' },
-          { x: '52%', y: '68%', title: 'Index Footprint Breakdown', desc: 'Review BTREE and partial GIN index definitions alongside storage sizes.' }
+          { x: '52%', y: '68%', title: 'Indexes', desc: 'Each index by name, its columns, and whether it is unique.' }
         ]
       },
       {
@@ -1600,7 +1600,7 @@
       { cat: 'studio', src: '/public/images/Screenshot-FDADEF7C-75A2-479E-832F-386FA3974B33.png', tag: 'DataGrid', title: 'Streaming Grid & Inline Edit', desc: 'Virtualized NSTableView with staged transactional edits and WHERE bar.' },
       { cat: 'ai', src: '/public/images/Screenshot-9E1F8A3F-0E70-4F56-90AD-E3B6CC9DA071.png', tag: 'On-Device AI', title: 'Apple Intelligence SQL Copilot', desc: 'Free local SQL generation with zero cloud egress and isolated RO connection.' },
       { cat: 'ai', src: '/public/images/Screenshot-MCP-Agents.png', tag: 'MCP Settings', title: 'AI Agents & Live Reads Guard', desc: 'Per-connection RO policy, timed expiry windows, and keyed activity logs.' },
-      { cat: 'studio', src: '/public/images/Screenshot-C07EBF19-E582-4E57-AC61-7B020C5921B5.png', tag: 'Schema DDL', title: 'Columns & Index Inspector', desc: 'Primary keys, foreign keys, B-Tree and partial GIN index breakdowns.' },
+      { cat: 'studio', src: '/public/images/Screenshot-C07EBF19-E582-4E57-AC61-7B020C5921B5.png', tag: 'Schema DDL', title: 'Columns & Index Inspector', desc: 'Columns, primary and foreign keys, and each index with its columns.' },
       { cat: 'conn', src: '/public/images/Screenshot-F9B778A3-D0F0-4ECB-8935-5B7511BB6991.png', tag: 'Connection', title: 'Connection Sheet', desc: 'Server, credentials and an optional group, with TLS and SSH Tunnel tabs.' },
       { cat: 'conn', src: '/public/images/Screenshot-CAE594E6-3EAE-4CB7-87FF-EA2A34FF278E.png', tag: 'SSH', title: 'SSH Tunnel Tab', desc: 'SSH host, user, password or private key; the key passphrase is kept in the Keychain.' }
     ];
