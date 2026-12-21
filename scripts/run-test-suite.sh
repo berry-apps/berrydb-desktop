@@ -10,12 +10,22 @@
 # so the helper fell back to "app did not answer" with nothing wrong in the
 # relay.
 #
-# When the output stops for TEST_WATCHDOG_QUIET_SECONDS (default 180), every
-# process below this script is listed and sampled, each thread's stack is
-# printed, and the script exits 1. The processes are found by descent from
-# this script, not by name: on the macos-15 runner the test bundle runs in a
-# helper whose command line a pattern on the bundle's path did not match,
-# and a hung main CI run printed no stack at all.
+# When the output stops for TEST_WATCHDOG_QUIET_SECONDS (default 180), the
+# script prints what it can find about the cause, kills what it found and
+# exits 1:
+#
+# - every process below this script, found by descent rather than by name:
+#   on the macos-15 runner the test bundle runs in a helper whose command
+#   line a pattern on the bundle's path did not match, and a hung main CI
+#   run printed no stack at all;
+# - every other process that holds one of their pipes. swift test reads
+#   the test process's output until the end of the pipe, so a test process
+#   that dies while a process it started still holds the pipe's writing end
+#   leaves swift test waiting with no test process below it. A CI run
+#   stopped that way, its last line cut off mid-word;
+# - each of those processes sampled, every thread's stack printed;
+# - a summary of each crash report written since the run started
+#   (~/Library/Logs/DiagnosticReports), with the faulting thread's frames.
 #
 # Usage: scripts/run-test-suite.sh [log file]   (default test-output.log)
 set -u
@@ -24,9 +34,11 @@ log="${1:-test-output.log}"
 quiet_limit="${TEST_WATCHDOG_QUIET_SECONDS:-180}"
 poll="${TEST_WATCHDOG_POLL_SECONDS:-20}"
 swift="${SWIFT:-swift}"
+reports="${TEST_WATCHDOG_CRASH_REPORTS:-$HOME/Library/Logs/DiagnosticReports}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 status_file="$work/status"
+touch "$work/started"
 
 : > "$log"
 (
@@ -47,6 +59,47 @@ descendants() {
     done
 }
 
+# Processes other than $@ that hold either end of a pipe one of $@ holds.
+# lsof names a pipe end by its address and the other end's ("->0x...").
+pipe_holders() {
+    local pids="$*" ends
+    ends=$(for pid in $pids; do
+        lsof -n -P -p "$pid" 2> /dev/null | awk '$5 == "PIPE" { print $6; sub("^->", "", $8); print $8 }'
+    done | sort -u | grep '^0x' | tr '\n' ' ')
+    [ -n "$ends" ] || return 0
+    lsof -n -P 2> /dev/null | awk -v ends="$ends" -v pids="$pids" '
+        BEGIN { split(ends, e, " "); for (i in e) end[e[i]] = 1; split(pids, p, " "); for (i in p) own[p[i]] = 1 }
+        $5 == "PIPE" && ($6 in end) && !($2 in own) { print $2 }' | sort -u
+}
+
+# The process, exception and faulting thread of a .ips crash report.
+summarize_crash() {
+    python3 -I - "$1" << 'EOF'
+import json, sys
+text = open(sys.argv[1], errors="replace").read()
+header, _, body = text.partition("\n")
+try:
+    report = json.loads(body)
+except ValueError:
+    print(text[:4000])
+    sys.exit(0)
+exception = report.get("exception", {})
+print("process:", report.get("procPath", "?"), "exception:", exception.get("type"), exception.get("signal"))
+for key in ("asi", "termination"):
+    if report.get(key):
+        print(key + ":", json.dumps(report[key])[:600])
+images = report.get("usedImages", [])
+threads = report.get("threads", [])
+index = report.get("faultingThread", 0)
+if index < len(threads):
+    thread = threads[index]
+    print("faulting thread", index, thread.get("queue", ""), thread.get("name", ""))
+    for frame in thread.get("frames", [])[:40]:
+        image = images[frame["imageIndex"]].get("name", "?") if "imageIndex" in frame and frame["imageIndex"] < len(images) else "?"
+        print("  ", image, frame.get("symbol", "?"), frame.get("sourceFile", ""), frame.get("sourceLine", ""))
+EOF
+}
+
 last=-1
 quiet=0
 while [ ! -f "$status_file" ]; do
@@ -59,12 +112,22 @@ while [ ! -f "$status_file" ]; do
         echo "::error::No test output for $quiet_limit seconds; sampling every test process."
         pids=$(descendants "$runner")
         # shellcheck disable=SC2086
-        [ -n "$pids" ] && ps -o pid,ppid,etime,command -p "$(echo $pids | tr ' ' ',')"
-        for pid in $pids; do
+        holders=$(pipe_holders $pids)
+        # shellcheck disable=SC2086
+        all=$(echo $pids $holders | tr ' ' '\n' | sort -un | tr '\n' ' ')
+        echo "Processes below the run: $(echo $pids)"
+        echo "Other processes holding their pipes: $(echo $holders)"
+        # shellcheck disable=SC2086
+        [ -n "${all// /}" ] && ps -o pid,ppid,stat,etime,command -p "$(echo $all | tr ' ' ',')"
+        for pid in $all; do
             echo "== sample of process $pid"
             sample "$pid" 5 -file "sample-$pid.txt" > /dev/null 2>&1 && cat "sample-$pid.txt"
         done
-        for pid in $pids; do kill -9 "$pid" 2> /dev/null; done
+        for report in $(find "$reports" -newer "$work/started" -name '*.ips' 2> /dev/null); do
+            echo "== crash report $report"
+            summarize_crash "$report"
+        done
+        for pid in $all; do kill -9 "$pid" 2> /dev/null; done
         exit 1
     fi
 done

@@ -21,15 +21,27 @@ case "$1" in
     pass) echo "main suite"; exit 0 ;;
     fail) echo "main suite"; exit 3 ;;
     hang) echo "main suite"; /bin/sleep 600 & echo \$! > "$TMP/sleeper"; wait ;;
+    # A test process that died while a process it started still holds its
+    # output pipe: the reader waits with nothing below it but itself, as
+    # swift test does, and the holder belongs to launchd.
+    orphan) echo "main suite"; mkdir -p "$TMP/reports"; cp "$TMP/crash.ips" "$TMP/reports/helper.ips"
+            ( /bin/sleep 600 & echo \$! > "$TMP/sleeper" ) | /bin/cat ;;
 esac
 STUB
     chmod +x "$TMP/swift"
 }
 
 run() {
+    rm -f "$TMP/sleeper"
     (cd "$TMP" && SWIFT="$TMP/swift" TEST_WATCHDOG_QUIET_SECONDS=2 TEST_WATCHDOG_POLL_SECONDS=1 \
-        "$SCRIPT" "$TMP/test-output.log" > "$TMP/stdout" 2>&1)
+        TEST_WATCHDOG_CRASH_REPORTS="$TMP/reports" "$SCRIPT" "$TMP/test-output.log" > "$TMP/stdout" 2>&1)
 }
+
+# A crash report in the .ips layout: a JSON header line, then the report.
+cat > "$TMP/crash.ips" <<'IPS'
+{"app_name":"swiftpm-testing-helper","bug_type":"309"}
+{"procPath":"/usr/libexec/swift/pm/swiftpm-testing-helper","exception":{"type":"EXC_BREAKPOINT","signal":"SIGTRAP"},"faultingThread":0,"usedImages":[{"name":"BerryTunnelTests"}],"threads":[{"name":"NIO-SGLTN-0-#1","frames":[{"imageIndex":0,"symbol":"EventLoopFuture.deinit","sourceFile":"EventLoopFuture.swift","sourceLine":479}]}]}
+IPS
 
 stand_in pass
 run; status=$?
@@ -61,6 +73,26 @@ if [ -n "$sleeper" ] && ! kill -0 "$sleeper" 2> /dev/null; then
 else
     fail "a hang leaves no test process running" "process $sleeper still runs"
     kill "$sleeper" 2> /dev/null
+fi
+
+stand_in orphan
+run; status=$?
+sleeper=$(cat "$TMP/sleeper" 2> /dev/null)
+if [ "$status" -eq 1 ] && [ -n "$sleeper" ] && grep -q "Other processes holding their pipes: .*\b$sleeper\b" "$TMP/stdout"; then
+    pass "a hang names a process outside the run that holds its pipe"
+else
+    fail "a hang names a process outside the run that holds its pipe" "status $status, sleeper $sleeper, output: $(head -8 "$TMP/stdout")"
+fi
+if [ -n "$sleeper" ] && grep -q "== sample of process $sleeper" "$TMP/stdout" && ! kill -0 "$sleeper" 2> /dev/null; then
+    pass "that process is sampled and killed"
+else
+    fail "that process is sampled and killed" "sleeper $sleeper"
+    kill "$sleeper" 2> /dev/null
+fi
+if grep -q "exception: EXC_BREAKPOINT SIGTRAP" "$TMP/stdout" && grep -q "BerryTunnelTests EventLoopFuture.deinit EventLoopFuture.swift 479" "$TMP/stdout"; then
+    pass "a hang prints the crash reports written during the run"
+else
+    fail "a hang prints the crash reports written during the run" "output: $(grep -A4 'crash report' "$TMP/stdout")"
 fi
 
 [ "$FAILURES" -eq 0 ] || { echo "$FAILURES failure(s)"; exit 1; }
