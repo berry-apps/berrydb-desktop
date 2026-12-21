@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BerryDB v1.1.0 Documentation — Native macOS Database Client &amp; MCP Server</title>
-  <meta name="description" content="Official BerryDB v1.1.0 technical manual. Install on macOS via Homebrew Cask or DMG, connect PostgreSQL, MySQL 8.4, MariaDB, SQLite, libSQL, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Elasticsearch, and Qdrant, open SSH tunnels, run Apple Intelligence or Cloud AI SQL Copilot, and configure Model Context Protocol (MCP) schema caching and opt-in read-only live queries for Claude Code, Codex, and Antigravity." />
-  <meta name="keywords" content="BerryDB documentation, BerryDB v1.1.0, MCP, Model Context Protocol, berrydb-mcp, Claude Code, Codex, Antigravity, PostgreSQL, MySQL 8.4, MariaDB, SQLite, libSQL, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Qdrant, Elasticsearch, SwiftNIO SSH tunnel, Apple Intelligence SQL Copilot, macOS Keychain, Swift 6 AppKit" />
+  <title>BerryDB v{{BERRYDB_VERSION}} Documentation — Native macOS Database Client &amp; MCP Server</title>
+  <meta name="description" content="Official BerryDB v{{BERRYDB_VERSION}} technical manual. Install on macOS via Homebrew Cask or DMG, connect PostgreSQL, MySQL 8.4, MariaDB, SQLite, libSQL, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Elasticsearch, and Qdrant, open SSH tunnels, run Apple Intelligence or Cloud AI SQL Copilot, and configure Model Context Protocol (MCP) schema caching and opt-in read-only live queries for Claude Code, Codex, and Antigravity." />
+  <meta name="keywords" content="BerryDB documentation, BerryDB v{{BERRYDB_VERSION}}, MCP, Model Context Protocol, berrydb-mcp, Claude Code, Codex, Antigravity, PostgreSQL, MySQL 8.4, MariaDB, SQLite, libSQL, SQL Server, Redis, Valkey, MongoDB, DynamoDB, Qdrant, Elasticsearch, SwiftNIO SSH tunnel, Apple Intelligence SQL Copilot, macOS Keychain, Swift 6 AppKit" />
   <meta name="author" content="Berry Apps" />
   <meta name="theme-color" content="#05070B" />
 
@@ -29,7 +29,7 @@
   <meta property="og:type" content="article" />
   <meta property="og:url" content="https://db.berryhub.app/docs.html" />
   <meta property="og:site_name" content="BerryHub — Native macOS Apps" />
-  <meta property="og:title" content="BerryDB v1.1.0 Documentation — Architecture, Drivers &amp; MCP Guardrails" />
+  <meta property="og:title" content="BerryDB v{{BERRYDB_VERSION}} Documentation — Architecture, Drivers &amp; MCP Guardrails" />
   <meta property="og:description" content="Complete reference for 10 database engines, Keychain security, SSH tunnels, Apple Intelligence on-device SQL Copilot, and opt-in MCP live reads." />
   <meta property="og:image" content="https://db.berryhub.app/public/images/og-preview.png" />
   <meta property="og:image:width" content="1200" />
@@ -40,7 +40,7 @@
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:url" content="https://db.berryhub.app/docs.html" />
-  <meta name="twitter:title" content="BerryDB v1.1.0 Documentation — Database Client &amp; MCP Server" />
+  <meta name="twitter:title" content="BerryDB v{{BERRYDB_VERSION}} Documentation — Database Client &amp; MCP Server" />
   <meta name="twitter:description" content="Homebrew setup, 10 database engines, SSH tunnels, Apple Intelligence SQL Copilot, and guarded Model Context Protocol live queries." />
   <meta name="twitter:image" content="https://db.berryhub.app/public/images/og-preview.png" />
 
@@ -229,7 +229,7 @@
           <img src="/public/images/berrydb-logo.png" alt="BerryDB" class="w-9 h-9 rounded-xl object-contain" />
           <div class="flex items-center gap-2">
             <span class="font-display font-bold text-lg tracking-tight t-primary">BerryDB</span>
-            <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold badge-accent">BerryDB v1.1.0</span>
+            <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold badge-accent">BerryDB v{{BERRYDB_VERSION}}</span>
           </div>
         </a>
         <span class="hidden sm:inline-block t-muted">/</span>
@@ -350,7 +350,7 @@
         <!-- 1. INTRO / OVERVIEW -->
         <section id="intro" class="doc-section space-y-6">
           <div class="inline-flex flex-wrap items-center gap-2 px-3 py-1 rounded-full font-mono text-xs font-semibold badge-accent">
-            <span>BerryDB v1.1.0 Documentation</span>
+            <span>BerryDB v{{BERRYDB_VERSION}} Documentation</span>
             <span>·</span>
             <span>Swift 6 + AppKit</span>
             <span>·</span>
@@ -389,7 +389,7 @@
           </div>
 
           <figure class="s-window rounded-2xl overflow-hidden">
-            <img src="/public/images/Capture-1786694680.png" alt="BerryDB v1.1.0 Multi-Engine Native Workspace" class="w-full h-auto block" />
+            <img src="/public/images/Capture-1786694680.png" alt="BerryDB v{{BERRYDB_VERSION}} Multi-Engine Native Workspace" class="w-full h-auto block" />
             <figcaption class="px-5 py-3 border-t b-subtle s-elevated flex flex-wrap items-center justify-between gap-2 text-xs t-muted">
               <span>Figure 1 — Native macOS three-pane workbench displaying multi-engine catalog navigation, SQL tab execution, and inline JSON inspector.</span>
               <span class="font-mono t-accent">2762×1740 Retina</span>
@@ -590,7 +590,7 @@ make app    # Assemble BerryDB.app bundle + berrydb-mcp helper</code></pre>
         <section id="coding-agents" class="doc-section space-y-6">
           <div class="flex flex-wrap items-center gap-2">
             <span class="font-mono text-xs font-bold uppercase tracking-widest t-accent">Model Context Protocol (MCP)</span>
-            <span class="font-mono text-[10px] px-2 py-0.5 rounded badge-emerald">Updated for BerryDB v1.1.0</span>
+            <span class="font-mono text-[10px] px-2 py-0.5 rounded badge-emerald">Updated for BerryDB v{{BERRYDB_VERSION}}</span>
           </div>
           <h2 class="font-display text-2xl sm:text-3xl font-bold t-primary">Coding Agents &amp; Guarded MCP Live Reads (<code class="font-mono text-xl sm:text-2xl t-accent">berrydb-mcp</code>)</h2>
           <p class="t-secondary leading-relaxed">
