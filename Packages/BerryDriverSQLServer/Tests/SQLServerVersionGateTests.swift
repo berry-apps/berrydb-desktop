@@ -3,9 +3,14 @@ import Testing
 @testable import BerryDriverSQLServer
 
 /// The post-login version decision, fed the text the probe returns. Touches
-/// no server, so it runs without `BERRYDB_TEST_SQLSERVER`. Version strings
-/// are real builds from Microsoft's version history
-/// (https://support.microsoft.com/servicing/sql/kb321185-download-and-install-latest-updates).
+/// no server, so it runs without `BERRYDB_TEST_SQLSERVER`;
+/// `SQLServerFamilySmokeTests.versionProbeIsReadAndAccepted` runs the probe
+/// itself. The on-premises version strings are real builds from Microsoft's
+/// build list
+/// (https://support.microsoft.com/servicing/sql/kb321185-download-and-install-latest-updates),
+/// and the Synapse one comes from the dedicated SQL pool release notes that
+/// `SQLServerVersionGate` links. The other cloud-edition versions are
+/// placeholders: only the edition decides for those.
 @Suite("SQL Server version gate (no live server needed)")
 struct SQLServerVersionGateTests {
     private func decide(_ version: String?, edition: String?) -> SQLServerVersionGate.Decision {
@@ -39,15 +44,16 @@ struct SQLServerVersionGateTests {
         }
     }
 
-    /// The SERVERPROPERTY reference gives version 12 for Azure SQL Database
-    /// and says it is newer than SQL Server 2022.
-    @Test func acceptsAzureSQLDatabase() {
-        #expect(decide("12.0.2000.8", edition: "5") == .supported)
+    /// The SERVERPROPERTY reference gives major version 12 for Azure SQL
+    /// Database and says it is newer than SQL Server 2022.
+    @Test func doesNotCheckAzureSQLDatabase() {
+        #expect(decide("12.0.0.0", edition: "5") == .supported)
     }
 
     /// A dedicated SQL pool in Azure Synapse Analytics reports 10.0.x, the
-    /// same major version as SQL Server 2008, so the edition decides.
-    @Test func acceptsCloudEditionsWhateverVersionTheyReport() {
+    /// same major version as SQL Server 2008, so the edition decides. Being
+    /// let through says nothing about whether the driver works there.
+    @Test func doesNotCheckCloudEditionsWhateverVersionTheyReport() {
         #expect(decide("10.0.10106.0", edition: "6") == .supported)
         for edition in ["5", "8", "9", "11", "12", "13"] {
             #expect(decide("10.0.0.0", edition: edition) == .supported, "edition \(edition)")

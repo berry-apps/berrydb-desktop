@@ -10,15 +10,20 @@ import Foundation
 /// SQL Server 2008 and 2008 R2 left extended support in July 2019
 /// (https://learn.microsoft.com/en-us/lifecycle/products/microsoft-sql-server-2008-r2).
 ///
-/// Only the on-premises engine is checked. Cloud services report version
-/// numbers that are not comparable with SQL Server releases: the
-/// SERVERPROPERTY reference states that "version 12 of Azure SQL Database is
-/// newer than version 16 of SQL Server"
+/// Only the on-premises engine is checked. Cloud editions are let through
+/// unchecked, which is no statement that they work: their version numbers
+/// say nothing about the T-SQL they accept. The SERVERPROPERTY reference
+/// states that "version 12 of Azure SQL Database is newer than version 16 of
+/// SQL Server"
 /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/serverproperty-transact-sql),
 /// and a dedicated SQL pool in Azure Synapse Analytics (EngineEdition 6)
 /// reports 10.0.x
 /// (https://learn.microsoft.com/en-us/azure/synapse-analytics/sql-data-warehouse/release-notes-10-0-10106-0),
-/// which a version-only check would take for SQL Server 2008.
+/// which a version-only check would take for SQL Server 2008. The grid's
+/// paging does not work on that pool either: the ORDER BY reference above
+/// gives Azure Synapse Analytics a syntax without `OFFSET ... FETCH` and
+/// leaves it out of the clause's "Applies to" list. It still connects, as it
+/// did before this check existed.
 enum SQLServerVersionGate {
     static let minimumMajorVersion = 11
 
