@@ -228,7 +228,8 @@ public struct ImportSQLSheet: View {
     /// connection, inside a transaction only when the options resolved for
     /// the session's driver ask for one. `report` gets the result so far,
     /// for the sheet's progress: every 50 statements, after each failure,
-    /// and once the script has run, before the COMMIT or ROLLBACK.
+    /// and once the script has run, before the COMMIT or ROLLBACK. The file
+    /// is approved once as a script before anything runs.
     @MainActor
     static func importDirectly(
         from fileURL: URL,
@@ -240,6 +241,15 @@ public struct ImportSQLSheet: View {
         var result = DirectImportResult()
         var transactionStarted = false
 
+        let byteCount = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+        guard let authorization = await QueryService.authorizeScript(
+            named: fileURL.lastPathComponent, byteCount: byteCount, on: session
+        ) else {
+            result.errorMessage = DriverError.cancelled.localizedDescription
+            return result
+        }
+        defer { authorization.finish() }
+
         do {
             if options.wrapInTransaction {
                 try await execute(session.dialect.beginTransactionSQL(), on: session)
@@ -248,7 +258,7 @@ public struct ImportSQLSheet: View {
 
             for try await stmt in SQLStreamReader.statements(from: fileURL, syntax: .init(driver: session.config.driver)) {
                 do {
-                    try await execute(stmt.sql, on: session)
+                    try await execute(stmt.sql, on: session, authorization: authorization)
                     result.executed += 1
                     if result.executed % 50 == 0 { report(result) }
                 } catch {
@@ -282,8 +292,8 @@ public struct ImportSQLSheet: View {
     }
 
     @MainActor
-    private static func execute(_ sql: String, on session: Session) async throws {
-        for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
+    private static func execute(_ sql: String, on session: Session, authorization: WriteAuthorization? = nil) async throws {
+        for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false, authorization: authorization) {}
     }
 
     /// The client run that imports `fileURL` into `session`, and the

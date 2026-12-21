@@ -51,13 +51,6 @@ extension DangerReason {
     }
 }
 
-/// Asked before a dangerous statement runs; implemented by the UI layer
-/// (NSAlert) and wired into QueryService at startup — one gate for every SQL
-/// path in the app.
-public protocol DangerConfirmer: Sendable {
-    func confirm(_ level: DangerLevel, sql: String) async -> Bool
-}
-
 /// Classifies SQL text statement by statement with the shared lexer, so a
 /// write cannot hide behind a leading read, a procedure call, a wrapper such
 /// as `EXPLAIN ANALYZE`, or a second statement. Deciding whether to ask is
@@ -87,14 +80,6 @@ public enum DangerGuard {
 
     public static func classify(_ sql: String, on session: Session) -> DangerLevel {
         classify(sql, isProduction: session.isProduction, driver: session.config.driver, target: WriteTarget(session: session))
-    }
-
-    /// Forwarder kept until every caller passes its session.
-    public static func classify(_ sql: String, isProduction: Bool) -> DangerLevel {
-        classify(
-            sql, isProduction: isProduction, driver: nil,
-            target: WriteTarget(sessionID: UUID(), connectionName: "", databaseName: nil, driver: nil)
-        )
     }
 
     /// Scalars the lexer read plus tokens the classifier visited. Tests

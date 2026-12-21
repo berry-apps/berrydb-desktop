@@ -204,3 +204,180 @@ public enum ProtectionGate {
         }
     }
 }
+
+// MARK: - Requests, prompts and authorizations
+
+/// A write to approve before it runs.
+public enum WriteRequest: Sendable {
+    /// Statements known up front, such as an editor run or a designer's DDL.
+    case sqlStatements([String], target: WriteTarget)
+    /// A script read and run statement by statement, such as an import or a
+    /// restore, whose statements are not known when it is approved.
+    case sqlStream(name: String, byteCount: Int64?, target: WriteTarget)
+    /// Operations a non-SQL classifier produced.
+    case classified([ClassifiedOperation], target: WriteTarget)
+}
+
+/// One dialog for a whole request.
+public struct WritePrompt: Sendable {
+    /// What to ask; never `.safe`.
+    public let level: DangerLevel
+    /// Every operation of the request, so the dialog can list them and
+    /// count them by effect. Empty for a script.
+    public let operations: [ClassifiedOperation]
+    /// The script's file name and size, for a script request.
+    public let scriptName: String?
+    public let byteCount: Int64?
+    public let target: WriteTarget
+    public let isProduction: Bool
+
+    /// The text a typed confirmation must match, when the level needs one.
+    public var expectedTypedName: String? {
+        if case .typedConfirm(let name, _) = level { return name }
+        return nil
+    }
+}
+
+/// A prompter's answer. The gate compares the typed text with the name it
+/// asked for, so a prompter cannot approve a typed confirmation by itself.
+public enum WritePromptAnswer: Equatable, Sendable {
+    case approved(typed: String?)
+    case declined
+}
+
+/// Shows a write prompt and reports the answer. It decides nothing: the
+/// level, and whether a typed answer matches, come from `ProtectionGate`.
+public protocol WritePrompter: Sendable {
+    func present(_ prompt: WritePrompt) async -> WritePromptAnswer
+}
+
+/// Proof that a write was approved, for the session it was approved on.
+/// Only `ProtectionGate` creates one: the initializer is internal to this
+/// module rather than `package`, because every target of the package could
+/// otherwise mint an approval.
+public struct WriteAuthorization: Sendable {
+    let sessionID: UUID
+    let policy: ProtectionPolicy
+    let allowance: Allowance
+
+    init(sessionID: UUID, policy: ProtectionPolicy, allowance: Allowance) {
+        self.sessionID = sessionID
+        self.policy = policy
+        self.allowance = allowance
+    }
+
+    /// Ends the authorization: statements it did not cover yet, and every
+    /// statement of a script, need their own approval from now on.
+    public func finish() {
+        allowance.finish()
+    }
+
+    /// Whether `sql`, about to run on `sessionID` and needing `level`
+    /// under `currentPolicy`, was approved. An approved statement covers as
+    /// many runs as it appeared in the request; each use is consumed. A
+    /// script approved off production covers only the soft deletion
+    /// confirms, as a run of the file did before, so an UPDATE without WHERE
+    /// inside it still asks.
+    func covers(_ sql: String, sessionID: UUID, policy currentPolicy: ProtectionPolicy, level: DangerLevel) -> Bool {
+        guard sessionID == self.sessionID, currentPolicy.environment == policy.environment else { return false }
+        if allowance.isStream, !policy.isProduction {
+            guard case .confirm(let reason) = level, reason.isSoftDataDeletion else { return false }
+        }
+        return allowance.consume(sql)
+    }
+
+    /// The statements of a request, each usable as many times as it was
+    /// approved, or every statement of a script until it finishes.
+    final class Allowance: @unchecked Sendable {
+        private let lock = NSLock()
+        private var remaining: [String: Int]
+        private var finished = false
+        let isStream: Bool
+
+        init(statements: [String]) {
+            remaining = statements.reduce(into: [:]) { $0[$1, default: 0] += 1 }
+            isStream = false
+        }
+
+        init(stream: Void) {
+            remaining = [:]
+            isStream = true
+        }
+
+        func consume(_ sql: String) -> Bool {
+            lock.withLock {
+                guard !finished else { return false }
+                if isStream { return true }
+                guard let count = remaining[sql], count > 0 else { return false }
+                remaining[sql] = count - 1
+                return true
+            }
+        }
+
+        func finish() {
+            lock.withLock { finished = true }
+        }
+    }
+}
+
+extension ProtectionGate {
+    /// Classifies the request, applies `policy`, and asks `presenter` once
+    /// when the request needs it. Nil means refused: declined, typed wrong,
+    /// a typed confirmation with no name to ask for, or no presenter on
+    /// production. Off production a request with no presenter runs, as
+    /// before, so tests and work in the background are unchanged.
+    public static func authorize(
+        _ request: WriteRequest, policy: ProtectionPolicy, presenter: (any WritePrompter)?
+    ) async -> WriteAuthorization? {
+        let target: WriteTarget
+        let level: DangerLevel
+        let operations: [ClassifiedOperation]
+        let allowance: WriteAuthorization.Allowance
+        var scriptName: String?
+        var byteCount: Int64?
+        switch request {
+        case .sqlStatements(let statements, let requestTarget):
+            target = requestTarget
+            let classified = statements.map { DangerGuard.classify($0, driver: requestTarget.driver) }
+            level = self.level(for: classified, policy: policy, target: requestTarget)
+            operations = classified.flatMap { $0 }
+            allowance = .init(statements: statements)
+        case .sqlStream(let name, let size, let requestTarget):
+            target = requestTarget
+            // A script is approved as a whole on production by typing the
+            // database name. Off production nothing is asked up front; its
+            // statements meet the per-statement rules as they run.
+            level = policy.isProduction
+                ? .typedConfirm(objectName: requestTarget.confirmationName, reason: .scriptOnProduction(name: name))
+                : .safe
+            operations = []
+            allowance = .init(stream: ())
+            scriptName = name
+            byteCount = size
+        case .classified(let classified, let requestTarget):
+            target = requestTarget
+            level = self.level(for: classified.map { [$0] }, policy: policy, target: requestTarget)
+            operations = classified
+            allowance = .init(statements: classified.map(\.display))
+        }
+        let prompt = WritePrompt(
+            level: level, operations: operations, scriptName: scriptName, byteCount: byteCount,
+            target: target, isProduction: policy.isProduction
+        )
+        guard await approves(prompt, policy: policy, presenter: presenter) else { return nil }
+        return WriteAuthorization(sessionID: target.sessionID, policy: policy, allowance: allowance)
+    }
+
+    static func approves(_ prompt: WritePrompt, policy: ProtectionPolicy, presenter: (any WritePrompter)?) async -> Bool {
+        if prompt.level == .safe { return true }
+        if let name = prompt.expectedTypedName, name.isEmpty { return false }
+        guard let presenter else { return !policy.isProduction }
+        switch await presenter.present(prompt) {
+        case .declined:
+            return false
+        case .approved(let typed):
+            guard let expected = prompt.expectedTypedName else { return true }
+            return typed == expected
+        }
+    }
+}

@@ -13,14 +13,13 @@ import Testing
 /// to review (the statement is exactly what the menu item said).
 /// The user expects a confirm-then-run flow, not an editor tab.
 ///
-/// Tests the free function against a bare `Session` (built via
-/// `ConnectionManager`, exactly like `DangerGuardTests.deniedStatementDoesNotExecute`).
-/// `QueryService.dangerConfirmer` is process-wide, and only the app installs
-/// the NSAlert-based one, so a collision with another suite that swaps the
-/// same global (e.g. `DangerGuardTests`) is at worst a wrong count from a
-/// test-double confirmer, never a modal alert. `.serialized` here only
-/// protects this suite's own 4 tests from each other (they all swap the same
-/// global).
+/// Tests the free function against a bare `Session` built via
+/// `ConnectionManager`. `QueryService.writePrompter` is process-wide, and
+/// only the app installs the NSAlert-based one. The test prompter answers
+/// only for the session it was made for and acts as if absent for any other,
+/// so a suite running at the same time is never answered by it. `.serialized`
+/// protects this suite's own tests from each other, since they all swap the
+/// same global.
 @Suite("DestructiveStatementRunner.run", .serialized)
 struct WorkspaceViewModelDestructiveStatementsTests {
     private func makeSession() async throws -> Session {
@@ -35,17 +34,25 @@ struct WorkspaceViewModelDestructiveStatementsTests {
         for try await _ in session.connection.execute(sql) {}
     }
 
-    private struct CountingConfirmer: DangerConfirmer {
+    private struct CountingPrompter: WritePrompter {
+        let sessionID: UUID
         let approve: Bool
         let count: CountBox
-        func confirm(_ level: DangerLevel, sql: String) async -> Bool {
-            count.value += 1
-            return approve
+
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+            guard prompt.target.sessionID == sessionID else {
+                return prompt.isProduction ? .declined : .approved(typed: prompt.expectedTypedName)
+            }
+            count.increment()
+            return approve ? .approved(typed: prompt.expectedTypedName) : .declined
         }
     }
 
     private final class CountBox: @unchecked Sendable {
-        var value = 0
+        private let lock = NSLock()
+        private var count = 0
+        var value: Int { lock.withLock { count } }
+        func increment() { lock.withLock { count += 1 } }
     }
 
     @Test func aSingleStatementAsksOnceAndRunsWhenApproved() async throws {
@@ -53,13 +60,13 @@ struct WorkspaceViewModelDestructiveStatementsTests {
         try await exec("CREATE TABLE t (x INTEGER)", on: session)
         try await exec("INSERT INTO t VALUES (1), (2)", on: session)
 
-        let previous = QueryService.dangerConfirmer
+        let previous = QueryService.writePrompter
         let previousConfirms = QueryService.confirmsDataDeletion
         let count = CountBox()
-        QueryService.dangerConfirmer = CountingConfirmer(approve: true, count: count)
+        QueryService.writePrompter = CountingPrompter(sessionID: session.id, approve: true, count: count)
         QueryService.confirmsDataDeletion = true
         defer {
-            QueryService.dangerConfirmer = previous
+            QueryService.writePrompter = previous
             QueryService.confirmsDataDeletion = previousConfirms
         }
 
@@ -76,13 +83,13 @@ struct WorkspaceViewModelDestructiveStatementsTests {
         try await exec("CREATE TABLE t (x INTEGER)", on: session)
         try await exec("INSERT INTO t VALUES (1), (2)", on: session)
 
-        let previous = QueryService.dangerConfirmer
+        let previous = QueryService.writePrompter
         let previousConfirms = QueryService.confirmsDataDeletion
         let count = CountBox()
-        QueryService.dangerConfirmer = CountingConfirmer(approve: false, count: count)
+        QueryService.writePrompter = CountingPrompter(sessionID: session.id, approve: false, count: count)
         QueryService.confirmsDataDeletion = true
         defer {
-            QueryService.dangerConfirmer = previous
+            QueryService.writePrompter = previous
             QueryService.confirmsDataDeletion = previousConfirms
         }
 
@@ -101,13 +108,13 @@ struct WorkspaceViewModelDestructiveStatementsTests {
         try await exec("CREATE TABLE a (x INTEGER)", on: session)
         try await exec("CREATE TABLE b (x INTEGER)", on: session)
 
-        let previous = QueryService.dangerConfirmer
+        let previous = QueryService.writePrompter
         let previousConfirms = QueryService.confirmsDataDeletion
         let count = CountBox()
-        QueryService.dangerConfirmer = CountingConfirmer(approve: true, count: count)
+        QueryService.writePrompter = CountingPrompter(sessionID: session.id, approve: true, count: count)
         QueryService.confirmsDataDeletion = true
         defer {
-            QueryService.dangerConfirmer = previous
+            QueryService.writePrompter = previous
             QueryService.confirmsDataDeletion = previousConfirms
         }
 
@@ -124,12 +131,12 @@ struct WorkspaceViewModelDestructiveStatementsTests {
     @Test func aFailingStatementReturnsItsErrorMessage() async throws {
         let session = try await makeSession()
 
-        let previous = QueryService.dangerConfirmer
+        let previous = QueryService.writePrompter
         let previousConfirms = QueryService.confirmsDataDeletion
-        QueryService.dangerConfirmer = CountingConfirmer(approve: true, count: CountBox())
+        QueryService.writePrompter = CountingPrompter(sessionID: session.id, approve: true, count: CountBox())
         QueryService.confirmsDataDeletion = true
         defer {
-            QueryService.dangerConfirmer = previous
+            QueryService.writePrompter = previous
             QueryService.confirmsDataDeletion = previousConfirms
         }
 
@@ -148,21 +155,21 @@ struct WorkspaceViewModelDestructiveStatementsTests {
     }
 }
 
-/// The NSAlert-based confirmer is process-wide state, so constructing a view
+/// The NSAlert-based prompter is process-wide state, so constructing a view
 /// model must never install it. Test suites build `WorkspaceViewModel`s while
-/// other suites have their own confirmer installed for a `DELETE FROM t`; an
-/// initializer that overwrote the gate handed those statements the real
-/// confirmer, and its `NSAlert.runModal()` held the main thread of a CI run,
+/// other suites have their own prompter installed for a `DELETE FROM t`; an
+/// initializer that overwrote the slot handed those statements the real
+/// prompter, and its `NSAlert.runModal()` held the main thread of a CI run,
 /// with nobody to dismiss it, until the job timed out.
-@Suite("Danger confirmer wiring")
-struct DangerConfirmerWiringTests {
+@Suite("Write prompter wiring")
+struct WritePrompterWiringTests {
     @MainActor
-    @Test func constructingAWorkspaceViewModelLeavesTheDangerConfirmerAlone() throws {
+    @Test func constructingAWorkspaceViewModelLeavesTheWritePrompterAlone() throws {
         let path = NSTemporaryDirectory() + "berry-wiring-\(UUID().uuidString).sqlite"
         defer { try? FileManager.default.removeItem(atPath: path) }
 
         _ = try WorkspaceViewModel(storePath: path)
 
-        #expect(!(QueryService.dangerConfirmer is AlertDangerConfirmer))
+        #expect(!(QueryService.writePrompter is AlertWritePrompter))
     }
 }

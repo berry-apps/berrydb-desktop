@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDriverKit
+import BerryDriverSQLite
 import BerryDriverTestKit
 import Foundation
 import Testing
@@ -158,5 +159,61 @@ struct EditorDocumentTests {
         #expect(itemB != nil)
         #expect(itemB?.display == "items")
         #expect(itemB?.insert == "\"schema_b\".\"items\"")
+    }
+}
+
+/// A run of the editor on production asks once for the whole run, and the
+/// statements it approved then run without asking again. The prompter slot
+/// is process-wide, so the test prompter answers only for this suite's
+/// session and acts as if absent for any other.
+@MainActor
+@Suite("EditorDocument write approval", .serialized)
+struct EditorDocumentWriteApprovalTests {
+    private struct CountingPrompter: WritePrompter {
+        let sessionID: UUID
+        let prompts: PromptLog
+
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+            guard prompt.target.sessionID == sessionID else {
+                return prompt.isProduction ? .declined : .approved(typed: prompt.expectedTypedName)
+            }
+            prompts.append(prompt.level)
+            return .approved(typed: prompt.expectedTypedName)
+        }
+    }
+
+    private final class PromptLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var levels: [DangerLevel] = []
+        var all: [DangerLevel] { lock.withLock { levels } }
+        func append(_ level: DangerLevel) { lock.withLock { levels.append(level) } }
+    }
+
+    @Test func productionRunPromptsOnceForBatch() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let path = NSTemporaryDirectory() + "berry-editor-gate-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let manager = ConnectionManager()
+        let session = try await manager.open(.sqlite(path: path, name: "Orders"), isProduction: true)
+        for try await _ in session.connection.execute("CREATE TABLE t (x INTEGER)") {}
+
+        let log = PromptLog()
+        let previous = QueryService.writePrompter
+        QueryService.writePrompter = CountingPrompter(sessionID: session.id, prompts: log)
+        defer { QueryService.writePrompter = previous }
+
+        let document = EditorDocument(
+            title: "Batch",
+            text: "INSERT INTO t VALUES (1);\nINSERT INTO t VALUES (2);\nDELETE FROM t WHERE x = 1;\nSELECT count(*) FROM t;"
+        )
+        await withCheckedContinuation { continuation in
+            document.run(.all, on: session) { continuation.resume() }
+        }
+
+        #expect(log.all == [.typedConfirm(objectName: "Orders", reason: .batchOnProduction(count: 3))])
+        #expect(document.results.count == 4)
+        #expect(document.results.last?.buffer.rows == [[.int(1)]])
+        await manager.close(session.id)
     }
 }

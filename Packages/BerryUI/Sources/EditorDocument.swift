@@ -126,29 +126,15 @@ public final class EditorDocument: Identifiable {
         Task { [weak self] in
             guard let self else { return }
 
- // One summary confirmation for the whole run: count the
-            // data-destroying statements up front; 100 DELETEs ask once, not 100
- // times. Production rules still confirm per statement.
-            var preconfirmed = false
-            if QueryService.confirmsDataDeletion, !session.isProduction {
-                let destructive = statements.filter {
-                    if case .confirm(let reason) = DangerGuard.classify($0, isProduction: false),
-                       reason.isSoftDataDeletion { return true }
-                    return false
-                }
-                if !destructive.isEmpty {
-                    let approved = await QueryService.dangerConfirmer?.confirm(
-                        .confirm(.deleteBatch(count: destructive.count)),
-                        sql: destructive.prefix(5).joined(separator: "\n")
-                            + (destructive.count > 5 ? "\n…" : "")
-                    ) ?? true
-                    guard approved else {
-                        self.isRunning = false
-                        return
-                    }
-                    preconfirmed = true
-                }
+            // One approval for the whole run, on every connection: a hundred
+            // DELETEs ask once, and on production a batch asks once for the
+            // database name. A statement the approval did not name, such as
+            // one the run never listed, still asks on its own.
+            guard let authorization = await QueryService.authorize(statements, on: session) else {
+                self.isRunning = false
+                return
             }
+            defer { authorization.finish() }
 
             for statement in statements {
                 let buffer = ResultBuffer()
@@ -159,7 +145,7 @@ public final class EditorDocument: Identifiable {
                 }
                 buffer.consume(QueryService.execute(
                     statement, on: session, autoLimit: autoLimit,
-                    dangerPreconfirmed: preconfirmed
+                    authorization: authorization
                 ))
                 await buffer.waitUntilFinished()
                 self.selectedResultID = result.id

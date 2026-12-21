@@ -1,0 +1,170 @@
+import BerryDriverKit
+import Foundation
+import Testing
+
+@testable import BerryCore
+
+/// Records every prompt and answers it the same way. Passed to the gate
+/// directly, so no process-wide state is involved.
+final class RecordingPrompter: WritePrompter, @unchecked Sendable {
+    enum Behaviour {
+        case typeExpectedName
+        case type(String?)
+        case decline
+    }
+
+    private let lock = NSLock()
+    private var recorded: [WritePrompt] = []
+    let behaviour: Behaviour
+
+    init(_ behaviour: Behaviour) {
+        self.behaviour = behaviour
+    }
+
+    var prompts: [WritePrompt] { lock.withLock { recorded } }
+
+    func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+        lock.withLock { recorded.append(prompt) }
+        switch behaviour {
+        case .typeExpectedName: return .approved(typed: prompt.expectedTypedName)
+        case .type(let text): return .approved(typed: text)
+        case .decline: return .declined
+        }
+    }
+}
+
+@Suite("ProtectionGate")
+struct ProtectionGateTests {
+    private let target = WriteTarget(sessionID: UUID(), connectionName: "Orders", databaseName: "appdb", driver: .postgres)
+    private let production = ProtectionPolicy(isProduction: true, softDeletionConfirms: true)
+    private let unlabelled = ProtectionPolicy(isProduction: false, softDeletionConfirms: true)
+
+    private func covers(_ authorization: WriteAuthorization, _ sql: String, session: UUID? = nil) -> Bool {
+        let operations = DangerGuard.classify(sql, driver: target.driver)
+        let level = ProtectionGate.level(for: [operations], policy: authorization.policy, target: target)
+        return authorization.covers(sql, sessionID: session ?? target.sessionID, policy: authorization.policy, level: level)
+    }
+
+    @Test func batchOnProductionAsksOnceWithDatabaseName() async {
+        let inserts = (1...1_000).map { "INSERT INTO t VALUES (\($0))" }
+        let prompter = RecordingPrompter(.typeExpectedName)
+
+        let authorization = await ProtectionGate.authorize(
+            .sqlStatements(inserts, target: target), policy: production, presenter: prompter
+        )
+
+        #expect(authorization != nil)
+        #expect(prompter.prompts.count == 1)
+        #expect(prompter.prompts.first?.level == .typedConfirm(objectName: "appdb", reason: .batchOnProduction(count: 1_000)))
+        #expect(prompter.prompts.first?.operations.count == 1_000)
+
+        let script = RecordingPrompter(.typeExpectedName)
+        let streamed = await ProtectionGate.authorize(
+            .sqlStream(name: "dump.sql", byteCount: 2_048, target: target), policy: production, presenter: script
+        )
+        #expect(streamed != nil)
+        #expect(script.prompts.map(\.level) == [.typedConfirm(objectName: "appdb", reason: .scriptOnProduction(name: "dump.sql"))])
+    }
+
+    @Test func authorizationCoversOnlyApprovedStatements() async throws {
+        let approved = "DELETE FROM t WHERE id = 1"
+        let authorization = try #require(await ProtectionGate.authorize(
+            .sqlStatements([approved], target: target), policy: production, presenter: RecordingPrompter(.typeExpectedName)
+        ))
+
+        #expect(!covers(authorization, "DROP TABLE t"))
+        #expect(!covers(authorization, "DELETE FROM t"))
+        #expect(covers(authorization, approved))
+    }
+
+    @Test func statementScopeIsConsumedOnUse() async throws {
+        let insert = "INSERT INTO t VALUES (1)"
+        let authorization = try #require(await ProtectionGate.authorize(
+            .sqlStatements([insert, insert], target: target), policy: production, presenter: RecordingPrompter(.typeExpectedName)
+        ))
+
+        #expect(covers(authorization, insert))
+        #expect(covers(authorization, insert))
+        #expect(!covers(authorization, insert), "each approved statement runs as many times as it was approved")
+    }
+
+    @Test func authorizationIsBoundToSession() async throws {
+        let insert = "INSERT INTO t VALUES (1)"
+        let authorization = try #require(await ProtectionGate.authorize(
+            .sqlStatements([insert], target: target), policy: production, presenter: RecordingPrompter(.typeExpectedName)
+        ))
+
+        #expect(!covers(authorization, insert, session: UUID()))
+        #expect(covers(authorization, insert))
+    }
+
+    @Test func streamTokenExpiresOnFinish() async throws {
+        let authorization = try #require(await ProtectionGate.authorize(
+            .sqlStream(name: "dump.sql", byteCount: nil, target: target), policy: production,
+            presenter: RecordingPrompter(.typeExpectedName)
+        ))
+
+        #expect(covers(authorization, "INSERT INTO t VALUES (1)"))
+        #expect(covers(authorization, "DROP TABLE t"))
+        authorization.finish()
+        #expect(!covers(authorization, "INSERT INTO t VALUES (2)"))
+    }
+
+    /// Off production a script covers only what the soft deletion switch
+    /// could lower, as a run of the file always did.
+    @Test func scriptOffProductionStillAsksForUpdateWithoutWhere() async throws {
+        let silent = RecordingPrompter(.decline)
+        let authorization = try #require(await ProtectionGate.authorize(
+            .sqlStream(name: "dump.sql", byteCount: nil, target: target), policy: unlabelled, presenter: silent
+        ))
+
+        #expect(silent.prompts.isEmpty)
+        #expect(covers(authorization, "DELETE FROM t WHERE id = 1"))
+        #expect(!covers(authorization, "UPDATE t SET a = 1"))
+    }
+
+    @Test func nilPrompterRefusesOnProduction() async {
+        let delete = WriteRequest.sqlStatements(["DELETE FROM t WHERE id = 1"], target: target)
+
+        #expect(await ProtectionGate.authorize(delete, policy: production, presenter: nil) == nil)
+        #expect(await ProtectionGate.authorize(delete, policy: unlabelled, presenter: nil) != nil)
+        // A read needs no prompter anywhere.
+        let read = WriteRequest.sqlStatements(["SELECT 1"], target: target)
+        #expect(await ProtectionGate.authorize(read, policy: production, presenter: nil) != nil)
+    }
+
+    @Test func presenterCannotApproveWrongTypedName() async {
+        let drop = WriteRequest.sqlStatements(["DROP TABLE orders"], target: target)
+
+        #expect(await ProtectionGate.authorize(drop, policy: production, presenter: RecordingPrompter(.type("order"))) == nil)
+        #expect(await ProtectionGate.authorize(drop, policy: production, presenter: RecordingPrompter(.type(nil))) == nil)
+        #expect(await ProtectionGate.authorize(drop, policy: production, presenter: RecordingPrompter(.decline)) == nil)
+        #expect(await ProtectionGate.authorize(drop, policy: production, presenter: RecordingPrompter(.type("orders"))) != nil)
+    }
+
+    @Test func emptyTypedNameIsRefusedWithoutPrompting() async {
+        let nameless = WriteTarget(sessionID: UUID(), connectionName: "", databaseName: "", driver: .postgres)
+        let prompter = RecordingPrompter(.typeExpectedName)
+
+        let authorization = await ProtectionGate.authorize(
+            .sqlStatements(["DROP TABLE a, b"], target: nameless), policy: production, presenter: prompter
+        )
+
+        #expect(authorization == nil)
+        #expect(prompter.prompts.isEmpty)
+    }
+
+    @Test func classifiedNoSQLOperationsUseSamePolicy() async {
+        let drop = ClassifiedOperation(effect: .schemaDrop(.drop), display: "db.orders.drop()", typedName: "orders")
+        let onProduction = RecordingPrompter(.typeExpectedName)
+        let offProduction = RecordingPrompter(.typeExpectedName)
+
+        #expect(await ProtectionGate.authorize(.classified([drop], target: target), policy: production, presenter: onProduction) != nil)
+        #expect(await ProtectionGate.authorize(.classified([drop], target: target), policy: unlabelled, presenter: offProduction) != nil)
+
+        #expect(onProduction.prompts.map(\.level) == [.typedConfirm(objectName: "orders", reason: .dropOnProduction)])
+        #expect(offProduction.prompts.map(\.level) == [.confirm(.dropObject)])
+        #expect(DangerGuard.classify("DROP TABLE orders", isProduction: true, driver: .postgres, target: target)
+            == onProduction.prompts.first?.level)
+    }
+}

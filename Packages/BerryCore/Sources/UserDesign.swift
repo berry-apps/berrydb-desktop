@@ -78,24 +78,21 @@ public struct UserDesign: Sendable, Equatable {
     }
 
     /// Runs the generated DDL through the single SQL path, inside a
-    /// transaction when the driver supports it — same shape as
-    /// `TableDesign.apply`.
+    /// transaction when the driver supports it, approved as one request —
+    /// same shape as `TableDesign.apply`. The prompt shows the statements
+    /// with the password masked.
     @discardableResult
-    public func apply(on session: Session) async throws -> Int {
+    public func apply(on session: Session, authorization: WriteAuthorization? = nil) async throws -> Int {
         // An empty run returns 0, which a caller reports as success, so a
         // refused design throws instead.
         if let reason = rejection(dialect: session.dialect) { throw DriverError.unsupported(reason) }
         let sqls = statements(dialect: session.dialect)
         guard !sqls.isEmpty else { return 0 }
+        let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
         let useTransaction = session.capabilities.transactions
 
         func run(_ sql: String) async throws {
-            for try await _ in QueryService.execute(
-                sql, on: session, autoLimit: nil,
-                // The SQL preview the user just approved IS the confirmation,
-                // same reasoning as TableDesign.apply.
-                dangerPreconfirmed: true
-            ) {}
+            for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, authorization: approval) {}
         }
 
         if useTransaction { try await run(session.dialect.beginTransactionSQL()) }
