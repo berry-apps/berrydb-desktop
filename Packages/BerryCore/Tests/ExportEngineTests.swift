@@ -235,6 +235,17 @@ struct ExportEngineTests {
         #expect(content == "\"'\t=1\"\n\"'\r=1\"\n\"'\n=1\"\n")
     }
 
+    /// A spreadsheet reads the first code point, so a formula character
+    /// joined to a combining mark or a variation selector, which Swift
+    /// counts as one other `Character`, is protected too.
+    @Test func csvProtectsFormulaCharacterJoinedToAMark() async throws {
+        let lines = try await exportedLines([.text("=\u{FE0F}1+1"), .text("-\u{301}x"), .text("'@\u{200D}y")])
+        #expect(lines == ["\"'=\u{FE0F}1+1\"", "\"'-\u{301}x\"", "\"''@\u{200D}y\""])
+        for value in ["=\u{FE0F}1+1", "'@\u{200D}y"] {
+            #expect(CSVFormulaProtection.unprotect(CSVFormulaProtection.protect(value)) == value)
+        }
+    }
+
     @Test func csvLeavesNegativeNumbersAlone() async throws {
         let lines = try await exportedLines([.int(-5), .double(-2.5), .decimal("-3.10"), .decimal("-1E+5")])
         #expect(lines == ["-5", "-2.5", "-3.10", "-1E+5"])
