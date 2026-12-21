@@ -92,6 +92,31 @@ struct MermaidViewTests {
         #expect(abs(height(of: source) - (rendering.size.height * width / rendering.size.width + 16)) < 2)
     }
 
+    /// The renderer keeps a bounded number of drawings. A block still on
+    /// screen whose drawing was dropped draws it again at its next update
+    /// instead of keeping an empty placeholder: the renderer's cache is not
+    /// observed, so the block's render task has to notice the gap itself.
+    @Test func blockDrawsAgainAfterItsDrawingLeavesTheCache() async throws {
+        let source = Self.sample()
+        // A transcript passes new closures on each update, which is what
+        // makes SwiftUI run the block's body again.
+        func block(width: CGFloat) -> AnyView {
+            AnyView(MermaidBlock(source: source, onHeightChange: { _ = width })
+                .environment(\.colorScheme, .light).frame(width: width))
+        }
+        let hosting = NSHostingView(rootView: block(width: 500))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        _ = try await drawn(source)
+
+        MermaidRenderer.shared.forget(source: source, isDark: false)
+        hosting.rootView = block(width: 501)
+        hosting.layoutSubtreeIfNeeded()
+        _ = try await drawn(source)
+        #expect(MermaidRenderer.shared.cachedResult(source: source, isDark: false) != nil)
+    }
+
     @Test func failedDiagramShowsTheMessageAsText() async throws {
         let source = "flowchart LR\n  A --> <b>\(UUID().uuidString.prefix(8))"
         let (window, hosting) = host(MermaidBlock(source: source).frame(width: 500), size: NSSize(width: 600, height: 400))

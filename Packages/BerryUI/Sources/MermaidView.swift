@@ -47,18 +47,12 @@ struct MermaidBlock: View {
                 }
                 .padding(6)
             }
-            .task(id: RenderRequest(source: source, isDark: isDark, generation: generation)) {
+            .task(id: MermaidRenderRequest(source: source, isDark: isDark, generation: generation, isKept: result != nil)) {
                 guard renderer.cachedResult(source: source, isDark: isDark) == nil else { return }
                 _ = await renderer.result(source: source, isDark: isDark)
                 generation += 1
                 onHeightChange()
             }
-    }
-
-    private struct RenderRequest: Equatable {
-        let source: String
-        let isDark: Bool
-        let generation: Int
     }
 
     @ViewBuilder
@@ -87,6 +81,18 @@ struct MermaidBlock: View {
             Color.clear.frame(height: Self.placeholderHeight)
         }
     }
+}
+
+/// What a diagram view's render task depends on. `isKept` is whether the
+/// renderer's bounded cache still holds the drawing when the body runs: the
+/// cache is not observed, so a drawing it dropped while the view was on
+/// screen changes the identity here and starts the task again, instead of
+/// leaving the view on its placeholder.
+private struct MermaidRenderRequest: Equatable {
+    var source: String
+    var isDark: Bool
+    var generation: Int
+    var isKept: Bool
 }
 
 /// A diagram that could not be drawn: the reason as plain text, never as
@@ -191,7 +197,7 @@ struct MermaidTabView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: generation) {
+        .task(id: MermaidRenderRequest(source: source, isDark: isDark, generation: generation, isKept: result != nil)) {
             guard MermaidRenderer.shared.cachedResult(source: source, isDark: isDark) == nil else { return }
             _ = await MermaidRenderer.shared.result(source: source, isDark: isDark)
             generation += 1
