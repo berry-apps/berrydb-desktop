@@ -1,0 +1,181 @@
+import BerryDriverKit
+
+/// Reads what a T-SQL batch leaves on its session, for `SessionStateTracker`.
+///
+/// It looks at every token of the batch rather than at the first words of
+/// each statement: T-SQL needs no `;` between statements
+/// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/transact-sql-syntax-conventions-transact-sql),
+/// and BEGIN, COMMIT, ROLLBACK, SAVE, SET, USE and DECLARE are reserved, so
+/// none of them is a name unless it is quoted
+/// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/reserved-keywords-transact-sql).
+struct TransactSQLSessionReader {
+    private(set) var effects: [SessionStateTracker.Effect] = []
+    /// Whether the batch can have opened or ended a transaction, which is
+    /// when the server is worth asking. A procedure can do either without
+    /// the batch saying so, and is called by its name alone when it opens
+    /// the batch
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/execute-transact-sql).
+    private(set) var mayChangeTransaction = false
+
+    private let source: String
+    private let tokens: [SQLToken]
+    /// The uppercased text of each word token, nil for every other kind.
+    private let words: [String?]
+
+    init(_ text: String) {
+        source = text
+        tokens = SQLLexer.lex(text, driver: .sqlserver).statements.flatMap(\.tokens)
+        words = tokens.map { $0.kind == .word ? $0.text(in: text).uppercased() : nil }
+        guard let lead = tokens.firstIndex(where: { $0.kind != .punctuation(";") && $0.kind != .punctuation("(") }) else {
+            return
+        }
+        if let kind = routineKind(definedAt: lead) {
+            if isTemporaryName(at: kind + 1) { effects = [.sessionLocal] }
+            return
+        }
+        read()
+        if words[lead].map(StatementBoundaryScanner.transactSQLStatementStarters.contains) != true {
+            mayChangeTransaction = true
+        }
+    }
+
+    private mutating func read() {
+        // Whether some statements run only on a condition. A COMMIT or
+        // ROLLBACK among them may not have run, and reading an open
+        // transaction as ended is the dangerous mistake: another connection
+        // would then be trusted to see its rows.
+        var hasBranches = false
+        for (index, word) in words.enumerated() {
+            guard let word else {
+                // Quoted, `#` also starts ordinary names such as the column
+                // alias [# orders], so only a table being created counts.
+                let previous = self.word(at: index - 1)
+                if previous == "TABLE" || previous == "INTO", isTemporaryName(at: index) {
+                    effects.append(.sessionLocal)
+                }
+                continue
+            }
+            switch word {
+            case "BEGIN":
+                // A plain BEGIN opens a block, not a transaction. It counts
+                // as one because the block can open one through a
+                // procedure, and the server is asked right after.
+                effects.append(.beginsTransaction)
+                mayChangeTransaction = true
+                if !["TRAN", "TRANSACTION", "DISTRIBUTED"].contains(self.word(at: index + 1)) { hasBranches = true }
+            case "IF", "WHILE":
+                hasBranches = true
+            case "COMMIT":
+                effects.append(.endsTransaction)
+                mayChangeTransaction = true
+            case "ROLLBACK":
+                if let name = transactionName(after: index) {
+                    effects.append(.rollsBackTo(name))
+                } else {
+                    effects.append(.endsTransaction)
+                }
+                mayChangeTransaction = true
+            case "SAVE":
+                if let name = transactionName(after: index) { effects.append(.setsSavepoint(name)) }
+            case "SET":
+                readOptions(after: index)
+            case "USE" where tokens[index].depth == 0:
+                // Inside parentheses it opens a query hint, OPTION (USE HINT ...).
+                effects.append(.sessionLocal)
+            case "DECLARE":
+                // A variable ends with its batch; a cursor lasts until the
+                // session closes unless it is declared LOCAL
+                // (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/declare-cursor-transact-sql).
+                if self.word(at: index + 1)?.hasPrefix("@") != true { effects.append(.sessionLocal) }
+            case "TRAN", "TRANSACTION", "EXEC", "EXECUTE":
+                mayChangeTransaction = true
+            default:
+                // Unquoted, `#` starts only the names of temporary objects.
+                // A batch that succeeded with one had it on its session, so
+                // reading from it counts too: the batch that created it may
+                // have failed later on, and a failed batch is not read.
+                if word.unicodeScalars.first == "#" { effects.append(.sessionLocal) }
+            }
+        }
+        if hasBranches {
+            effects.removeAll { effect in
+                switch effect {
+                case .endsTransaction, .rollsBackTo, .turnsImplicitTransactionsOff: true
+                default: false
+                }
+            }
+        }
+    }
+
+    /// Options that `SET` turns on for the rest of the session and that
+    /// change what a later statement returns, or whether it runs at all
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-statements-transact-sql).
+    private static let resultChangingOptions: Set<String> = [
+        "SHOWPLAN_XML", "SHOWPLAN_ALL", "SHOWPLAN_TEXT", "NOEXEC", "PARSEONLY", "FMTONLY",
+    ]
+
+    /// `SET <option> [, <option>...] { ON | OFF }`. Any other SET, a variable
+    /// or the assignments of an UPDATE included, has something other than
+    /// words and commas before an ON or OFF.
+    private mutating func readOptions(after index: Int) {
+        var options: Set<String> = []
+        var next = index + 1
+        while next < tokens.count {
+            if tokens[next].kind == .punctuation(",") {
+                next += 1
+                continue
+            }
+            guard let word = words[next], word != "SET" else { return }
+            if word == "ON" || word == "OFF" { break }
+            options.insert(word)
+            next += 1
+        }
+        guard next < tokens.count else { return }
+        let isOn = words[next] == "ON"
+        // ANSI_DEFAULTS sets IMPLICIT_TRANSACTIONS among others
+        // (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-ansi-defaults-transact-sql).
+        if options.contains("IMPLICIT_TRANSACTIONS") || options.contains("ANSI_DEFAULTS") {
+            effects.append(isOn ? .turnsAutocommitOff : .turnsImplicitTransactionsOff)
+            mayChangeTransaction = true
+        }
+        let addsPlans = options.contains("STATISTICS") && (options.contains("XML") || options.contains("PROFILE"))
+        if isOn, addsPlans || !options.isDisjoint(with: Self.resultChangingOptions) {
+            effects.append(.sessionLocal)
+        }
+    }
+
+    /// The index of the kind of routine the batch defines, when it defines
+    /// one. The definition has the batch to itself and runs none of its body
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-procedure-transact-sql).
+    private func routineKind(definedAt lead: Int) -> Int? {
+        guard words[lead] == "CREATE" || words[lead] == "ALTER" else { return nil }
+        let kind = word(at: lead + 1) == "OR" ? lead + 3 : lead + 1
+        guard let word = word(at: kind) else { return nil }
+        return ["PROCEDURE", "PROC", "FUNCTION", "TRIGGER", "VIEW"].contains(word) ? kind : nil
+    }
+
+    /// The name after `SAVE TRAN` or `ROLLBACK TRAN`. A variable stands for
+    /// the name it holds, which is right within the batch that declares it.
+    private func transactionName(after index: Int) -> String? {
+        guard word(at: index + 1) == "TRAN" || word(at: index + 1) == "TRANSACTION" else { return nil }
+        return name(at: index + 2)
+    }
+
+    private func isTemporaryName(at index: Int) -> Bool {
+        name(at: index)?.unicodeScalars.first == "#"
+    }
+
+    /// A name without its brackets or quotes, in its own case.
+    private func name(at index: Int) -> String? {
+        guard tokens.indices.contains(index) else { return nil }
+        switch tokens[index].kind {
+        case .word: return tokens[index].text(in: source)
+        case .quotedIdentifier: return String(tokens[index].text(in: source).dropFirst().dropLast())
+        default: return nil
+        }
+    }
+
+    private func word(at index: Int) -> String? {
+        words.indices.contains(index) ? words[index] : nil
+    }
+}

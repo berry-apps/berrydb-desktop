@@ -137,13 +137,16 @@ public enum QueryService {
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let profileID = session.profileID
         let sessionID = session.id
+        let driver = session.config.driver
  // also honor the connection's history switch, not just the
         // per-call opt-out used by background harvesters.
         let shouldRecord = recordHistory && session.recordHistory
-        // Asked after every run on the session's own connection, failed runs
-        // included, because an error can end a transaction or leave one open
-        // without a keyword saying so. A run on another connection leaves
-        // nothing on this one, so it asks nothing.
+        // Asked after a run on the session's own connection that can have
+        // changed its transaction, and after every failed one, because an
+        // error can end a transaction or leave one open without a keyword
+        // saying so. A run on another connection leaves nothing on this one,
+        // so it asks nothing. The driver is asked directly, not through
+        // `execute`, so the question never enters the history.
         let stateReporter = tracksSessionState ? session.connection as? any TransactionStateReporting : nil
         return AsyncThrowingStream { continuation in
             let task = Task {
@@ -190,10 +193,10 @@ public enum QueryService {
                         continuation.yield(event)
                     }
                     report(.success)
-                    if tracksSessionState {
-                        SessionStateTracker.shared.recordSucceeded(sql, sessionID: sessionID)
+                    if tracksSessionState,
+                       SessionStateTracker.shared.recordSucceeded(sql, sessionID: sessionID, driver: driver) {
+                        await recordServerTransactionState()
                     }
-                    await recordServerTransactionState()
                     continuation.finish()
                 } catch let error as DriverError {
                     if case .cancelled = error {

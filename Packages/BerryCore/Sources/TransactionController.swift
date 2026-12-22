@@ -77,15 +77,16 @@ public final class TransactionController {
             case .open:
                 break
             case .none:
+                // SQL Server reaches this once an error aborted the
+                // transaction on its own: it then refuses ROLLBACK with
+                // error 3903
+                // (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-xact-abort-transact-sql,
+                // https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-3000-to-3999).
                 isActive = false
             case .unknown:
                 // Taken as ended: a transaction that ROLLBACK cannot end
                 // cannot be ended at all, so keeping it would leave Commit
-                // and Rollback failing with no way out. SQL Server reaches
-                // this once an error aborted the transaction on its own: it
-                // then refuses ROLLBACK with error 3903
-                // (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-xact-abort-transact-sql,
-                // https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-3000-to-3999).
+                // and Rollback failing with no way out.
                 // The tracker still has the open transaction its BEGIN
                 // recorded, so it is cleared too, or a read on another
                 // connection would stay held back for it.
