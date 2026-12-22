@@ -269,6 +269,22 @@ public struct SQLServerDialect: SQLDialect {
         return "KILL \(id)"
     }
 
+    /// Nil without a schema, which the server would then take from the
+    /// user's default schema. A trigger on a table is named by its schema
+    /// alone
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-trigger-transact-sql).
+    /// Nil for an index, which `DROP INDEX` finds only with its table
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-index-transact-sql).
+    /// `DROP VIEW` and the routine statements take no database name, so the
+    /// statement acts on the session's current database.
+    public func dropObjectSQL(kind: SchemaObjectKind, ref: TableRef) -> String? {
+        guard ref.database != nil else { return nil }
+        switch kind {
+        case .table, .view, .function, .procedure, .trigger: return dropStatement(kind: kind, ref: ref)
+        case .index: return nil
+        }
+    }
+
  // MARK: User management — SQL Server logins are server-level
     // (like Postgres roles, not host-scoped like MySQL) — `host` is ignored.
 

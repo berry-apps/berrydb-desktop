@@ -1215,3 +1215,11 @@
 "the diagram has no usable size" = "the diagram has no usable size";
 "Diagram: %@" = "Diagram: %@";
 "Render Again" = "Render Again";
+
+/* Drop from the sidebar */
+"Not dropped:" = "Not dropped:";
+"%@ and %lld more" = "%@ and %lld more";
+"Needs the exact argument types, which the sidebar does not have" = "Needs the exact argument types, which the sidebar does not have";
+"Needs the name of the trigger's table, which the sidebar does not have" = "Needs the name of the trigger's table, which the sidebar does not have";
+"Needs the name of the index's table, which the sidebar does not have" = "Needs the name of the index's table, which the sidebar does not have";
+"No statement drops exactly this object on this connection" = "No statement drops exactly this object on this connection";

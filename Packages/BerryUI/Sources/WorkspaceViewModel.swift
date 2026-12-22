@@ -4377,17 +4377,27 @@ public final class WorkspaceViewModel {
         } else if session != nil {
             let selected = objects.filter { selectedObjectIDs.contains($0.id) }
             guard !selected.isEmpty else { return }
-            let statements = selected.map { obj -> String in
-                switch obj.kind {
-                case .table: return "DROP TABLE IF EXISTS \(obj.name);"
-                case .view: return "DROP VIEW IF EXISTS \(obj.name);"
-                case .function: return "DROP FUNCTION IF EXISTS \(obj.name);"
-                case .procedure: return "DROP PROCEDURE IF EXISTS \(obj.name);"
-                case .trigger: return "DROP TRIGGER IF EXISTS \(obj.name);"
-                case .index: return "DROP INDEX IF EXISTS \(obj.name);"
-                }
+            dropObjects(selected)
+        }
+    }
+
+    /// Whether the session's dialect has a statement that drops exactly
+    /// `object`.
+    func canDrop(_ object: SchemaObject) -> Bool {
+        guard let session else { return false }
+        return DropPlan(dropping: [object], dialect: session.dialect).unavailable.isEmpty
+    }
+
+    /// Drops `objects` with the session's dialect after one approval for all
+    /// of them. What could not be dropped, and why, goes to
+    /// `quickActionError`.
+    public func dropObjects(_ objects: [SchemaObject]) {
+        guard let session, !objects.isEmpty else { return }
+        Task {
+            if let message = await DestructiveStatementRunner.drop(objects, on: session) {
+                quickActionError = message
             }
-            runDestructiveStatements(statements)
+            refreshSchema(harvestReason: .ownDDL)
         }
     }
 
@@ -4417,26 +4427,50 @@ public final class WorkspaceViewModel {
 /// function over an explicit `Session` (not `self.session`) so it's testable
 /// against a bare `Session` without constructing a `WorkspaceViewModel`.
 enum DestructiveStatementRunner {
+    /// Drops `objects` after one approval for all of them. Returns what the
+    /// user has to know: the error that stopped the run, the objects left
+    /// alone because no statement names exactly them, or both. Nil when
+    /// every object was dropped, and when the approval was declined.
+    static func drop(
+        _ objects: [SchemaObject], on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
+        let plan = DropPlan(dropping: objects, dialect: session.dialect)
+        guard !plan.statements.isEmpty else { return plan.unavailableMessage }
+        switch await outcome(of: plan.statements, on: session, presenter: presenter) {
+        case .cancelled: return nil
+        case .succeeded: return plan.unavailableMessage
+        case .failed(let error): return [error, plan.unavailableMessage].compactMap { $0 }.joined(separator: "\n\n")
+        }
+    }
+
     /// Returns an error message on failure, nil on success OR user cancel
     /// (same "can't distinguish, and doesn't need to" shape as
     /// `WorkspaceViewModel.applyDataSourceWrite`).
     static func run(
         _ statements: [String], on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter
     ) async -> String? {
+        if case .failed(let error) = await outcome(of: statements, on: session, presenter: presenter) { return error }
+        return nil
+    }
+
+    private static func outcome(
+        of statements: [String], on session: Session, presenter: (any WritePrompter)?
+    ) async -> DataSourceWriteOutcome {
         // One approval for the whole batch, as `EditorDocument` asks for a run.
-        guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else { return nil }
+        guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else {
+            return .cancelled
+        }
         defer { authorization.finish() }
         for statement in statements {
             do {
                 for try await _ in QueryService.execute(statement, on: session, authorization: authorization) {}
-            } catch let error as DriverError {
-                if case .cancelled = error { return nil }
-                return error.localizedDescription
+            } catch DriverError.cancelled {
+                return .cancelled
             } catch {
-                return error.localizedDescription
+                return .failed(error.localizedDescription)
             }
         }
-        return nil
+        return .succeeded
     }
 }
 
