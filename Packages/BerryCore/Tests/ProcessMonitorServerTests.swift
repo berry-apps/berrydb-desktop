@@ -1,5 +1,4 @@
 import BerryDriverKit
-import BerryDriverMySQL
 import BerryDriverPostgres
 import BerryDriverSQLServer
 import BerryDriverTestKit
@@ -7,6 +6,7 @@ import Foundation
 import Testing
 
 @testable import BerryCore
+@testable import BerryDriverMySQL
 
 /// The Processes view's reads and kills on real servers from
 /// Tests/docker/compose.yml; each suite is skipped when its variable is
@@ -77,6 +77,7 @@ enum ProcessMonitorScenario {
     ) async throws {
         let setup = try await open(server, driver: driver)
         var failure: (any Error)?
+        var running: Task<[[BerryValue]], any Error>?
         do {
             let mainID = try sessionID(of: setup.session.connection)
             let monitorID = try sessionID(of: try await setup.pool.connection(for: setup.session))
@@ -86,6 +87,7 @@ enum ProcessMonitorScenario {
             let statement = Task {
                 try await rows(QueryService.execute(sleep, on: session, autoLimit: nil))
             }
+            running = statement
             var readings = [
                 try await self.listing(of: setup) { listing in
                     listing.sessions.contains { $0.id == mainID && $0.query.contains(sleep) }
@@ -112,27 +114,33 @@ enum ProcessMonitorScenario {
         } catch {
             failure = error
         }
+        // Closing the session under its statement would abort the process on
+        // MySQL (see `ProcessMonitorMySQLTests`) and hide `failure`.
+        _ = await running?.result
         await setup.close()
         if let failure { throw failure }
     }
 
     /// Another client's session is ended through the confirmation, and the
-    /// app's own main session is refused without one.
+    /// app's own main session is refused without one. `hold` runs `sleep` on
+    /// the other client's connection.
     static func endAnotherSessionAndRefuseOwn(
         _ server: TestServer, driver: DriverID, connect: @Sendable (ConnectionConfig) async throws -> any DriverConnection,
+        hold: @escaping @Sendable (any DriverConnection, String) async throws -> Void,
         sleep: String, ownSleep: String, killStatement: @Sendable (ServerSessionID) -> String
     ) async throws {
         let setup = try await open(server, driver: driver)
         var failure: (any Error)?
         var other: (any DriverConnection)?
+        var own: Task<Void, Never>?
         do {
             let victim = try await connect(setup.config)
             other = victim
             let victimID = try sessionID(of: victim)
             let mainID = try sessionID(of: setup.session.connection)
             let session = setup.session
-            let running = Task { _ = try? await rows(victim.execute(sleep)) }
-            let own = Task { _ = try? await rows(QueryService.execute(ownSleep, on: session, autoLimit: nil)) }
+            let running = Task { _ = try? await hold(victim, sleep) }
+            own = Task { _ = try? await rows(QueryService.execute(ownSleep, on: session, autoLimit: nil)) }
 
             let shown = try await self.listing(of: setup) { listing in
                 listing.sessions.contains { $0.id == victimID && $0.query.contains(sleep) }
@@ -162,10 +170,12 @@ enum ProcessMonitorScenario {
                 !listing.sessions.contains { $0.id == victimID }
             }
             running.cancel()
-            await own.value
         } catch {
             failure = error
         }
+        // Closing the session under its statement would abort the process on
+        // MySQL (see `ProcessMonitorMySQLTests`) and hide `failure`.
+        await own?.value
         // Not awaited: the server ended this connection's session.
         if let other { Task { await other.close() } }
         await setup.close()
@@ -188,6 +198,7 @@ struct ProcessMonitorPostgresTests {
         try await ProcessMonitorScenario.endAnotherSessionAndRefuseOwn(
             try #require(TestServer.postgres), driver: .postgres,
             connect: { try await PostgresDriver().connect($0) },
+            hold: { _ = try await ProcessMonitorScenario.rows($0.execute($1)) },
             sleep: "SELECT pg_sleep(60)", ownSleep: "SELECT pg_sleep(3)",
             killStatement: { "SELECT pg_terminate_backend(\($0.text))" }
         )
@@ -228,11 +239,23 @@ struct ProcessMonitorMySQLTests {
         )
     }
 
+    /// The other client holds its statement through the text protocol.
+    /// `execute(_:)` sends a prepared one, and mysql-nio 1.10.0 asserts in
+    /// `MySQLQueryCommand.deinit` that the statement was closed. Its handler
+    /// releases the command without closing the statement when the server
+    /// ends the connection first, as KILL does, so in a debug build the
+    /// assertion stops the whole test process (observed on MySQL 8.4.13,
+    /// with and without TLS). No upstream issue covers this case. Go back to
+    /// `execute(_:)` once a mysql-nio release no longer asserts for a
+    /// statement whose connection closed.
     @Test func anotherSessionIsEndedAndTheAppsOwnIsRefused() async throws {
         DriverRegistry.register(MySQLDriver.self)
         try await ProcessMonitorScenario.endAnotherSessionAndRefuseOwn(
             try #require(TestServer.mysql), driver: .mysql,
             connect: { try await MySQLDriver().connect($0) },
+            hold: { connection, sleep in
+                _ = try await #require(connection as? MySQLDriverConnection).queryAll(sleep)
+            },
             sleep: "SELECT SLEEP(60)", ownSleep: "SELECT SLEEP(3)",
             killStatement: { "KILL \($0.text)" }
         )
