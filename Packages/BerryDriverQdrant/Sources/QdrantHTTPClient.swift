@@ -267,8 +267,8 @@ struct QdrantHTTPClient: Sendable {
         _ = try await send(req)
     }
 
-    /// Empty filter `{}` matches every point — the "no id" delete case
- /// (`DataSourceDangerGuard.deleteWithoutFilter`).
+    /// An empty filter `{}` matches every point: the delete with no id
+    /// that `DataSourceDangerGuard.isUnfiltered` describes.
     func deleteByFilter(collection: String, filter: [String: Any]) async throws {
         let req = try request(
             method: "POST", path: "collections/\(collection)/points/delete",

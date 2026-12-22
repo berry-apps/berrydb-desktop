@@ -1,0 +1,178 @@
+import BerryCore
+import BerryDataSourceKit
+import Foundation
+import Testing
+
+@testable import BerryUI
+
+/// Writes to a document, vector or search connection are approved by the
+/// same gate as SQL statements, and reach the connection only with an
+/// approval that covers them.
+@Suite("Data source write gate")
+struct DataSourceWriteGateTests {
+    private let insertAnn = DataSourceChangeSet.insert(collection: "users", document: .object([("name", .string("ann"))]))
+
+    private func commands(_ changes: [DataSourceChangeSet]) -> [String] {
+        changes.map { DataSourceCommandPreview.render($0, kind: .document) }
+    }
+
+    private func numbered(_ index: Int) -> DataSourceChangeSet {
+        .insert(collection: "users", document: .object([("n", .int(Int64(index)))]))
+    }
+
+    @Test func insertOnProductionAsksOnceAndRunsWhenApproved() async {
+        let connection = GateTestDataSourceConnection()
+        let session = GateTestSessions.dataSource(connection, isProduction: true)
+        let prompter = GateTestPrompter(.approve)
+
+        let batch = await DataSourceWriteGate.apply([insertAnn], on: session, presenter: prompter)
+
+        #expect(batch == DataSourceBatchOutcome(succeeded: 1, outcome: .succeeded))
+        #expect(prompter.levels == [.confirm(.writeOnProduction)])
+        #expect(prompter.prompts.first?.operations.map(\.display) == [
+            DataSourceCommandPreview.render(insertAnn, kind: .document),
+        ])
+        #expect(await connection.commands == commands([insertAnn]))
+    }
+
+    @Test func declinedInsertOnProductionDoesNotReachTheConnection() async {
+        let connection = GateTestDataSourceConnection()
+        let session = GateTestSessions.dataSource(connection, isProduction: true)
+        let prompter = GateTestPrompter(.decline)
+
+        let batch = await DataSourceWriteGate.apply([insertAnn], on: session, presenter: prompter)
+
+        #expect(batch == DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled))
+        #expect(prompter.prompts.count == 1)
+        #expect(await connection.writes.isEmpty)
+    }
+
+    /// With no prompter installed nobody can confirm, so production refuses.
+    @Test func productionRefusesWhenNothingCanAsk() async {
+        let connection = GateTestDataSourceConnection()
+        let session = GateTestSessions.dataSource(connection, isProduction: true)
+
+        let batch = await DataSourceWriteGate.apply([insertAnn], on: session, presenter: nil)
+
+        #expect(batch.outcome == .cancelled)
+        #expect(await connection.writes.isEmpty)
+    }
+
+    @Test func insertOffProductionRunsWithoutAPrompt() async {
+        let connection = GateTestDataSourceConnection()
+        let session = GateTestSessions.dataSource(connection, isProduction: false)
+        let prompter = GateTestPrompter(.decline)
+
+        let batch = await DataSourceWriteGate.apply([insertAnn], on: session, presenter: prompter)
+
+        #expect(batch.outcome == .succeeded)
+        #expect(prompter.prompts.isEmpty)
+        #expect(await connection.commands == commands([insertAnn]))
+    }
+
+    /// Several writes approved together cost one dialog, which on
+    /// production asks for the connection's name.
+    @Test func batchOnProductionAsksOnceForTheConnectionName() async {
+        let connection = GateTestDataSourceConnection()
+        let session = GateTestSessions.dataSource(connection, isProduction: true)
+        let prompter = GateTestPrompter(.approve)
+        let changes = [numbered(1), numbered(2), numbered(3)]
+
+        let batch = await DataSourceWriteGate.apply(changes, on: session, presenter: prompter)
+
+        #expect(batch == DataSourceBatchOutcome(succeeded: 3, outcome: .succeeded))
+        #expect(prompter.levels == [
+            .typedConfirm(objectName: GateTestSessions.connectionName, reason: .batchOnProduction(count: 3)),
+        ])
+        #expect(await connection.commands == commands(changes))
+    }
+
+    @Test func batchOnProductionWithAWrongNameTypedWritesNothing() async {
+        let connection = GateTestDataSourceConnection()
+        let session = GateTestSessions.dataSource(connection, isProduction: true)
+        let prompter = GateTestPrompter(.type("orders"))
+
+        let batch = await DataSourceWriteGate.apply([numbered(1), numbered(2)], on: session, presenter: prompter)
+
+        #expect(batch.outcome == .cancelled)
+        #expect(await connection.writes.isEmpty)
+    }
+
+    @Test func droppingACollectionOnProductionAsksForItsName() async {
+        let connection = GateTestDataSourceConnection()
+        let session = GateTestSessions.dataSource(connection, isProduction: true)
+        let prompter = GateTestPrompter(.approve)
+        let drop = DataSourceChangeSet.dropCollection(collection: "users")
+
+        let batch = await DataSourceWriteGate.apply([drop], on: session, presenter: prompter)
+
+        #expect(batch.outcome == .succeeded)
+        #expect(prompter.levels == [.typedConfirm(objectName: "users", reason: .dropOnProduction)])
+        #expect(await connection.commands == commands([drop]))
+    }
+
+    /// A batch stops at the first failure and says how far it got.
+    @Test func batchStopsAtTheFirstFailure() async {
+        let connection = GateTestDataSourceConnection()
+        let session = GateTestSessions.dataSource(connection, isProduction: false)
+        let rejected = DataSourceChangeSet.insert(collection: "users", document: .object([("reject", .bool(true))]))
+
+        let batch = await DataSourceWriteGate.apply([numbered(1), rejected, numbered(2)], on: session, presenter: nil)
+
+        #expect(batch == DataSourceBatchOutcome(succeeded: 1, outcome: .failed("rejected by the server")))
+        #expect(await connection.commands == commands([numbered(1)]))
+    }
+
+    /// An approval covers the writes it was given for and no others, each
+    /// as many times as it was approved.
+    @Test func approvalCoversOnlyTheWritesItWasGivenFor() async throws {
+        let connection = GateTestDataSourceConnection()
+        let session = GateTestSessions.dataSource(connection, isProduction: true)
+        let authorization = try #require(
+            await DataSourceWriteGate.authorize([numbered(1)], on: session, presenter: GateTestPrompter(.approve))
+        )
+
+        await #expect(throws: WriteNotApprovedError.self) {
+            try await DataSourceWriteGate.write(numbered(2), on: session, authorization: authorization)
+        }
+        try await DataSourceWriteGate.write(numbered(1), on: session, authorization: authorization)
+        await #expect(throws: WriteNotApprovedError.self) {
+            try await DataSourceWriteGate.write(numbered(1), on: session, authorization: authorization)
+        }
+        #expect(await connection.commands == commands([numbered(1)]))
+    }
+
+    /// An approval given on one connection is not valid on another.
+    @Test func approvalDoesNotCarryToAnotherSession() async throws {
+        let connection = GateTestDataSourceConnection()
+        let approved = GateTestSessions.dataSource(GateTestDataSourceConnection(), isProduction: false)
+        let other = GateTestSessions.dataSource(connection, isProduction: true)
+        let authorization = try #require(await DataSourceWriteGate.authorize([insertAnn], on: approved, presenter: nil))
+
+        await #expect(throws: WriteNotApprovedError.self) {
+            try await DataSourceWriteGate.write(insertAnn, on: other, authorization: authorization)
+        }
+        #expect(await connection.writes.isEmpty)
+    }
+
+    @Test func creatingACollectionOnProductionAsksFirst() async {
+        let connection = GateTestDataSourceConnection()
+        let session = GateTestSessions.dataSource(connection, isProduction: true)
+        let declined = GateTestPrompter(.decline)
+
+        let refusal = await DataSourceWriteGate.applyCreateCollection(
+            CollectionRef(name: "events"), options: .object([]), on: session, presenter: declined
+        )
+
+        #expect(refusal == WriteNotApprovedError().localizedDescription)
+        #expect(declined.levels == [.confirm(.writeOnProduction)])
+        #expect(declined.prompts.first?.operations.map(\.display) == [#"db.createCollection("events")"#])
+        #expect(await connection.createdCollections.isEmpty)
+
+        let error = await DataSourceWriteGate.applyCreateCollection(
+            CollectionRef(name: "events"), options: .object([]), on: session, presenter: GateTestPrompter(.approve)
+        )
+        #expect(error == nil)
+        #expect(await connection.createdCollections == ["events"])
+    }
+}

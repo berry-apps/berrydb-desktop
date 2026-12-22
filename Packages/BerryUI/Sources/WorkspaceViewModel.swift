@@ -387,11 +387,6 @@ public final class WorkspaceViewModel {
     /// happen to be `String`, so the two session kinds' state stays distinct.
     public var selectedCollectionID: String?
 
-    /// Confirmation gate for `DataSourceChangeSet` writes — swappable so
-    /// tests can inject a non-blocking stub instead of a real alert. See
-    /// `DataSourceWriteConfirmer.swift`.
-    public static var dataSourceWriteConfirmer: any DataSourceWriteConfirming = AlertWritePrompter()
-
  // MARK: Tabs
 
     /// All open tabs (the documents/grids themselves) — the source of truth.
@@ -2600,36 +2595,37 @@ public final class WorkspaceViewModel {
     // MARK: - User management, DataSource family
     //
     // Mongo's `createUser` command takes its initial role list directly (one
-    // round trip), unlike SQL's CREATE USER + N separate GRANT statements —
-    // no design/statements-preview model needed here, `connection.createUser`
-    // is called directly, same shape as `writeKeyValue`.
+    // round trip), unlike SQL's CREATE USER + N separate GRANT statements, so
+    // there is no design or statement preview model here. Both writes go
+    // through `DataSourceWriteGate`, like every other write to the store.
 
     public func loadDataSourceUsers() async throws -> [DataSourceUserInfo] {
         guard let dataSourceSession else { throw DataSourceError.notConnected }
         return try await dataSourceSession.connection.listUsers()
     }
 
-    public func createDataSourceUser(username: String, password: String, roles: [String]) async -> String? {
+    /// Creates a user, asking first on a production connection. Returns an
+    /// error message, also when the confirmation was declined, and nil on
+    /// success.
+    public func createDataSourceUser(
+        username: String, password: String, roles: [String],
+        presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
         guard let dataSourceSession else { return L("No connection") }
-        do {
-            try await dataSourceSession.connection.createUser(username: username, password: password, roles: roles)
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
+        return await DataSourceWriteGate.applyCreateUser(
+            username: username, password: password, roles: roles, on: dataSourceSession, presenter: presenter
+        )
     }
 
-    /// Drops a user. Returns an error message on failure, nil
-    /// on success — same "surface the server's own error" contract as the
-    /// SQL side's `dropUser(username:host:)`.
-    public func dropDataSourceUser(username: String) async -> String? {
+    /// Drops a user once its name was typed, on every connection. Returns an
+    /// error message, also when the confirmation was declined, and nil on
+    /// success. A server error is returned as the server worded it, as the
+    /// SQL side's `dropUser(username:host:)` does.
+    public func dropDataSourceUser(
+        username: String, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
         guard let dataSourceSession else { return L("No connection") }
-        do {
-            try await dataSourceSession.connection.dropUser(username: username)
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
+        return await DataSourceWriteGate.applyDropUser(username: username, on: dataSourceSession, presenter: presenter)
     }
 
  // MARK: - Table designer
@@ -4017,17 +4013,15 @@ public final class WorkspaceViewModel {
         }
     }
 
-    /// Every write is previewed as a literal command string before this is
-    /// ever called (mirrors `applyDataSourceWriteOutcome`) — the caller
-    /// owns confirmation, this just runs it.
-    public func writeKeyValue(_ change: KeyValueChangeSet) async -> String? {
+    /// The one path a key-value write takes: `KeyValueWriteGate` asks
+    /// before it where the protection policy says so, so no view confirms a
+    /// write by itself. Returns an error message, also when the confirmation
+    /// was declined, and nil on success.
+    public func writeKeyValue(
+        _ change: KeyValueChangeSet, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
         guard let keyValueSession else { return L("No connection") }
-        do {
-            try await keyValueSession.connection.write(change)
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
+        return await KeyValueWriteGate.apply(change, on: keyValueSession, presenter: presenter)
     }
 
     /// Re-lists collections for the active NoSQL/vector session (mirrors
@@ -4073,8 +4067,8 @@ public final class WorkspaceViewModel {
         state.sourceCollectionName = ref.name
         tabs.append(.mongoShell(state))
         activeTabID = "mongoShell:\(state.id.uuidString)"
-        state.run(session: session, applyWrite: { [weak self] change in
-            await self?.applyDataSourceWriteOutcome(change) ?? .cancelled
+        state.run(session: session, applyWrites: { [weak self] changes in
+            await self?.applyDataSourceWrites(changes) ?? DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled)
         })
     }
 
@@ -4169,15 +4163,20 @@ public final class WorkspaceViewModel {
 
     // MARK: - NoSQL/vector: create collection
 
- /// Explicit collection/point-set creation
-    /// called directly from `NewCollectionSheet`'s submit action, NOT through
-    /// `applyDataSourceWrite`: creating a collection is schema-ish, not a
-    /// destructive data change, so it skips `DataSourceDangerGuard`/the write
-    /// confirmer. Returns an error message on failure, nil on success.
-    public func createCollection(_ ref: CollectionRef, options: BerryDocument) async -> String? {
+    /// Creates a collection or point set, asking once on a production
+    /// connection: it changes the schema there like any other write. Returns
+    /// an error message, also when the confirmation was declined, and nil on
+    /// success.
+    public func createCollection(
+        _ ref: CollectionRef, options: BerryDocument, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
         guard let dataSourceSession else { return L("No connection") }
+        if let error = await DataSourceWriteGate.applyCreateCollection(
+            ref, options: options, on: dataSourceSession, presenter: presenter
+        ) {
+            return error
+        }
         do {
-            try await dataSourceSession.connection.createCollection(ref, options: options)
             try await refreshCollections()
             return nil
         } catch {
@@ -4187,40 +4186,41 @@ public final class WorkspaceViewModel {
 
     // MARK: - NoSQL/vector: write funnel
 
-    /// The single call site every `DataSourceChangeSet` write goes through,
-    /// the data-source counterpart of the single SQL path (SQL's funnel is
-    /// `QueryService`, which has no direct analogue for
-    /// `DataSourceConnection.write`): classify →
-    /// render the native-command preview → confirm → apply. Returns an error
-    /// message on failure, nil on success OR user cancel.
+    /// The path every `DataSourceChangeSet` write of the workspace takes,
+    /// the counterpart of `QueryService` for SQL: `DataSourceWriteGate`
+    /// classifies the changes, asks once for all of them where the
+    /// protection policy says so, and applies them in order. Returns an
+    /// error message on failure, nil on success or when the confirmation was
+    /// declined.
     @discardableResult
-    public func applyDataSourceWrite(_ change: DataSourceChangeSet) async -> String? {
-        switch await applyDataSourceWriteOutcome(change) {
-        case .succeeded:
-            refreshSchema()
-            return nil
-        case .cancelled:
-            return nil
-        case .failed(let message):
-            return message
-        }
+    public func applyDataSourceWrite(
+        _ change: DataSourceChangeSet, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
+        await applyDataSourceWrite([change], presenter: presenter)
     }
 
-    /// Same danger-gated write path as `applyDataSourceWrite`, but distinguishes
-    /// a user cancel from a real success — used by `MongoShellTabState`'s write
-    /// loop so it can stop and report accurately instead of silently counting a
-    /// cancelled write as succeeded.
-    public func applyDataSourceWriteOutcome(_ change: DataSourceChangeSet) async -> DataSourceWriteOutcome {
-        guard let dataSourceSession else { return .failed(L("No connection")) }
-        let level = DataSourceDangerGuard.classify(change)
-        let preview = DataSourceCommandPreview.render(change, kind: dataSourceSession.kind)
-        guard await Self.dataSourceWriteConfirmer.confirm(level, preview: preview) else { return .cancelled }
-        do {
-            _ = try await dataSourceSession.connection.write(change)
-            return .succeeded
-        } catch {
-            return .failed(error.localizedDescription)
+    /// `applyDataSourceWrite` for several changes approved together, such
+    /// as the rows selected for deletion in a grid.
+    @discardableResult
+    public func applyDataSourceWrite(
+        _ changes: [DataSourceChangeSet], presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
+        let batch = await applyDataSourceWrites(changes, presenter: presenter)
+        if batch.succeeded > 0 { refreshSchema() }
+        if case .failed(let message) = batch.outcome { return message }
+        return nil
+    }
+
+    /// One approval for all of `changes`, then each in order until one
+    /// fails. The outcome tells a declined confirmation from a success and
+    /// counts the changes that ran, so a shell reports a batch as it went.
+    public func applyDataSourceWrites(
+        _ changes: [DataSourceChangeSet], presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> DataSourceBatchOutcome {
+        guard let dataSourceSession else {
+            return DataSourceBatchOutcome(succeeded: 0, outcome: .failed(L("No connection")))
         }
+        return await DataSourceWriteGate.apply(changes, on: dataSourceSession, presenter: presenter)
     }
 
     public func dropSelectedObjects() {
@@ -4228,12 +4228,11 @@ public final class WorkspaceViewModel {
             let names = collections.filter { selectedObjectIDs.contains($0.id) }.map(\.name)
             guard !names.isEmpty else { return }
             Task {
-                for name in names {
-                    if let error = await applyDataSourceWrite(.dropCollection(collection: name)) {
-                        quickActionError = error
-                        return
-                    }
-                }
+                // One approval for the selection, as the SQL branch asks
+                // for its statements.
+                let batch = await applyDataSourceWrites(names.map { .dropCollection(collection: $0) })
+                if batch.succeeded > 0 { refreshSchema() }
+                if case .failed(let message) = batch.outcome { quickActionError = message }
             }
         } else if session != nil {
             let selected = objects.filter { selectedObjectIDs.contains($0.id) }
@@ -4301,14 +4300,25 @@ enum DestructiveStatementRunner {
     }
 }
 
-/// Distinguishes a user-cancelled confirmation from a real success —
-/// `String?` can't do this cleanly since both cases return `nil`. Only
-/// `MongoShellTabState`'s `bulkWrite` loop needs this distinction, to avoid
-/// miscounting a cancelled write as succeeded when tallying a batch.
-public enum DataSourceWriteOutcome: Sendable {
+/// Tells a declined confirmation from a success, which a `String?` cannot:
+/// both would be nil. The shells need it to report a batch without counting
+/// a declined write as done.
+public enum DataSourceWriteOutcome: Sendable, Equatable {
     case succeeded
     case cancelled
     case failed(String)
+}
+
+/// How a batch of writes approved together ended: how many ran, and why it
+/// stopped when not all did.
+public struct DataSourceBatchOutcome: Sendable, Equatable {
+    public let succeeded: Int
+    public let outcome: DataSourceWriteOutcome
+
+    public init(succeeded: Int, outcome: DataSourceWriteOutcome) {
+        self.succeeded = succeeded
+        self.outcome = outcome
+    }
 }
 
 extension Notification.Name {

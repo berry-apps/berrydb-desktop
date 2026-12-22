@@ -40,6 +40,11 @@ public protocol AIApprovalGate {
     func approveOnSessionConnection(
         sql: String, danger: DangerLevel, reason: ReadOnlyUnavailableReason, timeoutSeconds: TimeInterval
     ) async -> Bool
+    /// The card for a statement the write gate confirms only once a name is
+    /// typed, which `danger` carries. Returns the text typed, or nil when
+    /// the card was denied or timed out. The gate compares the text with
+    /// the name it asks for, so the card decides nothing by returning it.
+    func approveTyped(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval) async -> String?
 }
 
 public extension AIApprovalGate {
@@ -53,6 +58,54 @@ public extension AIApprovalGate {
         sql: String, danger: DangerLevel, reason: ReadOnlyUnavailableReason, timeoutSeconds: TimeInterval
     ) async -> Bool {
         await approve(sql: sql, danger: danger, autoApprovable: false, timeoutSeconds: timeoutSeconds)
+    }
+
+    /// A gate with no field to type into cannot answer a typed
+    /// confirmation, so the statement is denied.
+    func approveTyped(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval) async -> String? { nil }
+}
+
+/// Answers the write gate with the chat's approval card, so the card is the
+/// one confirmation an assistant's statement gets. The card is shown before
+/// the statement reaches the gate, with the level the gate will ask for;
+/// this type hands the gate the card's answer and decides nothing itself.
+///
+/// A prompt is approved only when the card showed it: a statement that ran
+/// without a card declines every prompt, a card that asked for a click
+/// declines a prompt that asks for a typed name, and a typed prompt is
+/// approved only for the name and reason the card showed, with the typed
+/// text left for the gate to compare. Between two prompts that ask for a
+/// click the reason may differ, since the card rates a statement with the
+/// soft deletion confirmations on, to name the risk, while the gate applies
+/// that switch.
+public struct AIApprovalCardPrompter: WritePrompter, Equatable {
+    private let shown: DangerLevel?
+    private let typed: String?
+
+    /// For a statement that ran without a card, such as one proven
+    /// read-only. It declines every prompt.
+    public static let noCard = AIApprovalCardPrompter(level: nil, typedText: nil)
+
+    /// The answer of an approved card that showed `shown`, with the text
+    /// typed into it when it asked for a name.
+    public init(shown: DangerLevel, typed: String?) {
+        self.init(level: shown, typedText: typed)
+    }
+
+    private init(level: DangerLevel?, typedText: String?) {
+        shown = level
+        typed = typedText
+    }
+
+    public func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+        switch (shown, prompt.level) {
+        case (.confirm?, .confirm):
+            .approved(typed: nil)
+        case (.typedConfirm?, .typedConfirm) where shown == prompt.level:
+            .approved(typed: typed)
+        default:
+            .declined
+        }
     }
 }
 
@@ -120,6 +173,9 @@ public struct OpenTabsSnapshot: Sendable {
 public enum AIDirectStatementResult {
     case payload([String: Any])
     case denied
+    /// The statement did not run, for a reason the model is told, such as a
+    /// write the gate did not approve.
+    case failed(String)
 }
 
 /// Runs the gateway's tool calls locally against the current `Session`, applying
@@ -182,8 +238,14 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// it after approval and immediately before each irreversible operation.
     /// The flag is true for a statement that runs without its own card, which
     /// the boundary refuses if it resolves to a write: document stores have
-    /// no read-only connection to enforce that for it.
-    private let executeStatement: (@MainActor (String, AIExecutionLease, Bool) async -> AIDirectStatementResult)?
+    /// no read-only connection to enforce that for it. The prompter carries
+    /// the card's answer to the write gate the boundary asks before a write.
+    private let executeStatement:
+        (@MainActor (String, AIExecutionLease, Bool, AIApprovalCardPrompter) async -> AIDirectStatementResult)?
+    /// What the write gate will ask for a statement that goes to
+    /// `executeStatement`, so its card shows that level. Only the boundary
+    /// can tell: it owns the parsers and the connection's protection policy.
+    private let directStatementDanger: (@MainActor (String) -> DangerLevel)?
     private let listCollections: (() -> [String])?
     /// Where a statement that runs without its own card goes. Nil leaves an
     /// engine with a read-only connection asking for a card instead, so no
@@ -260,7 +322,9 @@ public final class QueryToolExecutor: AIToolExecutor {
         activeTabStatements: @escaping (String) -> [String] = { _ in [] },
         createDebugTab: @escaping (String, String?) -> Void = { _, _ in },
         openMermaidTab: @escaping (String, String?) -> Void = { _, _ in },
-        executeStatement: (@MainActor (String, AIExecutionLease, Bool) async -> AIDirectStatementResult)? = nil,
+        executeStatement:
+            (@MainActor (String, AIExecutionLease, Bool, AIApprovalCardPrompter) async -> AIDirectStatementResult)? = nil,
+        directStatementDanger: (@MainActor (String) -> DangerLevel)? = nil,
         listCollections: (() -> [String])? = nil,
         store: BerryStore? = nil,
         profileID: UUID? = nil,
@@ -288,6 +352,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         self.resolveArtifactID = resolveArtifactID
         self.linkArtifact = linkArtifact
         self.executeStatement = executeStatement
+        self.directStatementDanger = directStatementDanger
         self.listCollections = listCollections
         self.readOnlyRoute = readOnlyRoute
         self.aiQueryTimeoutSeconds = queryTimeoutSeconds
@@ -626,8 +691,8 @@ public final class QueryToolExecutor: AIToolExecutor {
             return .failed("Execution stopped: tool deadline (\(durationLabel)) exceeded")
         }
         let remainingForApproval = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
-        let decision = await approve(sql, timeoutSeconds: remainingForApproval)
-        guard decision != .denied else { return .denied }
+        let approval = await approve(sql, timeoutSeconds: remainingForApproval)
+        guard approval.decision != .denied else { return .denied }
         guard lease.isValid else { return .denied }
 
         let remainingForQuery = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
@@ -636,7 +701,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
 
         do {
-            guard var payload = try await run(sql, decision: decision, lease: lease, startTime: startTime) else {
+            guard var payload = try await run(sql, approval: approval, lease: lease, startTime: startTime) else {
                 return .denied
             }
             recordRunSQLArtifact(sql: sql, into: &payload)
@@ -765,8 +830,8 @@ public final class QueryToolExecutor: AIToolExecutor {
                 break
             }
             let remainingForApproval = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
-            let decision = await approve(sql, timeoutSeconds: remainingForApproval)
-            guard decision != .denied else { stoppedEarly = true; break }
+            let approval = await approve(sql, timeoutSeconds: remainingForApproval)
+            guard approval.decision != .denied else { stoppedEarly = true; break }
             if let maxDuration, now().timeIntervalSince(startTime) >= maxDuration {
                 stoppedEarly = true
                 results.append(["sql": sql, "error": "Execution stopped: tool deadline (\(durationLabel)) exceeded"])
@@ -782,7 +847,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             }
 
             do {
-                guard var payload = try await run(sql, decision: decision, lease: lease, startTime: startTime) else {
+                guard var payload = try await run(sql, approval: approval, lease: lease, startTime: startTime) else {
                     stoppedEarly = true
                     break
                 }
@@ -814,10 +879,8 @@ public final class QueryToolExecutor: AIToolExecutor {
             return .failed("No statement under the cursor to explain")
         }
         let danger = DangerGuard.classify(sql, on: session)
-        // Same reasoning as `approve(_:)` above: a `.typedConfirm`
-        // can't be satisfied by the chat's Deny/Run-only card, and letting
-        // it through to the write gate below would surface a second,
-        // invisible, blocking NSAlert instead.
+        // Denied for the reason `approve(_:)` gives: typing a name to
+        // confirm a destructive SQL statement stays a manual action.
         if case .typedConfirm = danger { return .denied }
 
         let startTime = now()
@@ -838,7 +901,10 @@ public final class QueryToolExecutor: AIToolExecutor {
 
         let explainSQL = "\(session.dialect.explainPrefix(analyze: analyze)) \(sql)"
         do {
-            let result = try await drainExplain(explainSQL, session: session, lease: lease, timeoutOverrideSeconds: remainingForQuery)
+            let result = try await drainExplain(
+                explainSQL, session: session, lease: lease, timeoutOverrideSeconds: remainingForQuery,
+                card: AIApprovalCardPrompter(shown: danger, typed: nil)
+            )
             return .ok(Self.json(result))
         } catch is CancellationError {
             return .denied
@@ -977,7 +1043,8 @@ public final class QueryToolExecutor: AIToolExecutor {
         _ explainSQL: String,
         session: Session,
         lease: AIExecutionLease,
-        timeoutOverrideSeconds: TimeInterval? = nil
+        timeoutOverrideSeconds: TimeInterval? = nil,
+        card: AIApprovalCardPrompter
     ) async throws -> [String: Any] {
         guard lease.isValid else { throw CancellationError() }
         let effectiveTimeout: TimeInterval
@@ -997,11 +1064,11 @@ public final class QueryToolExecutor: AIToolExecutor {
             guard lease.isValid else { throw CancellationError() }
             var columnMetas: [ColumnMeta] = []
             var rawRows: [[BerryValue]] = []
-            // Same double-gate as drainSample below: `gate.approve` above
-            // already classified and confirmed the raw `sql` via the chat
-            // card, so the write gate must not re-confirm the wrapped
-            // EXPLAIN statement through its own blocking native alert.
-            let authorization = try await Self.authorizeAfterCard(explainSQL, on: session)
+            // The card showed the level of the raw `sql`. The write gate is
+            // asked about the wrapped statement, the text that runs, and
+            // classifies an EXPLAIN that executes its statement like the
+            // statement itself, so the card answers it.
+            let authorization = try await Self.authorizeAfterCard(explainSQL, on: session, card: card)
             for try await event in QueryService.execute(
                 explainSQL, on: session, autoLimit: nil, authorization: authorization
             ) {
@@ -1294,38 +1361,62 @@ public final class QueryToolExecutor: AIToolExecutor {
 
     // MARK: - Safety chain (shared by run_sql and run_tab_statements)
 
-    /// DangerGuard classification + approval for one statement. Writes/DDL always
-    /// prompt; only a statement `ReadOnlyStatement` proves read-only throughout
-    /// may auto-approve.
+    /// How `approve(_:)` let a statement through, with the card's answer for
+    /// the write gate that is asked before the statement runs.
+    private struct Approval {
+        let decision: AIApprovalDecision
+        let card: AIApprovalCardPrompter
+
+        static let denied = Approval(decision: .denied, card: .noCard)
+    }
+
+    /// Classification and approval for one statement. Writes and DDL always
+    /// get a card; only a statement `ReadOnlyStatement` proves read-only
+    /// throughout may run without one.
     ///
- /// `.typedConfirm` (DROP/TRUNCATE on production) is denied
-    /// outright rather than routed through the chat's approval card: that
-    /// card only has Deny/Run buttons, no field to type the object name, so
- /// it cannot actually satisfy. If "Run anyway" were wired through
-    /// to the write gate regardless, the gate (correctly) still needs the
-    /// typed name, so `ApprovalCardAlreadyShown` passes the prompt to the
-    /// installed `WritePrompter` — a SECOND confirmation, surfacing a blocking
-    /// native `NSAlert` invisible to the chat UI. Nothing in the chat ever
-    /// tells the user an alert is waiting, so it sits until the user
-    /// stumbles onto it (or never does), pinning the MainActor and every
-    /// other queued tool call behind it until the gateway's 120s
-    /// `pending_tool_ttl` gives up — this is the "AI chat hangs on
-    /// thinking forever" failure mode. Denying here means the agent reports
-    /// back that this statement needs to be run manually, which is also the
- /// correct outcome for: typing the object name to confirm a
-    /// destructive production DDL is deliberately a manual-only action.
-    private func approve(_ sql: String, timeoutSeconds: TimeInterval? = nil) async -> AIApprovalDecision {
-        // With no session yet the statement cannot run; the card still shows
-        // what it would do anywhere, with no engine rules.
-        let danger = session.map { DangerGuard.classify(sql, on: $0) }
-            ?? DangerGuard.classify(
+    /// The card is the one confirmation: it shows the level the write gate
+    /// asks for, and its answer reaches the gate through
+    /// `AIApprovalCardPrompter`, so no second prompt appears. A second one
+    /// would be a blocking native alert the chat does not show; unnoticed,
+    /// it held the main actor and every later tool call until the gateway's
+    /// 120-second timeout for a pending tool gave up.
+    ///
+    /// A SQL statement at `.typedConfirm`, such as DROP or TRUNCATE on
+    /// production, is denied outright: typing a name to confirm destructive
+    /// SQL stays a manual action in the editor, and the assistant reports
+    /// that the statement has to be run by hand. A statement for a
+    /// document, vector or search store can reach `.typedConfirm` with
+    /// ordinary writes, since several writes approved together on production
+    /// ask for the connection's name, so its card has the field to type
+    /// into.
+    private func approve(_ sql: String, timeoutSeconds: TimeInterval? = nil) async -> Approval {
+        let danger: DangerLevel
+        var cardTakesTypedName = false
+        if let session {
+            danger = DangerGuard.classify(sql, on: session)
+        } else if let directStatementDanger {
+            danger = directStatementDanger(sql)
+            cardTakesTypedName = true
+        } else {
+            // With no session and no boundary to ask, the statement cannot
+            // run; the card still shows what it would do anywhere, with no
+            // engine rules.
+            danger = DangerGuard.classify(
                 sql, isProduction: false, driver: nil,
                 target: WriteTarget(sessionID: UUID(), connectionName: "", databaseName: nil, driver: nil)
             )
-        if case .typedConfirm = danger { return .denied }
+        }
+        if case .typedConfirm = danger {
+            guard cardTakesTypedName else { return .denied }
+            let seconds = timeoutSeconds ?? executionDeadlineSeconds ?? 110
+            guard let typed = await gate.approveTyped(sql: sql, danger: danger, timeoutSeconds: seconds) else {
+                return .denied
+            }
+            return Approval(decision: .approved, card: AIApprovalCardPrompter(shown: danger, typed: typed))
+        }
         let autoApprovable = danger == .safe && isReadOnlyThroughout(sql)
         if autoApprovable, options.autoApproveSelects || gate.trustsWithoutCard(sql: sql, danger: danger) {
-            return .autoRun
+            return Approval(decision: .autoRun, card: .noCard)
         }
         let approved: Bool
         if let timeoutSeconds {
@@ -1335,7 +1426,8 @@ public final class QueryToolExecutor: AIToolExecutor {
         } else {
             approved = await gate.approve(sql: sql, danger: danger, autoApprovable: autoApprovable)
         }
-        return approved ? .approved : .denied
+        guard approved else { return .denied }
+        return Approval(decision: .approved, card: AIApprovalCardPrompter(shown: danger, typed: nil))
     }
 
     /// Runs a statement the safety chain let through. A card-approved one
@@ -1347,15 +1439,17 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// the tool's error and is never run again elsewhere. Returns nil when
     /// that card is denied.
     private func run(
-        _ sql: String, decision: AIApprovalDecision, lease: AIExecutionLease, startTime: Date
+        _ sql: String, approval: Approval, lease: AIExecutionLease, startTime: Date
     ) async throws -> [String: Any]? {
         let maxDuration = executionDeadlineSeconds
         func remaining() -> TimeInterval? {
             maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
         }
+        let decision = approval.decision
         guard decision == .autoRun, let session else {
             return try await drainSample(
-                sql, lease: lease, timeoutOverrideSeconds: remaining(), autoRun: decision == .autoRun
+                sql, lease: lease, timeoutOverrideSeconds: remaining(), autoRun: decision == .autoRun,
+                card: approval.card
             )
         }
         let reason: ReadOnlyUnavailableReason
@@ -1389,7 +1483,10 @@ public final class QueryToolExecutor: AIToolExecutor {
         ) else { return nil }
         guard lease.isValid else { throw CancellationError() }
         if let left = remaining(), left <= 0 { throw DeadlineExceeded(seconds: maxDuration ?? 110) }
-        return try await drainSample(sql, lease: lease, timeoutOverrideSeconds: remaining())
+        return try await drainSample(
+            sql, lease: lease, timeoutOverrideSeconds: remaining(),
+            card: AIApprovalCardPrompter(shown: danger, typed: nil)
+        )
     }
 
     private func route(for session: Session) async -> ReadOnlyRoute {
@@ -1524,7 +1621,8 @@ public final class QueryToolExecutor: AIToolExecutor {
         lease: AIExecutionLease,
         timeoutOverrideSeconds: TimeInterval? = nil,
         readOnly: ReadOnlyLease? = nil,
-        autoRun: Bool = false
+        autoRun: Bool = false,
+        card: AIApprovalCardPrompter = .noCard
     ) async throws -> [String: Any] {
         guard lease.isValid else { throw CancellationError() }
         let effectiveTimeout: TimeInterval
@@ -1544,47 +1642,51 @@ public final class QueryToolExecutor: AIToolExecutor {
             guard let session = self.session else {
                 if let executeStatement = self.executeStatement {
                     guard lease.isValid else { throw CancellationError() }
-                    switch await executeStatement(sql, lease, autoRun) {
+                    switch await executeStatement(sql, lease, autoRun, card) {
                     case .payload(let payload):
                         guard lease.isValid else { throw CancellationError() }
                         return ResultBox(payload)
                     case .denied:
                         throw CancellationError()
+                    case .failed(let message):
+                        throw DirectStatementFailure(message: message)
                     }
                 }
                 return ResultBox(["error": "Direct query execution unavailable for this connection"])
             }
             let result = try await self.runDatabaseQuery(
-                sql, session: session, lease: lease, readOnly: readOnly, timeoutSeconds: effectiveTimeout
+                sql, session: session, lease: lease, readOnly: readOnly, timeoutSeconds: effectiveTimeout, card: card
             )
             return ResultBox(result)
         }
         return box.payload
     }
 
-    /// The write gate's approval for a statement the chat's card already
-    /// approved. Throws `DriverError.cancelled` when refused.
-    private static func authorizeAfterCard(_ sql: String, on session: Session) async throws -> WriteAuthorization {
-        let presenter = ApprovalCardAlreadyShown(forwardingTo: QueryService.writePrompter)
-        guard let authorization = await QueryService.authorize([sql], on: session, presenter: presenter) else {
+    /// Why a statement the UI-owned boundary ran did not run, in the words
+    /// the model is given.
+    private struct DirectStatementFailure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    /// The write gate's approval for `sql`, asked of the chat's card, never
+    /// of the installed prompter: its native alert would be a second
+    /// confirmation the chat does not show. Throws `DriverError.cancelled`
+    /// when refused, which is what a statement that ran without a card
+    /// gets if the gate asks about it after all.
+    private static func authorizeAfterCard(
+        _ sql: String, on session: Session, card: AIApprovalCardPrompter
+    ) async throws -> WriteAuthorization {
+        guard let authorization = await QueryService.authorize([sql], on: session, presenter: card) else {
             throw DriverError.cancelled
         }
         return authorization
     }
 
-    /// `approve(_:)` already gated this exact statement through the chat's
-    /// own card using the same classification the write gate applies.
-    /// Without `ApprovalCardAlreadyShown`, a soft data-destroying statement
-    /// (DELETE/DROP/TRUNCATE, non-production) hit a SECOND, separate
-    /// confirmation: the installed `WritePrompter`, a blocking native
-    /// NSAlert invisible to the chat UI. If the user never noticed it, the
-    /// whole tool call (and every later one queued behind the same
-    /// MainActor) stalled until the gateway's pending-tool timeout gave up.
-    /// Production and no-WHERE guardrails are untouched: the card stands in
-    /// only for the soft deletion confirms off production.
     @MainActor
     private func runDatabaseQuery(
-        _ sql: String, session: Session, lease: AIExecutionLease, readOnly: ReadOnlyLease?, timeoutSeconds: TimeInterval
+        _ sql: String, session: Session, lease: AIExecutionLease, readOnly: ReadOnlyLease?,
+        timeoutSeconds: TimeInterval, card: AIApprovalCardPrompter
     ) async throws -> [String: Any] {
         var columns: [String] = []
         var rows: [[Any]] = []
@@ -1597,7 +1699,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             let bound = Duration.seconds(timeoutSeconds)
             runner = { connection.executeReadOnly($0, timeout: bound) }
         }
-        let authorization = try await Self.authorizeAfterCard(sql, on: session)
+        let authorization = try await Self.authorizeAfterCard(sql, on: session, card: card)
         for try await event in QueryService.execute(sql, on: session, authorization: authorization, via: runner) {
             try Task.checkCancellation()
             guard lease.isValid else { throw CancellationError() }
@@ -1646,22 +1748,5 @@ public final class QueryToolExecutor: AIToolExecutor {
         guard let data = try? JSONSerialization.data(withJSONObject: object),
               let string = String(data: data, encoding: .utf8) else { return "{}" }
         return string
-    }
-}
-
-/// Answers the write gate for a statement the chat's approval card already
-/// showed. The card stands in only for the soft deletion confirms off
-/// production; anything else, such as a production write or an UPDATE
-/// without WHERE, still goes to the installed prompter, so the card never
-/// lowers a rule the gate would apply to a statement typed in the editor.
-private struct ApprovalCardAlreadyShown: WritePrompter {
-    let forwardingTo: (any WritePrompter)?
-
-    func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
-        if !prompt.isProduction, case .confirm(let reason) = prompt.level, reason.isSoftDataDeletion {
-            return .approved(typed: nil)
-        }
-        guard let forwardingTo else { return prompt.isProduction ? .declined : .approved(typed: nil) }
-        return await forwardingTo.present(prompt)
     }
 }

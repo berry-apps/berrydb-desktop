@@ -834,20 +834,20 @@ public struct WorkspaceView: View {
                 switch viewModel.activeTab {
                 case .mongoShell(let state):
                     if let dataSourceSession = viewModel.dataSourceSession {
-                        state.run(session: dataSourceSession, applyWrite: { change in
-                            await viewModel.applyDataSourceWriteOutcome(change)
+                        state.run(session: dataSourceSession, applyWrites: { changes in
+                            await viewModel.applyDataSourceWrites(changes)
                         })
                     }
                 case .qdrantQuery(let state):
                     if let dataSourceSession = viewModel.dataSourceSession {
-                        state.run(session: dataSourceSession, applyWrite: { change in
-                            await viewModel.applyDataSourceWriteOutcome(change)
+                        state.run(session: dataSourceSession, applyWrites: { changes in
+                            await viewModel.applyDataSourceWrites(changes)
                         })
                     }
                 case .elasticsearchQuery(let state):
                     if let dataSourceSession = viewModel.dataSourceSession {
-                        state.run(session: dataSourceSession, applyWrite: { change in
-                            await viewModel.applyDataSourceWriteOutcome(change)
+                        state.run(session: dataSourceSession, applyWrites: { changes in
+                            await viewModel.applyDataSourceWrites(changes)
                         })
                     }
                 default:
@@ -2632,7 +2632,7 @@ public struct WorkspaceView: View {
                 state: state,
                 session: viewModel.dataSourceSession,
                 isProduction: viewModel.isProductionSession,
-                onWrite: { change in await viewModel.applyDataSourceWrite(change) }
+                onWrite: { changes in await viewModel.applyDataSourceWrite(changes) }
             )
         case .mongoShell(let state):
             MongoShellTabView(
@@ -2640,7 +2640,7 @@ public struct WorkspaceView: View {
                 session: viewModel.dataSourceSession,
                 isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
-                onApplyWrite: { change in await viewModel.applyDataSourceWriteOutcome(change) },
+                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
                 onRefreshSchema: { viewModel.refreshSchema() },
                 onFocus: { viewModel.focusedGroupID = groupID }
             )
@@ -2650,7 +2650,7 @@ public struct WorkspaceView: View {
                 session: viewModel.dataSourceSession,
                 isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
-                onApplyWrite: { change in await viewModel.applyDataSourceWriteOutcome(change) },
+                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
                 onRefreshSchema: { viewModel.refreshSchema() },
                 onSave: { viewModel.saveActiveQdrantQuery() },
                 onFocus: { viewModel.focusedGroupID = groupID }
@@ -2661,7 +2661,7 @@ public struct WorkspaceView: View {
                 session: viewModel.dataSourceSession,
                 isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
-                onApplyWrite: { change in await viewModel.applyDataSourceWriteOutcome(change) },
+                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
                 onRefreshSchema: { viewModel.refreshSchema() },
                 onSave: { viewModel.saveActiveElasticsearchQuery() },
                 onFocus: { viewModel.focusedGroupID = groupID }
@@ -2756,8 +2756,8 @@ public struct WorkspaceView: View {
                 DataSourceUserManagementView(
                     onLoad: { try await viewModel.loadDataSourceUsers() },
                     onDrop: { username in await viewModel.dropDataSourceUser(username: username) },
-                    preview: { username, password, roles in
-                        DataSourceUserCommandPreview.render(username: username, password: password, roles: roles)
+                    preview: { username, roles in
+                        DataSourceUserCommandPreview.render(username: username, roles: roles)
                     },
                     onCreate: { username, password, roles in
                         await viewModel.createDataSourceUser(username: username, password: password, roles: roles)

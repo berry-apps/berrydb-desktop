@@ -1,3 +1,5 @@
+import BerryCore
+import BerryDriverKit
 import Foundation
 import Testing
 
@@ -5,82 +7,121 @@ import Testing
 
 @Suite("DataSourceDangerGuard")
 struct DataSourceDangerGuardTests {
-    @Test func deleteWithNullIDNeedsConfirm() {
-        let change = DataSourceChangeSet.delete(collection: "points", id: .null)
-        #expect(DataSourceDangerGuard.classify(change) == .confirm(.deleteWithoutFilter))
+    private let target = WriteTarget(sessionID: UUID(), connectionName: "Orders", databaseName: nil, driver: nil)
+    private let production = ProtectionPolicy(isProduction: true, softDeletionConfirms: true)
+    private let unlabelled = ProtectionPolicy(isProduction: false, softDeletionConfirms: true)
+
+    private func effect(_ change: DataSourceChangeSet) -> WriteEffect? {
+        let operations = DataSourceDangerGuard.classify(change, display: "shown")
+        #expect(operations.count == 1)
+        #expect(operations.first?.display == "shown")
+        return operations.first?.effect
     }
 
-    @Test func deleteWithEmptyObjectIDNeedsConfirm() {
-        let change = DataSourceChangeSet.delete(collection: "points", id: .object([]))
-        #expect(DataSourceDangerGuard.classify(change) == .confirm(.deleteWithoutFilter))
-    }
-
-    @Test func deleteWithEmptyStringIDNeedsConfirm() {
-        let change = DataSourceChangeSet.delete(collection: "points", id: .string(""))
-        #expect(DataSourceDangerGuard.classify(change) == .confirm(.deleteWithoutFilter))
-    }
-
-    @Test func deleteWithRealIDIsSafe() {
-        let change = DataSourceChangeSet.delete(collection: "points", id: .string("abc-123"))
-        #expect(DataSourceDangerGuard.classify(change) == .safe)
-
-        let intID = DataSourceChangeSet.delete(collection: "points", id: .int(42))
-        #expect(DataSourceDangerGuard.classify(intID) == .safe)
-    }
-
-    @Test func insertAndUpdateAreAlwaysSafe() {
-        let insert = DataSourceChangeSet.insert(collection: "points", document: .object([]))
-        #expect(DataSourceDangerGuard.classify(insert) == .safe)
-
-        let update = DataSourceChangeSet.update(collection: "points", id: .null, patch: .object([]))
-        #expect(DataSourceDangerGuard.classify(update) == .safe)
-    }
-
-    @Test func deleteByFilterWithEmptyFilterNeedsConfirm() {
-        let change = DataSourceChangeSet.deleteByFilter(collection: "users", filter: .object([]), multi: true)
-        #expect(DataSourceDangerGuard.classify(change) == .confirm(.deleteWithoutFilter))
-    }
-
-    @Test func deleteByFilterWithRealFilterIsSafe() {
-        let change = DataSourceChangeSet.deleteByFilter(
-            collection: "users", filter: .object([("email", .string("a@example.com"))]), multi: false
+    private func level(_ change: DataSourceChangeSet, _ policy: ProtectionPolicy) -> DangerLevel {
+        ProtectionGate.level(
+            for: [DataSourceDangerGuard.classify(change, display: "shown")], policy: policy, target: target
         )
-        #expect(DataSourceDangerGuard.classify(change) == .safe)
     }
 
-    @Test func updateByFilterWithEmptyFilterNeedsConfirm() {
+    @Test func insertIsDataWrite() {
+        let insert = DataSourceChangeSet.insert(collection: "points", document: .object([]))
+        #expect(effect(insert) == .dataWrite(.insert, hasTopLevelWhere: true))
+        #expect(level(insert, production) == .confirm(.writeOnProduction))
+        #expect(level(insert, unlabelled) == .safe)
+
+        let update = DataSourceChangeSet.update(collection: "points", id: .string("a"), patch: .object([]))
+        #expect(effect(update) == .dataWrite(.update, hasTopLevelWhere: true))
+        #expect(level(update, production) == .confirm(.writeOnProduction))
+        #expect(level(update, unlabelled) == .safe)
+    }
+
+    @Test(arguments: [BerryDocument.null, .object([]), .string("")])
+    func deleteWithoutFilterIsUnboundedWrite(_ empty: BerryDocument) {
+        let byID = DataSourceChangeSet.delete(collection: "points", id: empty)
+        let byFilter = DataSourceChangeSet.deleteByFilter(collection: "points", filter: empty, multi: true)
+        for change in [byID, byFilter] {
+            #expect(DataSourceDangerGuard.isUnfiltered(change))
+            #expect(effect(change) == .dataWrite(.delete, hasTopLevelWhere: false))
+            #expect(level(change, production) == .confirm(.deleteWithoutWhere))
+            #expect(level(change, unlabelled) == .confirm(.deleteWithoutWhere))
+        }
+    }
+
+    @Test func updateWithoutFilterIsUnboundedWrite() {
         let change = DataSourceChangeSet.updateByFilter(
             collection: "users", filter: .object([]),
             update: .object([("$set", .object([("age", .int(1))]))]), multi: true
         )
-        #expect(DataSourceDangerGuard.classify(change) == .confirm(.updateWithoutFilter))
+        #expect(DataSourceDangerGuard.isUnfiltered(change))
+        #expect(effect(change) == .dataWrite(.update, hasTopLevelWhere: false))
+        #expect(level(change, production) == .confirm(.updateWithoutWhere))
+        #expect(level(change, unlabelled) == .confirm(.updateWithoutWhere))
     }
 
-    @Test func updateByFilterWithRealFilterIsSafe() {
+    @Test func deleteOfOneDocumentIsABoundedDelete() {
+        let byID = DataSourceChangeSet.delete(collection: "points", id: .string("abc-123"))
+        let byIntID = DataSourceChangeSet.delete(collection: "points", id: .int(42))
+        let byFilter = DataSourceChangeSet.deleteByFilter(
+            collection: "users", filter: .object([("email", .string("a@example.com"))]), multi: false
+        )
+        for change in [byID, byIntID, byFilter] {
+            #expect(!DataSourceDangerGuard.isUnfiltered(change))
+            #expect(effect(change) == .dataWrite(.delete, hasTopLevelWhere: true))
+            #expect(level(change, production) == .confirm(.writeOnProduction))
+            #expect(level(change, unlabelled) == .confirm(.deleteData))
+        }
+    }
+
+    @Test func updateByFilterWithRealFilterIsABoundedUpdate() {
         let change = DataSourceChangeSet.updateByFilter(
             collection: "users", filter: .object([("email", .string("a@example.com"))]),
             update: .object([("$set", .object([("age", .int(29))]))]), multi: false
         )
-        #expect(DataSourceDangerGuard.classify(change) == .safe)
+        #expect(effect(change) == .dataWrite(.update, hasTopLevelWhere: true))
+        #expect(level(change, unlabelled) == .safe)
     }
 
-    @Test func dropCollectionAlwaysNeedsTypedConfirm() {
+    @Test func dropCollectionAsksForTheCollectionNameOnProduction() {
         let change = DataSourceChangeSet.dropCollection(collection: "users")
-        #expect(DataSourceDangerGuard.classify(change) == .typedConfirm(objectName: "users", reason: .dropCollection))
+        #expect(effect(change) == .schemaDrop(.drop))
+        #expect(level(change, production) == .typedConfirm(objectName: "users", reason: .dropOnProduction))
+        #expect(level(change, unlabelled) == .confirm(.dropObject))
     }
 
-    @Test func createIndexIsSafe() {
-        let change = DataSourceChangeSet.createIndex(collection: "users", keys: .object([("email", .int(1))]), options: nil)
-        #expect(DataSourceDangerGuard.classify(change) == .safe)
-    }
-
-    @Test func dropIndexNeedsPlainConfirm() {
+    @Test func dropIndexAsksForTheIndexNameOnProduction() {
         let change = DataSourceChangeSet.dropIndex(collection: "users", indexName: "email_1")
-        #expect(DataSourceDangerGuard.classify(change) == .confirm(.dropIndex))
+        #expect(effect(change) == .schemaDrop(.drop))
+        #expect(level(change, production) == .typedConfirm(objectName: "email_1", reason: .dropOnProduction))
+        #expect(level(change, unlabelled) == .confirm(.dropObject))
     }
 
-    @Test func renameCollectionIsSafe() {
-        let change = DataSourceChangeSet.renameCollection(collection: "users", newName: "people")
-        #expect(DataSourceDangerGuard.classify(change) == .safe)
+    @Test func createIndexAndRenameAreSchemaChanges() {
+        let createIndex = DataSourceChangeSet.createIndex(collection: "users", keys: .object([("email", .int(1))]), options: nil)
+        let rename = DataSourceChangeSet.renameCollection(collection: "users", newName: "people")
+        for change in [createIndex, rename] {
+            #expect(effect(change) == .schemaChange)
+            #expect(level(change, production) == .confirm(.writeOnProduction))
+            #expect(level(change, unlabelled) == .safe)
+        }
+    }
+
+    @Test func userAdministrationIsClassifiedWithoutAChangeSet() {
+        let create = DataSourceDangerGuard.classifyCreateUser(display: "create")
+        #expect(create.map(\.effect) == [.privilege])
+        #expect(ProtectionGate.level(for: [create], policy: production, target: target) == .confirm(.writeOnProduction))
+        #expect(ProtectionGate.level(for: [create], policy: unlabelled, target: target) == .safe)
+
+        let drop = DataSourceDangerGuard.classifyDropUser(username: "reporting", display: "drop")
+        #expect(drop.map(\.effect) == [.accountDrop])
+        for policy in [production, unlabelled] {
+            #expect(ProtectionGate.level(for: [drop], policy: policy, target: target)
+                == .typedConfirm(objectName: "reporting", reason: .dropAccount))
+        }
+
+        let createCollection = DataSourceDangerGuard.classifyCreateCollection(display: "create collection")
+        #expect(createCollection.map(\.effect) == [.schemaChange])
+        #expect(ProtectionGate.level(for: [createCollection], policy: production, target: target) == .confirm(.writeOnProduction))
+        #expect(ProtectionGate.level(for: [createCollection], policy: unlabelled, target: target) == .safe)
     }
 }

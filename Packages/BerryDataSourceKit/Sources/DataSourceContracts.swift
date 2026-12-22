@@ -22,9 +22,9 @@ public protocol DataSourceConnection: Actor {
 
     func listCollections() async throws -> [CollectionRef]
 
- /// Explicit collection/point-set creation
-    /// NOT gated behind write-confirm like `write`: creating a collection is
-    /// schema-ish, not a destructive data change. `options` lets each driver
+    /// Creates a collection, point set or index explicitly. A schema
+    /// change, confirmed on production like `write`; the caller holds the
+    /// approval. `options` lets each driver
     /// interpret its own config shape rather than forcing one generic schema
     /// across document/vector stores:
     /// - `MongoConnection`: runs the explicit `create` admin command via
@@ -52,8 +52,9 @@ public protocol DataSourceConnection: Actor {
     /// on the actor.
     nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error>
 
-    /// Insert/update/delete — caller has already shown the native-command
- /// preview and gotten confirmation.
+    /// Insert, update, delete or a schema operation. Nothing is confirmed
+    /// here: the caller holds an approval of the write gate that covers
+    /// `change`.
     func write(_ change: DataSourceChangeSet) async throws -> DataSourceWriteResult
 
     /// `nonisolated` because it must be callable WHILE the actor is busy

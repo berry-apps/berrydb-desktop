@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDataSourceKit
 import Foundation
 
@@ -25,10 +26,25 @@ enum DataSourceBackupService {
         var distance: String?
     }
 
-    struct RestoreResult: Sendable {
+    struct RestoreResult: Sendable, Equatable {
         var collections: Int
+        /// Documents the server accepted.
         var documents: Int
+        /// Lines that were not restored: not JSON, or refused by the server.
+        var failed = 0
+        /// The first `failureListLimit` of them, each as "collection, line
+        /// N: reason". Capped so a bundle that fails throughout does not
+        /// hold one message per document in memory.
+        var failures: [String] = []
+
+        mutating func recordFailure(collection: String, line: Int, reason: String) {
+            failed += 1
+            guard failures.count < DataSourceBackupService.failureListLimit else { return }
+            failures.append(String(localized: "\(collection), line \(line): \(reason)", bundle: berryModuleBundle))
+        }
     }
+
+    static let failureListLimit = 20
 
     // MARK: - Backup
 
@@ -82,45 +98,93 @@ enum DataSourceBackupService {
 
     // MARK: - Restore
 
+    /// Restores every collection of the bundle after one approval for the
+    /// bundle as a whole: on a production connection its name is typed
+    /// first, and nothing is asked per document. Throws
+    /// `WriteNotApprovedError` when that is declined. A document the server
+    /// refuses does not stop the restore; it is counted and listed in the
+    /// result.
     @discardableResult
     static func restore(
         session: DataSourceSession,
         from bundleURL: URL,
+        presenter: (any WritePrompter)? = QueryService.writePrompter,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
     ) async throws -> RestoreResult {
         let manifestData = try Data(contentsOf: bundleURL.appendingPathComponent("manifest.json"))
         let manifest = try JSONDecoder().decode(Manifest.self, from: manifestData)
         let total = manifest.collections.count
 
-        var restoredDocs = 0
+        guard let authorization = await DataSourceWriteGate.authorizeBundle(
+            named: bundleURL.lastPathComponent, on: session, presenter: presenter
+        ) else { throw WriteNotApprovedError() }
+        defer { authorization.finish() }
+
+        var result = RestoreResult(collections: total, documents: 0)
         for (index, entry) in manifest.collections.enumerated() {
             progress?(index, total, entry.name)
             let ref = CollectionRef(name: entry.name)
-            // Recreate the collection. Mongo/Elasticsearch auto-create on
-            // insert, but running `create` is harmless; Qdrant MUST be
-            // created with its vector size.
+            var options = BerryDocument.object([])
             if session.kind == .vector, let size = entry.vectorSize {
-                let options = BerryDocument.object([
+                options = .object([
                     ("vectorSize", .int(Int64(size))),
                     ("distance", .string(entry.distance ?? "Cosine")),
                 ])
-                try? await session.connection.createCollection(ref, options: options)
-            } else {
-                try? await session.connection.createCollection(ref, options: .object([]))
             }
+            // Creating is expected to fail when the collection is already
+            // there, which a restore into an existing database always
+            // meets, so its error is not reported. Qdrant has no collection
+            // until one is created; when that fails for another reason,
+            // every insert below fails and is reported.
+            try? await DataSourceWriteGate.createCollection(
+                ref, options: options, on: session, authorization: authorization
+            )
 
             // Stream the NDJSON line by line so a large collection never loads
             // wholesale into RAM (the backup side already writes incrementally).
             let fileURL = bundleURL.appendingPathComponent("\(safeFileComponent(entry.name)).ndjson")
             guard FileManager.default.fileExists(atPath: fileURL.path) else { continue }
+            var lineNumber = 0
             for try await line in fileURL.lines {
+                lineNumber += 1
+                if line.allSatisfy(\.isWhitespace) { continue }
                 guard let data = line.data(using: .utf8),
-                      let json = try? JSONSerialization.jsonObject(with: data) else { continue }
-                _ = try? await session.connection.write(.insert(collection: entry.name, document: BerryDocument(jsonObject: json)))
-                restoredDocs += 1
+                      let json = try? JSONSerialization.jsonObject(with: data) else {
+                    result.recordFailure(
+                        collection: entry.name, line: lineNumber,
+                        reason: String(localized: "not a JSON document", bundle: berryModuleBundle)
+                    )
+                    continue
+                }
+                do {
+                    try await DataSourceWriteGate.write(
+                        .insert(collection: entry.name, document: BerryDocument(jsonObject: json)),
+                        on: session, authorization: authorization
+                    )
+                    result.documents += 1
+                } catch {
+                    result.recordFailure(collection: entry.name, line: lineNumber, reason: error.localizedDescription)
+                }
             }
         }
-        return RestoreResult(collections: manifest.collections.count, documents: restoredDocs)
+        return result
+    }
+
+    /// What a restore did, in one line, and in a second one how many
+    /// documents were not restored when some were not.
+    static func headline(of result: RestoreResult) -> String {
+        let restored = String(
+            localized: "Restored \(result.documents) document(s) across \(result.collections) collection(s).",
+            bundle: berryModuleBundle
+        )
+        guard result.failed > 0 else { return restored }
+        let failed = String(localized: "\(result.failed) document(s) could not be restored.", bundle: berryModuleBundle)
+        return restored + "\n" + failed
+    }
+
+    /// The headline followed by the failures the result kept, one a line.
+    static func summary(of result: RestoreResult) -> String {
+        ([headline(of: result)] + result.failures).joined(separator: "\n")
     }
 
     // MARK: - Helpers

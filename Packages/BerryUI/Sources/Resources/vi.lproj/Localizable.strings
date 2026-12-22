@@ -632,10 +632,6 @@
 "Invalid JSON" = "JSON không hợp lệ";
 "Pick a collection from the sidebar" = "Chọn một collection từ thanh bên";
 "Collections (%lld)" = "Collections (%lld)";
-"This updates every document in the collection — there is no filter." = "Lệnh này cập nhật toàn bộ tài liệu trong collection — không có điều kiện lọc nào.";
-"This deletes every document/point in the collection — there is no filter." = "Lệnh này xoá toàn bộ document/point trong collection — không có điều kiện lọc nào.";
-"This permanently removes the collection and all its documents." = "Thao tác này xóa vĩnh viễn collection và toàn bộ tài liệu bên trong.";
-"This drops an index — queries relying on it may slow down until it's recreated." = "Thao tác này xóa một index — các truy vấn phụ thuộc vào nó có thể chậm lại cho đến khi được tạo lại.";
 "%lld items" = "%lld mục";
 "Cancelled — kept %lld received items" = "Đã huỷ — giữ lại %lld mục đã nhận";
 "JSON filter, e.g. { \"active\": true }" = "Bộ lọc JSON, ví dụ { \"active\": true }";
@@ -707,6 +703,10 @@
 "Recreates each collection and re-inserts its documents. Existing data may be duplicated or overwritten." = "Tạo lại từng collection và chèn lại document. Dữ liệu hiện có có thể bị trùng hoặc ghi đè.";
 "Choose Backup Folder…" = "Chọn thư mục sao lưu…";
 "Restored %lld document(s) across %lld collection(s)." = "Đã phục hồi %lld document trong %lld collection.";
+"Not confirmed. Nothing was changed." = "Chưa xác nhận. Không có gì thay đổi.";
+"%lld document(s) could not be restored." = "Không phục hồi được %lld document.";
+"%@, line %lld: %@" = "%1$@, dòng %2$lld: %3$@";
+"not a JSON document" = "không phải document JSON";
 
 // Backup/Restore tabs + object selection (feature/04)
 "Backup" = "Sao lưu";

@@ -42,6 +42,13 @@ public final class AIPanelController {
         /// read-only connection could not take it.
         public let notAutoRunReason: ReadOnlyUnavailableReason?
         public var isDangerous: Bool { danger != .safe }
+        /// The name the card asks to be typed before Run, when the write
+        /// gate confirms the statement only with one. The gate compares
+        /// what was typed; the card only collects it.
+        public var expectedTypedName: String? {
+            if case .typedConfirm(let name, _) = danger { return name }
+            return nil
+        }
         public var offersRunAllSafe: Bool { RunAllSafeTrust.offersButton(danger: danger, readOnly: readOnly) }
         public var isExpired: Bool {
             Date().timeIntervalSince(createdAt) >= timeoutSeconds
@@ -725,7 +732,7 @@ public final class AIPanelController {
     private var isRestoring = false
 
     public private(set) var pendingApproval: PendingApproval?
-    private var approvalContinuation: CheckedContinuation<Bool, Never>?
+    private var approvalContinuation: CheckedContinuation<WritePromptAnswer, Never>?
     private var approvalTimeoutTask: Task<Void, Never>?
     /// Set by an approval card's "Run All Safe" button: later statements this
     /// turn that are proven read-only skip the prompt instead of asking one
@@ -1149,7 +1156,7 @@ public final class AIPanelController {
         // Abandon any approval left pending on the previous connection.
         approvalTimeoutTask?.cancel()
         approvalTimeoutTask = nil
-        approvalContinuation?.resume(returning: false)
+        approvalContinuation?.resume(returning: .declined)
         approvalContinuation = nil
         pendingApproval = nil
         mcpApprovalContinuation?.resume(returning: false)
@@ -1236,77 +1243,10 @@ public final class AIPanelController {
                 activeTabStatements: { [weak self] which in self?.activeTabStatements?(which) ?? [] },
                 createDebugTab: { [weak self] sql, title in self?.createDebugTab?(sql, title) },
                 openMermaidTab: { [weak self] diagram, title in self?.openMermaidTab?(diagram, title) },
-                executeStatement: { [weak self] sql, lease, autoRun in
-                    guard lease.isValid else { return .denied }
-                    guard let dataSourceSession = self?.dataSourceSession else {
-                        return .payload(["error": "Direct query execution unavailable for this connection"])
-                    }
-                    do {
-                        switch dataSourceSession.kind {
-                        case .vector:
-                            // Qdrant has no shell syntax — MongoShellParser
-                            // cannot parse its raw-JSON query script, so
-                            // run_tab_statements/explain_query silently failed
-                            // for Qdrant connections before this branch existed.
-                            let query = try QdrantQueryScript.parse(sql)
-                            return try await Self.runDataSourceStatement(
-                                readQuery: query.readQuery, changeSets: query.changeSets, collection: query.collection,
-                                dataSourceSession: dataSourceSession, lease: lease,
-                                onRefreshSchema: { Task { @MainActor [weak self] in self?.onRefreshSchema?() } }
-                            )
-                        case .search:
-                            // Same reasoning as Qdrant above — Elasticsearch's
-                            // Query DSL script isn't Mongo shell syntax either
- //
-                            let query = try ElasticsearchQueryScript.parse(sql)
-                            return try await Self.runDataSourceStatement(
-                                readQuery: query.readQuery, changeSets: query.changeSets, collection: query.index,
-                                dataSourceSession: dataSourceSession, lease: lease,
-                                onRefreshSchema: { Task { @MainActor [weak self] in self?.onRefreshSchema?() } }
-                            )
-                        case .document:
-                            let statements = try MongoShellParser.parse(sql)
-                            guard let first = statements.first else {
-                                return .payload(["error": "No statement found in script"])
-                            }
-                            let action = try MongoShellResolver.resolve(first)
-                            if let refusal = AutoRunWriteGuard.refusal(for: action, autoRun: autoRun) {
-                                return .payload(["error": refusal])
-                            }
-                            switch action {
-                            case .query(let query):
-                                guard lease.isValid else { return .denied }
-                                var count = 0
-                                var docs: [[String: String]] = []
-                                for try await doc in dataSourceSession.connection.query(query) {
-                                    guard lease.isValid else { return .denied }
-                                    if count < 10 { docs.append(["document": "\(doc)"]) }
-                                    count += 1
-                                }
-                                guard lease.isValid else { return .denied }
-                                return .payload(["executed": true, "result_count": count, "sample": docs])
-                            case .write(let change):
-                                guard lease.isValid else { return .denied }
-                                let writeResult = try await dataSourceSession.connection.write(change)
-                                guard lease.isValid else { return .denied }
-                                Task { @MainActor [weak self] in self?.onRefreshSchema?() }
-                                return .payload(["executed": true, "type": "write", "collection": change.collection, "result": "\(writeResult)"])
-                            case .writeMany(let changes):
-                                var count = 0
-                                for change in changes {
-                                    guard lease.isValid else { return .denied }
-                                    _ = try await dataSourceSession.connection.write(change)
-                                    count += 1
-                                }
-                                guard lease.isValid else { return .denied }
-                                Task { @MainActor [weak self] in self?.onRefreshSchema?() }
-                                return .payload(["executed": true, "type": "writeMany", "count": count])
-                            }
-                        }
-                    } catch {
-                        return .payload(["error": error.localizedDescription])
-                    }
+                executeStatement: { [weak self] sql, lease, autoRun, card in
+                    await self?.runDirectStatement(sql, lease: lease, autoRun: autoRun, card: card) ?? .denied
                 },
+                directStatementDanger: { [weak self] sql in self?.directStatementDanger(sql) ?? .safe },
                 listCollections: { collectionNames },
                 store: store,
                 profileID: currentProfileID,
@@ -1753,6 +1693,28 @@ public final class AIPanelController {
         RunAllSafeTrust.skipsCard(danger: danger, readOnly: true, trustedThisTurn: autoApproveSafeThisTurn)
     }
 
+    /// Runs a statement of the assistant's on the bound document, vector or
+    /// search connection. `card` is the answer of the statement's approval
+    /// card, which the write gate is asked through before a write.
+    func runDirectStatement(
+        _ sql: String, lease: AIExecutionLease, autoRun: Bool, card: AIApprovalCardPrompter
+    ) async -> AIDirectStatementResult {
+        guard lease.isValid else { return .denied }
+        guard let dataSourceSession else {
+            return .payload(["error": "Direct query execution unavailable for this connection"])
+        }
+        return await AIDataSourceStatement.run(
+            sql, on: dataSourceSession, lease: lease, autoRun: autoRun, card: card,
+            onRefreshSchema: { Task { @MainActor [weak self] in self?.onRefreshSchema?() } }
+        )
+    }
+
+    /// What the write gate asks for such a statement, for its card.
+    func directStatementDanger(_ sql: String) -> DangerLevel {
+        guard let dataSourceSession else { return .safe }
+        return AIDataSourceStatement.danger(of: sql, on: dataSourceSession)
+    }
+
     /// A card for `sql`. Run All Safe is not applied here: the executor asks
     /// `trustsSafeStatement` through the gate before it asks for a card, and
     /// a statement it lets through runs on the read-only connection. A card
@@ -1762,6 +1724,28 @@ public final class AIPanelController {
         sql: String, danger: DangerLevel, readOnly: Bool = false, timeoutSeconds: TimeInterval = 110,
         notAutoRunReason: ReadOnlyUnavailableReason? = nil
     ) async -> Bool {
+        await requestCardAnswer(
+            sql: sql, danger: danger, readOnly: readOnly, timeoutSeconds: timeoutSeconds,
+            notAutoRunReason: notAutoRunReason
+        ) != .declined
+    }
+
+    /// A card for a statement the write gate confirms only once a name is
+    /// typed. Returns what was typed into the card, or nil when it was
+    /// denied, timed out or abandoned by a change of connection.
+    func requestTypedApproval(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval = 110) async -> String? {
+        switch await requestCardAnswer(
+            sql: sql, danger: danger, readOnly: false, timeoutSeconds: timeoutSeconds, notAutoRunReason: nil
+        ) {
+        case .declined: nil
+        case .approved(let typed): typed ?? ""
+        }
+    }
+
+    private func requestCardAnswer(
+        sql: String, danger: DangerLevel, readOnly: Bool, timeoutSeconds: TimeInterval,
+        notAutoRunReason: ReadOnlyUnavailableReason?
+    ) async -> WritePromptAnswer {
         approvalTimeoutTask?.cancel()
         return await withCheckedContinuation { continuation in
             approvalContinuation = continuation
@@ -1785,8 +1769,9 @@ public final class AIPanelController {
     /// `trustRemainingSafeThisTurn`: from the approval card's "Run All Safe"
     /// button, offered only on a statement proven read-only. It approves the
     /// current statement too, not just future ones, and is ignored for a card
-    /// that never offered the button.
-    public func resolveApproval(_ approved: Bool, trustRemainingSafeThisTurn: Bool = false) {
+    /// that never offered the button. `typed` is the text of the card's
+    /// name field, passed on for the write gate to compare.
+    public func resolveApproval(_ approved: Bool, trustRemainingSafeThisTurn: Bool = false, typed: String? = nil) {
         approvalTimeoutTask?.cancel()
         approvalTimeoutTask = nil
         let isExpired = pendingApproval?.isExpired ?? false
@@ -1795,7 +1780,7 @@ public final class AIPanelController {
         }
         let effectiveApproved = isExpired ? false : approved
         pendingApproval = nil
-        approvalContinuation?.resume(returning: effectiveApproved)
+        approvalContinuation?.resume(returning: effectiveApproved ? .approved(typed: typed) : .declined)
         approvalContinuation = nil
     }
 
@@ -1863,48 +1848,6 @@ public final class AIPanelController {
         return hash.compactMap { String(format: "%02x", $0) }.joined()
     }
 
-    /// Shared read/write execution for `run_tab_statements`/`explain_query`
- /// against a Qdrant/Elasticsearch query
-    /// mirrors the Mongo branch's inline shape (stream + sample up to 10 for
-    /// a read, apply each change for a write) so both connection families get
-    /// the same tool contract. `changeSets.count == 1` reports `"write"`,
-    /// otherwise `"writeMany"` — Qdrant/Elasticsearch query scripts have no
-    /// separate single/many op the way Mongo's parser distinguishes `.write`
-    /// from `.writeMany`, so the change count is the only real signal.
-    private static func runDataSourceStatement(
-        readQuery: DataSourceQuery?, changeSets: [DataSourceChangeSet]?, collection: String,
-        dataSourceSession: DataSourceSession, lease: AIExecutionLease, onRefreshSchema: @escaping () -> Void
-    ) async throws -> AIDirectStatementResult {
-        if let readQuery {
-            guard lease.isValid else { return .denied }
-            var count = 0
-            var docs: [[String: String]] = []
-            for try await doc in dataSourceSession.connection.query(readQuery) {
-                guard lease.isValid else { return .denied }
-                if count < 10 { docs.append(["document": "\(doc)"]) }
-                count += 1
-            }
-            guard lease.isValid else { return .denied }
-            return .payload(["executed": true, "result_count": count, "sample": docs])
-        }
-        guard let changeSets, !changeSets.isEmpty else {
-            return .payload(["error": "No statement found in script"])
-        }
-        var count = 0
-        var lastResult: DataSourceWriteResult?
-        for change in changeSets {
-            guard lease.isValid else { return .denied }
-            lastResult = try await dataSourceSession.connection.write(change)
-            count += 1
-        }
-        guard lease.isValid else { return .denied }
-        onRefreshSchema()
-        if changeSets.count == 1, let lastResult {
-            return .payload(["executed": true, "type": "write", "collection": collection, "result": "\(lastResult)"])
-        }
-        return .payload(["executed": true, "type": "writeMany", "count": count])
-    }
-
     /// The `dialect` string sent to `AISession`/the backend system prompt
  /// `.document` reports "mongodb" (the
     /// backend's `system_prompt()` match arm) rather than the generic kind
@@ -1949,6 +1892,10 @@ final class ApprovalGateAdapter: AIApprovalGate {
         await controller?.requestApproval(
             sql: sql, danger: danger, readOnly: false, timeoutSeconds: timeoutSeconds, notAutoRunReason: reason
         ) ?? false
+    }
+
+    func approveTyped(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval) async -> String? {
+        await controller?.requestTypedApproval(sql: sql, danger: danger, timeoutSeconds: timeoutSeconds)
     }
 }
 

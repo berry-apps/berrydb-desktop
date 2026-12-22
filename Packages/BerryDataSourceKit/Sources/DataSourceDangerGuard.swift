@@ -1,66 +1,78 @@
+import BerryDriverKit
 import Foundation
 
-/// Danger classification for a `DataSourceChangeSet` about to run — the
-/// non-SQL sibling of `DangerGuard` (BerryCore).
-/// SQL `DangerGuard` parses statement TEXT; document/vector stores have no
-/// text to parse, so this classifies by QUERY STRUCTURE instead
-/// Deliberately separate from BerryCore's
-/// `DangerGuard` — the SQL classifier and its tests stay untouched.
-public enum DataSourceDangerLevel: Equatable, Sendable {
-    case safe
-    case confirm(DataSourceDangerReason)
-    /// Mirrors SQL's `DangerLevel.typedConfirm` (`DangerGuard.swift`,
- /// — the user must retype the exact
-    /// object name, not just click a button, for an operation with no
-    /// filter to scope its blast radius.
-    case typedConfirm(objectName: String, reason: DataSourceDangerReason)
-}
-
-public enum DataSourceDangerReason: Equatable, Sendable {
-    /// A delete with no id/filter targets — structurally the same risk as SQL
- /// DELETE without WHERE: every point/document in
-    /// the collection matches, so this deletes the whole collection.
-    case deleteWithoutFilter
-    case updateWithoutFilter
-    /// `drop()` — paired only with `.typedConfirm`.
-    case dropCollection
-    /// `dropIndex(...)` — paired only with the plain `.confirm` (reversible).
-    case dropIndex
-}
-
-/// Lives in `BerryDataSourceKit` (not `BerryDriverQdrant`) because it operates
-/// only on the shared `DataSourceChangeSet`/`BerryDocument` types — the same
-/// "empty id = no filter" shape also applies to Mongo's `deleteMany`/
-/// `updateMany` with `{}`, not just Qdrant.
+/// Classifies writes to a document, vector or search store by their
+/// structure, since there is no statement text to parse. Deciding whether to
+/// ask is left to the protection policy that SQL statements go through, so
+/// this type knows nothing about production.
 public enum DataSourceDangerGuard {
-    public static func classify(_ change: DataSourceChangeSet) -> DataSourceDangerLevel {
+    /// What `change` does, with `display` as the command a confirmation
+    /// shows for it.
+    public static func classify(_ change: DataSourceChangeSet, display: String) -> [ClassifiedOperation] {
+        let effect: WriteEffect
+        var typedName: String?
+        switch change {
+        case .insert:
+            effect = .dataWrite(.insert, hasTopLevelWhere: true)
+        case .update:
+            effect = .dataWrite(.update, hasTopLevelWhere: true)
+        case .delete:
+            effect = .dataWrite(.delete, hasTopLevelWhere: !isUnfiltered(change))
+        case .updateByFilter:
+            effect = .dataWrite(.update, hasTopLevelWhere: !isUnfiltered(change))
+        case .deleteByFilter:
+            effect = .dataWrite(.delete, hasTopLevelWhere: !isUnfiltered(change))
+        case .dropCollection(let collection):
+            effect = .schemaDrop(.drop)
+            typedName = collection
+        case .dropIndex(_, let indexName):
+            effect = .schemaDrop(.drop)
+            typedName = indexName
+        case .createIndex, .renameCollection:
+            effect = .schemaChange
+        }
+        return [ClassifiedOperation(effect: effect, display: display, typedName: typedName)]
+    }
+
+    /// Creating a user, with `display` as the command shown for it. The
+    /// caller passes text that has the password masked.
+    public static func classifyCreateUser(display: String) -> [ClassifiedOperation] {
+        [ClassifiedOperation(effect: .privilege, display: display)]
+    }
+
+    /// Dropping `username`, which a confirmation asks to be typed.
+    public static func classifyDropUser(username: String, display: String) -> [ClassifiedOperation] {
+        [ClassifiedOperation(effect: .accountDrop, display: display, typedName: username)]
+    }
+
+    /// Creating a collection, an index of a search store or a point set.
+    public static func classifyCreateCollection(display: String) -> [ClassifiedOperation] {
+        [ClassifiedOperation(effect: .schemaChange, display: display)]
+    }
+
+    /// True for a delete or an update that names no document: an empty id
+    /// or an empty filter matches every document in the collection, the
+    /// same risk as a SQL `DELETE` or `UPDATE` without `WHERE`. The drivers
+    /// read this to choose between deleting one document and deleting all.
+    public static func isUnfiltered(_ change: DataSourceChangeSet) -> Bool {
         switch change {
         case .delete(_, let id):
-            return isEmptyDocument(id) ? .confirm(.deleteWithoutFilter) : .safe
-        case .insert, .update:
-            return .safe
-        case .deleteByFilter(_, let filter, _):
-            return isEmptyDocument(filter) ? .confirm(.deleteWithoutFilter) : .safe
-        case .updateByFilter(_, let filter, _, _):
-            return isEmptyDocument(filter) ? .confirm(.updateWithoutFilter) : .safe
-        case .dropCollection(let collection):
-            return .typedConfirm(objectName: collection, reason: .dropCollection)
-        case .createIndex, .renameCollection:
-            return .safe
-        case .dropIndex:
-            return .confirm(.dropIndex)
+            return isEmptyDocument(id)
+        case .deleteByFilter(_, let filter, _), .updateByFilter(_, let filter, _, _):
+            return isEmptyDocument(filter)
+        case .insert, .update, .dropCollection, .createIndex, .dropIndex, .renameCollection:
+            return false
         }
     }
 
-    /// `.null` or an empty object/string stands in for "no filter" — used both
-    /// for `.delete`'s `id` (whose contract carries only an id, not a separate
-    /// filter field, so an empty id IS the no-filter case) and for
- /// `.deleteByFilter`/`.updateByFilter`'s `filter`.
-    private static func isEmptyDocument(_ id: BerryDocument) -> Bool {
-        switch id {
+    /// `.null`, an empty object and an empty string all stand for "no
+    /// filter". A `.delete` carries only an id, so an empty id is its
+    /// no-filter case.
+    private static func isEmptyDocument(_ document: BerryDocument) -> Bool {
+        switch document {
         case .null: return true
         case .object(let fields): return fields.isEmpty
-        case .string(let s): return s.isEmpty
+        case .string(let text): return text.isEmpty
         default: return false
         }
     }

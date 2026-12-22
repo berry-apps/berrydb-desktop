@@ -67,9 +67,9 @@ struct MongoShellTabStateTests {
         db.users.find({});
         db.users.insertOne({ name: "A" });
         """#
-        state.run(session: makeSession(connection: connection), applyWrite: { change in
-            _ = try? await connection.write(change)
-            return .succeeded
+        state.run(session: makeSession(connection: connection), applyWrites: { changes in
+            for change in changes { _ = try? await connection.write(change) }
+            return DataSourceBatchOutcome(succeeded: changes.count, outcome: .succeeded)
         })
         while state.isRunning { await Task.yield() }
         #expect(state.results.count == 2)
@@ -81,7 +81,7 @@ struct MongoShellTabStateTests {
         let connection = RecordingConnection()
         let state = MongoShellTabState(title: "Untitled")
         state.text = "not mongo shell syntax at all"
-        state.run(session: makeSession(connection: connection), applyWrite: { _ in .succeeded })
+        state.run(session: makeSession(connection: connection), applyWrites: { DataSourceBatchOutcome(succeeded: $0.count, outcome: .succeeded) })
         while state.isRunning { await Task.yield() }
         #expect(state.results.count == 1)
         guard case .failed = state.results[0].buffer.state else {
@@ -95,13 +95,13 @@ struct MongoShellTabStateTests {
         let state = MongoShellTabState(title: "Untitled")
         state.text = #"db.users.deleteOne({ email: "a@x.com" });"#
         var captured: DataSourceChangeSet?
-        state.run(session: makeSession(connection: connection), applyWrite: { change in
-            captured = change
-            return .succeeded
+        state.run(session: makeSession(connection: connection), applyWrites: { changes in
+            captured = changes.first
+            return DataSourceBatchOutcome(succeeded: changes.count, outcome: .succeeded)
         })
         while state.isRunning { await Task.yield() }
         guard case .deleteByFilter(let collection, let filter, let multi) = captured else {
-            Issue.record("expected applyWrite to receive .deleteByFilter")
+            Issue.record("expected applyWrites to receive .deleteByFilter")
             return
         }
         #expect(collection == "users")
@@ -114,7 +114,9 @@ struct MongoShellTabStateTests {
         let connection = RecordingConnection()
         let state = MongoShellTabState(title: "Untitled")
         state.text = #"db.users.deleteOne({ email: "a@x.com" });"#
-        state.run(session: makeSession(connection: connection), applyWrite: { _ in .failed("boom") })
+        state.run(session: makeSession(connection: connection), applyWrites: { _ in
+            DataSourceBatchOutcome(succeeded: 0, outcome: .failed("boom"))
+        })
         while state.isRunning { await Task.yield() }
         guard case .failed(let message) = state.results[0].buffer.state else {
             Issue.record("expected the result to have failed")
@@ -127,7 +129,9 @@ struct MongoShellTabStateTests {
         let connection = RecordingConnection()
         let state = MongoShellTabState(title: "Untitled")
         state.text = #"db.users.deleteOne({ email: "a@x.com" });"#
-        state.run(session: makeSession(connection: connection), applyWrite: { _ in .cancelled })
+        state.run(session: makeSession(connection: connection), applyWrites: { _ in
+            DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled)
+        })
         while state.isRunning { await Task.yield() }
         guard case .complete = state.results[0].buffer.state else {
             Issue.record("expected the result to complete (cancel is not a failure)")
@@ -146,7 +150,10 @@ struct MongoShellTabStateTests {
         #expect(acknowledged == false)
     }
 
-    @Test func bulkWriteStopsAtTheFirstCancelledOperationAndDoesNotCountItAsSucceeded() async {
+    /// The operations of one `bulkWrite` are handed over together, so they
+    /// are approved once, and a batch that stopped part-way reports only
+    /// the writes that ran.
+    @Test func bulkWriteIsHandedOverAsOneBatchAndReportsOnlyTheWritesThatRan() async {
         let connection = RecordingConnection()
         let state = MongoShellTabState(title: "Untitled")
         state.text = #"""
@@ -156,15 +163,13 @@ struct MongoShellTabStateTests {
           { insertOne: { document: { name: "B" } } }
         ]);
         """#
-        var callCount = 0
-        state.run(session: makeSession(connection: connection), applyWrite: { _ in
-            callCount += 1
-            return callCount == 2 ? .cancelled : .succeeded
+        var batches: [Int] = []
+        state.run(session: makeSession(connection: connection), applyWrites: { changes in
+            batches.append(changes.count)
+            return DataSourceBatchOutcome(succeeded: 1, outcome: .cancelled)
         })
         while state.isRunning { await Task.yield() }
-        // Only the first 2 operations should have been attempted (insertOne, then the
-        // cancelled deleteMany) — the third insertOne must NOT have run.
-        #expect(callCount == 2)
+        #expect(batches == [3])
         guard case .complete = state.results[0].buffer.state else {
             Issue.record("expected the result to complete (cancel is not a failure)")
             return
@@ -178,6 +183,6 @@ struct MongoShellTabStateTests {
             Issue.record("expected a 'count' field")
             return
         }
-        #expect(count == 1) // only the first insertOne succeeded before the cancel
+        #expect(count == 1)
     }
 }
