@@ -129,6 +129,28 @@ struct ChangeSetTests {
         await manager.close(session.id)
     }
 
+    /// Without transactions the edits before a refused one stay, and the
+    /// error says so instead of reading as if nothing was saved.
+    @Test func applyWithoutTransactionsReportsTheEditsThatStay() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.fails("INSERT")])
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .dynamodb, name: "recorded"),
+            connection: connection, capabilities: Capabilities(transactions: true),
+            dialect: TestSQLDialect(transactions: .none), driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+        var changeSet = ChangeSet(table: table, pkColumns: ["id"])
+        changeSet.stageUpdate(pk: ["id": .int(1)], column: "name", value: .text("a"))
+        changeSet.stageInsert(values: ["id": .int(2)])
+
+        let error = try await #require(throws: PartialApplyError.self) {
+            try await changeSet.apply(on: session)
+        }
+
+        #expect(error.applied == [#"UPDATE "users" SET "name" = 'a' WHERE "id" = 1"#])
+        #expect(error.total == 2)
+        #expect(connection.statements == changeSet.statements(dialect: session.dialect))
+    }
+
     /// The grid shows no SQL before Apply, so its statements go through the
     /// gate as one request instead of skipping the soft confirms. On
     /// production, with no prompter, the request is refused.

@@ -292,4 +292,25 @@ struct TransactionControllerRefusedEndTests {
         #expect(controller.lastError == nil)
         #expect(!controller.isActive)
     }
+
+    /// The mode can be off when the workspace opens a session that has no
+    /// transactions. The run goes ahead, since each statement stands on its
+    /// own there, and nothing claims that a transaction is open.
+    @Test func opensNothingOnAnEngineWithoutTransactions() async {
+        let connection = RecordedConnection(matching: .contains)
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .dynamodb, name: "recorded"),
+            connection: connection, capabilities: Capabilities(transactions: true),
+            dialect: TestSQLDialect(transactions: .none), driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+        let controller = TransactionController()
+        controller.autoCommit = false
+
+        #expect(await controller.beginIfNeeded(session: session))
+        #expect(!controller.isActive)
+        #expect(await !controller.begin(session: session))
+        #expect(!controller.isActive)
+        #expect(controller.lastError?.contains("Recorded") == true)
+        #expect(connection.statements.isEmpty)
+    }
 }

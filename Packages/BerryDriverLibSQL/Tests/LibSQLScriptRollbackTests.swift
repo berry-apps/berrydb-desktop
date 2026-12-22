@@ -145,6 +145,17 @@ extension LibSQLScriptRollbackTests {
             script: ["BEGIN", "ROLLBACK", "SELECT 1"],
             startedInTransaction: false, endsInTransaction: false, probes: [.skipped, .ran]
         ),
+        // The two statements below arrive one per request during an import
+        // that goes on past errors, so the savepoint they name was opened by
+        // an earlier request.
+        HeuristicCase(
+            script: ["ROLLBACK TO SAVEPOINT earlier"],
+            startedInTransaction: true, endsInTransaction: true, probes: []
+        ),
+        HeuristicCase(
+            script: ["RELEASE SAVEPOINT earlier"],
+            startedInTransaction: true, endsInTransaction: true, probes: []
+        ),
     ]
 
     @Test(arguments: heuristicCases)
@@ -326,6 +337,54 @@ private var insertedInTransaction: [String: Any] { Hrana.pipeline(baton: "b2", [
 // MARK: - Scripts against the scripted server
 
 extension LibSQLScriptRollbackTests {
+    /// The statements of an import that goes on past errors, one request
+    /// each: a savepoint around every statement, released after a success,
+    /// rolled back to and then released after a failure. Every request until
+    /// `COMMIT` has to carry the baton of the one before it. The server
+    /// refuses `get_autocommit` after each `RELEASE`, so the driver has to
+    /// decide by itself that a release inside `BEGIN` ends nothing.
+    @Test func savepointPerStatementKeepsTheStreamUntilCommit() async throws {
+        let transactions = LibSQLDriver.dialect.transactions
+        let begin = try #require(transactions.begin)
+        let commit = try #require(transactions.commit)
+        let savepoint = try #require(transactions.savepoint("sp"))
+        let rollbackTo = try #require(transactions.rollbackToSavepoint("sp"))
+        let release = try #require(transactions.releaseSavepoint("sp"))
+        let autocommitUnknown = Hrana.requestError("no answer")
+        let server = ScriptedHranaServer(responses: [
+            Hrana.pipeline(baton: "b1", [Hrana.execute(), Hrana.autocommit(false)]),
+            Hrana.pipeline(baton: "b2", [Hrana.execute(), Hrana.autocommit(false)]),
+            Hrana.pipeline(baton: "b3", [Hrana.execute(affected: 1), Hrana.autocommit(false)]),
+            Hrana.pipeline(baton: "b4", [Hrana.execute(), autocommitUnknown]),
+            Hrana.pipeline(baton: "b5", [autocommitUnknown]),
+            Hrana.pipeline(baton: "b6", [Hrana.execute(), Hrana.autocommit(false)]),
+            Hrana.pipeline(baton: "b7", [Hrana.requestError(uniqueFailure), Hrana.autocommit(false)]),
+            Hrana.pipeline(baton: "b8", [Hrana.execute(), Hrana.autocommit(false)]),
+            Hrana.pipeline(baton: "b9", [Hrana.execute(), autocommitUnknown]),
+            Hrana.pipeline(baton: "b10", [autocommitUnknown]),
+            Hrana.pipeline(baton: nil, [Hrana.execute(), Hrana.autocommit(true)]),
+        ])
+        server.register()
+        defer { server.unregister() }
+        let conn = try await server.connect()
+        defer { Task { await conn.close() } }
+
+        for sql in [begin, savepoint, "INSERT INTO t VALUES (1)", release, savepoint] {
+            _ = try await collect(conn.execute(sql))
+        }
+        let (_, failure) = await collectFailure(conn.execute("INSERT INTO t VALUES (1)"))
+        #expect(failure?.contains(uniqueFailure) == true)
+        for sql in [rollbackTo, release] {
+            _ = try await collect(conn.execute(sql))
+        }
+        #expect(await conn.serverTransactionState() == .open)
+        _ = try await collect(conn.execute(commit))
+
+        #expect(await conn.serverTransactionState() == ServerTransactionState.none)
+        let expectedBatons: [String?] = [nil, "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10"]
+        #expect(server.pipelines.map(\.baton) == expectedBatons)
+    }
+
     @Test func batchStepRollbackInsideOpenTransactionBlocksUntilRollback() async throws {
         let server = ScriptedHranaServer(responses: [
             begun,
