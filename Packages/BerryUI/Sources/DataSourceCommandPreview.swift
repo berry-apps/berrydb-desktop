@@ -15,6 +15,25 @@ public enum DataSourceCommandPreview {
         }
     }
 
+    /// The command that creates `ref`, shown in the write confirmation.
+    /// MongoDB and Elasticsearch take no options here; Qdrant is sent the
+    /// vector size and distance the sheet collected.
+    public static func renderCreateCollection(
+        _ ref: CollectionRef, options: BerryDocument, kind: DataSourceKind
+    ) -> String {
+        switch kind {
+        case .document: return "db.createCollection(\"\(ref.name)\")"
+        case .vector: return "PUT /collections/\(ref.name)\n\(json(options))"
+        case .search: return "PUT /\(ref.name)"
+        }
+    }
+
+    /// An aggregation as the mongosh command it maps to, shown in the
+    /// confirmation of a pipeline that writes.
+    public static func renderAggregate(collection: String, pipeline: [BerryDocument]) -> String {
+        "db.\(collection).aggregate(\(json(.array(pipeline))))"
+    }
+
     private static func mongo(_ change: DataSourceChangeSet) -> String {
         switch change {
         case .insert(let collection, let document):
@@ -22,7 +41,7 @@ public enum DataSourceCommandPreview {
         case .update(let collection, let id, let patch):
             return "db.\(collection).updateOne({ _id: \(json(id)) }, { $set: \(json(patch)) })"
         case .delete(let collection, let id):
-            if DataSourceDangerGuard.classify(change) == .confirm(.deleteWithoutFilter) {
+            if DataSourceDangerGuard.isUnfiltered(change) {
                 return "db.\(collection).deleteMany({})"
             }
             return "db.\(collection).deleteOne({ _id: \(json(id)) })"
@@ -51,7 +70,7 @@ public enum DataSourceCommandPreview {
         case .update(let collection, let id, let patch):
             return "PUT /collections/\(collection)/points (or .../payload)\nid: \(json(id))\n\(json(patch))"
         case .delete(let collection, let id):
-            if DataSourceDangerGuard.classify(change) == .confirm(.deleteWithoutFilter) {
+            if DataSourceDangerGuard.isUnfiltered(change) {
                 return "POST /collections/\(collection)/points/delete\n{ \"filter\": {} }"
             }
             return "POST /collections/\(collection)/points/delete\n{ \"points\": [\(json(id))] }"
@@ -75,7 +94,7 @@ public enum DataSourceCommandPreview {
         case .update(let index, let id, let patch):
             return "POST /\(index)/_update/\(idString(id))\n{ \"doc\": \(json(patch)) }"
         case .delete(let index, let id):
-            if DataSourceDangerGuard.classify(change) == .confirm(.deleteWithoutFilter) {
+            if DataSourceDangerGuard.isUnfiltered(change) {
                 return "POST /\(index)/_delete_by_query\n{ \"query\": { \"match_all\": {} } }"
             }
             return "DELETE /\(index)/_doc/\(idString(id))"

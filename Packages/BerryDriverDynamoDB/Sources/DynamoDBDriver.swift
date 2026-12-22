@@ -13,11 +13,10 @@ public struct DynamoDBDriver: DatabaseDriver {
     // — kept in exact lockstep with that table.
     public static let capabilities = Capabilities(
         // TransactWriteItems (≤25 items) is the real atomic mechanism, not
-        // BEGIN/COMMIT — doesn't fit the bool cleanly. `ChangeSet.apply` still
-        // wraps runs in BEGIN/COMMIT/ROLLBACK text; `DynamoDBConnection.execute`
-        // treats those three as client-side no-ops (no real atomicity/rollback)
-        // rather than sending invalid PartiQL — documented in
- //
+        // BEGIN/COMMIT — doesn't fit the bool cleanly. `PartiQLDialect` has no
+        // transaction statements, so the app offers and sends none;
+        // `DynamoDBConnection.execute` treats typed ones as client-side no-ops
+        // (no real atomicity/rollback) rather than sending invalid PartiQL.
         transactions: true,
  cancelQuery: false, // client-side cancellation only — no server-side cancel API
         multipleDatabases: false,    // each table is independent, no database concept
@@ -49,6 +48,12 @@ public struct DynamoDBDriver: DatabaseDriver {
 public struct PartiQLDialect: SQLDialect {
     public init() {}
 
+    /// PartiQL for DynamoDB is SELECT, INSERT, UPDATE and DELETE only
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.statements.html),
+    /// so app paths send each statement on its own and say so when one
+    /// fails after others were written.
+    public var transactions: TransactionDialect { .none }
+
     /// Double-quoted, `""`-escaped — confirmed valid for table names AND
     /// attribute names/WHERE targets against dynamodb-local (`"Artist"`,
     /// `"TableName"."IndexName"` in AWS's own SELECT-with-index docs).
@@ -59,15 +64,11 @@ public struct PartiQLDialect: SQLDialect {
     /// No-op — verified empirically: `SELECT * FROM "T" LIMIT 10` fails on
     /// dynamodb-local with `ValidationException: Unsupported clause: LIMIT`.
     /// PartiQL SELECT's grammar has no LIMIT clause at all (pagination is via
-    /// `NextToken`/the request-level `Limit` field, not statement text) — so
- /// auto-LIMIT has no home in the SQL-text channel QueryService
-    /// uses. Deliberate deviation, not a bug: DynamoDB SELECTs always run
-    /// fully paginated (`DynamoDBConnection` follows every `NextToken`)
-    /// unless the user's own WHERE narrows the result — see
- /// for the full writeup
-    /// (including why a hidden client-side row cap was rejected: it would
-    /// silently truncate CSV export, which calls `execute` with
-    /// `autoLimit: nil` expecting every row).
+    /// `NextToken`/the request-level `Limit` field, not statement text), so
+    /// the statement cannot carry the editor's row limit. `QueryService`
+    /// passes the limit to `DynamoDBConnection.executePage` instead, which
+    /// stops requesting pages. `execute` has no limit of its own: an export
+    /// runs through it and must get every row.
     public func limitClause(_ limit: Int) -> String { "" }
 
     /// `'…'` with `'` doubled. DynamoDB's PartiQL escapes a quote with two

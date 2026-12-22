@@ -42,7 +42,7 @@ public final class MongoShellTabState: Identifiable {
     /// collection re-focuses this tab instead of duplicating it. `nil` for a
     /// blank "New Query" tab.
     public var sourceCollectionName: String?
-    /// The session passed to the most recent `run(session:applyWrite:)` call,
+    /// The session passed to the most recent `run(session:applyWrites:)` call,
     /// kept only so `cancel()` can also tell the connection to abort the
     /// in-flight request server-side (`DataSourceConnection.cancelCurrentQuery()`)
     /// — cancelling the local buffer alone stops consumption but leaves the
@@ -57,12 +57,17 @@ public final class MongoShellTabState: Identifiable {
 
     /// Parses `text` and runs every statement in order against `session`,
     /// stopping at the first failure (mirrors `EditorDocument.runStatements`).
-    /// Reads go straight through `session.connection.query(_:)`; writes go
-    /// through the caller-supplied `applyWrite` so danger-gating
-    /// (`WorkspaceViewModel.applyDataSourceWrite`) is never bypassed.
+    /// Reads go to `session.connection.query(_:)`. Writes go through the
+    /// caller-supplied `applyWrites`
+    /// (`WorkspaceViewModel.applyDataSourceWrites`), which approves the
+    /// changes of one statement together, so `insertMany` asks once and no
+    /// write bypasses the protection gate. An aggregation that writes, one
+    /// with a `$out` or `$merge` stage, is approved through `presenter`
+    /// before it runs.
     public func run(
         session: DataSourceSession,
-        applyWrite: @escaping (DataSourceChangeSet) async -> DataSourceWriteOutcome,
+        presenter: (any WritePrompter)? = QueryService.writePrompter,
+        applyWrites: @escaping ([DataSourceChangeSet]) async -> DataSourceBatchOutcome,
         onComplete: (() -> Void)? = nil
     ) {
         guard !isRunning else { return }
@@ -94,35 +99,16 @@ public final class MongoShellTabState: Identifiable {
                     let action = try MongoShellResolver.resolve(statement)
                     switch action {
                     case .query(let query):
-                        buffer.consume(session.connection.query(query))
+                        if let stream = await DataSourceWriteGate.stream(query, on: session, presenter: presenter) {
+                            buffer.consume(stream)
+                        } else {
+                            buffer.consume(Self.cancelledStream(succeeded: 0, total: 1))
+                        }
                         await buffer.waitUntilFinished()
                     case .write(let change):
-                        switch await applyWrite(change) {
-                        case .succeeded:
-                            buffer.consume(Self.acknowledgedStream(count: 1))
-                        case .cancelled:
-                            buffer.consume(Self.cancelledStream(succeeded: 0, total: 1))
-                        case .failed(let message):
-                            buffer.consume(Self.failedStream(message))
-                        }
-                        await buffer.waitUntilFinished()
+                        await Self.report(await applyWrites([change]), total: 1, into: buffer)
                     case .writeMany(let changes):
-                        var succeeded = 0
-                        var outcome: DataSourceWriteOutcome = .succeeded
-                        for change in changes {
-                            outcome = await applyWrite(change)
-                            guard case .succeeded = outcome else { break }
-                            succeeded += 1
-                        }
-                        switch outcome {
-                        case .succeeded:
-                            buffer.consume(Self.acknowledgedStream(count: succeeded))
-                        case .cancelled:
-                            buffer.consume(Self.cancelledStream(succeeded: succeeded, total: changes.count))
-                        case .failed(let message):
-                            buffer.consume(Self.failedStream(message))
-                        }
-                        await buffer.waitUntilFinished()
+                        await Self.report(await applyWrites(changes), total: changes.count, into: buffer)
                     }
                 }
                 if case .failed = state { break }
@@ -162,6 +148,18 @@ public final class MongoShellTabState: Identifiable {
         return result.buffer.state
     }
 
+    private static func report(_ batch: DataSourceBatchOutcome, total: Int, into buffer: DataSourceResultBuffer) async {
+        switch batch.outcome {
+        case .succeeded:
+            buffer.consume(acknowledgedStream(count: batch.succeeded))
+        case .cancelled:
+            buffer.consume(cancelledStream(succeeded: batch.succeeded, total: total))
+        case .failed(let message):
+            buffer.consume(failedStream(message))
+        }
+        await buffer.waitUntilFinished()
+    }
+
     public func cancel() {
         lastSession?.connection.cancelCurrentQuery()
         results.last?.buffer.cancel()
@@ -169,7 +167,7 @@ public final class MongoShellTabState: Identifiable {
 
     /// Plain error whose `localizedDescription` is exactly `message` (unlike
     /// `DataSourceError.queryFailed`, which prefixes "Query failed: ") —
-    /// `applyWrite` failures and parse/resolve errors already carry a
+    /// `applyWrites` failures and parse/resolve errors already carry a
     /// complete, user-facing message that must land in `buffer.state.failed`
     /// unmodified.
     private struct PlainMessageError: Error, LocalizedError {

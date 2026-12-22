@@ -162,6 +162,25 @@ struct ArtifactsViewModelTests {
         #expect(vm.tabs.count == 2)
     }
 
+    /// The library says that an artifact came from a newer build, and
+    /// opening it does nothing: a tab for it could write a version that
+    /// build cannot read.
+    @Test func artifactOfAnUnknownKindIsLabelledAndNotOpened() throws {
+        let (vm, store) = try makeViewModelAndStore("artifacts-newer")
+        let artifact = Artifact(profileID: UUID(), kind: .unknown("diagram"), title: "Order flow")
+        try store.saveArtifact(artifact)
+        try store.appendArtifactVersion(artifactID: artifact.id, payload: "graph TD; A-->B")
+
+        #expect(artifact.kind.listLabel == L("Created by a newer version"))
+        #expect(artifact.kind.openHelp(artifact.title) == L("Created by a newer version"))
+        #expect(Artifact.Kind.editorTab.listLabel == "editorTab")
+
+        vm.openArtifact(artifact)
+        vm.openArtifact(id: artifact.id)
+
+        #expect(vm.tabs.isEmpty)
+    }
+
     @Test func openingAnUnknownArtifactIDDoesNothing() throws {
         let (vm, _) = try makeViewModelAndStore("artifacts")
 

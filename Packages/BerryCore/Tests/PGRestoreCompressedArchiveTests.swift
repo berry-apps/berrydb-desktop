@@ -117,6 +117,15 @@ struct PGRestoreCompressedArchiveTests {
         let listing = try run(pgRestore, ["-l", file.path], environment: [:])
         #expect(listing.output.contains("Compression: \(compression)"), "\(listing.output)")
 
+        // The count the restore's confirmation shows, read by the same run
+        // of `--list` the app makes: the schema holds one table with rows
+        // and no index.
+        let contents = await PGRestoreListing.estimate(
+            of: file, executableURL: pgRestore, dropsObjectsFirst: false,
+            inheritedEnvironment: ProcessInfo.processInfo.environment, launcher: ProcessToolLauncher()
+        )
+        #expect(contents == ArchiveEstimate(tables: 1, tablesWithData: 1, indexes: 0), "\(listing.output)")
+
         _ = try await rows("DROP SCHEMA \(schema) CASCADE", on: session)
         let invocation = try session.cliInvocation(
             for: .pg_restore, fileURL: file, mysqlClient: nil,

@@ -95,9 +95,11 @@ public struct UserDesign: Sendable, Equatable {
         return session.dialect.adjustedForQuotingSettings(value)
     }
 
-    /// Runs the generated DDL through the single SQL path, inside a
-    /// transaction when the driver supports it, approved as one request —
-    /// same shape as `TableDesign.apply`. The prompt shows the statements
+    /// Runs the generated DDL through the single SQL path, approved as one
+    /// request, in a transaction as `TableDesign.apply` does. MySQL commits
+    /// CREATE USER and GRANT each on its own
+    /// (https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html), so a
+    /// user whose GRANT failed exists. The prompt shows the statements
     /// with the password masked. The statements are built with
     /// `dialect(for:)`, read again here. When `previewed` is given and the
     /// statements differ from it, because the session's settings changed
@@ -119,20 +121,6 @@ public struct UserDesign: Sendable, Equatable {
         }
         guard !sqls.isEmpty else { return 0 }
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
-        let useTransaction = session.capabilities.transactions
-
-        func run(_ sql: String) async throws {
-            for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, authorization: approval) {}
-        }
-
-        if useTransaction { try await run(session.dialect.beginTransactionSQL()) }
-        do {
-            for sql in sqls { try await run(sql) }
-            if useTransaction { try await run("COMMIT") }
-        } catch {
-            if useTransaction { try? await run("ROLLBACK") }
-            throw error
-        }
-        return sqls.count
+        return try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval)
     }
 }

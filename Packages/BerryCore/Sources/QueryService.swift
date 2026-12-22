@@ -46,6 +46,10 @@ public enum QueryService {
     /// A statement that needs a prompt runs without one only when
     /// `authorization` covers it, compared on the text before auto-LIMIT;
     /// any other statement is classified and asked about on its own.
+    ///
+    /// Without a runner, `autoLimit` also bounds a SELECT on an engine whose
+    /// dialect has no LIMIT clause; `boundedRead` says how. An `autoLimit` of
+    /// nil reads every row.
     public static func execute(
         _ sql: String,
         on session: Session,
@@ -59,7 +63,7 @@ public enum QueryService {
             sql: effectiveSQL, approvalSQL: sql, session: session, recordHistory: recordHistory,
             authorization: authorization, tracksSessionState: runner == nil
         ) {
-            runner?(effectiveSQL) ?? session.connection.execute(effectiveSQL)
+            runner?(effectiveSQL) ?? boundedRead(effectiveSQL, on: session, limit: autoLimit)
         }
     }
 
@@ -92,12 +96,20 @@ public enum QueryService {
 
     /// One approval for a script run statement by statement, such as an
     /// import. The caller calls `finish()` on it once the script ends.
+    /// `file` is the script itself: its start is read ahead for the dialog,
+    /// and only when the session's policy asks before a script.
     public static func authorizeScript(
-        named name: String, byteCount: Int64?, on session: Session, presenter: (any WritePrompter)? = writePrompter
+        named name: String, byteCount: Int64?, file: URL? = nil, on session: Session,
+        presenter: (any WritePrompter)? = writePrompter
     ) async -> WriteAuthorization? {
-        await ProtectionGate.authorize(
-            .sqlStream(name: name, byteCount: byteCount, target: WriteTarget(session: session)),
-            policy: policy(for: session), presenter: presenter
+        let policy = policy(for: session)
+        var estimate: ScriptEstimate?
+        if let file, policy.isProduction {
+            estimate = await SQLScriptPrescan.estimate(of: file, driver: session.config.driver)
+        }
+        return await ProtectionGate.authorize(
+            .sqlStream(name: name, byteCount: byteCount, estimate: estimate, target: WriteTarget(session: session)),
+            policy: policy, presenter: presenter
         )
     }
 
@@ -114,7 +126,36 @@ public enum QueryService {
             from: table, whereClause: whereClause, orderBy: orderBy, limit: limit
         )
         return instrumented(sql: sql, approvalSQL: sql, session: session) {
-            session.connection.execute(sql)
+            boundedRead(sql, on: session, limit: limit)
+        }
+    }
+
+    /// Runs `sql`, whose text already carries `limit` when the dialect has a
+    /// LIMIT clause. DynamoDB's has none, so there the connection is asked to
+    /// stop reading instead; left to `execute`, a SELECT would read, and
+    /// bill, the whole table.
+    private static func boundedRead(
+        _ sql: String, on session: Session, limit: Int?
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        guard let limit, session.dialect.limitClause(limit).isEmpty,
+              let paged = session.connection as? any PagedReading
+        else { return session.connection.execute(sql) }
+        return paged.executePage(sql, rowBudget: limit, resume: nil)
+    }
+
+    /// Reads up to `limit` more rows of a statement that stopped at its row
+    /// limit. Not recorded in history: it continues a statement that already
+    /// has its entry there.
+    public static func loadMore(
+        _ cursor: PageCursor, on session: Session, limit: Int = defaultAutoLimit
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        instrumented(sql: cursor.sql, approvalSQL: cursor.sql, session: session, recordHistory: false) {
+            guard let paged = session.connection as? any PagedReading else {
+                return AsyncThrowingStream {
+                    $0.finish(throwing: DriverError.unsupported("This connection cannot continue a read"))
+                }
+            }
+            return paged.executePage(cursor.sql, rowBudget: limit, resume: cursor)
         }
     }
 
@@ -137,13 +178,16 @@ public enum QueryService {
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let profileID = session.profileID
         let sessionID = session.id
+        let driver = session.config.driver
  // also honor the connection's history switch, not just the
         // per-call opt-out used by background harvesters.
         let shouldRecord = recordHistory && session.recordHistory
-        // Asked after every run on the session's own connection, failed runs
-        // included, because an error can end a transaction or leave one open
-        // without a keyword saying so. A run on another connection leaves
-        // nothing on this one, so it asks nothing.
+        // Asked after a run on the session's own connection that can have
+        // changed its transaction, and after every failed one, because an
+        // error can end a transaction or leave one open without a keyword
+        // saying so. A run on another connection leaves nothing on this one,
+        // so it asks nothing. The driver is asked directly, not through
+        // `execute`, so the question never enters the history.
         let stateReporter = tracksSessionState ? session.connection as? any TransactionStateReporting : nil
         return AsyncThrowingStream { continuation in
             let task = Task {
@@ -190,10 +234,10 @@ public enum QueryService {
                         continuation.yield(event)
                     }
                     report(.success)
-                    if tracksSessionState {
-                        SessionStateTracker.shared.recordSucceeded(sql, sessionID: sessionID)
+                    if tracksSessionState,
+                       SessionStateTracker.shared.recordSucceeded(sql, sessionID: sessionID, driver: driver) {
+                        await recordServerTransactionState()
                     }
-                    await recordServerTransactionState()
                     continuation.finish()
                 } catch let error as DriverError {
                     if case .cancelled = error {

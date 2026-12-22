@@ -35,8 +35,8 @@ public protocol KeyValueConnection: Actor {
     func get(_ key: String) async throws -> KeyValueValue
     /// `nil` means no TTL is set (the key doesn't expire).
     func ttl(_ key: String) async throws -> TimeInterval?
-    /// Always called only after the caller has already shown the user the
-    /// native command this will run (mirrors `DataSourceConnection.write`).
+    /// Nothing is confirmed here: the caller holds an approval of the write
+    /// gate that covers `change`, as for `DataSourceConnection.write`.
     func write(_ change: KeyValueChangeSet) async throws
     nonisolated func cancelCurrentQuery()
     func ping() async -> Bool

@@ -8,22 +8,27 @@ import Foundation
 /// rows, or none, from what the user's next statement would read.
 ///
 /// Fed by `QueryService` with every statement that succeeded on a session's
-/// own connection. It reads the statements' leading keywords, so it misses
-/// state made in other ways, such as a function that creates a temporary
-/// table; the read-only connection then reads without that state, which can
-/// make a statement see different rows but never lets it write. Where the
-/// connection reports the server's transaction state
-/// (`TransactionStateReporting`), `QueryService` also records that after
-/// every run, failed runs included, and it wins over the keywords for the
-/// open transaction.
+/// own connection. It reads the statements' keywords, so it misses state
+/// made in other ways, such as a function that creates a temporary table; the
+/// read-only connection then reads without that state, which can make a
+/// statement see different rows but never lets it write.
+///
+/// A text that failed is not read, although the statements before the one
+/// that failed may have run. Where the connection reports the server's
+/// transaction state (`TransactionStateReporting`: libSQL and SQL Server),
+/// `QueryService` records that after a failed run too, and it wins over the
+/// keywords for the open transaction. On PostgreSQL, MySQL and SQLite a
+/// failed text changes nothing here, so a transaction that a script opened
+/// before it failed is missed.
 public final class SessionStateTracker: @unchecked Sendable {
     public struct State: Sendable, Equatable {
         /// Lasts until the session closes.
         public var hasSessionLocalState: Bool
         public var hasOpenTransaction: Bool
-        /// MySQL's `autocommit` is off: the server opens the next transaction
-        /// as soon as one ends, so this holds from `SET autocommit = 0` until
-        /// `SET autocommit = 1`, whatever COMMIT or ROLLBACK do in between.
+        /// MySQL's `autocommit` is off, or SQL Server's
+        /// `IMPLICIT_TRANSACTIONS` is on: a later statement opens the next
+        /// transaction without a keyword saying so, so this holds until the
+        /// option is set back, whatever COMMIT or ROLLBACK do in between.
         public var isAutocommitOff: Bool
 
         public init(
@@ -47,12 +52,23 @@ public final class SessionStateTracker: @unchecked Sendable {
         case endsTransaction
         case turnsAutocommitOff
         case turnsAutocommitOn
+        /// SQL Server's way back to autocommit, which commits nothing.
+        case turnsImplicitTransactionsOff
+        /// SQL Server's `SAVE TRANSACTION <name>`.
+        case setsSavepoint(String)
+        /// SQL Server's `ROLLBACK TRANSACTION <name>`, where the name is a
+        /// savepoint's or the transaction's own.
+        case rollsBackTo(String)
     }
 
     public static let shared = SessionStateTracker()
 
     private let lock = NSLock()
     private var states: [UUID: State] = [:]
+    /// The savepoints of each session's open transaction, in their own case:
+    /// SQL Server compares these names case-sensitively whatever its collation
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/save-transaction-transact-sql).
+    private var savepoints: [UUID: Set<String>] = [:]
 
     public init() {}
 
@@ -63,9 +79,28 @@ public final class SessionStateTracker: @unchecked Sendable {
     }
 
     /// Records a text that succeeded on the session's own connection, its
-    /// statements applied in order.
-    public func recordSucceeded(_ sql: String, sessionID: UUID) {
-        let effects = Self.effects(of: sql)
+    /// statements applied in order. SQL Server's texts are read as T-SQL; the
+    /// others, or a text with no `driver`, by the keywords the other engines
+    /// share.
+    ///
+    /// Returns whether a connection that reports the server's transaction
+    /// state is worth asking now. SQL Server answers with a round trip that
+    /// also resets the session's `@@ROWCOUNT`
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/rowcount-transact-sql),
+    /// so there it is true only when the text can have opened or ended a
+    /// transaction.
+    @discardableResult
+    public func recordSucceeded(_ sql: String, sessionID: UUID, driver: DriverID? = nil) -> Bool {
+        guard driver == .sqlserver else {
+            record(Self.effects(of: sql), sessionID: sessionID)
+            return true
+        }
+        let reader = TransactSQLSessionReader(sql)
+        record(reader.effects, sessionID: sessionID)
+        return reader.mayChangeTransaction
+    }
+
+    private func record(_ effects: [Effect], sessionID: UUID) {
         guard !effects.isEmpty else { return }
         lock.lock()
         defer { lock.unlock() }
@@ -74,7 +109,9 @@ public final class SessionStateTracker: @unchecked Sendable {
             switch effect {
             case .sessionLocal: state.hasSessionLocalState = true
             case .beginsTransaction: state.hasOpenTransaction = true
-            case .endsTransaction: state.hasOpenTransaction = false
+            case .endsTransaction:
+                state.hasOpenTransaction = false
+                savepoints[sessionID] = nil
             case .turnsAutocommitOff:
                 state.isAutocommitOff = true
                 state.hasOpenTransaction = true
@@ -83,6 +120,18 @@ public final class SessionStateTracker: @unchecked Sendable {
                 // opened with autocommit on it ends nothing.
                 if state.isAutocommitOff { state.hasOpenTransaction = false }
                 state.isAutocommitOff = false
+            case .turnsImplicitTransactionsOff:
+                // A statement may have opened a transaction while the option
+                // was on, and it stays open until a COMMIT or ROLLBACK
+                // (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-implicit-transactions-transact-sql).
+                if state.isAutocommitOff { state.hasOpenTransaction = true }
+                state.isAutocommitOff = false
+            case .setsSavepoint(let name):
+                savepoints[sessionID, default: []].insert(name)
+            case .rollsBackTo(let name):
+                if savepoints[sessionID]?.contains(name) == true { continue }
+                state.hasOpenTransaction = false
+                savepoints[sessionID] = nil
             }
         }
         states[sessionID] = state
@@ -104,6 +153,7 @@ public final class SessionStateTracker: @unchecked Sendable {
         switch serverState {
         case .none:
             state.hasOpenTransaction = false
+            savepoints[sessionID] = nil
         case .open:
             state.hasOpenTransaction = true
         case .unknown:
@@ -115,6 +165,7 @@ public final class SessionStateTracker: @unchecked Sendable {
     public func forget(sessionID: UUID) {
         lock.lock()
         states[sessionID] = nil
+        savepoints[sessionID] = nil
         lock.unlock()
     }
 
@@ -128,7 +179,8 @@ public final class SessionStateTracker: @unchecked Sendable {
     }
 
     /// One pass over the text per statement it holds; a text without a
-    /// semicolon is one statement and is not split.
+    /// semicolon is one statement and is not split. T-SQL is read by
+    /// `TransactSQLSessionReader` instead.
     static func effects(of sql: String) -> [Effect] {
         let statements = sql.contains(";") ? StatementSplitter.split(sql).map(\.sql) : [sql]
         return statements.compactMap(effect(of:))

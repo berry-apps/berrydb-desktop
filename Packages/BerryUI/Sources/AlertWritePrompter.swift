@@ -1,6 +1,5 @@
 import AppKit
 import BerryCore
-import BerryDataSourceKit
 import BerryDriverKit
 
 /// The app's one confirmation dialog for writes, SQL and NoSQL alike.
@@ -9,26 +8,11 @@ import BerryDriverKit
 /// It lists every statement of the request in a scrollable view, counts
 /// them by effect, and names the connection and database, so a batch on
 /// production is approved once for what it really contains.
-public struct AlertWritePrompter: WritePrompter, DataSourceWriteConfirming {
+public struct AlertWritePrompter: WritePrompter {
     public init() {}
 
     public func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
         await MainActor.run { Self.run(prompt) }
-    }
-
-    public func confirm(_ level: DataSourceDangerLevel, preview: String) async -> Bool {
-        switch level {
-        case .safe:
-            return true
-        case .confirm(let reason):
-            return await MainActor.run {
-                Self.ask(message: Self.message(for: reason), details: Self.snippet(preview), typedName: nil, critical: false) != nil
-            }
-        case .typedConfirm(let objectName, let reason):
-            return await MainActor.run {
-                Self.ask(message: Self.message(for: reason), details: Self.snippet(preview), typedName: objectName, critical: true) != nil
-            }
-        }
     }
 
     @MainActor
@@ -44,6 +28,7 @@ public struct AlertWritePrompter: WritePrompter, DataSourceWriteConfirming {
             let size = prompt.byteCount.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
             lines.append(size.map { "\(name) (\($0))" } ?? name)
         }
+        lines += WriteEstimateText.lines(for: prompt)
         guard let typed = ask(
             message: message,
             details: lines.joined(separator: "\n"),
@@ -59,7 +44,7 @@ public struct AlertWritePrompter: WritePrompter, DataSourceWriteConfirming {
     /// a typo does not throw away the whole run.
     @MainActor
     private static func ask(
-        message: String, details: String, statements: [String] = [], typedName: String?, critical: Bool
+        message: String, details: String, statements: [String], typedName: String?, critical: Bool
     ) -> String?? {
         let alert = NSAlert()
         alert.alertStyle = critical ? .critical : .warning
@@ -220,6 +205,10 @@ public struct AlertWritePrompter: WritePrompter, DataSourceWriteConfirming {
             String(localized: "This drops a database account.", bundle: berryModuleBundle)
         case .unrecognizedOnProduction:
             String(localized: "Statement not recognized as a read on a PRODUCTION connection.", bundle: berryModuleBundle)
+        case .externalToolOnProduction(let tool, destructive: false):
+            String(localized: "Run \(tool) on a PRODUCTION connection?", bundle: berryModuleBundle)
+        case .externalToolOnProduction(let tool, destructive: true):
+            String(localized: "Run \(tool) on a PRODUCTION connection? It drops or deletes existing data.", bundle: berryModuleBundle)
         case .batchOnProduction(let count):
             String(localized: "Run \(count) statements on a PRODUCTION connection?", bundle: berryModuleBundle)
         case .scriptOnProduction:
@@ -227,22 +216,6 @@ public struct AlertWritePrompter: WritePrompter, DataSourceWriteConfirming {
         }
     }
 
-    private static func message(for reason: DataSourceDangerReason) -> String {
-        switch reason {
-        case .deleteWithoutFilter:
-            String(localized: "This deletes every document/point in the collection — there is no filter.", bundle: berryModuleBundle)
-        case .updateWithoutFilter:
-            String(localized: "This updates every document in the collection — there is no filter.", bundle: berryModuleBundle)
-        case .dropCollection:
-            String(localized: "This permanently removes the collection and all its documents.", bundle: berryModuleBundle)
-        case .dropIndex:
-            String(localized: "This drops an index — queries relying on it may slow down until it's recreated.", bundle: berryModuleBundle)
-        }
-    }
-
-    private static func snippet(_ text: String) -> String {
-        text.count > 800 ? String(text.prefix(800)) + "…" : text
-    }
 }
 
 /// Target of the dialog's "Show All" button, kept alive while the dialog

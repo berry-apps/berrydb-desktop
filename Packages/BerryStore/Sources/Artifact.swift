@@ -7,7 +7,7 @@ import GRDB
 /// itself) can reopen/inspect it later, even after conversation history is
 /// reloaded from disk.
 public struct Artifact: Identifiable, Codable, Sendable, Equatable {
-    public enum Kind: String, Codable, Sendable {
+    public enum Kind: RawRepresentable, Codable, Sendable, Hashable {
         case editorTab
         case mongoShell
         case qdrantQuery
@@ -17,6 +17,58 @@ public struct Artifact: Identifiable, Codable, Sendable, Equatable {
         case trigger
         case function
         case other
+        /// A kind this build does not know, written by a newer one that
+        /// opened the same store. It keeps the stored text, so saving the
+        /// artifact again writes that text back instead of losing the kind.
+        /// `init(rawValue:)` never returns it for a kind listed above.
+        case unknown(String)
+
+        public init(rawValue: String) {
+            switch rawValue {
+            case "editorTab": self = .editorTab
+            case "mongoShell": self = .mongoShell
+            case "qdrantQuery": self = .qdrantQuery
+            case "elasticsearchQuery": self = .elasticsearchQuery
+            case "table": self = .table
+            case "view": self = .view
+            case "trigger": self = .trigger
+            case "function": self = .function
+            case "other": self = .other
+            default: self = .unknown(rawValue)
+            }
+        }
+
+        public var rawValue: String {
+            switch self {
+            case .editorTab: "editorTab"
+            case .mongoShell: "mongoShell"
+            case .qdrantQuery: "qdrantQuery"
+            case .elasticsearchQuery: "elasticsearchQuery"
+            case .table: "table"
+            case .view: "view"
+            case .trigger: "trigger"
+            case .function: "function"
+            case .other: "other"
+            case .unknown(let raw): raw
+            }
+        }
+
+        /// False for a kind only a newer build can open or change.
+        public var isKnown: Bool {
+            if case .unknown = self { return false }
+            return true
+        }
+
+        /// One string, the form the store's `kind` column and the artifact
+        /// links saved with chat messages have always had.
+        public init(from decoder: any Decoder) throws {
+            self.init(rawValue: try decoder.singleValueContainer().decode(String.self))
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            try container.encode(rawValue)
+        }
     }
 
     public var id: UUID

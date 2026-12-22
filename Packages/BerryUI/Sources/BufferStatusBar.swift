@@ -18,6 +18,10 @@ struct BufferStatusBar: View {
     var onDiscard: (() -> Void)? = nil
     var onApply: (() -> Void)? = nil
     var rowInspectorOpen: Binding<Bool>? = nil
+    /// Reads the rows after a result that stopped at its row limit.
+    var onLoadMore: (() -> Void)? = nil
+    /// False while staged changes hold it back.
+    var canLoadMore: Bool = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -40,7 +44,13 @@ struct BufferStatusBar: View {
                         }
                         Text(Self.format(stats.duration))
                             .foregroundStyle(.secondary)
+                        if let units = stats.consumedCapacity {
+                            Text(Self.format(readCapacity: units))
+                                .foregroundStyle(.secondary)
+                                .help(L("Read capacity units consumed"))
+                        }
                     }
+                    loadMoreControl
                 case .cancelled:
                     Text(L("Cancelled — kept \(buffer.rowCount) received rows"))
                 case .failed(let message):
@@ -78,6 +88,7 @@ struct BufferStatusBar: View {
                     Text(error)
                         .lineLimit(1)
                         .textSelection(.enabled)
+                        .help(error)
                 }
                 .foregroundStyle(.red)
             }
@@ -132,6 +143,40 @@ struct BufferStatusBar: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
         .background(.bar)
+    }
+
+    /// "Load 1000 more" once a result stopped at its row limit, a Stop
+    /// button while those rows load, and the reason when they did not.
+    @ViewBuilder
+    private var loadMoreControl: some View {
+        if buffer.isAppending {
+            ProgressView().controlSize(.small)
+            Button { buffer.cancel() } label: { Image(systemName: "stop.fill") }
+                .buttonStyle(.plain)
+                .help(L("Stop"))
+                .accessibilityLabel(L("Stop"))
+        } else if buffer.canLoadMore, let onLoadMore {
+            Button(L("Load \(QueryService.defaultAutoLimit) more"), action: onLoadMore)
+                .buttonStyle(.link)
+                .disabled(!canLoadMore)
+                .help(canLoadMore
+                    ? L("The read stopped before the end. Continue from there.")
+                    : L("Apply or discard the pending changes first"))
+        }
+        if let error = buffer.appendError {
+            Label(error, systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+                .lineLimit(1)
+                .textSelection(.enabled)
+                .help(error)
+        }
+    }
+
+    /// One decimal is enough: an eventually consistent read of up to 4 KB
+    /// consumes half a unit
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/read-write-operations.html).
+    static func format(readCapacity units: Double) -> String {
+        L("\(units.formatted(.number.precision(.fractionLength(0...1)))) RCU")
     }
 
     static func format(_ duration: Duration) -> String {
