@@ -56,8 +56,9 @@ actor SQLServerRuntime {
         }
         // For a report of garbled text. The client charset is named as set on
         // the login: the Homebrew libsybdb does not export `dbgetcharset`,
-        // which would read it back.
-        let serverCharset = dbservcharset(dbproc).map { String(cString: $0) } ?? "unknown"
+        // which would read it back. SQL Server 2022 reported no server charset.
+        let reported = dbservcharset(dbproc).map { String(cString: $0) } ?? ""
+        let serverCharset = reported.isEmpty ? "not reported" : reported
         Self.log.info("Client charset \(Self.clientCharset, privacy: .public), server charset \(serverCharset, privacy: .public)")
         return SQLServerHandle(dbproc: dbproc)
     }
