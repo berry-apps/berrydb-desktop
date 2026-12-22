@@ -181,6 +181,8 @@
 "Format:" = "Format:";
 "Encoding:" = "Encoding:";
 "Include header row" = "Include header row";
+"Protect when opened in a spreadsheet" = "Protect when opened in a spreadsheet";
+"CSV and TSV: text starting with =, +, - or @ gets a leading apostrophe so a spreadsheet shows it as text instead of running it as a formula." = "CSV and TSV: text starting with =, +, - or @ gets a leading apostrophe so a spreadsheet shows it as text instead of running it as a formula.";
 "CSV (comma)" = "CSV (comma)";
 "TSV (tab)" = "TSV (tab)";
 "JSON array" = "JSON array";
@@ -1094,3 +1096,11 @@
 "Not recognized as a read on a production database" = "Not recognized as a read on a production database";
 "Contains %lld statements for a production database" = "Contains %lld statements for a production database";
 "Runs %@ on a production database" = "Runs %@ on a production database";
+"Diagram took too long to render" = "Diagram took too long to render";
+"The diagram renderer is missing from this copy of the app" = "The diagram renderer is missing from this copy of the app";
+"The diagram renderer stopped: %@" = "The diagram renderer stopped: %@";
+"its process exited" = "its process exited";
+"no reply from the page" = "no reply from the page";
+"the diagram has no usable size" = "the diagram has no usable size";
+"Diagram: %@" = "Diagram: %@";
+"Render Again" = "Render Again";

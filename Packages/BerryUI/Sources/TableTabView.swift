@@ -185,8 +185,8 @@ struct TableTabView: View {
             onSetNull: { row, column in state.stageNull(row: row, column: column) },
             onDeleteRows: { rows in state.stageDeleteRows(rows) },
             onPasteRows: {
-                guard let text = NSPasteboard.general.string(forType: .string) else { return }
-                state.pasteRows(text)
+                guard let paste = GridCopy.pasteText() else { return }
+                state.pasteRows(paste.text, removingFormulaProtection: paste.formulaProtected)
             },
             copyFormats: GridCopyFormat.allCases,
             onCopy: { rows, format in
