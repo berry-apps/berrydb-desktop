@@ -36,6 +36,13 @@ public protocol SQLDialect: Sendable {
     /// edits, CSV import, the SQL export and the clipboard hold; the default
     /// builds it from the typed literals below.
     func literal(_ value: BerryValue) -> String
+    /// `value` as a literal to compare with a column whose type the catalog
+    /// names `catalogType`, or nil when it is not known. Grid edits find
+    /// their row with it, so on every engine it must match only what equals
+    /// `value` in the column. A requirement because on SQL Server the plain
+    /// literal can match a second row; the default is `literal(_:)`. Not for
+    /// a value that is written: there `literal(_:)` keeps every character.
+    func literal(_ value: BerryValue, catalogType: String?) -> String
     /// A calendar date, without a time or an offset.
     func dateLiteral(_ components: DateComponents) -> String
     /// An instant as a literal. `hasTimezone` is the flag the driver decoded
@@ -225,6 +232,10 @@ extension SQLDialect {
         }
     }
 
+    public func literal(_ value: BerryValue, catalogType: String?) -> String {
+        literal(value)
+    }
+
     /// `'yyyy-MM-dd'`, the ISO 8601 form, which PostgreSQL reads the same
     /// under every `DateStyle`
     /// (https://www.postgresql.org/docs/current/datatype-datetime.html#DATATYPE-DATETIME-INPUT),
@@ -232,8 +243,8 @@ extension SQLDialect {
     /// (https://dev.mysql.com/doc/refman/8.4/en/date-and-time-literals.html),
     /// and SQLite's date functions take as a time value
     /// (https://www.sqlite.org/lang_datefunc.html). SQL Server reads this
-    /// form by `SET DATEFORMAT` when the target is `datetime`; its driver
-    /// decodes no `.date` value.
+    /// form by `SET DATEFORMAT` when the target is `datetime`, so its dialect
+    /// writes another.
     public func dateLiteral(_ components: DateComponents) -> String {
         let y = components.year ?? 0, m = components.month ?? 0, d = components.day ?? 0
         return stringLiteral(String(format: "%04d-%02d-%02d", y, m, d))
@@ -260,7 +271,8 @@ extension SQLDialect {
 /// An instant as UTC text for a SQL literal.
 public enum SQLTimestampText {
     /// `yyyy-MM-dd HH:mm:ss` in UTC, followed by a dot and `fractionDigits`
-    /// digits of the second when `fractionDigits` is above zero.
+    /// digits of the second when `fractionDigits` is above zero. `separator`
+    /// stands between the date and the time.
     ///
     /// The fraction is the exact difference between the instant and the
     /// whole second at or below it, so an instant before 1970 keeps a
@@ -272,9 +284,12 @@ public enum SQLTimestampText {
     /// product with 10^6 is spaced 0.25 apart, which moves a fraction just
     /// under half a microsecond up. `DateFormatter` truncates the fraction
     /// to milliseconds and is not used for it.
-    public static func utc(_ date: Date, fractionDigits: Int) -> String {
+    public static func utc(_ date: Date, fractionDigits: Int, separator: String = " ") -> String {
+        func wholeSeconds(_ date: Date) -> String {
+            formatter.string(from: date).replacingOccurrences(of: " ", with: separator)
+        }
         let instant = date.timeIntervalSince1970
-        guard instant.isFinite else { return formatter.string(from: date) }
+        guard instant.isFinite else { return wholeSeconds(date) }
         var scale = 1.0
         for _ in 0..<fractionDigits { scale *= 10 }
         var second = instant.rounded(.down)
@@ -283,7 +298,7 @@ public enum SQLTimestampText {
             second += 1
             fraction -= scale
         }
-        let text = formatter.string(from: Date(timeIntervalSince1970: second))
+        let text = wholeSeconds(Date(timeIntervalSince1970: second))
         guard fractionDigits > 0 else { return text }
         let digits = String(Int64(fraction))
         return text + "." + String(repeating: "0", count: fractionDigits - digits.count) + digits
