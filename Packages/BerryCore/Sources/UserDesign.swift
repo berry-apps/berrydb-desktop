@@ -23,6 +23,22 @@ public struct UserGrantDesign: Sendable, Equatable, Identifiable {
     }
 }
 
+/// One statement of a user design: the text the server runs and the text a
+/// screen may show.
+public struct DesignStatement: Sendable, Equatable {
+    public let sql: String
+    /// `sql` with the password masked.
+    public let display: String
+
+    /// The dialects quote for one engine each, and none is named here: the
+    /// redactor then reads the text by every engine's rules and masks what
+    /// any of them would call the password.
+    init(sql: String) {
+        self.sql = sql
+        display = SQLSecretRedactor.redact(sql, driver: nil)
+    }
+}
+
 public struct UserDesign: Sendable, Equatable {
     public var username: String
     public var password: String
@@ -61,7 +77,7 @@ public struct UserDesign: Sendable, Equatable {
     /// a GRANT for an account that was never created fails, or on MariaDB
     /// without `NO_AUTO_CREATE_USER` in its `sql_mode` creates the account
     /// with no password (https://mariadb.com/kb/en/sql-mode/).
-    public func statements(dialect: any SQLDialect) -> [String] {
+    public func statements(dialect: any SQLDialect) -> [DesignStatement] {
         let effectiveHost = host.trimmingCharacters(in: .whitespaces).isEmpty ? nil : host
         guard let create = dialect.createUserSQL(username: username, password: password, host: effectiveHost) else {
             return []
@@ -74,7 +90,7 @@ public struct UserDesign: Sendable, Equatable {
                 result.append(sql)
             }
         }
-        return result
+        return result.map(DesignStatement.init(sql:))
     }
 
     /// `session.dialect` fitted to how the session reads a quoted string
@@ -107,18 +123,19 @@ public struct UserDesign: Sendable, Equatable {
     /// the designer must be the ones that run.
     @discardableResult
     public func apply(
-        on session: Session, previewed: [String]? = nil, authorization: WriteAuthorization? = nil
+        on session: Session, previewed: [DesignStatement]? = nil, authorization: WriteAuthorization? = nil
     ) async throws -> Int {
         let dialect = await Self.dialect(for: session)
         // An empty run returns 0, which a caller reports as success, so a
         // refused design throws instead.
         if let reason = rejection(dialect: dialect) { throw DriverError.unsupported(reason) }
-        let sqls = statements(dialect: dialect)
-        if let previewed, previewed != sqls {
+        let statements = statements(dialect: dialect)
+        if let previewed, previewed != statements {
             throw DriverError.unsupported(
                 "The session's settings changed after the statements were shown. Review them again."
             )
         }
+        let sqls = statements.map(\.sql)
         guard !sqls.isEmpty else { return 0 }
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
         return try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval)

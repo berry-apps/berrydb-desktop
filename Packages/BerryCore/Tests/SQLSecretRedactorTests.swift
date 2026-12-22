@@ -1,0 +1,189 @@
+import BerryDriverKit
+import BerryDriverMySQL
+import BerryDriverPostgres
+import BerryDriverSQLServer
+import Foundation
+import Testing
+
+@testable import BerryCore
+
+@Suite("SQL secret redactor")
+struct SQLSecretRedactorTests {
+    private let mask = SQLSecretRedactor.mask
+
+    private func redact(_ sql: String, _ driver: DriverID?) -> String {
+        SQLSecretRedactor.redact(sql, driver: driver)
+    }
+
+    @Test func redactsPostgresCreateRolePassword() {
+        #expect(redact(#"CREATE ROLE "app" WITH LOGIN PASSWORD 'hunter2'"#, .postgres)
+            == #"CREATE ROLE "app" WITH LOGIN PASSWORD '\#(mask)'"#)
+        #expect(redact("alter user app encrypted password E'hun\\'ter2' valid until '2030-01-01'", .postgres)
+            == "alter user app encrypted password E'\(mask)' valid until '2030-01-01'")
+        #expect(redact("ALTER ROLE app PASSWORD $pw$hun'ter2$pw$ CREATEDB", .postgres)
+            == "ALTER ROLE app PASSWORD $pw$\(mask)$pw$ CREATEDB")
+        #expect(redact("CREATE ROLE app PASSWORD U&'hunter2'", .postgres) == "CREATE ROLE app PASSWORD U&'\(mask)'")
+        // Two literals on two lines are one value.
+        #expect(redact("CREATE ROLE app PASSWORD 'hun'\n'ter2'", .postgres)
+            == "CREATE ROLE app PASSWORD '\(mask)'\n'\(mask)'")
+        // Written with the wrong quotes, the statement fails and is recorded.
+        #expect(redact(#"CREATE ROLE app PASSWORD "hunter2""#, .postgres) == #"CREATE ROLE app PASSWORD "\#(mask)""#)
+    }
+
+    @Test func redactsAPasswordInsideADoBlock() {
+        let block = "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app') THEN "
+            + "CREATE ROLE app LOGIN PASSWORD 'hunter2'; END IF; END $$"
+        #expect(redact(block, .postgres) == block.replacingOccurrences(of: "hunter2", with: mask))
+    }
+
+    @Test func redactsMySQLIdentifiedBy() {
+        #expect(redact("CREATE USER `app`@`%` IDENTIFIED BY 'hunter2'", .mysql)
+            == "CREATE USER `app`@`%` IDENTIFIED BY '\(mask)'")
+        #expect(redact(
+            #"CREATE USER a IDENTIFIED WITH 'caching_sha2_password' BY "one" REQUIRE SSL, b IDENTIFIED BY 'two' COMMENT 'ops'"#,
+            .mysql
+        ) == #"CREATE USER a IDENTIFIED WITH 'caching_sha2_password' BY "\#(mask)" REQUIRE SSL, b IDENTIFIED BY '\#(mask)' COMMENT 'ops'"#)
+        #expect(redact("ALTER USER a IDENTIFIED WITH mysql_native_password AS '*6C8989366EAF75BB'", .mysql)
+            == "ALTER USER a IDENTIFIED WITH mysql_native_password AS '\(mask)'")
+        #expect(redact("CREATE USER a IDENTIFIED VIA ed25519 USING PASSWORD('hunter2')", .mysql)
+            == "CREATE USER a IDENTIFIED VIA ed25519 USING PASSWORD('\(mask)')")
+        // Without BY the statement is a syntax error, recorded like any other.
+        #expect(redact("CREATE USER a IDENTIFIED 'hunter2'", .mysql) == "CREATE USER a IDENTIFIED '\(mask)'")
+    }
+
+    @Test func redactsMySQLSetPassword() {
+        #expect(redact("SET PASSWORD = 'hunter2'", .mysql) == "SET PASSWORD = '\(mask)'")
+        #expect(redact("SET PASSWORD FOR 'bob'@'%' = 'new' REPLACE 'old'", .mysql)
+            == "SET PASSWORD FOR 'bob'@'%' = '\(mask)' REPLACE '\(mask)'")
+        #expect(redact("SET PASSWORD FOR 'bob'@'%' = PASSWORD('hunter2')", .mysql)
+            == "SET PASSWORD FOR 'bob'@'%' = PASSWORD('\(mask)')")
+    }
+
+    @Test func redactsSQLServerLoginPassword() {
+        #expect(redact("CREATE LOGIN [app] WITH PASSWORD = 'hunter2', CHECK_POLICY = OFF", .sqlserver)
+            == "CREATE LOGIN [app] WITH PASSWORD = '\(mask)', CHECK_POLICY = OFF")
+        #expect(redact("ALTER LOGIN [app] WITH PASSWORD = N'mật khẩu' OLD_PASSWORD = N'cũ'", .sqlserver)
+            == "ALTER LOGIN [app] WITH PASSWORD = N'\(mask)' OLD_PASSWORD = N'\(mask)'")
+        #expect(redact("CREATE LOGIN [app] WITH PASSWORD = 0x0200AB12 HASHED", .sqlserver)
+            == "CREATE LOGIN [app] WITH PASSWORD = \(mask) HASHED")
+    }
+
+    @Test func redactsPasswordWithBackslashOnMySQL() {
+        #expect(redact(#"CREATE USER a IDENTIFIED BY 'p\\w\'d' PASSWORD EXPIRE"#, .mysql)
+            == "CREATE USER a IDENTIFIED BY '\(mask)' PASSWORD EXPIRE")
+        // Under NO_BACKSLASH_ESCAPES the backslash is part of the password
+        // and the quote after it ends the literal.
+        #expect(redact(#"CREATE USER a IDENTIFIED BY 'pw\' PASSWORD EXPIRE"#, .mysql)
+            == "CREATE USER a IDENTIFIED BY '\(mask)' PASSWORD EXPIRE")
+    }
+
+    @Test func fallbackRedactsWhenLexerIsAmbiguous() {
+        // With no engine named, a backslash or a `#` reads several ways.
+        #expect(redact(#"ALTER USER a IDENTIFIED BY 'p\w' # rotate"#, nil) == "ALTER USER a IDENTIFIED BY '\(mask)' # rotate")
+        #expect(redact("ALTER USER a /* x */ IDENTIFIED /**/ BY -- new\n 'hunter2' #", nil)
+            == "ALTER USER a /* x */ IDENTIFIED /**/ BY -- new\n '\(mask)' #")
+        #expect(redact("ALTER ROLE a PASSWORD $$hunter2$$", nil) == "ALTER ROLE a PASSWORD $$\(mask)$$")
+        // A quote that never closes leaves the end of the password unknown.
+        #expect(redact("CREATE USER a IDENTIFIED BY 'hunter2", .mysql) == "CREATE USER a IDENTIFIED BY '\(mask)")
+        #expect(redact("CREATE USER o'brien IDENTIFIED BY 'hunter2'", .mysql)
+            == "CREATE USER o'brien IDENTIFIED BY '\(mask)")
+        #expect(redact("CREATE ROLE a PASSWORD 'it's hunter2'", .postgres) == "CREATE ROLE a PASSWORD '\(mask)")
+    }
+
+    @Test func leavesOtherLiteralsAlone() {
+        let statements: [(String, DriverID)] = [
+            ("SELECT * FROM users WHERE name = 'ann' AND password IS NOT NULL", .postgres),
+            ("INSERT INTO users (name, password) VALUES ('ann', 'x')", .mysql),
+            ("SELECT 'IDENTIFIED BY ''hunter2''', note FROM t", .mysql),
+            ("SELECT 1 -- PASSWORD 'hunter2'", .postgres),
+            ("SELECT password AS \"Password\" FROM t", .postgres),
+            ("SELECT identified, kind AS 'flag' FROM t", .mysql),
+            (#"INSERT INTO notes (password, body) VALUES (NULL, 'it\'s')"#, .mysql),
+            ("ALTER USER a PASSWORD EXPIRE INTERVAL 90 DAY COMMENT 'ops'", .mysql),
+            ("ALTER ROLE a PASSWORD NULL VALID UNTIL '2030-01-01'", .postgres),
+            ("CREATE USER a IDENTIFIED BY ''", .mysql),
+            ("SELECT * FROM orders WHERE city = 'Hà Nội'", .sqlserver),
+        ]
+        for (sql, driver) in statements { #expect(redact(sql, driver) == sql) }
+        // Only the literal after the word is a password.
+        #expect(redact("UPDATE users SET name = 'ann', password = 'hunter2' WHERE id = 1", .postgres)
+            == "UPDATE users SET name = 'ann', password = '\(mask)' WHERE id = 1")
+    }
+
+    @Test func redactingTwiceChangesNothingMore() {
+        for (sql, driver) in [
+            ("SET PASSWORD FOR 'bob'@'%' = 'new' REPLACE 'old'", DriverID.mysql),
+            ("CREATE USER a IDENTIFIED BY 'hunter2", .mysql),
+            ("CREATE LOGIN [app] WITH PASSWORD = N'x'", .sqlserver),
+        ] {
+            let once = redact(sql, driver)
+            #expect(redact(once, driver) == once)
+        }
+    }
+
+    /// Whatever the dialects write for a password, no part of it is shown.
+    @Test(arguments: ["hunter2", "it's", #"a\'b"#, #"end\"#, "\u{0301}x'", "mật khẩu", "x' PASSWORD 'y", "a\"b`c$$d"])
+    func generatedStatementsShowNoPassword(password: String) throws {
+        let dialects: [(any SQLDialect, DriverID)] = [
+            (PostgresDialect(), .postgres), (SQLServerDialect(), .sqlserver),
+            (MySQLDialect().adjustedForQuotingSettings(.text("STRICT_TRANS_TABLES")), .mysql),
+            (MySQLDialect().adjustedForQuotingSettings(.text("NO_BACKSLASH_ESCAPES")), .mysql),
+        ]
+        for (dialect, driver) in dialects {
+            for sql in [
+                dialect.createUserSQL(username: "app", password: password, host: nil),
+                dialect.alterUserPasswordSQL(username: "app", password: password, host: nil),
+            ] {
+                let sql = try #require(sql)
+                let literal = dialect.plainQuotedString(password)
+                let prefix = literal.hasPrefix("N") ? "N" : ""
+                let head = sql.unicodeScalars.dropLast(literal.unicodeScalars.count)
+                for shown in [redact(sql, driver), redact(sql, nil)] {
+                    #expect(shown.hasPrefix(String(head) + "\(prefix)'\(mask)"), "\(sql) shown as \(shown)")
+                    #expect(shown.unicodeScalars.count <= head.count + prefix.count + mask.count + 2, "\(shown)")
+                }
+            }
+        }
+    }
+
+    // MARK: Error messages
+
+    private func message(_ text: String, _ sql: String, _ driver: DriverID) -> String {
+        SQLSecretRedactor.redact(message: text, of: [sql], driver: driver)
+    }
+
+    @Test func masksThePasswordAnErrorQuotes() {
+        let mysql = "CREATE USER a IDENTIFIED 'hunter2'"
+        #expect(message("right syntax to use near ''hunter2'' at line 1", mysql, .mysql)
+            == "right syntax to use near ''\(mask)'' at line 1")
+        #expect(message(#"syntax error at or near "'hunter2'""#, "CREATE ROLE a PASSWORD = 'hunter2'", .postgres)
+            == #"syntax error at or near "'\#(mask)'""#)
+        #expect(message("Incorrect syntax near 'hunter2'.", "CREATE LOGIN a WITH PASSWORD 'hunter2'", .sqlserver)
+            == "Incorrect syntax near '\(mask)'.")
+        // The server cut its excerpt inside the password.
+        #expect(message("near 'IDENTIFIED BY 'hunt' at line 1", "CREATE USER a X IDENTIFIED BY 'hunter2'", .mysql)
+            == "near 'IDENTIFIED BY '\(mask)' at line 1")
+        // Doubled in the statement, single in the message.
+        #expect(message("Incorrect syntax near 'o'brien'.", "CREATE LOGIN a WITH PASSWORD 'o''brien'", .sqlserver)
+            == "Incorrect syntax near '\(mask)'.")
+        // The password has no known end, so any excerpt can hold a part.
+        #expect(message("use near 's hunter2'' at line 1", "CREATE USER a IDENTIFIED BY 'it's hunter2'", .mysql)
+            == "use near '\(mask)'")
+    }
+
+    @Test func leavesWordsOfAnErrorThatMatchAShortPassword() {
+        let sql = "CREATE USER bob IDENTIFIED BY 'a'"
+        let text = "Operation CREATE USER failed for 'bob'@'%', a password is too short"
+        #expect(message(text, sql, .mysql) == text)
+        #expect(message(text, "SELECT 1", .mysql) == text)
+    }
+
+    // MARK: The mask as a password
+
+    @Test func recognisesTheMaskOnlyWhereAPasswordBelongs() {
+        #expect(SQLSecretRedactor.setsMask("ALTER ROLE a PASSWORD '\(mask)'", driver: .postgres))
+        #expect(SQLSecretRedactor.setsMask("CREATE LOGIN a WITH PASSWORD = N'\(mask)'", driver: .sqlserver))
+        #expect(!SQLSecretRedactor.setsMask("SELECT '\(mask)' AS password", driver: .postgres))
+        #expect(!SQLSecretRedactor.setsMask("ALTER ROLE a PASSWORD 'x'", driver: .postgres))
+    }
+}
