@@ -644,11 +644,89 @@ struct MySQLReadOnlyTests {
         #expect(ContinuousClock.now - started < .seconds(5))
     }
 
-    /// A cancel that lands between the preamble and the statement reaches a
-    /// connection with nothing running and ends nothing there (verified
-    /// against MySQL 8.4.11 and MariaDB 11.8.9). The statement must then
-    /// not run: it would hold the connection's turn until its own timeout,
-    /// and every read behind it would wait.
+    /// The same for plain statements: `execute(_:)` takes the connection's
+    /// turn too, so a statement cancelled while it waits never runs, and
+    /// no KILL QUERY reaches the statement ahead of it.
+    @Test func cancellingAQueuedStatementLeavesTheRunningStatementAlone() async throws {
+        let opened = try await open()
+        defer { Task { await close(opened) } }
+
+        let running = Task { try await drain(opened.main.execute("SELECT SLEEP(3), 7")) }
+        try await Task.sleep(for: .milliseconds(500))
+        let queued = Task { try await drain(opened.main.execute("SELECT SLEEP(10)")) }
+        try await Task.sleep(for: .milliseconds(200))
+        queued.cancel()
+        _ = await queued.result
+
+        #expect(try await running.value.first?.map(\.displayString) == ["0", "7"])
+        let started = ContinuousClock.now
+        #expect(try await drain(opened.main.execute("SELECT 1")).first?.first?.displayString == "1")
+        #expect(ContinuousClock.now - started < .seconds(5))
+    }
+
+    /// Cancelling a plain statement's stream sends KILL QUERY once the
+    /// server lists the statement as running: the next statement, which
+    /// waits for the turn, runs at once instead of waiting it out.
+    @Test func cancellingARunningStatementEndsItOnTheServer() async throws {
+        let opened = try await open()
+        defer { Task { await close(opened) } }
+
+        let running = Task { try await drain(opened.main.execute("SELECT SLEEP(10)")) }
+        try await Task.sleep(for: .milliseconds(500))
+        running.cancel()
+        _ = await running.result
+
+        let started = ContinuousClock.now
+        #expect(try await drain(opened.main.execute("SELECT 1")).first?.first?.displayString == "1")
+        #expect(ContinuousClock.now - started < .seconds(5))
+    }
+
+    /// A read with parameters runs over the same prepared-statement path,
+    /// and the cancel ends it the same way.
+    @Test func cancellingARunningReadWithParametersEndsItOnTheServer() async throws {
+        let opened = try await open()
+        defer { Task { await close(opened) } }
+
+        let read = Task {
+            try await drain(opened.readOnly.executeReadOnly(
+                "SELECT SLEEP(10), ?", parameters: [.int(7)], timeout: .seconds(30)
+            ))
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        read.cancel()
+        _ = await read.result
+
+        let started = ContinuousClock.now
+        #expect(try await readOnly("SELECT 1", on: opened).first?.first?.displayString == "1")
+        #expect(ContinuousClock.now - started < .seconds(5))
+    }
+
+    /// While a procedure runs, the server lists the statement the procedure
+    /// runs, not the CALL
+    /// (https://dev.mysql.com/doc/refman/8.4/en/show-processlist.html). The
+    /// cancel still ends it: the next statement runs at once instead of
+    /// waiting out the SLEEP.
+    @Test func cancellingARunningProcedureEndsItOnTheServer() async throws {
+        let opened = try await open()
+        defer { Task { await close(opened) } }
+        try await drain(opened.main.execute("CREATE PROCEDURE \(opened.table)_proc() BEGIN DO SLEEP(10); END"))
+
+        let running = Task { try await drain(opened.main.execute("CALL \(opened.table)_proc()")) }
+        try await Task.sleep(for: .milliseconds(500))
+        running.cancel()
+        _ = await running.result
+
+        let started = ContinuousClock.now
+        #expect(try await drain(opened.main.execute("SELECT 1")).first?.first?.displayString == "1")
+        #expect(ContinuousClock.now - started < .seconds(5))
+    }
+
+    /// A cancel that lands between the preamble and the statement sends no
+    /// KILL, since no statement of the read is recorded as running yet; a
+    /// KILL then would reach a connection with nothing running and end
+    /// nothing there (verified against MySQL 8.4.11 and MariaDB 11.8.9).
+    /// The statement must then not run: it would hold the connection's turn
+    /// until its own timeout, and every read behind it would wait.
     @Test func aCancelDuringThePreambleEndsTheReadBeforeItRuns() async throws {
         let opened = try await open()
         defer { Task { await close(opened) } }
@@ -659,9 +737,6 @@ struct MySQLReadOnlyTests {
         await window.waitUntilHeld()
         read.cancel()
         _ = await read.result
-        // The cancel goes out on a connection of its own; a second is ample
-        // for it to reach the idle connection before the statement could.
-        try await Task.sleep(for: .seconds(1))
         await window.release()
 
         let started = ContinuousClock.now
