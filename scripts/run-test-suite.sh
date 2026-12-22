@@ -192,6 +192,11 @@ print_crash_reports() {
 set -m
 (
     set +e
+    # At a terminal with tostop set, a process of a background group that
+    # writes to the terminal is stopped unless it ignores SIGTTOU: under a
+    # pseudo-terminal with `stty tostop`, tee stopped at the first line of a
+    # passing run and the watchdog took that for a hang.
+    trap '' TTOU
     "$swift" test --skip BerryMCPStdioTests "$@" 2>&1 | tee "$log"
     main=${PIPESTATUS[0]}
     [ "$main" -eq 0 ] || print_crash_reports "$(report_wait 1)"
@@ -238,14 +243,27 @@ trap 'stop_run TERM; exit 130' INT HUP TERM
 # killed, so a command that SIGKILL does not end, or a process that command
 # started, cannot keep the caller's end of the pipe open. Such a command still
 # holds what it writes its errors to, so no caller reads that through a pipe.
+#
+# The command is started with pipe and fork, not with a piped open: when the
+# fork fails for the limit on processes, perl 5.34 tries a piped open again
+# every 5 s without end, and its handler for the timer does not run between
+# the tries. Under `ulimit -u 3` such an open, with a timer of 2 s set before
+# it, was still trying after 50 s. A plain fork fails at once, and the command
+# is named as not started. Status 124 stands for a command that ran out of
+# time, since one that SIGALRM ended gives 142.
 bounded() {
     local limit="$1" status
     shift
-    perl -MPOSIX=_exit -e '
+    perl -MPOSIX=_exit,dup2 -e '
         my $limit = shift;
-        my $child = open(my $output, "-|") // _exit(127);
-        $child or exec { $ARGV[0] } @ARGV or _exit(127);
-        $SIG{ALRM} = sub { kill "KILL", $child; _exit(142) };
+        pipe(my $output, my $input) or _exit(127);
+        my $child = fork() // _exit(127);
+        if (!$child) {
+            dup2(fileno($input), 1) or _exit(127);
+            exec { $ARGV[0] } @ARGV or _exit(127);
+        }
+        close $input;
+        $SIG{ALRM} = sub { kill "KILL", $child; _exit(124) };
         alarm $limit;
         while (sysread($output, my $text, 65536)) { syswrite(STDOUT, $text) }
         waitpid($child, 0);
@@ -253,7 +271,7 @@ bounded() {
     status=$?
     case $status in
         0) return 0 ;;
-        142) echo "$* timed out after $limit s" ;;
+        124) echo "$* timed out after $limit s" ;;
         127) echo "$* could not be started" ;;
         *) echo "$* ended with status $status" ;;
     esac >> "$work/unanswered"

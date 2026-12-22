@@ -79,15 +79,18 @@ run() {
 # command is compared because the PID of one that has ended can be in use again.
 sleeping() { [ -n "$1" ] && [ "$(/bin/ps -o command= -p "$1" 2> /dev/null)" = "/bin/sleep 600" ]; }
 
-# Ends those of the processes $@ that still sleep.
+# Ends those of the processes $@ that still sleep. The stand-ins made by
+# hanging() ignore SIGTERM.
 end_sleepers() {
     local pid
-    for pid in "$@"; do sleeping "$pid" && kill "$pid" 2> /dev/null; done
+    for pid in "$@"; do sleeping "$pid" && kill -9 "$pid" 2> /dev/null; done
 }
 
 # A directory $1 for the script's PATH in which each command $2... never
 # answers. The PIDs of the calls go to the file probes. Like the real lsof,
-# they cancel an alarm that was set before they started.
+# they cancel an alarm that was set before they started. They ignore SIGTERM,
+# so only SIGKILL ends them, and they first print a 1 with no line end: an
+# answer cut off half-way, which read as a PID would be launchd's.
 hanging() {
     local dir="$TMP/$1" command
     shift
@@ -96,7 +99,8 @@ hanging() {
         cat > "$dir/$command" <<PROBE
 #!/bin/sh
 echo \$\$ >> "$TMP/probes"
-exec perl -e 'alarm 0; exec @ARGV' /bin/sleep 600
+printf 1
+exec perl -e 'alarm 0; \$SIG{TERM} = "IGNORE"; exec @ARGV' /bin/sleep 600
 PROBE
         chmod +x "$dir/$command"
     done
@@ -292,10 +296,10 @@ fi
 # 36 to over 400.
 hanging no-pgrep pgrep
 stand_in hang
-PROBE=3 RUN_PATH="$TMP/no-pgrep:$PATH" run; status=$?
+PROBE=3 LOG="$TMP/no-such-log" RUN_PATH="$TMP/no-pgrep:$PATH" run; status=$?
 sleeper=$(cat "$TMP/sleeper" 2> /dev/null)
 if [ "$status" -eq 1 ] && [ "$ELAPSED" -lt 45 ] && grep -q "^::error::.*pgrep -P [0-9]* timed out after 3 s" "$TMP/stdout" \
-    && grep -q "^Processes below the run: .*pgrep did not answer" "$TMP/stdout" \
+    && grep -q "^Processes below the run: (incomplete: pgrep did not answer)" "$TMP/stdout" \
     && grep -q "^Other processes holding their pipes: .*pgrep did not answer" "$TMP/stdout"; then
     pass "a pgrep that never answers is named and does not hold up the watchdog"
 else
@@ -307,6 +311,11 @@ else
     fail "the run is stopped although pgrep never answered" "sleeper $sleeper, calls: $(cat "$TMP/swift.calls")"
 fi
 check_probes_ended "no pgrep call is left running"
+if grep -q "^::error::.*/no-such-log show .* could not be started" "$TMP/stdout"; then
+    pass "a log command that cannot be started is named"
+else
+    fail "a log command that cannot be started is named" "output: $(grep -v '^ ' "$TMP/stdout" | tail -8)"
+fi
 end_sleepers "$sleeper"
 
 # With ps or lsof silent, the orphan that holds the pipe cannot be told from
@@ -315,6 +324,7 @@ end_sleepers "$sleeper"
 # This ps and this log leave a process that keeps their output and their
 # errors open. A command stuck in the kernel, which not even SIGKILL ends,
 # would do the same. The table of processes, a second ps call, is answered.
+# This sample writes its file and is then ended by a signal.
 mkdir -p "$TMP/no-ps"
 cat > "$TMP/no-ps/ps" <<PS
 #!/bin/sh
@@ -333,6 +343,7 @@ chmod +x "$TMP/no-ps/ps" "$TMP/no-ps/log"
 cat > "$TMP/no-ps/sample" <<'SAMPLE'
 #!/bin/sh
 echo "sampled $1" > "$4"
+kill -KILL $$
 SAMPLE
 chmod +x "$TMP/no-ps/sample"
 stand_in orphan
@@ -354,6 +365,11 @@ if [ "$ELAPSED" -lt 45 ] && grep -q "^::error::.*/log show .* timed out after 3 
     pass "a log show that never answers is named and does not hold up the watchdog"
 else
     fail "a log show that never answers is named and does not hold up the watchdog" "took ${ELAPSED} s, output: $(grep -v '^ ' "$TMP/stdout" | tail -8)"
+fi
+if grep -q "^::error::.*sample [0-9]* 5 .* ended with status 137" "$TMP/stdout" && grep -q "^sampled [0-9]" "$TMP/stdout"; then
+    pass "a sample that a signal ended is named, and what it wrote is printed"
+else
+    fail "a sample that a signal ended is named, and what it wrote is printed" "output: $(grep -v '^ ' "$TMP/stdout" | tail -8)"
 fi
 # shellcheck disable=SC2046
 end_sleepers "$sleeper" "$bystander" $(cat "$TMP/probes")
@@ -386,6 +402,43 @@ else
 fi
 check_probes_ended "no lsof or sample call is left running"
 end_sleepers "$sleeper" "$bystander"
+
+# At a terminal with tostop set, a process of a background process group that
+# writes to the terminal is stopped, and the run is such a group. The script
+# gets a terminal of its own here, since the case cannot fail without one. A
+# run stopped that way ends through the watchdog, with status 1.
+stand_in pass
+python3 -I - "$SCRIPT" "$TMP" > "$TMP/stdout" 2>&1 << 'TERMINAL'
+import os, pty, select, signal, sys, time
+script, tmp = sys.argv[1:]
+child, terminal = pty.fork()
+if child == 0:
+    os.chdir(tmp)
+    os.environ.update(SWIFT=tmp + "/swift", TEST_WATCHDOG_QUIET_SECONDS="2", TEST_WATCHDOG_POLL_SECONDS="1",
+                      TEST_WATCHDOG_CRASH_REPORTS=tmp + "/reports", TEST_WATCHDOG_LOG=tmp + "/log")
+    os.execv("/bin/sh", ["sh", "-c", 'stty tostop && exec "$0" "$1"', script, tmp + "/test-output.log"])
+deadline = time.time() + 60
+while time.time() < deadline:
+    if not select.select([terminal], [], [], 1)[0]:
+        continue
+    try:
+        text = os.read(terminal, 65536)
+    except OSError:
+        break
+    if not text:
+        break
+    sys.stdout.buffer.write(text)
+else:
+    os.kill(child, signal.SIGKILL)
+status = os.waitpid(child, 0)[1]
+sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1)
+TERMINAL
+status=$?
+if [ "$status" -eq 0 ] && grep -q "main suite" "$TMP/stdout" && grep -q "stdio suite" "$TMP/stdout"; then
+    pass "a run at a terminal with tostop set is not stopped"
+else
+    fail "a run at a terminal with tostop set is not stopped" "status $status, output: $(grep -v '^ ' "$TMP/stdout" | head -8)"
+fi
 
 # The run has a process group of its own, which a signal to the script's
 # group, such as Ctrl-C, does not reach.
