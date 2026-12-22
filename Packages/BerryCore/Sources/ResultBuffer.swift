@@ -214,7 +214,8 @@ public final class ResultBuffer {
             rowsAffected: stats?.rowsAffected,
             duration: (stats?.duration ?? .zero) + (newStats?.duration ?? .zero),
             resume: newStats?.resume,
-            consumedCapacity: capacities.isEmpty ? nil : capacities.reduce(0, +)
+            consumedCapacity: capacities.isEmpty ? nil : capacities.reduce(0, +),
+            database: newStats?.database
         )
     }
 

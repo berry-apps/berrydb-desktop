@@ -789,12 +789,15 @@ let package = Package(
             // BerryDriverDynamoDB: a table tab and an editor result load
             // more rows after the row limit, the dialect without a LIMIT
             // clause being DynamoDB's.
+            // BerryDriverMySQL, BerryDriverSQLServer: what the sidebar, the table
+            // tabs and the designers do after a USE in the editor.
             dependencies: [
                 "TestBrokenPipeGuard",
                 "BerryUI", "BerryCore", "BerryCredentials", "BerryStore", "BerryGraph", "BerryAI", "BerryLicense",
                 "BerryDriverKit", "BerryDriverSQLite", "BerryAppGroup",
                 "BerryDataSourceKit", "BerryDriverMongo", "BerryDriverQdrant", "BerryDriverTestKit",
                 "BerryKeyValueKit", "BerryDriverRedis", "BerryDriverPostgres", "BerryDriverDynamoDB",
+                "BerryDriverMySQL", "BerryDriverSQLServer",
             ],
             path: "Packages/BerryUI/Tests",
             // Fixtures/Mermaid: the diagram sources `MermaidCorpusTests`
@@ -809,9 +812,13 @@ let package = Package(
             // BerryDriverSQLite: the tool executor runs SQL against a real
             // in-process database through QueryService. BerryStore/BerryGraph:
             // the graph_query tool reads a persisted DSG.
+            // BerryDriverPostgres, BerryDriverMySQL, BerryDriverTestKit: only
+            // these engines run the statement an EXPLAIN analyzes, so the
+            // explain tool is checked with their dialects and servers.
             dependencies: [
                 "TestBrokenPipeGuard",
                 "BerryAI", "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
+                "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverTestKit",
                 "BerryStore", "BerryGraph",
             ],
             path: "Packages/BerryAI/Tests"

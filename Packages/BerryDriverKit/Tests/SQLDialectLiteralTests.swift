@@ -143,6 +143,7 @@ private struct SpelledDialect: SQLDialect {
     func limitClause(_ limit: Int) -> String { "" }
     func stringLiteral(_ s: String) -> String { "'\(s)'" }
     func plainQuotedString(_ s: String) -> String { "'\(s)'" }
+    func likePattern(_ value: String, match: LikeMatch) -> String? { nil }
     var transactions: TransactionDialect { .none }
     func literal(_ value: BerryValue) -> String { "spelled" }
 }
@@ -154,6 +155,7 @@ private struct StampedDialect: SQLDialect {
     func limitClause(_ limit: Int) -> String { "" }
     func stringLiteral(_ s: String) -> String { "'\(s)'" }
     func plainQuotedString(_ s: String) -> String { "plain(\(s))" }
+    func likePattern(_ value: String, match: LikeMatch) -> String? { nil }
     var transactions: TransactionDialect { .none }
     func timestampLiteral(_ date: Date, hasTimezone: Bool) -> String { "stamp(\(hasTimezone))" }
     func dateLiteral(_ components: DateComponents) -> String {

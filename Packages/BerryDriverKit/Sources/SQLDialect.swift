@@ -1,5 +1,20 @@
 import Foundation
 
+/// Where `SQLDialect.likePattern` looks for the value in a column's text.
+public enum LikeMatch: Sendable {
+    case contains
+    case prefix
+
+    /// `escaped`, a value whose own wildcards are escaped, with the `%` this
+    /// match needs around it.
+    public func pattern(around escaped: String) -> String {
+        switch self {
+        case .contains: "%" + escaped + "%"
+        case .prefix: escaped + "%"
+        }
+    }
+}
+
 /// SQL dialect of each DBMS — identifier quoting, LIMIT syntax, and SQL
 /// generation for ChangeSet/table designer.
 public protocol SQLDialect: Sendable {
@@ -58,12 +73,13 @@ public protocol SQLDialect: Sendable {
     /// `quotingSettingsSQL` returned `value`, or nil `value` when it could not
     /// be read.
     func adjustedForQuotingSettings(_ value: BerryValue?) -> any SQLDialect
-    /// A `LIKE` pattern that matches `text` character for character, and
-    /// the escape character its `ESCAPE` clause must name, or nil when the
-    /// pattern needs no `ESCAPE` clause. A requirement so that callers
-    /// holding `any SQLDialect` reach SQL Server's form, which writes no
-    /// clause.
-    func likePattern(matching text: String) -> (pattern: String, escape: Unicode.Scalar?)
+    /// The right-hand side of a `LIKE` that finds `value` as typed, none of
+    /// its characters acting as a wildcard: the pattern as a string literal,
+    /// then an `ESCAPE` clause when the pattern needs one. Nil on an engine
+    /// without `LIKE`. No default: which characters are wildcards and how
+    /// they are escaped differ by engine, and a dialect that inherited
+    /// another's answer would match other rows or fail on the server.
+    func likePattern(_ value: String, match: LikeMatch) -> String?
  /// EXPLAIN prefix — "EXPLAIN QUERY PLAN" on SQLite,
     /// "EXPLAIN [ANALYZE]" elsewhere.
     func explainPrefix(analyze: Bool) -> String
@@ -98,11 +114,16 @@ public protocol SQLDialect: Sendable {
     /// still owns objects; that error is surfaced as-is (no automatic
     /// REASSIGN/DROP OWNED).
     func dropUserSQL(username: String, host: String?) -> String?
-    /// Grants a named privilege on `target` (a database name, or a
-    /// dialect-native "everything" spelling) to a user — nil when
-    /// unsupported. `privilege` is a dialect-native keyword from a curated
-    /// picker (e.g. "CONNECT", "ALL PRIVILEGES"), not free text typed by the
-    /// end user.
+    /// What the user designer can grant with `grantSQL`, in the order the
+    /// picker shows it; empty when the engine has no such grants. Each engine
+    /// lists only what its own statement accepts: a choice the server refuses
+    /// fails after the account was created, which MySQL then keeps.
+    func grantOptions() -> [GrantOption]
+    /// Grants a named privilege on `target`, a database name, to a user —
+    /// nil when unsupported. On SQL Server `privilege` names a server role
+    /// and `target` is ignored. `privilege` is written into the statement as
+    /// a keyword on the other engines, so it must be the `id` of one of
+    /// `grantOptions()`, never text typed by the user.
     func grantSQL(privilege: String, on target: String, to username: String, host: String?) -> String?
     /// Revokes a named privilege — same shape as `grantSQL`, nil when
     /// unsupported.
@@ -116,6 +137,17 @@ public protocol SQLDialect: Sendable {
     /// increment sequence reset too) — SQLite has no `TRUNCATE` statement,
     /// so its dialect overrides this to `DELETE FROM` instead.
     func truncateSQL(_ table: TableRef) -> String
+
+    /// Statement that drops the object `ref` names and no other, or nil when
+    /// a kind and a name do not identify one object on this engine: the
+    /// caller then leaves the object alone and says so. `ref.database` is
+    /// the object's schema, as in `SchemaObject`. The statement quotes the
+    /// name and writes the schema, since a server resolves a bare name by
+    /// its own search order and can find another object, and it has no
+    /// `IF EXISTS`, which would report an object that is no longer there as
+    /// dropped. The default is nil, so a new engine drops nothing until its
+    /// dialect states how it names an object.
+    func dropObjectSQL(kind: SchemaObjectKind, ref: TableRef) -> String?
 
     /// The statements that open, end and nest a transaction on this engine,
     /// and what it does with schema changes inside one. No default: an
@@ -135,28 +167,29 @@ extension SQLDialect {
 
     public func requiresOrderByForLimit() -> Bool { false }
 
-    /// `%`, `_` and `!` each preceded by `!`, with `!` named in the
-    /// `ESCAPE` clause. PostgreSQL
+    /// `likePattern` for an engine whose only wildcards are `%` and `_`:
+    /// they and `!` each preceded by `!`, with `!` named in the `ESCAPE`
+    /// clause. PostgreSQL
     /// (https://www.postgresql.org/docs/current/functions-matching.html#FUNCTIONS-LIKE),
     /// SQLite (https://www.sqlite.org/lang_expr.html#like) and MySQL
     /// (https://dev.mysql.com/doc/refman/8.4/en/string-comparison-functions.html#operator_like)
-    /// define only the wildcards `%` and `_`. The clause is always written
-    /// because without it MySQL's escape character is `\` under the default
-    /// `sql_mode` and there is none under `NO_BACKSLASH_ESCAPES`, and SQLite
-    /// has none at all, so no escaped pattern would mean the same on every
-    /// engine. `!` holds no backslash and no quote, so its literal reads as
-    /// itself in every dialect and `sql_mode`, and none of the engines
-    /// treats it as a wildcard. Built on Unicode scalars, so a `%` followed
-    /// by a combining mark, which `Character` comparison sees as a
-    /// different character, is still escaped.
-    public func likePattern(matching text: String) -> (pattern: String, escape: Unicode.Scalar?) {
+    /// define only those two. The clause is always written because without
+    /// it MySQL's escape character is `\` under the default `sql_mode` and
+    /// there is none under `NO_BACKSLASH_ESCAPES`, and SQLite has none at
+    /// all, so no escaped pattern would mean the same on every engine. `!`
+    /// holds no backslash and no quote, so its literal reads as itself in
+    /// every dialect and `sql_mode`, and none of the engines treats it as a
+    /// wildcard. Built on Unicode scalars, so a `%` followed by a combining
+    /// mark, which `Character` comparison sees as a different character, is
+    /// still escaped.
+    public func likePatternWithEscapeClause(_ value: String, match: LikeMatch) -> String {
         let escape: Unicode.Scalar = "!"
-        var pattern = String.UnicodeScalarView()
-        for scalar in text.unicodeScalars {
-            if scalar == escape || scalar == "%" || scalar == "_" { pattern.append(escape) }
-            pattern.append(scalar)
+        var escaped = String.UnicodeScalarView()
+        for scalar in value.unicodeScalars {
+            if scalar == escape || scalar == "%" || scalar == "_" { escaped.append(escape) }
+            escaped.append(scalar)
         }
-        return (String(pattern), escape)
+        return "\(stringLiteral(match.pattern(around: String(escaped)))) ESCAPE '!'"
     }
 
     public func processListSQL() -> String? { nil }
@@ -168,6 +201,7 @@ extension SQLDialect {
     public func alterUserPasswordSQL(username: String, password: String, host: String?) -> String? { nil }
     public func passwordRejection(_ password: String) -> String? { nil }
     public func dropUserSQL(username: String, host: String?) -> String? { nil }
+    public func grantOptions() -> [GrantOption] { [] }
     public func grantSQL(privilege: String, on target: String, to username: String, host: String?) -> String? { nil }
     public func revokeSQL(privilege: String, on target: String, from username: String, host: String?) -> String? { nil }
     public func listGrantsSQL(for username: String, host: String?) -> String? { nil }
@@ -175,6 +209,8 @@ extension SQLDialect {
     public func truncateSQL(_ table: TableRef) -> String {
         "TRUNCATE TABLE \(qualifiedName(of: table));"
     }
+
+    public func dropObjectSQL(kind: SchemaObjectKind, ref: TableRef) -> String? { nil }
 
     /// True when `id` is a bare server session id, safe to write unquoted
     /// into `KILL` or `pg_terminate_backend`. Only the digits 0-9 count, and
@@ -317,6 +353,13 @@ public enum SQLTimestampText {
 }
 
 extension SQLDialect {
+    /// `DROP <kind> <schema>.<name>;`, for the kinds whose drop a dialect
+    /// spells this way. Not a default of `dropObjectSQL(kind:ref:)`: whether
+    /// this text names one object is each engine's own rule.
+    public func dropStatement(kind: SchemaObjectKind, ref: TableRef) -> String {
+        "DROP \(kind.rawValue.uppercased()) \(qualifiedName(of: ref));"
+    }
+
     /// SELECT an entire table — the single SQL generation path for the grid.
     public func selectAll(from table: TableRef, limit: Int?) -> String {
         select(from: table, whereClause: nil, orderBy: nil, limit: limit)
@@ -338,7 +381,14 @@ extension SQLDialect {
         if let orderBy {
             sql += " ORDER BY \(quoteIdentifier(orderBy.column)) \(orderBy.ascending ? "ASC" : "DESC")"
         }
-        if let limit { sql += " \(limitClause(limit))" }
+        if let limit {
+            // A filter may bring its own ORDER BY, and a second one is a
+            // syntax error.
+            if orderBy == nil, requiresOrderByForLimit(), whereClause?.lowercased().contains("order by") != true {
+                sql += " ORDER BY (SELECT NULL)"
+            }
+            sql += " \(limitClause(limit))"
+        }
         return sql
     }
 
@@ -379,6 +429,10 @@ public struct SQLiteDialect: SQLDialect {
         stringLiteral(s)
     }
 
+    public func likePattern(_ value: String, match: LikeMatch) -> String? {
+        likePatternWithEscapeClause(value, match: match)
+    }
+
     /// SQLite's readable plan variant; plain EXPLAIN dumps VM opcodes.
     public func explainPrefix(analyze: Bool) -> String {
         "EXPLAIN QUERY PLAN"
@@ -389,5 +443,18 @@ public struct SQLiteDialect: SQLDialect {
     /// takes the fast "truncate optimization" path for this exact shape).
     public func truncateSQL(_ table: TableRef) -> String {
         "DELETE FROM \(quoteIdentifier(table.name));"
+    }
+
+    /// Written with the schema `main` when `ref` names none: SQLite looks
+    /// for a bare name in the `temp` schema first, and an attached database
+    /// can hold one too (https://www.sqlite.org/lang_naming.html), while the
+    /// sidebar lists `main`. Table, view, index and trigger names each
+    /// identify one object in a schema, and SQLite stores no routines.
+    public func dropObjectSQL(kind: SchemaObjectKind, ref: TableRef) -> String? {
+        switch kind {
+        case .table, .view, .index, .trigger:
+            dropStatement(kind: kind, ref: TableRef(database: ref.database ?? "main", name: ref.name))
+        case .function, .procedure: nil
+        }
     }
 }

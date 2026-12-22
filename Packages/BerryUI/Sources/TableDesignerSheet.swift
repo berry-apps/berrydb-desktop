@@ -56,7 +56,8 @@ struct TableDesignerSheet: View {
         tableNames: [String] = [],
         columnsProvider: @escaping (String) async -> [String] = { _ in [] },
         driver: DriverID = .sqlite,
-        availableSchemas: [String] = []
+        availableSchemas: [String] = [],
+        listedDatabase: String? = nil
     ) {
         self.preview = preview
         self.onApply = onApply
@@ -72,7 +73,8 @@ struct TableDesignerSheet: View {
         let defaultSchema = editingExisting?.database ?? availableSchemas.first
         _design = State(initialValue: editingExisting ?? TableDesign(
             database: defaultSchema,
-            columns: [ColumnDesign(name: "id", type: "INTEGER", isNullable: false, isPrimaryKey: true)]
+            columns: [ColumnDesign(name: "id", type: "INTEGER", isNullable: false, isPrimaryKey: true)],
+            catalog: listedDatabase
         ))
     }
 

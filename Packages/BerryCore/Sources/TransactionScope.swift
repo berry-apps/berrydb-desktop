@@ -95,8 +95,8 @@ public enum TransactionScope {
     /// cannot be joined, and `OpenTransactionLost` when an error ended it.
     ///
     /// Throws `TransactionRolledBackOnCommit` when `body` asks to commit
-    /// after a statement failed without being undone. PostgreSQL answers
-    /// such a COMMIT with a rollback and no error (checked on a server by
+    /// after a statement failed without being undone. PostgreSQL rolls back
+    /// at such a COMMIT (checked on a server by
     /// `PostgresScriptImportTests`), and the other engines would save the
     /// run without the failed statement, so every engine is rolled back
     /// alike. Inside a transaction that was already open the failure itself is
@@ -133,13 +133,17 @@ public enum TransactionScope {
     /// It runs inside the scope because it may read from the same connection:
     /// on PostgreSQL a read that fails leaves an open transaction only able
     /// to roll back, unless a savepoint is there to return to.
+    ///
+    /// With `joinsOnly` the statements run inside a transaction that is
+    /// already open, and otherwise each on its own.
     @discardableResult
     public static func run(
-        _ statements: [String], on session: Session, changesSchema: Bool = false,
+        _ statements: [String], on session: Session, changesSchema: Bool = false, joinsOnly: Bool = false,
         authorization: WriteAuthorization? = nil, check: (@Sendable () async throws -> Void)? = nil,
         onSaved: (@Sendable (Int) async -> Void)? = nil
     ) async throws -> Int {
-        let options = Options(changesSchema: changesSchema, authorization: authorization)
+        var options = Options(changesSchema: changesSchema, authorization: authorization)
+        options.joinsOnly = joinsOnly
         let outcome = try await run(on: session, options: options) { runner -> ((any Error)?, End) in
             try await check?()
             for (index, sql) in statements.enumerated() {
@@ -216,6 +220,9 @@ public actor TransactionScopeRunner {
     private static let savepoint = "berrydb_stmt"
 
     private let session: Session
+    /// For the scope's own statements. They must run wherever a statement of
+    /// the body has left the connection, or its transaction would stay open.
+    private let ownSession: Session
     private let options: TransactionScope.Options
     private var phase = Phase.alone
     /// The savepoint the scope runs behind when a transaction was already
@@ -231,6 +238,7 @@ public actor TransactionScopeRunner {
 
     init(session: Session, options: TransactionScope.Options) {
         self.session = session
+        self.ownSession = session.unbound
         self.options = options
     }
 
@@ -374,7 +382,7 @@ public actor TransactionScopeRunner {
         guard !isKnown || commitsAtSchemaChange else { return true }
         let isAutocommitOff = await isAutocommitOff()
         if !isKnown, !isAutocommitOff {
-            if options.joinsOnly { return false }
+            if options.joinsOnly, !commitsAtSchemaChange { return false }
             throw OpenTransactionRefusal.openedElsewhere
         }
         if commitsAtSchemaChange {
@@ -421,6 +429,9 @@ public actor TransactionScopeRunner {
             guard let commit = transactions.commit else { return }
             do {
                 try await sendOwn(commit, recordHistory: options.recordHistory)
+            } catch DriverError.commitRolledBack {
+                phase = .ended(committed: false)
+                throw DriverError.commitRolledBack
             } catch {
                 // A refused COMMIT leaves SQLite's transaction open
                 // (https://www.sqlite.org/lang_transaction.html).
@@ -496,6 +507,7 @@ public actor TransactionScopeRunner {
                 try await sendOwn(rollback, recordHistory: options.recordHistory)
             }
             await recordLostTransaction()
+            tracker.announceUndone(sessionID: session.id)
             throw OpenTransactionLost(cause: reported)
         }
         guard let undo = transactions.rollbackToSavepoint(savepoint) else { return }
@@ -504,6 +516,7 @@ public actor TransactionScopeRunner {
             if let release = transactions.releaseSavepoint(savepoint) { try await sendOwn(release) }
         } catch {
             guard await recordLostTransaction(), !error.isLostConnection else { throw error }
+            tracker.announceUndone(sessionID: session.id)
             throw OpenTransactionLost(cause: reported ?? error)
         }
     }
@@ -713,7 +726,7 @@ public actor TransactionScopeRunner {
     /// open on the session's connection. Only the statements that open and
     /// end the transaction go to history; savepoints are not the user's.
     private func sendOwn(_ sql: String, recordHistory: Bool = false) async throws {
-        let session = session
+        let session = ownSession
         try await Task {
             for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: recordHistory) {}
         }.value
@@ -723,7 +736,7 @@ public actor TransactionScopeRunner {
     /// no such query or it gave none.
     private func number(_ query: String?) async -> Int64? {
         guard let query else { return nil }
-        let session = session
+        let session = ownSession
         return await Task { () -> Int64? in
             var number: Int64?
             do {

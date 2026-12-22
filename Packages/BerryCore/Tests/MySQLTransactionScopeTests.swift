@@ -213,6 +213,28 @@ struct MySQLTransactionScopeTests {
         }
     }
 
+    /// A production import reads one row of the table first, then asks. In a
+    /// transaction opened from the toolbar its rows wait for the COMMIT.
+    @MainActor
+    @Test(arguments: TestServer.mysqlFamily)
+    func aProductionCSVImportJoinsTheTransaction(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let table = fixture.table
+            let empty = try await ProductionCSVImport.prompt(importing: [1], into: table, on: fixture.session)
+            #expect(empty.estimate == ProductionCSVImport.estimate(1, into: table, .empty))
+
+            let transaction = TransactionController(session: fixture.session)
+            #expect(await transaction.begin(session: fixture.session))
+            let prompt = try await ProductionCSVImport.prompt(importing: [2, 3], into: table, on: fixture.session)
+            #expect(prompt.estimate == ProductionCSVImport.estimate(2, into: table, .holdsRows))
+            #expect(prompt.expectedTypedName == server.database)
+            #expect(try await fixture.savedIDs() == [[.int(1)]])
+
+            #expect(await transaction.commit(session: fixture.session))
+            #expect(try await fixture.savedIDs() == [[.int(1)], [.int(2)], [.int(3)]])
+        }
+    }
+
     /// Servers differ in which refused schema changes commit first, so the
     /// report is compared with the rows another session sees.
     @Test(arguments: TestServer.mysqlFamily)
@@ -342,6 +364,79 @@ struct MySQLTransactionScopeTests {
 
             #expect(await transaction.rollback(session: fixture.session))
             #expect(try await fixture.savedIDs() == [])
+        }
+    }
+
+    /// The sidebar's Drop and Truncate and the Users screen's Drop each
+    /// commit the open transaction, so they are refused in one, and the row
+    /// written in it is still the user's to undo.
+    @MainActor
+    @Test(arguments: TestServer.mysqlFamily, [true, false])
+    func dropsAreRefusedInAnOpenTransaction(server: TestServer, isManual: Bool) async throws {
+        try await withTable(on: server) { fixture in
+            let other = fixture.table + "_two"
+            let user = fixture.table
+            _ = try await fixture.rows("CREATE TABLE `\(other)` (id INT)", on: fixture.observer)
+            _ = try await fixture.rows("CREATE USER '\(user)'@'%'", on: fixture.observer)
+            let database = try #require(server.database)
+            let dialect = fixture.session.dialect
+            let statements = try [
+                #require(dialect.dropObjectSQL(kind: .table, ref: TableRef(database: database, name: other))),
+                dialect.truncateSQL(TableRef(database: database, name: other)),
+                #require(dialect.dropUserSQL(username: user, host: "%")),
+            ]
+            var failure: (any Error)?
+            do {
+                let transaction = TransactionController(session: fixture.session)
+                if isManual {
+                    #expect(await transaction.begin(session: fixture.session))
+                } else {
+                    _ = try await fixture.rows("START TRANSACTION", on: fixture.session)
+                }
+                _ = try await fixture.rows("INSERT INTO `\(fixture.table)` VALUES (1)", on: fixture.session)
+
+                for sql in statements {
+                    await #expect(throws: isManual ? OpenTransactionRefusal.schemaChange : .openedElsewhere) {
+                        try await TransactionScope.runApprovedDrops([sql], on: fixture.session)
+                    }
+                }
+
+                #expect(transaction.isActive)
+                #expect(try await fixture.savedIDs() == [])
+                #expect(await transaction.rollback(session: fixture.session))
+                #expect(try await fixture.savedIDs() == [])
+                // Without a transaction each of them runs, the drops last.
+                for sql in [statements[1], statements[0], statements[2]] {
+                    try await TransactionScope.runApprovedDrops([sql], on: fixture.session)
+                }
+            } catch {
+                failure = error
+            }
+            _ = try? await fixture.rows("DROP USER IF EXISTS '\(user)'@'%'", on: fixture.observer)
+            if let failure { throw failure }
+        }
+    }
+
+    /// Each drop is saved by itself, so the error names the table that is
+    /// gone.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aFailedDropReportsTheTablesThatAreGone(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let database = try #require(server.database)
+            let statements = ["", "_missing", "_two"].map { "DROP TABLE `\(database)`.`\(fixture.table)\($0)`;" }
+            _ = try await fixture.rows("CREATE TABLE `\(fixture.table)_two` (id INT)", on: fixture.observer)
+
+            let error = try await #require(throws: PartialApplyError.self) {
+                try await TransactionScope.runApprovedDrops(statements, on: fixture.session)
+            }
+
+            #expect(error.applied.count == 1)
+            #expect(error.applied.first?.contains(fixture.table) == true)
+            #expect(error.failedAt.index == 1)
+            let left = try await fixture.rows(
+                "SELECT table_name FROM information_schema.tables WHERE table_name LIKE '\(fixture.table)%'", on: fixture.observer
+            )
+            #expect(left == [[.text(fixture.table + "_two")]])
         }
     }
 

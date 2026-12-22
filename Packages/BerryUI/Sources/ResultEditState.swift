@@ -24,8 +24,17 @@ final class ResultEditState {
     /// Some edits were saved and the rows could not be read again, so the
     /// buffer still holds the values from before the save.
     private(set) var showsOldRows = false
-    /// One-shot resolution guard — a result's editability never changes.
+    /// Set once the statement's table is found or the statement can have
+    /// none; it then never changes. A table that is not in the object list
+    /// may be in the next one, after a `USE` for example.
     private var resolved = false
+    /// The latest `resolve` call. One that waited while the list changed
+    /// must not decide from the old list.
+    private var resolveCall = 0
+    /// The database the statement has to run in to read the same table again;
+    /// nil when its text names the database or the connection cannot change
+    /// it.
+    private(set) var requiredDatabase: String?
     private weak var buffer: ResultBuffer?
 
     /// The resolved base table, set for any single-table SELECT that maps to a
@@ -47,20 +56,24 @@ final class ResultEditState {
     /// `readOnlyReason` on every rejection so the UI can explain why.
     func resolve(sql: String, buffer: ResultBuffer, objects: [SchemaObject], catalog: SchemaCatalog?) async {
         guard !resolved else { return }
+        resolveCall += 1
+        let call = resolveCall
         self.buffer = buffer
         await buffer.waitUntilFinished()
-        resolved = true
-        guard buffer.state == .complete else { return }
-        guard let catalog else { readOnlyReason = "Not connected"; return }
+        guard !resolved, call == resolveCall else { return }
+        guard buffer.state == .complete else { resolved = true; return }
+        guard let catalog else { resolved = true; readOnlyReason = "Not connected"; return }
         guard let tableName = EditableSelect.editableTable(for: sql) else {
+            resolved = true
             readOnlyReason = "Read-only: not a simple single-table SELECT"
             return
         }
 
-        // "schema.table" or bare name → match against the known objects.
-        let parts = tableName.split(separator: ".").map(String.init)
+        // "database.schema.table", "database..table", "schema.table" or bare
+        // name → match against the known objects.
+        let parts = tableName.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
         let bare = parts.last ?? tableName
-        let schema = parts.count > 1 ? parts[parts.count - 2] : nil
+        let schema = parts.count > 1 && !parts[parts.count - 2].isEmpty ? parts[parts.count - 2] : nil
         guard let object = objects.first(where: { object in
             object.kind.isRelational
                 && object.name.caseInsensitiveCompare(bare) == .orderedSame
@@ -70,13 +83,41 @@ final class ResultEditState {
             readOnlyReason = "Read-only: \"\(bare)\" isn't a known table"
             return
         }
+        // The list can be older than a USE, and a name can carry a database
+        // of its own. The rows are then another table's than the one found.
+        // A name with four parts starts with a linked server, whose table no
+        // list holds.
+        let named = object.catalog == nil ? schema : (parts.count > 2 ? parts[parts.count - 3] : nil)
+        let isReachable = parts.count > 3
+            ? false : await catalog.isReachable(object, from: named ?? buffer.stats?.database)
+        guard !resolved, call == resolveCall else { return }
+        guard isReachable else {
+            readOnlyReason = L("Read-only: the rows are not from the database the sidebar lists")
+            return
+        }
 
-        let ref = TableRef(database: object.database, name: object.name)
-        resolvedTable = ref
-        guard let detail = try? await catalog.tableDetail(ref) else {
+        let ref = object.ref
+        let read: Result<TableDetail, any Error>
+        do {
+            read = .success(try await catalog.tableDetail(ref))
+        } catch {
+            read = .failure(error)
+        }
+        guard !resolved, call == resolveCall else { return }
+        if case .failure(DriverError.databaseChanged) = read {
+            // The connection left the table's database after the rows were
+            // read. The next list may be of that database again.
+            readOnlyReason = L("Read-only: the rows are not from the database the sidebar lists")
+            return
+        }
+        resolved = true
+        guard case .success(let detail) = read else {
             readOnlyReason = "Read-only: couldn't read \(object.name)'s columns"
             return
         }
+        readOnlyReason = nil
+        requiredDatabase = named == nil ? buffer.stats?.database : nil
+        resolvedTable = ref
 
         // Empty (0-row) result: network drivers ship no columns. For a
         // `SELECT *` we know the shape from the catalog — seed it so an empty

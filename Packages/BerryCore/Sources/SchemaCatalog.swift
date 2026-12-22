@@ -6,7 +6,13 @@ import Foundation
 public actor SchemaCatalog {
     private let session: Session
     private var cachedObjects: [SchemaObject]?
- /// Digital Twin seed: every refresh feeds the snapshot sink.
+    /// The database `cachedObjects` was read from, on a connection that can
+    /// change its current one.
+    public private(set) var listedDatabase: String?
+    /// `listedDatabase` of the first list, before the user ran anything: the
+    /// profile's own database.
+    private var profileDatabase: String??
+    /// Digital Twin seed: every refresh feeds the snapshot sink.
     private let snapshotSink: (any SchemaSnapshotSink)?
 
     public init(session: Session, snapshotSink: (any SchemaSnapshotSink)? = nil) {
@@ -18,25 +24,86 @@ public actor SchemaCatalog {
         if !forceRefresh, let cachedObjects {
             return cachedObjects
         }
-        let objects = try await session.connection.introspector.objects(in: nil)
+        let (objects, database) = try await list()
         cachedObjects = objects
-        snapshotSink?.recordSnapshot(profileID: session.profileID, objects: objects)
+        listedDatabase = database
+        let profileDatabase = profileDatabase ?? database
+        self.profileDatabase = .some(profileDatabase)
+        // A profile's snapshots are compared with each other, so another
+        // database's objects would read as a change of the whole schema.
+        if database == profileDatabase {
+            snapshotSink?.recordSnapshot(profileID: session.profileID, objects: objects)
+        }
         return objects
     }
 
-    public func tableDetail(_ ref: TableRef) async throws -> TableDetail {
-        try await session.connection.introspector.tableDetail(ref)
+    /// The objects of one database and its name. A list takes several
+    /// queries, and the editor can run a `USE` between them, so it starts
+    /// again when that happens.
+    private func list() async throws -> ([SchemaObject], String?) {
+        guard let switching = session.connection as? any DatabaseSwitching else {
+            return (try await session.connection.introspector.objects(in: nil), nil)
+        }
+        var attempts = 3
+        while true {
+            guard let database = try await switching.currentDatabase() else {
+                return (try await session.connection.introspector.objects(in: nil), nil)
+            }
+            do {
+                let objects = try await switching.introspector(in: database).objects(in: nil)
+                guard !switching.objectNamesCarryDatabase else { return (objects, database) }
+                return (objects.map {
+                    SchemaObject(kind: $0.kind, name: $0.name, database: $0.database, catalog: database)
+                }, database)
+            } catch DriverError.databaseChanged where attempts > 1 {
+                attempts -= 1
+            }
+        }
     }
 
- /// quick-info panel — not cached (unlike `objects`/`tableDetail`
+    /// Whether the connection has moved to another database since the
+    /// objects were listed. False when that cannot be read.
+    public func hasMoved() async -> Bool {
+        guard cachedObjects != nil, let switching = session.connection as? any DatabaseSwitching,
+              let current = try? await switching.currentDatabase()
+        else { return false }
+        guard let listedDatabase else { return true }
+        return await !switching.isSameDatabase(current, listedDatabase)
+    }
+
+    /// Whether a name without a database means `object` in a statement run
+    /// while `database` is current. True on a connection that cannot change
+    /// its database, and false when `database` is not known on one that can.
+    public func isReachable(_ object: SchemaObject, from database: String?) async -> Bool {
+        guard let switching = session.connection as? any DatabaseSwitching else { return true }
+        guard let database, let home = object.catalog ?? object.database else { return false }
+        return await switching.isSameDatabase(database, home)
+    }
+
+    public func tableDetail(_ ref: TableRef) async throws -> TableDetail {
+        try await read(ref.catalog) { try await $0.tableDetail(ref) }
+    }
+
+    /// quick-info panel — not cached (unlike `objects`/`tableDetail`
     /// via the catalog's normal flow): row count/size are meant to be
     /// refreshed on demand, not stale from the last schema load.
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
-        try await session.connection.introspector.tableStats(ref)
+        try await read(ref.catalog) { try await $0.tableStats(ref) }
     }
 
     public func ddl(of object: SchemaObject) async throws -> String {
-        try await session.connection.introspector.ddl(of: object)
+        try await read(object.catalog) { try await $0.ddl(of: object) }
+    }
+
+    private func read<Value: Sendable>(
+        _ database: String?, _ body: @Sendable (any Introspector) async throws -> Value
+    ) async throws -> Value {
+        do {
+            return try await body(session.requiring(database: database).introspector)
+        } catch let error as DriverError {
+            if case .databaseChanged = error { session.onDatabaseChanged?() }
+            throw error
+        }
     }
 
     public func invalidate() {

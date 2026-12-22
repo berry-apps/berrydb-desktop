@@ -40,7 +40,8 @@ final class SandboxedWebRenderer: NSObject {
     static let scheme = "berrydb-renderer"
 
     let name: String
-    let timeout: Duration
+    /// Changed only by tests that draw through a renderer they did not make.
+    var timeout: Duration
     private let schemeHandler: WebRendererSchemeHandler
     private let configure: (WKWebViewConfiguration) -> Void
     private var tail: Task<Void, Never>?

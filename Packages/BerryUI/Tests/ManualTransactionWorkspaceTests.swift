@@ -80,4 +80,48 @@ struct ManualTransactionWorkspaceTests {
             #expect(grid.displayValue(row: 0, column: 1) == .text("three"))
         }
     }
+
+    /// The table is back in the database, so the sidebar lists it again.
+    @Test func rollbackBringsADroppedTableBackToTheSidebar() async throws {
+        try await withGrid { workspace, session, _ in
+            @MainActor func waitUntilListed(_ isListed: Bool) async throws {
+                for _ in 0..<1000 where workspace.objects.contains(where: { $0.name == "t" }) != isListed {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                try #require(workspace.objects.contains { $0.name == "t" } == isListed)
+            }
+            #expect(await workspace.transaction.begin(session: session))
+            workspace.dropObjects(workspace.objects.filter { $0.name == "t" }, presenter: nil)
+            try await waitUntilListed(false)
+            #expect(workspace.transaction.isActive)
+
+            #expect(await workspace.transaction.rollback(session: session))
+
+            try await waitUntilListed(true)
+        }
+    }
+
+    /// An error can end the transaction on the server, and with it goes the
+    /// edit the grid shows as applied. The trigger fails the statement the
+    /// way SQLite's ROLLBACK conflict resolution does
+    /// (https://www.sqlite.org/lang_createtrigger.html#raise).
+    @Test(.timeLimit(.minutes(1)))
+    func aTransactionTheServerEndedTakesTheEditOutOfTheGrid() async throws {
+        try await withGrid { workspace, session, grid in
+            func run(_ sql: String) async throws {
+                for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {}
+            }
+            try await run(
+                "CREATE TRIGGER g BEFORE INSERT ON t WHEN NEW.id = 9 BEGIN SELECT RAISE(ROLLBACK, 'refused'); END"
+            )
+            #expect(await workspace.transaction.begin(session: session))
+            await apply("two", in: grid, on: session)
+            #expect(await names(in: grid) == [.text("two")])
+
+            await #expect(throws: DriverError.self) { try await run("INSERT INTO t VALUES (9, 'nine')") }
+
+            #expect(!workspace.transaction.isActive)
+            while await names(in: grid) != [.text("one")] { try await Task.sleep(for: .milliseconds(5)) }
+        }
+    }
 }

@@ -92,4 +92,29 @@ struct SQLServerDialectTests {
         #expect(dialect.plainQuotedString("it's") == "'it''s'")
         #expect(dialect.plainQuotedString("Mật") == "N'Mật'")
     }
+
+    /// `OFFSET ... FETCH` is part of `ORDER BY` in T-SQL
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/queries/select-order-by-clause-transact-sql),
+    /// so a limited read without a sort needs one that orders nothing.
+    @Test func aLimitedSelectAlwaysHasAnOrderBy() {
+        let dialect: any SQLDialect = SQLServerDriver.dialect
+        let table = TableRef(database: "dbo", name: "t")
+        let limit = "OFFSET 0 ROWS FETCH NEXT 5 ROWS ONLY"
+
+        #expect(dialect.selectAll(from: table, limit: 5) == "SELECT * FROM [dbo].[t] ORDER BY (SELECT NULL) \(limit)")
+        #expect(
+            dialect.select(from: table, whereClause: "id > 1", orderBy: nil, limit: 5)
+                == "SELECT * FROM [dbo].[t] WHERE id > 1 ORDER BY (SELECT NULL) \(limit)"
+        )
+        #expect(
+            dialect.select(from: table, whereClause: nil, orderBy: ("id", false), limit: 5)
+                == "SELECT * FROM [dbo].[t] ORDER BY [id] DESC \(limit)"
+        )
+        // The text field for the filter takes an ORDER BY as well.
+        #expect(
+            dialect.select(from: table, whereClause: "id > 1 order by id", orderBy: nil, limit: 5)
+                == "SELECT * FROM [dbo].[t] WHERE id > 1 order by id \(limit)"
+        )
+        #expect(dialect.selectAll(from: table, limit: nil) == "SELECT * FROM [dbo].[t]")
+    }
 }

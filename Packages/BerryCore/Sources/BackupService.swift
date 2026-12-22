@@ -39,7 +39,7 @@ public enum BackupService {
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
     ) async throws -> Int {
         let all: [SchemaObject]
-        if let objects { all = objects } else { all = try await session.connection.introspector.objects(in: nil) }
+        if let objects { all = objects } else { all = try await SchemaCatalog(session: session).objects() }
         // Structure order: tables → views → routines → triggers, so a replayed
         // dump creates dependencies before things that reference them.
         let ordered = all.sorted { orderRank($0.kind) < orderRank($1.kind) }
@@ -54,13 +54,14 @@ public enum BackupService {
         var dumped = 0
         for object in ordered {
             progress?(dumped, total, object.name)
+            let session = session.requiring(database: object.catalog)
             if options.includeStructure {
-                let ddl = try await session.connection.introspector.ddl(of: object)
+                let ddl = try await session.introspector.ddl(of: object)
                 try write(handle, "\n-- \(object.kind.rawValue.uppercased()): \(object.name)\n")
                 try write(handle, terminated(ddl))
             }
             if options.includeData, object.kind == .table {
-                let table = TableRef(database: object.database, name: object.name)
+                let table = object.ref
                 let sql = "SELECT * FROM \(qualified(table, session.dialect))"
                 let stream = QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false)
                 try write(handle, "\n-- Data: \(object.name)\n")

@@ -3,7 +3,7 @@ import BerryDriverKit
 import Foundation
 
 /// `DataSourceDriver` for MongoDB.
-/// Hand-rolled pure-Swift OP_MSG wire protocol + BSON + SCRAM-SHA-256 auth.
+/// Hand-rolled pure-Swift OP_MSG wire protocol + BSON + SCRAM auth.
 public struct MongoDriver: DataSourceDriver {
     public static let id: DriverID = .mongodb
     public static let displayName = "MongoDB"
@@ -21,7 +21,7 @@ public struct MongoDriver: DataSourceDriver {
 
     public func connect(_ config: ConnectionConfig) async throws -> any DataSourceConnection {
         let connection = try MongoConnection(config: config)
-        // `open()` performs the TCP connect + `hello` handshake + SCRAM
+        // `open()` performs the TCP connect + handshake + SCRAM
  // auth — failure here is the "Test connection" fail-fast
         // point, same expectation the other drivers set.
         try await connection.open()

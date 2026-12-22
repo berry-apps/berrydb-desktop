@@ -119,6 +119,23 @@ struct ReadOnlyContractTests {
         #expect(tunneled.withApplicationName("BerryDB MCP (read-only)").throughSSHTunnel)
     }
 
+    /// A named mechanism that got lost with the endpoint would be negotiated
+    /// through a tunnel, possibly down to a weaker one.
+    @Test func theMongoSignInSettingsSurviveEveryCopy() {
+        let config = ConnectionConfig(
+            driver: .mongodb, name: "rs", host: "mongo.internal", port: 27017,
+            ssh: SSHConfig(host: "bastion", username: "ops"),
+            mongoAuthMechanism: "SCRAM-SHA-256", mongoAppName: "shop"
+        )
+        for copy in [
+            config.replacingEndpoint(host: "127.0.0.1", port: 61_003), config.withDatabase("other"),
+            config.withApplicationName("BerryDB monitor"),
+        ] {
+            #expect(copy.mongoAuthMechanism == "SCRAM-SHA-256")
+            #expect(copy.mongoAppName == "shop")
+        }
+    }
+
     @Test func namingAConnectionKeepsEveryOtherSetting() {
         let ssh = SSHConfig(host: "bastion", username: "ops")
         let config = ConnectionConfig(
@@ -126,7 +143,8 @@ struct ReadOnlyContractTests {
             username: "app", password: "secret", database: "shop", tlsMode: .verifyCA,
             caCertPath: "/ca.pem", clientCertPath: "/client.pem", clientKeyPath: "/client.key", ssh: ssh,
             awsAccessKeyID: "AK", awsSecretAccessKey: "SK", awsSessionToken: "ST", awsRegion: "eu-west-1",
-            additionalHosts: ["db2:6432"], mongoReplicaSet: "rs0", elasticsearchAPIKey: "key"
+            additionalHosts: ["db2:6432"], mongoReplicaSet: "rs0",
+            mongoAuthMechanism: "SCRAM-SHA-256", mongoAppName: "shop", elasticsearchAPIKey: "key"
         )
 
         let named = config.withApplicationName("BerryDB AI (read-only)")
@@ -139,6 +157,7 @@ struct ReadOnlyContractTests {
         #expect(named.awsAccessKeyID == "AK" && named.awsSecretAccessKey == "SK")
         #expect(named.awsSessionToken == "ST" && named.awsRegion == "eu-west-1")
         #expect(named.additionalHosts == ["db2:6432"] && named.mongoReplicaSet == "rs0")
+        #expect(named.mongoAuthMechanism == "SCRAM-SHA-256" && named.mongoAppName == "shop")
         #expect(named.elasticsearchAPIKey == "key")
     }
 }

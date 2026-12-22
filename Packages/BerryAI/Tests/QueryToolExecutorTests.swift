@@ -1164,8 +1164,7 @@ struct QueryToolExecutorTests {
 
         let outcome = await executor.execute(AIToolCall(id: "c", name: "explain_query", args: [:]))
 
-        // Even a plain SELECT is asked (EXPLAIN ANALYZE can run writes), and a
-        // denial stops it.
+        // Even the plan of a plain SELECT is asked for, and a denial stops it.
         #expect(outcome.status == "denied")
         #expect(gate.asked.count == 1)
     }
@@ -1208,37 +1207,6 @@ struct QueryToolExecutorTests {
         #expect(outcome.status == "ok")
         #expect(gate.asked.map(\.danger) == [.confirm(.writeOnProduction)])
         #expect(installed.count == 0)
-    }
-
-    /// The explain's card shows what the gate asks about the wrapped text,
-    /// so an approved card is never followed by a refusal: PostgreSQL's
-    /// `EXPLAIN ANALYZE` of a statement its grammar does not list is not
-    /// proven a read, although the statement alone is one.
-    @Test func explainCardShowsWhatTheGateAsksAboutTheWrappedStatement() async {
-        let target = WriteTarget(sessionID: UUID(), connectionName: "orders", databaseName: "shop", driver: .postgres)
-        func level(_ sql: String) -> DangerLevel {
-            DangerGuard.classify(sql, isProduction: true, driver: .postgres, target: target)
-        }
-        let statement = "SHOW search_path"
-        let wrapped = "EXPLAIN (ANALYZE, BUFFERS) " + statement
-        #expect(level(statement) == .safe)
-        #expect(level(wrapped) == .confirm(.unrecognizedOnProduction))
-
-        let shown = QueryToolExecutor.explainCardLevel(statement: level(statement), wrapped: level(wrapped))
-        #expect(shown == .confirm(.unrecognizedOnProduction))
-        let authorization = await ProtectionGate.authorize(
-            .classified(DangerGuard.classify(wrapped, driver: .postgres), target: target),
-            policy: ProtectionPolicy(isProduction: true, softDeletionConfirms: true),
-            presenter: AIApprovalCardPrompter(shown: shown, typed: nil)
-        )
-        #expect(authorization != nil)
-
-        // An EXPLAIN that only plans a write asks nothing, and the card
-        // still names the write; a typed level is kept, which denies.
-        #expect(QueryToolExecutor.explainCardLevel(statement: .confirm(.writeOnProduction), wrapped: .safe)
-            == .confirm(.writeOnProduction))
-        let drop = DangerLevel.typedConfirm(objectName: "t", reason: .dropOnProduction)
-        #expect(QueryToolExecutor.explainCardLevel(statement: drop, wrapped: .safe) == drop)
     }
 
     @Test func drainSampleTimesOutPromptlyEvenWhenQueryIgnoresCancellation() async throws {

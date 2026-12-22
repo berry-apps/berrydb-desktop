@@ -64,24 +64,43 @@ public final class TableTabState: @preconcurrency Identifiable {
     public init(object: SchemaObject) {
         self.object = object
         self.changeSet = ChangeSet(
-            table: TableRef(database: object.database, name: object.name),
+            table: object.ref,
             pkColumns: []
         )
     }
 
     // MARK: - Loading
 
+    /// Where the table's columns are read, once `load` was called.
+    private var catalog: SchemaCatalog?
+
     public func load(session: Session, catalog: SchemaCatalog?) {
+        self.catalog = catalog
         reload(session: session)
+    }
+
+    private func readDetail(from catalog: SchemaCatalog) {
         Task { [weak self] in
-            guard let self, let catalog else { return }
+            guard let self else { return }
             // Wait for the actual row data before introspecting: driver
             // connections have no pool, so tableDetail's pg_catalog/information_
             // schema round trips would otherwise contend with the SELECT for the
             // same connection and delay rows appearing, even for a tiny table.
             await self.buffer.waitUntilFinished()
-            let ref = TableRef(database: object.database, name: object.name)
-            if let detail = try? await catalog.tableDetail(ref) {
+            let ref = object.ref
+            let read: Result<TableDetail, any Error>
+            do {
+                read = .success(try await catalog.tableDetail(ref))
+            } catch DriverError.databaseChanged {
+                // The next reload may find the connection back in the
+                // table's database, and then reads the columns too.
+                return
+            } catch {
+                read = .failure(error)
+            }
+            // Another reload can have read them first, and edits be staged.
+            guard !self.detailLoaded else { return }
+            if case .success(let detail) = read {
                 self.pkColumns = detail.columns.filter(\.isPrimaryKey).map(\.name)
                 self.foreignKeys = detail.foreignKeys
                 self.detail = detail
@@ -117,11 +136,12 @@ public final class TableTabState: @preconcurrency Identifiable {
         loadedFilter = filterClause.isEmpty ? nil : filterClause
         loadedSort = sortColumn.map { ($0, sortAscending) }
         buffer.consume(QueryService.selectAll(
-            table: TableRef(database: object.database, name: object.name),
+            table: object.ref,
             on: session,
             whereClause: loadedFilter,
             orderBy: loadedSort
         ))
+        if !detailLoaded, let catalog { readDetail(from: catalog) }
     }
 
     /// True when the read stopped at its row limit and nothing is staged.
@@ -418,7 +438,7 @@ public final class TableTabState: @preconcurrency Identifiable {
         StagedEdits.remove(applied: partial.applied.count, changeSet: &changeSet, insertedRows: &insertedRows)
         let shown = buffer.columns
         let rows = QueryService.selectAll(
-            table: TableRef(database: object.database, name: object.name), on: session,
+            table: object.ref, on: session,
             whereClause: loadedFilter, orderBy: loadedSort,
             limit: max(QueryService.defaultAutoLimit, buffer.rowCount)
         )

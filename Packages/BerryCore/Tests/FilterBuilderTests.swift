@@ -1,3 +1,4 @@
+import BerryDriverDynamoDB
 import BerryDriverKit
 import BerryDriverMySQL
 import BerryDriverPostgres
@@ -45,8 +46,8 @@ struct FilterBuilderTests {
             == "\"code\" LIKE '%[a]%' ESCAPE '!'")
     }
 
-    /// PostgreSQL and SQLite keep the `ESCAPE '!'` form with the same bytes
-    /// as the protocol default.
+    /// PostgreSQL and SQLite have no wildcard but `%` and `_`, so `[` and `^`
+    /// stay as typed.
     @Test func postgresAndSQLiteEscapeWithTheEscapeClause() {
         #expect(FilterBuilder.render(condition("code", .contains, "50%_off!"), dialect: PostgresDriver.dialect)
             == "\"code\" LIKE '%50!%!_off!!%' ESCAPE '!'")
@@ -102,6 +103,31 @@ struct FilterBuilderTests {
             FilterBuilder.render(condition("v", .startsWith, value), dialect: SQLServerDriver.dialect)
         )
         #expect(Array(sql.utf8) == Array(expected.utf8))
+    }
+
+    /// PartiQL for DynamoDB has no `LIKE` operator, but `contains` and
+    /// `begins_with`, which take the typed text itself: nothing in it is a
+    /// wildcard, so only the quote is escaped.
+    @Test func partiQLContainsDoesNotUseLike() {
+        let partiQL = DynamoDBDriver.dialect
+        #expect(FilterBuilder.render(condition("code", .contains, "50%_off!"), dialect: partiQL)
+            == "contains(\"code\", '50%_off!')")
+        #expect(FilterBuilder.render(condition("code", .startsWith, #"[a]\"#), dialect: partiQL)
+            == #"begins_with("code", '[a]\')"#)
+        #expect(FilterBuilder.render(condition("name", .contains, "O'Brien"), dialect: partiQL)
+            == "contains(\"name\", 'O''Brien')")
+        #expect(FilterBuilder.render(condition("na\"me", .equals, "50%"), dialect: partiQL)
+            == "\"na\"\"me\" = '50%'")
+    }
+
+    /// Without the `N`, SQL Server replaces the characters outside the code
+    /// page of the database's collation before it compares.
+    @Test func sqlServerValueHasNPrefix() {
+        let sqlServer = SQLServerDriver.dialect
+        #expect(FilterBuilder.render(condition("name", .equals, "Đặng"), dialect: sqlServer) == "[name] = N'Đặng'")
+        #expect(FilterBuilder.render(condition("name", .contains, "Đặng_"), dialect: sqlServer)
+            == "[name] LIKE N'%Đặng[_]%'")
+        #expect(FilterBuilder.render(condition("name", .equals, "Dang"), dialect: sqlServer) == "[name] = 'Dang'")
     }
 
     @Test func nullOperatorsNeedNoValue() {

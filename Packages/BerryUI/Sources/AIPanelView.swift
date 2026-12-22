@@ -675,11 +675,15 @@ struct AIPanelView: View {
 
     private func approvalCard(_ approval: AIPanelController.PendingApproval) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(L("The assistant wants to run this SQL"), systemImage: "play.rectangle")
+            Label(approval.title(), systemImage: approval.planOnly ? "text.magnifyingglass" : "play.rectangle")
                 .font(.subheadline.weight(.semibold))
-            if let note = dangerNote(approval.danger) {
+            if let note = dangerNote(approval.warnedLevel) {
                 Label(note, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange)
+            }
+            if let line = approval.planOnlyMessage() {
+                Label(line, systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if let reason = approval.notAutoRunMessage {
                 Label(reason, systemImage: "lock.open")
@@ -710,7 +714,7 @@ struct AIPanelView: View {
                     }
                     .help(L(String.LocalizationValue(Self.runAllSafeHelp)))
                 }
-                Button(approval.isDangerous ? L("Run anyway") : L("Run")) {
+                Button(approval.planOnly ? L("Explain") : approval.isDangerous ? L("Run anyway") : L("Run")) {
                     controller.resolveApproval(true, typed: approval.expectedTypedName == nil ? nil : approvalTypedName)
                 }
                 .keyboardShortcut(.defaultAction)
@@ -1588,8 +1592,10 @@ struct AIPanelView: View {
         case .dropAccount: L("Drops a database account")
         case .unrecognizedOnProduction: L("Not recognized as a read on a production database")
         case .externalToolOnProduction(let tool, _): L("Runs \(tool) on a production database")
+        case .highPrivilegeGrant(let names): L("Grants \(names.joined(separator: ", ")) on a production server")
         case .batchOnProduction(let count): L("Contains \(count) statements for a production database")
         case .scriptOnProduction(let name): L("Runs \(name) on a production database")
+        case .importOnProduction(let table): L("Imports rows into \(table) on a production database")
         }
     }
 }

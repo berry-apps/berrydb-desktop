@@ -7,6 +7,9 @@
 "Query cancelled" = "Đã hủy truy vấn";
 "Not connected" = "Chưa kết nối";
 "Read-only mode unavailable: %@" = "Không bật được chế độ chỉ đọc: %@";
+"This is for the database \"%@\", but the connection is now in \"%@\", so it was not run. Open the object again from the list, or switch back with USE." = "Thao tác này dành cho database \"%1$@\", nhưng kết nối đang ở \"%2$@\", nên chưa được chạy. Mở lại đối tượng từ danh sách, hoặc chuyển về bằng USE.";
+"This is for the database \"%@\", but the connection has no current database now, so it was not run. Switch back with USE." = "Thao tác này dành cho database \"%@\", nhưng kết nối hiện không chọn database nào, nên chưa được chạy. Chuyển về bằng USE.";
+"Nothing was saved. A statement in this transaction had failed, so the server rolled the transaction back instead of committing it." = "Không có gì được lưu. Một câu lệnh trong transaction này đã lỗi nên server rollback transaction thay vì commit.";
 "Unsupported: %@" = "Không hỗ trợ: %@";
 "%@ has no BEGIN, COMMIT or ROLLBACK. Each statement is saved as it runs and cannot be rolled back." = "%@ không có BEGIN, COMMIT hay ROLLBACK. Mỗi câu lệnh được lưu ngay khi chạy và không rollback được.";
 "The password in this statement was hidden when it was saved. Type the password, then run the statement again." = "Mật khẩu trong câu lệnh này đã được ẩn khi lưu. Nhập lại mật khẩu rồi chạy lại câu lệnh.";
