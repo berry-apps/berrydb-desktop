@@ -177,6 +177,7 @@ System SSH engine on the RSA-only bastion
 System SSH engine on an sshd older than OpenSSH 7.2
 System SSH engine on the three-key bastion
 TLS through an SSH tunnel
+User passwords in history on real servers
 Whole table export
 Workspace Mongo data source
 Workspace Qdrant data source
