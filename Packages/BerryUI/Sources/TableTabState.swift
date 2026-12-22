@@ -27,6 +27,8 @@ public final class TableTabState: @preconcurrency Identifiable {
     /// grid; values are keyed by column index, NULL until edited.
     public private(set) var insertedRows: [[BerryValue]] = []
     public private(set) var isApplying = false
+    /// Counts the saved edits while they are applied without a transaction.
+    private(set) var applyProgress: ApplyProgress?
     public var applyError: String?
     /// Set when typed text does not fit the cell's type and was not staged;
     /// cleared by the next accepted edit or by a discard.
@@ -83,7 +85,7 @@ public final class TableTabState: @preconcurrency Identifiable {
                 self.pkColumns = detail.columns.filter(\.isPrimaryKey).map(\.name)
                 self.foreignKeys = detail.foreignKeys
                 self.detail = detail
-                self.changeSet = ChangeSet(table: ref, pkColumns: self.pkColumns)
+                self.changeSet = ChangeSet(table: ref, columns: detail.columns)
                 self.detailLoaded = true
             } else {
                 self.detailLoaded = true   // stays read-only (pkColumns empty)
@@ -107,7 +109,10 @@ public final class TableTabState: @preconcurrency Identifiable {
         }
     }
 
+    /// Ignored while edits are applied: it would drop those not saved yet, and
+    /// `finishApply` reads the rows again itself.
     public func reload(session: Session) {
+        guard !isApplying else { return }
         discard()
         loadedFilter = filterClause.isEmpty ? nil : filterClause
         loadedSort = sortColumn.map { ($0, sortAscending) }
@@ -207,7 +212,7 @@ public final class TableTabState: @preconcurrency Identifiable {
  /// Appends a staged new row — all NULL until edited, so column
  /// DEFAULTs apply for anything the user leaves untouched.
     public func addInsertRow() {
-        guard canInsert, !buffer.columns.isEmpty, !buffer.isAppending else { return }
+        guard canInsert, !isApplying, !buffer.columns.isEmpty, !buffer.isAppending else { return }
         insertedRows.append(Array(repeating: .null, count: buffer.columns.count))
     }
 
@@ -224,7 +229,7 @@ public final class TableTabState: @preconcurrency Identifiable {
     /// `CSVFormulaProtection` (`GridCopy.pasteText`): each field loses the
     /// apostrophe the protection added, so a copied value pastes as stored.
     public func pasteRows(_ text: String, removingFormulaProtection: Bool = false) {
-        guard !buffer.columns.isEmpty, !buffer.isAppending else { return }
+        guard !isApplying, !buffer.columns.isEmpty, !buffer.isAppending else { return }
         insertedRows.append(contentsOf: Self.pastedRows(
             text, columnCount: buffer.columns.count, removingFormulaProtection: removingFormulaProtection
         ))
@@ -250,8 +255,10 @@ public final class TableTabState: @preconcurrency Identifiable {
 
     /// Stages a cell edit typed as text; the new value is parsed against the
  /// ORIGINAL value's type so numbers stay numbers.
+    /// Ignored while edits are applied, like every other staging call: the
+    /// rows are read again afterwards, which drops what the save did not hold.
     public func stageEdit(row: Int, column: Int, text: String) {
-        guard canInsert, column < buffer.columns.count else { return }
+        guard canInsert, !isApplying, column < buffer.columns.count else { return }
         if isInsertedRow(row) {
             let insertIndex = row - buffer.rowCount
             guard insertIndex < insertedRows.count else { return }
@@ -282,7 +289,7 @@ public final class TableTabState: @preconcurrency Identifiable {
 
  /// Explicit NULL — distinct from an empty string.
     public func stageNull(row: Int, column: Int) {
-        guard canInsert, column < buffer.columns.count else { return }
+        guard canInsert, !isApplying, column < buffer.columns.count else { return }
         editError = nil
         if isInsertedRow(row) {
             let insertIndex = row - buffer.rowCount
@@ -296,7 +303,7 @@ public final class TableTabState: @preconcurrency Identifiable {
     }
 
     public func stageDeleteRows(_ rows: [Int]) {
-        guard canInsert else { return }
+        guard canInsert, !isApplying else { return }
         // Inserted rows are removed locally (descending order keeps indexes
         // stable); real rows stage a DELETE.
         for row in rows.filter(isInsertedRow).sorted(by: >) {
@@ -376,17 +383,52 @@ public final class TableTabState: @preconcurrency Identifiable {
     /// The async continuation of `beginApply()` — call only after it
     /// returns true, from inside a `Task`.
     public func finishApply(session: Session) async {
+        let edits = combinedChangeSet()
+        if !session.supportsTransactions { applyProgress = ApplyProgress(saved: 0, total: edits.count) }
         do {
-            try await combinedChangeSet().apply(on: session)
+            try await edits.apply(on: session, onSaved: { [weak self] count in
+                await self?.recordSaved(count, of: edits.count)
+            })
             awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
+            isApplying = false
             reload(session: session)
         } catch DriverError.cancelled {
             // Declined in the confirmation dialog: the staged edits stay, and
             // there is no error to show.
+        } catch let partial as PartialApplyError {
+            applyError = gridWriteFailureMessage(partial, on: session)
+            await keepUnapplied(partial, session: session)
         } catch {
-            applyError = writeFailureMessage(error)
+            applyError = gridWriteFailureMessage(error, on: session)
         }
+        applyProgress = nil
         isApplying = false
+    }
+
+    private func recordSaved(_ count: Int, of total: Int) {
+        applyProgress = ApplyProgress(saved: count, total: total)
+    }
+
+    /// Leaves only the edits that were not saved staged, so the next Apply
+    /// does not send the saved ones again, and reads the rows, at least as
+    /// many as were shown, so the grid shows what the table holds now. When
+    /// that read fails the old rows stay with the saved values drawn over
+    /// them, and the status bar shows why.
+    private func keepUnapplied(_ partial: PartialApplyError, session: Session) async {
+        StagedEdits.remove(applied: partial.applied.count, changeSet: &changeSet, insertedRows: &insertedRows)
+        let shown = buffer.columns
+        let rows = QueryService.selectAll(
+            table: TableRef(database: object.database, name: object.name), on: session,
+            whereClause: loadedFilter, orderBy: loadedSort,
+            limit: max(QueryService.defaultAutoLimit, buffer.rowCount)
+        )
+        buffer.refresh(
+            rows, keeping: StagedEdits.columns(of: changeSet, insertedRows: insertedRows, in: shown)
+        ) { [self] in
+            insertedRows = StagedEdits.align(insertedRows, from: shown, to: buffer.columns)
+            (pendingDisplay, deletedRowIndexes) = StagedEdits.overlay(of: changeSet, in: buffer)
+        }
+        await buffer.waitUntilFinished()
     }
 
     // MARK: - Text → BerryValue

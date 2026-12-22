@@ -21,6 +21,8 @@
 # A full run also needs the pg_restore the app ships, which the suite
 # "pg_restore of lz4 and zstd archives" runs: the build of
 # scripts/build-pg-tools.sh, or a copy named by BERRYDB_TEST_PG_RESTORE.
+# The suite "Client tools sign in with a password read from a file" runs
+# the psql and the mysql client found on the machine, as the app would.
 #
 # The run takes several GB of memory and the fixed host ports of the compose
 # files, so only one may run on a machine at a time; the project name is
@@ -99,7 +101,8 @@ Elasticsearch family smoke|ElasticsearchFamilySmokeTests GET /|BERRYDB_TEST_ELAS
 # without failing, so a green run says nothing about it otherwise. Names are
 # the display names Swift Testing prints; renaming a suite means renaming it
 # here, and the run fails until that is done.
-REQUIRED_SUITES="DynamoDB driver conformance
+REQUIRED_SUITES="Client tools sign in with a password read from a file
+DynamoDB driver conformance
 DynamoDB partition query conformance
 Elasticsearch driver conformance
 Elasticsearch family smoke
@@ -118,6 +121,7 @@ Mongo replica-set conformance (v1)
 MySQL backslash literal reproduction
 MySQL backslash write paths
 MySQL bulk introspection
+MySQL connection lost during a statement
 MySQL driver conformance
 MySQL errors told apart by number
 MySQL family smoke
@@ -139,9 +143,12 @@ Postgres database switch
 Postgres driver conformance
 Postgres family smoke
 Postgres read-only connection
-Postgres Save for Replay reproduction
+Postgres Save for Replay
 Postgres temporal literals in a non-UTC session
 Postgres transaction scope
+Process monitor on MySQL
+Process monitor on Postgres
+Process monitor on SQL Server
 Qdrant driver conformance
 Qdrant family smoke
 Redis driver conformance
@@ -181,6 +188,7 @@ System SSH engine on the three-key bastion
 TLS through an SSH tunnel
 Whole table export
 Workspace Mongo data source
+Workspace processes on Postgres
 Workspace Qdrant data source
 Workspace Redis key-value"
 
@@ -495,6 +503,24 @@ log_versions() {
     done
 }
 
+# Whether the log shows that a suite or test ran: its start line, or the line
+# with its result. `swift test` forwards the output of the test process in
+# reads of at most 4096 bytes and drops a read that is not valid UTF-8 on its
+# own, so a read that ends inside one of the multi-byte characters Swift
+# Testing prints takes up to 8 KB of lines with it, without a message
+# (https://github.com/swiftlang/swift-package-manager/issues/10636). Observed
+# with Swift 6.4.4: two of six full runs lost lines, 81 start lines in one
+# and 72 result lines in the other, and every test passed in both. The fix,
+# pull request 10647 of that repository, is not in that toolchain; in a
+# toolchain that has it the start line alone is enough again. A failed
+# result counts as run as well: the exit status of `swift test` is what
+# fails the run then.
+# $1 is `Suite "<name>"` or `Test <name>`. A name ends in a quote or a
+# parenthesis, so a longer name that starts the same way does not match.
+ran_in_log() {
+    grep -qF -e "$1 started" -e "$1 passed after " -e "$1 failed after " "$LOG"
+}
+
 # Full run only: the log is the only evidence that a suite or test ran.
 check_full_log() {
     local failures="" name variable count suite line variables expected
@@ -502,7 +528,7 @@ check_full_log() {
         if grep -qF "Suite \"$name\" skipped" "$LOG"; then
             failures="$failures
   skipped: $name"
-        elif ! grep -qF "Suite \"$name\" started" "$LOG"; then
+        elif ! ran_in_log "Suite \"$name\""; then
             failures="$failures
   did not run: $name"
         fi
@@ -513,7 +539,7 @@ EOF
         if grep -qF "Test $name skipped" "$LOG"; then
             failures="$failures
   skipped: $name"
-        elif ! grep -qF "Test $name started" "$LOG"; then
+        elif ! ran_in_log "Test $name"; then
             failures="$failures
   did not run: $name"
         fi
@@ -595,6 +621,11 @@ if [ -n "$SERVICES" ]; then
     # shellcheck disable=SC2086
     run_logged compose up -d --wait --build $SERVICES || { say "compose up failed"; exit 1; }
 else
+    # Started together with every other server on a busy machine,
+    # Elasticsearch missed its health check and SQL Server (emulated amd64)
+    # exited, so these start first, alone.
+    run_logged compose up -d --wait mssql mssql2025 elasticsearch elasticsearch96 ||
+        { say "compose up failed"; exit 1; }
     run_logged compose up -d --wait --build || { say "compose up failed"; exit 1; }
 fi
 check_tmpfs

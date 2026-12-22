@@ -1,3 +1,4 @@
+import BerryDriverKit
 import Foundation
 
 /// One statement of a `TransactionScope` that failed.
@@ -11,6 +12,24 @@ public struct StatementFailure: Sendable {
     public var message: String { error.localizedDescription }
 }
 
+extension Session {
+    /// Whether a statement that failed with `error`, outside a transaction,
+    /// can be applied all the same: no answer to it arrived, or the answer
+    /// leaves it open. DynamoDB's HTTP 500 does: "the operation may have
+    /// succeeded or failed"
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Programming.Errors.html).
+    /// The driver is checked too, because 500 means something else as the
+    /// error number of another engine.
+    public func mayHaveApplied(_ error: any Error) -> Bool {
+        if error.isCancellation { return true }
+        return switch error as? DriverError {
+        case .connectionFailed, .connectionLost: true
+        case .queryFailed(_, code: 500?): config.driver == .dynamodb
+        default: false
+        }
+    }
+}
+
 /// A run stopped at a failed statement, and statements before it stay
 /// applied: the engine has no transactions, or commits each schema change on
 /// its own.
@@ -18,9 +37,17 @@ public struct PartialApplyError: LocalizedError, Sendable {
     /// The statements that stay applied, in order, with secrets such as a
     /// new user's password masked.
     public let applied: [String]
+    /// The statement `failedAt` is about, masked the same way.
+    public let failedStatement: String
+    /// The statements after it, which were not sent, masked the same way.
+    public let notRun: [String]
     /// How many statements the run held.
     public let total: Int
     public let failedAt: StatementFailure
+
+    /// Whether the failed statement can be applied all the same, see
+    /// `Session.mayHaveApplied`.
+    public let failedMayBeApplied: Bool
 
     public var errorDescription: String? {
         "\(applied.count) of \(total) statements were applied and stay in the database. The next one failed: \(failedAt.message)"
