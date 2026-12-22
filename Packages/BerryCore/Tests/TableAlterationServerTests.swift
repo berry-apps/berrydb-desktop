@@ -169,10 +169,12 @@ struct PostgresTableAlterationTests {
     }
 
     /// `code` has the index of a UNIQUE constraint, which DROP INDEX
-    /// refuses, and `customer_id` a foreign key. Both go with their column.
+    /// refuses, and `customer_id` a foreign key. Both go with their column,
+    /// and so does `idx_a`, whose name another index then takes.
     @Test(arguments: TestServer.postgresFamily)
     func constraintsGoWithTheirColumn(server: TestServer) async throws {
         try await withTwoSchemas(server) { fixture, _, sales in
+            try await fixture.rows("CREATE INDEX idx_note ON \(sales.database ?? "").orders (note)")
             let unique = try #require(try await fixture.detail(sales).indexes.first { $0.columns == ["code"] }).name
             await #expect(throws: DriverError.self) {
                 try await fixture.alter(sales) { $0.removeIndex(unique) }
@@ -184,10 +186,13 @@ struct PostgresTableAlterationTests {
                 design.removeIndex("idx_a")
                 design.foreignKeys = []
                 try design.rename(column: "note", to: "code")
+                let index = try #require(design.indexes.firstIndex { $0.name == "idx_note" })
+                design.indexes[index].name = "idx_a"
             }
             let after = try await fixture.detail(sales)
             #expect(after.columns.map(\.name) == ["id", "code"])
-            #expect(after.indexes.count == 1)
+            #expect(after.indexes.count == 2)
+            #expect(after.indexes.first { $0.name == "idx_a" }?.columns == ["code"])
             #expect(after.foreignKeys.isEmpty)
             #expect(try await fixture.rows("SELECT code FROM \(sales.database ?? "").orders") == [[.text("kept")]])
         }
@@ -273,6 +278,23 @@ struct MySQLTableAlterationTests {
             ))
             #expect(Set(after.foreignKeys.map(\.column)) == ["parent_id", "note"])
             #expect(try await fixture.rows("SELECT note, code FROM `\(table.name)`") == [[.int(8), .null]])
+        }
+    }
+
+    /// The old index and its name go in the same ALTER TABLE that gives the
+    /// name to another index.
+    @Test(arguments: TestServer.mysqlFamily)
+    func anIndexTakesTheNameOfARemovedOne(server: TestServer) async throws {
+        try await withTable(server) { fixture, table, _ in
+            try await fixture.alter(table) { design in
+                design.removeColumn("note")
+                design.removeIndex("idx_note")
+                let index = try #require(design.indexes.firstIndex { $0.name == "idx_parent" })
+                design.indexes[index].name = "idx_note"
+            }
+            let after = try await fixture.detail(table)
+            #expect(after.indexes.first { $0.name == "idx_note" }?.columns == ["parent_id"])
+            #expect(!after.indexes.contains { $0.name == "idx_parent" })
         }
     }
 

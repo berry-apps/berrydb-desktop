@@ -66,7 +66,9 @@ private struct Comparison {
     /// before columns, because SQL Server refuses to drop a column an index
     /// uses
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql),
-    /// and are created after the renames, by the final column names.
+    /// and are renamed after them, because on PostgreSQL an index removed
+    /// with its column keeps its name until the column is gone. New indexes
+    /// come after the renames, by the final column names.
     mutating func plan() -> SchemaChangePlan {
         if edited.name != original.name || edited.database != original.database {
             block(.table, original.name, .tableMoved)
@@ -75,7 +77,7 @@ private struct Comparison {
         let indexes = compareIndexes()
         let addedKeys = compareForeignKeys()
         return SchemaChangePlan(
-            changes: indexes.dropped + indexes.renamed + columns.dropped + columns.renamed + columns.added
+            changes: indexes.dropped + columns.dropped + indexes.renamed + columns.renamed + columns.added
                 + indexes.created + addedKeys,
             blocked: blocked, rebuiltIndexes: indexes.rebuilt
         )

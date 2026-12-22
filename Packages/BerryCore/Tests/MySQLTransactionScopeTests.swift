@@ -86,6 +86,29 @@ struct MySQLTransactionScopeTests {
         }
     }
 
+    /// The index names a column the new table does not have. The table is
+    /// committed by then, and the error has to say so.
+    @Test(arguments: TestServer.mysqlFamily)
+    func createFailureReportsTheTableThatStays(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let created = fixture.table + "_two"
+            let design = TableDesign(
+                name: created, columns: [ColumnDesign(name: "id", type: "INT", isNullable: false, isPrimaryKey: true)],
+                indexes: [IndexDesign(name: "idx_missing", columns: ["missing"])]
+            )
+
+            let error = try await #require(throws: PartialApplyError.self) {
+                try await design.apply(on: fixture.session)
+            }
+
+            #expect(error.applied.count == 1)
+            #expect(error.applied.first?.contains(created) == true)
+            #expect(error.total == 2)
+            let detail = try await fixture.observer.connection.introspector.tableDetail(TableRef(name: created))
+            #expect(detail.columns.map(\.name) == ["id"])
+        }
+    }
+
     /// A script of row changes only is undone as a whole.
     @Test(arguments: TestServer.mysqlFamily)
     func continueOnErrorRollsBackAScriptWithoutDDL(server: TestServer) async throws {

@@ -101,6 +101,27 @@ struct DesignEditDiffTests {
         ])
     }
 
+    /// PostgreSQL gets no statement for an index removed with its column, so
+    /// its name is free only once the column is gone.
+    @Test(arguments: [DriverID.postgres, .mysql, .sqlserver])
+    func anIndexCanTakeTheNameOfARemovedOne(driver: DriverID) {
+        var table = original
+        table.indexes.append(IndexDesign(name: "idx_b", columns: ["customer_id"]))
+        var edited = table
+        edited.columns.remove(at: 2)
+        edited.indexes.remove(at: 0)
+        edited.indexes[0].name = "idx_a"
+
+        let plan = DesignEditDiff.plan(original: table, edited: edited, driver: driver)
+
+        let dropIndex = SchemaChange.dropIndex(Self.table, IndexSpec(name: "idx_a", columns: ["customer_id", "code"]))
+        #expect(plan.blocked.isEmpty)
+        #expect(plan.changes == (driver == .postgres ? [] : [dropIndex]) + [
+            .dropColumn(Self.table, ColumnSpec(name: "code", type: "text")),
+            .renameIndex(Self.table, from: "idx_b", to: "idx_a"),
+        ])
+    }
+
     @Test(arguments: [DriverID.postgres, .sqlite, .libsql, .sqlserver])
     func cyclicRenameIsBlockedOutsideMySQL(driver: DriverID) {
         func swapNames(_ design: inout TableDesign) {
