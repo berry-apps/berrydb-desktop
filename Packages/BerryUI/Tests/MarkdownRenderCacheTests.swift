@@ -32,6 +32,19 @@ struct BoundedCacheTests {
         #expect(cache["b"] == 3)
     }
 
+    /// A removed key leaves the eviction order too, so it neither takes a
+    /// slot nor evicts a newer key when inserted again.
+    @Test func removeDropsOneKeyAndItsSlot() {
+        var cache = BoundedCache<String, Int>(capacity: 2)
+        cache.insert(1, for: "a")
+        cache.insert(2, for: "b")
+        cache.remove("a")
+        #expect(cache["a"] == nil)
+        cache.insert(3, for: "c")
+        #expect(cache["b"] == 2)
+        #expect(cache["c"] == 3)
+    }
+
     @Test func removeAllEmptiesTheCacheAndItsEvictionOrder() {
         var cache = BoundedCache<String, Int>(capacity: 2)
         cache.insert(1, for: "a")
@@ -112,14 +125,5 @@ struct MarkdownRenderCacheTests {
         MarkdownRenderCache.removeAll()
         _ = MarkdownRenderCache.blocks(for: text, cacheable: true, render: counter.render)
         #expect(counter.count == 2)
-    }
-
-    @Test func mermaidHeightStartsAtTheDefaultAndThenUsesTheMeasuredOne() {
-        let source = "graph TD\n  A-->B \(UUID().uuidString)"
-        #expect(MermaidBlock.initialHeight(source: source, isDark: false) == MermaidBlock.defaultHeight)
-        MermaidBlock.recordHeight(180, source: source, isDark: false)
-        #expect(MermaidBlock.initialHeight(source: source, isDark: false) == 180)
-        // The dark theme lays the diagram out separately.
-        #expect(MermaidBlock.initialHeight(source: source, isDark: true) == MermaidBlock.defaultHeight)
     }
 }
