@@ -144,11 +144,15 @@ public final class EditorDocument: Identifiable {
     /// request the server understands. Inside an open transaction it runs
     /// behind a savepoint, so a statement that cannot be explained does not
     /// cost a PostgreSQL user the work before it.
-    public func explain(on session: Session, analyze: Bool = false) {
+    /// `presenter` is asked when the text at the cursor makes the server run
+    /// more than a plan, as in `run(_:on:presenter:onCompleted:)`.
+    public func explain(
+        on session: Session, analyze: Bool = false, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) {
         guard session.capabilities.explain,
               let statement = statements(for: .current(selection: nil)).first else { return }
         let prefix = session.dialect.explainPrefix(analyze: analyze)
-        runStatements(["\(prefix) \(statement)"], on: session, autoLimit: nil, keepsOpenTransaction: true)
+        runStatements(["\(prefix) \(statement)"], on: session, autoLimit: nil, keepsOpenTransaction: true, presenter: presenter)
     }
 
     private func runStatements(

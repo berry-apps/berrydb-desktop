@@ -49,6 +49,12 @@ public enum DriverError: Error, Sendable {
     /// server enforces, so the statement did not run. The payload is the
     /// server's or the driver's own reason.
     case readOnlyUnavailable(String)
+    /// The server answered a statement that asks to commit by rolling the
+    /// transaction back, so nothing of it was saved and it is over.
+    /// PostgreSQL does that without an error of its own once a statement of
+    /// the transaction has failed
+    /// (https://www.postgresql.org/docs/current/sql-commit.html).
+    case commitRolledBack
 }
 
 extension DriverError {
@@ -114,6 +120,12 @@ extension DriverError: LocalizedError {
             )
         case .readOnlyUnavailable(let detail):
             return String(localized: "Read-only mode unavailable: \(detail)", bundle: driverKitModuleBundle)
+        case .commitRolledBack:
+            // The result comes first: the editor's toolbar shows one line.
+            return String(
+                localized: "Nothing was saved. A statement in this transaction had failed, so the server rolled the transaction back instead of committing it.",
+                bundle: driverKitModuleBundle
+            )
         }
     }
 }

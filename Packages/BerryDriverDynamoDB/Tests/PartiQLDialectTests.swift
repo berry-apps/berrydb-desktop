@@ -99,6 +99,14 @@ struct PartiQLDialectTests {
         #expect(dialect.killSessionSQL(id: "1") == nil)
     }
 
+    /// PartiQL for DynamoDB has no `LIKE`
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-operators.html).
+    @Test func thereIsNoLikePattern() {
+        let dialect: any SQLDialect = PartiQLDialect()
+        #expect(dialect.likePattern("a", match: .contains) == nil)
+        #expect(dialect.likePattern("a", match: .prefix) == nil)
+    }
+
     /// The backslash is an ordinary character in a PartiQL string; only the
     /// quote is doubled.
     @Test func stringLiteralDoublesQuotesOnly() {

@@ -1157,6 +1157,15 @@ public final class BerryStore: Sendable {
             }
             try db.execute(sql: "INSERT INTO store_maintenance (task) VALUES ('erase-masked-passwords')")
         }
+        migrator.registerMigration("v41-mongo-sign-in") { db in
+            // NULL negotiates the mechanism and sends no name of the
+            // user's own. The seal of a profile leaves both out while they
+            // are NULL, so rows sealed before this migration still verify.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "mongoAuthMechanism", .text)
+                t.add(column: "mongoAppName", .text)
+            }
+        }
         return migrator
     }
 

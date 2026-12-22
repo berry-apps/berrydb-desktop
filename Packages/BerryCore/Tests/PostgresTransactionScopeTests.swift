@@ -173,6 +173,43 @@ struct PostgresTransactionScopeTests {
         }
     }
 
+    /// A production import reads one row of the table first. A role that may
+    /// not read it gets an error there, which must not cost the user the
+    /// transaction the import joins.
+    @Test(arguments: TestServer.postgresFamily, [true, false])
+    func aProductionCSVImportJoinsTheTransaction(server: TestServer, canRead: Bool) async throws {
+        try await withTable(on: server) { fixture in
+            let table = fixture.table
+            let role = table + "_role"
+            try await fixture.rows("CREATE ROLE \(role)", on: fixture.observer)
+            var failure: (any Error)?
+            do {
+                try await fixture.rows(
+                    "GRANT INSERT\(canRead ? ", SELECT" : "") ON \(table) TO \(role)", on: fixture.observer
+                )
+                let empty = try await ProductionCSVImport.prompt(importing: [1], into: table, on: fixture.session)
+                #expect(empty.estimate == ProductionCSVImport.estimate(1, into: table, .empty))
+
+                for sql in ["BEGIN", "SET LOCAL ROLE \(role)", "INSERT INTO \(table) VALUES (2)"] {
+                    try await fixture.rows(sql, on: fixture.session)
+                }
+                let prompt = try await ProductionCSVImport.prompt(importing: [3, 4], into: table, on: fixture.session)
+                #expect(prompt.estimate == ProductionCSVImport.estimate(2, into: table, canRead ? .holdsRows : .unknown))
+                #expect(prompt.expectedTypedName == server.database)
+                #expect(try await fixture.savedIDs() == [[.int(1)]])
+
+                try await fixture.rows("COMMIT", on: fixture.session)
+                #expect(try await fixture.savedIDs() == [[.int(1)], [.int(2)], [.int(3)], [.int(4)]])
+            } catch {
+                failure = error
+            }
+            _ = try? await fixture.rows("ROLLBACK", on: fixture.session)
+            _ = try? await fixture.rows("DROP OWNED BY \(role)", on: fixture.observer)
+            _ = try? await fixture.rows("DROP ROLE \(role)", on: fixture.observer)
+            if let failure { throw failure }
+        }
+    }
+
     /// A failed transaction refuses the savepoint like no transaction does.
     /// The BEGIN sent next is refused as well, so nothing is applied outside
     /// the transaction and the user reads why.
@@ -189,6 +226,98 @@ struct PostgresTransactionScopeTests {
             #expect(error.localizedDescription.contains("current transaction is aborted"))
             try await fixture.rows("ROLLBACK", on: fixture.session)
             #expect(try await fixture.savedIDs() == [])
+        }
+    }
+
+    // MARK: A COMMIT that saves nothing
+
+    private func isRolledBackOnCommit(_ error: any Error) -> Bool {
+        if case DriverError.commitRolledBack = error { true } else { false }
+    }
+
+    /// Opens a transaction that holds a row and then fails.
+    private func failTransaction(_ fixture: Fixture) async throws {
+        try await fixture.rows("INSERT INTO \(fixture.table) VALUES (1)", on: fixture.session)
+        await #expect(throws: DriverError.self) {
+            try await fixture.rows("SELECT * FROM berry_missing", on: fixture.session)
+        }
+    }
+
+    @MainActor
+    @Test(.timeLimit(.minutes(1)), arguments: TestServer.postgresFamily)
+    func commitOfAFailedTransactionSaysThatNothingWasSaved(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let (undone, continuation) = AsyncStream<Void>.makeStream()
+            let transaction = TransactionController(session: fixture.session)
+            transaction.onRollback = { continuation.yield() }
+            #expect(await transaction.begin(session: fixture.session))
+            try await failTransaction(fixture)
+
+            #expect(await !transaction.commit(session: fixture.session))
+
+            #expect(transaction.lastError == DriverError.commitRolledBack.localizedDescription)
+            #expect(!transaction.isActive)
+            var iterator = undone.makeAsyncIterator()
+            await iterator.next()
+            #expect(try await fixture.savedIDs() == [])
+            // The transaction is over on the server too.
+            try await fixture.insert(2)
+            #expect(try await fixture.savedIDs() == [[.int(2)]])
+        }
+    }
+
+    /// Every statement that asks to commit is answered with the same
+    /// rollback. AND CHAIN opens the next transaction all the same, which the
+    /// savepoint shows.
+    @Test(arguments: TestServer.postgresFamily, [
+        "COMMIT", "/* done */ commit work;", "END", "COMMIT AND CHAIN", "END TRANSACTION AND CHAIN",
+        "PREPARE TRANSACTION 'berry_aborted'",
+    ])
+    func aTypedCommitOfAFailedTransactionIsReported(server: TestServer, statement: String) async throws {
+        try await withTable(on: server) { fixture in
+            let chains = statement.contains("CHAIN")
+            try await fixture.rows("BEGIN", on: fixture.session)
+            try await failTransaction(fixture)
+
+            let error = try await #require(throws: DriverError.self) {
+                try await fixture.rows(statement, on: fixture.session)
+            }
+            #expect(isRolledBackOnCommit(error))
+
+            #expect(SessionStateTracker.shared.state(for: fixture.session.id).hasOpenTransaction == chains)
+            let isOpen = (try? await fixture.rows("SAVEPOINT berry_probe", on: fixture.session)) != nil
+            #expect(isOpen == chains)
+            #expect(try await fixture.savedIDs() == [])
+        }
+    }
+
+    /// The same statements in a transaction where nothing failed.
+    @Test(arguments: TestServer.postgresFamily, ["COMMIT", "END", "COMMIT AND CHAIN"])
+    func aTypedCommitSavesTheTransaction(server: TestServer, statement: String) async throws {
+        try await withTable(on: server) { fixture in
+            try await fixture.rows("BEGIN", on: fixture.session)
+            try await fixture.rows("INSERT INTO \(fixture.table) VALUES (1)", on: fixture.session)
+            try await fixture.rows(statement, on: fixture.session)
+            #expect(try await fixture.savedIDs() == [[.int(1)]])
+        }
+    }
+
+    /// A script that brings its own transaction, imported without the app's.
+    @Test(arguments: TestServer.postgresFamily)
+    func anUnwrappedScriptReportsItsRolledBackCommit(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let options = TransactionScope.Options(opensTransaction: false, continueOnError: true, recordHistory: false)
+            let outcome = try await TransactionScope.run(on: fixture.session, options: options) { runner in
+                let insert = "INSERT INTO \(fixture.table) VALUES"
+                for sql in ["BEGIN", "\(insert) (1)", "\(insert) (1)", "COMMIT", "\(insert) (2)"] {
+                    try await runner.run(sql)
+                }
+                return (0, .commit)
+            }
+
+            #expect(outcome.failures.map(\.index) == [2, 3])
+            #expect(outcome.failures.last.map { isRolledBackOnCommit($0.error) } == true)
+            #expect(try await fixture.savedIDs() == [[.int(2)]])
         }
     }
 }

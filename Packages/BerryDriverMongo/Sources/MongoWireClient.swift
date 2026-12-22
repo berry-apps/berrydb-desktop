@@ -2,9 +2,9 @@ import BerryDataSourceKit
 import BerryDriverKit
 import Foundation
 
-/// Drives one MongoDB wire-protocol connection: handshake (`hello`), optional
-/// SCRAM-SHA-256 auth, and command round trips over OP_MSG — plus the
-/// command-builder helpers (find/aggregate/getMore/insert/update/delete/
+/// Drives one MongoDB wire-protocol connection: handshake
+/// (`MongoHandshake`), optional SCRAM auth, and command round trips over
+/// OP_MSG — plus the command-builder helpers (find/aggregate/getMore/insert/update/delete/
 /// listCollections) that turn driver-level requests into wire commands.
 /// Everything above this (query routing, write model, introspection) talks
 /// to this actor, not the transport directly — same layering as
@@ -37,8 +37,12 @@ actor MongoWireClient {
     /// *working* database used for find/collections, which defaults to
     /// `"test"` — see `MongoConnection.database`).
     private let authDatabase: String
-    private let username: String?
-    private let password: String?
+    private let credentials: MongoCredentials?
+    private let password: String
+    private let appName: String?
+    /// Makes the client's part of the SCRAM nonce; a test passes a
+    /// published conversation's.
+    private let makeNonce: @Sendable () -> String
     private var requestIDCounter: Int32 = 0
     /// Whether a request is on the socket whose reply has not been read to
     /// its end, and the callers waiting for that, oldest first.
@@ -49,7 +53,8 @@ actor MongoWireClient {
 
     init(
         config: ConnectionConfig, transport: MongoTransport? = nil,
-        transportFactory: (@Sendable (String, Int, Bool) -> MongoTransport)? = nil
+        transportFactory: (@Sendable (String, Int, Bool) -> MongoTransport)? = nil,
+        makeNonce: @escaping @Sendable () -> String = { SCRAM.generateNonce() }
     ) throws {
         guard let host = config.host, !host.isEmpty else {
             throw DataSourceError.connectionFailed("Missing host")
@@ -69,24 +74,64 @@ actor MongoWireClient {
         self.throughSSHTunnel = config.throughSSHTunnel
         self.tlsConfig = config
         self.transportFactory = transportFactory
-        self.authDatabase = (config.database?.isEmpty == false) ? config.database! : "admin"
-        self.username = config.username
-        self.password = config.password
+        let authDatabase = (config.database?.isEmpty == false) ? config.database! : "admin"
+        self.authDatabase = authDatabase
+        self.credentials = try Self.credentials(config: config, authDatabase: authDatabase)
+        self.password = config.password ?? ""
+        self.appName = config.mongoAppName ?? config.applicationName
+        self.makeNonce = makeNonce
     }
 
-    func connect() async throws {
-        try await connectToPrimary()
-        isConnected = true
-        if let username, !username.isEmpty {
-            try await authenticateSCRAM(username: username, password: password ?? "")
+    /// Nil signs in as nobody. A mechanism the driver does not have, or one
+    /// named without a user, fails here, before anything is sent.
+    private static func credentials(config: ConnectionConfig, authDatabase: String) throws -> MongoCredentials? {
+        let mechanism: MongoAuthMechanism?
+        do {
+            mechanism = try config.mongoAuthMechanism.map { try MongoAuthMechanism(named: $0) }
+        } catch MongoAuthMechanism.NameError.unsupported(let name) {
+            throw DataSourceError.unsupported("the authentication mechanism \(name). \(supportedMechanisms)")
+        } catch {
+            throw DataSourceError.unsupported("the connection names an unknown authentication mechanism. \(supportedMechanisms)")
         }
+        guard let username = config.username, !username.isEmpty else {
+            if let mechanism {
+                throw DataSourceError.connectionFailed("\(mechanism.rawValue) needs a username")
+            }
+            return nil
+        }
+        return MongoCredentials(username: username, authDatabase: authDatabase, mechanism: mechanism)
+    }
+
+    private static let supportedMechanisms =
+        "BerryDB signs in to MongoDB with \(MongoAuthMechanism.allCases.map(\.rawValue).joined(separator: " or "))."
+
+    func connect() async throws {
+        let reply = try await connectToPrimary()
+        if let credentials {
+            do {
+                try await authenticate(credentials, mechanism: MongoHandshake.mechanism(for: credentials, reply: reply))
+            } catch {
+                await transport.close()
+                throw error
+            }
+        }
+        isConnected = true
+    }
+
+    /// The first command on a socket. The reply is that of the server the
+    /// socket reaches, `saslSupportedMechs` included.
+    private func handshake() async throws -> MongoHelloResponse {
+        MongoHelloResponse(try await runCommand(
+            MongoHandshake.initialCommand(credentials: credentials, appName: appName), database: "admin"
+        ))
     }
 
  // MARK: - Seeds -> primary (replica-set v1)
 
-    /// Tries each seed in order for a TCP-reachable host, reads its `hello`
-    /// response, and — if that node reports it isn't the primary — reconnects
-    /// once to whatever host:port its `primary` field names. `hello` also
+    /// Tries each seed in order for a TCP-reachable host, reads its handshake
+    /// reply, and — if that node reports it isn't the primary — reconnects
+    /// once to whatever host:port its `primary` field names. Returns the
+    /// reply of the server it stays on. The handshake also
     /// confirms the server speaks OP_MSG correctly; beyond `isWritablePrimary`
     /// /`primary`/`setName` this driver still does not gate on
     /// `maxWireVersion` or any other capability field (documented scope
@@ -101,7 +146,7 @@ actor MongoWireClient {
     ///
     /// Through an SSH tunnel (`throughSSHTunnel`) it never follows `primary`
     /// and fails instead; `tunnelTargetIsNotPrimary` explains why.
-    private func connectToPrimary() async throws {
+    private func connectToPrimary() async throws -> MongoHelloResponse {
         var lastError: Error?
         for (index, seed) in seeds.enumerated() {
             let candidate = index == 0 ? transport : try makeTransport(host: seed.host, port: seed.port)
@@ -115,7 +160,7 @@ actor MongoWireClient {
 
             let info: MongoHelloResponse
             do {
-                info = MongoHelloResponse(try await runCommand(.object([("hello", .int(1))]), database: "admin"))
+                info = try await handshake()
             } catch {
                 await transport.close()
                 lastError = error
@@ -128,7 +173,7 @@ actor MongoWireClient {
             try checkReplicaSetName(info, reportedBy: "\(seed.host):\(seed.port)")
 
             if info.isWritablePrimary != false {
-                return // primary, a standalone server, or one that didn't opine — proceed as before
+                return info // primary, a standalone server, or one that didn't opine — proceed as before
             }
             if throughSSHTunnel {
                 await transport.close()
@@ -159,7 +204,7 @@ actor MongoWireClient {
 
             let primaryInfo: MongoHelloResponse
             do {
-                primaryInfo = MongoHelloResponse(try await runCommand(.object([("hello", .int(1))]), database: "admin"))
+                primaryInfo = try await handshake()
             } catch {
                 await transport.close()
                 lastError = error
@@ -173,7 +218,7 @@ actor MongoWireClient {
                 )
                 continue
             }
-            return
+            return primaryInfo
         }
         throw DataSourceError.connectionFailed(
             "Could not find a primary among seed hosts (\(seeds.map { "\($0.host):\($0.port)" }.joined(separator: ", "))): "
@@ -265,16 +310,23 @@ actor MongoWireClient {
         return (try? await runCommand(.object([("ping", .int(1))]), database: "admin")) != nil
     }
 
- // MARK: - SCRAM-SHA-256 auth
+    // MARK: - SCRAM auth
 
-    private func authenticateSCRAM(username: String, password: String) async throws {
-        let nonce = SCRAM.generateNonce()
-        let clientFirst = SCRAM.clientFirst(username: username, nonce: nonce)
+    /// Signs in with `mechanism` alone. A refusal is final: trying another
+    /// mechanism after it would let a server in the middle pick the weaker.
+    private func authenticate(_ credentials: MongoCredentials, mechanism: MongoAuthMechanism) async throws {
+        let preparedPassword = try SCRAM.preparedPassword(
+            password, username: credentials.username, mechanism: mechanism
+        )
+        let clientFirst = SCRAM.clientFirst(username: credentials.username, nonce: makeNonce())
 
         let startReply = try await runCommand(.object([
             ("saslStart", .int(1)),
-            ("mechanism", .string("SCRAM-SHA-256")),
+            ("mechanism", .string(mechanism.rawValue)),
             ("payload", .binary(Data(clientFirst.message.utf8))),
+            // Ends the conversation with the server's signature. A server
+            // that ignores it asks for the empty round trip below.
+            ("options", .object([("skipEmptyExchange", .bool(true))])),
         ]), database: authDatabase)
 
         guard case .int(let conversationId)? = startReply["conversationId"],
@@ -282,7 +334,9 @@ actor MongoWireClient {
             throw DataSourceError.connectionFailed("Malformed saslStart reply")
         }
         let serverFirst = try SCRAM.parseServerFirst(String(decoding: payload1, as: UTF8.self))
-        let clientFinal = try SCRAM.clientFinal(password: password, clientFirst: clientFirst, serverFirst: serverFirst)
+        let clientFinal = try SCRAM.clientFinal(
+            password: preparedPassword, clientFirst: clientFirst, serverFirst: serverFirst, mechanism: mechanism
+        )
 
         var continueReply = try await runCommand(.object([
             ("saslContinue", .int(1)),

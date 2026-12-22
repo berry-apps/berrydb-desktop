@@ -46,6 +46,16 @@ struct PostgresDialectTests {
         #expect(!PostgresDialect().transactions.isTransactionControl(statement))
     }
 
+    @Test(arguments: [
+        ("COMMIT", true), ("commit work;", true), ("/* a /* b */ c */ COMMIT AND CHAIN", true), ("END", true),
+        ("PREPARE TRANSACTION 'x'", true), ("PREPARE p AS SELECT 1", false), ("PREPARE", false),
+        ("ROLLBACK", false), ("ABORT", false), ("BEGIN", false), ("SELECT 'COMMIT'", false), ("-- COMMIT", false),
+    ])
+    func statementsThatMayRollBackInsteadOfCommitting(statement: String, expected: Bool) {
+        #expect(PostgresDialect().transactions.mayRollBackInsteadOfCommitting(statement) == expected)
+        #expect(!TransactionDialect.mysql.mayRollBackInsteadOfCommitting(statement))
+    }
+
     /// A quote followed by a combining mark is one `Character`, which does
     /// not equal the quote; the quote is still doubled in an identifier and
     /// in a string literal, which the catalog queries build schema and
