@@ -106,6 +106,18 @@ struct SQLDialectLiteralTests {
         #expect(stamped.plainQuotedString("x") == "plain(x)")
     }
 
+    /// A dialect with nothing to say about a column's type writes the literal
+    /// it always writes, its own `literal(_:)` included.
+    @Test func catalogTypeIsIgnoredByDefault() {
+        let dialects: [any SQLDialect] = [SQLiteDialect(), TestSQLDialect(), SpelledDialect()]
+        for dialect in dialects {
+            for value: BerryValue in [.text("Ấn"), .int(1), .bool(true), .null] {
+                #expect(dialect.literal(value, catalogType: "varchar") == dialect.literal(value))
+                #expect(dialect.literal(value, catalogType: nil) == dialect.literal(value))
+            }
+        }
+    }
+
     /// The same holds for a double quote inside a SQLite or libSQL
     /// identifier.
     @Test func sqliteIdentifierQuoteBeforeACombiningMarkIsDoubled() {

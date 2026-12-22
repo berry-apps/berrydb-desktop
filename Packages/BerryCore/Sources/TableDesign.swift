@@ -61,6 +61,8 @@ public struct IndexDesign: Sendable, Equatable, Identifiable {
 public struct ForeignKeyDesign: Sendable, Equatable, Identifiable {
     public var id = UUID()
     public var column: String
+    /// Nil means the schema of the table that holds the key.
+    public var referencedSchema: String?
     public var referencedTable: String
     public var referencedColumn: String
     public var onDelete: ForeignKeyAction
@@ -69,6 +71,7 @@ public struct ForeignKeyDesign: Sendable, Equatable, Identifiable {
     public init(
         id: UUID = UUID(),
         column: String = "",
+        referencedSchema: String? = nil,
         referencedTable: String = "",
         referencedColumn: String = "",
         onDelete: ForeignKeyAction = .noAction,
@@ -76,6 +79,7 @@ public struct ForeignKeyDesign: Sendable, Equatable, Identifiable {
     ) {
         self.id = id
         self.column = column
+        self.referencedSchema = referencedSchema
         self.referencedTable = referencedTable
         self.referencedColumn = referencedColumn
         self.onDelete = onDelete
@@ -124,6 +128,7 @@ public struct TableDesign: Sendable, Equatable {
             foreignKeys: detail.foreignKeys.map {
                 ForeignKeyDesign(
                     column: $0.column,
+                    referencedSchema: $0.referencedSchema,
                     referencedTable: $0.referencedTable,
                     referencedColumn: $0.referencedColumn
                 )

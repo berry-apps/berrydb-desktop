@@ -99,7 +99,7 @@ Connect to SQL, NoSQL, Key-Value, and Vector databases all in a unified native w
 - **Persistent Query History**: Searchable query log with execution duration, row counts, and one click to open a statement in a new SQL tab.
 
 ### ✏️ Pro Query Editor & Inline Data Editing
-- **Atomic Inline Editing**: Edit cells directly in the grid (the result needs a primary key); staged edits are written in one transaction when you apply them.
+- **Atomic Inline Editing**: Edit cells directly in the grid (the result needs a primary key); staged edits are written in one transaction when you apply them. DynamoDB saves them one at a time; if one is refused, the grid says which were saved and keeps the others staged.
 - **Code Editor**: SQL syntax highlighting, completion for keywords, tables, columns, and aliases, and multiple editor tabs.
 - **Query Cancellation**: Cancel long-running queries (PostgreSQL, MySQL, SQLite).
 
@@ -204,7 +204,7 @@ make run
 
 ### 4. Editing Data Directly in the Grid
 - Double-click a cell in the data grid to edit it inline (the result needs a primary key).
-- Edited values show in orange and deleted rows are dimmed. Use the **Apply** (✓) or **Discard** button in the status bar to commit them in one transaction or revert.
+- Edited values show in orange and deleted rows are dimmed. Use the **Apply** (✓) or **Discard** button in the status bar to commit them in one transaction (one at a time on DynamoDB) or revert.
 
 ### 5. Connecting Coding Agents (MCP)
 1. Run BerryDB from your **Applications** folder, and open each connection you want agents to see once, so BerryDB caches its schema. Connections marked as production are not cached.

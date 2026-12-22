@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDriverKit
 import BerryTunnel
 import Foundation
@@ -66,7 +67,7 @@ public struct MCPConnectionFactories: Sendable {
             let endpoint = try await openTunnel(profile.config)
             let connection: any DriverConnection
             do {
-                connection = try await driver.init().connect(endpoint.config.withApplicationName("BerryDB MCP (read-only)"))
+                connection = try await driver.init().connect(endpoint.config.withApplicationName(OwnServerSessions.mcpApplicationName))
             } catch {
                 await endpoint.close()
                 throw error
@@ -89,7 +90,7 @@ public struct MCPConnectionFactories: Sendable {
             let endpoint = try await openTunnel(profile.config)
             let connection: any DriverConnection
             do {
-                connection = try await driver.init().connect(endpoint.config.withApplicationName("BerryDB MCP (read-only)"))
+                connection = try await driver.init().connect(endpoint.config.withApplicationName(OwnServerSessions.mcpApplicationName))
             } catch {
                 await endpoint.close()
                 throw error
@@ -99,6 +100,14 @@ public struct MCPConnectionFactories: Sendable {
                 closeConnection: { await connection.close() },
                 closeTunnel: endpoint.close
             )
+            // Inside the app this lets the Processes view mark the relay's
+            // session as the app's own. In the helper process nothing reads
+            // the registry, and the app knows the session by its name.
+            if let identifying = connection as? any ServerSessionIdentifying {
+                await OwnServerSessions.shared.register(
+                    identifying, role: .mcpRelay, sessionID: nil, profileID: profile.id
+                )
+            }
             do {
                 try await enforceSQLReadOnly(profile, connection)
                 return MCPSQLSession(connection: connection, recordsHistory: false, lifecycle: lifecycle, profile: profile)

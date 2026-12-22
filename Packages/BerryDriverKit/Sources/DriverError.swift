@@ -59,6 +59,20 @@ extension DriverError {
     public static let sshSHA1SignInAlgorithm = "ssh-rsa sign-in"
 }
 
+extension DriverError {
+    /// Refuses a BEGIN, COMMIT or ROLLBACK on an engine without
+    /// transactions. A driver that accepted one without an effect would let
+    /// a ROLLBACK look as if it had undone what is already saved. The detail
+    /// is translated, unlike a server's own text, because this library
+    /// writes it.
+    public static func transactionStatementUnsupported(by engine: String) -> DriverError {
+        .unsupported(String(
+            localized: "\(engine) has no BEGIN, COMMIT or ROLLBACK. Each statement is saved as it runs and cannot be rolled back.",
+            bundle: driverKitModuleBundle
+        ))
+    }
+}
+
 extension DriverError: LocalizedError {
     public var errorDescription: String? {
         switch self {

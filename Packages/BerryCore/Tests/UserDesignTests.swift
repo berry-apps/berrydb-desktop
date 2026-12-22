@@ -180,7 +180,7 @@ struct UserDesignTests {
             username: "alice", password: "s3cret-pw", host: "%",
             grants: [UserGrantDesign(privilege: "SELECT", database: "shop")]
         )
-        let connection = RecordedConnection(matching: .contains, replies: [.fails("GRANT")])
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.mysql), .fails("GRANT")])
         let session = Session(
             id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .mysql, name: "Shop"),
             connection: connection, capabilities: Capabilities(transactions: true),

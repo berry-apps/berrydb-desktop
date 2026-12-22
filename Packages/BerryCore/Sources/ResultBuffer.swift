@@ -20,11 +20,12 @@ public final class ResultBuffer {
     public private(set) var stats: QueryStats?
     public private(set) var state: State = .running
 
-    /// True while `append` reads. `state` stays `.complete` meanwhile: what
+    /// True while `append` or `refresh` reads. `state` stays `.complete` meanwhile: what
     /// is shown is a finished result, and the grid, the edits staged on it
     /// and the row inspector go on working.
     public private(set) var isAppending = false
-    /// Why the last `append` added nothing; cleared by the next one.
+    /// Why the last `append` or `refresh` changed nothing; cleared by the
+    /// next one.
     public private(set) var appendError: String?
 
     private var task: Task<Void, Never>?
@@ -146,6 +147,56 @@ public final class ResultBuffer {
         }
     }
 
+    /// Replaces the rows with those of `stream` once it completes, where
+    /// `consume` empties the result first. Until then, and when the read
+    /// fails or is cancelled, the rows stay as they are, and so do edits
+    /// staged on them. `onReplaced` runs in the same step as the
+    /// replacement, so nothing is drawn with the new rows and state that
+    /// still counts the old ones. A column of this result named in `keeping`
+    /// stays, empty, when the new rows do not have it.
+    public func refresh(
+        _ stream: AsyncThrowingStream<ResultEvent, Error>, keeping kept: Set<String> = [],
+        onReplaced: @escaping @MainActor () -> Void
+    ) {
+        guard state != .running, !isAppending else { return }
+        isAppending = true
+        appendError = nil
+
+        task = Task { [weak self] in
+            do {
+                var newColumns: [ColumnMeta]?
+                var newRows: [[BerryValue]] = []
+                var newStats: QueryStats?
+                for try await event in stream {
+                    switch event {
+                    case .columns(let metas):
+                        if metas != newColumns { newRows = [] }
+                        newColumns = metas
+                    case .rows(let batch): newRows.append(contentsOf: batch)
+                    case .complete(let stats): newStats = stats
+                    }
+                }
+                guard let self, !Task.isCancelled else { return }
+                let found = newColumns ?? self.columns
+                let missing = self.columns.filter { column in
+                    kept.contains(column.name) && !found.contains { $0.name == column.name }
+                }
+                self.columns = found + missing
+                self.rows = missing.isEmpty
+                    ? newRows : newRows.map { $0 + Array(repeating: .null, count: missing.count) }
+                self.stats = newStats
+                self.state = .complete
+                self.isAppending = false
+                onReplaced()
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.isAppending = false
+                if let error = error as? DriverError, isCancellation(error) { return }
+                self.appendError = error.localizedDescription
+            }
+        }
+    }
+
     private func add(_ newRows: [[BerryValue]], columns newColumns: [ColumnMeta]?, stats newStats: QueryStats?) throws {
         if let newColumns, newColumns != columns {
             // Columns without rows were seeded from the schema catalog. Rows
@@ -168,14 +219,14 @@ public final class ResultBuffer {
     }
 
     /// Stops the read in progress. Rows received by `consume` stay; an
-    /// `append` leaves the result as it was before it.
+    /// `append` or a `refresh` leaves the result as it was before it.
     public func cancel() {
         task?.cancel()
         isAppending = false
         if state == .running { state = .cancelled }
     }
 
-    /// Awaits stream completion, of `append` too — the editor runs statements sequentially
+    /// Awaits stream completion, of `append` and `refresh` too — the editor runs statements sequentially
  /// and needs to know when one finished before starting the next.
     public func waitUntilFinished() async {
         await task?.value
