@@ -493,7 +493,7 @@ log_versions() {
 # Testing prints takes up to 8 KB of lines with it, without a message
 # (https://github.com/swiftlang/swift-package-manager/issues/10636). Observed
 # with Swift 6.4.4: two of six full runs lost lines, 81 start lines in one
-# and 73 result lines in the other, and every test passed in both. The fix,
+# and 72 result lines in the other, and every test passed in both. The fix,
 # pull request 10647 of that repository, is not in that toolchain; in a
 # toolchain that has it the start line alone is enough again. A failed
 # result counts as run as well: the exit status of `swift test` is what
