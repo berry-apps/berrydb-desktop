@@ -173,6 +173,7 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
     private let boundsStatements: Bool
     private let readOnlySetup: (any Error)?
     private let hold: (@Sendable (String) async -> Void)?
+    private nonisolated let tableDetail: TableDetail?
     private nonisolated let state = State()
 
     /// - Parameters:
@@ -188,10 +189,12 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
     ///     refuses the read-only mode makes a driver do.
     ///   - hold: awaited with each statement after it is recorded and before
     ///     it is answered, so a test can keep a statement running.
+    ///   - tableDetail: what the introspector answers for any table, without
+    ///     a recorded call. Nil makes it fail.
     public init(
         id: UUID = UUID(), matching: Matching = .exact, replies: [Reply] = [], log: Log = Log(),
         scopesReads: Bool = false, boundsStatements: Bool = false, readOnlySetup: (any Error)? = nil,
-        hold: (@Sendable (String) async -> Void)? = nil
+        hold: (@Sendable (String) async -> Void)? = nil, tableDetail: TableDetail? = nil
     ) {
         self.id = id
         self.matching = matching
@@ -201,6 +204,7 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         self.boundsStatements = boundsStatements
         self.readOnlySetup = readOnlySetup
         self.hold = hold
+        self.tableDetail = tableDetail
     }
 
     /// This connection's calls, in order.
@@ -228,7 +232,7 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
 
     public nonisolated func cancelCurrentQuery() {}
     public func setDatabase(_ name: String) async throws {}
-    public nonisolated var introspector: any Introspector { UnscriptedIntrospector() }
+    public nonisolated var introspector: any Introspector { ScriptedIntrospector(detail: tableDetail) }
     public func ping() async -> Bool { true }
     public func close() async {}
 
@@ -345,14 +349,49 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
     }
 }
 
-/// Fails every read, so a test whose code introspects through a recorded
-/// connection fails that test instead of crashing the shared test process.
-private struct UnscriptedIntrospector: Introspector {
+/// `BerryCore`'s `TransactionScope` asks a connection that reports no
+/// transaction state whether one is open by setting a savepoint. A connection
+/// that completes every statement answers yes, so a test of a session without
+/// a transaction scripts the other answer.
+extension RecordedConnection {
+    private static let probeName = "berrydb_apply_"
+
+    /// The statements this connection was given besides those that name the
+    /// scope's own savepoint.
+    public nonisolated var statementsWithoutProbe: [String] {
+        statements.filter { !$0.contains(Self.probeName) }
+    }
+}
+
+extension RecordedConnection.Reply {
+    /// Answers that question as the engine of `transactions` does while no
+    /// transaction is open. For a connection with `Matching.contains`, and
+    /// before any reply that matches a savepoint.
+    public static func noTransactionIsOpen(_ transactions: TransactionDialect) -> Self {
+        let name = "berrydb_apply_"
+        let refused = switch transactions.savepointOutsideTransaction {
+        case .forgotten: transactions.releaseSavepoint(name)
+        case .unavailable, .refused, .opensTransaction: transactions.savepoint(name)
+        }
+        return .fails(
+            refused ?? name, with: DriverError.queryFailed(message: "no transaction is open", code: nil)
+        )
+    }
+}
+
+/// Fails every read but the scripted table's, so a test whose code
+/// introspects through a recorded connection fails that test instead of
+/// crashing the shared test process.
+private struct ScriptedIntrospector: Introspector {
+    let detail: TableDetail?
     private var refusal: DriverError { .unsupported("RecordedConnection scripts statements, not introspection") }
 
     func databases() async throws -> [DatabaseInfo] { throw refusal }
     func objects(in database: String?) async throws -> [SchemaObject] { throw refusal }
-    func tableDetail(_ ref: TableRef) async throws -> TableDetail { throw refusal }
+    func tableDetail(_ ref: TableRef) async throws -> TableDetail {
+        guard let detail else { throw refusal }
+        return detail
+    }
     func tableStats(_ ref: TableRef) async throws -> TableStats { throw refusal }
     func ddl(of object: SchemaObject) async throws -> String { throw refusal }
 }

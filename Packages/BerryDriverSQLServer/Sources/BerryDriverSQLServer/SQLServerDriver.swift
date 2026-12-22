@@ -97,9 +97,9 @@ public struct SQLServerDialect: SQLDialect {
     /// `SQL_Latin1_General_CP1_CI_AS`), `[%]` followed by U+0301 matched
     /// `%` and not `%` followed by U+0301, while `[%` U+0301 `]` matched
     /// only the latter, as `ESCAPE` does.
-    public func likePattern(matching text: String) -> (pattern: String, escape: Unicode.Scalar?) {
+    public func likePattern(_ value: String, match: LikeMatch) -> String? {
         var pattern = ""
-        for character in text {
+        for character in value {
             if let first = character.unicodeScalars.first, first == "%" || first == "_" || first == "[" {
                 pattern.unicodeScalars.append("[")
                 pattern.unicodeScalars.append(contentsOf: character.unicodeScalars)
@@ -108,7 +108,7 @@ public struct SQLServerDialect: SQLDialect {
                 pattern.unicodeScalars.append(contentsOf: character.unicodeScalars)
             }
         }
-        return (pattern, nil)
+        return stringLiteral(match.pattern(around: pattern))
     }
 
     public func blobLiteral(_ data: Data) -> String {
@@ -146,12 +146,66 @@ public struct SQLServerDialect: SQLDialect {
         return s.utf8.allSatisfy { $0 < 0x80 } ? quoted : "N" + quoted
     }
 
+    /// `literal(_:)`, and outside ASCII a comparison by code point unless the
+    /// catalog says the column is Unicode.
+    ///
+    /// `N'...'` converts a `char` or `varchar` column to `nvarchar`, and the
+    /// comparison then follows the Unicode rules of the column's collation.
+    /// Under a SQL collation those are not the rules the column's own unique
+    /// index follows. Observed on SQL Server 2022 with
+    /// `SQL_Latin1_General_CP1_CI_AS`: a primary key held both `Strasse` and
+    /// `Straße`, and `= N'Straße'` matched the two rows, so one edited row
+    /// changed or deleted another. Leaving the prefix out is no way around it:
+    /// the literal then passes through the code page of the database's
+    /// collation, and on a `varchar` column with a UTF-8 collation a
+    /// Vietnamese name matched the row that held `?` in place of its letters.
+    ///
+    /// An explicit binary collation decides the comparison whatever the
+    /// column's own is
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/collation-precedence-transact-sql),
+    /// and a `_BIN2` one compares code points
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/collations/collation-and-unicode-support),
+    /// so only the value the driver read matches. The server scans the key
+    /// instead of seeking it, as it does under a SQL collation for `N'...'`
+    /// alone. A type that is not known to be Unicode, an alias type
+    /// included, takes this form too: it is never wrong there, only slower.
+    public func literal(_ value: BerryValue, catalogType: String?) -> String {
+        let rendered = literal(value)
+        guard rendered.utf8.starts(with: "N'".utf8) else { return rendered }
+        switch catalogType?.lowercased() {
+        case "nchar", "nvarchar", "sysname": return rendered
+        default: return rendered + " COLLATE Latin1_General_100_BIN2"
+        }
+    }
+
+    /// T-SQL has no `TRUE` and `FALSE` constants: `bit` takes 1 and 0
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/bit-transact-sql).
+    /// SQL Server 2022 answered an unquoted `TRUE` with "Invalid column name".
+    public func boolLiteral(_ value: Bool) -> String {
+        value ? "1" : "0"
+    }
+
     /// `stringLiteral` already writes a quoted string, `N'…'` outside ASCII,
     /// which `CREATE LOGIN ... WITH PASSWORD` takes.
     public func plainQuotedString(_ s: String) -> String {
         stringLiteral(s)
     }
 
+    /// `'yyyyMMdd'`, which every date type reads the same whatever
+    /// `SET DATEFORMAT` and `SET LANGUAGE` say. `'yyyy-MM-dd'` is not: SQL
+    /// Server 2022 read `'2024-03-04'` into a `datetime` as 3 April under
+    /// `SET DATEFORMAT dmy`.
+    public func dateLiteral(_ components: DateComponents) -> String {
+        let y = components.year ?? 0, m = components.month ?? 0, d = components.day ?? 0
+        return stringLiteral(String(format: "%04d%02d%02d", y, m, d))
+    }
+
+    /// `'yyyy-MM-ddTHH:mm:ss.fff'` in UTC, without an offset: `datetime` and
+    /// `smalldatetime`, the types the driver decodes to a timestamp, store
+    /// none. The `T` makes it the ISO 8601 form, which does not depend on
+    /// `SET DATEFORMAT` or `SET LANGUAGE`; with a space in its place, SQL
+    /// Server 2022 swapped day and month under `SET LANGUAGE British`.
+    ///
     /// Three fraction digits: `datetime` holds no more, and a literal with
     /// more fails to convert to it
     /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/datetime-transact-sql).
@@ -159,7 +213,7 @@ public struct SQLServerDialect: SQLDialect {
     /// from to its ticks of .000, .003 and .007 seconds, so a value read back
     /// and written again lands on the same tick.
     public func timestampLiteral(_ date: Date, hasTimezone: Bool) -> String {
-        stringLiteral(SQLTimestampText.utc(date, fractionDigits: 3))
+        stringLiteral(SQLTimestampText.utc(date, fractionDigits: 3, separator: "T"))
     }
 
     /// `SET SHOWPLAN_XML ON` is a session-state toggle applied BEFORE the
@@ -177,15 +231,31 @@ public struct SQLServerDialect: SQLDialect {
         "SET SHOWPLAN_XML ON;\n-- BerryDB: SQL Server's plan output needs a multi-statement SET/run/SET sequence, not a text prefix — see SQLServerDialect.explainPrefix's doc comment. This EXPLAIN is a known v1 gap."
     }
 
- /// Normalized columns: pid, user, db, state, query, seconds.
-    /// Excludes our own session so the user never kills the viewing
-    /// connection. `sys.dm_exec_sql_text` needs `CROSS APPLY` since it's a
-    /// table-valued function keyed by `sql_handle`, not a plain join column.
+    /// `@@SPID` leaves out only the connection that reads the list; the
+    /// app's other sessions are listed and marked by the reader.
+    /// `sys.dm_exec_sql_text` needs `CROSS APPLY` since it is a table-valued
+    /// function keyed by `sql_handle`, not a plain join column.
+    /// `login_time` is printed in style 126, ISO 8601 with milliseconds, so
+    /// the session's start compares exactly between two reads
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/cast-and-convert-transact-sql#date-and-time-styles).
+    /// `statement_start` counts seconds since 1970 in UTC from days and the
+    /// milliseconds of the day, because `DATEDIFF` returns an `int`, which
+    /// seconds since 1970 overflow in 2038, and `DATEDIFF_BIG` needs SQL
+    /// Server 2016
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/datediff-big-transact-sql).
+    /// The alias `user` is delimited: `USER` is a reserved keyword, which
+    /// Transact-SQL takes as an identifier only between delimiters
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/reserved-keywords-transact-sql).
     public func processListSQL() -> String? {
         """
-        SELECT r.session_id AS pid, s.login_name AS user, DB_NAME(r.database_id) AS db,
+        SELECT r.session_id AS pid, s.login_name AS [user], DB_NAME(r.database_id) AS db,
                r.status AS state, t.text AS query,
-               DATEDIFF(SECOND, r.start_time, GETDATE()) AS seconds
+               DATEDIFF(SECOND, r.start_time, GETDATE()) AS seconds,
+               s.program_name AS application, s.host_name AS client,
+               CONVERT(varchar(33), s.login_time, 126) AS session_start,
+               CAST(DATEDIFF(DAY, '19700101', r.start_time) AS float) * 86400
+                   + CAST(DATEDIFF(MILLISECOND, CAST(r.start_time AS date), r.start_time) AS float) / 1000
+                   + DATEDIFF(SECOND, GETDATE(), GETUTCDATE()) AS statement_start
         FROM sys.dm_exec_requests r
         JOIN sys.dm_exec_sessions s ON s.session_id = r.session_id
         CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t

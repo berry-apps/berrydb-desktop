@@ -1,5 +1,20 @@
 import Foundation
 
+/// Where `SQLDialect.likePattern` looks for the value in a column's text.
+public enum LikeMatch: Sendable {
+    case contains
+    case prefix
+
+    /// `escaped`, a value whose own wildcards are escaped, with the `%` this
+    /// match needs around it.
+    public func pattern(around escaped: String) -> String {
+        switch self {
+        case .contains: "%" + escaped + "%"
+        case .prefix: escaped + "%"
+        }
+    }
+}
+
 /// SQL dialect of each DBMS — identifier quoting, LIMIT syntax, and SQL
 /// generation for ChangeSet/table designer.
 public protocol SQLDialect: Sendable {
@@ -14,7 +29,7 @@ public protocol SQLDialect: Sendable {
     /// blindly appending `limitClause` to arbitrary SQL text and producing a
     /// broken statement.
     func requiresOrderByForLimit() -> Bool
-    /// Boolean literal — SQLite/MySQL use 1/0, Postgres TRUE/FALSE.
+    /// Boolean literal — SQLite/MySQL/SQL Server use 1/0, Postgres TRUE/FALSE.
     func boolLiteral(_ value: Bool) -> String
     /// Blob literal — X'..' for SQLite/MySQL, '\x..' for Postgres.
     func blobLiteral(_ data: Data) -> String
@@ -36,6 +51,13 @@ public protocol SQLDialect: Sendable {
     /// edits, CSV import, the SQL export and the clipboard hold; the default
     /// builds it from the typed literals below.
     func literal(_ value: BerryValue) -> String
+    /// `value` as a literal to compare with a column whose type the catalog
+    /// names `catalogType`, or nil when it is not known. Grid edits find
+    /// their row with it, so on every engine it must match only what equals
+    /// `value` in the column. A requirement because on SQL Server the plain
+    /// literal can match a second row; the default is `literal(_:)`. Not for
+    /// a value that is written: there `literal(_:)` keeps every character.
+    func literal(_ value: BerryValue, catalogType: String?) -> String
     /// A calendar date, without a time or an offset.
     func dateLiteral(_ components: DateComponents) -> String
     /// An instant as a literal. `hasTimezone` is the flag the driver decoded
@@ -51,12 +73,13 @@ public protocol SQLDialect: Sendable {
     /// `quotingSettingsSQL` returned `value`, or nil `value` when it could not
     /// be read.
     func adjustedForQuotingSettings(_ value: BerryValue?) -> any SQLDialect
-    /// A `LIKE` pattern that matches `text` character for character, and
-    /// the escape character its `ESCAPE` clause must name, or nil when the
-    /// pattern needs no `ESCAPE` clause. A requirement so that callers
-    /// holding `any SQLDialect` reach SQL Server's form, which writes no
-    /// clause.
-    func likePattern(matching text: String) -> (pattern: String, escape: Unicode.Scalar?)
+    /// The right-hand side of a `LIKE` that finds `value` as typed, none of
+    /// its characters acting as a wildcard: the pattern as a string literal,
+    /// then an `ESCAPE` clause when the pattern needs one. Nil on an engine
+    /// without `LIKE`. No default: which characters are wildcards and how
+    /// they are escaped differ by engine, and a dialect that inherited
+    /// another's answer would match other rows or fail on the server.
+    func likePattern(_ value: String, match: LikeMatch) -> String?
  /// EXPLAIN prefix — "EXPLAIN QUERY PLAN" on SQLite,
     /// "EXPLAIN [ANALYZE]" elsewhere.
     func explainPrefix(analyze: Bool) -> String
@@ -128,28 +151,29 @@ extension SQLDialect {
 
     public func requiresOrderByForLimit() -> Bool { false }
 
-    /// `%`, `_` and `!` each preceded by `!`, with `!` named in the
-    /// `ESCAPE` clause. PostgreSQL
+    /// `likePattern` for an engine whose only wildcards are `%` and `_`:
+    /// they and `!` each preceded by `!`, with `!` named in the `ESCAPE`
+    /// clause. PostgreSQL
     /// (https://www.postgresql.org/docs/current/functions-matching.html#FUNCTIONS-LIKE),
     /// SQLite (https://www.sqlite.org/lang_expr.html#like) and MySQL
     /// (https://dev.mysql.com/doc/refman/8.4/en/string-comparison-functions.html#operator_like)
-    /// define only the wildcards `%` and `_`. The clause is always written
-    /// because without it MySQL's escape character is `\` under the default
-    /// `sql_mode` and there is none under `NO_BACKSLASH_ESCAPES`, and SQLite
-    /// has none at all, so no escaped pattern would mean the same on every
-    /// engine. `!` holds no backslash and no quote, so its literal reads as
-    /// itself in every dialect and `sql_mode`, and none of the engines
-    /// treats it as a wildcard. Built on Unicode scalars, so a `%` followed
-    /// by a combining mark, which `Character` comparison sees as a
-    /// different character, is still escaped.
-    public func likePattern(matching text: String) -> (pattern: String, escape: Unicode.Scalar?) {
+    /// define only those two. The clause is always written because without
+    /// it MySQL's escape character is `\` under the default `sql_mode` and
+    /// there is none under `NO_BACKSLASH_ESCAPES`, and SQLite has none at
+    /// all, so no escaped pattern would mean the same on every engine. `!`
+    /// holds no backslash and no quote, so its literal reads as itself in
+    /// every dialect and `sql_mode`, and none of the engines treats it as a
+    /// wildcard. Built on Unicode scalars, so a `%` followed by a combining
+    /// mark, which `Character` comparison sees as a different character, is
+    /// still escaped.
+    public func likePatternWithEscapeClause(_ value: String, match: LikeMatch) -> String {
         let escape: Unicode.Scalar = "!"
-        var pattern = String.UnicodeScalarView()
-        for scalar in text.unicodeScalars {
-            if scalar == escape || scalar == "%" || scalar == "_" { pattern.append(escape) }
-            pattern.append(scalar)
+        var escaped = String.UnicodeScalarView()
+        for scalar in value.unicodeScalars {
+            if scalar == escape || scalar == "%" || scalar == "_" { escaped.append(escape) }
+            escaped.append(scalar)
         }
-        return (String(pattern), escape)
+        return "\(stringLiteral(match.pattern(around: String(escaped)))) ESCAPE '!'"
     }
 
     public func processListSQL() -> String? { nil }
@@ -169,11 +193,14 @@ extension SQLDialect {
         "TRUNCATE TABLE \(qualifiedName(of: table));"
     }
 
-    /// True when `id` is a bare server process id safe to embed in a KILL /
- /// pg_terminate_backend call. The value comes from the pid column
-    /// of the process list, but guard defensively anyway.
+    /// True when `id` is a bare server session id, safe to write unquoted
+    /// into `KILL` or `pg_terminate_backend`. Only the digits 0-9 count, and
+    /// no more of them than a 64-bit id holds: `Character.isNumber` is also
+    /// true for the digits of other scripts and for characters such as a
+    /// superscript two, which no server reads as a number.
     public static func isValidSessionID(_ id: String) -> Bool {
-        !id.isEmpty && id.allSatisfy(\.isNumber)
+        !id.isEmpty && id.utf8.allSatisfy { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }
+            && Int64(id) != nil
     }
 
     public func blobLiteral(_ data: Data) -> String {
@@ -225,6 +252,10 @@ extension SQLDialect {
         }
     }
 
+    public func literal(_ value: BerryValue, catalogType: String?) -> String {
+        literal(value)
+    }
+
     /// `'yyyy-MM-dd'`, the ISO 8601 form, which PostgreSQL reads the same
     /// under every `DateStyle`
     /// (https://www.postgresql.org/docs/current/datatype-datetime.html#DATATYPE-DATETIME-INPUT),
@@ -232,8 +263,8 @@ extension SQLDialect {
     /// (https://dev.mysql.com/doc/refman/8.4/en/date-and-time-literals.html),
     /// and SQLite's date functions take as a time value
     /// (https://www.sqlite.org/lang_datefunc.html). SQL Server reads this
-    /// form by `SET DATEFORMAT` when the target is `datetime`; its driver
-    /// decodes no `.date` value.
+    /// form by `SET DATEFORMAT` when the target is `datetime`, so its dialect
+    /// writes another.
     public func dateLiteral(_ components: DateComponents) -> String {
         let y = components.year ?? 0, m = components.month ?? 0, d = components.day ?? 0
         return stringLiteral(String(format: "%04d-%02d-%02d", y, m, d))
@@ -260,7 +291,8 @@ extension SQLDialect {
 /// An instant as UTC text for a SQL literal.
 public enum SQLTimestampText {
     /// `yyyy-MM-dd HH:mm:ss` in UTC, followed by a dot and `fractionDigits`
-    /// digits of the second when `fractionDigits` is above zero.
+    /// digits of the second when `fractionDigits` is above zero. `separator`
+    /// stands between the date and the time.
     ///
     /// The fraction is the exact difference between the instant and the
     /// whole second at or below it, so an instant before 1970 keeps a
@@ -272,9 +304,12 @@ public enum SQLTimestampText {
     /// product with 10^6 is spaced 0.25 apart, which moves a fraction just
     /// under half a microsecond up. `DateFormatter` truncates the fraction
     /// to milliseconds and is not used for it.
-    public static func utc(_ date: Date, fractionDigits: Int) -> String {
+    public static func utc(_ date: Date, fractionDigits: Int, separator: String = " ") -> String {
+        func wholeSeconds(_ date: Date) -> String {
+            formatter.string(from: date).replacingOccurrences(of: " ", with: separator)
+        }
         let instant = date.timeIntervalSince1970
-        guard instant.isFinite else { return formatter.string(from: date) }
+        guard instant.isFinite else { return wholeSeconds(date) }
         var scale = 1.0
         for _ in 0..<fractionDigits { scale *= 10 }
         var second = instant.rounded(.down)
@@ -283,7 +318,7 @@ public enum SQLTimestampText {
             second += 1
             fraction -= scale
         }
-        let text = formatter.string(from: Date(timeIntervalSince1970: second))
+        let text = wholeSeconds(Date(timeIntervalSince1970: second))
         guard fractionDigits > 0 else { return text }
         let digits = String(Int64(fraction))
         return text + "." + String(repeating: "0", count: fractionDigits - digits.count) + digits
@@ -359,6 +394,10 @@ public struct SQLiteDialect: SQLDialect {
 
     public func plainQuotedString(_ s: String) -> String {
         stringLiteral(s)
+    }
+
+    public func likePattern(_ value: String, match: LikeMatch) -> String? {
+        likePatternWithEscapeClause(value, match: match)
     }
 
     /// SQLite's readable plan variant; plain EXPLAIN dumps VM opcodes.

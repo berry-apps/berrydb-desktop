@@ -7,6 +7,9 @@ import Testing
 struct CLIInvocationTests {
     private let file = URL(fileURLWithPath: "/tmp/dump.sql")
     private let rootsFile = URL(fileURLWithPath: "/tmp/roots.pem")
+    /// Receives the password file of every invocation with a password,
+    /// which the profiles below have unless a test says otherwise.
+    private let passwords = PasswordFileRecorder()
 
     private struct UnexpectedExport: Error {}
 
@@ -74,7 +77,7 @@ struct CLIInvocationTests {
     func directEndpoint(executable: CLIExecutable) throws {
         let invocation = try SQLCLIImporter.invocation(
             for: executable, fileURL: file, config: postgres(),
-            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["PGHOSTADDR": "10.9.9.9"], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["PGHOSTADDR": "10.9.9.9"], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(value(after: "-h", in: invocation.arguments) == "db.internal.example")
         #expect(value(after: "-p", in: invocation.arguments) == "5433")
@@ -85,7 +88,7 @@ struct CLIInvocationTests {
     func tunneledEndpoint(executable: CLIExecutable) throws {
         let invocation = try SQLCLIImporter.invocation(
             for: executable, fileURL: file, config: postgres(tunneled: true),
-            mysqlClient: nil, tunnelLocalPort: 61_234, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: 61_234, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(value(after: "-h", in: invocation.arguments) == "db.internal.example")
         #expect(value(after: "-p", in: invocation.arguments) == "61234")
@@ -96,7 +99,7 @@ struct CLIInvocationTests {
     func tunneledEndpointWithoutPort() throws {
         let invocation = try SQLCLIImporter.invocation(
             for: .psql, fileURL: file, config: postgres(port: nil, tunneled: true),
-            mysqlClient: nil, tunnelLocalPort: 61_235, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: 61_235, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(value(after: "-p", in: invocation.arguments) == "61235")
     }
@@ -110,11 +113,12 @@ struct CLIInvocationTests {
         )
         let invocation = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: config, mysqlClient: .oracle,
-            tunnelLocalPort: 61_236, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            tunnelLocalPort: 61_236, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(value(after: "-h", in: invocation.arguments) == "127.0.0.1")
         #expect(value(after: "-P", in: invocation.arguments) == "61236")
-        #expect(invocation.environment["MYSQL_PWD"] == "pw")
+        #expect(invocation.environment["MYSQL_PWD"] == nil)
+        #expect(passwords.texts == ["[client]\npassword=\"pw\"\n"])
     }
 
     @Test("mysql without a tunnel uses the profile's host and port")
@@ -125,7 +129,7 @@ struct CLIInvocationTests {
         )
         let invocation = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: config, mysqlClient: .oracle,
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(value(after: "-h", in: invocation.arguments) == "mysql.internal.example")
         #expect(value(after: "-P", in: invocation.arguments) == "3307")
@@ -141,7 +145,7 @@ struct CLIInvocationTests {
         let invocation = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: config, mysqlClient: .oracle,
             tunnelLocalPort: nil, inheritedEnvironment: ["MYSQL_TEST_LOGIN_FILE": "/elsewhere/.mylogin.cnf"],
-            systemTrustRoots: noRoots
+            systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(invocation.arguments.first == "--no-defaults")
         #expect(invocation.environment["MYSQL_TEST_LOGIN_FILE"] == "/dev/null")
@@ -155,7 +159,7 @@ struct CLIInvocationTests {
         )
         let invocation = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: config, mysqlClient: .oracle,
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(invocation.arguments.contains("--protocol=TCP"))
         #expect(invocation.arguments.last == "--database=appdb")
@@ -176,7 +180,7 @@ struct CLIInvocationTests {
         ]
         let invocation = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: config, mysqlClient: .oracle,
-            tunnelLocalPort: nil, inheritedEnvironment: inherited, systemTrustRoots: noRoots
+            tunnelLocalPort: nil, inheritedEnvironment: inherited, systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         let remaining = invocation.environment.keys.filter {
             $0.hasPrefix("MYSQL") || $0.hasPrefix("LIBMYSQL") || $0.hasPrefix("MARIADB")
@@ -203,7 +207,7 @@ struct CLIInvocationTests {
         let invocation = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: mysql(tlsMode: mode.0, caCertPath: endpoint.caCertPath, tunneled: tunneled),
             mysqlClient: .oracle,
-            tunnelLocalPort: tunneled ? 61_240 : nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }
+            tunnelLocalPort: tunneled ? 61_240 : nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }, passwordFile: passwords.write
         )
         #expect(invocation.arguments.filter { $0.hasPrefix("--ssl-mode=") } == [mode.1])
         #expect(value(after: "-h", in: invocation.arguments) == (tunneled ? "127.0.0.1" : "mysql.internal.example"))
@@ -214,10 +218,10 @@ struct CLIInvocationTests {
         let invocation = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: mysql(tlsMode: mode, caCertPath: "/certs/ca.pem", tunneled: tunneled),
             mysqlClient: .oracle,
-            tunnelLocalPort: tunneled ? 61_241 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            tunnelLocalPort: tunneled ? 61_241 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(invocation.arguments.contains("--ssl-ca=/certs/ca.pem"))
-        #expect(invocation.temporaryFiles.isEmpty)
+        #expect(invocation.temporaryFiles == [passwords.url])
     }
 
     @Test("Oracle mysql in a verifying mode without a CA file checks against the keychain's roots", arguments: [TLSMode.verifyCA, .verifyFull], [false, true])
@@ -225,10 +229,10 @@ struct CLIInvocationTests {
         let invocation = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: mysql(tlsMode: mode, tunneled: tunneled),
             mysqlClient: .oracle,
-            tunnelLocalPort: tunneled ? 61_242 : nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }
+            tunnelLocalPort: tunneled ? 61_242 : nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }, passwordFile: passwords.write
         )
         #expect(invocation.arguments.contains("--ssl-ca=\(rootsFile.path)"))
-        #expect(invocation.temporaryFiles == [rootsFile])
+        #expect(invocation.temporaryFiles == [rootsFile, passwords.url])
     }
 
     @Test(
@@ -240,10 +244,10 @@ struct CLIInvocationTests {
         let invocation = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: mysql(tlsMode: mode, caCertPath: "/certs/ca.pem"),
             mysqlClient: flavor,
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(!invocation.arguments.contains { $0.hasPrefix("--ssl-ca") })
-        #expect(invocation.temporaryFiles.isEmpty)
+        #expect(invocation.temporaryFiles == [passwords.url])
     }
 
     @Test("A failed export of the roots stops a verifying mysql run", arguments: [MySQLClientFlavor.oracle, .mariaDB])
@@ -253,7 +257,7 @@ struct CLIInvocationTests {
                 for: .mysql, fileURL: file, config: mysql(tlsMode: .verifyFull),
                 mysqlClient: flavor,
                 tunnelLocalPort: nil, inheritedEnvironment: [:],
-                systemTrustRoots: { throw KeychainTrustRoots.ExportError.noTrustedRoots }
+                systemTrustRoots: { throw KeychainTrustRoots.ExportError.noTrustedRoots }, passwordFile: passwords.write
             )
         }
     }
@@ -264,7 +268,7 @@ struct CLIInvocationTests {
             for: .mysql, fileURL: file,
             config: mysql(tlsMode: .verifyFull, caCertPath: "/certs/ca.pem", clientCertPath: "/certs/client.pem", clientKeyPath: "/certs/client.key"),
             mysqlClient: flavor,
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(withBoth.arguments.contains("--ssl-cert=/certs/client.pem"))
         #expect(withBoth.arguments.contains("--ssl-key=/certs/client.key"))
@@ -273,7 +277,7 @@ struct CLIInvocationTests {
             for: .mysql, fileURL: file,
             config: mysql(tlsMode: .verifyFull, caCertPath: "/certs/ca.pem", clientCertPath: "/certs/client.pem"),
             mysqlClient: flavor,
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(!certOnly.arguments.contains { $0.hasPrefix("--ssl-cert") || $0.hasPrefix("--ssl-key") })
 
@@ -281,19 +285,19 @@ struct CLIInvocationTests {
             for: .mysql, fileURL: file,
             config: mysql(tlsMode: .disable, clientCertPath: "/certs/client.pem", clientKeyPath: "/certs/client.key"),
             mysqlClient: flavor,
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(!disabled.arguments.contains { $0.hasPrefix("--ssl-cert") || $0.hasPrefix("--ssl-key") })
     }
 
-    @Test("mysql options come before the database name, and --no-defaults stays first", arguments: [MySQLClientFlavor.oracle, .mariaDB])
+    @Test("mysql options come before the database name, and the option file option stays first", arguments: [MySQLClientFlavor.oracle, .mariaDB])
     func mysqlArgumentOrder(flavor: MySQLClientFlavor) throws {
         let invocation = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: mysql(tlsMode: .verifyFull, caCertPath: "/certs/ca.pem"),
             mysqlClient: flavor,
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
-        #expect(invocation.arguments.first == "--no-defaults")
+        #expect(invocation.arguments.first == "--defaults-file=\(passwords.url.path)")
         #expect(invocation.arguments.last == "--database=appdb")
     }
 
@@ -303,12 +307,14 @@ struct CLIInvocationTests {
             for: .mysql, fileURL: file,
             config: mysql(tlsMode: .prefer, clientCertPath: "/certs/client.pem", clientKeyPath: "/certs/client.key", tunneled: true),
             mysqlClient: flavor,
-            tunnelLocalPort: 61_243, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            tunnelLocalPort: 61_243, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         for secret in ["s3cret", "ssh-pass", "key-pass"] {
             #expect(!invocation.arguments.contains { $0.contains(secret) })
         }
-        #expect(invocation.environment["MYSQL_PWD"] == "s3cret")
+        #expect(invocation.environment["MYSQL_PWD"] == nil)
+        #expect(!invocation.environment.values.contains { $0.contains("s3cret") })
+        #expect(passwords.texts == ["[client]\npassword=\"s3cret\"\n"])
         #expect(!invocation.environment.values.contains("ssh-pass"))
         #expect(!invocation.environment.values.contains("key-pass"))
     }
@@ -322,12 +328,12 @@ struct CLIInvocationTests {
             for: .mysql, fileURL: file,
             config: mysql(tlsMode: mode, caCertPath: "/certs/ca.pem", clientCertPath: "/certs/client.pem", clientKeyPath: "/certs/client.key"),
             mysqlClient: nil,
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
-        #expect(Array(invocation.arguments.prefix(2)) == ["--no-defaults", "--protocol=TCP"])
+        #expect(Array(invocation.arguments.prefix(2)) == ["--defaults-file=\(passwords.url.path)", "--protocol=TCP"])
         #expect(tlsArguments(invocation.arguments).isEmpty)
         #expect(invocation.environment["MYSQL_TEST_LOGIN_FILE"] == "/dev/null")
-        #expect(invocation.temporaryFiles.isEmpty)
+        #expect(invocation.temporaryFiles == [passwords.url])
     }
 
     @Test(
@@ -339,7 +345,7 @@ struct CLIInvocationTests {
             try SQLCLIImporter.invocation(
                 for: .mysql, fileURL: file, config: mysql(tlsMode: mode),
                 mysqlClient: nil,
-                tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+                tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
             )
         }
     }
@@ -353,7 +359,7 @@ struct CLIInvocationTests {
             for: .mysql, fileURL: file,
             config: mysql(database: database, tlsMode: .verifyFull, caCertPath: "/certs/ca.pem"),
             mysqlClient: flavor,
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(!invocation.arguments.contains(database))
         #expect(invocation.arguments.last == "--database=\(database)")
@@ -370,7 +376,7 @@ struct CLIInvocationTests {
         let invocation = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: mysql(tlsMode: .disable, tunneled: tunneled),
             mysqlClient: .mariaDB,
-            tunnelLocalPort: tunneled ? 61_244 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            tunnelLocalPort: tunneled ? 61_244 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(tlsArguments(invocation.arguments) == ["--skip-ssl"])
     }
@@ -380,7 +386,7 @@ struct CLIInvocationTests {
         let invocation = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: mysql(tlsMode: .prefer, tunneled: tunneled),
             mysqlClient: .mariaDB,
-            tunnelLocalPort: tunneled ? 61_245 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            tunnelLocalPort: tunneled ? 61_245 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(tlsArguments(invocation.arguments) == ["--ssl", "--skip-ssl-verify-server-cert"])
     }
@@ -395,7 +401,7 @@ struct CLIInvocationTests {
             try SQLCLIImporter.invocation(
                 for: .mysql, fileURL: file, config: mysql(tlsMode: .require, caCertPath: caCertPath, tunneled: tunneled),
                 mysqlClient: .mariaDB,
-                tunnelLocalPort: tunneled ? 61_246 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+                tunnelLocalPort: tunneled ? 61_246 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
             )
         }
     }
@@ -405,17 +411,17 @@ struct CLIInvocationTests {
         let custom = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: mysql(tlsMode: .verifyCA, caCertPath: "/certs/ca.pem", tunneled: tunneled),
             mysqlClient: .mariaDB,
-            tunnelLocalPort: tunneled ? 61_248 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            tunnelLocalPort: tunneled ? 61_248 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(tlsArguments(custom.arguments) == ["--ssl", "--ssl-verify-server-cert", "--ssl-ca=/certs/ca.pem"])
 
         let system = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: mysql(tlsMode: .verifyCA, tunneled: tunneled),
             mysqlClient: .mariaDB,
-            tunnelLocalPort: tunneled ? 61_249 : nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }
+            tunnelLocalPort: tunneled ? 61_249 : nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }, passwordFile: passwords.write
         )
         #expect(tlsArguments(system.arguments) == ["--ssl", "--ssl-verify-server-cert", "--ssl-ca=\(rootsFile.path)"])
-        #expect(system.temporaryFiles == [rootsFile])
+        #expect(system.temporaryFiles == [rootsFile, passwords.url])
     }
 
     @Test("MariaDB's client under verify-full checks the certificate and the host name")
@@ -423,7 +429,7 @@ struct CLIInvocationTests {
         let custom = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: mysql(tlsMode: .verifyFull, caCertPath: "/certs/ca.pem"),
             mysqlClient: .mariaDB,
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(tlsArguments(custom.arguments) == ["--ssl", "--ssl-verify-server-cert", "--ssl-ca=/certs/ca.pem"])
         #expect(value(after: "-h", in: custom.arguments) == "mysql.internal.example")
@@ -431,10 +437,10 @@ struct CLIInvocationTests {
         let system = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: mysql(tlsMode: .verifyFull),
             mysqlClient: .mariaDB,
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }, passwordFile: passwords.write
         )
         #expect(tlsArguments(system.arguments) == ["--ssl", "--ssl-verify-server-cert", "--ssl-ca=\(rootsFile.path)"])
-        #expect(system.temporaryFiles == [rootsFile])
+        #expect(system.temporaryFiles == [rootsFile, passwords.url])
     }
 
     @Test(
@@ -446,7 +452,7 @@ struct CLIInvocationTests {
             try SQLCLIImporter.invocation(
                 for: .mysql, fileURL: file, config: mysql(host: host, tlsMode: .verifyFull, tunneled: tunneled),
                 mysqlClient: .mariaDB,
-                tunnelLocalPort: tunneled ? 61_247 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+                tunnelLocalPort: tunneled ? 61_247 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
             )
         }
     }
@@ -456,7 +462,7 @@ struct CLIInvocationTests {
         let invocation = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: mysql(host: "127.0.0.1", tlsMode: .verifyFull, caCertPath: "/certs/ca.pem"),
             mysqlClient: .oracle,
-            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(invocation.arguments.contains("--ssl-mode=VERIFY_IDENTITY"))
     }
@@ -487,7 +493,7 @@ struct CLIInvocationTests {
         )
         let invocation = try SQLCLIImporter.invocation(
             for: executable, fileURL: file, config: config,
-            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(value(after: "-d", in: invocation.arguments) == database.expected)
     }
@@ -504,7 +510,7 @@ struct CLIInvocationTests {
         let invocation = try SQLCLIImporter.invocation(
             for: executable, fileURL: file, config: config,
             mysqlClient: executable == .mysql ? .oracle : nil,
-            tunnelLocalPort: nil, inheritedEnvironment: ["USER": "someone", "PGUSER": "someone"], systemTrustRoots: noRoots
+            tunnelLocalPort: nil, inheritedEnvironment: ["USER": "someone", "PGUSER": "someone"], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(value(after: flag, in: invocation.arguments) == user)
     }
@@ -514,7 +520,7 @@ struct CLIInvocationTests {
         let config = ConnectionConfig(driver: .sqlite, name: "lite", filePath: "/tmp/target.db")
         let invocation = try SQLCLIImporter.invocation(
             for: .sqlite3, fileURL: file, config: config,
-            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(invocation.arguments == ["-bail", "/tmp/target.db"])
     }
@@ -523,12 +529,15 @@ struct CLIInvocationTests {
     func noSecretsInArguments(executable: CLIExecutable) throws {
         let invocation = try SQLCLIImporter.invocation(
             for: executable, fileURL: file, config: postgres(tunneled: true),
-            mysqlClient: nil, tunnelLocalPort: 61_237, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: 61_237, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         for secret in ["s3cret", "ssh-pass", "key-pass"] {
             #expect(!invocation.arguments.contains { $0.contains(secret) })
         }
-        #expect(invocation.environment["PGPASSWORD"] == "s3cret")
+        #expect(invocation.environment["PGPASSWORD"] == nil)
+        #expect(!invocation.environment.values.contains { $0.contains("s3cret") })
+        #expect(invocation.environment["PGPASSFILE"] == passwords.url.path)
+        #expect(passwords.texts == ["db.internal.example:61237:*:app:s3cret\n"])
         #expect(!invocation.environment.values.contains("ssh-pass"))
         #expect(!invocation.environment.values.contains("key-pass"))
     }
@@ -545,7 +554,7 @@ struct CLIInvocationTests {
     func sslMode(mode: TLSMode, expected: String) throws {
         let invocation = try SQLCLIImporter.invocation(
             for: .psql, fileURL: file, config: postgres(tlsMode: mode),
-            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["PGSSLMODE": "allow"], systemTrustRoots: { rootsFile }
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["PGSSLMODE": "allow"], systemTrustRoots: { rootsFile }, passwordFile: passwords.write
         )
         #expect(invocation.environment["PGSSLMODE"] == expected)
     }
@@ -554,7 +563,7 @@ struct CLIInvocationTests {
     func verifyCAWithCustomCA() throws {
         let invocation = try SQLCLIImporter.invocation(
             for: .psql, fileURL: file, config: postgres(tlsMode: .verifyCA, caCertPath: "/certs/ca.pem"),
-            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(invocation.environment["PGSSLMODE"] == "verify-ca")
         #expect(invocation.environment["PGSSLROOTCERT"] == "/certs/ca.pem")
@@ -564,22 +573,22 @@ struct CLIInvocationTests {
     func verifyCAWithSystemRoots() throws {
         let invocation = try SQLCLIImporter.invocation(
             for: .psql, fileURL: file, config: postgres(tlsMode: .verifyCA),
-            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }, passwordFile: passwords.write
         )
         #expect(invocation.environment["PGSSLMODE"] == "verify-ca")
         #expect(invocation.environment["PGSSLROOTCERT"] == rootsFile.path)
-        #expect(invocation.temporaryFiles == [rootsFile])
+        #expect(invocation.temporaryFiles == [rootsFile, passwords.url])
     }
 
     @Test("verify-full without a custom CA verifies against the keychain's roots", arguments: [CLIExecutable.psql, .pg_restore])
     func verifyFullWithSystemRoots(executable: CLIExecutable) throws {
         let invocation = try SQLCLIImporter.invocation(
             for: executable, fileURL: file, config: postgres(tlsMode: .verifyFull),
-            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }, passwordFile: passwords.write
         )
         #expect(invocation.environment["PGSSLMODE"] == "verify-full")
         #expect(invocation.environment["PGSSLROOTCERT"] == rootsFile.path)
-        #expect(invocation.temporaryFiles == [rootsFile])
+        #expect(invocation.temporaryFiles == [rootsFile, passwords.url])
     }
 
     @Test("A failed export of the roots stops the run instead of connecting unverified")
@@ -588,7 +597,7 @@ struct CLIInvocationTests {
             try SQLCLIImporter.invocation(
                 for: .psql, fileURL: file, config: postgres(tlsMode: .verifyFull),
                 mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:],
-                systemTrustRoots: { throw KeychainTrustRoots.ExportError.noTrustedRoots }
+                systemTrustRoots: { throw KeychainTrustRoots.ExportError.noTrustedRoots }, passwordFile: passwords.write
             )
         }
     }
@@ -603,7 +612,7 @@ struct CLIInvocationTests {
         ]
         let invocation = try SQLCLIImporter.invocation(
             for: .pg_restore, fileURL: file, config: postgres(password: nil),
-            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: inherited, systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: inherited, systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(invocation.environment.keys.filter { $0.hasPrefix("PG") }.sorted() == [
             "PGSSLCERT", "PGSSLCRL", "PGSSLKEY", "PGSSLMODE", "PGSSLROOTCERT",
@@ -616,7 +625,7 @@ struct CLIInvocationTests {
     func noRootCertWithoutVerification(mode: TLSMode) throws {
         let invocation = try SQLCLIImporter.invocation(
             for: .psql, fileURL: file, config: postgres(tlsMode: mode, caCertPath: "/certs/ca.pem"),
-            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["PGSSLROOTCERT": "/elsewhere/ca.pem"], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["PGSSLROOTCERT": "/elsewhere/ca.pem"], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(invocation.environment["PGSSLROOTCERT"] == SQLCLIImporter.libpqAbsentFile)
     }
@@ -633,7 +642,7 @@ struct CLIInvocationTests {
                 clientCertPath: withIdentity ? "/certs/client.pem" : nil,
                 clientKeyPath: withIdentity ? "/certs/client.key" : nil
             ),
-            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         let environment = invocation.environment
         #expect(environment["PGSSLROOTCERT"] == (mode.verifiesCertificate ? "/certs/ca.pem" : SQLCLIImporter.libpqAbsentFile))
@@ -647,7 +656,7 @@ struct CLIInvocationTests {
         let withBoth = try SQLCLIImporter.invocation(
             for: .pg_restore, fileURL: file,
             config: postgres(tlsMode: .require, clientCertPath: "/certs/client.pem", clientKeyPath: "/certs/client.key"),
-            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(withBoth.environment["PGSSLCERT"] == "/certs/client.pem")
         #expect(withBoth.environment["PGSSLKEY"] == "/certs/client.key")
@@ -655,7 +664,7 @@ struct CLIInvocationTests {
         let certOnly = try SQLCLIImporter.invocation(
             for: .pg_restore, fileURL: file,
             config: postgres(tlsMode: .require, clientCertPath: "/certs/client.pem"),
-            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["PGSSLCERT": "/elsewhere/c.pem", "PGSSLKEY": "/elsewhere/c.key"], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["PGSSLCERT": "/elsewhere/c.pem", "PGSSLKEY": "/elsewhere/c.key"], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(certOnly.environment["PGSSLCERT"] == SQLCLIImporter.libpqAbsentFile)
         #expect(certOnly.environment["PGSSLKEY"] == SQLCLIImporter.libpqAbsentFile)
@@ -663,7 +672,7 @@ struct CLIInvocationTests {
         let disabled = try SQLCLIImporter.invocation(
             for: .pg_restore, fileURL: file,
             config: postgres(tlsMode: .disable, clientCertPath: "/certs/client.pem", clientKeyPath: "/certs/client.key"),
-            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(disabled.environment["PGSSLCERT"] == nil)
         #expect(disabled.environment["PGSSLKEY"] == nil)
@@ -674,7 +683,7 @@ struct CLIInvocationTests {
         let invocation = try SQLCLIImporter.invocation(
             for: .pg_restore, fileURL: file, config: postgres(),
             mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["LC_ALL": "de_DE.UTF-8"],
-            clean: true, skipOwnershipAndPrivileges: true, systemTrustRoots: noRoots
+            clean: true, skipOwnershipAndPrivileges: true, systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(invocation.environment["LC_ALL"] == "C")
         #expect(invocation.arguments.contains("--clean"))
@@ -686,7 +695,7 @@ struct CLIInvocationTests {
         let invocation = try SQLCLIImporter.invocation(
             for: .psql, fileURL: file, config: postgres(),
             mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["LC_ALL": "fr_FR.UTF-8"],
-            scriptOptions: CLIScriptOptions(stopOnError: false), systemTrustRoots: noRoots
+            scriptOptions: CLIScriptOptions(stopOnError: false), systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(invocation.environment["LC_ALL"] == "C")
     }
@@ -695,7 +704,7 @@ struct CLIInvocationTests {
     func keepsInheritedEnvironment() throws {
         let invocation = try SQLCLIImporter.invocation(
             for: .psql, fileURL: file, config: postgres(),
-            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["PATH": "/usr/bin", "HOME": "/Users/test"], systemTrustRoots: noRoots
+            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: ["PATH": "/usr/bin", "HOME": "/Users/test"], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(invocation.environment["PATH"] == "/usr/bin")
         #expect(invocation.environment["HOME"] == "/Users/test")

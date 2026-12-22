@@ -224,7 +224,7 @@ public final class WorkspaceViewModel {
 
     // MARK: Active session
 
-    public private(set) var session: Session?
+    public internal(set) var session: Session?
     public private(set) var activeProfileID: UUID?
     public private(set) var catalog: SchemaCatalog?
  /// Manual transaction control for the editor — reset per session
@@ -417,6 +417,12 @@ public final class WorkspaceViewModel {
     /// One read-only connection per open session, for the statements the
     /// assistant runs without a card; see `ReadOnlyConnections`.
     let readOnlyConnections = ReadOnlyConnections()
+    /// One connection per open session for the Processes view, apart from
+    /// the catalog connection: a pass reads in one transaction, and on
+    /// PostgreSQL a session list read inside it would show the activity as
+    /// of the transaction's first read
+    /// (https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-STATS-VIEWS).
+    let monitorConnections = MetadataConnections(purpose: .monitor)
     /// Shared with every window on the same store; see `sharedGraphWork`.
     let embeddingDrains: SchemaEmbeddingDrains
     /// Shared with every window on the same store; see `sharedGraphWork`.
@@ -578,12 +584,13 @@ public final class WorkspaceViewModel {
     /// its passes, statistics refresh and embedding drains stop, its catalog
     /// and read-only connections close, and the full graph it cached is
     /// dropped whatever the graph views reported. The session itself is left
-    /// open; what the tracker recorded of its connection is forgotten, since
-    /// the tracker only decides whether a statement may go to a read-only
-    /// connection, and once closed the pool opens none again, for any
-    /// session, so a turn still running gets the card. Nothing else stops
-    /// them, because the view model is not released with its window (see
-    /// `WindowCloseObserver`).
+    /// open; what the tracker recorded of its connection is forgotten. No
+    /// statement can reach a read-only connection by that, since once closed
+    /// the pool opens none again, for any session, so a turn still running
+    /// gets the card. An open transaction is not rolled back, and the
+    /// transaction controller reports none until a later statement or apply
+    /// records it again. Nothing else stops them, because the view model is
+    /// not released with its window (see `WindowCloseObserver`).
     public func closeWorkspace() {
         guard !isClosed else { return }
         isClosed = true
@@ -597,6 +604,7 @@ public final class WorkspaceViewModel {
         Self.openWorkspaces.remove(self)
         let coordinator = harvestCoordinator
         let connections = metadataConnections
+        let monitor = monitorConnections
         let readOnly = readOnlyConnections
         let sessionID = session?.id
         let hold = beforeClosingConnections
@@ -605,6 +613,7 @@ public final class WorkspaceViewModel {
             await coordinator?.cancelAll()
             await hold?()
             await connections.closeAll()
+            await monitor.closeAll()
             await readOnly.closeAll()
             if let sessionID { SessionStateTracker.shared.forget(sessionID: sessionID) }
             await Self.teardownFinished(id)
@@ -631,6 +640,7 @@ public final class WorkspaceViewModel {
             workspace.embeddingDrains.cancelAll()
             await workspace.harvestCoordinator?.cancelAll()
             await workspace.metadataConnections.closeAll()
+            await workspace.monitorConnections.closeAll()
         }
     }
 
@@ -1274,7 +1284,7 @@ public final class WorkspaceViewModel {
         do {
             if let old = session {
                 stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-                await connectionManager.close(old.id)
+                await closeConnection(of: old.id)
             }
             // One active connection per workspace, SQL XOR NoSQL XOR key-value
  //
@@ -1300,7 +1310,7 @@ public final class WorkspaceViewModel {
             if let profileID { leftGraphProfiles.remove(profileID) }
             activeProfileID = profileID
             catalog = SchemaCatalog(session: newSession, snapshotSink: snapshotSink)
-            transaction = TransactionController()
+            transaction = transactionController(for: newSession)
             tabs = []
             groups = []
             layoutRows = []
@@ -1325,7 +1335,7 @@ public final class WorkspaceViewModel {
             // cleared, so an end its tunnel reports meanwhile is dropped.
             if let opened {
                 stopGraphWork(sessionID: opened.id, profileID: profileID)
-                await connectionManager.close(opened.id)
+                await closeConnection(of: opened.id)
             }
  // A changed SSH host key is recoverable: offer to trust the
             // new key and reconnect. Only saved profiles use SSH, so profileID
@@ -1721,10 +1731,7 @@ public final class WorkspaceViewModel {
             let tx = transaction
             Task {
                 if tx.isActive { _ = await tx.rollback(session: old) }
-                await connectionManager.close(old.id)
-                // The rollback runs through QueryService, which records the
-                // session again after `stopGraphWork` forgot it.
-                SessionStateTracker.shared.forget(sessionID: old.id)
+                await closeConnection(of: old.id)
                 withExtendedLifetime(tokens) {}
             }
         }
@@ -1919,9 +1926,18 @@ public final class WorkspaceViewModel {
         await harvestGraphNow()
     }
 
+    /// Closes a session's own connection, then drops what the tracker recorded
+    /// of it. Not earlier: the transaction controller reads there whether a
+    /// transaction is left to roll back, and that rollback runs through
+    /// `QueryService`, which would record the session again.
+    private func closeConnection(of sessionID: UUID) async {
+        await connectionManager.close(sessionID)
+        SessionStateTracker.shared.forget(sessionID: sessionID)
+    }
+
     /// Stops the work tied to a session that is closing: its graph passes,
-    /// statistics refresh and embedding drain, its metadata and read-only
-    /// connections, and what the tracker recorded of its own connection.
+    /// statistics refresh and embedding drain, and its metadata and read-only
+    /// connections.
     /// The closes run detached because closing waits for a connection that
     /// may still be opening, which must not hold the main actor.
     private func stopGraphWork(sessionID: UUID, profileID: UUID?) {
@@ -1932,9 +1948,9 @@ public final class WorkspaceViewModel {
         graphLoad = nil
         graphChangedAt = nil
         if let profileID { embeddingDrains.cancel(profileID: profileID, ownedBy: workspaceID) }
-        SessionStateTracker.shared.forget(sessionID: sessionID)
         let coordinator = harvestCoordinator
         let connections = metadataConnections
+        let monitor = monitorConnections
         let readOnly = readOnlyConnections
         closingGraphWork = Task.detached {
             // Started first and awaited last: an automatic run must stop
@@ -1943,6 +1959,7 @@ public final class WorkspaceViewModel {
             async let readOnlyClosed: Void = readOnly.close(sessionID: sessionID)
             if let profileID { await coordinator?.cancel(profileID: profileID) }
             await connections.close(sessionID: sessionID)
+            await monitor.close(sessionID: sessionID)
             await readOnlyClosed
         }
     }
@@ -2149,7 +2166,7 @@ public final class WorkspaceViewModel {
     ) async -> ReplaySaveOutcome {
         Self.saveQueryReplay(
             sql: sql, durationMS: durationMS, origin: origin,
-            entitled: intelligenceEntitled, profileID: activeProfileID, store: store
+            entitled: intelligenceEntitled, driver: session?.config.driver, profileID: activeProfileID, store: store
         )
     }
 
@@ -2157,15 +2174,18 @@ public final class WorkspaceViewModel {
     /// session, so it has no connection to send a statement on.
     static func saveQueryReplay(
         sql: String, durationMS: Double, origin: EditorResult.Origin,
-        entitled: Bool, profileID: UUID?, store: BerryStore?
+        entitled: Bool, driver: DriverID?, profileID: UUID?, store: BerryStore?
     ) -> ReplaySaveOutcome {
         guard origin == .run else { return .notSaved(.snapshotResult) }
         guard entitled else { return .notSaved(.featureUnavailable) }
         guard let profileID else { return .notSaved(.noProfile) }
         guard let store else { return .notSaved(.noStore) }
-        let hash = QueryReplayRecord.hash(of: sql)
+        // The snapshot stays in the store, so it holds no password, and
+        // neither does its hash, which can be searched for a short one.
+        let stored = SQLSecretRedactor.redact(sql, driver: driver)
+        let hash = QueryReplayRecord.hash(of: stored)
         let snapshot = QueryReplaySnapshotRecord(
-            profileID: profileID, queryHash: hash, sql: sql, ts: Date(), durationMS: durationMS
+            profileID: profileID, queryHash: hash, sql: stored, ts: Date(), durationMS: durationMS
         )
         do {
             // Read before the insert, so the newest stored snapshot is the
@@ -2320,15 +2340,29 @@ public final class WorkspaceViewModel {
     }
 
     public func alterStatements(original: TableDesign, edited: TableDesign) -> [String] {
-        guard let session else { return [] }
-        return TableAlteration(original: original, edited: edited, driver: session.config.driver)
-            .statements(dialect: session.dialect)
+        plannedAlteration(original: original, edited: edited).map(\.sql)
     }
 
+    /// What the statements cost beyond the edits themselves. Dropped columns
+    /// and edits that cannot be applied are in `alterReview`.
     public func alterWarnings(original: TableDesign, edited: TableDesign) -> [String] {
+        alterationWarnings(for: plannedAlteration(original: original, edited: edited))
+    }
+
+    /// What decides whether the designer can apply the edits.
+    func alterReview(original: TableDesign, edited: TableDesign) -> AlterationReview {
+        guard let session else { return AlterationReview() }
+        return AlterationReview(plan: TableAlteration(
+            original: original, edited: edited, driver: session.config.driver
+        ).plan)
+    }
+
+    /// Empty when a change cannot be written; `applyAlteration` then reports
+    /// the error.
+    private func plannedAlteration(original: TableDesign, edited: TableDesign) -> [PlannedStatement] {
         guard let session else { return [] }
-        return TableAlteration(original: original, edited: edited, driver: session.config.driver)
-            .warnings
+        let alteration = TableAlteration(original: original, edited: edited, driver: session.config.driver)
+        return (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
     }
 
  /// AI Schema Review for an in-progress edit
@@ -2444,6 +2478,18 @@ public final class WorkspaceViewModel {
         return Array(Set(objects.compactMap(\.database))).sorted()
     }
 
+    /// The controller of `session`'s transaction. Its rollback also undoes
+    /// edits that open grids show as applied, so those read their table again.
+    private func transactionController(for session: Session) -> TransactionController {
+        let controller = TransactionController(session: session)
+        controller.onRollback = { [weak self] in
+            // A disconnect rolls back too, after its tabs are gone.
+            guard let self, self.session?.id == session.id else { return }
+            for case .table(let state) in tabs { state.transactionRolledBack(session: session) }
+        }
+        return controller
+    }
+
     /// Runs a CSV import through the importer and formats a user-facing result
  /// `records` are the data rows (header already stripped).
     public func runImport(
@@ -2492,25 +2538,30 @@ public final class WorkspaceViewModel {
         return session.capabilities.processList && session.dialect.processListSQL() != nil
     }
 
-    /// Streams the server's process/activity list into a buffer,
-    /// through the single SQL path.
-    public func loadProcessList(into buffer: ResultBuffer) {
-        guard let session, let sql = session.dialect.processListSQL() else { return }
-        buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil))
+    /// The server's sessions, read on the session's monitor connection.
+    func serverActivity() async throws -> ServerActivityListing {
+        guard let session else { throw DriverError.notConnected }
+        return try await ServerActivityMonitor(connections: monitorConnections).listing(for: session)
     }
 
- /// Terminates a server session by pid. Returns an error message on
-    /// failure, nil on success.
-    public func killSession(id: String) async -> String? {
-        guard let session, let sql = session.dialect.killSessionSQL(id: id) else {
-            return L("Cannot terminate this session")
+    /// Ends `target`, which `listing` showed, after the confirmation
+    /// `presenter` shows. The workspace action log gets the session's id,
+    /// user and database; the statement it ran belongs to another session
+    /// and stays out of the log, which the assistant can read.
+    func terminateServerSession(
+        _ target: SessionSnapshot, listedIn listing: ServerActivityListing,
+        presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async throws -> SessionTerminationOutcome {
+        guard let session else { throw DriverError.notConnected }
+        let outcome = try await ServerActivityMonitor(connections: monitorConnections)
+            .terminate(target, listedIn: listing, on: session, presenter: presenter)
+        if outcome == .terminated {
+            logWorkspaceAction(
+                "session_terminated",
+                description: "Ended server session \(target.id.text) (user \(target.user), database \(target.database))"
+            )
         }
-        do {
-            for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
+        return outcome
     }
 
  // MARK: - User management
@@ -2540,10 +2591,11 @@ public final class WorkspaceViewModel {
 
     /// Streams the server's user/role list into a buffer, through the
     /// single SQL path. Columns normalized to: user, host, superuser,
-    /// can_login.
+    /// can_login. Not recorded in history: the app runs it each time the
+    /// Users tab loads, and history feeds the workload analysis.
     public func loadUsers(into buffer: ResultBuffer) {
         guard let session, let sql = session.dialect.listUsersSQL() else { return }
-        buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil))
+        buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false))
         refreshUserDesignDialect(session)
     }
 
@@ -2581,9 +2633,10 @@ public final class WorkspaceViewModel {
         }
     }
 
+    /// The statements the user designer shows, the password masked.
     public func userDesignPreview(_ design: UserDesign) -> [String] {
         guard let session else { return [] }
-        return design.statements(dialect: userDesignDialect(for: session))
+        return design.statements(dialect: userDesignDialect(for: session)).map(\.display)
     }
 
     public func userDesignRejection(_ design: UserDesign) -> String? {
@@ -2594,11 +2647,16 @@ public final class WorkspaceViewModel {
     public func applyUserDesign(_ design: UserDesign) async -> String? {
         guard let session else { return L("No connection") }
         defer { refreshUserDesignDialect(session) }
+        let previewed = design.statements(dialect: userDesignDialect(for: session))
         do {
-            try await design.apply(on: session, previewed: userDesignPreview(design))
+            try await design.apply(on: session, previewed: previewed)
             return nil
         } catch {
-            return writeFailureMessage(error)
+            // The designer shows the message, and a server's syntax error
+            // quotes the statement.
+            return SQLSecretRedactor.redact(
+                message: writeFailureMessage(error), of: previewed.map(\.sql), driver: session.config.driver
+            )
         }
     }
 
@@ -3814,7 +3872,7 @@ public final class WorkspaceViewModel {
 
         if let old = session {
             stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-            await connectionManager.close(old.id)
+            await closeConnection(of: old.id)
         }
         if let old = dataSourceSession {
             await old.connection.close()
@@ -3922,7 +3980,7 @@ public final class WorkspaceViewModel {
 
         if let old = session {
             stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-            await connectionManager.close(old.id)
+            await closeConnection(of: old.id)
         }
         if let old = dataSourceSession {
             await old.connection.close()

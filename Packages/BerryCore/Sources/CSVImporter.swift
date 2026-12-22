@@ -107,7 +107,7 @@ public enum CSVImporter {
             return Result(insertedRows: failed.records.startIndex, failure: Failure(failed.records, failed.error))
         }
         if failed.error.isCancellation { throw failed.error }
-        let failure = await pinpoint(failed, insertSQL: insertSQL, on: session)
+        let failure = try await pinpoint(failed, insertSQL: insertSQL, on: session)
         return Result(insertedRows: 0, failure: failure)
     }
 
@@ -119,22 +119,31 @@ public enum CSVImporter {
 
     /// Replays a failed batch one record at a time to find the exact source
     /// line that errors; the transaction it runs in is always rolled back.
+    /// Throws only `OpenTransactionLost`, since the replay can then have cost
+    /// the user more than the import.
     private static func pinpoint(
         _ batch: FailedBatch, insertSQL: @Sendable (ArraySlice<CSVParser.Record>) -> String, on session: Session
-    ) async -> Failure {
-        let outcome = try? await TransactionScope.run(on: session) { runner -> (Failure?, TransactionScope.End) in
-            for record in batch.records {
-                do {
-                    try await runner.run(insertSQL([record]))
-                } catch {
-                    return (Failure(line: record.line, message: error.localizedDescription), .rollback)
+    ) async throws -> Failure {
+        var found: Failure?
+        do {
+            found = try await TransactionScope.run(on: session) { runner -> (Failure?, TransactionScope.End) in
+                for record in batch.records {
+                    do {
+                        try await runner.run(insertSQL([record]))
+                    } catch {
+                        return (Failure(line: record.line, message: error.localizedDescription), .rollback)
+                    }
                 }
-            }
-            return (nil, .rollback)
+                return (nil, .rollback)
+            }.value
+        } catch let lost as OpenTransactionLost {
+            throw lost
+        } catch {
+            found = nil
         }
         // No single row fails when only the batch trips a constraint; the
         // batch's own error and lines then say what is known.
-        return outcome?.value ?? Failure(batch.records, batch.error)
+        return found ?? Failure(batch.records, batch.error)
     }
 }
 

@@ -225,7 +225,7 @@ struct DynamoDBLoadMoreLiveTests {
     @Test func rowLimitHoldsInATableTabAndTheEditorButNotInAnExport() async throws {
         let server = try #require(DynamoDBTestServer.dynamodb)
         let table = "berry_load_more_\(UUID().uuidString.prefix(8))"
-        try await Self.createTable(table, on: server)
+        try await Self.createTable(table, itemCount: Self.itemCount, on: server)
         defer { Task { try? await Self.call("DeleteTable", ["TableName": table], on: server) } }
 
         let config = ConnectionConfig(
@@ -268,7 +268,65 @@ struct DynamoDBLoadMoreLiveTests {
         #expect(exported == Self.itemCount)
     }
 
-    private static func createTable(_ name: String, on server: DynamoDBTestServer) async throws {
+    /// The second new row repeats a key, which DynamoDB refuses after it has
+    /// saved an update, a delete and the first row. The tab then shows what
+    /// the table holds and keeps only the two rows that are not in it.
+    @Test func aRefusedEditLeavesTheTabWithWhatTheTableHolds() async throws {
+        let server = try #require(DynamoDBTestServer.dynamodb)
+        let table = "berry_partial_\(UUID().uuidString.prefix(8))"
+        try await Self.createTable(table, itemCount: 5, on: server)
+        defer { Task { try? await Self.call("DeleteTable", ["TableName": table], on: server) } }
+        let config = ConnectionConfig(
+            driver: .dynamodb, name: "test", host: server.host, port: server.port, tlsMode: .disable,
+            awsAccessKeyID: "fakeAccessKeyId", awsSecretAccessKey: "fakeSecretAccessKey", awsRegion: "us-east-1"
+        )
+        let connection = try await DynamoDBDriver().connect(config)
+        defer { Task { await connection.close() } }
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: config, connection: connection,
+            capabilities: DynamoDBDriver.capabilities, dialect: DynamoDBDriver.dialect,
+            driverDisplayName: DynamoDBDriver.displayName, tunnel: nil, recordHistory: false
+        )
+        for id in 0..<5 {
+            for try await _ in connection.execute("UPDATE \"\(table)\" SET \"name\" = 'old' WHERE \"id\" = 'item-\(id)'") {}
+        }
+
+        let tab = TableTabState(object: SchemaObject(kind: .table, name: table))
+        tab.load(session: session, catalog: SchemaCatalog(session: session))
+        await tab.buffer.waitUntilFinished()
+        while !tab.detailLoaded { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(tab.buffer.columns.map(\.name) == ["id", "name"])
+        func row(_ id: String) throws -> Int { try #require(tab.buffer.rows.firstIndex { $0[0] == .text(id) }) }
+        tab.stageEdit(row: try row("item-1"), column: 1, text: "new")
+        tab.stageDeleteRows([try row("item-2")])
+        tab.pasteRows("fresh\tfirst\nitem-3\trepeated\nlater\tlast")
+        #expect(tab.pendingCount == 5)
+
+        #expect(tab.beginApply())
+        await tab.finishApply(session: session)
+
+        let stored = Dictionary(uniqueKeysWithValues: tab.buffer.rows.map { ($0[0], $0[1]) })
+        #expect(stored == [
+            .text("item-0"): .text("old"), .text("item-1"): .text("new"), .text("item-3"): .text("old"),
+            .text("item-4"): .text("old"), .text("fresh"): .text("first"),
+        ])
+        #expect(tab.insertedRows == [[.text("item-3"), .text("repeated")], [.text("later"), .text("last")]])
+        #expect(tab.pendingCount == 2)
+        let message = try #require(tab.applyError)
+        #expect(message.contains("Duplicate primary key"))
+        #expect(message.contains("'later'"))
+
+        // Without the refused row the rest is saved, and nothing twice.
+        tab.stageDeleteRows([tab.buffer.rowCount])
+        #expect(tab.beginApply())
+        await tab.finishApply(session: session)
+        await tab.buffer.waitUntilFinished()
+        #expect(tab.applyError == nil)
+        #expect(tab.pendingCount == 0)
+        #expect(tab.buffer.rowCount == 6)
+    }
+
+    private static func createTable(_ name: String, itemCount: Int, on server: DynamoDBTestServer) async throws {
         try await call("CreateTable", [
             "TableName": name, "BillingMode": "PAY_PER_REQUEST",
             "KeySchema": [["AttributeName": "id", "KeyType": "HASH"]],

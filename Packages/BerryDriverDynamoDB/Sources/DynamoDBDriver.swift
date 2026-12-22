@@ -12,12 +12,12 @@ public struct DynamoDBDriver: DatabaseDriver {
  // Capability matrix: "DynamoDB (V2, PartiQL)" column
     // — kept in exact lockstep with that table.
     public static let capabilities = Capabilities(
-        // TransactWriteItems (≤25 items) is the real atomic mechanism, not
-        // BEGIN/COMMIT — doesn't fit the bool cleanly. `PartiQLDialect` has no
-        // transaction statements, so the app offers and sends none;
-        // `DynamoDBConnection.execute` treats typed ones as client-side no-ops
-        // (no real atomicity/rollback) rather than sending invalid PartiQL.
-        transactions: true,
+        // PartiQL has no BEGIN, COMMIT or ROLLBACK. DynamoDB groups writes
+        // only when all of them are sent in one ExecuteTransaction or
+        // TransactWriteItems call, of at most 100 statements or items
+        // (https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_ExecuteTransaction.html),
+        // and this driver sends each statement on its own.
+        transactions: false,
  cancelQuery: false, // client-side cancellation only — no server-side cancel API
         multipleDatabases: false,    // each table is independent, no database concept
         schemas: false,
@@ -81,6 +81,13 @@ public struct PartiQLDialect: SQLDialect {
     public func plainQuotedString(_ s: String) -> String {
         stringLiteral(s)
     }
+
+    /// Nil: PartiQL for DynamoDB has no `LIKE`. Its operator reference does
+    /// not list it and says that operators it does not list are not
+    /// supported
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-operators.html).
+    /// The grid filter calls `contains` and `begins_with` instead.
+    public func likePattern(_ value: String, match: LikeMatch) -> String? { nil }
 
     /// PartiQL for DynamoDB has NO literal syntax for Binary — AWS's own data
     /// types reference lists it as "N/A — only supported via code" (i.e. the

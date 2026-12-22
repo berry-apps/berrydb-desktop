@@ -110,12 +110,11 @@ struct SQLServerAppTransactionTests {
 
     @Test func tableAlterationApplyRollsBackAFailedStep() async throws {
         let fixture = try await fixture()
-        let original = TableDesign(name: fixture.table, columns: [
-            ColumnDesign(name: "id", type: "INT", isNullable: false, isPrimaryKey: true),
-            ColumnDesign(name: "name", type: "NVARCHAR(50)"),
-        ])
+        let introspector = fixture.observer.connection.introspector
+        let table = TableRef(name: fixture.table)
         var thrown: (any Error)?
         do {
+            let original = TableDesign(detail: try await introspector.tableDetail(table))
             var added = original
             added.columns.append(ColumnDesign(name: "added", type: "INT"))
             try await TableAlteration(original: original, edited: added, driver: .sqlserver).apply(on: fixture.session)
@@ -123,9 +122,8 @@ struct SQLServerAppTransactionTests {
 
             // The second column's type does not exist, so the alteration
             // fails after its first statement ran.
-            let current = try await columnNames(fixture)
-            var failing = TableDesign(name: fixture.table, columns: current.map { ColumnDesign(name: $0, type: "INT") })
-            let before = failing
+            let before = TableDesign(detail: try await introspector.tableDetail(table))
+            var failing = before
             failing.columns.append(ColumnDesign(name: "kept", type: "INT"))
             failing.columns.append(ColumnDesign(name: "broken", type: "berry_no_such_type"))
             var failingError: (any Error)?

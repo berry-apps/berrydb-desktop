@@ -1,13 +1,15 @@
 import BerryDriverKit
 import Foundation
 
-/// One extra connection per open session, used only to read catalog
-/// metadata so a harvest never queues behind the user's own statements.
-/// Reuses the session's configuration and, when present, its SSH tunnel's
-/// local port; never prompts for a credential or opens a second tunnel.
+/// One extra connection per open session and purpose: catalog metadata, so
+/// a harvest never queues behind the user's own statements, or the server's
+/// session list, so reading it neither waits for those statements nor runs
+/// inside a harvest's transaction. Reuses the session's configuration and,
+/// when present, its SSH tunnel's local port; never prompts for a credential
+/// or opens a second tunnel.
 public actor MetadataConnections {
     /// Upper bound for one metadata statement on engines that can enforce it;
-    /// see `applyTimeout(on:driver:)`.
+    /// see `applyTimeout(on:driver:purpose:)`.
     public static let statementTimeout: Duration = .seconds(15)
 
     private struct Opened: Sendable {
@@ -27,12 +29,22 @@ public actor MetadataConnections {
     private var closed: [UUID] = []
     private static let closedMemory = 64
     private let driverType: @Sendable (DriverID) -> (any DatabaseDriver.Type)?
+    private let purpose: SideConnectionPurpose
+    private let ownSessions: OwnServerSessions
 
-    public init() { self.init(driverType: DriverRegistry.driverType) }
+    public init(purpose: SideConnectionPurpose = .metadata) {
+        self.init(purpose: purpose, driverType: DriverRegistry.driverType)
+    }
 
     /// Takes the driver lookup so a test can supply a scripted driver without
-    /// replacing a driver in the process-wide registry.
-    init(driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?) {
+    /// replacing a driver in the process-wide registry, and the registry of
+    /// the app's own sessions so a test can read what was registered.
+    init(
+        purpose: SideConnectionPurpose = .metadata, ownSessions: OwnServerSessions = .shared,
+        driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?
+    ) {
+        self.purpose = purpose
+        self.ownSessions = ownSessions
         self.driverType = driverType
     }
 
@@ -99,12 +111,17 @@ public actor MetadataConnections {
     }
 
     private func open(_ session: Session) async throws -> Opened {
-        let effective = session.effectiveConfig
+        let effective = session.effectiveConfig.withApplicationName(purpose.applicationName)
         guard let driverType = driverType(effective.driver) else {
             throw DriverError.unsupported("Driver \(effective.driver.rawValue) is not registered")
         }
         let connection = try await driverType.init().connect(effective)
-        let applied = await Self.applyTimeout(on: connection, driver: effective.driver)
+        if let identifying = connection as? any ServerSessionIdentifying {
+            await ownSessions.register(
+                identifying, role: purpose.ownRole, sessionID: session.id, profileID: session.profileID
+            )
+        }
+        let applied = await Self.applyTimeout(on: connection, driver: effective.driver, purpose: purpose)
         return Opened(connection: connection, timeoutApplied: applied)
     }
 
@@ -130,12 +147,18 @@ public actor MetadataConnections {
     /// a server that rejects every alternative keeps its connection, which
     /// then runs without a bound. Nothing is logged, because a rejection
     /// message can carry details of the server.
-    private static func applyTimeout(on connection: any DriverConnection, driver: DriverID) async -> Bool {
-        if let bounding = connection as? any StatementBoundingConnection,
+    private static func applyTimeout(
+        on connection: any DriverConnection, driver: DriverID, purpose: SideConnectionPurpose
+    ) async -> Bool {
+        // PostgreSQL bounds a statement on its own only inside a catalog
+        // read scope (`StatementBoundingConnection`), and the monitor's
+        // statements open none, so its session gets the setting instead.
+        let scopedOnly = driver == .postgres && purpose == .monitor
+        if !scopedOnly, let bounding = connection as? any StatementBoundingConnection,
            await bounding.boundEachStatement(by: statementTimeout) {
             return true
         }
-        for statement in timeoutStatementAlternatives(for: driver) {
+        for statement in timeoutStatementAlternatives(for: driver, purpose: purpose) {
             do {
                 for try await _ in connection.execute(statement) {}
                 return true
@@ -148,10 +171,14 @@ public actor MetadataConnections {
 
     /// The session statements that bound a metadata query on a connection that
     /// cannot bound each statement on its own, in the order they are tried.
-    /// PostgreSQL always can, so only MySQL is listed: a MySQL server before
-    /// 8.0.3, a MariaDB server before 10.1.2, or one whose version the driver
-    /// cannot read. Engines not listed run without a timeout.
+    /// For catalog reads PostgreSQL always can, so only MySQL is listed: a
+    /// MySQL server before 8.0.3, a MariaDB server before 10.1.2, or one
+    /// whose version the driver cannot read. Engines not listed run without
+    /// a timeout.
     ///
+    /// - PostgreSQL, monitor connection only: `statement_timeout` ends any
+    ///   statement that runs longer.
+    ///   https://www.postgresql.org/docs/current/runtime-config-client.html#GUC-STATEMENT-TIMEOUT
     /// - MySQL: `max_execution_time` is in milliseconds and bounds read-only
     ///   `SELECT` statements only, so a `SHOW` statement is not covered.
     ///   https://dev.mysql.com/doc/refman/8.0/en/server-system-variables.html#sysvar_max_execution_time
@@ -159,7 +186,9 @@ public actor MetadataConnections {
     ///   alternative. MariaDB documents `max_statement_time` for that purpose:
     ///   seconds, global or session scope, every query.
     ///   https://mariadb.com/kb/en/server-system-variables/#max_statement_time
-    static func timeoutStatementAlternatives(for driver: DriverID) -> [String] {
+    static func timeoutStatementAlternatives(
+        for driver: DriverID, purpose: SideConnectionPurpose = .metadata
+    ) -> [String] {
         let seconds = statementTimeout.components.seconds
         switch driver {
         case .mysql:
@@ -167,6 +196,8 @@ public actor MetadataConnections {
                 "SET SESSION max_execution_time = \(seconds * 1000)",
                 "SET SESSION max_statement_time = \(seconds)",
             ]
+        case .postgres where purpose == .monitor:
+            return ["SET statement_timeout = '\(seconds * 1000)ms'"]
         default: return []
         }
     }
