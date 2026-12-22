@@ -9,6 +9,9 @@ struct DropPlan: Equatable, Sendable {
     /// The place of a kind in the run. Dropping a table also drops its
     /// triggers and indexes, and a view can keep a table it reads from being
     /// dropped, so those go first whatever order the objects come in.
+    /// Functions go after tables: SQL Server keeps a function that a
+    /// computed column, a check or a default of a table calls
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-function-transact-sql).
     private static func rank(_ kind: SchemaObjectKind) -> Int {
         switch kind {
         case .trigger: 0

@@ -4432,7 +4432,8 @@ enum DestructiveStatementRunner {
     /// Drops `objects` after one approval for all of them. Returns what the
     /// user has to know: the error that stopped the run, the objects left
     /// alone because no statement names exactly them, or both. Nil when
-    /// every object was dropped, and when the approval was declined.
+    /// every object was dropped, and when the approval was declined or the
+    /// run was cancelled.
     static func drop(
         _ objects: [SchemaObject], on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter
     ) async -> String? {

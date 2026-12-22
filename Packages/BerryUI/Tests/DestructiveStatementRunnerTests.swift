@@ -161,15 +161,16 @@ struct DestructiveStatementRunnerTests {
 @Suite("Drop plan")
 struct DropPlanTests {
     @Test func aLongListOfUnavailableObjectsIsShortened() throws {
-        let objects = (1...25).map { SchemaObject(kind: .function, name: "f\($0)()", database: "s") }
+        // Names without digits, so that a digit in the message is the count.
+        let objects = (1...25).map { SchemaObject(kind: .function, name: String(repeating: "f", count: $0) + "()", database: "s") }
         let plan = DropPlan(dropping: objects, dialect: SQLiteDialect())
 
         #expect(plan.statements.isEmpty)
         #expect(plan.unavailable == objects)
         let message = try #require(plan.unavailableMessage)
-        #expect(message.contains("s.f20()"))
-        #expect(!message.contains("s.f21()"))
-        #expect(message.contains("5"))
+        #expect(message.contains(objects[19].qualifiedName))
+        #expect(!message.contains(objects[20].qualifiedName))
+        #expect(message.filter(\.isNumber) == "5")
     }
 
     @Test func aPlanWithoutUnavailableObjectsHasNoMessage() {
