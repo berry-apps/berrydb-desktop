@@ -163,7 +163,8 @@ public enum QueryService {
 
     /// Pass-through stream that (1) asks the write gate before a statement
     /// that needs it and (2) reports the outcome to the history sink. One
-    /// hook covers every SQL path in the app. The inner stream is built
+    /// hook covers every SQL path in the app. The sink gets the statement and
+    /// its error with the passwords masked. The inner stream is built
     /// lazily, so drivers start no work before the statement is approved.
     /// `approvalSQL` is the text as written, before auto-LIMIT, which is
     /// what an approval names and what a prompt shows.
@@ -204,12 +205,12 @@ public enum QueryService {
                     guard shouldRecord else { return }
                     historySink?.record(ExecutedStatement(
                         profileID: profileID,
-                        sql: sql,
+                        sql: SQLSecretRedactor.redact(sql, driver: driver),
                         startedAt: startedAt,
                         duration: clock.now - began,
                         status: status,
                         rowCount: sawRows ? rowCount : nil,
-                        errorMessage: error
+                        errorMessage: error.map { SQLSecretRedactor.redact(message: $0, of: [sql], driver: driver) }
                     ))
                 }
 
@@ -217,6 +218,13 @@ public enum QueryService {
                     guard let stateReporter else { return }
                     let serverState = await stateReporter.serverTransactionState()
                     SessionStateTracker.shared.recordServerTransactionState(serverState, sessionID: sessionID)
+                }
+
+                // A statement copied from history holds the mask instead of
+                // its password, and the server would set the mask.
+                if SQLSecretRedactor.setsMask(approvalSQL, driver: driver) {
+                    continuation.finish(throwing: DriverError.passwordMasked)
+                    return
                 }
 
                 guard await isApproved(approvalSQL, on: session, authorization: authorization) else {

@@ -167,9 +167,13 @@ struct SessionCLIInvocationTests {
                 for: .psql, fileURL: script, mysqlClient: nil,
                 inheritedEnvironment: ProcessInfo.processInfo.environment, systemTrustRoots: noRoots
             )
+        // The password file: libpq finds its line by the profile's host and
+        // the tunnel's port, although it dials 127.0.0.1.
+        defer { invocation.removeTemporaryFiles() }
         #expect(value(after: "-p", in: invocation.arguments) == String(tunnel.localPort))
         #expect(value(after: "-h", in: invocation.arguments) == "postgres16")
         #expect(invocation.environment["PGHOSTADDR"] == "127.0.0.1")
+        #expect(invocation.environment["PGPASSWORD"] == nil)
 
         // psql is not installed on every machine that runs the suite; the
         // checks above still cover the wiring there.

@@ -1,0 +1,75 @@
+@testable import BerryCore
+import BerryDriverKit
+import Foundation
+import Testing
+@testable import BerryUI
+
+/// What the designer of an existing table says about edits it cannot apply,
+/// and when it offers Apply.
+@Suite("Alteration review")
+struct AlterationReviewTests {
+    private static let reasons: [BlockedEdit.Reason] = [
+        .unsupportedEngine, .tableMoved, .incomplete, .typeChanged, .nullabilityChanged, .defaultChanged,
+        .primaryKeyChanged, .renameCycle(["a", "b"]), .indexRenamed, .usesRemovedColumn("gone"), .foreignKeyAdded,
+        .foreignKeyChanged, .foreignKeyRemoved,
+    ]
+
+    private func bundle(_ language: String) throws -> Bundle {
+        let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+        return try #require(Bundle(path: path))
+    }
+
+    @Test func aBlockedEditHoldsBackApply() {
+        let original = TableDesign(name: "t", columns: [ColumnDesign(name: "a", type: "int")])
+        var edited = original
+        edited.columns[0].type = "text"
+        edited.columns.append(ColumnDesign(name: "b", type: "int"))
+        let review = AlterationReview(plan: TableAlteration(original: original, edited: edited, driver: .postgres).plan)
+        #expect(review.blocked.map(\.reason) == [.typeChanged])
+        #expect(!review.allowsApply(acknowledging: []))
+    }
+
+    @Test func everyDroppedColumnHasToBeTicked() {
+        let original = TableDesign(name: "t", columns: ["a", "b", "c"].map { ColumnDesign(name: $0, type: "int") })
+        var edited = original
+        edited.columns.removeLast(2)
+        let review = AlterationReview(plan: TableAlteration(original: original, edited: edited, driver: .postgres).plan)
+        #expect(review.droppedColumns == ["b", "c"])
+        #expect(!review.allowsApply(acknowledging: ["b"]))
+        #expect(review.allowsApply(acknowledging: ["b", "c"]))
+    }
+
+    /// In English a missing entry reads the same as a present one, so the
+    /// messages are compared with the Vietnamese ones.
+    @Test(arguments: [BlockedEdit.Subject.column(UUID()), .index(UUID()), .foreignKey(UUID())])
+    func everyReasonIsTranslated(subject: BlockedEdit.Subject) throws {
+        let vietnamese = try bundle("vi")
+        for reason in Self.reasons {
+            let edit = BlockedEdit(subject: subject, name: "a_column", reason: reason)
+            let message = blockedEditMessage(edit, bundle: vietnamese)
+            #expect(message != blockedEditMessage(edit, bundle: try bundle("en")), "\(reason)")
+            if case .usesRemovedColumn(let column) = reason {
+                let name = try #require(message.range(of: "a_column"))
+                let removed = try #require(message.range(of: column))
+                #expect(name.lowerBound < removed.lowerBound)
+            }
+        }
+    }
+
+    @Test func warnsOnceAboutEachRisk() throws {
+        let risky = PlannedStatement(sql: "x", risks: [.indexRebuild, .nonTransactional])
+        let vietnamese = alterationWarnings(for: [risky, risky], bundle: try bundle("vi"))
+        #expect(vietnamese.count == 2)
+        #expect(Set(vietnamese).isDisjoint(with: alterationWarnings(for: [risky], bundle: try bundle("en"))))
+        // A dropped column has its own checkbox.
+        #expect(alterationWarnings(for: [PlannedStatement(sql: "x", risks: [.dataLoss(column: "a")])]).isEmpty)
+    }
+
+    @Test func refusalsAreTranslated() throws {
+        let vietnamese = try bundle("vi")
+        let changed = TableChangedError(table: TableRef(name: "orders"))
+        #expect(writeFailureMessage(changed, bundle: vietnamese).contains("Bảng \"orders\""))
+        let blocked = BlockedEditsError(edits: [BlockedEdit(subject: .table, name: "orders", reason: .tableMoved)])
+        #expect(writeFailureMessage(blocked, bundle: vietnamese).hasPrefix("Chưa hỗ trợ"))
+    }
+}

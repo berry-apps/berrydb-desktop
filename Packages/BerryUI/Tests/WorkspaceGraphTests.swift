@@ -421,7 +421,7 @@ struct WorkspaceGraphTests {
     /// function the view model calls.
     @Test func saveForReplayReportsNotSavedWithoutAStore() {
         let outcome = WorkspaceViewModel.saveQueryReplay(
-            sql: "SELECT 1", durationMS: 10, origin: .run, entitled: true, profileID: UUID(), store: nil
+            sql: "SELECT 1", durationMS: 10, origin: .run, entitled: true, driver: .sqlite, profileID: UUID(), store: nil
         )
 
         #expect(outcome == .notSaved(.noStore))
@@ -535,10 +535,7 @@ struct WorkspaceGraphTests {
         #expect(vm.probeDecision(for: session) == .run)
 
         #expect(await vm.transaction.begin(session: session))
-        // The toolbar's BEGIN also reaches the tracker. Forgetting it leaves
-        // the toolbar's own flag as the only signal, as after a BEGIN the
-        // tracker did not see, so the skip below comes from that flag.
-        SessionStateTracker.shared.forget(sessionID: session.id)
+        #expect(vm.transaction.isActive)
         #expect(vm.probeDecision(for: session) == .skip(.sessionHoldsHiddenState))
         #expect(await vm.transaction.commit(session: session))
         #expect(vm.probeDecision(for: session) == .run)
