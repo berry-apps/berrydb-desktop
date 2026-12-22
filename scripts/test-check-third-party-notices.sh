@@ -68,9 +68,11 @@ for entry in json.load(open(sys.argv[1]))["native"]:
         cd "$ROOT" && find Packages App MCP -type f \
             \( -name '*.js' -o -name '*.mjs' -o -name '*.css' -o -name '*.wasm' -o -name '*.ttf' \
                -o -name '*.otf' -o -name '*.ttc' -o -name '*.woff' -o -name '*.woff2' \
-               -o -name '*.c' -o -name '*.h' -o -name '*.cc' -o -name '*.cpp' -o -name '*.m' -o -name '*.mm' \
-               -o -name '*.a' -o -name '*.dylib' -o -name '*.png' -o -name '*.jpg' -o -name '*.svg' \
-               -o -name '*.pdf' -o -name '*.icns' \) -not -path '*/Tests/*' -not -path '*/.build/*'
+               -o -name '*.c' -o -name '*.h' -o -name '*.cc' -o -name '*.cpp' -o -name '*.cxx' -o -name '*.hpp' \
+               -o -name '*.m' -o -name '*.mm' -o -name '*.s' -o -name '*.asm' -o -name '*.a' -o -name '*.o' \
+               -o -name '*.dylib' -o -name '*.so' -o -name '*.png' -o -name '*.jpg' -o -name '*.jpeg' \
+               -o -name '*.gif' -o -name '*.svg' -o -name '*.pdf' -o -name '*.icns' -o -name '*.webp' \
+               -o -name '*.heic' -o -name '*.tiff' \) -not -path '*/Tests/*' -not -path '*/.build/*'
     )
     echo "$dir"
 }
