@@ -445,6 +445,29 @@ struct TransactionScopeTests {
         #expect(!SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
     }
 
+    /// With autocommit off MySQL holds the statements after the one that
+    /// committed in a transaction it opened itself, so a run that succeeded
+    /// still ends in COMMIT.
+    @Test func commitsWhatRanAfterAnImplicitCommit() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .fails("RELEASE SAVEPOINT", with: Self.noSavepoint),
+        ])
+        let session = session(.mysql, MySQLDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let outcome = try await runAll(
+            ["CREATE TABLE t (id INT)", "INSERT INTO t VALUES (1)"], on: session, options: .init()
+        )
+
+        #expect(connection.statements == [
+            "START TRANSACTION", "SAVEPOINT berrydb_stmt", "CREATE TABLE t (id INT)", "RELEASE SAVEPOINT berrydb_stmt",
+            "INSERT INTO t VALUES (1)", "COMMIT",
+        ])
+        #expect(!outcome.isAtomic)
+        #expect(outcome.kept == 2)
+        #expect(!SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+    }
+
     /// Without `continueOnError` only a statement that may commit is probed.
     /// A CALL whose procedure commits nothing keeps the transaction.
     @Test func probesOnlyStatementsThatMayCommit() async throws {
@@ -499,7 +522,8 @@ struct TransactionScopeTests {
             ["DROP TABLE t", "SET autocommit=0", "INSERT 1", "COMMIT"], on: session, options: .init()
         )
 
-        #expect(connection.statements.suffix(3) == ["SET autocommit=0", "INSERT 1", "COMMIT"])
+        // The script's own COMMIT, then the one that ends the run.
+        #expect(connection.statements.suffix(4) == ["SET autocommit=0", "INSERT 1", "COMMIT", "COMMIT"])
         #expect(outcome.failureCount == 0)
         #expect(!outcome.isAtomic)
     }

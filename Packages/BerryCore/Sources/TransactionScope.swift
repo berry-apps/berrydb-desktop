@@ -216,8 +216,17 @@ public actor TransactionScopeRunner {
 
     func finish(_ end: TransactionScope.End) async throws {
         switch (phase, end) {
-        case (.alone, _), (.committedByServer, _), (.ended, _):
+        case (.alone, _), (.committedByServer, .rollback), (.ended, _):
             return
+        case (.committedByServer, .commit):
+            // On a session with autocommit off MySQL opens a transaction of
+            // its own for the statements after the one that committed
+            // (https://dev.mysql.com/doc/refman/8.4/en/commit.html), and only
+            // a COMMIT saves them. With autocommit on nothing is open and the
+            // COMMIT is accepted (checked on a server by
+            // `MySQLTransactionScopeTests`).
+            guard let commit = transactions.commit else { return }
+            try await sendOwn(commit, recordHistory: options.recordHistory)
         case (.rollbackOnly(let cause), .commit):
             await rollBack()
             throw TransactionRolledBackOnCommit(cause: cause)

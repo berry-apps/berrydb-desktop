@@ -134,6 +134,32 @@ struct MySQLTransactionScopeTests {
         }
     }
 
+    /// With autocommit off the server opens a transaction of its own after
+    /// the CREATE, and the row in it is saved only by the COMMIT the scope
+    /// still sends. With autocommit on that COMMIT finds nothing open and is
+    /// accepted.
+    @Test(arguments: TestServer.mysqlFamily, [true, false])
+    func aCommitAfterASchemaChangeSavesTheRest(server: TestServer, autocommit: Bool) async throws {
+        try await withTable(on: server) { fixture in
+            let table = fixture.table
+            _ = try await fixture.rows("SET autocommit = \(autocommit ? 1 : 0)", on: fixture.session)
+            let options = TransactionScope.Options(recordHistory: false)
+            let outcome = try await TransactionScope.run(on: fixture.session, options: options) { runner in
+                for sql in [
+                    "INSERT INTO `\(table)` VALUES (1)", "CREATE TABLE `\(table)_two` (id INT)",
+                    "INSERT INTO `\(table)` VALUES (2)",
+                ] {
+                    try await runner.run(sql)
+                }
+                return (0, .commit)
+            }
+
+            #expect(!outcome.isAtomic)
+            #expect(outcome.kept == 3)
+            #expect(try await fixture.savedIDs() == [[.int(1)], [.int(2)]])
+        }
+    }
+
     /// Servers differ in which refused schema changes commit first, so the
     /// report is compared with the rows another session sees.
     @Test(arguments: TestServer.mysqlFamily)
