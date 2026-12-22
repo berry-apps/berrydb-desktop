@@ -6,6 +6,7 @@ import Testing
 @Suite("CLI script import options and outcome")
 struct CLIScriptOptionsTests {
     private let file = URL(fileURLWithPath: "/tmp/dump.sql")
+    private let passwords = PasswordFileRecorder()
 
     private func arguments(_ executable: CLIExecutable, _ options: CLIScriptOptions) -> [String] {
         SQLCLIImporter.buildArguments(
@@ -87,7 +88,7 @@ struct CLIScriptOptionsTests {
                 mysqlClient: executable == .mysql ? .oracle : nil,
                 tunnelLocalPort: nil, inheritedEnvironment: [:],
                 scriptOptions: CLIScriptOptions(stopOnError: true, singleTransaction: true),
-                systemTrustRoots: { URL(fileURLWithPath: "/tmp/unused.pem") }
+                systemTrustRoots: { URL(fileURLWithPath: "/tmp/unused.pem") }, passwordFile: passwords.write
             )
         }
     }
@@ -98,7 +99,7 @@ struct CLIScriptOptionsTests {
             for: .psql, fileURL: file, config: config(.postgres),
             mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:],
             scriptOptions: CLIScriptOptions(stopOnError: true, singleTransaction: true),
-            systemTrustRoots: { URL(fileURLWithPath: "/tmp/unused.pem") }
+            systemTrustRoots: { URL(fileURLWithPath: "/tmp/unused.pem") }, passwordFile: passwords.write
         )
         #expect(invocation.arguments.contains("--single-transaction"))
         #expect(invocation.arguments.contains("ON_ERROR_STOP=1"))

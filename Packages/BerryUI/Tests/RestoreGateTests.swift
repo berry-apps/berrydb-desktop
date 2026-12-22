@@ -20,8 +20,9 @@ struct RestoreGateTests {
 
     /// Answers `--list` with `listing`, or fails it when nil, and lets the
     /// restore itself succeed.
-    private func launcher(listing: String?) -> RecordingToolLauncher {
+    private func launcher(listing: String?, witness: PasswordFileWitness? = nil) -> RecordingToolLauncher {
         RecordingToolLauncher { command in
+            witness?.look(command)
             guard command.arguments.first == "--list" else { return ExternalToolOutput(terminationStatus: 0) }
             guard let listing else {
                 return ExternalToolOutput(terminationStatus: 1, standardError: Data("pg_restore: error: unsupported version".utf8))
@@ -57,7 +58,8 @@ struct RestoreGateTests {
 
         let session = ExternalToolFixture.session(driver: .postgres, isProduction: true)
         let typed = RecordingToolPrompter(.approved(typed: "shop"))
-        let started = launcher(listing: try ExternalToolFixture.text("pg_restore-16.16-list.txt"))
+        let witness = PasswordFileWitness()
+        let started = launcher(listing: try ExternalToolFixture.text("pg_restore-16.16-list.txt"), witness: witness)
         let (outcome, _) = try await restore(file, into: session, clean: true, presenter: typed, launcher: started)
 
         #expect(outcome == .succeeded)
@@ -74,7 +76,15 @@ struct RestoreGateTests {
         #expect(started.commands.count == 2)
         let run = try #require(started.commands.last)
         #expect(run.arguments.contains("--clean") && run.arguments.last == file.path(percentEncoded: false))
-        #expect(run.environment["PGPASSWORD"] == ExternalToolFixture.password)
+        // The listing before the approval names no password file; the
+        // restore reads the password from one that is gone afterwards.
+        #expect(started.commands.first?.passwordFilePath == nil)
+        #expect(!(Array(run.environment.values) + run.arguments).contains { $0.contains(ExternalToolFixture.password) })
+        let passwordFile = try #require(run.passwordFilePath)
+        #expect(witness.sightings == [PasswordFileWitness.Sighting(
+            text: "db.example:5432:*:app:\(ExternalToolFixture.password)\n", permissions: 0o600, directoryPermissions: 0o700
+        )])
+        #expect(!FileManager.default.fileExists(atPath: passwordFile))
 
         let kept = RecordingToolPrompter(.declined)
         await #expect(throws: DriverError.self) {
