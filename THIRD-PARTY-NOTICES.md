@@ -23,15 +23,15 @@ BerryDB incorporates or links to open-source software packages under various lic
 
 ### 2. OpenSSL (libssl, libcrypto)
 - **Version:** 4.1.1, the release pinned in [`deploy/openssl-version.txt`](deploy/openssl-version.txt). `scripts/check-size.sh` fails the release build if the embedded `libcrypto` is another release.
-- **License:** Apache License 2.0
-- **Copyright:** (c) 1998-2026 The OpenSSL Project Authors; (c) 1995-1998 Eric A. Young, Tim J. Hudson
+- **License:** Apache License 2.0. One file built into `libcrypto` for arm64, `crypto/poly1305/asm/poly1305-armv9-sve2.pl`, states that license and also carries the BSD-style notice of the CRYPTOGAMS code it derives from; the notice is reproduced in [`deploy/third-party-notices/NOTICE-OpenSSL-CRYPTOGAMS.txt`](deploy/third-party-notices/NOTICE-OpenSSL-CRYPTOGAMS.txt).
+- **Copyright:** (c) 1998-2026 The OpenSSL Project Authors; (c) 1995-1998 Eric A. Young, Tim J. Hudson; (c) 2025 Iakov Polyak and (c) 2006 CRYPTOGAMS (the file named above)
 - **Project URL:** [https://www.openssl.org/](https://www.openssl.org/), sources at [https://github.com/openssl/openssl](https://github.com/openssl/openssl)
 - **Notice:** `libssl` and `libcrypto` are embedded in `Contents/Frameworks`, linked by both FreeTDS and the PostgreSQL client library (the build uses the copy FreeTDS links). The licence text is at [`deploy/third-party-notices/LICENSE-OpenSSL.txt`](deploy/third-party-notices/LICENSE-OpenSSL.txt), the `LICENSE.txt` of that release.
 
 ### 3. PostgreSQL client tools (libpq, psql, pg_restore)
 - **Version:** 19.0, the source release pinned with its SHA-256 digest in [`deploy/postgresql-version.txt`](deploy/postgresql-version.txt)
-- **License:** PostgreSQL License
-- **Copyright:** (c) 1996-2026 PostgreSQL Global Development Group; (c) 1994 The Regents of the University of California
+- **License:** PostgreSQL License. Four parts of the sources built into the three files carry a notice of their own, reproduced in [`deploy/third-party-notices/NOTICE-PostgreSQL.txt`](deploy/third-party-notices/NOTICE-PostgreSQL.txt): `src/port/snprintf.c` and the sort routine of `src/include/lib/sort_template.h` (BSD 3-Clause License), `src/port/inet_net_ntop.c` (ISC License), and the archive reader of `pg_restore` (`src/bin/pg_dump/pg_backup_archiver.c` and the files beside it, whose notice allows any use as long as it is kept).
+- **Copyright:** (c) 1996-2026 PostgreSQL Global Development Group; (c) 1994 The Regents of the University of California; in the parts named above, (c) 1983, 1995, 1996 Eric P. Allman and (c) 1988, 1993 The Regents of the University of California (`snprintf.c`), (c) 1992, 1993 The Regents of the University of California (the sort routine), (c) 2004 Internet Systems Consortium, Inc. and (c) 1996, 1999 Internet Software Consortium (`inet_net_ntop.c`), (c) 2000 Philip Warner (the archive reader)
 - **Project URL:** [https://www.postgresql.org/](https://www.postgresql.org/)
 - **Notice:** BerryDB ships `psql` and `pg_restore` in `Contents/Helpers` and `libpq` in `Contents/Frameworks`, to run SQL files and custom-format dumps without any PostgreSQL installation (the App Sandbox cannot run tools outside the app). The licence text is at [`deploy/third-party-notices/LICENSE-PostgreSQL.txt`](deploy/third-party-notices/LICENSE-PostgreSQL.txt), taken from the `COPYRIGHT` file of the source release.
 - **Build:** `scripts/build-pg-tools.sh` builds them, unmodified, from that source release. They are built **without GNU readline, ICU and GSSAPI/Kerberos** (and with LZ4 and Zstandard compression support): Homebrew's `psql` links readline (GPL-3.0), which cannot ship in this app, and `psql` only runs non-interactively here. `scripts/check-size.sh` fails the build if any bundled executable or library links `libreadline` or a Homebrew path.
@@ -45,8 +45,8 @@ BerryDB incorporates or links to open-source software packages under various lic
 
 ### 5. Zstandard (libzstd)
 - **Version:** 1.6.0, the release pinned in [`deploy/zstd-version.txt`](deploy/zstd-version.txt) and checked like the OpenSSL pin
-- **License:** BSD 3-Clause License. Zstandard is dual-licensed under BSD-3-Clause or GPL-2.0; BerryDB uses it under the BSD-3-Clause option.
-- **Copyright:** (c) Meta Platforms, Inc. and affiliates
+- **License:** BSD 3-Clause License. Zstandard is dual-licensed under BSD-3-Clause or GPL-2.0; BerryDB uses it under the BSD-3-Clause option. The library's dictionary builder contains a suffix array sorter under the MIT License (`lib/dictBuilder/divsufsort.c` and its header), whose notice is reproduced in [`deploy/third-party-notices/NOTICE-zstd.txt`](deploy/third-party-notices/NOTICE-zstd.txt).
+- **Copyright:** (c) Meta Platforms, Inc. and affiliates; (c) 2003-2008 Yuta Mori (the suffix array sorter)
 - **Project URL:** [https://github.com/meta/zstd](https://github.com/meta/zstd)
 - **Notice:** `libzstd` is embedded in `Contents/Frameworks` for `pg_restore`, so archives made with `pg_dump -Z zstd` can be restored. Licence text: [`deploy/third-party-notices/LICENSE-zstd.txt`](deploy/third-party-notices/LICENSE-zstd.txt), the `LICENSE` of that release.
 
