@@ -114,6 +114,7 @@ public final class BerryStore: Sendable {
         let writer = try Self.openWriter(path: path, configuration: configuration)
         self.writer = writer
         reader = writer
+        let isNew = try writer.writeWithoutTransaction { try !$0.tableExists("grdb_migrations") }
         try Self.retireSupersededMigrations(in: writer)
         let migrator = Self.migrator
         do {
@@ -121,6 +122,45 @@ public final class BerryStore: Sendable {
         } catch {
             throw Self.openError(afterFailedMigration: error, migrator: migrator, in: writer)
         }
+        Self.eraseMaskedPasswords(in: writer, isNew: isNew)
+    }
+
+    /// Rewrites the store file once after `v40-mask-history-passwords`, so
+    /// that the file and its WAL keep no copy of a password the migration
+    /// masked, or of one in a row deleted earlier: SQLite leaves the old
+    /// content in free pages and in the WAL
+    /// (https://www.sqlite.org/pragma.html#pragma_secure_delete). `VACUUM`
+    /// cannot run inside a transaction
+    /// (https://www.sqlite.org/lang_vacuum.html), so the migration cannot do
+    /// it and leaves a row in `store_maintenance` instead. The row goes only
+    /// once both steps worked. A failure, such as a full disk or the MCP
+    /// helper reading the WAL past the busy timeout, never fails the open:
+    /// the store is usable, and the next open tries again.
+    ///
+    /// `VACUUM` may renumber the rows of a table without an `INTEGER PRIMARY
+    /// KEY`, and sqlite-vec finds a vector chunk by such a number. SQLite
+    /// keeps the numbers of a table that has an index, as each chunk table
+    /// has for its `rowid PRIMARY KEY` column (`xferOptimization` in
+    /// https://sqlite.org/src/file/src/insert.c); a test reads the vectors
+    /// back after the rewrite.
+    private static func eraseMaskedPasswords(in writer: any DatabaseWriter, isNew: Bool) {
+        let task = "erase-masked-passwords"
+        do {
+            try writer.writeWithoutTransaction { db in
+                guard try Bool.fetchOne(
+                    db, sql: "SELECT EXISTS (SELECT 1 FROM store_maintenance WHERE task = ?)", arguments: [task]
+                ) == true else { return }
+                // A file created by this open never held a password.
+                if !isNew {
+                    try db.execute(sql: "VACUUM")
+                    // The first column is 1 when a reader kept the
+                    // checkpoint from finishing
+                    // (https://www.sqlite.org/pragma.html#pragma_wal_checkpoint).
+                    guard try Int.fetchOne(db, sql: "PRAGMA wal_checkpoint(TRUNCATE)") == 0 else { return }
+                }
+                try db.execute(sql: "DELETE FROM store_maintenance WHERE task = ?", arguments: [task])
+            }
+        } catch {}
     }
 
     /// A pool for a store file, which puts the file in WAL mode and reads
@@ -1105,6 +1145,17 @@ public final class BerryStore: Sendable {
             try db.alter(table: "connection_profile") { t in
                 t.add(column: "sshJumpHosts", .text).notNull().defaults(to: "[]")
             }
+        }
+        migrator.registerMigration("v40-mask-history-passwords") { db in
+            // Creating or changing a user recorded the new password in the
+            // clear, in the statement and in a syntax error quoting it.
+            try HistoryPasswordMigration.maskPasswords(db)
+            // Work an open store still has to do outside any transaction;
+            // `eraseMaskedPasswords(in:isNew:)` does this one.
+            try db.create(table: "store_maintenance") { t in
+                t.primaryKey("task", .text)
+            }
+            try db.execute(sql: "INSERT INTO store_maintenance (task) VALUES ('erase-masked-passwords')")
         }
         return migrator
     }
