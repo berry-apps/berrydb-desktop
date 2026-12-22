@@ -75,19 +75,19 @@ public enum DataSourceChangeSet: Sendable {
     /// Shell-script-driven: `deleteOne`/`deleteMany` target by an arbitrary
     /// filter rather than a known id.
     case deleteByFilter(collection: String, filter: BerryDocument, multi: Bool)
-    /// `drop()` — removes the entire collection. Always requires typed
- /// confirmation (Group C) since there is no filter
-    /// concept to scope the blast radius the way deleteMany has one.
+    /// `drop()`, which removes the whole collection. On production its
+    /// confirmation asks for the collection's name.
     case dropCollection(collection: String)
-    /// `createIndex(keys, options)` — non-destructive, always `.safe`.
+    /// `createIndex(keys, options)`. A schema change: confirmed on
+    /// production only.
     case createIndex(collection: String, keys: BerryDocument, options: BerryDocument?)
-    /// `dropIndex(indexName)` — reversible (the index can be recreated), so
-    /// a plain (non-typed) confirm is proportionate.
+    /// `dropIndex(indexName)`. Classified as a drop, like SQL's DROP INDEX,
+    /// so production asks for the index name.
     case dropIndex(collection: String, indexName: String)
-    /// `renameCollection(newName)` — always passes `dropTarget: false` at
-    /// the driver layer, so a name collision fails loudly rather than
-    /// silently destroying the pre-existing target; that's what keeps this
-    /// classifiable as `.safe`.
+    /// `renameCollection(newName)`. The driver always passes
+    /// `dropTarget: false`, so a name collision fails instead of destroying
+    /// the collection already there; that is why this is a schema change
+    /// and not a drop.
     case renameCollection(collection: String, newName: String)
 
     /// Target collection name for this change set.

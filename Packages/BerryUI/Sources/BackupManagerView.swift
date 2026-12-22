@@ -39,7 +39,9 @@ struct BackupManagerView: View {
                         Text(progress.label.map { L("Restoring \($0)…") } ?? L("Restoring…"))
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     } else if let status {
-                        Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        // Room for a restore's two headline lines and its first
+                        // failures; the tooltip has the rest.
+                        Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(6).help(status)
                     }
                     Spacer()
                 }
@@ -174,7 +176,7 @@ struct BackupManagerView: View {
                     status = L("Ran \(result.executed) statement(s), \(result.failures.count) failed.")
                 } else if let ds = viewModel.dataSourceSession, file.isBundle {
                     let result = try await DataSourceBackupService.restore(session: ds, from: file.url, progress: onProgress)
-                    status = L("Restored \(result.documents) document(s) across \(result.collections) collection(s).")
+                    status = DataSourceBackupService.summary(of: result)
                 } else {
                     status = L("This backup doesn't match the current connection type.")
                 }

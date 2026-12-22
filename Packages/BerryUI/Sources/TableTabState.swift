@@ -85,7 +85,7 @@ public final class TableTabState: @preconcurrency Identifiable {
                 self.pkColumns = detail.columns.filter(\.isPrimaryKey).map(\.name)
                 self.foreignKeys = detail.foreignKeys
                 self.detail = detail
-                self.changeSet = ChangeSet(table: ref, pkColumns: self.pkColumns)
+                self.changeSet = ChangeSet(table: ref, columns: detail.columns)
                 self.detailLoaded = true
             } else {
                 self.detailLoaded = true   // stays read-only (pkColumns empty)

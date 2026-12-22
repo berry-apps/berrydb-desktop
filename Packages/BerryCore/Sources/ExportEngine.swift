@@ -24,16 +24,40 @@ public enum ExportFormat: Sendable {
 public enum ExportEngine {
     /// Export a live stream (no auto-LIMIT — the caller builds the stream).
     /// Returns the number of exported rows.
+    ///
+    /// The file is created with the first bytes to write, so a query the
+    /// server refuses leaves an existing file at `url` as it was. An export
+    /// that fails or is cancelled after that removes the file: half a CSV
+    /// looks like a complete one. `onProgress` gets the rows written so far,
+    /// once per batch.
     @discardableResult
     public static func export(
         stream: AsyncThrowingStream<ResultEvent, Error>,
         to url: URL,
-        format: ExportFormat
+        format: ExportFormat,
+        onProgress: (@Sendable (Int) -> Void)? = nil
     ) async throws -> Int {
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: url)
-        defer { try? handle.close() }
-        return try await export(stream: stream, to: handle, format: format)
+        var file: FileHandle?
+        func openFile() throws -> FileHandle {
+            if let file { return file }
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: url)
+            file = handle
+            return handle
+        }
+        do {
+            let rowCount = try await encode(
+                stream, format: format, onProgress: onProgress,
+                write: { try openFile().write(contentsOf: $0) },
+                startOver: { try file?.truncate(atOffset: 0) }
+            )
+            // A result with nothing to write is still an exported file.
+            try openFile().close()
+            return rowCount
+        } catch {
+            if let file { discardUnfinishedFile(file, at: url) }
+            throw error
+        }
     }
 
     /// Append one exported stream to an already-open handle — lets a caller
@@ -45,43 +69,75 @@ public enum ExportEngine {
         to handle: FileHandle,
         format: ExportFormat
     ) async throws -> Int {
+        let start = try handle.offset()
+        return try await encode(
+            stream, format: format, onProgress: nil,
+            write: { try handle.write(contentsOf: $0) },
+            startOver: { try handle.truncate(atOffset: start) }
+        )
+    }
+
+    /// Encodes every batch as it arrives and hands it to `write`.
+    ///
+    /// One statement can return several result sets of different shapes, for
+    /// example a SQL Server batch. The output then starts over with each
+    /// one, as the grid does (`ResultBuffer.consume`), because rows of one
+    /// shape under the header of another are wrong data. Some drivers repeat
+    /// the same columns before each batch, which changes nothing.
+    private static func encode(
+        _ stream: AsyncThrowingStream<ResultEvent, Error>,
+        format: ExportFormat,
+        onProgress: (@Sendable (Int) -> Void)?,
+        write: (Data) throws -> Void,
+        startOver: () throws -> Void
+    ) async throws -> Int {
         var encoder = makeEncoder(format)
         var rowCount = 0
-        var began = false
+        var shape: [ColumnMeta]?
+
+        func begin(_ columns: [ColumnMeta]) throws {
+            shape = columns
+            if let head = encoder.begin(columns: columns) { try write(head) }
+        }
 
         for try await event in stream {
             switch event {
             case .columns(let columns):
-                if !began {
-                    began = true
-                    if let head = encoder.begin(columns: columns) {
-                        try handle.write(contentsOf: head)
-                    }
+                if let shape {
+                    guard shape != columns else { continue }
+                    try startOver()
+                    encoder = makeEncoder(format)
+                    rowCount = 0
                 }
+                try begin(columns)
             case .rows(let batch):
-                if !began {
-                    began = true
-                    if let head = encoder.begin(columns: []) {
-                        try handle.write(contentsOf: head)
-                    }
-                }
+                if shape == nil { try begin([]) }
                 var chunk = Data()
                 for row in batch {
                     chunk.append(encoder.encode(row: row))
                     rowCount += 1
                 }
-                try handle.write(contentsOf: chunk)
+                try write(chunk)
+                onProgress?(rowCount)
             case .complete:
                 break
             }
         }
-        if !began, let head = encoder.begin(columns: []) {
-            try handle.write(contentsOf: head)
-        }
-        if let tail = encoder.end() {
-            try handle.write(contentsOf: tail)
-        }
+        // The loop also ends, without an error, when this task is cancelled:
+        // `AsyncThrowingStream` returns nil to a cancelled consumer.
+        try Task.checkCancellation()
+        if shape == nil { try begin([]) }
+        if let tail = encoder.end() { try write(tail) }
         return rowCount
+    }
+
+    /// Empties the file before removing it. The sandbox grants access to the
+    /// file the user picked, not to its folder, so a refused removal still
+    /// leaves no rows behind.
+    private static func discardUnfinishedFile(_ file: FileHandle, at url: URL) {
+        try? file.truncate(atOffset: 0)
+        try? file.close()
+        try? FileManager.default.removeItem(at: url)
     }
 
     /// Export rows already in RAM (a grid's ResultBuffer content).

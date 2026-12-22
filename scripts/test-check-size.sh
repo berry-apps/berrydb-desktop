@@ -16,6 +16,8 @@ set -eu
 
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/check-size.sh"
 LINKAGE="$(cd "$(dirname "$0")" && pwd)/check-bundle-linkage.sh"
+NOTICES="$(cd "$(dirname "$0")" && pwd)/check-bundle-notices.sh"
+MAKE_APP="$(cd "$(dirname "$0")" && pwd)/make_app.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FAILURES=0
@@ -137,7 +139,20 @@ build_template() {
             -Wl,-rpath,@executable_path/../Frameworks
     done
     : > "$app/Resources/LGPL-2.1.txt"
-    : > "$app/Resources/NOTICE-FreeTDS.txt"
+    # The notices and licence texts of a repository, and the FreeTDS notice
+    # as make_app.sh leaves it in Contents/Resources: the committed text
+    # followed by the version of the embedded library.
+    mkdir -p "$root/deploy/third-party-notices" "$root/Packages/BerryStore/Sources/CSQLiteVec"
+    echo "Third-party notices of the fixture." > "$root/THIRD-PARTY-NOTICES.md"
+    echo "LGPL text of the fixture." > "$root/deploy/third-party-notices/LGPL-2.1.txt"
+    echo "FreeTDS notice of the fixture." > "$root/deploy/third-party-notices/NOTICE-FreeTDS.txt"
+    echo "Package notices of the fixture." > "$root/deploy/third-party-notices/NOTICE-SwiftPackages.txt"
+    echo "sqlite-vec licence of the fixture." > "$root/Packages/BerryStore/Sources/CSQLiteVec/LICENSE"
+    {
+        cat "$root/deploy/third-party-notices/NOTICE-FreeTDS.txt"
+        echo "VERSION SHIPPED WITH THIS BUILD: FreeTDS 1.6.5"
+    } > "$app/Resources/NOTICE-FreeTDS.txt"
+    (cd "$root" && APP=dist/BerryDB.app EMBEDDED_FREETDS=1 sh -eu "$TMP/notices-block.sh")
 }
 
 # The template plus Sparkle.framework, linked by the main binary: the
@@ -150,6 +165,25 @@ build_sparkle_template() {
     build_exe "$app/MacOS/BerryDB" "$app/Frameworks/libsybdb.5.dylib" "$app/Frameworks/$SPARKLE_BIN" \
         -Wl,-rpath,@loader_path/../Frameworks $SWIFT_RPATHS
 }
+
+# The lines of the real make_app.sh that copy the notices into the bundle,
+# from the line that names the folder to the `fi` closing the FreeTDS case.
+# make_app.sh itself needs built binaries and the PostgreSQL tools, so the
+# block is cut out and run on the fixture, as test-make-app-sparkle-keys.sh
+# does for the Sparkle keys. Every fixture bundle is therefore laid out by
+# the code that lays out a release, and the gate is tested on that layout.
+awk '
+    /^ACKNOWLEDGEMENTS=/ { inside = 1 }
+    inside { print }
+    inside && /^fi$/ { exit }
+' "$MAKE_APP" > "$TMP/notices-block.sh"
+if grep -q '^ACKNOWLEDGEMENTS=' "$TMP/notices-block.sh" && grep -q '^fi$' "$TMP/notices-block.sh"; then
+    pass "the block that copies the notices is found in make_app.sh"
+else
+    fail "the block that copies the notices is found in make_app.sh" "got: $(cat "$TMP/notices-block.sh")"
+    echo "1 test(s) failed."
+    exit 1
+fi
 
 build_template "$TMP/template"
 build_sparkle_template "$TMP/sparkle-template"
@@ -874,6 +908,111 @@ case "$CODE:$OUT" in
     "2:"*usage:*) pass "an unknown flag is refused" ;;
     *) fail "an unknown flag is refused" "exit=$CODE out: $OUT" ;;
 esac
+
+# --- Third-party notices in the bundle (scripts/check-bundle-notices.sh) ---
+ACK=dist/BerryDB.app/Contents/Resources/Acknowledgements
+
+ROOT="$(make_repo)"
+rm "$ROOT/$ACK/THIRD-PARTY-NOTICES.md"
+run_check "$ROOT"
+expect_gate "fails when the bundle has no third-party notices" \
+    "missing: Contents/Resources/Acknowledgements/THIRD-PARTY-NOTICES.md"
+
+ROOT="$(make_repo)"
+: > "$ROOT/$ACK/THIRD-PARTY-NOTICES.md"
+run_check "$ROOT"
+expect_gate "fails when the bundled notices are empty" \
+    "Contents/Resources/Acknowledgements/THIRD-PARTY-NOTICES.md differs from THIRD-PARTY-NOTICES.md"
+
+ROOT="$(make_repo)"
+echo "A component added after the bundle was packaged." >> "$ROOT/THIRD-PARTY-NOTICES.md"
+run_check "$ROOT"
+expect_gate "fails when the bundled notices are not the repository's" \
+    "Contents/Resources/Acknowledgements/THIRD-PARTY-NOTICES.md differs from THIRD-PARTY-NOTICES.md"
+
+ROOT="$(make_repo)"
+rm "$ROOT/$ACK/licenses/NOTICE-SwiftPackages.txt"
+run_check "$ROOT"
+expect_gate "fails when a licence text is not in the bundle" \
+    "missing: Contents/Resources/Acknowledgements/licenses/NOTICE-SwiftPackages.txt"
+
+ROOT="$(make_repo)"
+echo "Another licence." > "$ROOT/$ACK/licenses/LGPL-2.1.txt"
+run_check "$ROOT"
+expect_gate "fails when a bundled licence text is not the repository's" \
+    "Contents/Resources/Acknowledgements/licenses/LGPL-2.1.txt differs from deploy/third-party-notices/LGPL-2.1.txt"
+
+ROOT="$(make_repo)"
+rm "$ROOT/$ACK/licenses/LICENSE-sqlite-vec.txt"
+run_check "$ROOT"
+expect_gate "fails when the sqlite-vec licence is not in the bundle" \
+    "missing: Contents/Resources/Acknowledgements/licenses/LICENSE-sqlite-vec.txt"
+
+# The FreeTDS notice beside the other licence texts has to carry the source
+# offer for the embedded version, as the copy in Contents/Resources does.
+ROOT="$(make_repo)"
+cp "$ROOT/deploy/third-party-notices/NOTICE-FreeTDS.txt" "$ROOT/$ACK/licenses/NOTICE-FreeTDS.txt"
+run_check "$ROOT"
+expect_gate "fails when the FreeTDS notice among the licence texts lacks the embedded version" \
+    "Contents/Resources/Acknowledgements/licenses/NOTICE-FreeTDS.txt differs from Contents/Resources/NOTICE-FreeTDS.txt"
+
+ROOT="$(make_repo)"
+echo "Another notice." > "$ROOT/dist/BerryDB.app/Contents/Resources/NOTICE-FreeTDS.txt"
+cp "$ROOT/dist/BerryDB.app/Contents/Resources/NOTICE-FreeTDS.txt" "$ROOT/$ACK/licenses/NOTICE-FreeTDS.txt"
+run_check "$ROOT"
+expect_gate "fails when the bundled FreeTDS notice does not start with the repository's" \
+    "Contents/Resources/Acknowledgements/licenses/NOTICE-FreeTDS.txt does not start with deploy/third-party-notices/NOTICE-FreeTDS.txt"
+
+# A bundle without FreeTDS has no notice in Contents/Resources to compare
+# with; the copy among the licence texts is then the committed text.
+ROOT="$(make_repo)"
+rm -rf "$ROOT/$ACK" "$ROOT/dist/BerryDB.app/Contents/Resources/NOTICE-FreeTDS.txt"
+(cd "$ROOT" && APP=dist/BerryDB.app EMBEDDED_FREETDS=0 sh -eu "$TMP/notices-block.sh")
+set +e
+OUT="$(cd "$ROOT" && sh "$NOTICES" dist/BerryDB.app 2>&1)"
+CODE=$?
+set -e
+[ "$CODE" -eq 0 ] \
+    && pass "check-bundle-notices.sh passes a bundle packaged without FreeTDS" \
+    || fail "check-bundle-notices.sh passes a bundle packaged without FreeTDS" "exit=$CODE out: $OUT"
+
+ROOT="$(make_sparkle_repo)"
+set +e
+OUT="$(cd "$ROOT" && sh "$NOTICES" dist/BerryDB.app 2>&1)"
+CODE=$?
+set -e
+[ "$CODE" -eq 0 ] \
+    && pass "check-bundle-notices.sh passes the Developer ID bundle on its own" \
+    || fail "check-bundle-notices.sh passes the Developer ID bundle on its own" "exit=$CODE out: $OUT"
+
+ROOT="$(make_repo)"
+rm "$ROOT/THIRD-PARTY-NOTICES.md"
+set +e
+OUT="$(cd "$ROOT" && sh "$NOTICES" dist/BerryDB.app 2>&1)"
+CODE=$?
+set -e
+case "$CODE:$OUT" in
+    "1:"*"THIRD-PARTY-NOTICES.md is not in the current directory"*) pass "check-bundle-notices.sh fails outside a repository root" ;;
+    *) fail "check-bundle-notices.sh fails outside a repository root" "exit=$CODE out: $OUT" ;;
+esac
+
+# The block run on the real repository, into a throwaway bundle: every
+# committed licence text is copied, and the gate accepts the result.
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+mkdir -p "$TMP/real/BerryDB.app/Contents/Resources"
+(cd "$REPO" && APP="$TMP/real/BerryDB.app" EMBEDDED_FREETDS=0 sh -eu "$TMP/notices-block.sh")
+set +e
+OUT="$(cd "$REPO" && sh "$NOTICES" "$TMP/real/BerryDB.app" 2>&1)"
+CODE=$?
+set -e
+[ "$CODE" -eq 0 ] \
+    && pass "the notices make_app.sh copies from this repository pass the gate" \
+    || fail "the notices make_app.sh copies from this repository pass the gate" "exit=$CODE out: $OUT"
+for name in THIRD-PARTY-NOTICES.md licenses/NOTICE-Mermaid.txt licenses/NOTICE-SwiftPackages.txt licenses/LICENSE-sqlite-vec.txt; do
+    [ -s "$TMP/real/BerryDB.app/Contents/Resources/Acknowledgements/$name" ] \
+        && pass "the bundle of this repository holds Acknowledgements/$name" \
+        || fail "the bundle of this repository holds Acknowledgements/$name" "$(ls -R "$TMP/real")"
+done
 
 echo
 if [ "$FAILURES" -eq 0 ]; then

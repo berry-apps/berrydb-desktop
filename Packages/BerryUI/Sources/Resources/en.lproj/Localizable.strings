@@ -178,6 +178,11 @@
 "was" = "was";
 "faster" = "faster";
 "slower" = "slower";
+"Not saved: %@" = "Not saved: %@";
+"Not saved: this license does not include Intelligence." = "Not saved: this license does not include Intelligence.";
+"Not saved: Replay needs a saved connection." = "Not saved: Replay needs a saved connection.";
+"Not saved: BerryDB could not open its data store." = "Not saved: BerryDB could not open its data store.";
+"Not saved: this result was not run in this tab." = "Not saved: this result was not run in this tab.";
 "Format:" = "Format:";
 "Encoding:" = "Encoding:";
 "Include header row" = "Include header row";
@@ -277,6 +282,24 @@
 "Include CREATE TABLE" = "Include CREATE TABLE";
 "Schema not available" = "Schema not available";
 
+/* Export dialog */
+"Export Rows" = "Export Rows";
+"Rows to export:" = "Rows to export:";
+"Whole table" = "Whole table";
+"Every row that matches the filter" = "Every row that matches the filter";
+"Every row (runs the query again)" = "Every row (runs the query again)";
+"%lld rows shown" = "%lld rows shown";
+"%lld loaded rows" = "%lld loaded rows";
+"%lld rows written" = "%lld rows written";
+"Export cancelled. No unfinished file was kept." = "Export cancelled. No unfinished file was kept.";
+"This tab has no open connection, so only the rows shown can be exported." = "This tab has no open connection, so only the rows shown can be exported.";
+"The filter may do more than read, so it is not run again. Only the rows shown can be exported." = "The filter may do more than read, so it is not run again. Only the rows shown can be exported.";
+"This statement is not proven to only read, so it is not run again. Only the loaded rows can be exported." = "This statement is not proven to only read, so it is not run again. Only the loaded rows can be exported.";
+"This result did not come from the current connection, so only the loaded rows can be exported." = "This result did not come from the current connection, so only the loaded rows can be exported.";
+"Read the whole table on production?" = "Read the whole table on production?";
+"This export reads every item the query covers on “%@” and uses its read capacity, which DynamoDB bills. On a table with provisioned capacity it can also slow down your application." = "This export reads every item the query covers on “%@” and uses its read capacity, which DynamoDB bills. On a table with provisioned capacity it can also slow down your application.";
+"Read and Export" = "Read and Export";
+
 /* License & commercialization (M5) */
 "License" = "License";
 "BerryDB License" = "BerryDB License";
@@ -352,6 +375,9 @@
 "Import with %@" = "Import with %@";
 "[%lld more lines not shown]" = "[%lld more lines not shown]";
 "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client." = "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client.";
+"%@ was not started: the connection's password, user name or host contains a line break or a null character, which the file it reads the password from cannot hold." = "%@ was not started: the connection's password, user name or host contains a line break or a null character, which the file it reads the password from cannot hold.";
+"%@ was not started: the connection's password is too long for the file it reads the password from." = "%@ was not started: the connection's password is too long for the file it reads the password from.";
+"The command-line client was not started: the folder for password files in the temporary directory does not belong to this user alone." = "The command-line client was not started: the folder for password files in the temporary directory does not belong to this user alone.";
 
 /* Process list */
 "Processes" = "Processes";
@@ -450,6 +476,8 @@
 "Listing skills" = "Listing skills";
 "Loading skill" = "Loading skill";
 "Reading artifact" = "Reading artifact";
+"Open %@" = "Open %@";
+"Created by a newer version" = "Created by a newer version";
 "Your balance is running low — add more credit soon." = "Your balance is running low — add more credit soon.";
 "Your balance is running low — add more credit to keep using AI." = "Your balance is running low — add more credit to keep using AI.";
 "UPDATE without a WHERE clause" = "UPDATE without a WHERE clause";
@@ -653,10 +681,6 @@
 "Invalid JSON" = "Invalid JSON";
 "Pick a collection from the sidebar" = "Pick a collection from the sidebar";
 "Collections (%lld)" = "Collections (%lld)";
-"This updates every document in the collection — there is no filter." = "This updates every document in the collection — there is no filter.";
-"This deletes every document/point in the collection — there is no filter." = "This deletes every document/point in the collection — there is no filter.";
-"This permanently removes the collection and all its documents." = "This permanently removes the collection and all its documents.";
-"This drops an index — queries relying on it may slow down until it's recreated." = "This drops an index — queries relying on it may slow down until it's recreated.";
 "%lld items" = "%lld items";
 "Cancelled — kept %lld received items" = "Cancelled — kept %lld received items";
 "JSON filter, e.g. { \"active\": true }" = "JSON filter, e.g. { \"active\": true }";
@@ -728,6 +752,10 @@
 "Recreates each collection and re-inserts its documents. Existing data may be duplicated or overwritten." = "Recreates each collection and re-inserts its documents. Existing data may be duplicated or overwritten.";
 "Choose Backup Folder…" = "Choose Backup Folder…";
 "Restored %lld document(s) across %lld collection(s)." = "Restored %lld document(s) across %lld collection(s).";
+"Not confirmed. Nothing was changed." = "Not confirmed. Nothing was changed.";
+"%lld document(s) could not be restored." = "%lld document(s) could not be restored.";
+"%@, line %lld: %@" = "%1$@, line %2$lld: %3$@";
+"not a JSON document" = "not a JSON document";
 
 // Backup/Restore tabs + object selection (feature/04)
 "Backup" = "Backup";

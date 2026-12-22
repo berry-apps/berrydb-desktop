@@ -3,6 +3,7 @@ import BerryDriverKit
 import BerryDriverPostgres
 import BerryDriverMySQL
 import BerryDriverSQLite
+import BerryDriverSQLServer
 import BerryDriverTestKit
 import Foundation
 import Testing
@@ -80,6 +81,35 @@ struct ChangeSetTests {
         #expect(changeSet.statements(dialect: dialect) == [
             #"DELETE FROM "users" WHERE "id" IS NULL"#
         ])
+    }
+
+    /// The key's literal follows the type the catalog names, not the one a
+    /// query result reports: SQL Server's driver reports `nvarchar` and
+    /// `varchar` alike. A key whose type nobody read takes the form that is
+    /// right for every type. A written value never does: a collation there
+    /// adds nothing, and `N'...'` keeps every character the column can hold.
+    @Test func sqlServerUsesCatalogTypeNotResultSetType() {
+        let types = ["name": "nvarchar", "code": "varchar"]
+        var changeSet = ChangeSet(table: table, pkColumns: ["name", "code", "alias"], catalogTypes: types)
+        let pk: ChangeSet.RowKey = ["name": .text("Ấn"), "code": .text("ß"), "alias": .text("é")]
+        changeSet.stageUpdate(pk: pk, column: "code", value: .text("ß2"))
+        changeSet.stageInsert(values: ["code": .text("ß3")])
+        changeSet.stageDelete(pk: ["code": .text("ss"), "name": .null, "alias": .int(1)])
+        let exact = "COLLATE Latin1_General_100_BIN2"
+        #expect(changeSet.statements(dialect: SQLServerDriver.dialect) == [
+            "UPDATE [users] SET [code] = N'ß2' WHERE [alias] = N'é' \(exact) AND [code] = N'ß' \(exact) AND [name] = N'Ấn'",
+            "INSERT INTO [users] ([code]) VALUES (N'ß3')",
+            "DELETE FROM [users] WHERE [alias] = 1 AND [code] = 'ss' AND [name] IS NULL",
+        ])
+    }
+
+    @Test func columnsOfTheCatalogGiveTheKeyAndTheTypes() {
+        let changeSet = ChangeSet(table: table, columns: [
+            ColumnInfo(name: "id", declaredType: "varchar", isNullable: false, defaultValue: nil, isPrimaryKey: true),
+            ColumnInfo(name: "note", declaredType: "nvarchar", isNullable: true, defaultValue: nil, isPrimaryKey: false),
+        ])
+        #expect(changeSet.pkColumns == ["id"])
+        #expect(changeSet.catalogTypes == ["id": "varchar", "note": "nvarchar"])
     }
 
     // MARK: - Integration: apply against a real SQLite database

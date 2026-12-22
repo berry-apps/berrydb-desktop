@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDriverKit
 import BerryDriverRedis
 import BerryDriverSQLite
@@ -184,13 +185,53 @@ struct WorkspaceKeyValueTests {
         let value = try await vm.getKeyValue(key)
         #expect(value == .string("hello"))
 
-        let deleteError = await vm.writeKeyValue(.delete(key: key))
+        let deleteError = await vm.writeKeyValue(.delete(key: key), presenter: nil)
         #expect(deleteError == nil)
         let afterDelete = try await vm.getKeyValue(key)
         #expect(afterDelete == .none)
 
         vm.disconnect()
         #expect(vm.keyValueSession == nil)
+    }
+
+    /// On a profile labelled production a write is confirmed first, and
+    /// deleting a key asks for the key: a declined confirmation leaves the
+    /// server as it was.
+    @Test func writesOnAProductionProfileAskFirst() async throws {
+        guard #available(macOS 15, *) else { return }
+        KeyValueRegistry.register(RedisDriver.self)
+
+        let vm = try WorkspaceViewModel(storePath: tempStorePath())
+        let profile = ConnectionProfile(
+            driverID: "redis", name: "test-redis-production", envColor: "production",
+            host: server.host, port: server.port,
+            tlsMode: TLSMode.disable.rawValue
+        )
+        await vm.connectKeyValue(profile: profile)
+        #expect(vm.errorMessage == nil)
+        let session = try #require(vm.keyValueSession)
+        #expect(session.isProduction)
+
+        let key = "berry_ui_gate_\(UUID().uuidString.prefix(8))"
+        let set = KeyValueChangeSet.set(key: key, value: "hello", ttl: nil)
+
+        let declinedSet = GateTestPrompter(.decline)
+        #expect(await vm.writeKeyValue(set, presenter: declinedSet) != nil)
+        #expect(declinedSet.levels == [.confirm(.writeOnProduction)])
+        #expect(try await vm.getKeyValue(key) == KeyValueValue.none)
+
+        #expect(await vm.writeKeyValue(set, presenter: GateTestPrompter(.approve)) == nil)
+        #expect(try await vm.getKeyValue(key) == .string("hello"))
+
+        let declinedDelete = GateTestPrompter(.decline)
+        #expect(await vm.writeKeyValue(.delete(key: key), presenter: declinedDelete) != nil)
+        #expect(declinedDelete.levels == [.typedConfirm(objectName: key, reason: .dropOnProduction)])
+        #expect(try await vm.getKeyValue(key) == .string("hello"))
+
+        #expect(await vm.writeKeyValue(.delete(key: key), presenter: GateTestPrompter(.approve)) == nil)
+        #expect(try await vm.getKeyValue(key) == KeyValueValue.none)
+
+        vm.disconnect()
     }
 
     /// `KeyValueSession.database` must reflect the DB actually selected at
@@ -229,7 +270,7 @@ struct WorkspaceKeyValueTests {
         let backOnOriginalDB = try await vm.scanKeys(pattern: "\(key)*", cursor: nil)
         #expect(backOnOriginalDB.entries.contains(where: { $0.key == key }))
 
-        let deleteError = await vm.writeKeyValue(.delete(key: key))
+        let deleteError = await vm.writeKeyValue(.delete(key: key), presenter: nil)
         #expect(deleteError == nil)
         vm.disconnect()
     }

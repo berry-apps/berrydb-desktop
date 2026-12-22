@@ -122,11 +122,12 @@ struct CellTarget: Identifiable {
     }
 }
 
-/// Shared export flow: save panel → streaming ExportEngine over
-/// the buffer's rows; format follows the chosen file extension.
+/// The save panels of the grid exports. Each returns where to write and in
+/// which format, or nil when the user cancels; `ExportRun` does the writing.
 @MainActor
 enum ExportPanel {
-    static func present(buffer: ResultBuffer) async -> String? {
+    /// CSV, TSV or JSON. The file extension follows the chosen format.
+    static func chooseDestination() -> ExportDestination? {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "export.csv"
         panel.allowsOtherFileTypes = true
@@ -186,47 +187,25 @@ enum ExportPanel {
         case 2: .jsonArray
         default: .ndjson
         }
-        do {
-            let count = try await ExportEngine.export(
-                columns: buffer.columns,
-                rows: buffer.rows,
-                to: url,
-                format: format
-            )
-            return String(localized: "Exported \(count) rows", bundle: berryModuleBundle)
-        } catch {
-            return error.localizedDescription
-        }
+        return ExportDestination(url: url, format: format)
     }
 
  /// SQL export: INSERT statements with a chosen batch size and an
     /// optional CREATE TABLE header, saved via a `.sql` panel.
-    static func presentSQL(
-        buffer: ResultBuffer,
+    static func chooseSQLDestination(
         table: TableRef,
         dialect: any SQLDialect,
         batchSize: Int,
         ddlHeader: String?
-    ) async -> String? {
+    ) -> ExportDestination? {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "sql")].compactMap(\.self)
         // The table name comes from the server; the suggestion carries no
         // separator, whatever the panel would make of one.
         panel.nameFieldStringValue = "\(safeFileComponent(table.name)).sql"
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
-        do {
-            let count = try await ExportEngine.export(
-                columns: buffer.columns,
-                rows: buffer.rows,
-                to: url,
-                format: .sqlInsert(
-                    table: table, dialect: dialect,
-                    batchSize: batchSize, ddlHeader: ddlHeader
-                )
-            )
-            return String(localized: "Exported \(count) rows", bundle: berryModuleBundle)
-        } catch {
-            return error.localizedDescription
-        }
+        return ExportDestination(url: url, format: .sqlInsert(
+            table: table, dialect: dialect, batchSize: batchSize, ddlHeader: ddlHeader
+        ))
     }
 }

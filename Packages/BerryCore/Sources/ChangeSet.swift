@@ -19,11 +19,26 @@ public struct ChangeSet: Sendable {
 
     public let table: TableRef
     public let pkColumns: [String]
+    /// Column types as the catalog names them, by column name. The columns of
+    /// a query result do not say enough: SQL Server's driver reports both
+    /// `nvarchar` and `varchar` as `varchar`. A column that is missing here
+    /// has an unknown type, which a dialect must take as such.
+    public let catalogTypes: [String: String]
     public private(set) var changes: [Change] = []
 
-    public init(table: TableRef, pkColumns: [String]) {
+    public init(table: TableRef, pkColumns: [String], catalogTypes: [String: String] = [:]) {
         self.table = table
         self.pkColumns = pkColumns
+        self.catalogTypes = catalogTypes
+    }
+
+    /// Edits of `table`, keyed by the primary key `columns` declare.
+    public init(table: TableRef, columns: [ColumnInfo]) {
+        self.init(
+            table: table,
+            pkColumns: columns.filter(\.isPrimaryKey).map(\.name),
+            catalogTypes: Dictionary(columns.map { ($0.name, $0.declaredType) }, uniquingKeysWith: { first, _ in first })
+        )
     }
 
     /// Editing requires a primary key — otherwise a WHERE clause could match
@@ -102,7 +117,8 @@ public struct ChangeSet: Sendable {
             if case .null = value {
                 return "\(dialect.quoteIdentifier(column)) IS NULL"
             }
-            return "\(dialect.quoteIdentifier(column)) = \(dialect.literal(value))"
+            let literal = dialect.literal(value, catalogType: catalogTypes[column])
+            return "\(dialect.quoteIdentifier(column)) = \(literal)"
         }
         .joined(separator: " AND ")
     }

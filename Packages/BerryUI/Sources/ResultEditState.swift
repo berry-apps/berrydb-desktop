@@ -103,7 +103,7 @@ final class ResultEditState {
         }
         // Always allow inserts into a known table; enable full editing only when
         // the PK is present in the result (needed to target UPDATE/DELETE).
-        changeSet = ChangeSet(table: ref, pkColumns: pk)
+        changeSet = ChangeSet(table: ref, columns: detail.columns)
         if pk.isEmpty {
             readOnlyReason = "Add-only: \(object.name) has no primary key (can't edit existing rows)"
         } else if !pkPresent {
