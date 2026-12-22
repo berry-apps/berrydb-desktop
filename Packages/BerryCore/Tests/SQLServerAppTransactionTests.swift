@@ -261,14 +261,16 @@ struct SQLServerAppTransactionTests {
     @Test func productionCSVImportJoinsTheTransaction() async throws {
         let fixture = try await fixture()
         let table = fixture.table
+        // The connection creates `name` as a column that takes no NULL.
+        let columns = ["id", "name"]
         var thrown: (any Error)?
         do {
-            let empty = try await ProductionCSVImport.prompt(importing: [5], into: table, on: fixture.session)
+            let empty = try await ProductionCSVImport.prompt(importing: [5], into: table, columns: columns, on: fixture.session)
             #expect(empty.estimate == ProductionCSVImport.estimate(1, into: table, .empty))
             try await requireNoOpenTransaction(fixture)
 
             _ = try await SQLServerAppTransaction.rows("BEGIN TRANSACTION", on: fixture.session)
-            let prompt = try await ProductionCSVImport.prompt(importing: [6, 7], into: table, on: fixture.session)
+            let prompt = try await ProductionCSVImport.prompt(importing: [6, 7], into: table, columns: columns, on: fixture.session)
             #expect(prompt.estimate == ProductionCSVImport.estimate(2, into: table, .holdsRows))
             #expect(prompt.expectedTypedName == fixture.session.config.database)
             #expect(try await SQLServerAppTransaction.count("SELECT @@TRANCOUNT", on: fixture.session) == 1)

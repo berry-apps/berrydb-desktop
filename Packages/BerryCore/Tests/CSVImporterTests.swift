@@ -311,9 +311,11 @@ struct CSVImporterTests {
 /// which accepts any SQL; only a server shows that it accepts the read of one
 /// row and what that read finds.
 enum ProductionCSVImport {
-    /// Imports `ids` into the `id` column of `table` and returns the one
+    /// Imports `ids` into each of `columns` of `table` and returns the one
     /// question that was asked.
-    static func prompt(importing ids: [Int], into table: String, on session: Session) async throws -> WritePrompt {
+    static func prompt(
+        importing ids: [Int], into table: String, columns: [String] = ["id"], on session: Session
+    ) async throws -> WritePrompt {
         let production = Session(
             id: session.id, profileID: session.profileID, isProduction: true, config: session.config,
             connection: session.connection, capabilities: session.capabilities, dialect: session.dialect,
@@ -322,7 +324,7 @@ enum ProductionCSVImport {
         let prompter = RecordingPrompter(.typeExpectedName)
         let result = try await CSVImporter.import(
             records: ids.enumerated().map { CSVParser.Record(line: $0.offset + 2, fields: ["\($0.element)"]) },
-            into: TableRef(name: table), mapping: [.init(csvIndex: 0, tableColumn: "id")], batchSize: 1,
+            into: TableRef(name: table), mapping: columns.map { .init(csvIndex: 0, tableColumn: $0) }, batchSize: 1,
             on: production, presenter: prompter
         )
         #expect(result == CSVImporter.Result(insertedRows: ids.count, failure: nil))
