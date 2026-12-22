@@ -218,6 +218,26 @@ struct ImportSQLGateTests {
         #expect(estimate.count(of: .unknown) >= 2)
     }
 
+    /// The file is read in chunks, so the rows after `COPY … FROM stdin`,
+    /// the line that ends them and a meta-command line can each be cut in
+    /// two. The count is the same wherever the cuts fall.
+    @Test func prescanCountIsTheSameForEveryChunkSize() async throws {
+        let dump = try ExternalToolFixture.url("pg_dump-16.16-clean.sql")
+        let commands = try ExternalToolFixture.temporaryScript(
+            "\\connect other\r\nCOPY t (a) FROM stdin;\r\n1\r\n\\.\r\nDROP TABLE t;\n\\i more.sql\nSELECT 1;\n"
+        )
+        defer { try? FileManager.default.removeItem(at: commands) }
+
+        for script in [dump, commands] {
+            let whole = await SQLScriptPrescan.estimate(of: script, driver: .postgres)
+            #expect(whole.isComplete && whole.drops > 0)
+            for chunkSize in [1, 7, 61] {
+                let cut = await SQLScriptPrescan.estimate(of: script, driver: .postgres, chunkSize: chunkSize)
+                #expect(cut == whole, "\(script.lastPathComponent) in chunks of \(chunkSize)")
+            }
+        }
+    }
+
     private func productionPrompt(
         for script: URL, driver: DriverID, executable: CLIExecutable = .psql
     ) async throws -> WritePrompt {
@@ -246,6 +266,14 @@ struct ImportSQLGateTests {
         try await importScript(drop, into: session, presenter: silent, launcher: started)
         #expect(silent.prompts.isEmpty)
         #expect(started.commands.count == 1)
+
+        // A `pg_dump --clean` script drops constraints as well as tables,
+        // and a constraint drop is a soft deletion confirm too.
+        let dump = try ExternalToolFixture.url("pg_dump-16.16-clean.sql")
+        let restored = RecordingToolLauncher()
+        try await importScript(dump, into: session, presenter: silent, launcher: restored)
+        #expect(silent.prompts.isEmpty)
+        #expect(restored.commands.count == 1)
 
         let delete = try ExternalToolFixture.temporaryScript("INSERT INTO t VALUES (1);\nDELETE FROM t;\n")
         defer { try? FileManager.default.removeItem(at: delete) }
