@@ -358,53 +358,57 @@ struct TableDesignerSheet: View {
             }
             .padding(10)
             Divider()
-            if let editingExisting {
-                ForEach(review.blocked) { edit in
-                    blockedEditRow(edit, original: editingExisting)
-                }
-                ForEach(review.droppedColumns, id: \.self) { column in
-                    Toggle(isOn: Binding(
-                        get: { acknowledgedDrops.contains(column) },
-                        set: { isOn in
-                            if isOn { acknowledgedDrops.insert(column) } else { acknowledgedDrops.remove(column) }
-                        }
-                    )) {
-                        Text(L("Delete column \"\(column)\" and its data")).foregroundStyle(.red)
-                    }
-                    .toggleStyle(.checkbox)
-                    .font(.caption)
-                    .padding(.horizontal, 10)
-                    .padding(.top, 6)
-                }
-            }
-            ForEach(alterWarnings(design), id: \.self) { warning in
-                Label(warning, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 10)
-                    .padding(.top, 6)
-            }
- // AI Schema Review — findings this edit would introduce,
-            // compared against the currently harvested schema. Debounced via
-            // `schedulePreviewRefresh`, not called live here.
-            ForEach(previewInsights) { insight in
-                VStack(alignment: .leading, spacing: 2) {
-                    Label(insight.title, systemImage: insightIcon(insight.severity))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(insightColor(insight.severity))
-                    Text(insight.detail)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 10)
-                .padding(.top, 6)
-            }
+            // The notices scroll with the SQL: an edit can drop more columns
+            // than fit above it, and each has its own checkbox.
             ScrollView {
-                Text(statements.joined(separator: ";\n\n"))
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
+                VStack(alignment: .leading, spacing: 0) {
+                    if let editingExisting {
+                        ForEach(review.blocked) { edit in
+                            blockedEditRow(edit, original: editingExisting)
+                        }
+                        ForEach(review.droppedColumns, id: \.self) { column in
+                            Toggle(isOn: Binding(
+                                get: { acknowledgedDrops.contains(column) },
+                                set: { isOn in
+                                    if isOn { acknowledgedDrops.insert(column) } else { acknowledgedDrops.remove(column) }
+                                }
+                            )) {
+                                Text(L("Delete column \"\(column)\" and its data")).foregroundStyle(.red)
+                            }
+                            .toggleStyle(.checkbox)
+                            .font(.caption)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 6)
+                        }
+                    }
+                    ForEach(alterWarnings(design), id: \.self) { warning in
+                        Label(warning, systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 6)
+                    }
+                    // AI Schema Review — findings this edit would introduce,
+                    // compared against the currently harvested schema. Debounced via
+                    // `schedulePreviewRefresh`, not called live here.
+                    ForEach(previewInsights) { insight in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label(insight.title, systemImage: insightIcon(insight.severity))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(insightColor(insight.severity))
+                            Text(insight.detail)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.top, 6)
+                    }
+                    Text(statements.joined(separator: ";\n\n"))
+                        .font(.system(.callout, design: .monospaced))
+                        .textSelection(.enabled)
+                        .padding(12)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .background(.quaternary.opacity(0.15))
