@@ -106,6 +106,7 @@ Elasticsearch family smoke
 Harvest on Postgres
 KnownHosts over a real SSH connection
 libSQL driver conformance
+Load more rows from DynamoDB
 MCP live reads on MySQL and MariaDB
 MCP live reads on PostgreSQL
 MCP partition queries on dynamodb-local
@@ -126,6 +127,7 @@ MySQL read-only connection
 MySQL rows read by position
 MySQL statements bounded one by one
 MySQL timestamps in a non-UTC session
+MySQL transaction scope
 pg_restore of lz4 and zstd archives
 Plan harvester on SQL Server
 Postgres aborted transaction reproduction
@@ -146,6 +148,7 @@ RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
 SQL Server app transactions
 SQL Server bulk introspection
+SQL Server change set and transaction scope
 SQL Server connection turn
 SQL Server driver conformance
 SQL Server family smoke
@@ -183,6 +186,8 @@ REQUIRED_TESTS="aPostgresSessionGetsANamedReadOnlyConnection()
 failedProbeDoesNotAbortUserTransaction()
 mysqlMetadataStatementsLeaveTheSessionUnbounded()
 pgDumpInsertsOutputImports()
+postgresCommitAfterFailedStatementIsReported()
+postgresContinueOnErrorReportsEveryFailureAndRollsBack()
 postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn()
 routinesTriggersAndRawBinaryValuesImport()
 tunnelEndOnTheDataSourceConnectPath()
