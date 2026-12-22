@@ -175,6 +175,21 @@ public struct ClientPasswordFile: Equatable, Sendable {
         removeLeftFiles(in: directory)
     }
 
+    /// Removes the password files of runs this process has not finished.
+    /// For a normal quit: the process exits without waiting for an import,
+    /// so the import's own cleanup never runs. The tool goes on without the
+    /// app; like one that outlived a crash, it has signed in already or
+    /// finds no password.
+    public static func removeFilesInUse() {
+        removeFilesInUse(in: directory)
+    }
+
+    static func removeFilesInUse(in directory: URL) {
+        for kind in [pgpassKind, optionFileKind] {
+            ToolRunFile.removeHeld(kind: kind, in: directory)
+        }
+    }
+
     private static func removeLeftFiles(in directory: URL) {
         for kind in [pgpassKind, optionFileKind] {
             ToolRunFile.removeStale(kind: kind, in: directory)

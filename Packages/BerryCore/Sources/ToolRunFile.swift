@@ -41,15 +41,43 @@ enum ToolRunFile {
     /// it locked until `remove(_:)`.
     static func write(_ contents: Data, kind: Kind, in directory: URL) throws -> URL {
         removeStale(kind: kind, in: directory)
+        for _ in 0..<creationAttempts {
+            if let url = try writeNew(contents, kind: kind, in: directory) { return url }
+        }
+        throw POSIXError(.EBUSY, userInfo: [NSFilePathErrorKey: directory.path])
+    }
+
+    /// How often `write` tries again after a sweep took the new file away.
+    /// One try in seven was lost to a sweep that did nothing but repeat, so
+    /// ten in a row are not expected to be.
+    private static let creationAttempts = 10
+
+    /// Creates and fills one file; nil when a sweep removed it before it
+    /// was locked.
+    private static func writeNew(_ contents: Data, kind: Kind, in directory: URL) throws -> URL? {
         let url = directory.appendingPathComponent("\(kind.namePrefix)\(UUID().uuidString)\(kind.nameSuffix)")
-        // O_EXLOCK takes the lock as part of the open (open(2)), so a sweep
-        // in another process never sees the new file unlocked. O_EXCL and
-        // O_NOFOLLOW refuse an existing file or symlink at the path.
+        // O_EXCL and O_NOFOLLOW refuse an existing file or symlink at the
+        // path.
         let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_EXLOCK | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO, userInfo: [NSFilePathErrorKey: url.path])
         }
         do {
+            // O_EXLOCK creates the file and then locks it, and a sweep can
+            // lock and remove the file in between: on macOS 27.3 a thread
+            // that swept without pause removed 2992 of 20000 files opened
+            // this way. The open then returns once the sweep lets go, and
+            // the file has no name left. With the lock held and a name still
+            // there, no sweep can remove it any more. Checked before the
+            // contents are written.
+            var info = stat()
+            guard fstat(descriptor, &info) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO, userInfo: [NSFilePathErrorKey: url.path])
+            }
+            guard info.st_nlink > 0 else {
+                close(descriptor)
+                return nil
+            }
             try write(contents, to: descriptor)
         } catch {
             unlink(url.path)
@@ -80,6 +108,16 @@ enum ToolRunFile {
         try? FileManager.default.removeItem(at: url)
         let descriptor = heldLocks.withLock { $0.removeValue(forKey: url.path) }
         if let descriptor { close(descriptor) }
+    }
+
+    /// Removes the files of `kind` in `directory` that runs of this process
+    /// still hold, for a process about to exit, which ends those runs
+    /// without their own cleanup.
+    static func removeHeld(kind: Kind, in directory: URL) {
+        let held = heldLocks.withLock { Array($0.keys) }.map { URL(fileURLWithPath: $0) }
+        for url in held where url.deletingLastPathComponent().path == directory.path && isName(url.lastPathComponent, of: kind) {
+            remove(url)
+        }
     }
 
     /// Removes files of `kind` in `directory` that no process holds locked

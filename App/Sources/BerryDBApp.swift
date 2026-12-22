@@ -129,7 +129,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SSHProcessCleanup.endProcessesLeftByEarlierRuns()
             // A run that was killed while a command-line client worked
             // could not remove the file the client read the connection's
-            // password from.
+            // password from. A normal quit removes it in
+            // applicationWillTerminate.
             ClientPasswordFile.removeFilesLeftByEarlierRuns()
         }
 
@@ -344,5 +345,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+
+    /// An import by a command-line client is not waited for, so the file
+    /// the client reads the connection's password from is removed here.
+    func applicationWillTerminate(_ notification: Notification) {
+        ClientPasswordFile.removeFilesInUse()
     }
 }

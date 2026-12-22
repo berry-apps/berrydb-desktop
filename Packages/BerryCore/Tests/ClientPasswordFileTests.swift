@@ -184,6 +184,51 @@ struct ClientPasswordFileTests {
         #expect(try Data(contentsOf: held) == pgpass.contents)
     }
 
+    /// A sweep by a second import, or by another copy of the app at launch,
+    /// can open a new file before its writer has locked it. Counted rather
+    /// than checked one by one, so a failure reports how often it happened.
+    @Test("A sweep that runs while files are written removes none of them")
+    func concurrentSweepKeepsNewFiles() async throws {
+        try fileManager.createDirectory(at: scratch, withIntermediateDirectories: false)
+        defer { try? fileManager.removeItem(at: scratch) }
+        let directory = scratch.appendingPathComponent("auth", isDirectory: true)
+        let file = try ClientPasswordFile.mysqlOptionFile(password: "pw", for: .mysql)
+        ToolRunFile.remove(try file.write(in: directory))
+
+        let sweeper = Task.detached {
+            while !Task.isCancelled { ToolRunFile.removeStale(kind: file.kind, in: directory) }
+        }
+        var missing = 0
+        for _ in 0..<6000 {
+            let url = try ToolRunFile.write(file.contents, kind: file.kind, in: directory)
+            if !fileManager.fileExists(atPath: url.path) { missing += 1 }
+            ToolRunFile.remove(url)
+        }
+        sweeper.cancel()
+        await sweeper.value
+        #expect(missing == 0)
+    }
+
+    @Test("Quitting removes the files of runs still going, in the given directory only")
+    func quitRemovesFilesInUse() throws {
+        try fileManager.createDirectory(at: scratch, withIntermediateDirectories: false)
+        defer { try? fileManager.removeItem(at: scratch) }
+        let directory = scratch.appendingPathComponent("auth", isDirectory: true)
+        let other = scratch.appendingPathComponent("other", isDirectory: true)
+        let pgpass = try ClientPasswordFile.pgpass(host: "db.example", port: 5432, user: "app", password: "pw", for: .psql)
+        let option = try ClientPasswordFile.mysqlOptionFile(password: "pw", for: .mysql)
+        let running = [try pgpass.write(in: directory), try option.write(in: directory)]
+        let elsewhere = try pgpass.write(in: other)
+        defer { ToolRunFile.remove(elsewhere) }
+
+        ClientPasswordFile.removeFilesInUse(in: directory)
+
+        #expect(try fileManager.contentsOfDirectory(atPath: directory.path).isEmpty)
+        #expect(fileManager.fileExists(atPath: elsewhere.path))
+        // The run's own cleanup may still follow.
+        running.forEach(ToolRunFile.remove)
+    }
+
     @Test("Looking for leftovers creates nothing and follows no link")
     func leftoverSweepOfAMissingOrForeignDirectory() throws {
         try fileManager.createDirectory(at: scratch, withIntermediateDirectories: false)
