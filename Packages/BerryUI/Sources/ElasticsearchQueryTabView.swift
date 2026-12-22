@@ -5,14 +5,14 @@ import SwiftUI
 /// top, the result grid below — the search-engine sibling of
 /// `QdrantQueryTabView`, minus the Form half (no vector-shaped field awkward
 /// in JSON, so a form surface adds no value here). Reads stream into the
-/// grid; writes (index/update/delete) go through `onApplyWrite` so the
+/// grid; writes (index/update/delete) go through `onApplyWrites` so the
 /// danger-gate/confirm is never bypassed.
 struct ElasticsearchQueryTabView: View {
     @Bindable var state: ElasticsearchQueryTabState
     let session: DataSourceSession?
     let isProduction: Bool
     let collections: [String]
-    let onApplyWrite: (DataSourceChangeSet) async -> DataSourceWriteOutcome
+    let onApplyWrites: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     var onRefreshSchema: (() -> Void)? = nil
     var onSave: (() -> Void)? = nil
     /// Same reasoning as MongoShellTabView.onFocus: without this,
@@ -89,6 +89,6 @@ struct ElasticsearchQueryTabView: View {
 
     private func run() {
         guard let session else { return }
-        state.run(session: session, applyWrite: onApplyWrite, onComplete: onRefreshSchema)
+        state.run(session: session, applyWrites: onApplyWrites, onComplete: onRefreshSchema)
     }
 }

@@ -94,7 +94,7 @@ public struct DetachedTabWindow: View {
                 state: state,
                 session: viewModel.dataSourceSession,
                 isProduction: viewModel.isProductionSession,
-                onWrite: { change in await viewModel.applyDataSourceWrite(change) }
+                onWrite: { changes in await viewModel.applyDataSourceWrite(changes) }
             )
         case .mongoShell(let state):
             MongoShellTabView(
@@ -102,7 +102,7 @@ public struct DetachedTabWindow: View {
                 session: viewModel.dataSourceSession,
                 isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
-                onApplyWrite: { change in await viewModel.applyDataSourceWriteOutcome(change) }
+                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) }
             )
         case .qdrantQuery(let state):
             QdrantQueryTabView(
@@ -110,7 +110,7 @@ public struct DetachedTabWindow: View {
                 session: viewModel.dataSourceSession,
                 isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
-                onApplyWrite: { change in await viewModel.applyDataSourceWriteOutcome(change) }
+                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) }
             )
         case .elasticsearchQuery(let state):
             ElasticsearchQueryTabView(
@@ -118,7 +118,7 @@ public struct DetachedTabWindow: View {
                 session: viewModel.dataSourceSession,
                 isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
-                onApplyWrite: { change in await viewModel.applyDataSourceWriteOutcome(change) }
+                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) }
             )
         case .mermaidDiagram(let state):
             MermaidTabView(source: state.source)

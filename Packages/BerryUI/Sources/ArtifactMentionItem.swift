@@ -71,11 +71,13 @@ public enum ArtifactMentionItem: Identifiable, Equatable {
     /// what "@{" was reaching for. Bounded by `maxResults`; narrowing the
     /// query (typing more) is how the rest become reachable, same as any
     /// other capped/paginated list in this codebase (e.g. `get_schema`'s
-    /// overview cap) — never a silent, unbounded dump.
+    /// overview cap) — never a silent, unbounded dump. A mention is a link
+    /// that opens what it names, so an artifact of a kind this build cannot
+    /// open is left out.
     public static func filter(artifacts: [Artifact], objects: [SchemaObject], query: String) -> [ArtifactMentionItem] {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         let artifactItems = artifacts
-            .filter { trimmed.isEmpty || $0.title.localizedCaseInsensitiveContains(trimmed) }
+            .filter { $0.kind.isKnown && (trimmed.isEmpty || $0.title.localizedCaseInsensitiveContains(trimmed)) }
             .map { ArtifactMentionItem.artifact($0) }
         let objectItems = objects
             .filter { ($0.kind == .table || $0.kind == .view) && (trimmed.isEmpty || $0.name.localizedCaseInsensitiveContains(trimmed)) }

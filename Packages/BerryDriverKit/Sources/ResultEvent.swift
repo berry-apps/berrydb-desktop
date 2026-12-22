@@ -16,10 +16,19 @@ public struct ColumnMeta: Sendable, Hashable {
 public struct QueryStats: Sendable {
     public let rowsAffected: Int64?
     public let duration: Duration
+    /// Set when the read stopped before its end; see `PagedReading`.
+    public let resume: PageCursor?
+    /// Read capacity units the statement consumed, where the server bills
+    /// reads that way and reported them.
+    public let consumedCapacity: Double?
 
-    public init(rowsAffected: Int64?, duration: Duration) {
+    public init(
+        rowsAffected: Int64?, duration: Duration, resume: PageCursor? = nil, consumedCapacity: Double? = nil
+    ) {
         self.rowsAffected = rowsAffected
         self.duration = duration
+        self.resume = resume
+        self.consumedCapacity = consumedCapacity
     }
 }
 

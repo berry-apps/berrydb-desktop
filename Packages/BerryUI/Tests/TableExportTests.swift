@@ -1,0 +1,322 @@
+import BerryCore
+import BerryDriverKit
+import BerryDriverSQLite
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryUI
+
+/// A table tab holds at most the first thousand rows of its table, so its
+/// export reads the table again instead of writing what the grid holds.
+@MainActor
+@Suite("Export from a table tab")
+struct TableExportTests {
+    private static let people = RecordedConnection.Reply.rows(
+        "FROM \"people\"", columns: ["id", "name"], rows: [[.int(1), .text("An")], [.int(2), .text("Binh")]]
+    )
+
+    private func tab(_ name: String = "people") -> TableTabState {
+        TableTabState(object: SchemaObject(kind: .table, name: name))
+    }
+
+    private func sqliteSession(rows: Int) async throws -> (Session, String) {
+        let path = NSTemporaryDirectory() + "berry-table-export-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        let connection = try await SQLiteDriver().connect(.sqlite(path: path))
+        for sql in [
+            "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT)",
+            """
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < \(rows))
+            INSERT INTO people SELECT i, 'name ' || i FROM n
+            """,
+        ] {
+            for try await _ in connection.execute(sql) {}
+        }
+        return (RowExportFixture.session(on: connection, driver: .sqlite), path)
+    }
+
+    @Test func exportRequeriesWithoutLimit() async throws {
+        let (session, path) = try await sqliteSession(rows: 5000)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let fixture = RowExportFixture()
+        defer { fixture.removeFile() }
+        let state = tab()
+        state.reload(session: session)
+        await state.buffer.waitUntilFinished()
+        #expect(state.buffer.rowCount == 1000)
+
+        #expect(await fixture.export(state.exportSource(session: session)) == .finished(rowCount: 5000))
+
+        let lines = try fixture.fileText().split(separator: "\n")
+        #expect(lines.count == 5001)
+        #expect(lines.first == "id,name")
+        #expect(lines.last == "5000,name 5000")
+        await session.connection.close()
+    }
+
+    @Test func sqlExportRequeriesWithoutLimit() async throws {
+        let (session, path) = try await sqliteSession(rows: 2500)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let fixture = RowExportFixture()
+        defer { fixture.removeFile() }
+        let state = tab()
+        state.reload(session: session)
+        await state.buffer.waitUntilFinished()
+
+        let outcome = await fixture.export(
+            state.exportSource(session: session),
+            format: .sqlInsert(table: TableRef(name: "people"), dialect: SQLiteDialect(), batchSize: 1)
+        )
+
+        #expect(outcome == .finished(rowCount: 2500))
+        let text = try fixture.fileText()
+        let statementCount = text.components(separatedBy: "INSERT INTO \"people\"").count - 1
+        #expect(statementCount == 2500)
+        let hasLastRow = text.contains("(2500, 'name 2500')")
+        #expect(hasLastRow)
+        await session.connection.close()
+    }
+
+    /// The filter field can hold text that was never submitted. The file has
+    /// the rows of the filter the grid was loaded with.
+    @Test func exportKeepsFilterAndSort() async throws {
+        let fixture = RowExportFixture(replies: [Self.people])
+        defer { fixture.removeFile() }
+        let state = tab()
+        state.setFilterAndReload("city = 'Hanoi'", session: fixture.session)
+        await state.buffer.waitUntilFinished()
+        state.sort(by: "name", ascending: false, session: fixture.session)
+        await state.buffer.waitUntilFinished()
+        state.filterClause = "city = 'Hue'"
+
+        #expect(await fixture.export(state.exportSource(session: fixture.session)) == .finished(rowCount: 2))
+
+        let query = "SELECT * FROM \"people\" WHERE city = 'Hanoi' ORDER BY \"name\" DESC"
+        #expect(fixture.connection.statements.suffix(2) == [query + " LIMIT 1000", query])
+    }
+
+    @Test func exportIsNotRecordedInHistory() async throws {
+        let fixture = RowExportFixture(recordHistory: true, replies: [Self.people])
+        defer { fixture.removeFile() }
+        let state = tab()
+        state.reload(session: fixture.session)
+        await state.buffer.waitUntilFinished()
+
+        let recorded = try await HistoryRecorder.statements(of: fixture.session, control: "SELECT 'control'") {
+            _ = await fixture.export(state.exportSource(session: fixture.session))
+        }
+
+        #expect(fixture.connection.statements.contains("SELECT * FROM \"people\""))
+        #expect(!recorded.contains { $0.contains("people") })
+    }
+
+    @Test func loadedRowsAreExportedWithoutAStatement() async throws {
+        let fixture = RowExportFixture(replies: [Self.people])
+        defer { fixture.removeFile() }
+        let state = tab()
+        state.reload(session: fixture.session)
+        await state.buffer.waitUntilFinished()
+
+        let outcome = await fixture.export(state.exportSource(session: fixture.session), everyRow: false)
+
+        #expect(outcome == .finished(rowCount: 2))
+        #expect(try fixture.fileText() == "id,name\n1,An\n2,Binh\n")
+        #expect(fixture.connection.statements.count == 1)
+    }
+
+    /// The filter is text the user wrote, and it can carry a second
+    /// statement or a call that changes something. An export must not run
+    /// that once more. Whether MySQL ends the string at `\'` depends on the
+    /// session's `sql_mode`, so what follows it could be a statement.
+    @Test(arguments: [
+        (DriverID.postgres, "1 = 1; INSERT INTO log VALUES (1)"),
+        (.postgres, "id = nextval('people_id_seq')"),
+        (.mysql, #"name = 'O\'Brien'"#),
+    ])
+    func filterThatDoesMoreThanReadExportsLoadedRowsOnly(driver: DriverID, filter: String) async throws {
+        let fixture = RowExportFixture(driver: driver, replies: [Self.people])
+        defer { fixture.removeFile() }
+        let state = tab()
+        state.setFilterAndReload(filter, session: fixture.session)
+        await state.buffer.waitUntilFinished()
+
+        let source = state.exportSource(session: fixture.session)
+
+        #expect(source.query == nil)
+        #expect(source.loadedRowsOnlyReason != nil)
+        #expect(await fixture.export(source) == .finished(rowCount: 2))
+        #expect(fixture.connection.statements.count == 1)
+    }
+
+    /// Other engines read this backslash as a character of its own, which is
+    /// enough to refuse an editor statement. Either way it is one string.
+    @Test func filterInTheEnginesOwnDialectStillExportsTheWholeTable() async throws {
+        let fixture = RowExportFixture(driver: .mysql, replies: [Self.people])
+        let state = tab()
+        state.setFilterAndReload(#"name LIKE '50\%'"#, session: fixture.session)
+        await state.buffer.waitUntilFinished()
+
+        #expect(state.exportSource(session: fixture.session).query != nil)
+    }
+
+    /// The classifier trusts no text with a control character in it. A table
+    /// name can hold one, and without a filter there is nothing to distrust.
+    @Test func tableWithAnOddNameStillExportsTheWholeTable() async throws {
+        let fixture = RowExportFixture()
+        let state = tab("odd\u{01}name")
+        state.reload(session: fixture.session)
+        await state.buffer.waitUntilFinished()
+        #expect(state.exportSource(session: fixture.session).query != nil)
+
+        state.setFilterAndReload("id = 1", session: fixture.session)
+        await state.buffer.waitUntilFinished()
+        #expect(state.exportSource(session: fixture.session).query == nil)
+    }
+
+    @Test func tabWithoutAConnectionExportsLoadedRowsOnly() async throws {
+        let fixture = RowExportFixture(replies: [Self.people])
+        defer { fixture.removeFile() }
+        let state = tab()
+        state.reload(session: fixture.session)
+        await state.buffer.waitUntilFinished()
+
+        let source = state.exportSource(session: nil)
+
+        #expect(source.query == nil)
+        #expect(await fixture.export(source) == .finished(rowCount: 2))
+    }
+
+    /// Rows read again for the export get the same protection from
+    /// spreadsheet formulas as rows already in the grid, and the option that
+    /// turns it off still does.
+    @Test(arguments: [
+        (true, "id,name\n-5,\"'=1+1\"\n"), (false, "id,name\n-5,=1+1\n"),
+    ])
+    func rowsReadAgainKeepTheFormulaProtection(isProtected: Bool, expected: String) async throws {
+        let fixture = RowExportFixture(replies: [
+            .rows("FROM \"people\"", columns: ["id", "name"], rows: [[.int(-5), .text("=1+1")]]),
+        ])
+        defer { fixture.removeFile() }
+        let state = tab()
+        state.reload(session: fixture.session)
+        await state.buffer.waitUntilFinished()
+
+        let outcome = await fixture.export(
+            state.exportSource(session: fixture.session), format: .csv(formulaProtection: isProtected)
+        )
+
+        #expect(outcome == .finished(rowCount: 1))
+        #expect(fixture.connection.statements.last == "SELECT * FROM \"people\"")
+        #expect(try fixture.fileText() == expected)
+    }
+
+    // MARK: Cancelling and failing
+
+    @Test(.timeLimit(.minutes(1)))
+    func cancelStopsTheExportAndLeavesNoFile() async throws {
+        let gate = HoldGate()
+        let fixture = RowExportFixture(replies: [Self.people]) { sql in
+            if !sql.contains("LIMIT") { await gate.hold() }
+        }
+        defer { fixture.removeFile() }
+        let state = tab()
+        state.reload(session: fixture.session)
+        await state.buffer.waitUntilFinished()
+        let run = ExportRun(confirmBilledRead: { _ in true })
+        run.start(
+            state.exportSource(session: fixture.session).rows(everyRow: true),
+            to: ExportDestination(url: fixture.file, format: .csv())
+        )
+        await gate.waitUntilHeld()
+        #expect(run.isRunning)
+
+        run.cancel()
+        await run.waitUntilFinished()
+        await gate.release()
+
+        #expect(run.state == .cancelled)
+        #expect(!fixture.fileExists)
+    }
+
+    @Test func failedExportReportsTheServersError() async throws {
+        let fixture = RowExportFixture(replies: [
+            .rows("LIMIT 1000", columns: ["id"], rows: [[.int(1)]]),
+            .fails("FROM \"people\"", with: DriverError.queryFailed(message: "disk full", code: nil)),
+        ])
+        defer { fixture.removeFile() }
+        let state = tab()
+        state.reload(session: fixture.session)
+        await state.buffer.waitUntilFinished()
+
+        let outcome = await fixture.export(state.exportSource(session: fixture.session))
+
+        guard case .failed(let message) = outcome else {
+            Issue.record("expected a failure, got \(outcome)")
+            return
+        }
+        #expect(message.contains("disk full"))
+        #expect(!fixture.fileExists)
+    }
+
+    // MARK: Billed reads
+
+    @Test func dynamoDBProductionExportAsksBeforeReadingTheTable() async throws {
+        let fixture = RowExportFixture(driver: .dynamodb, isProduction: true, replies: [Self.people])
+        defer { fixture.removeFile() }
+        let state = tab()
+        state.reload(session: fixture.session)
+        await state.buffer.waitUntilFinished()
+        let sentByTheGrid = fixture.connection.statements.count
+        let source = state.exportSource(session: fixture.session)
+
+        let declined = await fixture.export(source, confirming: { _ in false })
+        #expect(declined == .cancelled)
+        #expect(fixture.connection.statements.count == sentByTheGrid)
+        #expect(!fixture.fileExists)
+
+        var asked: [String] = []
+        let accepted = await fixture.export(source, confirming: { query in
+            asked.append(query.sql)
+            return true
+        })
+        #expect(accepted == .finished(rowCount: 2))
+        #expect(asked == ["SELECT * FROM \"people\""])
+        #expect(fixture.connection.statements.count == sentByTheGrid + 1)
+    }
+
+    /// The loaded rows are already paid for, a table off production is the
+    /// user's own to read, and other engines do not bill a read.
+    @Test(arguments: [
+        (DriverID.dynamodb, true, false), (.dynamodb, false, true), (.postgres, true, true),
+    ])
+    func otherExportsDoNotAsk(driver: DriverID, isProduction: Bool, everyRow: Bool) async throws {
+        let fixture = RowExportFixture(driver: driver, isProduction: isProduction, replies: [Self.people])
+        defer { fixture.removeFile() }
+        let state = tab()
+        state.reload(session: fixture.session)
+        await state.buffer.waitUntilFinished()
+
+        // The fixture's own confirmation records an issue when it is asked.
+        let outcome = await fixture.export(state.exportSource(session: fixture.session), everyRow: everyRow)
+
+        #expect(outcome == .finished(rowCount: 2))
+    }
+}
+
+/// Keeps a statement running until the test lets it go.
+actor HoldGate {
+    private var isHeld = false
+    private var isReleased = false
+
+    func hold() async {
+        isHeld = true
+        while !isReleased, !Task.isCancelled { try? await Task.sleep(nanoseconds: 1_000_000) }
+    }
+
+    func waitUntilHeld() async {
+        while !isHeld { try? await Task.sleep(nanoseconds: 1_000_000) }
+    }
+
+    func release() { isReleased = true }
+}

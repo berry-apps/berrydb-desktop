@@ -226,14 +226,15 @@ public actor MongoConnection: DataSourceConnection {
         return DataSourceWriteResult(affectedCount: count)
     }
 
- /// An empty/missing id is the "no filter" delete case
-    /// `DataSourceDangerGuard`) — the caller already confirmed via the danger
- /// gate before this runs; here it just decides `{}`
-    /// (deleteMany-everything) vs. an `_id` equality filter (deleteOne).
+    /// An empty id is the delete with no filter that
+    /// `DataSourceDangerGuard.isUnfiltered` describes: it deletes every
+    /// document with `{}`, where any other id deletes the one document
+    /// with that `_id`. The caller has confirmed the write before it gets
+    /// here.
     private func delete(collection: String, id: BerryDocument) async throws -> DataSourceWriteResult {
-        let classification = DataSourceDangerGuard.classify(.delete(collection: collection, id: id))
-        let filter: BerryDocument = classification == .confirm(.deleteWithoutFilter) ? .object([]) : .object([("_id", id)])
-        let multi = classification == .confirm(.deleteWithoutFilter)
+        let unfiltered = DataSourceDangerGuard.isUnfiltered(.delete(collection: collection, id: id))
+        let filter: BerryDocument = unfiltered ? .object([]) : .object([("_id", id)])
+        let multi = unfiltered
         let count = try await client.delete(database: database, collection: collection, filter: filter, multi: multi)
         return DataSourceWriteResult(affectedCount: count)
     }

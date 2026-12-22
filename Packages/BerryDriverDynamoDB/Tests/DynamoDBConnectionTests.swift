@@ -50,7 +50,7 @@ struct DynamoDBConnectionTests {
             }
             return (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON(["TableNames": []]))
         }
-        for sql in [PartiQLDialect().beginTransactionSQL(), "COMMIT", "ROLLBACK"] {
+        for sql in ["BEGIN", "COMMIT", "ROLLBACK"] {
             let result = try await drain(connection.execute(sql))
             #expect(result.rows.isEmpty)
             #expect(result.stats != nil)
@@ -208,8 +208,8 @@ struct DynamoDBConnectionTests {
     /// failure. With `cancelCurrentQuery` made a no-op the test fails after
     /// the 60 s limit, and a correct run takes a few seconds at most even
     /// under a loaded parallel suite.
-    @Test(.timeLimit(.minutes(1)))
-    func cancelCurrentQueryAbortsAnInFlightSelect() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func cancelCurrentQueryAbortsAnInFlightSelect(paged: Bool) async throws {
         let (started, signalStarted) = AsyncStream.makeStream(of: Void.self)
         let (stopped, signalStopped) = AsyncStream.makeStream(of: Void.self)
 
@@ -221,7 +221,9 @@ struct DynamoDBConnectionTests {
             signalStarted.yield()
             throw DynamoDBStubURLProtocol.Suspend { signalStopped.yield() }
         }
-        let stream = connection.execute(#"SELECT * FROM "Music""#)
+        let sql = #"SELECT * FROM "Music""#
+        let stream = paged
+            ? connection.executePage(sql, rowBudget: 1000, resume: nil) : connection.execute(sql)
         Task {
             for await _ in started { break }
             connection.cancelCurrentQuery()
@@ -319,7 +321,9 @@ extension DynamoDBConnectionTests {
         #expect(first.rows == [[.text("Band1")], [.text("Band2")]])
         #expect(first.stats != nil)
         #expect(Self.targets(calls) == ["ExecuteStatement", "Scan", "Scan"])
-        #expect(NSDictionary(dictionary: calls.wrappedValue[1].body).isEqual(to: ["TableName": "Music", "Limit": 1000]))
+        #expect(NSDictionary(dictionary: calls.wrappedValue[1].body).isEqual(to: [
+            "TableName": "Music", "Limit": 1000, "ReturnConsumedCapacity": "TOTAL",
+        ]))
 
         // Second browse: the denial is remembered, so no PartiQL round trip.
         _ = try await drain(connection.execute(Self.gridSelect))
@@ -524,5 +528,249 @@ extension DynamoDBConnectionTests {
             }
         }
         #expect(Self.targets(calls) == ["ExecuteStatement", "UpdateItem", "ExecuteStatement", "UpdateItem"])
+    }
+}
+
+// MARK: - Reads bounded by a row budget
+
+extension DynamoDBConnectionTests {
+    /// Answers ExecuteStatement and Scan from a table of `count` numbered
+    /// items, at most `pageSize` per request, as the 1 MB page limit does.
+    /// The position is a token for ExecuteStatement and a key for Scan.
+    /// `matching` drops items after they were evaluated, as a WHERE does.
+    static func table(
+        count: Int, pageSize: Int, capacity: Double? = 0.5,
+        matching: @escaping @Sendable (Int) -> Bool = { _ in true },
+        attributes: @escaping @Sendable (Int) -> [String: Any] = { ["n": ["N": "\($0)"]] }
+    ) -> @Sendable (_ target: String, _ body: [String: Any]) -> (Int, [String: Any]) {
+        { target, body in
+            let key = (body["ExclusiveStartKey"] as? [String: [String: String]])?["n"]?["N"]
+            let start = Int(body["NextToken"] as? String ?? key ?? "0") ?? 0
+            let end = min(count, start + min(pageSize, body["Limit"] as? Int ?? pageSize))
+            var response: [String: Any] = ["Items": (start..<end).filter(matching).map(attributes)]
+            if end < count {
+                if target == "Scan" {
+                    response["LastEvaluatedKey"] = ["n": ["N": "\(end)"]]
+                } else {
+                    response["NextToken"] = "\(end)"
+                }
+            }
+            if let capacity { response["ConsumedCapacity"] = ["TableName": "T", "CapacityUnits": capacity] }
+            return (200, response)
+        }
+    }
+
+    static func numbers(_ range: Range<Int>) -> [[BerryValue]] { range.map { [.int(Int64($0))] } }
+
+    static let filtered = #"SELECT * FROM "Music" WHERE "Year" = 1999"#
+
+    @Test func pagedReadStopsAtRowBudget() async throws {
+        let (connection, calls) = try await makeRecordingConnection(respond: Self.table(count: 5000, pageSize: 400))
+        let result = try await drain(connection.executePage(Self.gridSelect, rowBudget: 1000, resume: nil))
+        #expect(result.rows == Self.numbers(0..<1000))
+        #expect(result.stats?.resume != nil)
+        #expect(result.stats?.rowsAffected == nil)
+        // Three pages of 400 hold the 1000 rows; the fourth is not requested.
+        #expect(Self.targets(calls) == ["ExecuteStatement", "ExecuteStatement", "ExecuteStatement"])
+        #expect(calls.wrappedValue.map { $0.body["NextToken"] as? String } == [nil, "400", "800"])
+        #expect(result.stats?.consumedCapacity == 1.5)
+    }
+
+    /// A small budget must not evaluate, and bill, a full page of 1000 items.
+    @Test func pagedReadEvaluatesNoMoreItemsPerRequestThanItsBudget() async throws {
+        let (connection, calls) = try await makeRecordingConnection(respond: Self.table(count: 5000, pageSize: 5000))
+        let small = try await drain(connection.executePage(Self.gridSelect, rowBudget: 100, resume: nil))
+        let large = try await drain(connection.executePage(Self.gridSelect, rowBudget: 5000, resume: nil))
+        #expect(small.rows.count == 100)
+        #expect(large.rows.count == 5000)
+        #expect(calls.wrappedValue.map { $0.body["Limit"] as? Int } == [100, 1000, 1000, 1000, 1000, 1000])
+    }
+
+    @Test func pagedReadThatReachesTheEndHasNoCursor() async throws {
+        let (connection, calls) = try await makeRecordingConnection(respond: Self.table(count: 700, pageSize: 400))
+        let result = try await drain(connection.executePage(Self.gridSelect, rowBudget: 1000, resume: nil))
+        #expect(result.rows == Self.numbers(0..<700))
+        #expect(result.stats != nil)
+        #expect(result.stats?.resume == nil)
+        #expect(calls.wrappedValue.count == 2)
+    }
+
+    @Test func emptyPageWithNextTokenContinuesWithinRequestCap() async throws {
+        let cap = DynamoDBConnection.maxRequestsPerPagedRead
+        let last = cap * 1000 - 1
+        let (connection, calls) = try await makeRecordingConnection(
+            respond: Self.table(count: 1_000_000, pageSize: 1000, matching: { $0 == last })
+        )
+        // The only match is in the last page the cap allows.
+        let found = try await drain(connection.executePage(Self.filtered, rowBudget: 1000, resume: nil))
+        #expect(found.rows == Self.numbers(last..<(last + 1)))
+        #expect(calls.wrappedValue.count == cap)
+
+        // From there on nothing matches: the read gives up after as many
+        // requests and says where it stopped instead of scanning on.
+        let nothing = try await drain(connection.executePage(
+            Self.filtered, rowBudget: 1000, resume: try #require(found.stats?.resume)
+        ))
+        #expect(nothing.rows.isEmpty)
+        #expect(nothing.stats?.resume != nil)
+        #expect(calls.wrappedValue.count == 2 * cap)
+        #expect(calls.wrappedValue[cap].body["NextToken"] as? String == "\(cap * 1000)")
+        #expect(nothing.stats?.consumedCapacity == Double(cap) * 0.5)
+    }
+
+    @Test func resumeCursorLoadsNextPage() async throws {
+        let (connection, calls) = try await makeRecordingConnection(respond: Self.table(count: 1300, pageSize: 400))
+        let first = try await drain(connection.executePage(Self.gridSelect, rowBudget: 500, resume: nil))
+        #expect(first.rows == Self.numbers(0..<500))
+        let requests = calls.wrappedValue.count
+
+        // The page that crossed the budget held 300 more items. They come
+        // first, without being read again, then the read goes on after them.
+        let second = try await drain(connection.executePage(
+            Self.gridSelect, rowBudget: 500, resume: try #require(first.stats?.resume)
+        ))
+        #expect(second.rows == Self.numbers(500..<1000))
+        #expect(second.columns == first.columns)
+        #expect(calls.wrappedValue.count == requests + 1)
+        #expect(calls.wrappedValue.last?.body["NextToken"] as? String == "800")
+        #expect(second.stats?.consumedCapacity == 0.5)
+
+        let third = try await drain(connection.executePage(
+            Self.gridSelect, rowBudget: 500, resume: try #require(second.stats?.resume)
+        ))
+        #expect(third.rows == Self.numbers(1000..<1300))
+        #expect(third.stats?.resume == nil)
+    }
+
+    @Test func itemsLeftOfTheLastPageNeedNoRequest() async throws {
+        let (connection, calls) = try await makeRecordingConnection(respond: Self.table(count: 600, pageSize: 400))
+        let first = try await drain(connection.executePage(Self.gridSelect, rowBudget: 500, resume: nil))
+        #expect(calls.wrappedValue.count == 2)
+        let rest = try await drain(connection.executePage(
+            Self.gridSelect, rowBudget: 500, resume: try #require(first.stats?.resume)
+        ))
+        #expect(rest.rows == Self.numbers(500..<600))
+        #expect(rest.stats?.resume == nil)
+        #expect(rest.stats?.consumedCapacity == nil)
+        #expect(calls.wrappedValue.count == 2)
+    }
+
+    /// Items need not share attributes, so the columns of a resumed read
+    /// come from the read it continues; otherwise its rows would not line up
+    /// with those already shown.
+    @Test func resumedReadKeepsTheColumnsOfTheFirstRead() async throws {
+        let (connection, _) = try await makeRecordingConnection(respond: Self.table(
+            count: 200, pageSize: 100,
+            attributes: { $0 < 100 ? ["a": ["N": "\($0)"], "b": ["S": "x"]] : ["a": ["N": "\($0)"], "c": ["S": "y"]] }
+        ))
+        let first = try await drain(connection.executePage(Self.gridSelect, rowBudget: 100, resume: nil))
+        let second = try await drain(connection.executePage(
+            Self.gridSelect, rowBudget: 100, resume: try #require(first.stats?.resume)
+        ))
+        #expect(first.columns.map(\.name) == ["a", "b"])
+        #expect(second.columns == first.columns)
+        #expect(second.rows.count == 100)
+        #expect(second.rows.first == [.int(100), .null])
+    }
+
+    @Test func pagedScanFallbackResumesFromLastEvaluatedKey() async throws {
+        let table = Self.table(count: 3000, pageSize: 400)
+        let (connection, calls) = try await makeRecordingConnection { target, body in
+            target == "ExecuteStatement" ? Self.accessDenied("PartiQLSelect") : table(target, body)
+        }
+        let first = try await drain(connection.executePage(Self.gridSelect, rowBudget: 1000, resume: nil))
+        #expect(first.rows == Self.numbers(0..<1000))
+        #expect(first.stats?.consumedCapacity == 1.5)
+
+        let second = try await drain(connection.executePage(
+            Self.gridSelect, rowBudget: 1000, resume: try #require(first.stats?.resume)
+        ))
+        #expect(second.rows == Self.numbers(1000..<2000))
+        #expect(Self.targets(calls) == ["ExecuteStatement"] + Array(repeating: "Scan", count: 5))
+        let resumed = calls.wrappedValue.dropFirst(4).first?.body["ExclusiveStartKey"] as? [String: [String: String]]
+        #expect(resumed?["n"]?["N"] == "1200")
+    }
+
+    /// Scan starts at the top of the table, so falling back to it here would
+    /// deliver the first rows again.
+    @Test func denialOnAResumedReadDoesNotRestartWithScan() async throws {
+        let table = Self.table(count: 3000, pageSize: 1000)
+        let (connection, calls) = try await makeRecordingConnection { target, body in
+            body["NextToken"] == nil ? table(target, body) : Self.accessDenied("PartiQLSelect")
+        }
+        let first = try await drain(connection.executePage(Self.gridSelect, rowBudget: 1000, resume: nil))
+        let resume = try #require(first.stats?.resume)
+        do {
+            _ = try await drain(connection.executePage(Self.gridSelect, rowBudget: 1000, resume: resume))
+            Issue.record("expected the PartiQL AccessDeniedException")
+        } catch DriverError.queryFailed(let message, _) {
+            #expect(message.contains("dynamodb:PartiQLSelect"))
+        }
+        #expect(Self.targets(calls) == ["ExecuteStatement", "ExecuteStatement"])
+    }
+
+    /// The editor passes its row limit with every statement it runs.
+    @Test func pagedReadOfAWriteRunsItOnceUnbounded() async throws {
+        let (connection, calls) = try await makeRecordingConnection { _, _ in
+            (200, ["Items": [], "ConsumedCapacity": ["TableName": "Music", "CapacityUnits": 1]])
+        }
+        let result = try await drain(connection.executePage(Self.update, rowBudget: 1000, resume: nil))
+        _ = try await drain(connection.executePage("COMMIT", rowBudget: 1000, resume: nil))
+        #expect(Self.targets(calls) == ["ExecuteStatement"])
+        #expect(calls.wrappedValue.first?.body["Limit"] == nil)
+        #expect(result.stats?.resume == nil)
+        // A write consumes write units, which are not what the field reports.
+        #expect(result.stats != nil)
+        #expect(result.stats?.consumedCapacity == nil)
+    }
+
+    @Test func executeReadsEveryPageAndReportsItsCapacity() async throws {
+        let pages = DynamoDBConnection.maxRequestsPerPagedRead + 10
+        let (connection, calls) = try await makeRecordingConnection(respond: Self.table(count: pages * 10, pageSize: 10))
+        let result = try await drain(connection.execute(Self.gridSelect))
+        #expect(result.rows == Self.numbers(0..<(pages * 10)))
+        #expect(calls.wrappedValue.count == pages)
+        #expect(result.stats?.resume == nil)
+        #expect(result.stats?.consumedCapacity == Double(pages) * 0.5)
+    }
+
+    /// dynamodb-local 3.3.2 answers ExecuteStatement without ConsumedCapacity
+    /// although the request asks for it.
+    @Test func capacityTheServerDoesNotReportStaysUnknown() async throws {
+        let (connection, _) = try await makeRecordingConnection(respond: Self.table(count: 5, pageSize: 10, capacity: nil))
+        let result = try await drain(connection.executePage(Self.gridSelect, rowBudget: 1000, resume: nil))
+        #expect(result.stats != nil)
+        #expect(result.stats?.consumedCapacity == nil)
+    }
+
+    @Test func cursorOfAnotherDriverIsRefused() async throws {
+        let (connection, calls) = try await makeRecordingConnection(respond: Self.table(count: 5, pageSize: 10))
+        await #expect(throws: DriverError.self) {
+            _ = try await drain(connection.executePage(
+                Self.gridSelect, rowBudget: 10, resume: PageCursor(sql: Self.gridSelect, position: 3)
+            ))
+        }
+        #expect(calls.wrappedValue.isEmpty)
+    }
+
+    /// An editor tab can move to another connection and keep its results.
+    /// Two accounts can hold a table of the same name, and rows of one must
+    /// not end up below rows of the other.
+    @Test(arguments: [true, false])
+    func cursorOfAnotherConnectionIsRefused(partiQLAllowed: Bool) async throws {
+        let table = Self.table(count: 3000, pageSize: 1000)
+        let respond: @Sendable (String, [String: Any]) -> (Int, [String: Any]) = { target, body in
+            partiQLAllowed || !target.hasSuffix("ExecuteStatement")
+                ? table(target, body) : Self.accessDenied("PartiQLSelect")
+        }
+        let (first, _) = try await makeRecordingConnection(respond: respond)
+        let page = try await drain(first.executePage(Self.gridSelect, rowBudget: 1000, resume: nil))
+        let cursor = try #require(page.stats?.resume)
+
+        let (second, calls) = try await makeRecordingConnection(respond: respond)
+        await #expect(throws: DriverError.self) {
+            _ = try await drain(second.executePage(Self.gridSelect, rowBudget: 1000, resume: cursor))
+        }
+        #expect(calls.wrappedValue.isEmpty)
     }
 }

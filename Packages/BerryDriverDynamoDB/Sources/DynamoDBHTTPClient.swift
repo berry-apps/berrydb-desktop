@@ -145,10 +145,12 @@ struct DynamoDBHTTPClient: Sendable {
     public struct DynamoDBPage: @unchecked Sendable {
         public let items: [[String: Any]]
         public let nextToken: String?
+        public let consumedCapacity: Double?
 
-        public init(items: [[String: Any]], nextToken: String?) {
+        public init(items: [[String: Any]], nextToken: String?, consumedCapacity: Double?) {
             self.items = items
             self.nextToken = nextToken
+            self.consumedCapacity = consumedCapacity
         }
     }
 
@@ -158,14 +160,24 @@ struct DynamoDBHTTPClient: Sendable {
     func executeStatement(
         _ statement: String, nextToken: String?, limit: Int?
     ) async throws -> DynamoDBPage {
-        var body: [String: Any] = ["Statement": statement]
+        var body: [String: Any] = ["Statement": statement, "ReturnConsumedCapacity": "TOTAL"]
         if let nextToken { body["NextToken"] = nextToken }
         if let limit { body["Limit"] = limit }
         let json = try await send(target: "DynamoDB_20120810.ExecuteStatement", body: body)
         return DynamoDBPage(
             items: (json["Items"] as? [[String: Any]]) ?? [],
-            nextToken: json["NextToken"] as? String
+            nextToken: json["NextToken"] as? String,
+            consumedCapacity: Self.capacityUnits(json)
         )
+    }
+
+    /// The units a request consumed, sent back when it asked for
+    /// `ReturnConsumedCapacity`. Nil when the server left them out:
+    /// dynamodb-local 3.3.2 reports them for Scan but not for
+    /// ExecuteStatement.
+    /// https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_ConsumedCapacity.html
+    static func capacityUnits(_ response: [String: Any]) -> Double? {
+        (response["ConsumedCapacity"] as? [String: Any])?["CapacityUnits"] as? Double
     }
 
     // MARK: - Native item API
@@ -176,19 +188,21 @@ struct DynamoDBHTTPClient: Sendable {
     struct ScanPage: @unchecked Sendable {
         let items: [[String: Any]]
         let lastEvaluatedKey: [String: Any]?
+        let consumedCapacity: Double?
     }
 
     /// One page. `limit` caps the items evaluated per request, like
     /// `executeStatement`'s; `after` continues from the previous page's
     /// `LastEvaluatedKey`.
     func scan(table: String, limit: Int?, after previous: ScanPage?) async throws -> ScanPage {
-        var body: [String: Any] = ["TableName": table]
+        var body: [String: Any] = ["TableName": table, "ReturnConsumedCapacity": "TOTAL"]
         if let limit { body["Limit"] = limit }
         if let key = previous?.lastEvaluatedKey { body["ExclusiveStartKey"] = key }
         let json = try await send(target: "DynamoDB_20120810.Scan", body: body)
         return ScanPage(
             items: (json["Items"] as? [[String: Any]]) ?? [],
-            lastEvaluatedKey: json["LastEvaluatedKey"] as? [String: Any]
+            lastEvaluatedKey: json["LastEvaluatedKey"] as? [String: Any],
+            consumedCapacity: Self.capacityUnits(json)
         )
     }
 

@@ -185,12 +185,12 @@ public actor ElasticsearchConnection: DataSourceConnection {
         return DataSourceWriteResult(affectedCount: 1)
     }
 
- /// An empty/missing id is the "no filter" delete case (-equivalent,
-    /// `DataSourceDangerGuard`) — the caller already confirmed via the danger
- /// gate before this runs; here it just decides HOW to delete.
+    /// An empty id is the delete with no filter that
+    /// `DataSourceDangerGuard.isUnfiltered` describes: it deletes every
+    /// document of the index by query, where any other id deletes one
+    /// document. The caller has confirmed the write before it gets here.
     private func delete(index: String, id: BerryDocument) async throws -> DataSourceWriteResult {
-        let classification = DataSourceDangerGuard.classify(.delete(collection: index, id: id))
-        if classification == .confirm(.deleteWithoutFilter) {
+        if DataSourceDangerGuard.isUnfiltered(.delete(collection: index, id: id)) {
             let deleted = try await client.deleteByQuery(index: index, query: .null)
             return DataSourceWriteResult(affectedCount: deleted)
         }
