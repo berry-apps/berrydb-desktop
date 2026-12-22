@@ -157,8 +157,8 @@ public struct SQLServerDialect: SQLDialect {
     /// `Straße`, and `= N'Straße'` matched the two rows, so one edited row
     /// changed or deleted another. Leaving the prefix out is no way around it:
     /// the literal then passes through the code page of the database's
-    /// collation, and on a `varchar` column with a UTF-8 collation
-    /// `'Nguyễn'` matched the row that held `Nguy?n`.
+    /// collation, and on a `varchar` column with a UTF-8 collation a
+    /// Vietnamese name matched the row that held `?` in place of its letters.
     ///
     /// An explicit binary collation decides the comparison whatever the
     /// column's own is
