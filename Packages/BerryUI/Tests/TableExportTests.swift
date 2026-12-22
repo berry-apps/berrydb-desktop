@@ -160,6 +160,20 @@ struct TableExportTests {
         #expect(state.exportSource(session: fixture.session).query != nil)
     }
 
+    /// The classifier trusts no text with a control character in it. A table
+    /// name can hold one, and without a filter there is nothing to distrust.
+    @Test func tableWithAnOddNameStillExportsTheWholeTable() async throws {
+        let fixture = RowExportFixture()
+        let state = tab("odd\u{01}name")
+        state.reload(session: fixture.session)
+        await state.buffer.waitUntilFinished()
+        #expect(state.exportSource(session: fixture.session).query != nil)
+
+        state.setFilterAndReload("id = 1", session: fixture.session)
+        await state.buffer.waitUntilFinished()
+        #expect(state.exportSource(session: fixture.session).query == nil)
+    }
+
     @Test func tabWithoutAConnectionExportsLoadedRowsOnly() async throws {
         let fixture = RowExportFixture(replies: [Self.people])
         defer { fixture.removeFile() }
@@ -171,6 +185,30 @@ struct TableExportTests {
 
         #expect(source.query == nil)
         #expect(await fixture.export(source) == .finished(rowCount: 2))
+    }
+
+    /// Rows read again for the export get the same protection from
+    /// spreadsheet formulas as rows already in the grid, and the option that
+    /// turns it off still does.
+    @Test(arguments: [
+        (true, "id,name\n-5,\"'=1+1\"\n"), (false, "id,name\n-5,=1+1\n"),
+    ])
+    func rowsReadAgainKeepTheFormulaProtection(isProtected: Bool, expected: String) async throws {
+        let fixture = RowExportFixture(replies: [
+            .rows("FROM \"people\"", columns: ["id", "name"], rows: [[.int(-5), .text("=1+1")]]),
+        ])
+        defer { fixture.removeFile() }
+        let state = tab()
+        state.reload(session: fixture.session)
+        await state.buffer.waitUntilFinished()
+
+        let outcome = await fixture.export(
+            state.exportSource(session: fixture.session), format: .csv(formulaProtection: isProtected)
+        )
+
+        #expect(outcome == .finished(rowCount: 1))
+        #expect(fixture.connection.statements.last == "SELECT * FROM \"people\"")
+        #expect(try fixture.fileText() == expected)
     }
 
     // MARK: Cancelling and failing

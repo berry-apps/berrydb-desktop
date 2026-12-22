@@ -59,9 +59,10 @@ extension TableTabState {
     ///
     /// The filter is text the user wrote, so it can carry a second statement
     /// or a call that changes something. The rest of the statement is this
-    /// app's own and the grid already ran it on this engine, so the
-    /// classifier for that engine is enough here; the proof an editor
-    /// statement needs would also refuse `LIKE '50\%'` on MySQL.
+    /// app's own and needs no check, and the grid already ran the whole of
+    /// it on this engine, so the classifier for that engine is enough here;
+    /// the proof an editor statement needs would also refuse `LIKE '50\%'`
+    /// on MySQL.
     func exportSource(session: Session?) -> ExportSource {
         let isFiltered = loadedFilter != nil
         guard let session else {
@@ -75,7 +76,8 @@ extension TableTabState {
             from: TableRef(database: object.database, name: object.name),
             whereClause: loadedFilter, orderBy: loadedSort, limit: nil
         )
-        let onlyReads = DangerGuard.classify(sql, driver: session.config.driver).allSatisfy { $0.effect == .read }
+        let onlyReads = !isFiltered
+            || DangerGuard.classify(sql, driver: session.config.driver).allSatisfy { $0.effect == .read }
         return ExportSource(
             kind: .table(isFiltered: isFiltered), buffer: buffer,
             query: onlyReads ? ExportQuery(sql: sql, session: session) : nil,
@@ -91,7 +93,8 @@ extension EditorResult {
     /// The statement run again without the automatic limit, only when it is
     /// proven to read and nothing else (`SQLReadProof`) and `session` is the
     /// one it ran on. The classifier behind write prompts is not enough
-    /// here: it decides whether to ask, and nothing asks before this run.
+    /// here: off production it lets text it cannot tell apart run without
+    /// asking, and the user asked for a file, not for a second run.
     func exportSource(session: Session?) -> ExportSource {
         let reason: String?
         if let session, session.id == sessionID {

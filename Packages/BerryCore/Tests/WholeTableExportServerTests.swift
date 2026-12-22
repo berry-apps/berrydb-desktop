@@ -8,28 +8,52 @@ import Testing
 
 @testable import BerryCore
 
-/// A test server and the driver that talks to it.
-struct ExportTestServer: Sendable, CustomStringConvertible {
-    let driver: DriverID
-    let server: TestServer
-    var description: String { server.label }
+/// The statement a whole-table export sends, a table read with a filter and
+/// a sort but no row limit, streamed to a file from real PostgreSQL, MySQL
+/// and MariaDB servers.
+@Suite("Whole table export", .serialized, .enabled(if: !WholeTableExport.servers.isEmpty))
+struct WholeTableExportServerTests {
+    @Test(arguments: WholeTableExport.servers)
+    func everyMatchingRowReachesTheFile(server: WholeTableExport.Server) async throws {
+        try await WholeTableExport.expectEveryMatchingRow(from: server)
+    }
 
-    static let all: [ExportTestServer] =
-        TestServer.postgresFamily.map { ExportTestServer(driver: .postgres, server: $0) }
-        + TestServer.mysqlFamily.map { ExportTestServer(driver: .mysql, server: $0) }
-        + TestServer.sqlServerFamily.map { ExportTestServer(driver: .sqlserver, server: $0) }
+    @Test(arguments: WholeTableExport.servers)
+    func connectionAnswersAfterACancelledExport(server: WholeTableExport.Server) async throws {
+        try await WholeTableExport.expectAnswerAfterCancel(from: server)
+    }
 }
 
-/// The statement a whole-table export sends, a table read with a filter and
-/// a sort but no row limit, streamed to a file from a real server of each
-/// engine.
-///
-/// `.serialized`: FreeTDS DB-Library's error and message handlers are
-/// process-global C function pointers.
-@Suite("Whole table export from a server", .serialized, .enabled(if: !ExportTestServer.all.isEmpty))
-struct WholeTableExportServerTests {
-    @Test(arguments: ExportTestServer.all)
-    func everyMatchingRowReachesTheFile(server: ExportTestServer) async throws {
+/// The same on SQL Server. A suite of its own, because
+/// `scripts/test-docker.sh` runs the suites named after SQL Server without
+/// parallelism.
+@Suite("SQL Server whole table export", .serialized, .enabled(if: !WholeTableExport.sqlServers.isEmpty))
+struct SQLServerWholeTableExportTests {
+    @Test(arguments: WholeTableExport.sqlServers)
+    func everyMatchingRowReachesTheFile(server: WholeTableExport.Server) async throws {
+        try await WholeTableExport.expectEveryMatchingRow(from: server)
+    }
+
+    @Test(arguments: WholeTableExport.sqlServers)
+    func connectionAnswersAfterACancelledExport(server: WholeTableExport.Server) async throws {
+        try await WholeTableExport.expectAnswerAfterCancel(from: server)
+    }
+}
+
+enum WholeTableExport {
+    /// A test server and the driver that talks to it.
+    struct Server: Sendable, CustomStringConvertible {
+        let driver: DriverID
+        let coordinates: TestServer
+        var description: String { coordinates.label }
+    }
+
+    static let servers: [Server] =
+        TestServer.postgresFamily.map { Server(driver: .postgres, coordinates: $0) }
+        + TestServer.mysqlFamily.map { Server(driver: .mysql, coordinates: $0) }
+    static let sqlServers = TestServer.sqlServerFamily.map { Server(driver: .sqlserver, coordinates: $0) }
+
+    static func expectEveryMatchingRow(from server: Server) async throws {
         try await withTable(on: server) { session, table, file in
             let sql = session.dialect.select(
                 from: table, whereClause: "v = 1", orderBy: (column: "id", ascending: false), limit: nil
@@ -50,8 +74,7 @@ struct WholeTableExportServerTests {
 
     /// Cancelling ends the statement on the server. The connection is the
     /// one the user's own queries run on, so it has to answer afterwards.
-    @Test(arguments: ExportTestServer.all)
-    func connectionAnswersAfterACancelledExport(server: ExportTestServer) async throws {
+    static func expectAnswerAfterCancel(from server: Server) async throws {
         try await withTable(on: server) { session, table, file in
             // 25 million rows, so the export cannot end before the cancel.
             let name = session.dialect.qualifiedName(of: table)
@@ -69,7 +92,7 @@ struct WholeTableExportServerTests {
 
             await #expect(throws: CancellationError.self) { try await export.value }
             #expect(!FileManager.default.fileExists(atPath: file.path))
-            let answers = try await Self.answers(session)
+            let answers = try await answers(session)
             #expect(answers, "\(server)")
         }
     }
@@ -85,17 +108,16 @@ struct WholeTableExportServerTests {
         return false
     }
 
-    // MARK: Fixture
-
-    /// A table of 5,000 rows, `id` from 1 and `v` = 1 for the odd ones.
-    private func withTable(
-        on server: ExportTestServer, _ body: (Session, TableRef, URL) async throws -> Void
+    /// Runs `body` with a table of 5,000 rows, `id` from 1 and `v` = 1 for
+    /// the odd ones, and a file that does not exist yet.
+    private static func withTable(
+        on server: Server, _ body: (Session, TableRef, URL) async throws -> Void
     ) async throws {
         DriverRegistry.register(PostgresDriver.self)
         DriverRegistry.register(MySQLDriver.self)
         DriverRegistry.register(SQLServerDriver.self)
         let manager = ConnectionManager()
-        let coordinates = server.server
+        let coordinates = server.coordinates
         let session = try await manager.open(ConnectionConfig(
             driver: server.driver, name: coordinates.label, host: coordinates.host, port: coordinates.port,
             username: coordinates.username, password: coordinates.password, database: coordinates.database
@@ -105,12 +127,12 @@ struct WholeTableExportServerTests {
         defer { try? FileManager.default.removeItem(at: file) }
         var failure: (any Error)?
         do {
-            _ = try await Self.rows("CREATE TABLE \(table.name) (id INT PRIMARY KEY, v INT)", on: session)
+            _ = try await rows("CREATE TABLE \(table.name) (id INT PRIMARY KEY, v INT)", on: session)
             // A cross join of digits, because the engines share no way to
             // generate a series.
             let digits = "(" + (0...9).map { "SELECT \($0) AS n" }.joined(separator: " UNION ALL ") + ")"
             let index = "a.n + 10 * b.n + 100 * c.n + 1000 * d.n"
-            _ = try await Self.rows(
+            _ = try await rows(
                 """
                 INSERT INTO \(table.name) (id, v)
                 SELECT \(index) + 1, (\(index) + 1) % 2
@@ -123,7 +145,7 @@ struct WholeTableExportServerTests {
         } catch {
             failure = error
         }
-        _ = try? await Self.rows("DROP TABLE IF EXISTS \(table.name)", on: session)
+        _ = try? await rows("DROP TABLE IF EXISTS \(table.name)", on: session)
         await manager.close(session.id)
         if let failure { throw failure }
     }

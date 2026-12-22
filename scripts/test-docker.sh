@@ -153,6 +153,7 @@ SQL Server grid filter
 SQL Server session smoke
 SQL Server statement reproduction
 SQL Server Unicode through FreeTDS
+SQL Server whole table export
 SSH server with only an ECDSA host key
 SSH server with only an RSA host key
 SSH sign-in matrix in process
@@ -172,6 +173,7 @@ System SSH engine on the RSA-only bastion
 System SSH engine on an sshd older than OpenSSH 7.2
 System SSH engine on the three-key bastion
 TLS through an SSH tunnel
+Whole table export
 Workspace Mongo data source
 Workspace Qdrant data source
 Workspace Redis key-value"
