@@ -57,7 +57,7 @@ struct ExplainRequest: Equatable {
         statement: String, analyze: Bool, dialect: any SQLDialect, driver: DriverID, state: SessionStateTracker.State
     ) {
         let estimate = "\(dialect.explainPrefix(analyze: false)) \(statement)"
-        guard Self.opensLikeAPlannedStatement(statement, driver: driver), Self.isOneRead(estimate, driver: driver)
+        guard SQLExplain.opensPlannedStatement(statement, driver: driver), Self.isOneRead(estimate, driver: driver)
         else { return nil }
         guard analyze else {
             self.init(sql: estimate)
@@ -88,57 +88,6 @@ struct ExplainRequest: Equatable {
         self.sql = sql
         self.runsStatement = runsStatement
         self.analyzeRefusal = analyzeRefusal
-    }
-
-    /// The first words of the statements an engine plans under EXPLAIN
-    /// (https://www.postgresql.org/docs/current/sql-explain.html,
-    /// https://dev.mysql.com/doc/refman/8.4/en/explain.html).
-    ///
-    /// A list of what may follow, because what else may is the danger:
-    /// `ANALYZE UPDATE …`, `(ANALYZE) UPDATE …` and `("analyze") UPDATE …`
-    /// after `EXPLAIN` read as its options, and the server runs the UPDATE.
-    /// PRAGMA is left out because SQLite applies some while it compiles
-    /// them: `EXPLAIN QUERY PLAN PRAGMA foreign_keys = ON` turns the setting
-    /// on (observed on SQLite 3.54.0,
-    /// https://www.sqlite.org/pragma.html).
-    private static let plannedLeads: Set<String> = [
-        "SELECT", "WITH", "VALUES", "TABLE", "INSERT", "REPLACE", "UPDATE", "DELETE", "MERGE",
-        "CREATE", "REFRESH", "DECLARE", "EXECUTE",
-    ]
-    /// The leads of a query in parentheses. PostgreSQL reserves both words,
-    /// so neither can name an option of EXPLAIN there
-    /// (https://www.postgresql.org/docs/current/sql-keywords-appendix.html).
-    private static let parenthesizedLeads: Set<String> = ["SELECT", "WITH"]
-
-    private static func opensLikeAPlannedStatement(_ statement: String, driver: DriverID) -> Bool {
-        guard let tokens = SQLLexer.lex(statement, driver: driver).statements.first?.tokens,
-              let lead = tokens.first(where: { $0.kind != .punctuation("(") }), lead.kind == .word
-        else { return false }
-        let leads = tokens.first?.kind == .punctuation("(") ? parenthesizedLeads : plannedLeads
-        let word = lead.text(in: statement).uppercased()
-        return leads.contains(word) && (word != "EXECUTE" || hasOnlyLiteralParameters(tokens, in: statement))
-    }
-
-    /// PostgreSQL computes the parameters of a prepared statement to plan
-    /// it, without ANALYZE too: `EXPLAIN EXECUTE saved(nextval('s'))`
-    /// advances the sequence (observed on PostgreSQL 16). A call, a cast or
-    /// an operator can run a function, so only literals and their signs may
-    /// follow the name.
-    private static func hasOnlyLiteralParameters(_ tokens: [SQLToken], in statement: String) -> Bool {
-        tokens.indices.dropFirst(2).allSatisfy { index in
-            switch tokens[index].kind {
-            case .number, .string:
-                true
-            case .punctuation("("), .punctuation(")"), .punctuation(","), .punctuation("."), .punctuation(";"):
-                true
-            case .punctuation("-"), .punctuation("+"):
-                [.punctuation("("), .punctuation(",")].contains(tokens[index - 1].kind)
-            case .word:
-                ["NULL", "TRUE", "FALSE"].contains(tokens[index].text(in: statement).uppercased())
-            default:
-                false
-            }
-        }
     }
 
     /// One statement, which the classifier reads in one way and finds

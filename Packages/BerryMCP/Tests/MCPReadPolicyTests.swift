@@ -382,6 +382,17 @@ struct MCPReadPolicyTests {
         #expect(throws: (any Error).self) { try policy.validate("EXPLAIN ANALYSE SELECT 1", dialect: .postgresql) }
     }
 
+    /// PostgreSQL takes an option name in quotes, so `"analyze"` runs the
+    /// statement as ANALYZE does. The policy accepts no option list at all.
+    @Test func explainDeniesAQuotedOptionName() {
+        for sql in [
+            #"EXPLAIN ("analyze") SELECT 1"#, #"EXPLAIN (COSTS off, "analyze" on) SELECT 1"#,
+            #"EXPLAIN (U&"\0061nalyze") SELECT 1"#, "EXPLAIN EXECUTE saved(nextval('s'))",
+        ] {
+            #expect(throws: MCPReadPolicyError.self, "\(sql)") { try policy.validate(sql, dialect: .postgresql) }
+        }
+    }
+
     /// Regression guards for write or side-effect spellings that sit in
     /// unusual positions, each annotated with the rule that rejects it.
     @Test func writeSpellingsInUnusualPositionsAreRejected() {

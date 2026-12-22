@@ -256,6 +256,23 @@ struct SQLLexerTests {
         #expect(Self.marks("EXPLAIN SELECT 1\nDELETE FROM t", driver: driver) == ["DELETE"])
     }
 
+    /// The write behind MySQL's EXPLAIN options, or behind its synonyms
+    /// DESCRIBE and DESC, is the statement they explain. PostgreSQL and
+    /// SQLite know neither.
+    @Test func mysqlExplainOptionsLeadIntoTheirStatement() {
+        for prefix in [
+            "EXPLAIN", "DESCRIBE", "DESC", "EXPLAIN ANALYZE", "DESC FORMAT=JSON", "EXPLAIN EXTENDED ALL",
+            "EXPLAIN FORMAT=JSON INTO @plan", "EXPLAIN FORMAT=JSON INTO @`plan` FOR SCHEMA shop", "DESC FOR DATABASE `shop`",
+        ] {
+            #expect(Self.marks("\(prefix) DELETE FROM t", driver: .mysql).isEmpty, "\(prefix)")
+            #expect(Self.marks("\(prefix) SELECT 1\nDELETE FROM t", driver: .mysql) == ["DELETE"], "\(prefix)")
+        }
+        #expect(Self.marks("DESC t DELETE FROM t", driver: .mysql) == ["DELETE"])
+        for driver in [DriverID.postgres, .sqlite] {
+            #expect(Self.marks("DESC DELETE FROM t", driver: driver) == ["DELETE"], "\(driver)")
+        }
+    }
+
     @Test func otherEnginesIgnoreReadClauseWords() {
         for driver in [nil, .mysql, .postgres, .sqlite, .libsql] as [DriverID?] {
             #expect(Self.marks("SELECT open, close, fetch FROM prices", driver: driver).isEmpty)

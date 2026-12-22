@@ -86,8 +86,13 @@ public enum PlanHarvester {
     // MARK: - EXPLAIN
 
     private static func explain(_ sql: String, session: Session) async -> QueryPlan? {
-        let prefix = session.dialect.explainPrefix(analyze: false)
-        let rows = await rows(of: "\(prefix) \(sql)", session)
+        let probe = "\(session.dialect.explainPrefix(analyze: false)) \(sql)"
+        // No one asked for the probe, so one that could do more than plan is
+        // left out rather than put to the write gate.
+        guard DangerGuard.classify(probe, driver: session.config.driver).allSatisfy({ $0.effect == .read }) else {
+            return nil
+        }
+        let rows = await rows(of: probe, session)
         guard !rows.isEmpty else { return nil }
         return QueryPlanParser.parse(rows: rows, dialect: session.config.driver)
     }

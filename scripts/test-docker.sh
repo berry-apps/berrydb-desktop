@@ -112,6 +112,8 @@ Drop object on Postgres
 Drop object on SQL Server
 Elasticsearch driver conformance
 Elasticsearch family smoke
+Explain side effects on MySQL
+Explain side effects on Postgres
 Harvest on Postgres
 Grid filter on DynamoDB
 Grid filter on libSQL

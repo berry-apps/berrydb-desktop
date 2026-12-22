@@ -346,53 +346,123 @@ struct SQLStatementClassifier {
 
     // MARK: Wrappers
 
-    /// EXPLAIN only plans its statement unless it analyzes it, which runs
-    /// it (https://www.postgresql.org/docs/current/sql-explain.html,
-    /// https://dev.mysql.com/doc/refman/8.4/en/explain.html#explain-analyze).
-    /// SQLite's EXPLAIN never runs the statement
-    /// (https://www.sqlite.org/lang_explain.html).
+    /// An EXPLAIN is a read when the server is known to plan the statement
+    /// behind it and no more. Otherwise it is that statement: PostgreSQL's
+    /// and MySQL's ANALYZE runs it
+    /// (https://www.postgresql.org/docs/current/sql-explain.html,
+    /// https://dev.mysql.com/doc/refman/8.4/en/explain.html#explain-analyze),
+    /// and an option or a statement not known here may.
     private mutating func explain(
         _ tokens: [Token], leadIndex: Int, display: String,
         operation: (WriteEffect, String?) -> ClassifiedOperation
     ) -> [ClassifiedOperation] {
         guard driver != .sqlserver else { return [operation(.unknown, nil)] }
-        var target: Int?
-        var analyzes = false
-        for index in tokens.indices where index > leadIndex {
+        let prefix = SQLExplainPrefix(tokens, after: leadIndex, in: source)
+        steps += prefix.steps
+        let variable = prefix.setsVariable ? [operation(.sessionState, nil)] : []
+        let analyzesLater = analyzeFollowsStatement(tokens, prefix: prefix)
+        if !analyzesLater, isOnlyPlanned(tokens, prefix: prefix) {
+            let carried = callsWhilePlanning(tokens, prefix: prefix, operation: operation) + variable
+            return carried.isEmpty ? [operation(.read, nil)] : carried
+        }
+        // One EXPLAIN never wraps another, so a second one is not read as
+        // the statement: a long run of them would recurse once for each.
+        guard let target = prefix.target, !Self.explainVerbs.contains(tokens[target].word ?? "") else {
+            return [operation(.unknown, nil)]
+        }
+        let behind = classifyStatement(Array(tokens[target...]), display: display)
+        return behind + variable + (analyzesLater ? [operation(.unknown, nil)] : [])
+    }
+
+    private func isOnlyPlanned(_ tokens: [Token], prefix: SQLExplainPrefix) -> Bool {
+        // SQLite's EXPLAIN never runs the statement
+        // (https://www.sqlite.org/lang_explain.html), but some pragmas are
+        // applied while they are compiled
+        // (https://www.sqlite.org/pragma.html).
+        if driver == .sqlite || driver == .libsql {
+            return prefix.target.map { tokens[$0].word != "PRAGMA" } ?? true
+        }
+        guard !prefix.mayRun else { return false }
+        guard let target = prefix.target, !prefix.explainsConnection else { return true }
+        return SQLExplain.opensPlannedStatement(tokens[target...]) || describesTable(tokens[target...])
+    }
+
+    /// The side effects of the functions MySQL and MariaDB can call to plan
+    /// `tokens`. MySQL documents it for a derived table
+    /// (https://dev.mysql.com/doc/refman/8.4/en/derived-tables.html).
+    /// Observed with a plain EXPLAIN: MySQL 8.4.13 and 9.7.4 took a
+    /// `GET_LOCK` in a derived table, a subquery and a WHERE, and MariaDB
+    /// 11.8.10 took it in a derived table and advanced a sequence there. A
+    /// call in the select list, a SET or a VALUES list before any of these
+    /// was left alone, so it does not count.
+    private mutating func callsWhilePlanning(
+        _ tokens: [Token], prefix: SQLExplainPrefix, operation: (WriteEffect, String?) -> ClassifiedOperation
+    ) -> [ClassifiedOperation] {
+        guard driver == .mysql, let target = prefix.target else { return [] }
+        let start = tokens.indices.dropFirst(target).first { index in
             steps += 1
-            guard let word = tokens[index].word else { continue }
-            if word == "ANALYZE" || word == "ANALYSE" { analyzes = true }
-            if Self.explainTargets.contains(word) {
-                target = index
-                break
+            switch tokens[index].word {
+            case "FROM", "WHERE": return true
+            case "SELECT", "WITH", "VALUES", "TABLE": return index > target && tokens[index - 1].kind == .punctuation("(")
+            default: return false
             }
         }
-        guard analyzes else { return [operation(.read, nil)] }
-        // ANALYZE runs the statement, so one the list does not name is not
-        // proven to be a read.
-        guard let target else { return [operation(.unknown, nil)] }
-        return classifyStatement(Array(tokens[target...]), display: display)
+        guard let start else { return [] }
+        return extras(tokens, from: start, readLike: false, operation: operation).filter { found in
+            if case .dataWrite = found.effect { return false }
+            return true
+        }
+    }
+
+    /// MySQL's `EXPLAIN table [column | 'pattern']` lists columns.
+    private func describesTable(_ tokens: ArraySlice<Token>) -> Bool {
+        guard driver == .mysql || driver == nil else { return false }
+        var index = tokens.startIndex
+        while index < tokens.endIndex, namePart(tokens[index]) != nil {
+            index += 1
+            guard index + 1 < tokens.endIndex, tokens[index].kind == .punctuation(".") else { break }
+            index += 1
+        }
+        guard index > tokens.startIndex else { return false }
+        return index == tokens.endIndex || (index + 1 == tokens.endIndex && namePart(tokens[index]) != nil)
+    }
+
+    /// True when a bare ANALYZE follows the statement of a MySQL EXPLAIN.
+    /// The word is reserved there
+    /// (https://dev.mysql.com/doc/refman/8.4/en/keywords.html), so the
+    /// statement before it stands in an executable comment, and a server
+    /// older than the comment's version reads the ANALYZE as the option.
+    private mutating func analyzeFollowsStatement(_ tokens: [Token], prefix: SQLExplainPrefix) -> Bool {
+        guard driver == .mysql, !prefix.mayRun, let target = prefix.target else { return false }
+        steps += tokens.count - target
+        return tokens.indices.dropFirst(target + 1).contains { index in
+            tokens[index].word == "ANALYZE" && tokens[index - 1].kind != .punctuation(".")
+        }
     }
 
     /// MariaDB's ANALYZE runs the statement it wraps: "ANALYZE UPDATE or
     /// ANALYZE DELETE will actually make updates/deletes"
     /// (https://mariadb.com/kb/en/analyze-statement/). Followed by anything
     /// else, ANALYZE only gathers statistics: MySQL's `ANALYZE TABLE`,
-    /// PostgreSQL's and SQLite's `ANALYZE [name]`.
+    /// PostgreSQL's and SQLite's `ANALYZE [name]`. A `(` opens a query only
+    /// on MariaDB; PostgreSQL's opens an option list.
     private mutating func analyze(
         _ tokens: [Token], leadIndex: Int, display: String,
         operation: (WriteEffect, String?) -> ClassifiedOperation
     ) -> [ClassifiedOperation] {
         var index = leadIndex + 1
-        while index < tokens.count,
-              tokens[index].word == "FORMAT" || tokens[index].word == "JSON" || tokens[index].kind == .punctuation("=") {
-            steps += 1
-            index += 1
+        if index + 2 < tokens.count, tokens[index].word == "FORMAT", tokens[index + 1].kind == .punctuation("=") {
+            steps += 3
+            index += 3
         }
-        if index < tokens.count, let word = tokens[index].word, Self.analyzeTargets.contains(word) {
-            return classifyStatement(Array(tokens[index...]), display: display)
+        guard index < tokens.count else { return [operation(.statistics, nil)] }
+        let wraps: Bool = if let word = tokens[index].word {
+            Self.analyzeTargets.contains(word)
+        } else {
+            (driver == .mysql || driver == nil) && SQLExplain.opensParenthesizedQuery(tokens[index...])
         }
-        return [operation(.statistics, nil)]
+        guard wraps else { return [operation(.statistics, nil)] }
+        return classifyStatement(Array(tokens[index...]), display: display)
     }
 
     /// A PostgreSQL DO block is lexed again so a DELETE, DROP or TRUNCATE
@@ -642,12 +712,9 @@ struct SQLStatementClassifier {
     /// (https://learn.microsoft.com/en-us/sql/t-sql/queries/hints-transact-sql-table).
     private static let lockingHints: Set<String> = ["UPDLOCK", "XLOCK", "TABLOCKX", "TABLOCK", "HOLDLOCK"]
 
-    private static let explainTargets: Set<String> = [
-        "SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "WITH", "VALUES", "TABLE", "EXECUTE",
-        "DECLARE", "CREATE",
-    ]
+    private static let explainVerbs: Set<String> = ["EXPLAIN", "DESCRIBE", "DESC", "ANALYZE", "ANALYSE"]
 
-    private static let analyzeTargets: Set<String> = ["SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "WITH"]
+    private static let analyzeTargets: Set<String> = ["SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "WITH", "VALUES"]
 
     private static let serverScopes: Set<String> = ["GLOBAL", "PERSIST", "PERSIST_ONLY"]
 

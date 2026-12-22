@@ -280,11 +280,11 @@ struct DangerGuardTests {
         #expect(classify(#"SELECT * FROM files WHERE path = 'C:\'"#, isProduction: true, driver: driver) == .safe)
     }
 
-    /// PostgreSQL's EXPLAIN ANALYZE runs only the statements its grammar
-    /// lists; anything else is not proven to be a read.
+    /// An analyzed statement has its own danger, whatever its kind; with
+    /// none there to read, nothing is proven.
     @Test func explainAnalyzeOfUnlistedStatementIsNotARead() {
         #expect(classify("EXPLAIN ANALYZE REFRESH MATERIALIZED VIEW v", isProduction: true, driver: .postgres)
-            == .confirm(.unrecognizedOnProduction))
+            == .confirm(.writeOnProduction))
         #expect(classify("EXPLAIN ANALYZE", isProduction: true, driver: .mysql) == .confirm(.unrecognizedOnProduction))
     }
 
