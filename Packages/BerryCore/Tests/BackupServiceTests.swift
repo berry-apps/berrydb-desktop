@@ -18,7 +18,7 @@ struct BackupServiceTests {
     @discardableResult
     private func exec(_ sql: String, on session: Session) async throws -> [[BerryValue]] {
         var rows: [[BerryValue]] = []
-        for try await event in QueryService.execute(sql, on: session, autoLimit: nil, dangerPreconfirmed: true) {
+        for try await event in QueryService.execute(sql, on: session, autoLimit: nil) {
             if case .rows(let batch) = event { rows += batch }
         }
         return rows

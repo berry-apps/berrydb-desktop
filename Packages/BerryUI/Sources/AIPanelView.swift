@@ -1571,6 +1571,12 @@ struct AIPanelView: View {
         case .dropObject: L("Drops an object")
         case .truncateTable: L("Empties a table")
         case .deleteBatch(let count): L("Contains \(count) data-deleting statements")
+        case .dropColumn: L("Drops a column or constraint")
+        case .terminateSession: L("Ends another session")
+        case .dropAccount: L("Drops a database account")
+        case .unrecognizedOnProduction: L("Not recognized as a read on a production database")
+        case .batchOnProduction(let count): L("Contains \(count) statements for a production database")
+        case .scriptOnProduction(let name): L("Runs \(name) on a production database")
         }
     }
 }

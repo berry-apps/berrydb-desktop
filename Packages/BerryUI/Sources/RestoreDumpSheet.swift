@@ -261,7 +261,9 @@ public struct RestoreDumpSheet: View {
                             )
                         }
                         if let exeURL = SQLCLIImporter.findExecutable(.pg_restore) {
-                            let (outcome, log) = try await runPGRestore(fileURL: url, exeURL: exeURL, session: session)
+                            let (outcome, log) = try await ImportSQLSheet.runApprovedClient(reading: url, on: session) {
+                                try await runPGRestore(fileURL: url, exeURL: exeURL, session: session)
+                            }
                             let shownLog = log.isEmpty ? nil : RestoreLog.truncated(log, maxLines: Self.maxLogLines)
                             await MainActor.run {
                                 restoreLog = shownLog
@@ -291,9 +293,16 @@ public struct RestoreDumpSheet: View {
                             )
                         }
                     } else {
+                        let byteCount = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+                        guard let authorization = await QueryService.authorizeScript(
+                            named: url.lastPathComponent, byteCount: byteCount, on: session
+                        ) else { throw DriverError.cancelled }
+                        defer { authorization.finish() }
                         var count = 0
                         for try await stmt in SQLStreamReader.statements(from: url, syntax: .init(driver: session.config.driver)) {
-                            for try await _ in QueryService.execute(stmt.sql, on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
+                            for try await _ in QueryService.execute(
+                                stmt.sql, on: session, autoLimit: nil, recordHistory: false, authorization: authorization
+                            ) {}
                             count += 1
                         }
                         await MainActor.run {

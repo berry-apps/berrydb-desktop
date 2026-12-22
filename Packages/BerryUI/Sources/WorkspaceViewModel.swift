@@ -388,9 +388,9 @@ public final class WorkspaceViewModel {
     public var selectedCollectionID: String?
 
     /// Confirmation gate for `DataSourceChangeSet` writes — swappable so
-    /// tests can inject a non-blocking stub instead of a real alert (mirrors
-    /// `QueryService.dangerConfirmer`). See `DataSourceWriteConfirmer.swift`.
-    public static var dataSourceWriteConfirmer: any DataSourceWriteConfirming = AlertDataSourceWriteConfirmer()
+    /// tests can inject a non-blocking stub instead of a real alert. See
+    /// `DataSourceWriteConfirmer.swift`.
+    public static var dataSourceWriteConfirmer: any DataSourceWriteConfirming = AlertWritePrompter()
 
  // MARK: Tabs
 
@@ -658,11 +658,11 @@ public final class WorkspaceViewModel {
         return await router.route(for: session)
     }
 
-    /// Single wiring point for the core → store sinks. The DangerGuard
-    /// confirmation gate is deliberately not installed here: it is a
-    /// process-wide modal alert, and tests construct view models while other
-    /// tests have their own confirmer installed. The app installs it once at
-    /// launch (`BerryDBAppComposition.installDangerConfirmer`).
+    /// Single wiring point for the core → store sinks. The write prompter is
+    /// deliberately not installed here: it is a process-wide modal alert,
+    /// and tests construct view models while other tests have their own
+    /// prompter installed. The app installs it once at launch
+    /// (`BerryDBAppComposition.installWritePrompter`).
     private func wireSinks() {
         guard let store else { return }
         QueryService.historySink = StoreHistorySink(store: store)
@@ -4260,27 +4260,15 @@ enum DestructiveStatementRunner {
     /// Returns an error message on failure, nil on success OR user cancel
     /// (same "can't distinguish, and doesn't need to" shape as
     /// `WorkspaceViewModel.applyDataSourceWrite`).
-    static func run(_ statements: [String], on session: Session) async -> String? {
-        var preconfirmed = false
-        if statements.count > 1, QueryService.confirmsDataDeletion, !session.isProduction {
-            let destructive = statements.filter {
-                if case .confirm(let reason) = DangerGuard.classify($0, isProduction: false),
-                   reason.isSoftDataDeletion { return true }
-                return false
-            }
-            if !destructive.isEmpty {
-                let approved = await QueryService.dangerConfirmer?.confirm(
-                    .confirm(.deleteBatch(count: destructive.count)),
-                    sql: destructive.prefix(5).joined(separator: "\n")
-                        + (destructive.count > 5 ? "\n…" : "")
-                ) ?? true
-                guard approved else { return nil }
-                preconfirmed = true
-            }
-        }
+    static func run(
+        _ statements: [String], on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
+        // One approval for the whole batch, as `EditorDocument` asks for a run.
+        guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else { return nil }
+        defer { authorization.finish() }
         for statement in statements {
             do {
-                for try await _ in QueryService.execute(statement, on: session, dangerPreconfirmed: preconfirmed) {}
+                for try await _ in QueryService.execute(statement, on: session, authorization: authorization) {}
             } catch let error as DriverError {
                 if case .cancelled = error { return nil }
                 return error.localizedDescription

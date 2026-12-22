@@ -290,3 +290,144 @@ private struct ImportScriptFile {
         try? FileManager.default.removeItem(at: url)
     }
 }
+
+/// A direct import on production is approved once, as a script, by typing
+/// the database name. The tests pass their prompter to the import rather
+/// than installing it process-wide.
+@Suite("ImportSQLSheet production approval")
+struct ImportSQLSheetProductionApprovalTests {
+    private struct ScriptedPrompter: WritePrompter {
+        let typed: String?
+        let log: Log
+
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+            log.append(prompt.level)
+            return .approved(typed: typed)
+        }
+    }
+
+    private final class Log: @unchecked Sendable {
+        private let lock = NSLock()
+        private var levels: [DangerLevel] = []
+        var all: [DangerLevel] { lock.withLock { levels } }
+        func append(_ level: DangerLevel) { lock.withLock { levels.append(level) } }
+    }
+
+    private func productionSession(isProduction: Bool = true) -> (Session, RecordedConnection) {
+        let connection = RecordedConnection(matching: .contains)
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: isProduction,
+            config: ConnectionConfig(driver: .postgres, name: "Shop", database: "shop"),
+            connection: connection, capabilities: Capabilities(transactions: false), dialect: TestSQLDialect(),
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+        return (session, connection)
+    }
+
+    @MainActor
+    @Test func thousandStatementImportAsksOnceForTheDatabaseName() async throws {
+        let script = try ImportScriptFile((1...1_000).map { "INSERT INTO t VALUES (\($0));" }.joined(separator: "\n"))
+        defer { script.remove() }
+        let (session, connection) = productionSession()
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let log = Log()
+
+        let result = await ImportSQLSheet.importDirectly(
+            from: script.url, on: session, options: ImportSQLOptions(stopOnError: true),
+            presenter: ScriptedPrompter(typed: "shop", log: log), report: { _ in }
+        )
+
+        #expect(log.all.count == 1)
+        guard case .typedConfirm(let name, .scriptOnProduction) = log.all.first else {
+            Issue.record("expected a typed confirmation for the script, got \(String(describing: log.all.first))")
+            return
+        }
+        #expect(name == "shop")
+        #expect(result.executed == 1_000)
+        #expect(connection.statements.count == 1_000)
+    }
+
+    @MainActor
+    @Test func wrongDatabaseNameRunsNothing() async throws {
+        let script = try ImportScriptFile("INSERT INTO t VALUES (1);\nDROP TABLE t;")
+        defer { script.remove() }
+        let (session, connection) = productionSession()
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let result = await ImportSQLSheet.importDirectly(
+            from: script.url, on: session, options: ImportSQLOptions(stopOnError: true),
+            presenter: ScriptedPrompter(typed: "shop2", log: Log()), report: { _ in }
+        )
+
+        #expect(!result.succeeded)
+        #expect(connection.statements.isEmpty)
+    }
+
+    /// A command-line client or `pg_restore` reads the file itself, so its
+    /// statements never pass through `QueryService`. The run is approved
+    /// before the tool starts, as a direct import is.
+    @MainActor
+    @Test func clientRunOnProductionAsksForTheDatabaseNameFirst() async throws {
+        let script = try ImportScriptFile("DROP TABLE t;")
+        defer { script.remove() }
+        let (session, _) = productionSession()
+        let log = Log()
+        var runs = 0
+
+        try await ImportSQLSheet.runApprovedClient(
+            reading: script.url, on: session, presenter: ScriptedPrompter(typed: "shop", log: log)
+        ) { runs += 1 }
+
+        #expect(runs == 1)
+        guard case .typedConfirm(let name, .scriptOnProduction(let file)) = log.all.first, log.all.count == 1 else {
+            Issue.record("expected one typed confirmation for the script, got \(log.all)")
+            return
+        }
+        #expect(name == "shop")
+        #expect(file == script.url.lastPathComponent)
+    }
+
+    @MainActor
+    @Test func clientRunWithTheWrongDatabaseNameNeverStarts() async throws {
+        let script = try ImportScriptFile("DROP TABLE t;")
+        defer { script.remove() }
+        let (session, _) = productionSession()
+        var runs = 0
+
+        await #expect(throws: DriverError.self) {
+            try await ImportSQLSheet.runApprovedClient(
+                reading: script.url, on: session, presenter: ScriptedPrompter(typed: "shop2", log: Log())
+            ) { runs += 1 }
+        }
+        #expect(runs == 0)
+    }
+
+    @MainActor
+    @Test func clientRunOnProductionWithNoPrompterNeverStarts() async throws {
+        let script = try ImportScriptFile("DROP TABLE t;")
+        defer { script.remove() }
+        let (session, _) = productionSession()
+        var runs = 0
+
+        await #expect(throws: DriverError.self) {
+            try await ImportSQLSheet.runApprovedClient(reading: script.url, on: session, presenter: nil) { runs += 1 }
+        }
+        #expect(runs == 0)
+    }
+
+    @MainActor
+    @Test func clientRunOffProductionAsksNothing() async throws {
+        let script = try ImportScriptFile("DROP TABLE t;")
+        defer { script.remove() }
+        let (session, _) = productionSession(isProduction: false)
+        let log = Log()
+        var runs = 0
+
+        try await ImportSQLSheet.runApprovedClient(
+            reading: script.url, on: session, presenter: ScriptedPrompter(typed: nil, log: log)
+        ) { runs += 1 }
+
+        #expect(runs == 1)
+        #expect(log.all.isEmpty)
+    }
+}
