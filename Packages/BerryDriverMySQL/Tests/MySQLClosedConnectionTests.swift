@@ -128,7 +128,7 @@ struct MySQLLostConnectionLiveTests {
         }
         try await end(try #require(ids.first, "the statement never ran"))
         let error = await #expect(throws: DriverError.self) {
-            try await within(.seconds(30)) { _ = try await running.value }
+            try await within { _ = try await running.value }
         }
         for id in try await sessions(running: marker, on: admin) {
             _ = try? await admin.queryAll("KILL \(id)")
