@@ -46,6 +46,16 @@
 #   last line cut off was killed by a signal, and memorystatus (jetsam)
 #   logs each process it kills for memory.
 #
+# Each ps, pgrep, lsof and sample call of the watchdog ends after
+# TEST_WATCHDOG_PROBE_SECONDS (default 60), and all of them together after
+# TEST_WATCHDOG_PROBES_SECONDS (default 300): ps was seen to take more than
+# 120 s on a loaded machine, and a watchdog waiting for it would leave the run
+# to the job timeout with nothing printed. In two hangs on the macos-15 runner
+# the calls that find the processes took 0.2 s together and each sample at
+# most 6 s. A call that ran out of time is named in the log, and only processes
+# known to belong to the run are killed: its process group, and what the
+# calls that did answer found.
+#
 # Usage: scripts/run-test-suite.sh [log file [swift test options...]]
 #   The log file defaults to test-output.log. The options go to both
 #   swift test calls, so a run with `-c release -Xswiftc -enable-testing`
@@ -61,10 +71,12 @@ swift="${SWIFT:-swift}"
 reports="${TEST_WATCHDOG_CRASH_REPORTS:-$HOME/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports}"
 log_command="${TEST_WATCHDOG_LOG:-log}"
 crash_report_wait="${TEST_CRASH_REPORT_WAIT_SECONDS:-90}"
+probe_limit="${TEST_WATCHDOG_PROBE_SECONDS:-60}"
+probes_limit="${TEST_WATCHDOG_PROBES_SECONDS:-300}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 status_file="$work/status"
-touch "$work/started" "$work/reported"
+touch "$work/started" "$work/reported" "$work/unanswered"
 started_at=$(date +%s)
 
 # The process, exception and faulting thread of a .ips crash report, or
@@ -159,6 +171,11 @@ print_crash_reports() {
 }
 
 : > "$log"
+# With job control on, the background job leads a process group of its own, so
+# the watchdog can stop the run without having found its processes first. Job
+# control also leaves the job this script's input, where a read in the
+# background would stop it, so it gets /dev/null as it would without.
+set -m
 (
     set +e
     "$swift" test --skip BerryMCPStdioTests "$@" 2>&1 | tee "$log"
@@ -178,14 +195,56 @@ print_crash_reports() {
         fi
     fi
     if [ "$main" -ne 0 ]; then echo "$main"; else echo "$stdio"; fi > "$status_file"
-) &
+) < /dev/null &
 runner=$!
+set +m
 
+# Sends signal $1 to the run's process group. Without disown, bash would print
+# the whole source of the background job when that job is killed.
+stop_run() {
+    disown "$runner"
+    kill "-$1" -- "-$runner"
+} 2> /dev/null
+
+# Ctrl-C and a closed terminal signal this script's group, not the run's.
+trap 'stop_run TERM; exit 130' INT HUP TERM
+
+# Runs a command for at most $1 seconds. Fails when the command ran out of
+# time (SIGALRM, status 142) or could not be started, and notes that in the
+# file unanswered, since most callers run in a subshell. The command's own
+# status is not passed on: lsof exits 1 when one of several processes is gone.
+bounded() {
+    local limit="$1"
+    shift
+    perl -e 'alarm shift; exec(@ARGV) or exit 127' "$limit" "$@"
+    case $? in
+        142) echo "$* timed out after $limit s" >> "$work/unanswered"; return 1 ;;
+        127) echo "$* could not be started" >> "$work/unanswered"; return 1 ;;
+    esac
+    return 0
+}
+
+# Runs a command that looks at processes, within the limit of one call and
+# what is left of the time for all of them.
+probe() {
+    local limit=$((probes_end - $(date +%s)))
+    [ "$limit" -le "$probe_limit" ] || limit=$probe_limit
+    # alarm 0 would mean no limit.
+    if [ "$limit" -lt 1 ]; then
+        echo "$* was not run, the $probes_limit s for all probes had passed" >> "$work/unanswered"
+        return 1
+    fi
+    bounded "$limit" "$@"
+}
+
+# The functions below fail when a probe did not answer, and drop what it had
+# printed: a PID cut off half-way is the PID of another process.
 descendants() {
-    local child
-    for child in $(pgrep -P "$1"); do
+    local children child
+    children=$(probe pgrep -P "$1") || return 1
+    for child in $children; do
         echo "$child"
-        descendants "$child"
+        descendants "$child" || return 1
     done
 }
 
@@ -199,7 +258,7 @@ descendants() {
 # more than the run had lasted, and that process was left out.
 orphans_since_start() {
     local processes elapsed
-    processes=$(ps -axo pid=,ppid=,uid=,etime=)
+    processes=$(probe ps -axo pid=,ppid=,uid=,etime=) || return 1
     elapsed=$(( $(date +%s) - started_at ))
     echo "$processes" | awk -v uid="$(id -u)" -v limit="$elapsed" '
         function seconds(t,   days, parts, n) {
@@ -217,13 +276,14 @@ orphans_since_start() {
 # other end's ("->0x..."). Only these candidates are listed: lsof over every
 # process of a CI runner can run for minutes.
 pipe_holders() {
-    local pids="$1" candidates="$2" ends
-    [ -n "$candidates" ] || return 0
-    ends=$(for pid in $pids; do
-        lsof -n -P -p "$pid" 2> /dev/null | awk '$5 == "PIPE" { print $6; sub("^->", "", $8); print $8 }'
-    done | sort -u | grep '^0x' | tr '\n' ' ')
+    local pids="$1" candidates="$2" files ends
+    [ -n "$pids" ] && [ -n "$candidates" ] || return 0
+    files=$(probe lsof -n -P -p "$(echo $pids | tr ' ' ',')" 2> /dev/null) || return 1
+    ends=$(echo "$files" | awk '$5 == "PIPE" { print $6; sub("^->", "", $8); print $8 }' \
+        | sort -u | grep '^0x' | tr '\n' ' ')
     [ -n "$ends" ] || return 0
-    lsof -n -P -p "$(echo $candidates | tr ' ' ',')" 2> /dev/null | awk -v ends="$ends" '
+    files=$(probe lsof -n -P -p "$(echo $candidates | tr ' ' ',')" 2> /dev/null) || return 1
+    echo "$files" | awk -v ends="$ends" '
         BEGIN { split(ends, e, " "); for (i in e) end[e[i]] = 1 }
         $5 == "PIPE" && ($6 in end) { print $2 }' | sort -u
 }
@@ -238,25 +298,39 @@ while [ ! -f "$status_file" ]; do
     last=$lines
     if [ "$quiet" -ge "$quiet_limit" ]; then
         echo "::error::No test output for $quiet_limit seconds; sampling every test process."
-        pids=$(descendants "$runner")
-        holders=$(pipe_holders "$pids" "$(orphans_since_start)")
+        probes_end=$(($(date +%s) + probes_limit))
+        below="" outside=""
+        pids=$(descendants "$runner") || below="(incomplete: pgrep did not answer)"
+        if ! candidates=$(orphans_since_start); then
+            holders="" outside="unknown: ps did not answer"
+        elif ! holders=$(pipe_holders "$pids" "$candidates"); then
+            holders="" outside="unknown: lsof did not answer"
+        else
+            outside=$below
+        fi
         # shellcheck disable=SC2086
         all=$(echo $pids $holders | tr ' ' '\n' | sort -un | tr '\n' ' ')
-        echo "Processes below the run: $(echo $pids)"
-        echo "Other processes holding their pipes: $(echo $holders)"
+        echo "Processes below the run:" $pids $below
+        echo "Other processes holding their pipes:" $holders $outside
         # shellcheck disable=SC2086
-        [ -n "${all// /}" ] && ps -o pid,ppid,stat,etime,command -p "$(echo $all | tr ' ' ',')"
+        [ -n "${all// /}" ] && probe ps -o pid,ppid,stat,etime,command -p "$(echo $all | tr ' ' ',')"
         for pid in $all; do
             echo "== sample of process $pid"
-            sample "$pid" 5 -file "sample-$pid.txt" > /dev/null 2>&1 && cat "sample-$pid.txt"
+            probe sample "$pid" 5 -file "sample-$pid.txt" > /dev/null 2>&1
+            # sample writes no file for a process that has just ended.
+            [ -f "sample-$pid.txt" ] && cat "sample-$pid.txt"
         done
         print_crash_reports 0
         # log show can take minutes on a busy runner, so it is given two.
         echo "== kernel log of killed processes since the run started"
-        perl -e 'alarm shift; exec @ARGV' 120 "$log_command" show --style compact \
+        bounded 120 "$log_command" show --style compact \
             --start "$(date -r "$started_at" '+%Y-%m-%d %H:%M:%S')" \
             --predicate 'process == "kernel" AND eventMessage CONTAINS[c] "kill"' \
             2>&1 | tail -n 60
+        while read -r line; do echo "::error::The watchdog could not see everything: $line."; done < "$work/unanswered"
+        # The group first: with only its swift test killed, the run would go
+        # on to start the second one.
+        stop_run KILL
         for pid in $all; do kill -9 "$pid" 2> /dev/null; done
         exit 1
     fi

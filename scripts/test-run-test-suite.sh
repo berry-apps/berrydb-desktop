@@ -35,10 +35,14 @@ case "$1" in
     sigpipe) echo "main suite"; echo "error: Exited with unexpected signal code 13"; exit 1 ;;
     # A test process that died while a process it started still holds its
     # output pipe: the reader waits with nothing below it but itself, as
-    # swift test does, and the holder belongs to launchd.
+    # swift test does, and the holder belongs to launchd. Like the sshd that
+    # held the pipe in a CI hang, the holder leads a process group of its own.
+    # The bystander is adopted by launchd during the run too, but holds none
+    # of its pipes.
     orphan) echo "main suite"; mkdir -p "$TMP/reports"; cp "$TMP/crash.ips" "$TMP/reports/helper.ips"
             cp "$TMP/jetsam.ips" "$TMP/reports/JetsamEvent.ips"
-            ( /bin/sleep 600 & echo \$! > "$TMP/sleeper" ) | /bin/cat ;;
+            ( perl -e 'setpgrp; exec @ARGV' /bin/sleep 600 & echo \$! > "$TMP/sleeper"
+              perl -e 'setpgrp; exec @ARGV' /bin/sleep 600 > /dev/null 2>&1 & echo \$! > "$TMP/bystander" ) | /bin/cat ;;
 esac
 STUB
     chmod +x "$TMP/swift"
@@ -47,13 +51,14 @@ STUB
 # Runs the script with the watchdog cut to seconds, and gives up on it
 # after 60 s, so a regression fails here instead of hanging the CI job.
 # Arguments go to the script after the log file. WAIT sets the crash report
-# wait and RUN_PATH the script's PATH; ELAPSED is how long the run took, in
-# seconds.
+# wait, RUN_PATH the script's PATH, PROBE and PROBES the time limits of one
+# probe and of all of them; ELAPSED is how long the run took, in seconds.
 run() {
     local start=$SECONDS
-    rm -f "$TMP/sleeper" "$TMP/swift.calls"
+    rm -f "$TMP/sleeper" "$TMP/bystander" "$TMP/swift.calls" "$TMP/probes"
     (cd "$TMP" && PATH="${RUN_PATH:-$PATH}" SWIFT="$TMP/swift" TEST_WATCHDOG_QUIET_SECONDS=2 TEST_WATCHDOG_POLL_SECONDS=1 \
         TEST_WATCHDOG_CRASH_REPORTS="$TMP/reports" TEST_WATCHDOG_LOG="$TMP/log" \
+        TEST_WATCHDOG_PROBE_SECONDS="${PROBE:-60}" TEST_WATCHDOG_PROBES_SECONDS="${PROBES:-300}" \
         TEST_CRASH_REPORT_WAIT_SECONDS="${WAIT:-5}" exec "$SCRIPT" "$TMP/test-output.log" "$@" > "$TMP/stdout" 2>&1) &
     local script=$! waited=0
     while kill -0 "$script" 2> /dev/null && [ "$waited" -lt 60 ]; do sleep 1; waited=$((waited + 1)); done
@@ -66,6 +71,42 @@ run() {
     local status=$?
     ELAPSED=$((SECONDS - start))
     return "$status"
+}
+
+# Whether $1 is one of the `/bin/sleep 600` processes the stand-ins start. The
+# command is compared because the PID of one that has ended can be in use again.
+sleeping() { [ -n "$1" ] && [ "$(/bin/ps -o command= -p "$1" 2> /dev/null)" = "/bin/sleep 600" ]; }
+
+# Ends those of the processes $@ that still sleep.
+end_sleepers() {
+    local pid
+    for pid in "$@"; do sleeping "$pid" && kill "$pid" 2> /dev/null; done
+}
+
+# A directory $1 for the script's PATH in which each command $2... never
+# answers. The PIDs of the calls go to the file probes.
+hanging() {
+    local dir="$TMP/$1" command
+    shift
+    mkdir -p "$dir"
+    for command in "$@"; do
+        cat > "$dir/$command" <<PROBE
+#!/bin/sh
+echo \$\$ >> "$TMP/probes"
+exec /bin/sleep 600
+PROBE
+        chmod +x "$dir/$command"
+    done
+}
+
+# Passes when no call of a stand-in made by hanging() is still running, and
+# ends those that are.
+check_probes_ended() {
+    local pid left=""
+    for pid in $(cat "$TMP/probes" 2> /dev/null); do sleeping "$pid" && left="$left $pid"; done
+    if [ -s "$TMP/probes" ] && [ -z "$left" ]; then pass "$1"; else fail "$1" "calls still running:$left"; fi
+    # shellcheck disable=SC2086
+    end_sleepers $left
 }
 
 # A crash report in the .ips layout: a JSON header line, then the report.
@@ -183,6 +224,11 @@ else
     fail "a hang leaves no test process running" "process $sleeper still runs"
     kill "$sleeper" 2> /dev/null
 fi
+if [ "$(grep -c . "$TMP/swift.calls")" -eq 1 ]; then
+    pass "a hang does not start the second suite"
+else
+    fail "a hang does not start the second suite" "calls: $(cat "$TMP/swift.calls")"
+fi
 
 # ps reports each process's elapsed time in whole seconds of its own clock
 # reading, so the watchdog has to read the run's elapsed time after ps, not
@@ -213,6 +259,13 @@ else
     fail "that process is sampled and killed" "sleeper $sleeper"
     kill "$sleeper" 2> /dev/null
 fi
+bystander=$(cat "$TMP/bystander" 2> /dev/null)
+if sleeping "$bystander"; then
+    pass "a process outside the run that holds none of its pipes is left alone"
+else
+    fail "a process outside the run that holds none of its pipes is left alone" "bystander $bystander"
+fi
+end_sleepers "$bystander"
 if grep -q "exception: EXC_BREAKPOINT SIGTRAP" "$TMP/stdout" && grep -q "BerryTunnelTests EventLoopFuture.deinit EventLoopFuture.swift 479" "$TMP/stdout"; then
     pass "a hang prints the crash reports written during the run"
 else
@@ -228,6 +281,105 @@ if grep -q "log options: show .*--start [0-9-]* [0-9:]* " "$TMP/stdout" && grep 
 else
     fail "a hang prints the kernel's log of killed processes since the run started" "output: $(grep -A2 'kernel log' "$TMP/stdout")"
 fi
+
+# Each command the watchdog looks for processes with, never answering. The
+# limit of 3 s leaves the commands that do answer room on a loaded machine.
+# The bound on the whole run is far below the 600 s a stand-in sleeps.
+hanging no-pgrep pgrep
+stand_in hang
+PROBE=3 RUN_PATH="$TMP/no-pgrep:$PATH" run; status=$?
+sleeper=$(cat "$TMP/sleeper" 2> /dev/null)
+if [ "$status" -eq 1 ] && [ "$ELAPSED" -lt 45 ] && grep -q "^::error::.*pgrep -P [0-9]* timed out after 3 s" "$TMP/stdout" \
+    && grep -q "^Processes below the run: .*pgrep did not answer" "$TMP/stdout" \
+    && grep -q "^Other processes holding their pipes: .*pgrep did not answer" "$TMP/stdout"; then
+    pass "a pgrep that never answers is named and does not hold up the watchdog"
+else
+    fail "a pgrep that never answers is named and does not hold up the watchdog" "status $status, took ${ELAPSED} s, output: $(head -20 "$TMP/stdout")"
+fi
+if [ -n "$sleeper" ] && ! sleeping "$sleeper" && [ "$(grep -c . "$TMP/swift.calls")" -eq 1 ]; then
+    pass "the run is stopped although pgrep never answered"
+else
+    fail "the run is stopped although pgrep never answered" "sleeper $sleeper, calls: $(cat "$TMP/swift.calls")"
+fi
+check_probes_ended "no pgrep call is left running"
+end_sleepers "$sleeper"
+
+# With ps or lsof silent, the orphan that holds the pipe cannot be told from
+# any other process launchd adopted, so neither it nor the bystander may be
+# killed.
+hanging no-ps ps
+cat > "$TMP/no-ps/sample" <<'SAMPLE'
+#!/bin/sh
+echo "sampled $1" > "$4"
+SAMPLE
+chmod +x "$TMP/no-ps/sample"
+stand_in orphan
+PROBE=3 RUN_PATH="$TMP/no-ps:$PATH" run; status=$?
+sleeper=$(cat "$TMP/sleeper" 2> /dev/null)
+bystander=$(cat "$TMP/bystander" 2> /dev/null)
+if [ "$status" -eq 1 ] && [ "$ELAPSED" -lt 45 ] && grep -q "^::error::.*ps -axo [^ ]* timed out after 3 s" "$TMP/stdout" \
+    && grep -q "^Other processes holding their pipes: unknown" "$TMP/stdout" && grep -q "^sampled [0-9]" "$TMP/stdout"; then
+    pass "a ps that never answers is named and does not hold up the watchdog"
+else
+    fail "a ps that never answers is named and does not hold up the watchdog" "status $status, took ${ELAPSED} s, output: $(head -20 "$TMP/stdout")"
+fi
+if sleeping "$sleeper" && sleeping "$bystander"; then
+    pass "no process outside the run is killed when ps never answered"
+else
+    fail "no process outside the run is killed when ps never answered" "sleeper $sleeper, bystander $bystander"
+fi
+check_probes_ended "no ps call is left running"
+end_sleepers "$sleeper" "$bystander"
+
+# sample is silent as well, for each of the three or more processes below
+# the run, so the limits of the single calls add up to more than the 8 s all
+# of them get.
+hanging no-lsof lsof sample
+stand_in orphan
+PROBE=3 PROBES=8 RUN_PATH="$TMP/no-lsof:$PATH" run; status=$?
+sleeper=$(cat "$TMP/sleeper" 2> /dev/null)
+bystander=$(cat "$TMP/bystander" 2> /dev/null)
+if [ "$status" -eq 1 ] && [ "$ELAPSED" -lt 45 ] && grep -q "^::error::.*lsof -n -P -p [0-9,]* timed out after [1-3] s" "$TMP/stdout" \
+    && grep -q "^Other processes holding their pipes: unknown" "$TMP/stdout"; then
+    pass "an lsof that never answers is named and does not hold up the watchdog"
+else
+    fail "an lsof that never answers is named and does not hold up the watchdog" "status $status, took ${ELAPSED} s, output: $(head -20 "$TMP/stdout")"
+fi
+if sleeping "$sleeper" && sleeping "$bystander"; then
+    pass "no process outside the run is killed when lsof never answered"
+else
+    fail "no process outside the run is killed when lsof never answered" "sleeper $sleeper, bystander $bystander"
+fi
+if grep -q "^::error::.*sample [0-9]* 5 .* timed out after [1-3] s" "$TMP/stdout" \
+    && grep -q "^::error::.*sample [0-9]* 5 .* was not run" "$TMP/stdout" \
+    && grep -q "memorystatus: killing_specific_process pid 4242" "$TMP/stdout"; then
+    pass "all probes together end at their common limit, and the kernel's log is still printed"
+else
+    fail "all probes together end at their common limit, and the kernel's log is still printed" "output: $(grep -v '^ ' "$TMP/stdout" | tail -20)"
+fi
+check_probes_ended "no lsof or sample call is left running"
+end_sleepers "$sleeper" "$bystander"
+
+# The run has a process group of its own, which a signal to the script's
+# group, such as Ctrl-C, does not reach.
+stand_in hang
+rm -f "$TMP/sleeper"
+(cd "$TMP" && SWIFT="$TMP/swift" TEST_WATCHDOG_POLL_SECONDS=1 exec "$SCRIPT" "$TMP/test-output.log" > "$TMP/stdout" 2>&1) &
+script=$!
+waited=0
+while [ ! -s "$TMP/sleeper" ] && [ "$waited" -lt 30 ]; do sleep 1; waited=$((waited + 1)); done
+kill -HUP "$script"
+wait "$script"
+status=$?
+sleeper=$(cat "$TMP/sleeper" 2> /dev/null)
+waited=0
+while sleeping "$sleeper" && [ "$waited" -lt 10 ]; do sleep 1; waited=$((waited + 1)); done
+if [ "$status" -ne 0 ] && [ -n "$sleeper" ] && ! sleeping "$sleeper"; then
+    pass "a signal that ends the script ends the run"
+else
+    fail "a signal that ends the script ends the run" "status $status, sleeper $sleeper"
+fi
+end_sleepers "$sleeper"
 
 [ "$FAILURES" -eq 0 ] || { echo "$FAILURES failure(s)"; exit 1; }
 echo "all passed"
