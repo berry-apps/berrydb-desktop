@@ -43,7 +43,9 @@ struct TableTabView: View {
                 },
                 rowInspectorOpen: $isRowInspectorOpen,
                 onLoadMore: session.map { session in { state.loadMore(session: session) } },
-                canLoadMore: state.canLoadMore
+                canLoadMore: state.canLoadMore,
+                savesOneByOne: session?.supportsTransactions == false,
+                applyProgress: state.applyProgress
             )
         }
         .sheet(item: $viewerTarget) { target in

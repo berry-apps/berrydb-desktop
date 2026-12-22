@@ -335,6 +335,13 @@
 "Imported %lld rows" = "Đã nhập %lld dòng";
 "Import failed at line %lld: %@" = "Nhập thất bại tại dòng %lld: %@";
 "%lld of %lld statements were applied and stay in the database. The next one failed: %@\nApplied:\n%@" = "%1$lld trên %2$lld câu lệnh đã được áp dụng và vẫn còn trong database. Câu lệnh tiếp theo thất bại: %3$@\nĐã áp dụng:\n%4$@";
+"Failed:" = "Lỗi:";
+"No answer to it arrived, so it may have been applied. Check the row before you apply it again." = "Không nhận được phản hồi cho câu lệnh này nên nó có thể đã được áp dụng. Hãy kiểm tra dòng đó trước khi áp dụng lại.";
+"Not run:" = "Chưa chạy:";
+"Saved one by one" = "Lưu từng thay đổi";
+"These changes are not saved in one transaction. Each one is saved as it runs. If one fails, the ones before it stay saved and cannot be rolled back." = "Các thay đổi này không được lưu trong cùng một transaction. Mỗi thay đổi được lưu ngay khi chạy. Nếu một thay đổi lỗi, các thay đổi trước đó vẫn được giữ và không hoàn tác được.";
+"%lld of %lld saved" = "Đã lưu %1$lld trên %2$lld";
+"Each statement is saved as it runs. If one fails, the ones before it stay applied and cannot be rolled back." = "Mỗi câu lệnh được lưu ngay khi chạy. Nếu một câu lệnh lỗi, các câu lệnh trước đó vẫn được giữ và không hoàn tác được.";
 "The statement opens or ends a transaction, so it cannot run inside the one that wraps the import. Turn off \"%@\" to import this script." = "Câu lệnh mở hoặc kết thúc một transaction nên không chạy được bên trong transaction đang bọc lần nhập này. Tắt \"%@\" để nhập script này.";
 "The error ended the transaction, so the rest was not run: %@" = "Lỗi này đã kết thúc transaction nên phần còn lại không chạy: %@";
 "The transaction was rolled back, so nothing was imported." = "Transaction đã rollback nên không có gì được nhập.";

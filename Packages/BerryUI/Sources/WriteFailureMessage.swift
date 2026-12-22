@@ -1,7 +1,7 @@
 import BerryCore
 import Foundation
 
-/// Applied statements listed in a message; a longer list ends in a count.
+/// Statements shown in each list of a message; a longer list ends in a count.
 private let listedStatements = 5
 /// Characters of each one shown.
 private let listedStatementLength = 160
@@ -9,24 +9,23 @@ private let listedStatementLength = 160
 /// The message for a write that failed: the grid's edits, a designer or an
 /// import. BerryCore's errors about the transaction around the statements are
 /// written here because its text is not translated; any other error keeps its
-/// own description. `bundle` holds the translations; tests pass a single
-/// language's.
-func writeFailureMessage(_ error: any Error, bundle: Bundle = berryModuleBundle) -> String {
+/// own description. `namingTheRest` also lists what was not applied, for the
+/// grid, which keeps those edits staged; the designers' sheets have a fixed
+/// height and no room for it. `bundle` holds the translations; tests pass a
+/// single language's.
+func writeFailureMessage(
+    _ error: any Error, namingTheRest: Bool = false, bundle: Bundle = berryModuleBundle
+) -> String {
     switch error {
     case let partial as PartialApplyError:
-        var applied = partial.applied.prefix(listedStatements).map { statement in
-            let line = statement.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            return line.count > listedStatementLength ? line.prefix(listedStatementLength) + "…" : line
-        }
-        let omitted = partial.applied.count - applied.count
-        if omitted > 0 { applied.append(String(localized: "[\(omitted) more lines not shown]", bundle: bundle)) }
-        let list = applied.joined(separator: "\n")
+        let list = statementList(partial.applied, bundle: bundle)
         let reason = writeFailureMessage(partial.failedAt.error, bundle: bundle)
         // The count comes first: the grid's status bar shows one line.
-        return String(
+        let message = String(
             localized: "\(partial.applied.count) of \(partial.total) statements were applied and stay in the database. The next one failed: \(reason)\nApplied:\n\(list)",
             bundle: bundle
         )
+        return namingTheRest ? message + "\n" + notApplied(partial, bundle: bundle) : message
     case is TransactionControlRefused:
         // Only a script holds such a statement, so this names the sheet's
         // toggle as it is labelled.
@@ -43,4 +42,32 @@ func writeFailureMessage(_ error: any Error, bundle: Bundle = berryModuleBundle)
     default:
         return error.localizedDescription
     }
+}
+
+/// The statement that failed and those after it, which were not sent.
+private func notApplied(_ partial: PartialApplyError, bundle: Bundle) -> String {
+    var lines = [
+        String(localized: "Failed:", bundle: bundle), statementList([partial.failedStatement], bundle: bundle),
+    ]
+    if partial.failedMayBeApplied {
+        lines.append(String(
+            localized: "No answer to it arrived, so it may have been applied. Check the row before you apply it again.",
+            bundle: bundle
+        ))
+    }
+    if !partial.notRun.isEmpty {
+        lines += [String(localized: "Not run:", bundle: bundle), statementList(partial.notRun, bundle: bundle)]
+    }
+    return lines.joined(separator: "\n")
+}
+
+/// One line per statement, the first few of them, and how many are left out.
+private func statementList(_ statements: [String], bundle: Bundle) -> String {
+    var lines = statements.prefix(listedStatements).map { statement in
+        let line = statement.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return line.count > listedStatementLength ? line.prefix(listedStatementLength) + "…" : line
+    }
+    let omitted = statements.count - lines.count
+    if omitted > 0 { lines.append(String(localized: "[\(omitted) more lines not shown]", bundle: bundle)) }
+    return lines.joined(separator: "\n")
 }

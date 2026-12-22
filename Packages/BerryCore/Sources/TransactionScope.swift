@@ -110,28 +110,36 @@ public enum TransactionScope {
     /// Runs `statements` in order and stops at the first failure. Returns how
     /// many ran. The failure is thrown as it came when nothing stays applied,
     /// and as a `PartialApplyError` otherwise.
+    ///
+    /// `onSaved` gets the number of statements saved so far after each one
+    /// that stands on its own. Inside a transaction it is not called: there
+    /// nothing is saved before the COMMIT.
     @discardableResult
     public static func run(
         _ statements: [String], on session: Session, changesSchema: Bool = false,
-        authorization: WriteAuthorization? = nil
+        authorization: WriteAuthorization? = nil, onSaved: (@Sendable (Int) async -> Void)? = nil
     ) async throws -> Int {
         let options = Options(changesSchema: changesSchema, authorization: authorization)
         let outcome = try await run(on: session, options: options) { runner -> ((any Error)?, End) in
-            for sql in statements {
+            for (index, sql) in statements.enumerated() {
                 do {
                     try await runner.run(sql)
                 } catch {
                     return (error, .rollback)
                 }
+                if let onSaved, await !runner.isAtomic { await onSaved(index + 1) }
             }
             return (nil, .commit)
         }
         guard let error = outcome.value else { return statements.count }
         guard outcome.kept > 0, let failure = outcome.failures.first else { throw error }
-        let applied = statements.prefix(outcome.kept).map { sql in
+        func masked(_ sql: String) -> String {
             DangerGuard.classify(sql, driver: session.config.driver).first?.display ?? sql
         }
-        throw PartialApplyError(applied: applied, total: statements.count, failedAt: failure)
+        throw PartialApplyError(
+            applied: statements.prefix(outcome.kept).map(masked), failedStatement: masked(statements[failure.index]),
+            notRun: statements.dropFirst(failure.index + 1).map(masked), total: statements.count, failedAt: failure
+        )
     }
 }
 

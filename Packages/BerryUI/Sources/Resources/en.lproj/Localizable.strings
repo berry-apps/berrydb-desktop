@@ -335,6 +335,13 @@
 "Imported %lld rows" = "Imported %lld rows";
 "Import failed at line %lld: %@" = "Import failed at line %lld: %@";
 "%lld of %lld statements were applied and stay in the database. The next one failed: %@\nApplied:\n%@" = "%lld of %lld statements were applied and stay in the database. The next one failed: %@\nApplied:\n%@";
+"Failed:" = "Failed:";
+"No answer to it arrived, so it may have been applied. Check the row before you apply it again." = "No answer to it arrived, so it may have been applied. Check the row before you apply it again.";
+"Not run:" = "Not run:";
+"Saved one by one" = "Saved one by one";
+"These changes are not saved in one transaction. Each one is saved as it runs. If one fails, the ones before it stay saved and cannot be rolled back." = "These changes are not saved in one transaction. Each one is saved as it runs. If one fails, the ones before it stay saved and cannot be rolled back.";
+"%lld of %lld saved" = "%lld of %lld saved";
+"Each statement is saved as it runs. If one fails, the ones before it stay applied and cannot be rolled back." = "Each statement is saved as it runs. If one fails, the ones before it stay applied and cannot be rolled back.";
 "The statement opens or ends a transaction, so it cannot run inside the one that wraps the import. Turn off \"%@\" to import this script." = "The statement opens or ends a transaction, so it cannot run inside the one that wraps the import. Turn off \"%@\" to import this script.";
 "The error ended the transaction, so the rest was not run: %@" = "The error ended the transaction, so the rest was not run: %@";
 "The transaction was rolled back, so nothing was imported." = "The transaction was rolled back, so nothing was imported.";

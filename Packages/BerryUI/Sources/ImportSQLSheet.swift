@@ -83,6 +83,10 @@ public struct ImportSQLSheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                } else {
+                    Text(L("Each statement is saved as it runs. If one fails, the ones before it stay applied and cannot be rolled back."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 if let client = cliClient, Self.showsCLIToggle(useCLIIfAvailable: options.useCLIIfAvailable, fileSize: fileSize) {

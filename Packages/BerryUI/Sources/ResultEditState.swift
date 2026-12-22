@@ -16,6 +16,8 @@ final class ResultEditState {
     private(set) var deletedRowIndexes: Set<Int> = []
     private(set) var insertedRows: [[BerryValue]] = []
     private(set) var isApplying = false
+    /// Same meaning as `TableTabState.applyProgress`.
+    private(set) var applyProgress: ApplyProgress?
     var applyError: String?
     /// Same meaning as `TableTabState.editError`.
     private(set) var editError: String?
@@ -143,7 +145,7 @@ final class ResultEditState {
     func addInsertRow() {
         // Rows being loaded would land above a new one, see
         // `TableTabState.canLoadMore`.
-        guard canInsert, let buffer, !buffer.columns.isEmpty, !buffer.isAppending else { return }
+        guard canInsert, !isApplying, let buffer, !buffer.columns.isEmpty, !buffer.isAppending else { return }
         insertedRows.append(Array(repeating: .null, count: buffer.columns.count))
     }
 
@@ -152,14 +154,15 @@ final class ResultEditState {
     /// having columns (not `canInsert`) since the view layer already gates
     /// whether the Paste menu item is offered at all (isEditable).
     func pasteRows(_ text: String, removingFormulaProtection: Bool = false) {
-        guard let buffer, !buffer.columns.isEmpty, !buffer.isAppending else { return }
+        guard !isApplying, let buffer, !buffer.columns.isEmpty, !buffer.isAppending else { return }
         insertedRows.append(contentsOf: TableTabState.pastedRows(
             text, columnCount: buffer.columns.count, removingFormulaProtection: removingFormulaProtection
         ))
     }
 
+    /// Ignored while edits are applied, see `TableTabState.stageEdit`.
     func stageEdit(row: Int, column: Int, text: String) {
-        guard canInsert, let buffer, column < buffer.columns.count else { return }
+        guard canInsert, !isApplying, let buffer, column < buffer.columns.count else { return }
         if isInsertedRow(row) {
             let insertIndex = row - buffer.rowCount
             guard insertIndex < insertedRows.count else { return }
@@ -189,7 +192,7 @@ final class ResultEditState {
     }
 
     func stageNull(row: Int, column: Int) {
-        guard canInsert, let buffer, column < buffer.columns.count else { return }
+        guard canInsert, !isApplying, let buffer, column < buffer.columns.count else { return }
         editError = nil
         if isInsertedRow(row) {
             let insertIndex = row - buffer.rowCount
@@ -203,7 +206,7 @@ final class ResultEditState {
     }
 
     func stageDeleteRows(_ rows: [Int]) {
-        guard canInsert else { return }
+        guard canInsert, !isApplying else { return }
         for row in rows.filter(isInsertedRow).sorted(by: >) {
             let insertIndex = row - (buffer?.rowCount ?? 0)
             if insertIndex < insertedRows.count {
@@ -248,26 +251,60 @@ final class ResultEditState {
         combinedChangeSet()?.statements(dialect: session.dialect) ?? []
     }
 
-    /// Apply in a transaction; on success clear the staging so the caller can
-    /// re-run the SELECT for fresh rows. Returns whether it succeeded.
-    func apply(session: Session) async -> Bool {
+    /// Applies the edits, in a transaction where the engine has them; on
+    /// success clears the staging so the caller can re-run the SELECT for
+    /// fresh rows. Returns whether it succeeded. When some edits were saved
+    /// before one failed, only the others stay staged, and `reread` runs the
+    /// SELECT again for at least the given number of rows.
+    func apply(
+        session: Session, reread: (Int) -> AsyncThrowingStream<ResultEvent, Error>
+    ) async -> Bool {
         guard let combined = combinedChangeSet(), !combined.isEmpty, !isApplying else { return false }
         isApplying = true
         applyError = nil
         editError = nil
+        if !session.supportsTransactions { applyProgress = ApplyProgress(saved: 0, total: combined.count) }
         var succeeded = false
         do {
-            try await combined.apply(on: session)
+            try await combined.apply(on: session, onSaved: { [weak self] count in
+                await self?.recordSaved(count, of: combined.count)
+            })
             discard()
             succeeded = true
         } catch DriverError.cancelled {
             // Declined in the confirmation dialog: the staged edits stay, and
             // there is no error to show.
+        } catch let partial as PartialApplyError {
+            applyError = writeFailureMessage(partial, namingTheRest: true)
+            await keepUnapplied(partial, reread: reread)
         } catch {
             applyError = writeFailureMessage(error)
         }
+        applyProgress = nil
         isApplying = false
         return succeeded
+    }
+
+    private func recordSaved(_ count: Int, of total: Int) {
+        applyProgress = ApplyProgress(saved: count, total: total)
+    }
+
+    /// Same as `TableTabState.keepUnapplied`, for the rows of a SELECT.
+    private func keepUnapplied(
+        _ partial: PartialApplyError, reread: (Int) -> AsyncThrowingStream<ResultEvent, Error>
+    ) async {
+        guard var remaining = changeSet, let buffer else { return }
+        StagedEdits.remove(applied: partial.applied.count, changeSet: &remaining, insertedRows: &insertedRows)
+        changeSet = remaining
+        let shown = buffer.columns
+        buffer.refresh(
+            reread(buffer.rowCount), keeping: StagedEdits.columns(of: remaining, insertedRows: insertedRows, in: shown)
+        ) { [self] in
+            guard let changeSet else { return }
+            insertedRows = StagedEdits.align(insertedRows, from: shown, to: buffer.columns)
+            (pendingDisplay, deletedRowIndexes) = StagedEdits.overlay(of: changeSet, in: buffer)
+        }
+        await buffer.waitUntilFinished()
     }
 }
 

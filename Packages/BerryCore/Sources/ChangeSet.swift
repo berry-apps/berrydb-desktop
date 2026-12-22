@@ -5,9 +5,9 @@ import Foundation
 ///
 /// Every mutation is keyed by the row's primary key; tables without a
 /// PK/unique key stay read-only (`canEdit == false`), matching the safety
-/// rule in the flow. Nothing touches the DBMS until `apply` — and even then
-/// the generated SQL is shown to the user first (SQL preview) and runs
-/// through the single QueryService path inside a transaction.
+/// rule in the flow. Nothing touches the DBMS until `apply`, which runs the
+/// statements through the single QueryService path, inside one transaction
+/// where the engine has them and one by one where it has none.
 public struct ChangeSet: Sendable {
     public typealias RowKey = [String: BerryValue]
 
@@ -67,6 +67,12 @@ public struct ChangeSet: Sendable {
         changes.removeAll()
     }
 
+    /// Drops the first `count` changes in staging order, the order `apply`
+    /// runs them in: those a save that stopped part-way has saved.
+    public mutating func removeFirst(_ count: Int) {
+        changes.removeFirst(min(count, changes.count))
+    }
+
     // MARK: - SQL generation (SQL preview + apply)
 
     /// One statement per change, in staging order — this is exactly what the
@@ -105,16 +111,19 @@ public struct ChangeSet: Sendable {
 
     /// Runs every statement in one `TransactionScope`; any failure rolls
     /// back and rethrows. On an engine without transactions a failure after
-    /// the first statement is a `PartialApplyError`, which says how many
-    /// edits stay. Returns the number of executed statements. The grid shows
-    /// no SQL before Apply, so the statements are approved here as one
-    /// request unless the caller passes an `authorization`; throws
+    /// the first statement is a `PartialApplyError`, which says which edits
+    /// stay, and `onSaved` counts them on the way (`TransactionScope.run`).
+    /// Returns the number of executed statements. The grid shows no SQL
+    /// before Apply, so the statements are approved here as one request
+    /// unless the caller passes an `authorization`; throws
     /// `DriverError.cancelled` when refused.
     @discardableResult
-    public func apply(on session: Session, authorization: WriteAuthorization? = nil) async throws -> Int {
+    public func apply(
+        on session: Session, authorization: WriteAuthorization? = nil, onSaved: (@Sendable (Int) async -> Void)? = nil
+    ) async throws -> Int {
         guard !isEmpty else { return 0 }
         let sqls = statements(dialect: session.dialect)
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
-        return try await TransactionScope.run(sqls, on: session, authorization: approval)
+        return try await TransactionScope.run(sqls, on: session, authorization: approval, onSaved: onSaved)
     }
 }

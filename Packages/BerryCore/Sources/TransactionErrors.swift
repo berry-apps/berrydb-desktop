@@ -1,3 +1,4 @@
+import BerryDriverKit
 import Foundation
 
 /// One statement of a `TransactionScope` that failed.
@@ -18,9 +19,23 @@ public struct PartialApplyError: LocalizedError, Sendable {
     /// The statements that stay applied, in order, with secrets such as a
     /// new user's password masked.
     public let applied: [String]
+    /// The statement `failedAt` is about, masked the same way.
+    public let failedStatement: String
+    /// The statements after it, which were not sent, masked the same way.
+    public let notRun: [String]
     /// How many statements the run held.
     public let total: Int
     public let failedAt: StatementFailure
+
+    /// Whether the failed statement can be applied all the same: it was
+    /// sent, and no answer to it arrived.
+    public var failedMayBeApplied: Bool {
+        if failedAt.error.isCancellation { return true }
+        return switch failedAt.error as? DriverError {
+        case .connectionFailed, .connectionLost: true
+        default: false
+        }
+    }
 
     public var errorDescription: String? {
         "\(applied.count) of \(total) statements were applied and stay in the database. The next one failed: \(failedAt.message)"

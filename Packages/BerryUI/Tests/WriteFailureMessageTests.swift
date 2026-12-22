@@ -16,10 +16,12 @@ struct WriteFailureMessageTests {
         return try #require(Bundle(path: path))
     }
 
-    private func partial(applied: [String], total: Int) -> PartialApplyError {
+    private func partial(
+        applied: [String], total: Int, notRun: [String] = [], error: DriverError? = nil
+    ) -> PartialApplyError {
         PartialApplyError(
-            applied: applied, total: total,
-            failedAt: StatementFailure(index: applied.count, line: nil, error: refused)
+            applied: applied, failedStatement: "FAILED STATEMENT", notRun: notRun, total: total,
+            failedAt: StatementFailure(index: applied.count, line: nil, error: error ?? refused)
         )
     }
 
@@ -55,6 +57,38 @@ struct WriteFailureMessageTests {
         #expect(lines.filter { $0.hasPrefix("ALTER TABLE") }.count == 5)
         #expect(lines.allSatisfy { $0.count < 200 })
         #expect(lines.last?.contains("4") == true)
+    }
+
+    /// The grid keeps the edits that were not applied, so its message names
+    /// them; a designer's sheet has no room for them.
+    @Test(arguments: ["en", "vi"])
+    func namesTheEditsThatWereNotApplied(language: String) throws {
+        let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+        let bundle = try #require(Bundle(path: path))
+        let error = partial(applied: ["UPDATE 1"], total: 9, notRun: (3...9).map { "UPDATE \($0)" })
+
+        let message = writeFailureMessage(error, namingTheRest: true, bundle: bundle)
+
+        let lines = message.components(separatedBy: "\n")
+        let labels = language == "vi" ? ["Đã áp dụng:", "Lỗi:", "Chưa chạy:"] : ["Applied:", "Failed:", "Not run:"]
+        #expect(lines[1...4] == [labels[0], "UPDATE 1", labels[1], "FAILED STATEMENT"])
+        #expect(lines[5...10] == [labels[2], "UPDATE 3", "UPDATE 4", "UPDATE 5", "UPDATE 6", "UPDATE 7"])
+        #expect(lines.last?.contains("2") == true)
+        #expect(lines.first == writeFailureMessage(error, bundle: bundle).components(separatedBy: "\n").first)
+        #expect(!writeFailureMessage(error, bundle: bundle).contains("UPDATE 3"))
+    }
+
+    /// Without an answer from the server the failed edit can have been saved.
+    @Test(arguments: ["en", "vi"])
+    func saysThatALostAnswerLeavesTheEditOpen(language: String) throws {
+        let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+        let bundle = try #require(Bundle(path: path))
+        let note = language == "vi" ? "có thể đã được áp dụng" : "may have been applied"
+
+        let lost = partial(applied: ["UPDATE 1"], total: 2, error: .connectionFailed("timed out"))
+        #expect(writeFailureMessage(lost, namingTheRest: true, bundle: bundle).contains(note))
+        let refused = partial(applied: ["UPDATE 1"], total: 2)
+        #expect(!writeFailureMessage(refused, namingTheRest: true, bundle: bundle).contains(note))
     }
 
     @Test func translatesTheTransactionErrors() throws {
