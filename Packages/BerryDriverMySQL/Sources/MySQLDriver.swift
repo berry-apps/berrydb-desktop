@@ -29,7 +29,14 @@ public struct MySQLDriver: DatabaseDriver {
 }
 
 public struct MySQLDialect: SQLDialect {
-    public init() {}
+    /// Whether the session's `sql_mode` holds `NO_BACKSLASH_ESCAPES`, or nil
+    /// while it has not been read. Only `plainQuotedString` and the password
+    /// statements built on it depend on it; see `adjustedForQuotingSettings`.
+    public let noBackslashEscapes: Bool?
+
+    public init(noBackslashEscapes: Bool? = nil) {
+        self.noBackslashEscapes = noBackslashEscapes
+    }
 
     /// Doubles each backtick, including one followed by a combining mark,
     /// which `Character` comparison sees as a different character (see
@@ -52,6 +59,66 @@ public struct MySQLDialect: SQLDialect {
     /// `MySQLStringLiteral` for the form and why.
     public func stringLiteral(_ s: String) -> String {
         MySQLStringLiteral.render(s)
+    }
+
+    /// `'…'` for a position whose grammar takes only a quoted string, such
+    /// as the password of `IDENTIFIED BY`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/create-user.html), where
+    /// `stringLiteral`'s hexadecimal form is a syntax error.
+    ///
+    /// Text without a backslash reads the same in every mode, with `'`
+    /// doubled. A backslash reads differently by `sql_mode`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html): under
+    /// the default mode it starts an escape sequence, so it is doubled,
+    /// and under `NO_BACKSLASH_ESCAPES` it is an ordinary character
+    /// (https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html#sqlmode_no_backslash_escapes),
+    /// so it is kept. Escaping for the wrong mode sets a password other than
+    /// the one typed, or under the default mode lets `\'` end the string
+    /// early and the rest of the value run as SQL. While the mode is unknown
+    /// such text gets the hexadecimal form, which a quoted-string position
+    /// refuses as a syntax error rather than reading as another value; the
+    /// password statements build nothing then and `passwordRejection` says
+    /// why. Built on UTF-8 bytes, so a backslash or quote followed by a
+    /// combining mark is still found.
+    public func plainQuotedString(_ s: String) -> String {
+        if let quoted = MySQLStringLiteral.quoted(s) { return quoted }
+        switch noBackslashEscapes {
+        case true?:
+            return SQLQuoting.quoted(s, open: "'", close: "'")
+        case false?:
+            let backslash = UInt8(ascii: "\\"), quote = UInt8(ascii: "'")
+            var bytes: [UInt8] = [quote]
+            bytes.reserveCapacity(s.utf8.count * 2 + 2)
+            for byte in s.utf8 {
+                bytes.append(byte)
+                if byte == backslash || byte == quote { bytes.append(byte) }
+            }
+            bytes.append(quote)
+            return String(decoding: bytes, as: UTF8.self)
+        case nil:
+            return MySQLStringLiteral.render(s)
+        }
+    }
+
+    /// The session's own mode, read on the connection that runs the
+    /// statements, since `SET sql_mode` changes it per session
+    /// (https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html#sql-mode-setting).
+    public func quotingSettingsSQL() -> String? {
+        "SELECT @@SESSION.sql_mode"
+    }
+
+    /// `value` is the comma-separated list of mode names `@@SESSION.sql_mode`
+    /// returns. Anything else leaves the mode unknown.
+    public func adjustedForQuotingSettings(_ value: BerryValue?) -> any SQLDialect {
+        let modes: String?
+        switch value {
+        case .text(let text)?: modes = text
+        case .bytes(let data)?: modes = String(data: data, encoding: .utf8)
+        default: modes = nil
+        }
+        guard let modes else { return MySQLDialect(noBackslashEscapes: nil) }
+        let names = modes.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).uppercased() }
+        return MySQLDialect(noBackslashEscapes: names.contains("NO_BACKSLASH_ESCAPES"))
     }
 
     public func processListSQL() -> String? {
@@ -85,30 +152,26 @@ public struct MySQLDialect: SQLDialect {
     }
 
     public func createUserSQL(username: String, password: String, host: String?) -> String? {
-        guard let literal = MySQLStringLiteral.quoted(password) else { return nil }
-        return "CREATE USER \(quotedUserAt(username, host)) IDENTIFIED BY \(literal)"
+        guard passwordRejection(password) == nil else { return nil }
+        return "CREATE USER \(quotedUserAt(username, host)) IDENTIFIED BY \(plainQuotedString(password))"
     }
 
     public func alterUserPasswordSQL(username: String, password: String, host: String?) -> String? {
-        guard let literal = MySQLStringLiteral.quoted(password) else { return nil }
-        return "ALTER USER \(quotedUserAt(username, host)) IDENTIFIED BY \(literal)"
+        guard passwordRejection(password) == nil else { return nil }
+        return "ALTER USER \(quotedUserAt(username, host)) IDENTIFIED BY \(plainQuotedString(password))"
     }
 
-    /// `IDENTIFIED BY` takes a quoted string only
-    /// (https://dev.mysql.com/doc/refman/8.4/en/create-user.html), so the
-    /// hexadecimal form `stringLiteral` uses for a backslash is a syntax
-    /// error there. No quoted spelling of a backslash reads the same under
-    /// the default `sql_mode` and under `NO_BACKSLASH_ESCAPES`
-    /// (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html): a
-    /// doubled one is set as two backslashes in one mode, and a single one
-    /// starts an escape sequence in the other, where `\'` ends nothing and
-    /// the rest of the password is read as SQL. A password with a backslash
-    /// is therefore refused before any SQL is built.
+    /// A password with a backslash needs the session's `sql_mode`, see
+    /// `plainQuotedString`; until it is read such a password is refused
+    /// before any SQL is built, instead of being set to another value. The
+    /// user designer shows this reason while the read is still running and
+    /// after it failed, so the text covers both.
     public func passwordRejection(_ password: String) -> String? {
-        guard MySQLStringLiteral.quoted(password) == nil else { return nil }
-        return "A MySQL or MariaDB password cannot contain a backslash (\\): "
-            + "the server reads it differently depending on its sql_mode, "
-            + "so the password set could differ from the one typed."
+        guard noBackslashEscapes == nil, MySQLStringLiteral.quoted(password) == nil else { return nil }
+        return "A MySQL or MariaDB password with a backslash (\\) can only be set "
+            + "once the session's sql_mode is known, because the server reads "
+            + "a backslash differently depending on it. The sql_mode has not been "
+            + "read yet, or reading it failed."
     }
 
     public func dropUserSQL(username: String, host: String?) -> String? {

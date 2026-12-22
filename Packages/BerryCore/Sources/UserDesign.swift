@@ -77,16 +77,46 @@ public struct UserDesign: Sendable, Equatable {
         return result
     }
 
+    /// `session.dialect` fitted to how the session reads a quoted string
+    /// now: the dialect's `quotingSettingsSQL` runs on the session, which
+    /// holds one connection, the one the user statements then run on. A
+    /// failed read leaves the setting unknown, and a dialect then refuses
+    /// a password whose quoting depends on it.
+    public static func dialect(for session: Session) async -> any SQLDialect {
+        guard let sql = session.dialect.quotingSettingsSQL() else { return session.dialect }
+        var value: BerryValue?
+        do {
+            for try await event in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {
+                if case .rows(let batch) = event, value == nil { value = batch.first?.first }
+            }
+        } catch {
+            value = nil
+        }
+        return session.dialect.adjustedForQuotingSettings(value)
+    }
+
     /// Runs the generated DDL through the single SQL path, inside a
     /// transaction when the driver supports it, approved as one request —
     /// same shape as `TableDesign.apply`. The prompt shows the statements
-    /// with the password masked.
+    /// with the password masked. The statements are built with
+    /// `dialect(for:)`, read again here. When `previewed` is given and the
+    /// statements differ from it, because the session's settings changed
+    /// after the preview was built, nothing runs: the statements shown in
+    /// the designer must be the ones that run.
     @discardableResult
-    public func apply(on session: Session, authorization: WriteAuthorization? = nil) async throws -> Int {
+    public func apply(
+        on session: Session, previewed: [String]? = nil, authorization: WriteAuthorization? = nil
+    ) async throws -> Int {
+        let dialect = await Self.dialect(for: session)
         // An empty run returns 0, which a caller reports as success, so a
         // refused design throws instead.
-        if let reason = rejection(dialect: session.dialect) { throw DriverError.unsupported(reason) }
-        let sqls = statements(dialect: session.dialect)
+        if let reason = rejection(dialect: dialect) { throw DriverError.unsupported(reason) }
+        let sqls = statements(dialect: dialect)
+        if let previewed, previewed != sqls {
+            throw DriverError.unsupported(
+                "The session's settings changed after the statements were shown. Review them again."
+            )
+        }
         guard !sqls.isEmpty else { return 0 }
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
         let useTransaction = session.capabilities.transactions
