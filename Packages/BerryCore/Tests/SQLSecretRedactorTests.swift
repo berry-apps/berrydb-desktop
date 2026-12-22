@@ -90,6 +90,50 @@ struct SQLSecretRedactorTests {
         #expect(redact("CREATE ROLE a PASSWORD 'it's hunter2'", .postgres) == "CREATE ROLE a PASSWORD '\(mask)")
     }
 
+    /// The write gate classifies every statement before it runs, half-typed
+    /// ones too.
+    @Test func classifiesTextThatStopsAtAnOpeningQuote() {
+        let unfinished = [
+            "SELECT $$", "DO $a$", "DO $a$ $a", "ALTER ROLE a PASSWORD '", "ALTER ROLE a PASSWORD E'",
+            "CREATE ROLE a PASSWORD \"", "ALTER ROLE a PASSWORD $$", "ALTER ROLE a PASSWORD 'hunter2",
+            "SELECT 1; ALTER ROLE a PASSWORD 'hunter2",
+        ]
+        for sql in unfinished {
+            for driver in [DriverID.postgres, .mysql, .sqlserver, .sqlite, nil] {
+                let shown = DangerGuard.classify(sql, driver: driver).map(\.display)
+                #expect(shown.allSatisfy { !$0.contains("hunter") && !$0.hasSuffix("2") }, "\(shown)")
+            }
+        }
+        // Only PostgreSQL has dollar quotes.
+        for driver in [DriverID.postgres, nil] {
+            let shown = DangerGuard.classify("ALTER ROLE a PASSWORD $$hunter2$", driver: driver).map(\.display)
+            #expect(shown.allSatisfy { !$0.contains("hunter") }, "\(shown)")
+        }
+    }
+
+    /// Text that a statement runs doubles or escapes the quotes of its
+    /// literals.
+    @Test func redactsAPasswordInsideTextThatRuns() {
+        let statements: [(String, DriverID)] = [
+            ("DO $$ BEGIN EXECUTE 'CREATE ROLE app PASSWORD ''hunter2'''; END $$", .postgres),
+            ("DO $$ BEGIN EXECUTE 'ALTER ROLE app PASSWORD ''hunter2'' VALID UNTIL ''2030-01-01'''; END $$", .postgres),
+            ("EXEC('CREATE LOGIN [app] WITH PASSWORD = ''hunter2''')", .sqlserver),
+            ("EXEC sp_executesql N'CREATE LOGIN [app] WITH PASSWORD = N''hunter2'', CHECK_POLICY = OFF'", .sqlserver),
+            ("PREPARE s FROM 'CREATE USER app IDENTIFIED BY ''hunter2'''", .mysql),
+            (#"PREPARE s FROM 'CREATE USER app IDENTIFIED BY \'hunter2\''"#, .mysql),
+            ("PREPARE s FROM \"CREATE USER app IDENTIFIED BY 'hunter2'\"", .mysql),
+        ]
+        for (sql, driver) in statements {
+            #expect(redact(sql, driver) == sql.replacingOccurrences(of: "hunter2", with: mask))
+        }
+        // A quote in the password is doubled twice.
+        #expect(redact("EXEC('CREATE LOGIN a WITH PASSWORD = ''o''''brien'', CHECK_POLICY = OFF')", .sqlserver)
+            == "EXEC('CREATE LOGIN a WITH PASSWORD = ''\(mask)'', CHECK_POLICY = OFF')")
+        // An empty password has nothing to mask.
+        let empty = "DO $$ BEGIN CREATE ROLE app PASSWORD '' VALID UNTIL '2030-01-01'; END $$"
+        #expect(redact(empty, .postgres) == empty)
+    }
+
     @Test func redactsAPasswordHandedToAFunction() {
         #expect(redact("UPDATE users SET password = crypt('hunter2', gen_salt('bf'))", .postgres)
             == "UPDATE users SET password = crypt('\(mask)', gen_salt('bf'))")
@@ -179,6 +223,19 @@ struct SQLSecretRedactorTests {
         // The password has no known end, so any excerpt can hold a part.
         #expect(message("use near 's hunter2'' at line 1", "CREATE USER a IDENTIFIED BY 'it's hunter2'", .mysql)
             == "use near '\(mask)'")
+    }
+
+    /// The server ended the literal at the quote after the backslash, so it
+    /// stopped at the rest of the password.
+    @Test func masksTheRestOfAPasswordAnErrorQuotes() {
+        #expect(message(#"syntax error at or near "hunter2""#, #"CREATE ROLE a PASSWORD 'it\'hunter2'"#, .postgres)
+            == "syntax error at or near '\(mask)'")
+        #expect(message("use near 's hunter2'' at line 1", #"CREATE USER a IDENTIFIED BY 'it\'s hunter2'"#, .mysql)
+            == "use near '\(mask)'")
+        #expect(message("Incorrect syntax near 'hunter2'.", #"CREATE LOGIN a WITH PASSWORD = N'it\'hunter2'"#, .sqlserver)
+            == "Incorrect syntax near '\(mask)'")
+        #expect(message(#"syntax error at or near "$$hunter2$$""#, "CREATE ROLE a PASSWORD 'x' $$hunter2$$", .postgres)
+            == #"syntax error at or near "$$\#(mask)$$""#)
     }
 
     @Test func leavesWordsOfAnErrorThatMatchAShortPassword() {

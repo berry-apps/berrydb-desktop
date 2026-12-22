@@ -39,7 +39,7 @@ public enum SQLSecretRedactor {
                 let value = written.replacingOccurrences(of: "''", with: "'")
                 if value != written { message = masking(value, in: message) }
             }
-            if found.reachesEnd { message = cuttingExcerpt(in: message) }
+            if found.endIsUncertain { message = cuttingExcerpt(in: message) }
         }
         return message
     }
@@ -55,7 +55,7 @@ public enum SQLSecretRedactor {
     static func redact(_ source: String, tokens: [SQLStatementClassifier.Token]) -> String {
         guard let first = tokens.first, let last = tokens.last else { return source }
         return replacing(
-            secrets(in: source, tokens: tokens), in: source, over: first.range.lowerBound..<last.range.upperBound
+            secrets(in: source, tokens: tokens).ranges, in: source, over: first.range.lowerBound..<last.range.upperBound
         )
     }
 
@@ -64,9 +64,14 @@ public enum SQLSecretRedactor {
     private struct Secrets {
         /// Between the quotes of each password, in order, none empty.
         var ranges: [Range<String.Index>] = []
-        /// True when the end of the last password is unknown, so its range
-        /// runs to the end of the text.
-        var reachesEnd = false
+        /// True when the server may have ended a password somewhere else
+        /// than the range does, so that its excerpt can start inside it.
+        var endIsUncertain = false
+
+        mutating func append(_ other: Secrets) {
+            ranges += other.ranges
+            endIsUncertain = endIsUncertain || other.endIsUncertain
+        }
     }
 
     private static func secrets(in text: String, driver: DriverID?) -> Secrets {
@@ -75,12 +80,13 @@ public enum SQLSecretRedactor {
         var steps = 0
         if SQLStatementClassifier.isAmbiguous(lexed, driver: driver, steps: &steps) {
             let found = UnlexedSecretScanner.secrets(in: Array(text.utf8))
-            return Secrets(ranges: found.ranges.map { indices($0, in: text) }, reachesEnd: found.reachesEnd)
+            return Secrets(ranges: found.ranges.map { indices($0, in: text) }, endIsUncertain: found.endIsUncertain)
         }
-        let ranges = lexed.statements.flatMap { statement in
-            secrets(in: text, tokens: statement.tokens.map { SQLStatementClassifier.Token($0, in: text) })
+        var found = Secrets()
+        for statement in lexed.statements {
+            found.append(secrets(in: text, tokens: statement.tokens.map { SQLStatementClassifier.Token($0, in: text) }))
         }
-        return Secrets(ranges: ranges)
+        return found
     }
 
     /// A cheap test made before any lexing, since every recorded statement
@@ -99,8 +105,8 @@ public enum SQLSecretRedactor {
         }
     }
 
-    private static func secrets(in source: String, tokens: [SQLStatementClassifier.Token]) -> [Range<String.Index>] {
-        var found: [Range<String.Index>] = []
+    private static func secrets(in source: String, tokens: [SQLStatementClassifier.Token]) -> Secrets {
+        var found = Secrets()
         var words = SecretWords()
         var index = 0
         while index < tokens.count {
@@ -108,7 +114,11 @@ public enum SQLSecretRedactor {
             index += 1
             if case .dollarBody(let tag) = token.kind {
                 // The body of a DO block or a function is SQL of its own.
-                found += secrets(in: body(of: token, tag: tag, in: source), source: source)
+                found.append(secrets(in: body(of: token, tag: tag, in: source), source: source))
+                continue
+            }
+            if token.kind == .string, words.runsText {
+                if let text = quoted(token, in: source) { found.append(secrets(in: text, source: source)) }
                 continue
             }
             let expected: SecretWords.Expected
@@ -134,7 +144,7 @@ public enum SQLSecretRedactor {
             // (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html,
             // https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-CONSTANTS).
             while let (range, after) = literal(tokens, at: next, source: source, acceptsQuotedName: words.changesAccount) {
-                if !range.isEmpty { found.append(range) }
+                if !range.isEmpty { found.ranges.append(range) }
                 next = after
                 index = after
             }
@@ -172,25 +182,40 @@ public enum SQLSecretRedactor {
         default:
             return nil
         }
+        return quoted(token, in: source).map { ($0, index + 1) }
+    }
+
+    /// What stands between the quotes of `token`. One that never closes runs
+    /// to the end of the token: a write prompt masks each statement before it
+    /// knows whether the text is complete.
+    private static func quoted(_ token: SQLStatementClassifier.Token, in source: String) -> Range<String.Index>? {
+        let scalars = source.unicodeScalars
         // An `E'…'` token starts with its prefix.
         guard let open = scalars[token.range].firstIndex(where: { $0 == "'" || $0 == "\"" }) else { return nil }
-        return (scalars.index(after: open)..<scalars.index(before: token.range.upperBound), index + 1)
+        let start = scalars.index(after: open)
+        let last = scalars.index(before: token.range.upperBound)
+        return start..<(last >= start && scalars[last] == scalars[open] ? last : token.range.upperBound)
     }
 
-    /// What stands between the tags of a dollar-quoted string. Its closing
-    /// tag is there: text with an unterminated one is not read by tokens.
+    /// What stands between the tags of a dollar-quoted string, or after the
+    /// first tag when the string never closes.
     private static func body(of token: SQLStatementClassifier.Token, tag: String, in source: String) -> Range<String.Index> {
         let scalars = source.unicodeScalars
-        let delimiter = tag.unicodeScalars.count + 2
-        return scalars.index(token.range.lowerBound, offsetBy: delimiter)
-            ..< scalars.index(token.range.upperBound, offsetBy: -delimiter)
+        let delimiter = "$\(tag)$".unicodeScalars
+        let start = scalars.index(token.range.lowerBound, offsetBy: delimiter.count)
+        guard let end = scalars.index(token.range.upperBound, offsetBy: -delimiter.count, limitedBy: start),
+              scalars[end..<token.range.upperBound].elementsEqual(delimiter)
+        else { return start..<token.range.upperBound }
+        return start..<end
     }
 
-    private static func secrets(in body: Range<String.Index>, source: String) -> [Range<String.Index>] {
+    private static func secrets(in body: Range<String.Index>, source: String) -> Secrets {
         let start = source.utf8.distance(from: source.startIndex, to: body.lowerBound)
-        return UnlexedSecretScanner.secrets(in: Array(source.utf8[body])).ranges.map {
-            indices(start + $0.lowerBound..<start + $0.upperBound, in: source)
-        }
+        let found = UnlexedSecretScanner.secrets(in: Array(source.utf8[body]))
+        return Secrets(
+            ranges: found.ranges.map { indices(start + $0.lowerBound..<start + $0.upperBound, in: source) },
+            endIsUncertain: found.endIsUncertain
+        )
     }
 
     // MARK: Replacing
@@ -230,7 +255,8 @@ public enum SQLSecretRedactor {
         while index < text.count {
             result.append(text[index])
             index += 1
-            guard ["'", "\"", "`"].contains(text[index - 1]) else { continue }
+            // `$` closes the tag of a dollar-quoted string.
+            guard ["'", "\"", "`", "$"].contains(text[index - 1]) else { continue }
             var matched = 0
             while matched < secret.count, index + matched < text.count, text[index + matched] == secret[matched] { matched += 1 }
             let rest = text[(index + matched)...]
@@ -243,8 +269,8 @@ public enum SQLSecretRedactor {
         return String(result)
     }
 
-    /// Drops what follows `near` in `message`. Used when a password has no
-    /// known end, so the excerpt can start anywhere inside it.
+    /// Drops what follows `near` in `message`. Used when the server may end
+    /// a password elsewhere, so the excerpt can start anywhere inside it.
     private static func cuttingExcerpt(in message: String) -> String {
         guard let near = message.range(of: " near ", options: .caseInsensitive) else { return message }
         return message[..<near.upperBound] + "'\(mask)'"
@@ -264,6 +290,9 @@ private struct SecretWords {
     /// Set once the statement creates or alters an account, where a password
     /// in double quotes is a password and not a column name.
     private(set) var changesAccount = false
+    /// Set once the statement runs SQL held in a string, as `EXEC('…')`,
+    /// `EXEC sp_executesql N'…'` and `PREPARE name FROM '…'` do.
+    private(set) var runsText = false
     private var identified = false
     private var awaitsEquals = false
     private var previous = ""
@@ -303,6 +332,9 @@ private struct SecretWords {
             // (https://dev.mysql.com/doc/refman/8.4/en/set-password.html).
             if previous == "PASSWORD", beforePrevious == "SET" { awaitsEquals = true }
             return .nothing
+        case "EXEC", "EXECUTE", "PREPARE":
+            runsText = true
+            return .nothing
         case "USER", "ROLE", "LOGIN", "GROUP":
             if ["CREATE", "ALTER", "REPLACE", "APPLICATION"].contains(previous) { changesAccount = true }
             return .nothing
@@ -336,14 +368,19 @@ private struct UnlexedSecretScanner {
     private var position = 0
 
     /// UTF-8 offsets between the quotes of each password.
-    static func secrets(in text: [UInt8]) -> (ranges: [Range<Int>], reachesEnd: Bool) {
+    static func secrets(in text: [UInt8]) -> (ranges: [Range<Int>], endIsUncertain: Bool) {
         let escaped = UnlexedSecretScanner(text: text, backslashEscapes: true)
         let plain = UnlexedSecretScanner(text: text, backslashEscapes: false)
         switch (escaped.closesEveryQuote(), plain.closesEveryQuote()) {
-        case (true, false): return (escaped.scan(), false)
-        case (false, true): return (plain.scan(), false)
+        // One reading closes every quote, but a server that reads the other
+        // way refuses the text at a point inside the password.
+        case (true, false), (false, true):
+            let ranges = (escaped.closesEveryQuote() ? escaped : plain).scan()
+            return (ranges, !ranges.isEmpty)
         // Both readings are possible, so what either calls a password is one.
-        case (true, true): return (union(escaped.scan(), plain.scan()), false)
+        case (true, true):
+            let (first, second) = (escaped.scan(), plain.scan())
+            return (union(first, second), first != second)
         case (false, false):
             // No reading says where a password ends.
             let starts = (escaped.scan() + plain.scan()).map(\.lowerBound)
@@ -431,6 +468,9 @@ private struct UnlexedSecretScanner {
                 if !range.isEmpty { found.append(range) }
                 position = after
                 next = afterBlanks(after)
+                // A quote that touches the literal is not another literal:
+                // it ends the string that holds this one.
+                guard next > after else { break }
             }
         }
         return found
@@ -487,9 +527,53 @@ private struct UnlexedSecretScanner {
             if word == "U", index < text.count, text[index] == UInt8(ascii: "&") { index += 1 }
             index = afterBlanks(index)
         }
+        if let nested = nestedLiteral(at: index) { return nested }
         guard index < text.count, Self.isQuote(text[index]) else { return nil }
         guard let close = closingQuote(from: index) else { return (index + 1..<text.count, text.count) }
         return (index + 1..<close, close + 1)
+    }
+
+    /// A literal inside a string that holds SQL, as in `EXECUTE 'CREATE ROLE
+    /// a PASSWORD ''…'''`: its quotes are doubled or escaped, and a quote in
+    /// its value is doubled or escaped once more. An empty literal also opens
+    /// with two quotes, but a blank, a separator or the end follows it.
+    private func nestedLiteral(at start: Int) -> (Range<Int>, Int)? {
+        guard start + 1 < text.count, Self.isQuote(text[start + 1]) else { return nil }
+        let quote = text[start + 1]
+        if text[start] == UInt8(ascii: "\\") {
+            var index = start + 2
+            while index + 1 < text.count {
+                if text[index] != UInt8(ascii: "\\") {
+                    index += 1
+                } else if text[index + 1] == quote {
+                    return (start + 2..<index, index + 2)
+                } else {
+                    // `\\\'` is an escaped quote of the value.
+                    index += 2
+                    if index + 1 < text.count, text[index] == UInt8(ascii: "\\"), text[index + 1] == quote { index += 2 }
+                }
+            }
+            return (start + 2..<text.count, text.count)
+        }
+        guard text[start] == quote else { return nil }
+        let opening = quotes(at: start)
+        let following = start + opening < text.count ? text[start + opening] : UInt8(ascii: " ")
+        guard opening % 4 == 2, following > 0x20, ![UInt8(ascii: ";"), UInt8(ascii: ","), UInt8(ascii: ")")].contains(following)
+        else { return nil }
+        var index = start + opening
+        while index < text.count {
+            let run = text[index] == quote ? quotes(at: index) : 0
+            // Four stand for a quote of the value.
+            let value = run / 4 * 4
+            if run > value { return (start + 2..<index + value, index + value + min(run - value, 2)) }
+            index += max(run, 1)
+        }
+        return (start + 2..<text.count, text.count)
+    }
+
+    /// How many times the quote at `start` stands there in a row.
+    private func quotes(at start: Int) -> Int {
+        text[start...].prefix { $0 == text[start] }.count
     }
 
     private func dollarLiteral(at start: Int) -> (Range<Int>, Int)? {
