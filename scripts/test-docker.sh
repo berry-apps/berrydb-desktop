@@ -492,11 +492,12 @@ log_versions() {
 # own, so a read that ends inside one of the multi-byte characters Swift
 # Testing prints takes up to 8 KB of lines with it, without a message
 # (https://github.com/swiftlang/swift-package-manager/issues/10636). Observed
-# with Swift 6.4.4: of six full runs in which every test passed, one lacked
-# 81 start lines and another 73 result lines. The fix, pull request 10647 of
-# that repository, is not in that toolchain; in a toolchain that has it the
-# start line alone is enough again. A failed result counts as run as well:
-# the exit status of `swift test` is what fails the run then.
+# with Swift 6.4.4: two of six full runs lost lines, 81 start lines in one
+# and 73 result lines in the other, and every test passed in both. The fix,
+# pull request 10647 of that repository, is not in that toolchain; in a
+# toolchain that has it the start line alone is enough again. A failed
+# result counts as run as well: the exit status of `swift test` is what
+# fails the run then.
 # $1 is `Suite "<name>"` or `Test <name>`. A name ends in a quote or a
 # parenthesis, so a longer name that starts the same way does not match.
 ran_in_log() {
