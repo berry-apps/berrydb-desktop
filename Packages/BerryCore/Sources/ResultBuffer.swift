@@ -80,10 +80,18 @@ public final class ResultBuffer {
                         self.stats = stats
                     }
                 }
+                // The stream of a cancelled task ends without an error, as a
+                // finished one does. `cancel` or the `consume` that replaced
+                // this read has already set the state; writing one here would
+                // show a stopped read as finished, or end the read that
+                // replaced it.
+                guard !Task.isCancelled else { return }
                 self?.state = .complete
             } catch let error as DriverError where isCancellation(error) {
+                guard !Task.isCancelled else { return }
                 self?.state = .cancelled
             } catch {
+                guard !Task.isCancelled else { return }
                 self?.state = .failed(error.localizedDescription)
             }
         }

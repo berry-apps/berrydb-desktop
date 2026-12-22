@@ -160,6 +160,30 @@ struct LoadMoreTests {
         #expect(result.buffer.rows.map { $0[0] } == (0..<1100).map { .int(Int64($0)) })
     }
 
+    /// A stopped statement ends the run: the statements after it may depend
+    /// on rows it never read.
+    @Test func stoppingAStatementEndsTheRun() async {
+        let (reached, reach) = AsyncStream.makeStream(of: Void.self)
+        let connection = connection(hold: { call in
+            guard case .page(let sql, _, _) = call, sql.contains("first") else { return }
+            reach.yield()
+            // Ends when the read is stopped, which cancels this task.
+            try? await Task.sleep(for: .seconds(600))
+        })
+        let session = session(on: connection)
+        let document = EditorDocument(title: "Query", text: #"SELECT * FROM "first"; SELECT * FROM "second""#)
+        await withCheckedContinuation { done in
+            document.run(.all, on: session, onCompleted: { done.resume() })
+            Task {
+                for await _ in reached { break }
+                document.cancel(session: session)
+            }
+        }
+        #expect(document.results.count == 1)
+        #expect(document.results.first?.buffer.state == .cancelled)
+        #expect(connection.calls.count == 1)
+    }
+
     @Test func editorWithoutARowLimitReadsEverything() async throws {
         let connection = connection()
         let document = EditorDocument(title: "Query", text: #"SELECT * FROM "T""#)

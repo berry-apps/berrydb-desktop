@@ -100,6 +100,42 @@ struct ResultBufferTests {
         #expect(buffer.canLoadMore)
     }
 
+    /// A stream read by a cancelled task ends without an error, which must
+    /// not count as the read having finished.
+    @Test func cancelledReadStaysCancelledOnceItsStreamEnds() async {
+        let buffer = ResultBuffer()
+        let (endless, continuation) = AsyncThrowingStream.makeStream(of: ResultEvent.self)
+        continuation.yield(.rows([[.int(1)]]))
+        buffer.consume(endless)
+        // Once the row is here, the read waits for the next event.
+        while buffer.rowCount == 0 { await Task.yield() }
+        buffer.cancel()
+        await buffer.waitUntilFinished()
+        #expect(buffer.state == .cancelled)
+        #expect(buffer.rows == [[.int(1)]])
+    }
+
+    /// The read a new one replaced is cancelled and ends first. It must not
+    /// mark the buffer finished while the new read still runs.
+    @Test func replacedReadLeavesTheNewOneRunning() async {
+        let buffer = ResultBuffer()
+        let (first, firstContinuation) = AsyncThrowingStream.makeStream(of: ResultEvent.self)
+        firstContinuation.yield(.rows([[.int(1)]]))
+        buffer.consume(first)
+        while buffer.rowCount == 0 { await Task.yield() }
+        let (second, continuation) = AsyncThrowingStream.makeStream(of: ResultEvent.self)
+        buffer.consume(second)
+        continuation.yield(.rows([[.int(2)]]))
+        // By the time the new read has its row, the replaced one has ended.
+        while buffer.rowCount == 0 { await Task.yield() }
+        #expect(buffer.state == .running)
+
+        continuation.finish()
+        await buffer.waitUntilFinished()
+        #expect(buffer.state == .complete)
+        #expect(buffer.rows == [[.int(2)]])
+    }
+
     @Test func newResultReplacesAnAppendInProgress() async {
         let buffer = await loaded()
         let (endless, continuation) = AsyncThrowingStream.makeStream(of: ResultEvent.self)
