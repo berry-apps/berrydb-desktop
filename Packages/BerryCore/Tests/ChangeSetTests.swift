@@ -1,3 +1,4 @@
+import BerryDriverDynamoDB
 import BerryDriverKit
 import BerryDriverPostgres
 import BerryDriverMySQL
@@ -181,6 +182,93 @@ struct ChangeSetTests {
         #expect(connection.statements == changeSet.statements(dialect: session.dialect))
     }
 
+    /// Three edits on DynamoDB, the second refused: nothing is sent to open
+    /// or undo a transaction, and the error accounts for every edit.
+    @Test func dynamoDBApplyReportsNonAtomic() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.fails("'b'")])
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .dynamodb, name: "recorded"),
+            connection: connection, capabilities: DynamoDBDriver.capabilities, dialect: DynamoDBDriver.dialect,
+            driverDisplayName: DynamoDBDriver.displayName, tunnel: nil, recordHistory: false
+        )
+        #expect(!session.supportsTransactions)
+        var changeSet = ChangeSet(table: table, pkColumns: ["id"])
+        for (id, name) in [(1, "a"), (2, "b"), (3, "c")] {
+            changeSet.stageUpdate(pk: ["id": .int(Int64(id))], column: "name", value: .text(name))
+        }
+        let statements = changeSet.statements(dialect: session.dialect)
+        let saved = SavedCounts()
+
+        let error = try await #require(throws: PartialApplyError.self) {
+            try await changeSet.apply(on: session, onSaved: { await saved.add($0) })
+        }
+
+        #expect(connection.statements == Array(statements.prefix(2)))
+        #expect(error.applied == [statements[0]])
+        #expect(error.failedStatement == statements[1])
+        #expect(error.notRun == [statements[2]])
+        #expect(!error.failedMayBeApplied)
+        #expect(await saved.counts == [1])
+
+        let outcome = try await TransactionScope.run(on: session) { runner in
+            try await runner.run(statements[0])
+            return ((), .commit)
+        }
+        #expect(!outcome.isAtomic)
+    }
+
+    /// Without an answer the server may have carried out the statement, and
+    /// DynamoDB says the same of a write it answers with HTTP 500.
+    @Test(arguments: [
+        (DriverError.connectionFailed("timed out"), true), (.connectionLost("reset"), true), (.cancelled, true),
+        (.queryFailed(message: "InternalServerError: ", code: 500), true),
+        (.notConnected, false), (.queryFailed(message: "refused", code: 400), false),
+    ])
+    func aLostAnswerLeavesTheFailedEditOpen(failure: DriverError, mayBeApplied: Bool) async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.fails("'b'", with: failure)])
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .dynamodb, name: "recorded"),
+            connection: connection, capabilities: DynamoDBDriver.capabilities, dialect: DynamoDBDriver.dialect,
+            driverDisplayName: DynamoDBDriver.displayName, tunnel: nil, recordHistory: false
+        )
+        var changeSet = ChangeSet(table: table, pkColumns: ["id"])
+        changeSet.stageUpdate(pk: ["id": .int(1)], column: "name", value: .text("a"))
+        changeSet.stageUpdate(pk: ["id": .int(2)], column: "name", value: .text("b"))
+
+        let error = try await #require(throws: PartialApplyError.self) { try await changeSet.apply(on: session) }
+
+        #expect(error.failedMayBeApplied == mayBeApplied)
+    }
+
+    /// In a transaction nothing is saved before the COMMIT, so no count is
+    /// reported on the way.
+    @Test func applyInATransactionReportsNoSavedEdits() async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlite, name: "recorded"),
+            connection: connection, capabilities: Capabilities(transactions: true), dialect: TestSQLDialect(),
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        var changeSet = ChangeSet(table: table, pkColumns: ["id"])
+        changeSet.stageInsert(values: ["id": .int(1)])
+        let saved = SavedCounts()
+
+        #expect(try await changeSet.apply(on: session, onSaved: { await saved.add($0) }) == 1)
+
+        #expect(await saved.counts.isEmpty)
+    }
+
+    @Test func removesTheFirstChangesOnly() {
+        var changeSet = ChangeSet(table: table, pkColumns: ["id"])
+        changeSet.stageUpdate(pk: ["id": .int(1)], column: "name", value: .text("a"))
+        changeSet.stageDelete(pk: ["id": .int(2)])
+        changeSet.removeFirst(1)
+        #expect(changeSet.changes == [.delete(pk: ["id": .int(2)])])
+        changeSet.removeFirst(5)
+        #expect(changeSet.isEmpty)
+    }
+
     /// The grid shows no SQL before Apply, so its statements go through the
     /// gate as one request instead of skipping the soft confirms. On
     /// production, with no prompter, the request is refused.
@@ -243,4 +331,9 @@ struct ChangeSetTests {
             #"UPDATE "users" SET "seen" = '2023-11-14 22:13:20.123456+00:00' WHERE "day" = '2024-02-29'"#
         ])
     }
+}
+
+private actor SavedCounts {
+    private(set) var counts: [Int] = []
+    func add(_ count: Int) { counts.append(count) }
 }

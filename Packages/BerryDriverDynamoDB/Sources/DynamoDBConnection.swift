@@ -139,14 +139,12 @@ public actor DynamoDBConnection: DriverConnection {
         }
         switch Self.classify(sql) {
         case .transactionControl:
-            // TransactWriteItems (≤25 items) is DynamoDB's real atomic
-            // mechanism — PartiQL has no BEGIN/COMMIT/ROLLBACK statement at
-            // all, and the app's own writes send none, since
+            // The app's own writes send none, since
             // `PartiQLDialect.transactions` is `.none`. One typed in the
-            // editor or held by a script is a client-side no-op: no network
-            // call, no real atomicity or rollback.
-            continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
-            continuation.finish()
+            // editor or held by a script is refused here, because DynamoDB's
+            // own syntax error does not say that the statements around it
+            // are saved one by one.
+            continuation.finish(throwing: DriverError.transactionStatementUnsupported(by: DynamoDBDriver.displayName))
         case .select:
             await runSelect(sql: sql, bounds: bounds, continuation: continuation)
         case .write, .other:
@@ -396,7 +394,7 @@ public actor DynamoDBConnection: DriverConnection {
 
     private static func classify(_ sql: String) -> StatementKind {
         let trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)
-        let firstWord = trimmed.prefix(while: { !$0.isWhitespace }).uppercased()
+        let firstWord = trimmed.prefix(while: { !$0.isWhitespace && $0 != ";" }).uppercased()
         switch firstWord {
         case "SELECT": return .select
         case "INSERT", "UPDATE", "DELETE": return .write

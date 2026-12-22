@@ -593,11 +593,18 @@ struct EditorTabView: View {
                     applyError: result.editing.editError ?? result.editing.applyError,
                     readOnlyReason: result.editing.readOnlyReason,
                     canEdit: result.editing.canEdit,
-                    onDiscard: { result.editing.discard() },
+                    onDiscard: {
+                        guard let session else { return result.editing.discard() }
+                        result.editing.discard(reread: {
+                            QueryService.execute(result.sql, on: session, autoLimit: document.autoLimit)
+                        })
+                    },
                     onApply: { applyResultEdits(result) },
                     rowInspectorOpen: $isRowInspectorOpen,
                     onLoadMore: session.map { session in { result.loadMore(on: session) } },
-                    canLoadMore: result.canLoadMore
+                    canLoadMore: result.canLoadMore,
+                    savesOneByOne: session?.supportsTransactions == false,
+                    applyProgress: result.editing.applyProgress
                 )
             }
         }
@@ -732,7 +739,9 @@ struct EditorTabView: View {
     private func applyResultEdits(_ result: EditorResult) {
         guard let session else { return }
         Task {
-            if await result.editing.apply(session: session) {
+            if await result.editing.apply(session: session, reread: { shown in
+                QueryService.execute(result.sql, on: session, autoLimit: document.autoLimit.map { max($0, shown) })
+            }) {
                 result.buffer.consume(QueryService.execute(
                     result.sql, on: session, autoLimit: result.rowLimit
                 ))

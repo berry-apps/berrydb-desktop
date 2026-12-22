@@ -175,6 +175,60 @@ struct ResultBufferTests {
         #expect(buffer.appendError != nil)
     }
 
+    // MARK: Refresh
+
+    /// The rows stay until the new ones are complete, so edits staged on
+    /// them never point at a half-read table.
+    @Test func refreshReplacesTheRowsAtOnce() async {
+        let buffer = await loaded()
+        var replacedWith: [[BerryValue]]?
+        buffer.refresh(stream(rows: [[.int(7)]], resumeAt: 1, capacity: 1)) { replacedWith = buffer.rows }
+        #expect(buffer.rows == [[.int(1)], [.int(2)]])
+        #expect(!buffer.canLoadMore)
+        await buffer.waitUntilFinished()
+
+        #expect(replacedWith == [[.int(7)]])
+        #expect(buffer.rows == [[.int(7)]])
+        #expect(buffer.state == .complete)
+        #expect(buffer.stats?.resume?.position as? Int == 1)
+        #expect(buffer.stats?.consumedCapacity == 1)
+    }
+
+    @Test func failedRefreshKeepsTheRows() async {
+        let buffer = await loaded()
+        var replaced = false
+        buffer.refresh(stream(rows: [[.int(7)]], error: .connectionFailed("offline"))) { replaced = true }
+        await buffer.waitUntilFinished()
+
+        #expect(!replaced)
+        #expect(buffer.rows == [[.int(1)], [.int(2)]])
+        #expect(buffer.appendError?.contains("offline") == true)
+        #expect(!buffer.isAppending)
+    }
+
+    /// DynamoDB names the columns after the attributes it finds, so the one
+    /// a new row was typed into can be missing from the next read.
+    @Test func refreshKeepsAColumnThatIsStillNeeded() async {
+        let buffer = ResultBuffer()
+        let wide = ["a", "b", "c"].map { ColumnMeta(name: $0, declaredType: "") }
+        buffer.consume(stream(columns: wide, rows: [[.int(1), .int(2), .int(3)]]))
+        await buffer.waitUntilFinished()
+
+        buffer.refresh(stream(rows: [[.int(1)]]), keeping: ["c"]) {}
+        await buffer.waitUntilFinished()
+
+        #expect(buffer.columns.map(\.name) == ["a", "c"])
+        #expect(buffer.rows == [[.int(1), .null]])
+    }
+
+    @Test func refreshThatFindsNothingKeepsTheColumns() async {
+        let buffer = await loaded()
+        buffer.refresh(stream(columns: nil, rows: [])) {}
+        await buffer.waitUntilFinished()
+        #expect(buffer.rows.isEmpty)
+        #expect(buffer.columns == Self.columns)
+    }
+
     @Test func loadMoreReadsOnceWhileALoadIsRunning() async throws {
         let (released, release) = AsyncStream.makeStream(of: Void.self)
         let connection = PagedConnection(
