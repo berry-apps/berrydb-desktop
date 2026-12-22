@@ -30,11 +30,13 @@
 #   line a pattern on the bundle's path did not match, and a hung main CI
 #   run printed no stack at all;
 # - every orphaned process of this user started during the run that holds
-#   one of their pipes. swift test reads
+#   one of the pipes made in the run. swift test reads
 #   the test process's output until the end of the pipe, so a test process
 #   that dies while a process it started still holds the pipe's writing end
 #   leaves swift test waiting with no test process below it. A CI run
-#   stopped that way, its last line cut off mid-word;
+#   stopped that way, its last line cut off mid-word. A pipe this script was
+#   started with, such as its output when that is piped, is no such pipe:
+#   every process started from the same place holds it;
 # - each of those processes sampled, every thread's stack printed;
 # - a summary of each crash report written since the run started, with
 #   the faulting thread's frames, and of each jetsam report, with the
@@ -325,16 +327,27 @@ orphans_since_start() {
         $2 == 1 && $3 == uid && seconds($4) <= limit { print $1 }'
 }
 
-# Of the processes in $2..., those holding either end of a pipe one of the
-# processes in $1 holds. lsof names a pipe end by its address and the
-# other end's ("->0x..."). Only these candidates are listed: lsof over every
-# process of a CI runner can run for minutes.
+# Of the processes in $2..., those holding either end of a pipe that one of
+# the processes in $1 holds and this script does not. lsof names a pipe end by
+# its address and the other end's ("->0x..."). Only these candidates are
+# listed: lsof over every process of a CI runner can run for minutes.
+#
+# A pipe this script holds was made before the run, and the run's processes
+# have it from the script, so no swift test waits for its end, and a process
+# that shares only that pipe need not come from the run. With every pipe
+# counted, a script started with a pipe on descriptor 9 named, sampled and
+# killed an orphan that had /dev/null on descriptors 0 to 2 and had inherited
+# descriptor 9. A script whose output is piped holds such a pipe as well.
 pipe_holders() {
     local pids="$1" candidates="$2" files ends
     [ -n "$pids" ] && [ -n "$candidates" ] || return 0
-    files=$(probe lsof -n -P -p "$(echo $pids | tr ' ' ',')" 2> /dev/null) || return 1
-    ends=$(echo "$files" | awk '$5 == "PIPE" { print $6; sub("^->", "", $8); print $8 }' \
-        | sort -u | grep '^0x' | tr '\n' ' ')
+    files=$(probe lsof -n -P -p "$$,$(echo $pids | tr ' ' ',')" 2> /dev/null) || return 1
+    ends=$(echo "$files" | awk -v script="$$" '
+        $5 == "PIPE" {
+            sub("^->", "", $8)
+            if ($2 == script) { before[$6]; before[$8] } else { held[$6]; held[$8] }
+        }
+        END { for (e in held) if (e ~ /^0x/ && !(e in before)) print e }' | tr '\n' ' ')
     [ -n "$ends" ] || return 0
     files=$(probe lsof -n -P -p "$(echo $candidates | tr ' ' ',')" 2> /dev/null) || return 1
     echo "$files" | awk -v ends="$ends" '

@@ -37,8 +37,8 @@ case "$1" in
     # output pipe: the reader waits with nothing below it but itself, as
     # swift test does, and the holder belongs to launchd. Like the sshd that
     # held the pipe in a CI hang, the holder leads a process group of its own.
-    # The bystander is adopted by launchd during the run too, but holds none
-    # of its pipes.
+    # The bystander is adopted by launchd during the run too, but holds no
+    # pipe that was made in the run.
     orphan) echo "main suite"; mkdir -p "$TMP/reports"; cp "$TMP/crash.ips" "$TMP/reports/helper.ips"
             cp "$TMP/jetsam.ips" "$TMP/reports/JetsamEvent.ips"
             ( perl -e 'setpgrp; exec @ARGV' /bin/sleep 600 & echo \$! > "$TMP/sleeper"
@@ -252,8 +252,18 @@ exec /bin/ps "$@"
 PS
 chmod +x "$TMP/bin/ps"
 
+# The script is started holding a pipe on descriptor 9, which every process of
+# the run and the bystander inherit: a pipe from outside the run, which no
+# process of the run waits on. While the watchdog counted every pipe, the
+# bystander did not outlive this case on the macos-15 runner, and on a
+# developer machine it was killed only when the script was started with such
+# a pipe. The Actions runner makes the two pipes to its worker process
+# inheritable:
+# https://github.com/actions/runner/blob/main/src/Runner.Common/ProcessChannel.cs
 stand_in orphan
+exec 9< <(:)
 RUN_PATH="$TMP/bin:$PATH" run; status=$?
+exec 9<&-
 sleeper=$(cat "$TMP/sleeper" 2> /dev/null)
 if [ "$status" -eq 1 ] && [ -n "$sleeper" ] && grep -q "Other processes holding their pipes: .*\b$sleeper\b" "$TMP/stdout"; then
     pass "a hang names a process outside the run that holds its pipe"
@@ -266,11 +276,15 @@ else
     fail "that process is sampled and killed" "sleeper $sleeper"
     kill "$sleeper" 2> /dev/null
 fi
+# The failure prints what the watchdog found and the table of the processes it
+# went on to kill, which tells a bystander it named from one that ended for
+# another reason.
 bystander=$(cat "$TMP/bystander" 2> /dev/null)
 if sleeping "$bystander"; then
-    pass "a process outside the run that holds none of its pipes is left alone"
+    pass "a process outside the run that shares only a pipe from outside it is left alone"
 else
-    fail "a process outside the run that holds none of its pipes is left alone" "bystander $bystander"
+    fail "a process outside the run that shares only a pipe from outside it is left alone" \
+        "bystander $bystander, the watchdog found: $(sed -n '/^Processes below the run:/,/^== sample of process/p' "$TMP/stdout")"
 fi
 end_sleepers "$bystander"
 if grep -q "exception: EXC_BREAKPOINT SIGTRAP" "$TMP/stdout" && grep -q "BerryTunnelTests EventLoopFuture.deinit EventLoopFuture.swift 479" "$TMP/stdout"; then
