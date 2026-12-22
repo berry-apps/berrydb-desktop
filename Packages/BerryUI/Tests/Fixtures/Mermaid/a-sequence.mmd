@@ -1,0 +1,6 @@
+sequenceDiagram
+  participant App
+  participant DB
+  App->>DB: SELECT 1
+  DB-->>App: 1 row
+  Note over App,DB: one round trip

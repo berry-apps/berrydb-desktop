@@ -175,6 +175,8 @@
 "Format:" = "Định dạng:";
 "Encoding:" = "Bảng mã:";
 "Include header row" = "Kèm dòng tiêu đề";
+"Protect when opened in a spreadsheet" = "Bảo vệ khi mở bằng bảng tính";
+"CSV and TSV: text starting with =, +, - or @ gets a leading apostrophe so a spreadsheet shows it as text instead of running it as a formula." = "CSV và TSV: văn bản bắt đầu bằng =, +, - hoặc @ được thêm dấu nháy đơn ở đầu để bảng tính hiện nó như văn bản thay vì chạy thành công thức.";
 "CSV (comma)" = "CSV (dấu phẩy)";
 "TSV (tab)" = "TSV (tab)";
 "JSON array" = "Mảng JSON";
@@ -1088,3 +1090,11 @@
 "Not recognized as a read on a production database" = "Không được nhận diện là câu đọc trên database production";
 "Contains %lld statements for a production database" = "Có %lld câu lệnh cho database production";
 "Runs %@ on a production database" = "Chạy %@ trên database production";
+"Diagram took too long to render" = "Sơ đồ vẽ quá lâu";
+"The diagram renderer is missing from this copy of the app" = "Bản cài đặt này của ứng dụng thiếu bộ vẽ sơ đồ";
+"The diagram renderer stopped: %@" = "Bộ vẽ sơ đồ đã dừng: %@";
+"its process exited" = "tiến trình của nó đã thoát";
+"no reply from the page" = "trang không trả lời";
+"the diagram has no usable size" = "sơ đồ không có kích thước dùng được";
+"Diagram: %@" = "Sơ đồ: %@";
+"Render Again" = "Vẽ lại";

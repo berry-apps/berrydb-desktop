@@ -1,0 +1,9 @@
+flowchart TD
+  subgraph ingest [Ingest]
+    A[Read rows] --> B{Valid?}
+  end
+  subgraph store [Store]
+    C[(orders)]
+  end
+  B -->|yes| C
+  B -->|no| D[Reject]
