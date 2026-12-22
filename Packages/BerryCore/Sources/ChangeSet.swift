@@ -138,6 +138,7 @@ public struct ChangeSet: Sendable {
         on session: Session, authorization: WriteAuthorization? = nil, onSaved: (@Sendable (Int) async -> Void)? = nil
     ) async throws -> Int {
         guard !isEmpty else { return 0 }
+        let session = session.requiring(database: table.catalog)
         let sqls = statements(dialect: session.dialect)
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
         return try await TransactionScope.run(sqls, on: session, authorization: approval, onSaved: onSaved)

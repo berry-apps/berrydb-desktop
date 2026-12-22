@@ -52,7 +52,7 @@ public struct WriteTarget: Equatable, Sendable {
     public init(session: Session) {
         self.init(
             sessionID: session.id, connectionName: session.config.name,
-            databaseName: session.config.database, driver: session.config.driver
+            databaseName: session.requiredDatabase ?? session.config.database, driver: session.config.driver
         )
     }
 

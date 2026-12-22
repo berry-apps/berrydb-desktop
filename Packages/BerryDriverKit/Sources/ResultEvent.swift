@@ -21,14 +21,20 @@ public struct QueryStats: Sendable {
     /// Read capacity units the statement consumed, where the server bills
     /// reads that way and reported them.
     public let consumedCapacity: Double?
+    /// The current database while the statement ran, on a connection that
+    /// can change it (`DatabaseSwitching`). Nil when it has none, when it is
+    /// not known, and when the statement itself changed it.
+    public var database: String?
 
     public init(
-        rowsAffected: Int64?, duration: Duration, resume: PageCursor? = nil, consumedCapacity: Double? = nil
+        rowsAffected: Int64?, duration: Duration, resume: PageCursor? = nil, consumedCapacity: Double? = nil,
+        database: String? = nil
     ) {
         self.rowsAffected = rowsAffected
         self.duration = duration
         self.resume = resume
         self.consumedCapacity = consumedCapacity
+        self.database = database
     }
 }
 

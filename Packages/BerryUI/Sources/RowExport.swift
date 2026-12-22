@@ -73,14 +73,14 @@ extension TableTabState {
             )
         }
         let sql = session.dialect.select(
-            from: TableRef(database: object.database, name: object.name),
+            from: object.ref,
             whereClause: loadedFilter, orderBy: loadedSort, limit: nil
         )
         let onlyReads = !isFiltered
             || DangerGuard.classify(sql, driver: session.config.driver).allSatisfy { $0.effect == .read }
         return ExportSource(
             kind: .table(isFiltered: isFiltered), buffer: buffer,
-            query: onlyReads ? ExportQuery(sql: sql, session: session) : nil,
+            query: onlyReads ? ExportQuery(sql: sql, session: session.requiring(database: object.catalog)) : nil,
             loadedRowsOnlyReason: onlyReads
                 ? nil
                 : L("The filter may do more than read, so it is not run again. Only the rows shown can be exported."),
@@ -104,7 +104,9 @@ extension EditorResult {
         } else {
             reason = L("This result did not come from the current connection, so only the loaded rows can be exported.")
         }
-        let query = reason == nil ? session.map { ExportQuery(sql: sql, session: $0) } : nil
+        let query = reason == nil ? session.map {
+            ExportQuery(sql: sql, session: $0.requiring(database: buffer.stats?.database))
+        } : nil
         let mayHaveMoreRows = buffer.state != .complete || rowLimit.map { buffer.rowCount >= $0 } ?? false
         return ExportSource(
             kind: .statement, buffer: buffer, query: query, loadedRowsOnlyReason: reason,

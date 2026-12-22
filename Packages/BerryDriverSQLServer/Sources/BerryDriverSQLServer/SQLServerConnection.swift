@@ -27,7 +27,7 @@ private final class SQLServerSessionBox: @unchecked Sendable {
     }
 }
 
-public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdentifying {
+public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdentifying, DatabaseSwitching {
     public nonisolated let id = UUID()
     nonisolated let handle: SQLServerHandle
     private nonisolated let sessionBox = SQLServerSessionBox()
@@ -107,9 +107,17 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
  // MARK: - Execute
 
     public nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
+        stream(sql, in: nil)
+    }
+
+    public nonisolated func execute(_ sql: String, in database: String) -> AsyncThrowingStream<ResultEvent, Error> {
+        stream(sql, in: database)
+    }
+
+    private nonisolated func stream(_ sql: String, in database: String?) -> AsyncThrowingStream<ResultEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
-                await self.run(sql: sql, continuation: continuation)
+                await self.run(sql: sql, in: database, continuation: continuation)
             }
             continuation.onTermination = { termination in
                 if case .cancelled = termination {
@@ -123,7 +131,9 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// Holds the turn until the DBPROCESS has no unread results, on success,
     /// on error and when the stream's consumer has gone away, so the next
     /// command never starts behind leftovers of this one.
-    private func run(sql: String, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation) async {
+    private func run(
+        sql: String, in database: String?, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+    ) async {
         await turn.take()
         defer { turn.give() }
         guard !isClosed, !isBroken else {
@@ -133,6 +143,13 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         let clock = ContinuousClock()
         let started = clock.now
         let dbproc = handle.dbproc
+        do {
+            try Self.requireDatabase(database, dbproc)
+        } catch {
+            continuation.finish(throwing: reported(error))
+            return
+        }
+        let startedIn = Self.announcedDatabase(dbproc)
 
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
         dbcmd(dbproc, sql)
@@ -221,7 +238,8 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
 
         continuation.yield(.complete(QueryStats(
             rowsAffected: totalAffected > 0 ? totalAffected : nil,
-            duration: clock.now - started
+            duration: clock.now - started,
+            database: databaseRead(on: dbproc, startedIn: startedIn)
         )))
         continuation.finish()
     }
@@ -475,6 +493,79 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         SQLServerIntrospector(connection: self)
     }
 
+    // MARK: - DatabaseSwitching
+
+    public nonisolated var objectNamesCarryDatabase: Bool { false }
+
+    public func currentDatabase() async throws -> String? {
+        try await inTurn { dbproc in try Self.reportedDatabase(dbproc) }
+    }
+
+    public nonisolated func introspector(in database: String) -> any Introspector {
+        SQLServerIntrospector(connection: self, database: database)
+    }
+
+    /// The server's collation decides whether names that differ in case are
+    /// the same, and `DB_ID` applies it.
+    public func isSameDatabase(_ name: String, _ other: String) async -> Bool {
+        if name == other { return true }
+        guard name.caseInsensitiveCompare(other) == .orderedSame else { return false }
+        let dialect = SQLServerDialect()
+        let rows = try? await queryAll(
+            "SELECT CASE WHEN DB_ID(\(dialect.stringLiteral(name))) = DB_ID(\(dialect.stringLiteral(other))) THEN 1 ELSE 0 END"
+        )
+        return rows?.first?.first == .int(1)
+    }
+
+    /// The current database as the server last announced it. It announces
+    /// every change
+    /// (https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/2b3eb7e5-d43d-4d1b-bf4d-76b9e3afc791),
+    /// so this takes no round trip. FreeTDS 1.6 gives at most 128 bytes of
+    /// it, and a name can be 128 characters long, so `isWhole` tells whether
+    /// it can be compared. `SQLServerCurrentDatabaseTests` checks both
+    /// against `DB_NAME()` on a server.
+    private static func announcedDatabase(_ dbproc: OpaquePointer) -> String? {
+        dbname(dbproc).map { String(cString: $0) }
+    }
+
+    /// The current database's name now, which a rename changes without an
+    /// announcement. With NOEXEC on, for one, the server answers with no row,
+    /// and the last announced name stands if it is whole.
+    private static func reportedDatabase(_ dbproc: OpaquePointer) throws -> String? {
+        do {
+            if case .text(let name)? = try queryAll(dbproc, "SELECT DB_NAME()").first?.first { return name }
+        } catch let unread as UnreadResults {
+            throw unread
+        } catch {
+            log.notice("SQL Server current database not read: \(error.localizedDescription, privacy: .public)")
+        }
+        return announcedDatabase(dbproc).flatMap { isWhole($0) ? $0 : nil }
+    }
+
+    /// False for an announced name that may be cut. The last character can
+    /// take four bytes, and a cut may leave out the whole of it.
+    static func isWhole(_ announced: String) -> Bool { announced.utf8.count < 124 }
+
+    /// The database a statement that began in `startedIn` was read in, nil
+    /// when it moved the connection. The results were read to the end.
+    private func databaseRead(on dbproc: OpaquePointer, startedIn: String?) -> String? {
+        guard let name = Self.announcedDatabase(dbproc), name == startedIn else { return nil }
+        guard !Self.isWhole(name) else { return name }
+        do {
+            return try Self.reportedDatabase(dbproc)
+        } catch {
+            _ = reported(error)
+            return nil
+        }
+    }
+
+    private static func requireDatabase(_ database: String?, _ dbproc: OpaquePointer) throws {
+        guard let database else { return }
+        if let announced = announcedDatabase(dbproc), announced == database, isWhole(announced) { return }
+        let current = try reportedDatabase(dbproc)
+        guard current == database else { throw DriverError.databaseChanged(expected: database, current: current) }
+    }
+
     public func ping() async -> Bool {
         (try? await inTurn { dbproc in try Self.queryScalarInt(dbproc, "SELECT 1") }) != nil
     }
@@ -540,8 +631,12 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
 
     // MARK: - Internal query for introspection (synchronous, small results)
 
-    func queryAll(_ sql: String) async throws -> [[BerryValue]] {
-        try await inTurn { dbproc in try Self.queryAll(dbproc, sql) }
+    /// With `database` given, only while that is the current database.
+    func queryAll(_ sql: String, in database: String? = nil) async throws -> [[BerryValue]] {
+        try await inTurn { dbproc in
+            try Self.requireDatabase(database, dbproc)
+            return try Self.queryAll(dbproc, sql)
+        }
     }
 
     private static func queryAll(_ dbproc: OpaquePointer, _ sql: String) throws -> [[BerryValue]] {

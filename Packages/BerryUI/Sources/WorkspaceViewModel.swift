@@ -111,16 +111,26 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
 
     public var id: String {
         switch self {
-        case .table(let state): "table:\(state.object.id)"
+        case .table(let state): Self.tableID(of: state.object)
         case .editor(let document): "editor:\(document.id.uuidString)"
         case .tool(let kind): "tool:\(kind.rawValue)"
-        case .alterTable(let design): "alter:\(design.database ?? "").\(design.name)"
+        case .alterTable(let design): "alter:\(Self.scope(design.catalog))\(design.database ?? "").\(design.name)"
         case .collection(let state): "collection:\(state.ref.id)"
         case .mongoShell(let state): "mongoShell:\(state.id.uuidString)"
         case .qdrantQuery(let state): "qdrantQuery:\(state.id.uuidString)"
         case .elasticsearchQuery(let state): "elasticsearchQuery:\(state.id.uuidString)"
         case .mermaidDiagram(let state): "mermaidDiagram:\(state.id.uuidString)"
         }
+    }
+
+    /// Two databases can hold a table of one schema and name, and a tab opened
+    /// before a USE must not stand in for the other one's.
+    private static func scope(_ catalog: String?) -> String {
+        catalog.map { "\($0)/" } ?? ""
+    }
+
+    static func tableID(of object: SchemaObject) -> String {
+        "table:\(scope(object.catalog))\(object.id)"
     }
 
     public var title: String {
@@ -231,6 +241,9 @@ public final class WorkspaceViewModel {
     /// because a transaction is scoped to one physical connection.
     public private(set) var transaction = TransactionController()
     public private(set) var objects: [SchemaObject] = []
+    /// The database `objects` was listed in, on a connection that can change
+    /// its current one; nil on any other.
+    public private(set) var listedDatabase: String?
     public var selectedObjectIDs: Set<String> = [] {
         didSet {
             selectedObjectID = selectedObjectIDs.first
@@ -1304,10 +1317,13 @@ public final class WorkspaceViewModel {
                 await old.tunnel?.close()
                 keyValueSession = nil
             }
-            let newSession = try await connectionManager.open(
+            var newSession = try await connectionManager.open(
                 config, profileID: profileID, isProduction: isProduction,
                 recordHistory: recordHistory, progress: sshProgressHandler()
             )
+            newSession.onDatabaseChanged = { [weak self] in
+                Task { @MainActor in self?.refreshAfterDatabaseChange() }
+            }
             opened = newSession
             session = newSession
             graphSession = newSession
@@ -1332,6 +1348,7 @@ public final class WorkspaceViewModel {
             activeProfileID = nil
             catalog = nil
             objects = []
+            listedDatabase = nil
             tabs = []
             errorMessage = error.localizedDescription
             // The session opened before the schema read failed holds a
@@ -1763,6 +1780,7 @@ public final class WorkspaceViewModel {
         catalog = nil
         transaction = TransactionController()
         objects = []
+        listedDatabase = nil
         collections = []
         for tab in tabs {
             switch tab {
@@ -1790,12 +1808,35 @@ public final class WorkspaceViewModel {
     public func refreshObjects(harvestReason: HarvestReason = .userAction) async throws {
         guard let catalog else { return }
         if harvestReason == .ownDDL, transaction.isActive { schemaAwaitsCommit = true }
-        objects = try await catalog.objects(forceRefresh: true)
+        try await readObjects(of: catalog)
         // Never blocks or fails the refresh.
         Task { await harvestGraphNow(reason: harvestReason) }
  // Daily Review digest — same off-UI-path pattern; only does
         // real work when due, so this is a cheap no-op most of the time.
         Task { await maybeGenerateDailyReview() }
+    }
+
+    private func readObjects(of catalog: SchemaCatalog) async throws {
+        let listed = try await catalog.objects(forceRefresh: true)
+        let database = await catalog.listedDatabase
+        guard self.catalog === catalog else { return }
+        if database != listedDatabase {
+            // Columns kept for completion belong to the other database.
+            for case .editor(let document) in tabs { document.tableDetails = [:] }
+        }
+        objects = listed
+        listedDatabase = database
+    }
+
+    /// Lists the objects again when the connection is in another database
+    /// than the one listed. The stored schema stays as it is: it is of the
+    /// profile's database and read on a connection of its own.
+    func refreshAfterDatabaseChange() {
+        guard let catalog else { return }
+        Task {
+            guard await catalog.hasMoved() else { return }
+            try? await readObjects(of: catalog)
+        }
     }
 
     /// Brings the active saved profile's stored schema up to date through the
@@ -2323,7 +2364,7 @@ public final class WorkspaceViewModel {
     public func select(_ object: SchemaObject) {
         guard let session else { return }
         selectedObjectID = object.id
-        let tabID = "table:\(object.id)"
+        let tabID = WorkspaceTab.tableID(of: object)
         if tabs.contains(where: { $0.id == tabID }) {
             activeTabID = tabID
             return
@@ -2340,9 +2381,11 @@ public final class WorkspaceViewModel {
     /// starting point.
     public func tableDesign(of object: SchemaObject) async -> TableDesign? {
         guard let catalog else { return nil }
-        let ref = TableRef(database: object.database, name: object.name)
+        let ref = object.ref
         guard let detail = try? await catalog.tableDetail(ref) else { return nil }
-        return TableDesign(detail: detail)
+        var design = TableDesign(detail: detail)
+        design.catalog = object.catalog
+        return design
     }
 
     public func alterStatements(original: TableDesign, edited: TableDesign) -> [String] {
@@ -2395,9 +2438,9 @@ public final class WorkspaceViewModel {
     /// column list for an unknown table instead of failing, so existence is
     /// checked against the already-refreshed object list first.
     public func previewNewColumn(table: String, column: ColumnDesign) async -> [Insight]? {
-        guard objects.contains(where: { $0.kind == .table && $0.name.caseInsensitiveCompare(table) == .orderedSame })
-        else { return nil }
-        guard var design = await tableDesign(of: SchemaObject(kind: .table, name: table)) else { return nil }
+        guard let object = objects.first(where: {
+            $0.kind == .table && $0.name.caseInsensitiveCompare(table) == .orderedSame
+        }), var design = await tableDesign(of: object) else { return nil }
         design.columns.append(column)
         return await migrationPreview(editing: design)
     }
@@ -2429,7 +2472,7 @@ public final class WorkspaceViewModel {
  /// quick-info panel.
     public func tableStats(of object: SchemaObject) async -> TableStats? {
         guard let catalog else { return nil }
-        return try? await catalog.tableStats(TableRef(database: object.database, name: object.name))
+        return try? await catalog.tableStats(object.ref)
     }
 
     /// Open (or focus existing) DDL editor tab for a View, Function, Procedure, or Trigger.
@@ -2458,7 +2501,7 @@ public final class WorkspaceViewModel {
  /// Column names of a table, for building the import mapping.
     public func columns(of object: SchemaObject) async -> [String] {
         guard let catalog else { return [] }
-        let ref = TableRef(database: object.database, name: object.name)
+        let ref = object.ref
         return (try? await catalog.tableDetail(ref))?.columns.map(\.name) ?? []
     }
 
@@ -2520,7 +2563,7 @@ public final class WorkspaceViewModel {
         guard let session else { return L("No connection") }
         let profileID = activeProfileID
         let transaction = transaction
-        let table = TableRef(database: object.database, name: object.name)
+        let table = object.ref
         func log(_ outcome: Result<CSVImporter.Result, any Error>) {
             logWorkspaceAction(
                 "csv_import",
@@ -2543,7 +2586,7 @@ public final class WorkspaceViewModel {
             )
             log(.success(result))
             // Reload the table tab if it's open so imported rows show up.
-            if result.insertedRows > 0, case .table(let state)? = tabs.first(where: { $0.id == "table:\(object.id)" }) {
+            if result.insertedRows > 0, case .table(let state)? = tabs.first(where: { $0.id == WorkspaceTab.tableID(of: object) }) {
                 state.reload(session: session)
             }
             return Self.importMessage(for: result)
@@ -2797,6 +2840,8 @@ public final class WorkspaceViewModel {
     /// the sidebar. Returns an error message on failure, nil on success.
     public func applyTableDesign(_ design: TableDesign) async -> String? {
         guard let session else { return L("No connection") }
+        var design = design
+        design.catalog = design.catalog ?? listedDatabase
         do {
             try await design.apply(on: session)
             try await refreshObjects(harvestReason: .ownDDL)
@@ -2810,15 +2855,17 @@ public final class WorkspaceViewModel {
 
     /// Opens the table referenced by a foreign key, filtered to the referenced
  /// row. No-op if the referenced table isn't in the object list.
-    public func jumpToReference(_ fk: ForeignKeyInfo, value: BerryValue) {
+    /// `source` is the table the key belongs to; the referenced one is in the
+    /// same database.
+    public func jumpToReference(_ fk: ForeignKeyInfo, value: BerryValue, from source: SchemaObject) {
         guard let session else { return }
         guard let object = objects.first(where: {
-            $0.kind == .table
+            $0.kind == .table && $0.catalog == source.catalog
                 && (fk.referencedSchema == nil || $0.database?.caseInsensitiveCompare(fk.referencedSchema!) == .orderedSame)
                 && $0.name.caseInsensitiveCompare(fk.referencedTable) == .orderedSame
         }) else { return }
         let clause = "\(session.dialect.quoteIdentifier(fk.referencedColumn)) = \(session.dialect.literal(value))"
-        let tabID = "table:\(object.id)"
+        let tabID = WorkspaceTab.tableID(of: object)
         selectedObjectID = object.id
         if let index = tabs.firstIndex(where: { $0.id == tabID }) {
             if case .table(let state) = tabs[index] {
@@ -2861,7 +2908,7 @@ public final class WorkspaceViewModel {
 
  /// Open (or focus) the ALTER designer for a table as a tab.
     public func openAlterTable(_ design: TableDesign) {
-        let tabID = "alter:\(design.database ?? "").\(design.name)"
+        let tabID = WorkspaceTab.alterTable(design).id
         if !tabs.contains(where: { $0.id == tabID }) {
             tabs.append(.alterTable(design))
         }
@@ -3977,6 +4024,7 @@ public final class WorkspaceViewModel {
         activeProfileID = nil
         catalog = nil
         objects = []
+        listedDatabase = nil
         collections = []
 
         guard let driverType = profile.driver.flatMap(DataSourceRegistry.driverType(for:)) else {
@@ -4085,6 +4133,7 @@ public final class WorkspaceViewModel {
         activeProfileID = nil
         catalog = nil
         objects = []
+        listedDatabase = nil
         collections = []
 
         guard let driverType = profile.driver.flatMap(KeyValueRegistry.driverType(for:)) else {
@@ -4413,7 +4462,7 @@ public final class WorkspaceViewModel {
     func canDrop(_ object: SchemaObject) -> Bool {
         guard let session else { return false }
         return session.dialect.dropObjectSQL(
-            kind: object.kind, ref: TableRef(database: object.database, name: object.name)
+            kind: object.kind, ref: object.ref
         ) != nil
     }
 
@@ -4430,6 +4479,12 @@ public final class WorkspaceViewModel {
         }
     }
 
+    /// Empties `object`, a table of the sidebar, after approval.
+    func truncate(_ object: SchemaObject) {
+        guard let session else { return }
+        runDestructiveStatements([session.dialect.truncateSQL(object.ref)], in: object.catalog)
+    }
+
     /// Runs a fixed, non-editable Truncate/Drop statement directly from a
     /// context menu instead of opening an editor tab to review first — the
     /// statement is exactly what the menu item says, so there's nothing to
@@ -4440,10 +4495,13 @@ public final class WorkspaceViewModel {
     /// one alert per object. The actual work is `DestructiveStatementRunner`
     /// (below) — a free function over an explicit `Session`, not `self`, so
     /// it's testable without a `WorkspaceViewModel` (see its doc comment).
-    public func runDestructiveStatements(_ statements: [String], onCompleted: (() -> Void)? = nil) {
+    /// `database` is the one the statements' objects were listed in.
+    public func runDestructiveStatements(
+        _ statements: [String], in database: String? = nil, onCompleted: (() -> Void)? = nil
+    ) {
         guard let session, !statements.isEmpty else { return }
         Task {
-            if let error = await DestructiveStatementRunner.run(statements, on: session) {
+            if let error = await DestructiveStatementRunner.run(statements, on: session.requiring(database: database)) {
                 quickActionError = error
             }
             refreshSchema(harvestReason: .ownDDL)
@@ -4464,6 +4522,12 @@ enum DestructiveStatementRunner {
     static func drop(
         _ objects: [SchemaObject], on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter
     ) async -> String? {
+        // The sidebar lists one database at a time.
+        let database = objects.first?.catalog
+        if let database, let other = objects.first(where: { $0.catalog != database }) {
+            return DriverError.databaseChanged(expected: database, current: other.catalog).localizedDescription
+        }
+        let session = session.requiring(database: database)
         let plan = DropPlan(dropping: objects, dialect: session.dialect)
         guard !plan.statements.isEmpty else { return plan.unavailableMessage }
         switch await outcome(of: plan.statements, on: session, presenter: presenter) {

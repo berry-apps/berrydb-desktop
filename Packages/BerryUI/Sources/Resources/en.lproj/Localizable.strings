@@ -158,6 +158,7 @@
 "%lld pending change(s)" = "%lld pending change(s)";
 "Discard" = "Discard";
 "Review & Apply…" = "Review & Apply…";
+"Read-only: the rows are not from the database the sidebar lists" = "Read-only: the rows are not from the database the sidebar lists";
 "Read-only: table has no primary key" = "Read-only: table has no primary key";
 "“%@” is not a valid number for this column" = "“%@” is not a valid number for this column";
 "SQL Preview" = "SQL Preview";

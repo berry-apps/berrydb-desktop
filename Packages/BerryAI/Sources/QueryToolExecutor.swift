@@ -610,12 +610,14 @@ public final class QueryToolExecutor: AIToolExecutor {
 
     public static func parseTableRef(_ input: String, in objects: [SchemaObject]) -> Result<TableRef, String> {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        // One list holds the objects of one database.
+        let catalog = objects.first?.catalog
         if trimmed.contains(".") {
             let parts = trimmed.split(separator: ".", maxSplits: 1).map {
                 $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"`;,() "))
             }
             if parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty {
-                return .success(TableRef(database: parts[0], name: parts[1]))
+                return .success(TableRef(database: parts[0], name: parts[1], catalog: catalog))
             }
         }
         let cleanName = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "\"`;,() "))
@@ -624,12 +626,12 @@ public final class QueryToolExecutor: AIToolExecutor {
                 && $0.name.caseInsensitiveCompare(cleanName) == .orderedSame
         }
         if matching.count == 1 {
-            return .success(TableRef(database: matching[0].database, name: matching[0].name))
+            return .success(matching[0].ref)
         } else if matching.count > 1 {
             let schemas = matching.compactMap(\.database).sorted().joined(separator: ", ")
             return .failure("Table '\(cleanName)' is ambiguous across schemas (\(schemas)). Please specify schema qualification (e.g. '\(matching[0].database ?? "schema").\(cleanName)').")
         }
-        return .success(TableRef(name: cleanName))
+        return .success(TableRef(name: cleanName, catalog: catalog))
     }
 
     // MARK: - propose_sql (harmless — inserts into the editor, never runs)
@@ -760,7 +762,9 @@ public final class QueryToolExecutor: AIToolExecutor {
                     // connection once its lease is handed back as failed.
                 }
             }
-            return .ok(Self.json(try await drainSample(sql, lease: lease, timeoutOverrideSeconds: remaining())))
+            return .ok(Self.json(try await drainSample(
+                sql, lease: lease, timeoutOverrideSeconds: remaining(), database: tableRef.catalog
+            )))
         }
         catch is CancellationError { return .denied }
         catch {
@@ -1639,7 +1643,8 @@ public final class QueryToolExecutor: AIToolExecutor {
         timeoutOverrideSeconds: TimeInterval? = nil,
         readOnly: ReadOnlyLease? = nil,
         autoRun: Bool = false,
-        card: AIApprovalCardPrompter = .noCard
+        card: AIApprovalCardPrompter = .noCard,
+        database: String? = nil
     ) async throws -> [String: Any] {
         guard lease.isValid else { throw CancellationError() }
         let effectiveTimeout: TimeInterval
@@ -1672,7 +1677,7 @@ public final class QueryToolExecutor: AIToolExecutor {
                 return ResultBox(["error": "Direct query execution unavailable for this connection"])
             }
             let result = try await self.runDatabaseQuery(
-                sql, session: session, lease: lease, readOnly: readOnly, timeoutSeconds: effectiveTimeout, card: card
+                sql, session: session.requiring(database: database), lease: lease, readOnly: readOnly, timeoutSeconds: effectiveTimeout, card: card
             )
             return ResultBox(result)
         }

@@ -90,6 +90,9 @@ public struct ForeignKeyDesign: Sendable, Equatable, Identifiable {
 public struct TableDesign: Sendable, Equatable {
     public var name: String
     public var database: String?
+    /// Same meaning as `TableRef.catalog`; for a new table, the database the
+    /// designer was opened for.
+    public var catalog: String?
     public var columns: [ColumnDesign]
     public var indexes: [IndexDesign]
     public var foreignKeys: [ForeignKeyDesign]
@@ -99,10 +102,12 @@ public struct TableDesign: Sendable, Equatable {
         database: String? = nil,
         columns: [ColumnDesign] = [],
         indexes: [IndexDesign] = [],
-        foreignKeys: [ForeignKeyDesign] = []
+        foreignKeys: [ForeignKeyDesign] = [],
+        catalog: String? = nil
     ) {
         self.name = name
         self.database = database
+        self.catalog = catalog
         self.columns = columns
         self.indexes = indexes
         self.foreignKeys = foreignKeys
@@ -132,11 +137,12 @@ public struct TableDesign: Sendable, Equatable {
                     referencedTable: $0.referencedTable,
                     referencedColumn: $0.referencedColumn
                 )
-            }
+            },
+            catalog: detail.ref.catalog
         )
     }
 
-    private var ref: TableRef { TableRef(database: database, name: name) }
+    var ref: TableRef { TableRef(database: database, name: name, catalog: catalog) }
 
     /// Reasons the design can't be applied yet — drives the designer's
     /// disabled Apply button and inline warnings. Empty = valid.
@@ -228,6 +234,7 @@ public struct TableDesign: Sendable, Equatable {
     /// `DriverError.cancelled` when refused.
     @discardableResult
     public func apply(on session: Session, authorization: WriteAuthorization? = nil) async throws -> Int {
+        let session = session.requiring(database: catalog)
         let sqls = statements(dialect: session.dialect)
         guard !sqls.isEmpty else { return 0 }
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)

@@ -20,6 +20,11 @@ struct EditorTabView: View {
  /// Debounced session persistence — wired to the view model.
     var onPersist: (() -> Void)?
     var onRefreshSchema: (() -> Void)?
+    /// The database `objects` was listed in, on a connection that can change
+    /// its current one.
+    var listedDatabase: String?
+    /// A run may have left the connection in another database.
+    var onDatabaseMayHaveChanged: (() -> Void)?
     var availableProfiles: [ConnectionProfile] = []
     var onAttachProfile: ((ConnectionProfile) -> Void)?
     /// Saves a Query Replay snapshot from a result's statement, the time its
@@ -531,7 +536,7 @@ struct EditorTabView: View {
         case .result(let id):
             if let result = document.results.first(where: { $0.id == id }) {
                 resultBody(result)
-                    .task(id: result.id) {
+                    .task(id: ResolutionKey(result: result.id, database: listedDatabase)) {
                         await result.editing.resolve(
                             sql: result.sql, buffer: result.buffer,
                             objects: objects, catalog: catalog
@@ -596,7 +601,10 @@ struct EditorTabView: View {
                     onDiscard: {
                         guard let session else { return result.editing.discard() }
                         result.editing.discard(reread: {
-                            QueryService.execute(result.sql, on: session, autoLimit: document.autoLimit)
+                            QueryService.execute(
+                                result.sql, on: session.requiring(database: result.editing.requiredDatabase),
+                                autoLimit: document.autoLimit
+                            )
                         })
                     },
                     onApply: { applyResultEdits(result) },
@@ -737,7 +745,10 @@ struct EditorTabView: View {
     /// fresh rows, with the row limit it first ran with; on failure
     /// `editing.applyError` shows inline under the grid.
     private func applyResultEdits(_ result: EditorResult) {
-        guard let session else { return }
+        // A bare name in the statement means another table in another
+        // database. The edits are bound as well: saving them and then
+        // refusing to read the rows would look like a failed save.
+        guard let session = session?.requiring(database: result.editing.requiredDatabase) else { return }
         Task {
             if await result.editing.apply(session: session, reread: { shown in
                 QueryService.execute(result.sql, on: session, autoLimit: document.autoLimit.map { max($0, shown) })
@@ -789,6 +800,8 @@ struct EditorTabView: View {
             }
             if hasDDL {
                 onRefreshSchema?()
+            } else if document.results.contains(where: { $0.buffer.stats?.database != listedDatabase }) {
+                onDatabaseMayHaveChanged?()
             }
         }
         if let transaction, !transaction.autoCommit {
@@ -805,6 +818,12 @@ struct EditorTabView: View {
             document.run(mode, on: session, onCompleted: handleCompletion)
         }
     }
+}
+
+/// When a result's table is looked for again.
+private struct ResolutionKey: Equatable {
+    let result: UUID
+    let database: String?
 }
 
 /// Result tab navigation keys.

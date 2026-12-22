@@ -30,7 +30,7 @@ struct DropPlan: Equatable, Sendable {
             (Self.rank($0.element.kind), $0.offset) < (Self.rank($1.element.kind), $1.offset)
         }
         for (_, object) in ordered {
-            let ref = TableRef(database: object.database, name: object.name)
+            let ref = object.ref
             if let sql = dialect.dropObjectSQL(kind: object.kind, ref: ref) {
                 statements.append(sql)
             } else {

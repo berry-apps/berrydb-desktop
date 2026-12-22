@@ -128,6 +128,7 @@ public enum CSVImporter {
         authorization: WriteAuthorization
     ) async throws -> Result {
         defer { authorization.finish() }
+        let session = session.requiring(database: table.catalog)
 
         @Sendable func insertSQL(_ batch: ArraySlice<CSVParser.Record>) -> String {
             Self.insertSQL(
@@ -154,6 +155,8 @@ public enum CSVImporter {
         guard outcome.isAtomic else {
             return Result(insertedRows: failed.records.startIndex, failure: Failure(failed.records, failed.error))
         }
+        // A replay finds the line the server refuses; no line caused this.
+        if case .databaseChanged? = failed.error as? DriverError { throw failed.error }
         if failed.error.isCancellation { throw failed.error }
         let failure = try await pinpoint(failed, insertSQL: insertSQL, on: session, options: options)
         return Result(insertedRows: 0, failure: failure)

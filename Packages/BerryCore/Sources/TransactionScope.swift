@@ -220,6 +220,9 @@ public actor TransactionScopeRunner {
     private static let savepoint = "berrydb_stmt"
 
     private let session: Session
+    /// For the scope's own statements. They must run wherever a statement of
+    /// the body has left the connection, or its transaction would stay open.
+    private let ownSession: Session
     private let options: TransactionScope.Options
     private var phase = Phase.alone
     /// The savepoint the scope runs behind when a transaction was already
@@ -235,6 +238,7 @@ public actor TransactionScopeRunner {
 
     init(session: Session, options: TransactionScope.Options) {
         self.session = session
+        self.ownSession = session.unbound
         self.options = options
     }
 
@@ -717,7 +721,7 @@ public actor TransactionScopeRunner {
     /// open on the session's connection. Only the statements that open and
     /// end the transaction go to history; savepoints are not the user's.
     private func sendOwn(_ sql: String, recordHistory: Bool = false) async throws {
-        let session = session
+        let session = ownSession
         try await Task {
             for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: recordHistory) {}
         }.value
@@ -727,7 +731,7 @@ public actor TransactionScopeRunner {
     /// no such query or it gave none.
     private func number(_ query: String?) async -> Int64? {
         guard let query else { return nil }
-        let session = session
+        let session = ownSession
         return await Task { () -> Int64? in
             var number: Int64?
             do {

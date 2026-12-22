@@ -166,6 +166,7 @@ SQL Server app transactions
 SQL Server bulk introspection
 SQL Server change set and transaction scope
 SQL Server connection turn
+SQL Server current database
 SQL Server driver conformance
 SQL Server family smoke
 SQL Server grid filter
@@ -201,6 +202,7 @@ TLS through an SSH tunnel
 User grants on real servers
 User passwords in history on real servers
 Whole table export
+Workspace after USE on SQL Server
 Workspace Mongo data source
 Workspace processes on Postgres
 Workspace Qdrant data source
