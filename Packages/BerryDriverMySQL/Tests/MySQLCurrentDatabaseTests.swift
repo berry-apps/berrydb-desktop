@@ -1,0 +1,107 @@
+import BerryDriverKit
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryDriverMySQL
+
+@Suite("MySQL current database", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
+struct MySQLCurrentDatabaseTests {
+    /// Runs `body` on a connection to the first of two databases that exist
+    /// for this test alone.
+    private func withDatabases(
+        _ server: TestServer, _ body: (MySQLDriverConnection, _ first: String, _ second: String) async throws -> Void
+    ) async throws {
+        func connect(_ database: String?) async throws -> MySQLDriverConnection {
+            try await MySQLDriverConnection(config: ConnectionConfig(
+                driver: .mysql, name: "current-database", host: server.host, port: server.port,
+                username: server.username, password: server.password, database: database
+            ))
+        }
+        let suffix = UUID().uuidString.prefix(8).lowercased()
+        let first = "berry_first_\(suffix)", second = "berry_second_\(suffix)"
+        let setup = try await connect(server.database)
+        var failure: (any Error)?
+        do {
+            for name in [first, second] {
+                try await run("CREATE DATABASE \(name)", on: setup)
+                try await run("CREATE TABLE \(name).t (id INT PRIMARY KEY)", on: setup)
+            }
+            let connection = try await connect(first)
+            do { try await body(connection, first, second) } catch { failure = error }
+            await connection.close()
+        } catch {
+            failure = error
+        }
+        for name in [first, second] { try? await run("DROP DATABASE IF EXISTS \(name)", on: setup) }
+        await setup.close()
+        if let failure { throw failure }
+    }
+
+    @discardableResult
+    private func run(_ sql: String, in database: String? = nil, on connection: MySQLDriverConnection) async throws -> String? {
+        var read: String?
+        for try await event in database.map({ connection.execute(sql, in: $0) }) ?? connection.execute(sql) {
+            if case .complete(let stats) = event { read = stats.database }
+        }
+        return read
+    }
+
+    /// `t` is empty, so no column definition says which database it is in.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aResultSaysWhereItWasRead(server: TestServer) async throws {
+        try await withDatabases(server) { connection, first, second in
+            #expect(try await run("SELECT * FROM t", on: connection) == first)
+            try await run("USE \(second)", on: connection)
+            #expect(try await run("SELECT * FROM t", on: connection) == second)
+            #expect(try await run("-- a note\nSELECT * FROM t", on: connection) == second)
+            try await run("/*!50000 USE \(first) */", on: connection)
+            #expect(try await run("SELECT * FROM t", on: connection) == first)
+            _ = try? await run("USE berry_no_such_database", on: connection)
+            #expect(try await run("SELECT * FROM t", on: connection) == first)
+            try await connection.setDatabase(second)
+            #expect(try await run("SELECT * FROM t", on: connection) == second)
+            try await run("DROP DATABASE \(second)", on: connection)
+            #expect(try await run("SELECT 1", on: connection) == nil)
+            #expect(try await connection.currentDatabase() == nil)
+        }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aBoundStatementRunsOnlyInItsDatabase(server: TestServer) async throws {
+        try await withDatabases(server) { connection, first, second in
+            try await run("INSERT INTO t VALUES (1)", in: first, on: connection)
+            try await run("USE \(second)", on: connection)
+            await #expect {
+                try await run("INSERT INTO t VALUES (2)", in: first, on: connection)
+            } throws: { error in
+                guard case .databaseChanged(first, second)? = error as? DriverError else { return false }
+                return true
+            }
+            #expect(try await connection.queryAll("SELECT COUNT(*) FROM \(first).t") == [[.int(1)]])
+            #expect(try await connection.queryAll("SELECT COUNT(*) FROM \(second).t") == [[.int(0)]])
+        }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aListReadsItsDatabaseWhereverTheConnectionIs(server: TestServer) async throws {
+        try await withDatabases(server) { connection, first, second in
+            try await run("CREATE TABLE only_first (id INT)", on: connection)
+            try await run("USE \(second)", on: connection)
+            let objects = try await connection.introspector(in: first).objects(in: nil)
+            #expect(Set(objects.map(\.name)) == ["t", "only_first"])
+            #expect(objects.allSatisfy { $0.database == first })
+        }
+    }
+
+    /// The servers of the test run compare names with case.
+    @Test(arguments: TestServer.mysqlFamily)
+    func namesThatDifferInCaseAreComparedAsTheServerDoes(server: TestServer) async throws {
+        try await withDatabases(server) { connection, first, second in
+            let ignoresCase = try await connection.queryAll("SELECT @@lower_case_table_names") != [[.int(0)]]
+            #expect(await connection.isSameDatabase(first, first.uppercased()) == ignoresCase)
+            #expect(await connection.isSameDatabase(first, first))
+            #expect(await !connection.isSameDatabase(first, second))
+        }
+    }
+}

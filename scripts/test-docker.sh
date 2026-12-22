@@ -130,6 +130,7 @@ MySQL backslash literal reproduction
 MySQL backslash write paths
 MySQL bulk introspection
 MySQL connection lost during a statement
+MySQL current database
 MySQL driver conformance
 MySQL errors told apart by number
 MySQL family smoke
@@ -202,6 +203,7 @@ TLS through an SSH tunnel
 User grants on real servers
 User passwords in history on real servers
 Whole table export
+Workspace after USE on MySQL
 Workspace after USE on SQL Server
 Workspace Mongo data source
 Workspace processes on Postgres

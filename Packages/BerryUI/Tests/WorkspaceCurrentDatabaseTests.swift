@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDriverKit
+import BerryDriverMySQL
 import BerryDriverSQLServer
 import BerryDriverTestKit
 import BerryStore
@@ -42,6 +43,11 @@ private struct TwoDatabases {
         do {
             for sql in setup(first, "first") + setup(second, "second") { try await run(sql, on: observer) }
             let workspace = try WorkspaceViewModel(storePath: store.path)
+            // No schema graph and no statistics of it: they are read on a
+            // connection of their own with a prepared statement, and
+            // mysql-nio 1.10.0 stops a debug build that closes a connection
+            // while one runs ("Statement not closed", `MySQLQueryCommand`).
+            workspace.intelligenceEntitled = false
             let password = server.password
             workspace.secretReader = { kind, _ in kind == .database ? password : nil }
             await workspace.connect(profile: ConnectionProfile(
@@ -65,7 +71,7 @@ private struct TwoDatabases {
             let sql = driver.id == .sqlserver
                 ? "IF DB_ID('\(database)') IS NOT NULL BEGIN ALTER DATABASE \(database) SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE \(database) END"
                 : "DROP DATABASE IF EXISTS \(database)"
-            try? await run(sql, on: observer)
+            _ = try? await run(sql, on: observer)
         }
         await observer.close()
         store.remove()
@@ -299,6 +305,101 @@ struct WorkspaceAfterUseOnSQLServerTests {
                 )
                 #expect(columns.count == 2, "\(database)")
             }
+        }
+    }
+}
+
+@MainActor
+@Suite("Workspace after USE on MySQL", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
+struct WorkspaceAfterUseOnMySQLTests {
+    private func withDatabases(_ server: TestServer, _ body: (TwoDatabases) async throws -> Void) async throws {
+        try await TwoDatabases.with(MySQLDriver.self, server, setup: { database, row in
+            [
+                "CREATE DATABASE \(database)",
+                "CREATE TABLE \(database).t (id INT PRIMARY KEY, name VARCHAR(50))",
+                "INSERT INTO \(database).t VALUES (1, '\(row)')",
+            ]
+        }, body)
+    }
+
+    private func names(in database: String, _ databases: TwoDatabases, table: String = "t") async throws -> [BerryValue] {
+        try await TwoDatabases.run("SELECT name FROM \(database).\(table) ORDER BY id", on: databases.observer)
+            .compactMap(\.first)
+    }
+
+    /// The result at `index`, resolved against the sidebar's list as
+    /// the editor tab does.
+    private func resolved(_ document: EditorDocument, at index: Int, _ databases: TwoDatabases) async throws -> EditorResult {
+        let result = document.results[index]
+        await result.editing.resolve(
+            sql: result.sql, buffer: result.buffer, objects: databases.workspace.objects,
+            catalog: databases.workspace.catalog
+        )
+        return result
+    }
+
+    /// The sidebar still lists the first database, so the bare name in the
+    /// statement was matched with its table of the same name.
+    @Test(arguments: TestServer.mysqlFamily)
+    func rowsReadAfterUseAreNotEditedInTheListedDatabase(server: TestServer) async throws {
+        try await withDatabases(server) { databases in
+            let document = try await databases.runInEditor("USE \(databases.second); SELECT * FROM t")
+            let result = try await resolved(document, at: 1, databases)
+            #expect(result.buffer.rows == [[.int(1), .text("second")]])
+
+            result.editing.stageEdit(row: 0, column: 1, text: "edited")
+            _ = await result.editing.apply(session: databases.session, reread: { _ in
+                QueryService.execute(result.sql, on: databases.session)
+            })
+
+            #expect(try await names(in: databases.first, databases) == [.text("first")])
+        }
+    }
+
+    /// The sidebar's own statements carry the database, so they keep working
+    /// on the listed one, and the rows become editable once theirs is listed.
+    @Test(arguments: TestServer.mysqlFamily)
+    func theSidebarReachesItsObjectsAndFollows(server: TestServer) async throws {
+        try await withDatabases(server) { databases in
+            let workspace = databases.workspace
+            let first = try await databases.open(try databases.object(.table, "t"))
+            let document = try await databases.runInEditor("USE \(databases.second); SELECT * FROM t")
+
+            first.reload(session: databases.session)
+            await first.buffer.waitUntilFinished()
+            #expect(first.buffer.rows == [[.int(1), .text("first")]])
+            first.stageEdit(row: 0, column: 1, text: "edited")
+            #expect(first.beginApply())
+            await first.finishApply(session: databases.session)
+            #expect(first.applyError == nil)
+            #expect(try await names(in: databases.first, databases) == [.text("edited")])
+            #expect(try await names(in: databases.second, databases) == [.text("second")])
+
+            workspace.refreshAfterDatabaseChange()
+            try await databases.until("the list was read again") { workspace.listedDatabase == databases.second }
+            let result = try await resolved(document, at: 1, databases)
+            #expect(result.editing.canEdit)
+            #expect(result.editing.requiredDatabase == databases.second)
+        }
+    }
+
+    /// A new table's statement names no database, so it would land in
+    /// whichever one the connection is in by then.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aDesignMadeBeforeUseCreatesNothingInTheOtherDatabase(server: TestServer) async throws {
+        try await withDatabases(server) { databases in
+            let design = TableDesign(name: "designed", columns: [ColumnDesign(name: "id", type: "INT")])
+            try await databases.runInEditor("USE \(databases.second)")
+
+            let error = await databases.workspace.applyTableDesign(design)
+
+            #expect(error != nil)
+            let created = try await TwoDatabases.run(
+                "SELECT table_schema FROM information_schema.tables WHERE table_name = 'designed'"
+                    + " AND table_schema IN ('\(databases.first)', '\(databases.second)')",
+                on: databases.observer
+            )
+            #expect(created == [])
         }
     }
 }
