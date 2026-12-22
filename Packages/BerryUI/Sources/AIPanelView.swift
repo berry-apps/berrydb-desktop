@@ -37,6 +37,8 @@ struct AIPanelView: View {
     @State private var selectedMentionIndex = 0
     @State private var mentionPaletteDismissed = false
     @State private var clarificationAnswer = ""
+    /// What is typed into an approval card that asks for a name.
+    @State private var approvalTypedName = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -691,6 +693,10 @@ struct AIPanelView: View {
             }
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
             .frame(maxHeight: 120)
+            if let name = approval.expectedTypedName {
+                TextField(L("Type “\(name)” to confirm."), text: $approvalTypedName)
+                    .textFieldStyle(.roundedBorder)
+            }
             HStack {
                 Spacer()
                 Button(L("Deny")) { controller.resolveApproval(false) }
@@ -705,13 +711,19 @@ struct AIPanelView: View {
                     .help(L(String.LocalizationValue(Self.runAllSafeHelp)))
                 }
                 Button(approval.isDangerous ? L("Run anyway") : L("Run")) {
-                    controller.resolveApproval(true)
+                    controller.resolveApproval(true, typed: approval.expectedTypedName == nil ? nil : approvalTypedName)
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .tint(approval.isDangerous ? .red : .accentColor)
+                // Stays off until the name matches, so a typo is corrected
+                // in the card; the write gate compares the text again.
+                .disabled(approval.expectedTypedName.map { $0 != approvalTypedName } ?? false)
             }
         }
+        // A card is one statement: text typed for the previous one must
+        // not carry over to the next.
+        .onChange(of: approval.id, initial: true) { approvalTypedName = "" }
         .bentoCard()
         .padding(.horizontal, BerryTheme.Space.md)
         .padding(.bottom, BerryTheme.Space.sm)

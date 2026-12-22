@@ -666,10 +666,6 @@
 "Invalid JSON" = "Invalid JSON";
 "Pick a collection from the sidebar" = "Pick a collection from the sidebar";
 "Collections (%lld)" = "Collections (%lld)";
-"This updates every document in the collection — there is no filter." = "This updates every document in the collection — there is no filter.";
-"This deletes every document/point in the collection — there is no filter." = "This deletes every document/point in the collection — there is no filter.";
-"This permanently removes the collection and all its documents." = "This permanently removes the collection and all its documents.";
-"This drops an index — queries relying on it may slow down until it's recreated." = "This drops an index — queries relying on it may slow down until it's recreated.";
 "%lld items" = "%lld items";
 "Cancelled — kept %lld received items" = "Cancelled — kept %lld received items";
 "JSON filter, e.g. { \"active\": true }" = "JSON filter, e.g. { \"active\": true }";
@@ -741,6 +737,10 @@
 "Recreates each collection and re-inserts its documents. Existing data may be duplicated or overwritten." = "Recreates each collection and re-inserts its documents. Existing data may be duplicated or overwritten.";
 "Choose Backup Folder…" = "Choose Backup Folder…";
 "Restored %lld document(s) across %lld collection(s)." = "Restored %lld document(s) across %lld collection(s).";
+"Not confirmed. Nothing was changed." = "Not confirmed. Nothing was changed.";
+"%lld document(s) could not be restored." = "%lld document(s) could not be restored.";
+"%@, line %lld: %@" = "%1$@, line %2$lld: %3$@";
+"not a JSON document" = "not a JSON document";
 
 // Backup/Restore tabs + object selection (feature/04)
 "Backup" = "Backup";
