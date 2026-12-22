@@ -4,13 +4,15 @@ import SwiftUI
 
 /// Create-user form: username/password, host
 /// (MySQL only — `` `user`@`host` ``), and an optional list of initial grants
-/// from a curated privilege picker (no
-/// per-table/per-column grants, no role membership). The generated SQL is
+/// chosen from what the engine can grant. The generated SQL is
 /// ALWAYS shown before Create, same "preview before apply" rule as
 /// `TableDesignerSheet` — `preview`/`onApply` follow that exact
 /// calling convention so the caller wires this the same way.
 struct UserDesignerSheet: View {
     let driver: DriverID
+    /// What the engine can grant; the section is hidden when it is empty.
+    let grantOptions: [GrantOption]
+    /// The statements as shown, the password masked.
     let preview: (UserDesign) -> [String]
     /// The dialect's reason it cannot create the design, such as a MySQL
     /// password with a backslash while the session's `sql_mode` is unknown.
@@ -24,12 +26,8 @@ struct UserDesignerSheet: View {
     @State private var applyError: String?
     @State private var isApplying = false
 
- /// Curated common privileges — not
-    /// every value is meaningful on every dialect (e.g. CONNECT is
-    /// Postgres-only); an unsupported pick surfaces as the server's own
-    /// error, not a client-side filter per driver.
-    private static let privileges = ["SELECT", "INSERT", "UPDATE", "DELETE", "ALL PRIVILEGES", "CONNECT", "CREATE"]
-
+    private var grantsServerRoles: Bool { grantOptions.first?.scope == .serverRole }
+    private var highPrivileges: [String] { design.highPrivileges(in: grantOptions) }
     private var statements: [String] { preview(design) }
 
     var body: some View {
@@ -67,14 +65,14 @@ struct UserDesignerSheet: View {
                 TextField(L("Host (optional, default %)"), text: $design.host)
                     .textFieldStyle(.roundedBorder)
             }
-            grantsSection
+            if !grantOptions.isEmpty { grantsSection }
         }
     }
 
     private var grantsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(L("Grants (optional)")).font(.subheadline).fontWeight(.semibold)
+                Text(grantsServerRoles ? L("Server roles (optional)") : L("Privileges on a database (optional)")).font(.subheadline).fontWeight(.semibold)
                 Spacer()
                 Button {
                     design.grants.append(UserGrantDesign())
@@ -86,16 +84,20 @@ struct UserDesignerSheet: View {
             }
             ForEach($design.grants) { $grant in
                 HStack {
-                    Picker(L("Privilege"), selection: $grant.privilege) {
+                    Picker(grantsServerRoles ? L("Server role") : L("Privilege"), selection: $grant.privilege) {
                         Text(L("Select…")).tag("")
-                        ForEach(Self.privileges, id: \.self) { privilege in
-                            Text(privilege).tag(privilege)
+                        ForEach(grantOptions) { option in
+                            Text(option.label).tag(option.id)
                         }
                     }
                     .labelsHidden()
                     .frame(width: 160)
-                    TextField(L("Database"), text: $grant.database)
-                        .textFieldStyle(.roundedBorder)
+                    if grant.takesDatabase(in: grantOptions) {
+                        TextField(L("Database"), text: $grant.database)
+                            .textFieldStyle(.roundedBorder)
+                    } else {
+                        Spacer()
+                    }
                     Button {
                         design.grants.removeAll { $0.id == grant.id }
                     } label: {
@@ -103,6 +105,14 @@ struct UserDesignerSheet: View {
                     }
                     .buttonStyle(.borderless)
                 }
+            }
+            if !highPrivileges.isEmpty {
+                Label(
+                    L("High privilege: \(highPrivileges.joined(separator: ", ")). It reaches the whole server, not only one database."),
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -144,7 +154,7 @@ struct UserDesignerSheet: View {
             }
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
-            .disabled(!design.isValid || rejection(design) != nil || isApplying)
+            .disabled(!design.isValid(grantOptions: grantOptions) || rejection(design) != nil || isApplying)
         }
         .padding(10)
     }

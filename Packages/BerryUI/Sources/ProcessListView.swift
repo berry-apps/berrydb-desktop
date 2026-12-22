@@ -138,7 +138,7 @@ struct ProcessListView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Text(session.query)
+                Text(ProcessListText.statement(of: session))
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -214,7 +214,7 @@ enum ProcessListText {
         if let age = session.transactionAge {
             lines.append(L("Transaction open for \(Int(age.components.seconds)) s"))
         }
-        let statement = shortened(session.query)
+        let statement = shortened(Self.statement(of: session))
         if session.state == .idle || session.state == .idleInTransaction {
             lines.append(statement.isEmpty ? L("Idle") : L("Idle. Last statement: \(statement)"))
         } else if !statement.isEmpty {
@@ -225,6 +225,12 @@ enum ProcessListText {
             }
         }
         return lines
+    }
+
+    /// What `session` runs or ran last, as shown: a server lists a statement
+    /// that set a password as it was typed.
+    static func statement(of session: SessionSnapshot) -> String {
+        SQLSecretRedactor.redact(session.query, driver: nil)
     }
 
     /// One line of at most 200 characters, like the statements of the

@@ -33,7 +33,10 @@ struct MySQLTransactionScopeTests {
     }
 
     /// Runs `body` with a table `(id INT PRIMARY KEY)` of its own.
-    private func withTable(on server: TestServer, _ body: (Fixture) async throws -> Void) async throws {
+    private func withTable(
+        on server: TestServer, isolation: isolated (any Actor)? = #isolation,
+        _ body: (Fixture) async throws -> Void
+    ) async throws {
         DriverRegistry.register(MySQLDriver.self)
         let config = ConnectionConfig(
             driver: .mysql, name: server.label, host: server.host, port: server.port,
@@ -65,31 +68,47 @@ struct MySQLTransactionScopeTests {
         if let failure { throw failure }
     }
 
-    /// The second column's type does not exist. The first ALTER stays, and
-    /// the error has to say so.
+    /// The second column's type does not exist. Both columns are clauses of
+    /// one ALTER TABLE, so the first is not added either. The server commits
+    /// each statement by itself, so as two statements the first would stay.
     @Test(arguments: TestServer.mysqlFamily)
-    func alterFailureReportsAppliedStatements(server: TestServer) async throws {
+    func alterFailureLeavesNothingApplied(server: TestServer) async throws {
         try await withTable(on: server) { fixture in
-            let original = TableDesign(name: fixture.table, columns: [
-                ColumnDesign(name: "id", type: "INT", isNullable: false, isPrimaryKey: true),
-            ])
+            let ref = TableRef(name: fixture.table)
+            let introspector = fixture.observer.connection.introspector
+            let original = TableDesign(detail: try await introspector.tableDetail(ref))
             var edited = original
             edited.columns.append(ColumnDesign(name: "added", type: "INT"))
             edited.columns.append(ColumnDesign(name: "broken", type: "berry_no_such_type"))
 
-            let error = try await #require(throws: PartialApplyError.self) {
+            await #expect(throws: DriverError.self) {
                 try await TableAlteration(original: original, edited: edited, driver: .mysql).apply(on: fixture.session)
             }
 
-            #expect(error.applied.count == 1)
-            #expect(error.applied.first?.contains("`added`") == true)
-            #expect(error.total == 2)
-            let columns = try await fixture.rows(
-                "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
-                    + " AND TABLE_NAME = '\(fixture.table)' ORDER BY ORDINAL_POSITION",
-                on: fixture.observer
+            #expect(try await introspector.tableDetail(ref).columns.map(\.name) == ["id"])
+        }
+    }
+
+    /// The index names a column the new table does not have. The table is
+    /// committed by then, and the error has to say so.
+    @Test(arguments: TestServer.mysqlFamily)
+    func createFailureReportsTheTableThatStays(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let created = fixture.table + "_two"
+            let design = TableDesign(
+                name: created, columns: [ColumnDesign(name: "id", type: "INT", isNullable: false, isPrimaryKey: true)],
+                indexes: [IndexDesign(name: "idx_missing", columns: ["missing"])]
             )
-            #expect(columns == [[.text("id")], [.text("added")]])
+
+            let error = try await #require(throws: PartialApplyError.self) {
+                try await design.apply(on: fixture.session)
+            }
+
+            #expect(error.applied.count == 1)
+            #expect(error.applied.first?.contains(created) == true)
+            #expect(error.total == 2)
+            let detail = try await fixture.observer.connection.introspector.tableDetail(TableRef(name: created))
+            #expect(detail.columns.map(\.name) == ["id"])
         }
     }
 
@@ -134,29 +153,85 @@ struct MySQLTransactionScopeTests {
         }
     }
 
-    /// With autocommit off the server opens a transaction of its own after
-    /// the CREATE, and the row in it is saved only by the COMMIT the scope
-    /// still sends. With autocommit on that COMMIT finds nothing open and is
-    /// accepted.
+    /// The procedure turns autocommit off, so the server opens a transaction
+    /// of its own after the CREATE, and the row in it is saved only by the
+    /// COMMIT the scope still sends. With autocommit on that COMMIT finds
+    /// nothing open and is accepted.
     @Test(arguments: TestServer.mysqlFamily, [true, false])
     func aCommitAfterASchemaChangeSavesTheRest(server: TestServer, autocommit: Bool) async throws {
         try await withTable(on: server) { fixture in
             let table = fixture.table
-            _ = try await fixture.rows("SET autocommit = \(autocommit ? 1 : 0)", on: fixture.session)
+            _ = try await fixture.rows(
+                "CREATE PROCEDURE `\(table)_mode`() SET autocommit = \(autocommit ? 1 : 0)", on: fixture.observer
+            )
             let options = TransactionScope.Options(recordHistory: false)
-            let outcome = try await TransactionScope.run(on: fixture.session, options: options) { runner in
-                for sql in [
-                    "INSERT INTO `\(table)` VALUES (1)", "CREATE TABLE `\(table)_two` (id INT)",
-                    "INSERT INTO `\(table)` VALUES (2)",
-                ] {
-                    try await runner.run(sql)
+            let outcome: TransactionScope.Outcome<Int>
+            do {
+                outcome = try await TransactionScope.run(on: fixture.session, options: options) { runner in
+                    for sql in [
+                        "CALL `\(table)_mode`()", "INSERT INTO `\(table)` VALUES (1)",
+                        "CREATE TABLE `\(table)_two` (id INT)", "INSERT INTO `\(table)` VALUES (2)",
+                    ] {
+                        try await runner.run(sql)
+                    }
+                    return (0, .commit)
                 }
-                return (0, .commit)
+            } catch {
+                _ = try? await fixture.rows("DROP PROCEDURE `\(table)_mode`", on: fixture.observer)
+                throw error
             }
+            _ = try await fixture.rows("DROP PROCEDURE `\(table)_mode`", on: fixture.observer)
 
             #expect(!outcome.isAtomic)
-            #expect(outcome.kept == 3)
+            #expect(outcome.kept == 4)
             #expect(try await fixture.savedIDs() == [[.int(1)], [.int(2)]])
+        }
+    }
+
+    /// With autocommit off a transaction is always open, so a script's
+    /// schema change is refused instead of committing what the user has not
+    /// decided on. The START TRANSACTION sent before did commit it.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aSchemaChangeIsRefusedWithAutocommitOff(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let table = fixture.table
+            for sql in ["SET autocommit = 0", "INSERT INTO `\(table)` VALUES (1)"] {
+                _ = try await fixture.rows(sql, on: fixture.session)
+            }
+
+            await #expect(throws: OpenTransactionRefusal.statementMayCommitWithoutAutocommit(line: 2)) {
+                try await TransactionScope.run(on: fixture.session) { runner in
+                    try await runner.run("INSERT INTO `\(table)` VALUES (2)", line: 1)
+                    try await runner.run("CREATE TABLE `\(table)_two` (id INT)", line: 2)
+                    return (0, .commit)
+                }
+            }
+
+            #expect(try await fixture.savedIDs() == [])
+            _ = try await fixture.rows("COMMIT", on: fixture.session)
+            #expect(try await fixture.savedIDs() == [[.int(1)]])
+        }
+    }
+
+    /// A production import reads one row of the table first, then asks. In a
+    /// transaction opened from the toolbar its rows wait for the COMMIT.
+    @MainActor
+    @Test(arguments: TestServer.mysqlFamily)
+    func aProductionCSVImportJoinsTheTransaction(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let table = fixture.table
+            let empty = try await ProductionCSVImport.prompt(importing: [1], into: table, on: fixture.session)
+            #expect(empty.estimate == ProductionCSVImport.estimate(1, into: table, .empty))
+
+            let transaction = TransactionController(session: fixture.session)
+            #expect(await transaction.begin(session: fixture.session))
+            let prompt = try await ProductionCSVImport.prompt(importing: [2, 3], into: table, on: fixture.session)
+            #expect(prompt.estimate == ProductionCSVImport.estimate(2, into: table, .holdsRows))
+            #expect(prompt.expectedTypedName == server.database)
+            #expect(try await fixture.savedIDs() == [[.int(1)]])
+
+            #expect(await transaction.commit(session: fixture.session))
+            #expect(try await fixture.savedIDs() == [[.int(1)], [.int(2)], [.int(3)]])
         }
     }
 
@@ -211,6 +286,113 @@ struct MySQLTransactionScopeTests {
                 }
             }
             _ = try await fixture.rows("ROLLBACK", on: fixture.session)
+        }
+    }
+
+    // MARK: Inside a transaction that is already open
+
+    private func insert(_ ids: Int64..., into fixture: Fixture) async throws {
+        var changes = ChangeSet(table: TableRef(name: fixture.table), pkColumns: ["id"])
+        for id in ids { changes.stageInsert(values: ["id": .int(id)]) }
+        try await changes.apply(on: fixture.session)
+    }
+
+    /// The scope asks whether a transaction is open by releasing a savepoint
+    /// it has just set. Outside one the server has already forgotten it.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aSavepointOutsideATransactionIsForgotten(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            func isRemembered() async throws -> Bool {
+                _ = try await fixture.rows("SAVEPOINT berry_probe", on: fixture.session)
+                do {
+                    _ = try await fixture.rows("RELEASE SAVEPOINT berry_probe", on: fixture.session)
+                    return true
+                } catch DriverError.queryFailed {
+                    return false
+                }
+            }
+            #expect(try await !isRemembered())
+            _ = try await fixture.rows("START TRANSACTION", on: fixture.session)
+            #expect(try await isRemembered())
+            _ = try await fixture.rows("ROLLBACK", on: fixture.session)
+            #expect(try await !isRemembered())
+            _ = try await fixture.rows("SET autocommit = 0", on: fixture.session)
+            #expect(try await isRemembered())
+        }
+    }
+
+    @MainActor
+    @Test(arguments: TestServer.mysqlFamily, [true, false])
+    func gridApplyDoesNotCommitManualTransaction(server: TestServer, commits: Bool) async throws {
+        try await withTable(on: server) { fixture in
+            let transaction = TransactionController(session: fixture.session)
+            #expect(await transaction.begin(session: fixture.session))
+            _ = try await fixture.rows("INSERT INTO `\(fixture.table)` VALUES (1)", on: fixture.session)
+
+            try await insert(2, into: fixture)
+            await #expect(throws: DriverError.self) { try await insert(3, 1, into: fixture) }
+            #expect(try await fixture.savedIDs() == [])
+            #expect(transaction.isActive)
+
+            if commits {
+                #expect(await transaction.commit(session: fixture.session))
+                #expect(try await fixture.savedIDs() == [[.int(1)], [.int(2)]])
+            } else {
+                #expect(await transaction.rollback(session: fixture.session))
+                #expect(try await fixture.savedIDs() == [])
+            }
+        }
+    }
+
+    /// The designer's ALTER would save the row for good.
+    @MainActor
+    @Test(arguments: TestServer.mysqlFamily)
+    func aDesignerIsRefusedInAManualTransaction(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let transaction = TransactionController(session: fixture.session)
+            #expect(await transaction.begin(session: fixture.session))
+            _ = try await fixture.rows("INSERT INTO `\(fixture.table)` VALUES (1)", on: fixture.session)
+            let original = TableDesign(name: fixture.table, columns: [
+                ColumnDesign(name: "id", type: "INT", isNullable: false, isPrimaryKey: true),
+            ])
+            var edited = original
+            edited.columns.append(ColumnDesign(name: "added", type: "INT"))
+
+            await #expect(throws: OpenTransactionRefusal.schemaChange) {
+                try await TableAlteration(original: original, edited: edited, driver: .mysql).apply(on: fixture.session)
+            }
+
+            #expect(await transaction.rollback(session: fixture.session))
+            #expect(try await fixture.savedIDs() == [])
+        }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func gridApplyIsRefusedInATransactionTypedInTheEditor(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            _ = try await fixture.rows("START TRANSACTION", on: fixture.session)
+
+            await #expect(throws: OpenTransactionRefusal.openedElsewhere) { try await insert(1, into: fixture) }
+
+            _ = try await fixture.rows("COMMIT", on: fixture.session)
+            #expect(try await fixture.savedIDs() == [])
+            // Without a transaction the same edit is saved at once.
+            try await insert(1, into: fixture)
+            #expect(try await fixture.savedIDs() == [[.int(1)]])
+        }
+    }
+
+    /// The edits wait for the COMMIT like every statement typed there.
+    @Test(arguments: TestServer.mysqlFamily)
+    func gridApplyWithAutocommitOffWaitsForTheCommit(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            _ = try await fixture.rows("SET autocommit = 0", on: fixture.session)
+
+            try await insert(1, into: fixture)
+            #expect(try await fixture.savedIDs() == [])
+
+            _ = try await fixture.rows("COMMIT", on: fixture.session)
+            #expect(try await fixture.savedIDs() == [[.int(1)]])
         }
     }
 }

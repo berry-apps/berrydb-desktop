@@ -224,7 +224,7 @@ public final class WorkspaceViewModel {
 
     // MARK: Active session
 
-    public private(set) var session: Session?
+    public internal(set) var session: Session?
     public private(set) var activeProfileID: UUID?
     public private(set) var catalog: SchemaCatalog?
  /// Manual transaction control for the editor — reset per session
@@ -584,12 +584,13 @@ public final class WorkspaceViewModel {
     /// its passes, statistics refresh and embedding drains stop, its catalog
     /// and read-only connections close, and the full graph it cached is
     /// dropped whatever the graph views reported. The session itself is left
-    /// open; what the tracker recorded of its connection is forgotten, since
-    /// the tracker only decides whether a statement may go to a read-only
-    /// connection, and once closed the pool opens none again, for any
-    /// session, so a turn still running gets the card. Nothing else stops
-    /// them, because the view model is not released with its window (see
-    /// `WindowCloseObserver`).
+    /// open; what the tracker recorded of its connection is forgotten. No
+    /// statement can reach a read-only connection by that, since once closed
+    /// the pool opens none again, for any session, so a turn still running
+    /// gets the card. An open transaction is not rolled back, and the
+    /// transaction controller reports none until a later statement or apply
+    /// records it again. Nothing else stops them, because the view model is
+    /// not released with its window (see `WindowCloseObserver`).
     public func closeWorkspace() {
         guard !isClosed else { return }
         isClosed = true
@@ -679,9 +680,14 @@ public final class WorkspaceViewModel {
  /// See the rejected alternative for why an unbounded
     /// version of this would be a mistake).
     private func logWorkspaceAction(_ kind: String, description: String) {
+        logWorkspaceAction(kind, description: description, profileID: activeProfileID)
+    }
+
+    /// For an action that can outlast the connection it began on.
+    private func logWorkspaceAction(_ kind: String, description: String, profileID: UUID?) {
         guard let store else { return }
         try? store.recordWorkspaceAction(WorkspaceActionRecord(
-            profileID: activeProfileID, kind: kind, description: description
+            profileID: profileID, kind: kind, description: description
         ))
     }
 
@@ -1283,7 +1289,7 @@ public final class WorkspaceViewModel {
         do {
             if let old = session {
                 stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-                await connectionManager.close(old.id)
+                await closeConnection(of: old.id)
             }
             // One active connection per workspace, SQL XOR NoSQL XOR key-value
  //
@@ -1309,7 +1315,7 @@ public final class WorkspaceViewModel {
             if let profileID { leftGraphProfiles.remove(profileID) }
             activeProfileID = profileID
             catalog = SchemaCatalog(session: newSession, snapshotSink: snapshotSink)
-            transaction = TransactionController()
+            transaction = transactionController(for: newSession)
             tabs = []
             groups = []
             layoutRows = []
@@ -1334,7 +1340,7 @@ public final class WorkspaceViewModel {
             // cleared, so an end its tunnel reports meanwhile is dropped.
             if let opened {
                 stopGraphWork(sessionID: opened.id, profileID: profileID)
-                await connectionManager.close(opened.id)
+                await closeConnection(of: opened.id)
             }
  // A changed SSH host key is recoverable: offer to trust the
             // new key and reconnect. Only saved profiles use SSH, so profileID
@@ -1730,10 +1736,7 @@ public final class WorkspaceViewModel {
             let tx = transaction
             Task {
                 if tx.isActive { _ = await tx.rollback(session: old) }
-                await connectionManager.close(old.id)
-                // The rollback runs through QueryService, which records the
-                // session again after `stopGraphWork` forgot it.
-                SessionStateTracker.shared.forget(sessionID: old.id)
+                await closeConnection(of: old.id)
                 withExtendedLifetime(tokens) {}
             }
         }
@@ -1928,9 +1931,18 @@ public final class WorkspaceViewModel {
         await harvestGraphNow()
     }
 
+    /// Closes a session's own connection, then drops what the tracker recorded
+    /// of it. Not earlier: the transaction controller reads there whether a
+    /// transaction is left to roll back, and that rollback runs through
+    /// `QueryService`, which would record the session again.
+    private func closeConnection(of sessionID: UUID) async {
+        await connectionManager.close(sessionID)
+        SessionStateTracker.shared.forget(sessionID: sessionID)
+    }
+
     /// Stops the work tied to a session that is closing: its graph passes,
-    /// statistics refresh and embedding drain, its metadata and read-only
-    /// connections, and what the tracker recorded of its own connection.
+    /// statistics refresh and embedding drain, and its metadata and read-only
+    /// connections.
     /// The closes run detached because closing waits for a connection that
     /// may still be opening, which must not hold the main actor.
     private func stopGraphWork(sessionID: UUID, profileID: UUID?) {
@@ -1941,7 +1953,6 @@ public final class WorkspaceViewModel {
         graphLoad = nil
         graphChangedAt = nil
         if let profileID { embeddingDrains.cancel(profileID: profileID, ownedBy: workspaceID) }
-        SessionStateTracker.shared.forget(sessionID: sessionID)
         let coordinator = harvestCoordinator
         let connections = metadataConnections
         let monitor = monitorConnections
@@ -2160,7 +2171,7 @@ public final class WorkspaceViewModel {
     ) async -> ReplaySaveOutcome {
         Self.saveQueryReplay(
             sql: sql, durationMS: durationMS, origin: origin,
-            entitled: intelligenceEntitled, profileID: activeProfileID, store: store
+            entitled: intelligenceEntitled, driver: session?.config.driver, profileID: activeProfileID, store: store
         )
     }
 
@@ -2168,15 +2179,18 @@ public final class WorkspaceViewModel {
     /// session, so it has no connection to send a statement on.
     static func saveQueryReplay(
         sql: String, durationMS: Double, origin: EditorResult.Origin,
-        entitled: Bool, profileID: UUID?, store: BerryStore?
+        entitled: Bool, driver: DriverID?, profileID: UUID?, store: BerryStore?
     ) -> ReplaySaveOutcome {
         guard origin == .run else { return .notSaved(.snapshotResult) }
         guard entitled else { return .notSaved(.featureUnavailable) }
         guard let profileID else { return .notSaved(.noProfile) }
         guard let store else { return .notSaved(.noStore) }
-        let hash = QueryReplayRecord.hash(of: sql)
+        // The snapshot stays in the store, so it holds no password, and
+        // neither does its hash, which can be searched for a short one.
+        let stored = SQLSecretRedactor.redact(sql, driver: driver)
+        let hash = QueryReplayRecord.hash(of: stored)
         let snapshot = QueryReplaySnapshotRecord(
-            profileID: profileID, queryHash: hash, sql: sql, ts: Date(), durationMS: durationMS
+            profileID: profileID, queryHash: hash, sql: stored, ts: Date(), durationMS: durationMS
         )
         do {
             // Read before the insert, so the newest stored snapshot is the
@@ -2331,15 +2345,29 @@ public final class WorkspaceViewModel {
     }
 
     public func alterStatements(original: TableDesign, edited: TableDesign) -> [String] {
-        guard let session else { return [] }
-        return TableAlteration(original: original, edited: edited, driver: session.config.driver)
-            .statements(dialect: session.dialect)
+        plannedAlteration(original: original, edited: edited).map(\.sql)
     }
 
+    /// What the statements cost beyond the edits themselves. Dropped columns
+    /// and edits that cannot be applied are in `alterReview`.
     public func alterWarnings(original: TableDesign, edited: TableDesign) -> [String] {
+        alterationWarnings(for: plannedAlteration(original: original, edited: edited))
+    }
+
+    /// What decides whether the designer can apply the edits.
+    func alterReview(original: TableDesign, edited: TableDesign) -> AlterationReview {
+        guard let session else { return AlterationReview() }
+        return AlterationReview(plan: TableAlteration(
+            original: original, edited: edited, driver: session.config.driver
+        ).plan)
+    }
+
+    /// Empty when a change cannot be written; `applyAlteration` then reports
+    /// the error.
+    private func plannedAlteration(original: TableDesign, edited: TableDesign) -> [PlannedStatement] {
         guard let session else { return [] }
-        return TableAlteration(original: original, edited: edited, driver: session.config.driver)
-            .warnings
+        let alteration = TableAlteration(original: original, edited: edited, driver: session.config.driver)
+        return (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
     }
 
  /// AI Schema Review for an in-progress edit
@@ -2455,31 +2483,100 @@ public final class WorkspaceViewModel {
         return Array(Set(objects.compactMap(\.database))).sorted()
     }
 
+    /// The controller of `session`'s transaction. Its rollback also undoes
+    /// edits that open grids show as applied, so those read their table again.
+    private func transactionController(for session: Session) -> TransactionController {
+        let controller = TransactionController(session: session)
+        controller.onRollback = { [weak self] in
+            // A disconnect rolls back too, after its tabs are gone.
+            guard let self, self.session?.id == session.id else { return }
+            for case .table(let state) in tabs { state.transactionRolledBack(session: session) }
+        }
+        return controller
+    }
+
     /// Runs a CSV import through the importer and formats a user-facing result
  /// `records` are the data rows (header already stripped).
+    /// The workspace action log gets one line about the import, and the
+    /// query history none of its statements.
     public func runImport(
         records: [CSVParser.Record],
+        from file: CSVImporter.SourceFile,
         into object: SchemaObject,
         mapping: [CSVImporter.ColumnMapping],
-        batchSize: Int
+        batchSize: Int,
+        presenter: (any WritePrompter)? = QueryService.writePrompter
     ) async -> String {
         guard let session else { return L("No connection") }
+        let profileID = activeProfileID
+        let transaction = transaction
+        let table = TableRef(database: object.database, name: object.name)
+        func log(_ outcome: Result<CSVImporter.Result, any Error>) {
+            logWorkspaceAction(
+                "csv_import",
+                description: Self.importLogEntry(
+                    file: file, table: table, rowCount: records.count, outcome: outcome,
+                    isUncommitted: transaction.isActive
+                ),
+                profileID: profileID
+            )
+        }
         do {
             let result = try await CSVImporter.import(
                 records: records,
-                into: TableRef(database: object.database, name: object.name),
+                into: table,
                 mapping: mapping,
                 batchSize: batchSize,
-                on: session
+                from: file,
+                on: session,
+                presenter: presenter
             )
+            log(.success(result))
             // Reload the table tab if it's open so imported rows show up.
             if result.insertedRows > 0, case .table(let state)? = tabs.first(where: { $0.id == "table:\(object.id)" }) {
                 state.reload(session: session)
             }
             return Self.importMessage(for: result)
         } catch {
+            log(.failure(error))
             return writeFailureMessage(error)
         }
+    }
+
+    /// The action log's line about an import: the file, the table, the row
+    /// count and the result. The assistant can read the log, so a failure is
+    /// told by its lines alone: a server may quote a value of the file in its
+    /// message. `isUncommitted` when the import joined a transaction that the
+    /// user has not ended.
+    nonisolated static func importLogEntry(
+        file: CSVImporter.SourceFile, table: TableRef, rowCount: Int,
+        outcome: Result<CSVImporter.Result, any Error>, isUncommitted: Bool
+    ) -> String {
+        let result: String
+        var insertedRows = 0
+        switch outcome {
+        case .success(let imported):
+            insertedRows = imported.insertedRows
+            if let failure = imported.failure {
+                let place = failure.lastLine > failure.line
+                    ? "between lines \(failure.line) and \(failure.lastLine)" : "at line \(failure.line)"
+                result = "failed \(place), rows imported: \(insertedRows)"
+            } else {
+                result = "rows imported: \(insertedRows)"
+            }
+        case .failure(DriverError.cancelled), .failure(is CancellationError):
+            result = "cancelled, rows imported: 0"
+        case .failure(DriverError.connectionLost), .failure(DriverError.connectionFailed), .failure(DriverError.notConnected):
+            // The server may have saved the rows before the connection went.
+            // libSQL reports an HTTP request without an answer as
+            // `connectionFailed`, a COMMIT's too.
+            result = "connection lost, rows imported: unknown"
+        case .failure:
+            result = "failed, rows imported: 0"
+        }
+        let name = [table.database, table.name].compactMap { $0 }.joined(separator: ".")
+        return "CSV import of \(rowCount) rows from \"\(file.name)\" into \"\(name)\": \(result)"
+            + (isUncommitted && insertedRows > 0 ? " (not committed yet)" : "")
     }
 
     /// What the sheet says about a finished import. A failure on an engine
@@ -2556,10 +2653,11 @@ public final class WorkspaceViewModel {
 
     /// Streams the server's user/role list into a buffer, through the
     /// single SQL path. Columns normalized to: user, host, superuser,
-    /// can_login.
+    /// can_login. Not recorded in history: the app runs it each time the
+    /// Users tab loads, and history feeds the workload analysis.
     public func loadUsers(into buffer: ResultBuffer) {
         guard let session, let sql = session.dialect.listUsersSQL() else { return }
-        buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil))
+        buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false))
         refreshUserDesignDialect(session)
     }
 
@@ -2597,9 +2695,15 @@ public final class WorkspaceViewModel {
         }
     }
 
+    /// What the user designer can grant on the connected engine.
+    public var userGrantOptions: [GrantOption] {
+        session?.dialect.grantOptions() ?? []
+    }
+
+    /// The statements the user designer shows, the password masked.
     public func userDesignPreview(_ design: UserDesign) -> [String] {
         guard let session else { return [] }
-        return design.statements(dialect: userDesignDialect(for: session))
+        return design.statements(dialect: userDesignDialect(for: session)).map(\.display)
     }
 
     public func userDesignRejection(_ design: UserDesign) -> String? {
@@ -2607,14 +2711,24 @@ public final class WorkspaceViewModel {
         return design.rejection(dialect: userDesignDialect(for: session))
     }
 
-    public func applyUserDesign(_ design: UserDesign) async -> String? {
+    /// Creates the user, asking first on a production connection. Returns an
+    /// error message, also when the confirmation was declined, and nil on
+    /// success.
+    public func applyUserDesign(
+        _ design: UserDesign, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
         guard let session else { return L("No connection") }
         defer { refreshUserDesignDialect(session) }
+        let previewed = design.statements(dialect: userDesignDialect(for: session))
         do {
-            try await design.apply(on: session, previewed: userDesignPreview(design))
+            try await design.apply(on: session, previewed: previewed, presenter: presenter)
             return nil
         } catch {
-            return writeFailureMessage(error)
+            // The designer shows the message, and a server's syntax error
+            // quotes the statement.
+            return SQLSecretRedactor.redact(
+                message: writeFailureMessage(error), of: previewed.map(\.sql), driver: session.config.driver
+            )
         }
     }
 
@@ -3830,7 +3944,7 @@ public final class WorkspaceViewModel {
 
         if let old = session {
             stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-            await connectionManager.close(old.id)
+            await closeConnection(of: old.id)
         }
         if let old = dataSourceSession {
             await old.connection.close()
@@ -3938,7 +4052,7 @@ public final class WorkspaceViewModel {
 
         if let old = session {
             stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-            await connectionManager.close(old.id)
+            await closeConnection(of: old.id)
         }
         if let old = dataSourceSession {
             await old.connection.close()
@@ -4273,17 +4387,29 @@ public final class WorkspaceViewModel {
         } else if session != nil {
             let selected = objects.filter { selectedObjectIDs.contains($0.id) }
             guard !selected.isEmpty else { return }
-            let statements = selected.map { obj -> String in
-                switch obj.kind {
-                case .table: return "DROP TABLE IF EXISTS \(obj.name);"
-                case .view: return "DROP VIEW IF EXISTS \(obj.name);"
-                case .function: return "DROP FUNCTION IF EXISTS \(obj.name);"
-                case .procedure: return "DROP PROCEDURE IF EXISTS \(obj.name);"
-                case .trigger: return "DROP TRIGGER IF EXISTS \(obj.name);"
-                case .index: return "DROP INDEX IF EXISTS \(obj.name);"
-                }
+            dropObjects(selected)
+        }
+    }
+
+    /// Whether the session's dialect has a statement that drops exactly
+    /// `object`.
+    func canDrop(_ object: SchemaObject) -> Bool {
+        guard let session else { return false }
+        return session.dialect.dropObjectSQL(
+            kind: object.kind, ref: TableRef(database: object.database, name: object.name)
+        ) != nil
+    }
+
+    /// Drops `objects` with the session's dialect after one approval for all
+    /// of them. What could not be dropped, and why, goes to
+    /// `quickActionError`.
+    public func dropObjects(_ objects: [SchemaObject]) {
+        guard let session, !objects.isEmpty else { return }
+        Task {
+            if let message = await DestructiveStatementRunner.drop(objects, on: session) {
+                quickActionError = message
             }
-            runDestructiveStatements(statements)
+            refreshSchema(harvestReason: .ownDDL)
         }
     }
 
@@ -4313,26 +4439,51 @@ public final class WorkspaceViewModel {
 /// function over an explicit `Session` (not `self.session`) so it's testable
 /// against a bare `Session` without constructing a `WorkspaceViewModel`.
 enum DestructiveStatementRunner {
+    /// Drops `objects` after one approval for all of them. Returns what the
+    /// user has to know: the error that stopped the run, the objects left
+    /// alone because no statement names exactly them, or both. Nil when
+    /// every object was dropped, and when the approval was declined or the
+    /// run was cancelled.
+    static func drop(
+        _ objects: [SchemaObject], on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
+        let plan = DropPlan(dropping: objects, dialect: session.dialect)
+        guard !plan.statements.isEmpty else { return plan.unavailableMessage }
+        switch await outcome(of: plan.statements, on: session, presenter: presenter) {
+        case .cancelled: return nil
+        case .succeeded: return plan.unavailableMessage
+        case .failed(let error): return [error, plan.unavailableMessage].compactMap { $0 }.joined(separator: "\n\n")
+        }
+    }
+
     /// Returns an error message on failure, nil on success OR user cancel
     /// (same "can't distinguish, and doesn't need to" shape as
     /// `WorkspaceViewModel.applyDataSourceWrite`).
     static func run(
         _ statements: [String], on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter
     ) async -> String? {
+        if case .failed(let error) = await outcome(of: statements, on: session, presenter: presenter) { return error }
+        return nil
+    }
+
+    private static func outcome(
+        of statements: [String], on session: Session, presenter: (any WritePrompter)?
+    ) async -> DataSourceWriteOutcome {
         // One approval for the whole batch, as `EditorDocument` asks for a run.
-        guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else { return nil }
+        guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else {
+            return .cancelled
+        }
         defer { authorization.finish() }
         for statement in statements {
             do {
                 for try await _ in QueryService.execute(statement, on: session, authorization: authorization) {}
-            } catch let error as DriverError {
-                if case .cancelled = error { return nil }
-                return error.localizedDescription
+            } catch DriverError.cancelled {
+                return .cancelled
             } catch {
-                return error.localizedDescription
+                return .failed(error.localizedDescription)
             }
         }
-        return nil
+        return .succeeded
     }
 }
 

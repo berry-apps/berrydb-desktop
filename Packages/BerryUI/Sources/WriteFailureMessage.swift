@@ -39,6 +39,20 @@ func writeFailureMessage(
             localized: "The error ended the transaction, so the rest was not run: \(ended.cause.localizedDescription)",
             bundle: bundle
         )
+    case let refusal as OpenTransactionRefusal:
+        return message(for: refusal, bundle: bundle)
+    case let lost as OpenTransactionLost:
+        return String(
+            localized: "The error also ended the transaction that was open, so everything done in it was undone: \(lost.cause.localizedDescription)",
+            bundle: bundle
+        )
+    case let changed as TableChangedError:
+        return String(
+            localized: "The table \"\(changed.table.name)\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it.",
+            bundle: bundle
+        )
+    case let refused as BlockedEditsError:
+        return refused.edits.map { blockedEditMessage($0, bundle: bundle) }.joined(separator: "\n")
     default:
         return error.localizedDescription
     }
@@ -84,4 +98,31 @@ private func statementList(_ statements: [String], bundle: Bundle) -> String {
     let omitted = statements.count - lines.count
     if omitted > 0 { lines.append(String(localized: "[\(omitted) more lines not shown]", bundle: bundle)) }
     return lines.joined(separator: "\n")
+}
+
+private func message(for refusal: OpenTransactionRefusal, bundle: Bundle) -> String {
+    switch refusal {
+    case .openedElsewhere:
+        String(localized: "A transaction opened in the editor is still open. Commit or roll back first.", bundle: bundle)
+    case .schemaChange:
+        String(
+            localized: "A transaction is open, and this database commits it at each schema change. Commit or roll back first.",
+            bundle: bundle
+        )
+    case .schemaChangeWithoutAutocommit:
+        String(
+            localized: "Autocommit is off, so a transaction is always open, and this database commits it at each schema change. Commit or roll back, then run SET autocommit = 1.",
+            bundle: bundle
+        )
+    case .statementMayCommit:
+        String(
+            localized: "The statement can commit the transaction that was already open, so it was not run. Commit or roll back first.",
+            bundle: bundle
+        )
+    case .statementMayCommitWithoutAutocommit:
+        String(
+            localized: "The statement can commit the transaction that is always open while autocommit is off, so it was not run. Commit or roll back, then run SET autocommit = 1.",
+            bundle: bundle
+        )
+    }
 }

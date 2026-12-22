@@ -9,6 +9,7 @@ import SwiftUI
 struct UserManagementView: View {
     let buffer: ResultBuffer
     let driver: DriverID
+    let grantOptions: [GrantOption]
     let onReload: () -> Void
     let onDrop: (_ username: String, _ host: String?) async -> String?
     let designPreview: (UserDesign) -> [String]
@@ -40,6 +41,7 @@ struct UserManagementView: View {
         .sheet(isPresented: $showCreateSheet) {
             UserDesignerSheet(
                 driver: driver,
+                grantOptions: grantOptions,
                 preview: designPreview,
                 rejection: designRejection,
                 onApply: { design in

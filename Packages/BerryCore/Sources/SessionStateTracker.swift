@@ -15,11 +15,11 @@ import Foundation
 ///
 /// A text that failed is not read, although the statements before the one
 /// that failed may have run. Where the connection reports the server's
-/// transaction state (`TransactionStateReporting`: libSQL and SQL Server),
-/// `QueryService` records that after a failed run too, and it wins over the
-/// keywords for the open transaction. On PostgreSQL, MySQL and SQLite a
+/// transaction state (`TransactionStateReporting`: SQLite, libSQL and SQL
+/// Server), `QueryService` records that after a failed run too, and it wins
+/// over the keywords for the open transaction. On PostgreSQL and MySQL a
 /// failed text changes nothing here, so a transaction that a script opened
-/// before it failed is missed.
+/// before it failed is missed until a `TransactionScope` finds it open.
 public final class SessionStateTracker: @unchecked Sendable {
     public struct State: Sendable, Equatable {
         /// Lasts until the session closes.
@@ -61,6 +61,26 @@ public final class SessionStateTracker: @unchecked Sendable {
         case rollsBackTo(String)
     }
 
+    /// Who opened the transaction a connection holds.
+    enum TransactionOrigin: Sendable, Equatable {
+        /// A statement the user ran, or a session setting.
+        case statement
+        /// `TransactionController`, for the user to commit or roll back.
+        case manual
+        /// A `TransactionScope`, which ends it itself.
+        case scope
+    }
+
+    /// Keeps a handler registered with `observe(sessionID:_:)` for as long as
+    /// it is held.
+    final class Observation: Sendable {
+        private let end: @Sendable () -> Void
+
+        fileprivate init(end: @escaping @Sendable () -> Void) { self.end = end }
+
+        deinit { end() }
+    }
+
     public static let shared = SessionStateTracker()
 
     private let lock = NSLock()
@@ -69,6 +89,13 @@ public final class SessionStateTracker: @unchecked Sendable {
     /// SQL Server compares these names case-sensitively whatever its collation
     /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/save-transaction-transact-sql).
     private var savepoints: [UUID: Set<String>] = [:]
+    /// Absent for a transaction that a statement opened.
+    private var origins: [UUID: TransactionOrigin] = [:]
+    /// Sessions on which a scope runs inside the transaction of the user.
+    private var joined: Set<UUID> = []
+    /// How many savepoints `TransactionScope` has named on each session.
+    private var savepointCounts: [UUID: Int] = [:]
+    private var observers: [UUID: [UUID: @Sendable () -> Void]] = [:]
 
     public init() {}
 
@@ -102,8 +129,11 @@ public final class SessionStateTracker: @unchecked Sendable {
 
     private func record(_ effects: [Effect], sessionID: UUID) {
         guard !effects.isEmpty else { return }
-        lock.lock()
-        defer { lock.unlock() }
+        update(sessionID) { apply(effects, sessionID: sessionID) }
+    }
+
+    /// Called with the lock held.
+    private func apply(_ effects: [Effect], sessionID: UUID) {
         var state = states[sessionID] ?? State()
         for effect in effects {
             switch effect {
@@ -145,8 +175,11 @@ public final class SessionStateTracker: @unchecked Sendable {
     /// the next transaction as soon as one ends. `.unknown` changes nothing.
     public func recordServerTransactionState(_ serverState: ServerTransactionState, sessionID: UUID) {
         guard serverState != .unknown else { return }
-        lock.lock()
-        defer { lock.unlock() }
+        update(sessionID) { apply(serverState, sessionID: sessionID) }
+    }
+
+    /// Called with the lock held.
+    private func apply(_ serverState: ServerTransactionState, sessionID: UUID) {
         // A session with nothing recorded already reads as no transaction.
         if serverState == .none, states[sessionID] == nil { return }
         var state = states[sessionID] ?? State()
@@ -163,10 +196,96 @@ public final class SessionStateTracker: @unchecked Sendable {
     }
 
     public func forget(sessionID: UUID) {
+        update(sessionID) {
+            states[sessionID] = nil
+            savepoints[sessionID] = nil
+            origins[sessionID] = nil
+            joined.remove(sessionID)
+            savepointCounts[sessionID] = nil
+        }
+    }
+
+    // MARK: Who holds the transaction
+
+    /// Who opened the transaction the session holds, nil when it holds none.
+    func openTransactionOrigin(for sessionID: UUID) -> TransactionOrigin? {
         lock.lock()
-        states[sessionID] = nil
-        savepoints[sessionID] = nil
+        defer { lock.unlock() }
+        return currentOrigin(sessionID)
+    }
+
+    /// Names who opens the session's transaction: the one it holds, or the
+    /// next one when it holds none, so that a scope's own transaction is
+    /// never seen as the user's. It lasts until that transaction ends.
+    func setTransactionOrigin(_ origin: TransactionOrigin, sessionID: UUID) {
+        update(sessionID) { origins[sessionID] = origin }
+    }
+
+    /// Called once a scope has ended its transaction. One that is still open
+    /// is the user's from then on: with IMPLICIT_TRANSACTIONS on, SQL Server
+    /// opens two levels at a BEGIN TRANSACTION and COMMIT ends one
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-implicit-transactions-transact-sql).
+    func endScopeOrigin(sessionID: UUID) {
+        update(sessionID) {
+            if origins[sessionID] == .scope { origins[sessionID] = nil }
+        }
+    }
+
+    /// Whether a scope runs inside the user's transaction now. Ending that
+    /// transaction meanwhile would take the scope's savepoint away.
+    func isTransactionJoined(for sessionID: UUID) -> Bool {
+        lock.withLock { joined.contains(sessionID) }
+    }
+
+    func setTransactionJoined(_ isJoined: Bool, sessionID: UUID) {
+        update(sessionID) {
+            if isJoined { joined.insert(sessionID) } else { joined.remove(sessionID) }
+        }
+    }
+
+    /// Counts the savepoints named on a session, so that no two of one
+    /// transaction share a name.
+    func nextSavepointNumber(for sessionID: UUID) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let number = (savepointCounts[sessionID] ?? 0) + 1
+        savepointCounts[sessionID] = number
+        return number
+    }
+
+    /// Calls `handler` after each change of whether the session holds a
+    /// transaction, of who opened it and of whether a scope runs inside it,
+    /// on the thread that recorded it.
+    func observe(sessionID: UUID, _ handler: @escaping @Sendable () -> Void) -> Observation {
+        let id = UUID()
+        lock.withLock { observers[sessionID, default: [:]][id] = handler }
+        return Observation { [weak self] in self?.removeObserver(id, sessionID: sessionID) }
+    }
+
+    private func removeObserver(_ id: UUID, sessionID: UUID) {
+        lock.withLock {
+            observers[sessionID]?[id] = nil
+            if observers[sessionID]?.isEmpty == true { observers[sessionID] = nil }
+        }
+    }
+
+    /// Called with the lock held.
+    private func currentOrigin(_ sessionID: UUID) -> TransactionOrigin? {
+        states[sessionID]?.hasOpenTransaction == true ? origins[sessionID] ?? .statement : nil
+    }
+
+    /// Runs `change` with the lock held, forgets who opened a transaction
+    /// that it ended, and tells the observers once the lock is free.
+    private func update(_ sessionID: UUID, _ change: () -> Void) {
+        lock.lock()
+        let before = currentOrigin(sessionID)
+        let wasJoined = joined.contains(sessionID)
+        change()
+        if before != nil, currentOrigin(sessionID) == nil { origins[sessionID] = nil }
+        let isSame = before == currentOrigin(sessionID) && wasJoined == joined.contains(sessionID)
+        let handlers = isSame ? [] : Array((observers[sessionID] ?? [:]).values)
         lock.unlock()
+        for handler in handlers { handler() }
     }
 
     /// Whether anything was recorded for the session since it was last
