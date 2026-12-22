@@ -75,9 +75,9 @@ enum HistoryPasswordMigration {
     struct Passwords: Equatable {
         /// UTF-8 offsets between the quotes, in order, none empty.
         var ranges: [Range<Int>] = []
-        /// Whether the end of the password is unknown, so that the only range
-        /// runs to the end of the text.
-        var reachesEnd = false
+        /// Whether the server may have ended a password somewhere else than
+        /// the range does, so that its excerpt can start inside it.
+        var endIsUncertain = false
     }
 
     static func masked(_ sql: String, _ found: Passwords) -> String {
@@ -104,7 +104,7 @@ enum HistoryPasswordMigration {
             if value != written { message = masking(value, in: message) }
         }
         let result = String(decoding: message, as: UTF8.self)
-        guard found.reachesEnd, let near = result.range(of: " near ", options: .caseInsensitive) else { return result }
+        guard found.endIsUncertain, let near = result.range(of: " near ", options: .caseInsensitive) else { return result }
         return String(result[..<near.upperBound]) + "'\(mask)'"
     }
 
@@ -118,10 +118,10 @@ enum HistoryPasswordMigration {
         return result
     }
 
-    /// Masks `password` where a quote stands right before it: all of it, its
-    /// first eight bytes or more, or as much as fits before the `' at line`
-    /// that ends MySQL's excerpt. A match without the quote is a word of the
-    /// message.
+    /// Masks `password` where a quote, or the `$` that ends a dollar-quote
+    /// tag, stands right before it: all of it, its first eight bytes or more,
+    /// or as much as fits before the `' at line` that ends MySQL's excerpt. A
+    /// match without the quote is a word of the message.
     private static func masking(_ password: [UInt8], in text: [UInt8]) -> [UInt8] {
         let excerptEnd = Array("' at line ".utf8)
         var result: [UInt8] = []
@@ -130,7 +130,7 @@ enum HistoryPasswordMigration {
             let byte = text[index]
             result.append(byte)
             index += 1
-            guard byte == quote || byte == doubleQuote || byte == backtick else { continue }
+            guard byte == quote || byte == doubleQuote || byte == backtick || byte == UInt8(ascii: "$") else { continue }
             var matched = 0
             while matched < password.count, index + matched < text.count, text[index + matched] == password[matched] {
                 matched += 1
@@ -178,15 +178,18 @@ enum HistoryPasswordMigration {
         // so both readings are made. They are the same for nearly every row.
         let plain = read(text, driver: driver, backslashEscapes: false)
         switch (escaped.isComplete, plain.isComplete) {
-        case (true, false): return Passwords(ranges: escaped.passwords)
-        case (false, true): return Passwords(ranges: plain.passwords)
-        case (true, true): return Passwords(ranges: union(escaped.passwords, plain.passwords))
+        case (true, false): return Passwords(ranges: escaped.passwords, endIsUncertain: true)
+        case (false, true): return Passwords(ranges: plain.passwords, endIsUncertain: true)
+        case (true, true):
+            return Passwords(
+                ranges: union(escaped.passwords, plain.passwords), endIsUncertain: escaped.passwords != plain.passwords
+            )
         case (false, false):
             // A quote never closes, so where a password ends is unknown.
             guard let account = [escaped.firstAccountChange, plain.firstAccountChange].compactMap({ $0 }).min(),
                   let start = firstPassword(in: text, from: account), start < text.count
             else { return Passwords() }
-            return Passwords(ranges: [start..<text.count], reachesEnd: true)
+            return Passwords(ranges: [start..<text.count], endIsUncertain: true)
         }
     }
 

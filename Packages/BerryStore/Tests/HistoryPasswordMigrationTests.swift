@@ -82,6 +82,12 @@ struct BerryStoreMigrationTests {
              "CREATE USER a IDENTIFIED BY '\(mask)", "use near '\(mask)'"),
             ("mysql", "CREATE USER o'brien IDENTIFIED BY 'hunter2'", nil,
              "CREATE USER o'brien IDENTIFIED BY '\(mask)", nil),
+            // The server ended the literal earlier than the statement reads,
+            // so its excerpt starts inside the password.
+            ("postgres", #"CREATE ROLE a PASSWORD 'it\'hunter2'"#, #"syntax error at or near "hunter2""#,
+             "CREATE ROLE a PASSWORD '\(mask)'", "syntax error at or near '\(mask)'"),
+            ("postgres", "CREATE ROLE a PASSWORD 'x' $$hunter2$$", #"syntax error at or near "$$hunter2$$""#,
+             "CREATE ROLE a PASSWORD '\(mask)' $$\(mask)$$", #"syntax error at or near "$$\#(mask)$$""#),
             // The excerpt stops inside the password.
             ("mysql", "CREATE USER a X IDENTIFIED BY 'hunter2'", "near 'X IDENTIFIED BY 'hun' at line 1",
              "CREATE USER a X IDENTIFIED BY '\(mask)'", "near 'X IDENTIFIED BY '\(mask)' at line 1"),
