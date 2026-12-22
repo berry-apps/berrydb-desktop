@@ -12,9 +12,25 @@ final class SQLServerHandle: @unchecked Sendable {
     init(dbproc: OpaquePointer) { self.dbproc = dbproc }
 }
 
-public actor SQLServerConnection: DriverConnection {
+/// The session id the server gave a connection, readable from outside the
+/// actor while it runs a command.
+private final class SQLServerSessionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var spid: Int32?
+
+    func set(_ value: Int32?) {
+        lock.withLock { spid = value }
+    }
+
+    var value: Int32? {
+        lock.withLock { spid }
+    }
+}
+
+public actor SQLServerConnection: DriverConnection, ServerSessionIdentifying {
     public nonisolated let id = UUID()
     nonisolated let handle: SQLServerHandle
+    private nonisolated let sessionBox = SQLServerSessionBox()
     private let config: ConnectionConfig
     private var isClosed = false
 
@@ -47,7 +63,7 @@ public actor SQLServerConnection: DriverConnection {
         let handle = try await SQLServerRuntime.shared.open(
             host: host, port: config.port ?? 1433,
             username: config.username ?? "sa", password: config.password ?? "",
-            appName: "BerryDB"
+            appName: config.applicationName ?? "BerryDB"
         )
         self.handle = handle
         let dbproc = handle.dbproc
@@ -61,10 +77,31 @@ public actor SQLServerConnection: DriverConnection {
             if let database = config.database, !database.isEmpty {
                 try Self.runCommand(dbproc, "USE \(SQLServerDialect().quoteIdentifier(database))")
             }
+            sessionBox.set(try Self.readSessionID(dbproc))
         } catch {
             dbclose(dbproc)
             throw (error as? UnreadResults)?.reported ?? error
         }
+    }
+
+    /// `@@SPID`, the `session_id` the server lists this connection under
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/spid-transact-sql).
+    /// A read that fails without breaking the connection leaves the id
+    /// unknown and the connection usable; unread results break it, as they
+    /// do for the version probe.
+    private static func readSessionID(_ dbproc: OpaquePointer) throws -> Int32? {
+        do {
+            return try queryScalarInt(dbproc, "SELECT CAST(@@SPID AS int)")
+        } catch let unread as UnreadResults {
+            throw unread
+        } catch {
+            log.notice("SQL Server session id not read: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    public nonisolated var serverSessionID: ServerSessionID? {
+        sessionBox.value.map { ServerSessionID(Int64($0)) }
     }
 
  // MARK: - Execute
@@ -450,6 +487,8 @@ public actor SQLServerConnection: DriverConnection {
     /// SSH tunnel next relies on that.
     public func close() async {
         isClosed = true
+        // The server may give the session id to another session from now on.
+        sessionBox.set(nil)
         await turn.take()
         defer { turn.give() }
         releaseHandle()

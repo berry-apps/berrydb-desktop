@@ -249,6 +249,11 @@ public actor ConnectionManager {
             recordHistory: recordHistory
         )
         sessions[session.id] = session
+        if let identifying = connection as? any ServerSessionIdentifying {
+            await OwnServerSessions.shared.register(
+                identifying, role: .main, sessionID: session.id, profileID: profileID
+            )
+        }
         return session
     }
 

@@ -216,6 +216,9 @@ public enum WriteRequest: Sendable {
     case sqlStream(name: String, byteCount: Int64?, target: WriteTarget)
     /// Operations a non-SQL classifier produced.
     case classified([ClassifiedOperation], target: WriteTarget)
+    /// Ending one server session with `terminationSQL`. The session is the
+    /// one the user picked from the server's list, so the dialog can name it.
+    case serverSession(SessionSnapshot, terminationSQL: String, target: WriteTarget)
 }
 
 /// One dialog for a whole request.
@@ -225,6 +228,8 @@ public struct WritePrompt: Sendable {
     /// Every operation of the request, so the dialog can list them and
     /// count them by effect. Empty for a script.
     public let operations: [ClassifiedOperation]
+    /// The server session the request ends, for a request that ends one.
+    public internal(set) var session: SessionSnapshot?
     /// The script's file name and size, for a script request.
     public let scriptName: String?
     public let byteCount: Int64?
@@ -359,6 +364,10 @@ extension ProtectionGate {
             level = self.level(for: classified.map { [$0] }, policy: policy, target: requestTarget)
             operations = classified
             allowance = .init(statements: classified.map(\.display))
+        case .serverSession(let session, let terminationSQL, let requestTarget):
+            return await authorize(
+                terminating: session, sql: terminationSQL, policy: policy, target: requestTarget, presenter: presenter
+            )
         }
         let prompt = WritePrompt(
             level: level, operations: operations, scriptName: scriptName, byteCount: byteCount,
@@ -379,5 +388,28 @@ extension ProtectionGate {
             guard let expected = prompt.expectedTypedName else { return true }
             return typed == expected
         }
+    }
+}
+
+extension ProtectionGate {
+    /// Approval to end `session` by running `sql` once. Built apart from
+    /// the classifier: the request says what it does, so it asks whatever
+    /// the engine's statement looks like, and it names the session's own
+    /// identifier as the text to type on production. Without a presenter it
+    /// is refused on every connection, since ending a session is never work
+    /// the app does unasked.
+    static func authorize(
+        terminating session: SessionSnapshot, sql: String, policy: ProtectionPolicy, target: WriteTarget,
+        presenter: (any WritePrompter)?
+    ) async -> WriteAuthorization? {
+        let operation = ClassifiedOperation(effect: .sessionControl, display: sql, typedName: session.key.id.text)
+        guard let presenter, let ask = ask(for: operation, policy: policy) else { return nil }
+        var prompt = WritePrompt(
+            level: ask.level(target: target), operations: [operation], scriptName: nil, byteCount: nil,
+            target: target, isProduction: policy.isProduction
+        )
+        prompt.session = session
+        guard await approves(prompt, policy: policy, presenter: presenter) else { return nil }
+        return WriteAuthorization(sessionID: target.sessionID, policy: policy, allowance: .init(statements: [sql]))
     }
 }

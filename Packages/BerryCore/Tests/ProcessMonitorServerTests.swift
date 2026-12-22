@@ -1,0 +1,323 @@
+import BerryDriverKit
+import BerryDriverMySQL
+import BerryDriverPostgres
+import BerryDriverSQLServer
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryCore
+
+/// The Processes view's reads and kills on real servers from
+/// Tests/docker/compose.yml; each suite is skipped when its variable is
+/// unset.
+enum ProcessMonitorScenario {
+    struct Setup: Sendable {
+        let manager: ConnectionManager
+        let session: Session
+        let pool: MetadataConnections
+        let monitor: ServerActivityMonitor
+        let config: ConnectionConfig
+
+        func close() async {
+            await pool.closeAll()
+            await manager.close(session.id)
+        }
+    }
+
+    static func open(_ server: TestServer, driver: DriverID) async throws -> Setup {
+        let config = ConnectionConfig(
+            driver: driver, name: "processes", host: server.host, port: server.port,
+            username: server.username, password: server.password, database: server.database
+        )
+        let manager = ConnectionManager()
+        let session = try await manager.open(config)
+        let pool = MetadataConnections(purpose: .monitor)
+        return Setup(
+            manager: manager, session: session, pool: pool,
+            monitor: ServerActivityMonitor(connections: pool), config: config
+        )
+    }
+
+    static func rows(_ stream: AsyncThrowingStream<ResultEvent, Error>) async throws -> [[BerryValue]] {
+        var rows: [[BerryValue]] = []
+        for try await event in stream {
+            if case .rows(let batch) = event { rows.append(contentsOf: batch) }
+        }
+        return rows
+    }
+
+    static func sessionID(of connection: any DriverConnection) throws -> ServerSessionID {
+        try #require((connection as? any ServerSessionIdentifying)?.serverSessionID)
+    }
+
+    /// Reads the list until `condition` holds for it, for up to 20 seconds:
+    /// a statement sent a moment ago is not on the server's list yet.
+    static func listing(
+        of setup: Setup, where condition: (ServerActivityListing) -> Bool
+    ) async throws -> ServerActivityListing {
+        let deadline = ContinuousClock.now + .seconds(20)
+        while true {
+            let listing = try await setup.monitor.listing(for: setup.session)
+            if condition(listing) { return listing }
+            guard ContinuousClock.now < deadline else {
+                throw ConformanceFailure("the server's list never showed the expected session: \(listing.sessions)")
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    /// A statement of the user's runs for five seconds on the session's own
+    /// connection while the list is read five times. The statement must run
+    /// to its end: `finished` says whether its rows are those of a
+    /// statement that was not interrupted. The list shows it as the app's
+    /// main connection and never shows the monitor's own session.
+    static func reloadFiveTimesWhileAStatementRuns(
+        _ server: TestServer, driver: DriverID, sleep: String, finished: @Sendable ([[BerryValue]]) -> Bool
+    ) async throws {
+        let setup = try await open(server, driver: driver)
+        var failure: (any Error)?
+        do {
+            let mainID = try sessionID(of: setup.session.connection)
+            let monitorID = try sessionID(of: try await setup.pool.connection(for: setup.session))
+            let session = setup.session
+            let clock = ContinuousClock()
+            let started = clock.now
+            let statement = Task {
+                try await rows(QueryService.execute(sleep, on: session, autoLimit: nil))
+            }
+            var readings = [
+                try await self.listing(of: setup) { listing in
+                    listing.sessions.contains { $0.id == mainID && $0.query.contains(sleep) }
+                },
+            ]
+            for _ in 0..<5 {
+                readings.append(try await setup.monitor.listing(for: setup.session))
+            }
+            let result = try await statement.value
+            let elapsed = clock.now - started
+
+            #expect(finished(result), "the statement was interrupted: \(result)")
+            #expect(elapsed >= .milliseconds(4_900), "the statement ended after \(elapsed)")
+            for reading in readings {
+                let main = try #require(reading.sessions.first { $0.id == mainID })
+                #expect(main.ownRole == .main)
+                #expect(!reading.sessions.contains { $0.id == monitorID })
+            }
+            // The statement's start is read by the server's clock, which
+            // the test servers share with this machine.
+            let main = try #require(readings[0].sessions.first { $0.id == mainID })
+            let start = try #require(main.statementStartedAt)
+            #expect(abs(start.timeIntervalSinceNow) < 300, "statement start read as \(start)")
+        } catch {
+            failure = error
+        }
+        await setup.close()
+        if let failure { throw failure }
+    }
+
+    /// Another client's session is ended through the confirmation, and the
+    /// app's own main session is refused without one.
+    static func endAnotherSessionAndRefuseOwn(
+        _ server: TestServer, driver: DriverID, connect: @Sendable (ConnectionConfig) async throws -> any DriverConnection,
+        sleep: String, ownSleep: String, killStatement: @Sendable (ServerSessionID) -> String
+    ) async throws {
+        let setup = try await open(server, driver: driver)
+        var failure: (any Error)?
+        var other: (any DriverConnection)?
+        do {
+            let victim = try await connect(setup.config)
+            other = victim
+            let victimID = try sessionID(of: victim)
+            let mainID = try sessionID(of: setup.session.connection)
+            let session = setup.session
+            let running = Task { _ = try? await rows(victim.execute(sleep)) }
+            let own = Task { _ = try? await rows(QueryService.execute(ownSleep, on: session, autoLimit: nil)) }
+
+            let shown = try await self.listing(of: setup) { listing in
+                listing.sessions.contains { $0.id == victimID && $0.query.contains(sleep) }
+                    && listing.sessions.contains { $0.id == mainID }
+            }
+            let target = try #require(shown.sessions.first { $0.id == victimID })
+            #expect(target.ownRole == nil)
+            let mine = try #require(shown.sessions.first { $0.id == mainID })
+            #expect(mine.ownRole == .main)
+
+            let refusing = RecordingPrompter(.typeExpectedName)
+            await #expect(throws: SessionTerminationError.ownSession) {
+                _ = try await setup.monitor.terminate(mine, listedIn: shown, on: setup.session, presenter: refusing)
+            }
+            #expect(refusing.prompts.isEmpty)
+
+            let prompter = RecordingPrompter(.typeExpectedName)
+            let outcome = try await setup.monitor.terminate(
+                target, listedIn: shown, on: setup.session, presenter: prompter
+            )
+            #expect(outcome == .terminated)
+            #expect(prompter.prompts.count == 1)
+            #expect(prompter.prompts.first?.session == target)
+            #expect(prompter.prompts.first?.operations.map(\.display) == [killStatement(victimID)])
+
+            _ = try await self.listing(of: setup) { listing in
+                !listing.sessions.contains { $0.id == victimID }
+            }
+            running.cancel()
+            await own.value
+        } catch {
+            failure = error
+        }
+        await other?.close()
+        await setup.close()
+        if let failure { throw failure }
+    }
+}
+
+@Suite("Process monitor on Postgres", .serialized, .enabled(if: TestServer.postgres != nil))
+struct ProcessMonitorPostgresTests {
+    @Test func reloadingFiveTimesLeavesTheUsersStatementRunning() async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        try await ProcessMonitorScenario.reloadFiveTimesWhileAStatementRuns(
+            try #require(TestServer.postgres), driver: .postgres, sleep: "SELECT pg_sleep(5)",
+            finished: { $0.count == 1 }
+        )
+    }
+
+    @Test func anotherSessionIsEndedAndTheAppsOwnIsRefused() async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        try await ProcessMonitorScenario.endAnotherSessionAndRefuseOwn(
+            try #require(TestServer.postgres), driver: .postgres,
+            connect: { try await PostgresDriver().connect($0) },
+            sleep: "SELECT pg_sleep(60)", ownSleep: "SELECT pg_sleep(3)",
+            killStatement: { "SELECT pg_terminate_backend(\($0.text))" }
+        )
+    }
+
+    /// The monitor's session carries its name and a statement timeout, and
+    /// the catalog connection its own name.
+    @Test func theMonitorSessionIsNamedAndBounded() async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let setup = try await ProcessMonitorScenario.open(try #require(TestServer.postgres), driver: .postgres)
+        let catalog = MetadataConnections()
+        var failure: (any Error)?
+        do {
+            let settings = "SELECT current_setting('application_name'), current_setting('statement_timeout')"
+            let monitor = try await setup.pool.connection(for: setup.session)
+            #expect(try await ProcessMonitorScenario.rows(monitor.execute(settings)) == [[.text("BerryDB monitor"), .text("15s")]])
+            let metadata = try await catalog.connection(for: setup.session)
+            #expect(try await ProcessMonitorScenario.rows(metadata.execute(settings)) == [[.text("BerryDB metadata"), .text("0")]])
+        } catch {
+            failure = error
+        }
+        await catalog.closeAll()
+        await setup.close()
+        if let failure { throw failure }
+    }
+}
+
+@Suite("Process monitor on MySQL", .serialized, .enabled(if: TestServer.mysql != nil))
+struct ProcessMonitorMySQLTests {
+    /// `SLEEP()` answers 0 when it ran its time and 1 when it was
+    /// interrupted
+    /// (https://dev.mysql.com/doc/refman/8.4/en/miscellaneous-functions.html#function_sleep).
+    @Test func reloadingFiveTimesLeavesTheUsersStatementRunning() async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        try await ProcessMonitorScenario.reloadFiveTimesWhileAStatementRuns(
+            try #require(TestServer.mysql), driver: .mysql, sleep: "SELECT SLEEP(5)",
+            finished: { $0 == [[.int(0)]] }
+        )
+    }
+
+    @Test func anotherSessionIsEndedAndTheAppsOwnIsRefused() async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        try await ProcessMonitorScenario.endAnotherSessionAndRefuseOwn(
+            try #require(TestServer.mysql), driver: .mysql,
+            connect: { try await MySQLDriver().connect($0) },
+            sleep: "SELECT SLEEP(60)", ownSleep: "SELECT SLEEP(3)",
+            killStatement: { "KILL \($0.text)" }
+        )
+    }
+}
+
+/// `.serialized`: FreeTDS DB-Library's error and message handlers are
+/// process-global C function pointers, the reason `SQLServerConformanceTests`
+/// runs its tests one at a time.
+@Suite("Process monitor on SQL Server", .serialized, .enabled(if: TestServer.sqlServer != nil))
+struct ProcessMonitorSQLServerTests {
+    private static func config(_ server: TestServer) -> ConnectionConfig {
+        ConnectionConfig(
+            driver: .sqlserver, name: "processes", host: server.host, port: server.port,
+            username: server.username, password: server.password, database: server.database
+        )
+    }
+
+    /// The name given at connect is the `program_name` the server lists,
+    /// which is how a session of the app's helper process is recognised,
+    /// and the connection knows the session id the server lists it under.
+    @Test func programNameCarriesTheApplicationName() async throws {
+        let server = try #require(TestServer.sqlServer)
+        let own = "SELECT program_name, CAST(session_id AS int) FROM sys.dm_exec_sessions WHERE session_id = @@SPID"
+
+        let named = try await SQLServerDriver().connect(
+            Self.config(server).withApplicationName(OwnServerSessions.mcpApplicationName)
+        )
+        var failure: (any Error)?
+        do {
+            let row = try #require(try await ProcessMonitorScenario.rows(named.execute(own)).first)
+            #expect(row.first == .text(OwnServerSessions.mcpApplicationName))
+            let listed = try #require(row.last?.displayString)
+            #expect(try ProcessMonitorScenario.sessionID(of: named).text == listed)
+        } catch {
+            failure = error
+        }
+        await named.close()
+        #expect((named as? any ServerSessionIdentifying)?.serverSessionID == nil)
+
+        let plain = try await SQLServerDriver().connect(Self.config(server))
+        do {
+            let row = try #require(try await ProcessMonitorScenario.rows(plain.execute(own)).first)
+            #expect(row.first == .text("BerryDB"))
+        } catch {
+            failure = failure ?? error
+        }
+        await plain.close()
+        if let failure { throw failure }
+    }
+
+    /// The list runs on the monitor connection, shows a request of the
+    /// app's main connection as its own, and reads its start and the
+    /// session's login time.
+    @Test func theListMarksTheAppsOwnRequest() async throws {
+        DriverRegistry.register(SQLServerDriver.self)
+        let setup = try await ProcessMonitorScenario.open(try #require(TestServer.sqlServer), driver: .sqlserver)
+        var failure: (any Error)?
+        do {
+            let mainID = try ProcessMonitorScenario.sessionID(of: setup.session.connection)
+            let session = setup.session
+            let waiting = Task {
+                try await ProcessMonitorScenario.rows(
+                    QueryService.execute("WAITFOR DELAY '00:00:04'; SELECT 1", on: session, autoLimit: nil)
+                )
+            }
+            let listing = try await ProcessMonitorScenario.listing(of: setup) { listing in
+                listing.sessions.contains { $0.id == mainID }
+            }
+            let main = try #require(listing.sessions.first { $0.id == mainID })
+            #expect(main.ownRole == .main)
+            #expect(main.application == "BerryDB")
+            #expect(main.query.contains("WAITFOR"))
+            #expect(main.key.start?.isEmpty == false)
+            let start = try #require(main.statementStartedAt)
+            #expect(abs(start.timeIntervalSinceNow) < 300, "statement start read as \(start)")
+            let monitor = try await setup.pool.connection(for: setup.session)
+            let program = try await ProcessMonitorScenario.rows(
+                monitor.execute("SELECT program_name FROM sys.dm_exec_sessions WHERE session_id = @@SPID")
+            )
+            #expect(program == [[.text("BerryDB monitor")]])
+            #expect(try await waiting.value == [[.int(1)]])
+        } catch {
+            failure = error
+        }
+        await setup.close()
+        if let failure { throw failure }
+    }
+}

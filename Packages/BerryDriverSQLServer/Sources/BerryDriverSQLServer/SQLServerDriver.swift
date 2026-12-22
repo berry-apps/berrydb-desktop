@@ -182,15 +182,28 @@ public struct SQLServerDialect: SQLDialect {
         "SET SHOWPLAN_XML ON;\n-- BerryDB: SQL Server's plan output needs a multi-statement SET/run/SET sequence, not a text prefix — see SQLServerDialect.explainPrefix's doc comment. This EXPLAIN is a known v1 gap."
     }
 
- /// Normalized columns: pid, user, db, state, query, seconds.
-    /// Excludes our own session so the user never kills the viewing
-    /// connection. `sys.dm_exec_sql_text` needs `CROSS APPLY` since it's a
-    /// table-valued function keyed by `sql_handle`, not a plain join column.
+    /// `@@SPID` leaves out only the connection that reads the list; the
+    /// app's other sessions are listed and marked by the reader.
+    /// `sys.dm_exec_sql_text` needs `CROSS APPLY` since it is a table-valued
+    /// function keyed by `sql_handle`, not a plain join column.
+    /// `login_time` is printed in style 126, ISO 8601 with milliseconds, so
+    /// the session's start compares exactly between two reads
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/cast-and-convert-transact-sql#date-and-time-styles).
+    /// `statement_start` counts seconds since 1970 in UTC from days and the
+    /// milliseconds of the day, because `DATEDIFF` returns an `int`, which
+    /// seconds since 1970 overflow in 2038, and `DATEDIFF_BIG` needs SQL
+    /// Server 2016
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/datediff-big-transact-sql).
     public func processListSQL() -> String? {
         """
         SELECT r.session_id AS pid, s.login_name AS user, DB_NAME(r.database_id) AS db,
                r.status AS state, t.text AS query,
-               DATEDIFF(SECOND, r.start_time, GETDATE()) AS seconds
+               DATEDIFF(SECOND, r.start_time, GETDATE()) AS seconds,
+               s.program_name AS application, s.host_name AS client,
+               CONVERT(varchar(33), s.login_time, 126) AS session_start,
+               CAST(DATEDIFF(DAY, '19700101', r.start_time) AS float) * 86400
+                   + CAST(DATEDIFF(MILLISECOND, CAST(r.start_time AS date), r.start_time) AS float) / 1000
+                   + DATEDIFF(SECOND, GETDATE(), GETUTCDATE()) AS statement_start
         FROM sys.dm_exec_requests r
         JOIN sys.dm_exec_sessions s ON s.session_id = r.session_id
         CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t

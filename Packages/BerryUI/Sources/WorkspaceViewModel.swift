@@ -422,6 +422,12 @@ public final class WorkspaceViewModel {
     /// One read-only connection per open session, for the statements the
     /// assistant runs without a card; see `ReadOnlyConnections`.
     let readOnlyConnections = ReadOnlyConnections()
+    /// One connection per open session for the Processes view, apart from
+    /// the catalog connection: a pass reads in one transaction, and on
+    /// PostgreSQL a session list read inside it would show the activity as
+    /// of the transaction's first read
+    /// (https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-STATS-VIEWS).
+    let monitorConnections = MetadataConnections(purpose: .monitor)
     /// Shared with every window on the same store; see `sharedGraphWork`.
     let embeddingDrains: SchemaEmbeddingDrains
     /// Shared with every window on the same store; see `sharedGraphWork`.
@@ -602,6 +608,7 @@ public final class WorkspaceViewModel {
         Self.openWorkspaces.remove(self)
         let coordinator = harvestCoordinator
         let connections = metadataConnections
+        let monitor = monitorConnections
         let readOnly = readOnlyConnections
         let sessionID = session?.id
         let hold = beforeClosingConnections
@@ -610,6 +617,7 @@ public final class WorkspaceViewModel {
             await coordinator?.cancelAll()
             await hold?()
             await connections.closeAll()
+            await monitor.closeAll()
             await readOnly.closeAll()
             if let sessionID { SessionStateTracker.shared.forget(sessionID: sessionID) }
             await Self.teardownFinished(id)
@@ -636,6 +644,7 @@ public final class WorkspaceViewModel {
             workspace.embeddingDrains.cancelAll()
             await workspace.harvestCoordinator?.cancelAll()
             await workspace.metadataConnections.closeAll()
+            await workspace.monitorConnections.closeAll()
         }
     }
 
@@ -1940,6 +1949,7 @@ public final class WorkspaceViewModel {
         SessionStateTracker.shared.forget(sessionID: sessionID)
         let coordinator = harvestCoordinator
         let connections = metadataConnections
+        let monitor = monitorConnections
         let readOnly = readOnlyConnections
         closingGraphWork = Task.detached {
             // Started first and awaited last: an automatic run must stop
@@ -1948,6 +1958,7 @@ public final class WorkspaceViewModel {
             async let readOnlyClosed: Void = readOnly.close(sessionID: sessionID)
             if let profileID { await coordinator?.cancel(profileID: profileID) }
             await connections.close(sessionID: sessionID)
+            await monitor.close(sessionID: sessionID)
             await readOnlyClosed
         }
     }
@@ -2487,25 +2498,30 @@ public final class WorkspaceViewModel {
         return session.capabilities.processList && session.dialect.processListSQL() != nil
     }
 
-    /// Streams the server's process/activity list into a buffer,
-    /// through the single SQL path.
-    public func loadProcessList(into buffer: ResultBuffer) {
-        guard let session, let sql = session.dialect.processListSQL() else { return }
-        buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil))
+    /// The server's sessions, read on the session's monitor connection.
+    func serverActivity() async throws -> ServerActivityListing {
+        guard let session else { throw DriverError.notConnected }
+        return try await ServerActivityMonitor(connections: monitorConnections).listing(for: session)
     }
 
- /// Terminates a server session by pid. Returns an error message on
-    /// failure, nil on success.
-    public func killSession(id: String) async -> String? {
-        guard let session, let sql = session.dialect.killSessionSQL(id: id) else {
-            return L("Cannot terminate this session")
+    /// Ends `target`, which `listing` showed, after the confirmation
+    /// `presenter` shows. The workspace action log gets the session's id,
+    /// user and database; the statement it ran belongs to another session
+    /// and stays out of the log, which the assistant can read.
+    func terminateServerSession(
+        _ target: SessionSnapshot, listedIn listing: ServerActivityListing,
+        presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async throws -> SessionTerminationOutcome {
+        guard let session else { throw DriverError.notConnected }
+        let outcome = try await ServerActivityMonitor(connections: monitorConnections)
+            .terminate(target, listedIn: listing, on: session, presenter: presenter)
+        if outcome == .terminated {
+            logWorkspaceAction(
+                "session_terminated",
+                description: "Ended server session \(target.id.text) (user \(target.user), database \(target.database))"
+            )
         }
-        do {
-            for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
+        return outcome
     }
 
  // MARK: - User management

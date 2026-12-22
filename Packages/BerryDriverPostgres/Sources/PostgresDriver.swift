@@ -77,12 +77,19 @@ public struct PostgresDialect: SQLDialect {
         stringLiteral(SQLTimestampText.utc(date, fractionDigits: 6) + (hasTimezone ? "+00:00" : ""))
     }
 
+    /// `pg_backend_pid()` leaves out only the connection that reads the
+    /// list; the app's other sessions are listed and marked by the reader.
+    /// `backend_start` is printed as text, so the session's start compares
+    /// exactly between two reads. The columns are those of
+    /// https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW.
     public func processListSQL() -> String? {
- // Normalized columns: pid, user, db, state, query, seconds.
-        // Excludes our own backend so the user never kills the viewing session.
         """
         SELECT pid, usename AS user, datname AS db, state, query,
-               EXTRACT(EPOCH FROM (now() - query_start))::int AS seconds
+               EXTRACT(EPOCH FROM (now() - query_start))::int AS seconds,
+               application_name AS application, client_addr::text AS client,
+               EXTRACT(EPOCH FROM backend_start)::text AS session_start,
+               EXTRACT(EPOCH FROM query_start)::float8 AS statement_start,
+               EXTRACT(EPOCH FROM (now() - xact_start))::int AS transaction_seconds
         FROM pg_stat_activity
         WHERE pid <> pg_backend_pid() AND query IS NOT NULL
         ORDER BY query_start DESC NULLS LAST

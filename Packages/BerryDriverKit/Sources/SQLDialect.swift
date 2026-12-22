@@ -179,11 +179,14 @@ extension SQLDialect {
     /// session state tracker read to recognise a transaction start.
     public func beginTransactionSQL() -> String { "BEGIN" }
 
-    /// True when `id` is a bare server process id safe to embed in a KILL /
- /// pg_terminate_backend call. The value comes from the pid column
-    /// of the process list, but guard defensively anyway.
+    /// True when `id` is a bare server session id, safe to write unquoted
+    /// into `KILL` or `pg_terminate_backend`. Only the digits 0-9 count, and
+    /// no more of them than a 64-bit id holds: `Character.isNumber` is also
+    /// true for the digits of other scripts and for characters such as a
+    /// superscript two, which no server reads as a number.
     public static func isValidSessionID(_ id: String) -> Bool {
-        !id.isEmpty && id.allSatisfy(\.isNumber)
+        !id.isEmpty && id.utf8.allSatisfy { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }
+            && Int64(id) != nil
     }
 
     public func blobLiteral(_ data: Data) -> String {
