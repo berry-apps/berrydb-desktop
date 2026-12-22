@@ -1,0 +1,500 @@
+import BerryDriverKit
+import BerryDriverMySQL
+import BerryDriverPostgres
+import Foundation
+import Testing
+
+@testable import BerryCore
+
+/// Listing a server's sessions and ending one, against a scripted server:
+/// the list answers from a queue, so a test can make the second read differ
+/// from the first, as a server does when a session ends or runs something
+/// else while the confirmation is open.
+@Suite("Process kill")
+struct ProcessKillTests {
+    private static let columns = [
+        "pid", "user", "db", "state", "query", "seconds", "application", "client", "session_start",
+        "statement_start",
+    ]
+
+    /// One listed session. `sessionStart` is nil for an engine whose list
+    /// has no such column.
+    private static func row(
+        pid: Int64 = 4242, user: String = "alice", database: String = "shop",
+        query: String = "SELECT pg_sleep(600)", sessionStart: String? = "1766400000.25",
+        statementStart: Double = 1_766_400_100
+    ) -> [BerryValue] {
+        [
+            .int(pid), .text(user), .text(database), .text("active"), .text(query), .int(30), .text("psql"),
+            .text("10.0.0.5"), sessionStart.map { .text($0) } ?? .null, .double(statementStart),
+        ]
+    }
+
+    /// A session whose monitor connection answers from `script`, and whose
+    /// own connection records what reaches it.
+    private struct Fixture {
+        let session: Session
+        let script: MonitorScript
+        let main: MonitorScript
+        let pool: MetadataConnections
+        let monitor: ServerActivityMonitor
+        let ownSessions: OwnServerSessions
+    }
+
+    private static func fixture(
+        driver: DriverID = .postgres, production: Bool = false, lists: [[[BerryValue]]],
+        bounds: Bool = false, purpose: SideConnectionPurpose = .monitor
+    ) async -> Fixture {
+        let dialect: any SQLDialect = driver == .mysql ? MySQLDialect() : PostgresDialect()
+        let script = MonitorScript(listStatement: dialect.processListSQL() ?? "", columns: columns, lists: lists, bounds: bounds)
+        let main = MonitorScript(listStatement: "", columns: [], lists: [], bounds: false)
+        let name = UUID().uuidString
+        await MonitorScriptRegistry.shared.register(script, for: name)
+        let session = Session(
+            id: UUID(), profileID: UUID(), isProduction: production,
+            config: ConnectionConfig(driver: driver, name: name, database: "shop"),
+            connection: MonitorScriptedConnection(script: main),
+            capabilities: Capabilities(processList: true), dialect: dialect,
+            driverDisplayName: "Scripted", tunnel: nil, recordHistory: true
+        )
+        let ownSessions = OwnServerSessions()
+        let pool = MetadataConnections(purpose: purpose, ownSessions: ownSessions) { _ in MonitorScriptedDriver.self }
+        return Fixture(
+            session: session, script: script, main: main, pool: pool,
+            monitor: ServerActivityMonitor(connections: pool, ownSessions: ownSessions), ownSessions: ownSessions
+        )
+    }
+
+    private static func kills(_ statements: [String]) -> [String] {
+        statements.filter { $0.contains("pg_terminate_backend") || $0.hasPrefix("KILL") }
+    }
+
+    // MARK: The confirmation
+
+    @Test func productionKillRequiresTypedPID() async throws {
+        let fixture = await Self.fixture(production: true, lists: [[Self.row()]])
+        defer { Task { await fixture.pool.closeAll() } }
+        let listing = try await fixture.monitor.listing(for: fixture.session)
+        let target = try #require(listing.sessions.first)
+
+        // A wrong number sends nothing.
+        let mistyped = RecordingPrompter(.type("4243"))
+        let refused = try await fixture.monitor.terminate(
+            target, listedIn: listing, on: fixture.session, presenter: mistyped
+        )
+        #expect(refused == .declined)
+        #expect(Self.kills(await fixture.script.executed).isEmpty)
+        #expect(mistyped.prompts.count == 1)
+
+        // Neither does a declined dialog, or no dialog at all.
+        let declined = try await fixture.monitor.terminate(
+            target, listedIn: listing, on: fixture.session, presenter: RecordingPrompter(.decline)
+        )
+        #expect(declined == .declined)
+        let unasked = try await fixture.monitor.terminate(target, listedIn: listing, on: fixture.session, presenter: nil)
+        #expect(unasked == .declined)
+        #expect(Self.kills(await fixture.script.executed).isEmpty)
+
+        // The session's own number sends the statement once, after one
+        // dialog that names the session and the statement that ends it.
+        let typed = RecordingPrompter(.typeExpectedName)
+        let outcome = try await fixture.monitor.terminate(target, listedIn: listing, on: fixture.session, presenter: typed)
+        #expect(outcome == .terminated)
+        #expect(Self.kills(await fixture.script.executed) == ["SELECT pg_terminate_backend(4242)"])
+        #expect(typed.prompts.count == 1)
+        let prompt = try #require(typed.prompts.first)
+        #expect(prompt.level == .typedConfirm(objectName: "4242", reason: .terminateSession))
+        #expect(prompt.isProduction)
+        #expect(prompt.session == target)
+        #expect(prompt.session?.user == "alice")
+        #expect(prompt.session?.database == "shop")
+        #expect(prompt.session?.query == "SELECT pg_sleep(600)")
+        #expect(prompt.session?.statementAge == .seconds(30))
+        #expect(prompt.operations.map(\.display) == ["SELECT pg_terminate_backend(4242)"])
+        // Nothing of this ran on the user's own connection.
+        #expect(await fixture.main.executed.isEmpty)
+    }
+
+    @Test func killOffProductionAsksOnceWithoutTyping() async throws {
+        let fixture = await Self.fixture(driver: .mysql, lists: [[Self.row(pid: 7, sessionStart: nil)]])
+        defer { Task { await fixture.pool.closeAll() } }
+        let listing = try await fixture.monitor.listing(for: fixture.session)
+        let target = try #require(listing.sessions.first)
+        let prompter = RecordingPrompter(.type(nil))
+
+        let outcome = try await fixture.monitor.terminate(target, listedIn: listing, on: fixture.session, presenter: prompter)
+
+        #expect(outcome == .terminated)
+        #expect(prompter.prompts.map(\.level) == [.confirm(.terminateSession)])
+        #expect(prompter.prompts.first?.session == target)
+        #expect(Self.kills(await fixture.script.executed) == ["KILL 7"])
+    }
+
+    // MARK: The read before the kill
+
+    /// What ending the first listed session does when the list answers
+    /// `first` when it is shown and `second` when it is read again.
+    private static func attempt(
+        driver: DriverID = .postgres, first: [[BerryValue]], second: [[BerryValue]]
+    ) async throws -> (outcome: Result<SessionTerminationOutcome, SessionTerminationError>, kills: [String], prompts: Int) {
+        let fixture = await fixture(driver: driver, lists: [first, second])
+        defer { Task { await fixture.pool.closeAll() } }
+        let listing = try await fixture.monitor.listing(for: fixture.session)
+        let target = try #require(listing.sessions.first)
+        let prompter = RecordingPrompter(.typeExpectedName)
+        let outcome: Result<SessionTerminationOutcome, SessionTerminationError>
+        do {
+            outcome = .success(
+                try await fixture.monitor.terminate(target, listedIn: listing, on: fixture.session, presenter: prompter)
+            )
+        } catch let error as SessionTerminationError {
+            outcome = .failure(error)
+        }
+        return (outcome, kills(await fixture.script.executed), prompter.prompts.count)
+    }
+
+    @Test func killRefusedWhenSessionStartChanged() async throws {
+        // The pid was given to a session that began later.
+        let reused = try await Self.attempt(first: [Self.row()], second: [Self.row(sessionStart: "1766400555.75")])
+        #expect(reused.outcome == .failure(.sessionChanged))
+        #expect(reused.kills.isEmpty)
+        #expect(reused.prompts == 1)
+
+        // The same session began another statement, even with the same text.
+        let restarted = try await Self.attempt(
+            first: [Self.row()], second: [Self.row(statementStart: 1_766_400_160)]
+        )
+        #expect(restarted.outcome == .failure(.sessionChanged))
+        #expect(restarted.kills.isEmpty)
+
+        let otherStatement = try await Self.attempt(
+            first: [Self.row()], second: [Self.row(query: "UPDATE accounts SET balance = 0")]
+        )
+        #expect(otherStatement.outcome == .failure(.sessionChanged))
+        #expect(otherStatement.kills.isEmpty)
+
+        let otherUser = try await Self.attempt(first: [Self.row()], second: [Self.row(user: "bob")])
+        #expect(otherUser.outcome == .failure(.sessionChanged))
+        #expect(otherUser.kills.isEmpty)
+
+        let gone = try await Self.attempt(first: [Self.row()], second: [Self.row(pid: 9)])
+        #expect(gone.outcome == .failure(.sessionChanged))
+        #expect(gone.kills.isEmpty)
+
+        let unchanged = try await Self.attempt(first: [Self.row()], second: [Self.row()])
+        #expect(unchanged.outcome == .success(.terminated))
+        #expect(unchanged.kills == ["SELECT pg_terminate_backend(4242)"])
+    }
+
+    /// MySQL reports a statement's age in whole seconds, so the start
+    /// computed from it moves by up to a second while the statement runs
+    /// on. A statement that began since the list was shown starts later by
+    /// at least the time the confirmation was open.
+    @Test func mysqlKillAllowsARunningStatementAndRefusesANewOne() async throws {
+        func row(_ start: Double) -> [BerryValue] {
+            Self.row(pid: 7, query: "SELECT SLEEP(600)", sessionStart: nil, statementStart: start)
+        }
+
+        let running = try await Self.attempt(driver: .mysql, first: [row(1_766_400_100)], second: [row(1_766_400_101)])
+        #expect(running.outcome == .success(.terminated))
+        #expect(running.kills == ["KILL 7"])
+
+        let reset = try await Self.attempt(driver: .mysql, first: [row(1_766_400_100)], second: [row(1_766_400_130)])
+        #expect(reset.outcome == .failure(.sessionChanged))
+        #expect(reset.kills.isEmpty)
+    }
+
+    /// A list read through a monitor connection that is gone may name
+    /// sessions of a server that has restarted since.
+    @Test func killRefusedWhenTheMonitorConnectionWasReplaced() async throws {
+        let fixture = await Self.fixture(lists: [[Self.row()]])
+        defer { Task { await fixture.pool.closeAll() } }
+        let listing = try await fixture.monitor.listing(for: fixture.session)
+        let target = try #require(listing.sessions.first)
+        await fixture.pool.discard(sessionID: fixture.session.id)
+        let prompter = RecordingPrompter(.typeExpectedName)
+
+        await #expect(throws: SessionTerminationError.sessionChanged) {
+            _ = try await fixture.monitor.terminate(target, listedIn: listing, on: fixture.session, presenter: prompter)
+        }
+        #expect(prompter.prompts.isEmpty)
+        #expect(Self.kills(await fixture.script.executed).isEmpty)
+    }
+
+    @Test func aSessionOfThisProcessIsNeverEnded() async throws {
+        let fixture = await Self.fixture(lists: [[Self.row()]])
+        defer { Task { await fixture.pool.closeAll() } }
+        let listing = try await fixture.monitor.listing(for: fixture.session)
+        let listed = try #require(listing.sessions.first)
+        let own = SessionSnapshot(
+            key: listed.key, user: listed.user, database: listed.database, state: listed.state,
+            rawState: listed.rawState, query: listed.query, ownRole: .main
+        )
+        let prompter = RecordingPrompter(.typeExpectedName)
+
+        await #expect(throws: SessionTerminationError.ownSession) {
+            _ = try await fixture.monitor.terminate(own, listedIn: listing, on: fixture.session, presenter: prompter)
+        }
+        #expect(prompter.prompts.isEmpty)
+        #expect(Self.kills(await fixture.script.executed).isEmpty)
+    }
+
+    /// The catalog and the monitor pool register the connection they open,
+    /// each under its own role, so a list can mark its session.
+    @Test func aSideConnectionRegistersItsSession() async throws {
+        let monitor = await Self.fixture(lists: [])
+        defer { Task { await monitor.pool.closeAll() } }
+        _ = try await monitor.pool.connection(for: monitor.session)
+        #expect(
+            await monitor.ownSessions.roles(sessionID: monitor.session.id, profileID: nil)
+                == [MonitorScriptedConnection.sessionID: .monitor]
+        )
+
+        let catalog = await Self.fixture(lists: [], purpose: .metadata)
+        defer { Task { await catalog.pool.closeAll() } }
+        _ = try await catalog.pool.connection(for: catalog.session)
+        #expect(
+            await catalog.ownSessions.roles(sessionID: catalog.session.id, profileID: nil)
+                == [MonitorScriptedConnection.sessionID: .metadata]
+        )
+    }
+
+    /// A session a registered connection holds is marked when it is listed
+    /// and is never ended, also when the app came to hold it only while the
+    /// confirmation was open.
+    @Test func aSessionTheAppHoldsIsMarkedAndNeverEnded() async throws {
+        let fixture = await Self.fixture(lists: [[Self.row()]])
+        defer { Task { await fixture.pool.closeAll() } }
+        let before = try await fixture.monitor.listing(for: fixture.session)
+        let unmarked = try #require(before.sessions.first)
+        #expect(unmarked.ownRole == nil)
+
+        let held = HeldSession(4242)
+        await fixture.ownSessions.register(held, role: .aiReadOnly, sessionID: fixture.session.id, profileID: nil)
+
+        // Listed before the app held it: the confirmation is shown, and the
+        // read after it finds the session to be the app's own.
+        let asked = RecordingPrompter(.typeExpectedName)
+        await #expect(throws: SessionTerminationError.ownSession) {
+            _ = try await fixture.monitor.terminate(unmarked, listedIn: before, on: fixture.session, presenter: asked)
+        }
+        #expect(asked.prompts.count == 1)
+        #expect(Self.kills(await fixture.script.executed).isEmpty)
+
+        let after = try await fixture.monitor.listing(for: fixture.session)
+        let marked = try #require(after.sessions.first)
+        #expect(marked.ownRole == .aiReadOnly)
+        let unasked = RecordingPrompter(.typeExpectedName)
+        await #expect(throws: SessionTerminationError.ownSession) {
+            _ = try await fixture.monitor.terminate(marked, listedIn: after, on: fixture.session, presenter: unasked)
+        }
+        #expect(unasked.prompts.isEmpty)
+        #expect(Self.kills(await fixture.script.executed).isEmpty)
+        // The registry keeps no connection alive, so this test does.
+        #expect(held.serverSessionID == ServerSessionID(4242))
+    }
+
+    /// `pg_terminate_backend` answers false when the pid names no backend.
+    @Test func aKillTheServerDidNotCarryOutIsReported() async throws {
+        let fixture = await Self.fixture(lists: [[Self.row()]])
+        defer { Task { await fixture.pool.closeAll() } }
+        await fixture.script.answerKill(with: .bool(false))
+        let listing = try await fixture.monitor.listing(for: fixture.session)
+        let target = try #require(listing.sessions.first)
+
+        await #expect(throws: SessionTerminationError.sessionChanged) {
+            _ = try await fixture.monitor.terminate(
+                target, listedIn: listing, on: fixture.session, presenter: RecordingPrompter(.typeExpectedName)
+            )
+        }
+    }
+
+    // MARK: Errors and history
+
+    @Test func aListTheServerRefusesIsAnErrorNotAnEmptyList() async throws {
+        let fixture = await Self.fixture(lists: [])
+        defer { Task { await fixture.pool.closeAll() } }
+        await fixture.script.failList(with: DriverError.queryFailed(message: "permission denied for view", code: nil))
+
+        await #expect(throws: DriverError.self) {
+            _ = try await fixture.monitor.listing(for: fixture.session)
+        }
+    }
+
+    /// `RecordedHistory` runs the work again when a suite of another target
+    /// replaced the process-wide sink meanwhile, so the ended sessions are
+    /// counted per run.
+    @Test func listAndKillAreNotRecordedInHistory() async throws {
+        let fixture = await Self.fixture(lists: [[Self.row()]])
+        defer { Task { await fixture.pool.closeAll() } }
+
+        let recorded = try await RecordedHistory.statements(of: fixture.session) {
+            let ended = Self.kills(await fixture.script.executed).count
+            let listing = try await fixture.monitor.listing(for: fixture.session)
+            let target = try #require(listing.sessions.first)
+            let outcome = try await fixture.monitor.terminate(
+                target, listedIn: listing, on: fixture.session, presenter: RecordingPrompter(.typeExpectedName)
+            )
+            #expect(outcome == .terminated)
+            #expect(Self.kills(await fixture.script.executed).count == ended + 1)
+        }
+
+        #expect(recorded.map(\.sql) == [])
+    }
+
+    // MARK: The monitor connection
+
+    /// PostgreSQL bounds a statement on its own only inside a catalog read
+    /// scope, which the monitor's statements never open, so the monitor's
+    /// session gets `statement_timeout`. The catalog connection keeps
+    /// reading in scopes and gets no session setting.
+    @Test func monitorStatementHasTimeout() async throws {
+        let postgres = await Self.fixture(lists: [[Self.row()]], bounds: true)
+        defer { Task { await postgres.pool.closeAll() } }
+        _ = try await postgres.monitor.listing(for: postgres.session)
+        let sent = await postgres.script.executed
+        #expect(sent.first == "SET statement_timeout = '15000ms'")
+        #expect(sent.count == 2)
+        #expect(await postgres.pool.timeoutApplied(sessionID: postgres.session.id))
+        #expect(await postgres.script.configs.map(\.applicationName) == ["BerryDB monitor"])
+
+        let catalog = await Self.fixture(lists: [], bounds: true, purpose: .metadata)
+        defer { Task { await catalog.pool.closeAll() } }
+        _ = try await catalog.pool.connection(for: catalog.session)
+        #expect(await catalog.script.executed.isEmpty)
+        #expect(await catalog.script.bounds == [.seconds(15)])
+        #expect(await catalog.script.configs.map(\.applicationName) == ["BerryDB metadata"])
+
+        // MySQL and MariaDB bound each statement, the monitor's included.
+        let mysql = await Self.fixture(driver: .mysql, lists: [[Self.row(pid: 7, sessionStart: nil)]], bounds: true)
+        defer { Task { await mysql.pool.closeAll() } }
+        _ = try await mysql.monitor.listing(for: mysql.session)
+        #expect(await mysql.script.bounds == [.seconds(15)])
+        #expect(await mysql.script.executed.count == 1)
+
+        // An older MySQL server falls back to the session setting.
+        let older = await Self.fixture(driver: .mysql, lists: [[Self.row(pid: 7, sessionStart: nil)]])
+        defer { Task { await older.pool.closeAll() } }
+        _ = try await older.monitor.listing(for: older.session)
+        #expect(await older.script.executed.first == "SET SESSION max_execution_time = 15000")
+    }
+}
+
+/// What a scripted connection answers and what it was sent.
+private actor MonitorScript {
+    private let listStatement: String
+    private let columns: [String]
+    /// Successive answers to the list statement; the last one repeats.
+    private var lists: [[[BerryValue]]]
+    private var listFailure: (any Error)?
+    private var killAnswer: BerryValue = .bool(true)
+    let boundsAnswer: Bool
+    private(set) var executed: [String] = []
+    private(set) var bounds: [Duration] = []
+    private(set) var configs: [ConnectionConfig] = []
+
+    init(listStatement: String, columns: [String], lists: [[[BerryValue]]], bounds: Bool) {
+        self.listStatement = listStatement
+        self.columns = columns
+        self.lists = lists
+        self.boundsAnswer = bounds
+    }
+
+    func failList(with error: any Error) { listFailure = error }
+
+    func answerKill(with value: BerryValue) { killAnswer = value }
+
+    func connected(_ config: ConnectionConfig) { configs.append(config) }
+
+    func bound(by timeout: Duration) -> Bool {
+        bounds.append(timeout)
+        return boundsAnswer
+    }
+
+    func run(_ sql: String) throws -> (columns: [String], rows: [[BerryValue]])? {
+        executed.append(sql)
+        if sql == listStatement {
+            if let listFailure { throw listFailure }
+            guard let answer = lists.first else { return nil }
+            if lists.count > 1 { lists.removeFirst() }
+            return (columns, answer)
+        }
+        if sql.contains("pg_terminate_backend") { return (["pg_terminate_backend"], [[killAnswer]]) }
+        return nil
+    }
+}
+
+private actor MonitorScriptRegistry {
+    static let shared = MonitorScriptRegistry()
+    private var scripts: [String: MonitorScript] = [:]
+
+    func register(_ script: MonitorScript, for name: String) { scripts[name] = script }
+    func script(for name: String) -> MonitorScript? { scripts[name] }
+}
+
+/// Built with no arguments, so it finds its script by the configuration's
+/// name.
+private struct MonitorScriptedDriver: DatabaseDriver {
+    static let id = DriverID.postgres
+    static let displayName = "Scripted"
+    static let capabilities = Capabilities(processList: true)
+    static let dialect: any SQLDialect = PostgresDialect()
+    init() {}
+
+    func connect(_ config: ConnectionConfig) async throws -> any DriverConnection {
+        guard let script = await MonitorScriptRegistry.shared.script(for: config.name) else {
+            throw DriverError.connectionFailed("No script registered for this configuration")
+        }
+        await script.connected(config)
+        return MonitorScriptedConnection(script: script)
+    }
+}
+
+/// A connection of the app, as the registry of its sessions knows one: by
+/// the session id its server gave it.
+private final class HeldSession: ServerSessionIdentifying {
+    let serverSessionID: ServerSessionID?
+
+    init(_ number: Int64) { serverSessionID = ServerSessionID(number) }
+}
+
+private actor MonitorScriptedConnection: StatementBoundingConnection, ServerSessionIdentifying {
+    /// The session id every scripted connection reports. No listed row uses
+    /// it, as a server's list leaves out the connection that reads it.
+    static let sessionID = ServerSessionID(9001)
+
+    nonisolated let id = UUID()
+    nonisolated var serverSessionID: ServerSessionID? { Self.sessionID }
+    private let script: MonitorScript
+
+    init(script: MonitorScript) { self.script = script }
+
+    nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
+        let script = script
+        return AsyncThrowingStream { continuation in
+            let work = Task {
+                do {
+                    if let answer = try await script.run(sql) {
+                        continuation.yield(.columns(answer.columns.map { ColumnMeta(name: $0, declaredType: "") }))
+                        continuation.yield(.rows(answer.rows))
+                    }
+                    continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in work.cancel() }
+        }
+    }
+
+    nonisolated func cancelCurrentQuery() {}
+    func setDatabase(_ name: String) async throws {}
+    nonisolated var introspector: any Introspector { fatalError("the monitor never reads the catalog") }
+    func ping() async -> Bool { true }
+    func close() async {}
+
+    func boundEachStatement(by timeout: Duration) async -> Bool {
+        await script.bound(by: timeout)
+    }
+}

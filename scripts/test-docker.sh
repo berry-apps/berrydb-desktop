@@ -144,6 +144,9 @@ Postgres family smoke
 Postgres read-only connection
 Postgres Save for Replay
 Postgres temporal literals in a non-UTC session
+Process monitor on MySQL
+Process monitor on Postgres
+Process monitor on SQL Server
 Qdrant driver conformance
 Qdrant family smoke
 Redis driver conformance
@@ -182,6 +185,7 @@ System SSH engine on the three-key bastion
 TLS through an SSH tunnel
 Whole table export
 Workspace Mongo data source
+Workspace processes on Postgres
 Workspace Qdrant data source
 Workspace Redis key-value"
 

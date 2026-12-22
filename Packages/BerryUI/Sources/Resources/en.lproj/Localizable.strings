@@ -381,8 +381,6 @@
 
 /* Process list */
 "Processes" = "Processes";
-"No active processes" = "No active processes";
-"Running server sessions appear here" = "Running server sessions appear here";
 "PID" = "PID";
 "User" = "User";
 "DB" = "DB";
@@ -392,6 +390,29 @@
 "Kill" = "Kill";
 "%lld processes" = "%lld processes";
 "Cannot terminate this session" = "Cannot terminate this session";
+"No other sessions" = "No other sessions";
+"Sessions of other connections to this server appear here" = "Sessions of other connections to this server appear here";
+"Could not load the server's sessions" = "Could not load the server's sessions";
+"Try Again" = "Try Again";
+"About this list" = "About this list";
+"BerryDB's own sessions are marked and cannot be ended here. Behind a connection pooler in transaction mode a session's process ID can change between statements, so one of BerryDB's own sessions may appear unmarked. Ending any session asks for confirmation first." = "BerryDB's own sessions are marked and cannot be ended here. Behind a connection pooler in transaction mode a session's process ID can change between statements, so one of BerryDB's own sessions may appear unmarked. Ending any session asks for confirmation first.";
+"This session belongs to BerryDB and cannot be ended here." = "This session belongs to BerryDB and cannot be ended here.";
+"The session ended or changed since the list was loaded, so nothing was sent. The list was reloaded." = "The session ended or changed since the list was loaded, so nothing was sent. The list was reloaded.";
+"BerryDB (main connection)" = "BerryDB (main connection)";
+"BerryDB (metadata)" = "BerryDB (metadata)";
+"BerryDB (monitor)" = "BerryDB (monitor)";
+"BerryDB (query plans)" = "BerryDB (query plans)";
+"BerryDB (AI, read-only)" = "BerryDB (AI, read-only)";
+"BerryDB (MCP)" = "BerryDB (MCP)";
+"BerryDB MCP helper, by application name" = "BerryDB MCP helper, by application name";
+"Session %@: user “%@”, database “%@”" = "Session %1$@: user “%2$@”, database “%3$@”";
+"Client: %@" = "Client: %@";
+"Application: %@" = "Application: %@";
+"Transaction open for %lld s" = "Transaction open for %lld s";
+"Idle" = "Idle";
+"Idle. Last statement: %@" = "Idle. Last statement: %@";
+"Running for %lld s: %@" = "Running for %1$lld s: %2$@";
+"Statement: %@" = "Statement: %@";
 
 /* AI assistant */
 "AI Assistant" = "AI Assistant";
