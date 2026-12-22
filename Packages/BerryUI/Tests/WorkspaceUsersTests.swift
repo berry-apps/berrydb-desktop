@@ -20,7 +20,7 @@ struct WorkspaceUsersTests {
         let session = Session(
             id: UUID(), profileID: UUID(), isProduction: false,
             config: ConnectionConfig(driver: .postgres, name: "Shop", database: "shop"),
-            connection: RecordedConnection(matching: .contains, replies: replies),
+            connection: RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)] + replies),
             capabilities: Capabilities(transactions: true, userManagement: true), dialect: PostgresDialect(),
             driverDisplayName: "PostgreSQL", tunnel: nil, recordHistory: true
         )

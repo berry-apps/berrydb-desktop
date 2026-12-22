@@ -133,6 +133,30 @@ struct PostgresTransactionScopeTests {
     }
 
     /// Without the savepoint the refused EXPLAIN makes the COMMIT a rollback.
+    /// The designer reads the table again before it changes it, and on a
+    /// table another client dropped that read is an error of the server.
+    @Test(arguments: TestServer.postgresFamily)
+    func aDesignerOnADroppedTableKeepsTheTransaction(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let other = fixture.table + "_two"
+            try await fixture.rows("CREATE TABLE \(other) (id INT PRIMARY KEY)", on: fixture.observer)
+            let detail = try await fixture.observer.connection.introspector.tableDetail(TableRef(name: other))
+            let original = TableDesign(detail: detail)
+            var edited = original
+            edited.columns.append(ColumnDesign(name: "added", type: "INT"))
+            try await fixture.rows("BEGIN", on: fixture.session)
+            try await fixture.insert(1)
+            try await fixture.rows("DROP TABLE \(other)", on: fixture.observer)
+
+            await #expect(throws: DriverError.self) {
+                try await TableAlteration(original: original, edited: edited, driver: .postgres).apply(on: fixture.session)
+            }
+
+            try await fixture.rows("COMMIT", on: fixture.session)
+            #expect(try await fixture.savedIDs() == [[.int(1)]])
+        }
+    }
+
     @Test(arguments: TestServer.postgresFamily)
     func aRefusedExplainKeepsTheTransaction(server: TestServer) async throws {
         try await withTable(on: server) { fixture in

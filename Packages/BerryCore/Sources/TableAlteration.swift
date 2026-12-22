@@ -48,9 +48,10 @@ public struct TableAlteration {
         let sqls = try statements(dialect: session.dialect)
         guard !sqls.isEmpty else { return 0 }
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
-        let ref = TableRef(database: original.database, name: original.name)
-        let current = TableDesign(detail: try await session.connection.introspector.tableDetail(ref))
-        guard current.hasSameDefinition(as: original) else { throw TableChangedError(table: ref) }
-        return try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval)
+        return try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval, check: { [original] in
+            let ref = TableRef(database: original.database, name: original.name)
+            let current = TableDesign(detail: try await session.connection.introspector.tableDetail(ref))
+            guard current.hasSameDefinition(as: original) else { throw TableChangedError(table: ref) }
+        })
     }
 }
