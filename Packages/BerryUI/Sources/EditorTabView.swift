@@ -286,7 +286,7 @@ struct EditorTabView: View {
                 .toggleStyle(.checkbox)
                 .font(.caption)
             }
-            .disabled(document.isRunning)
+            .disabled(document.isRunning || transaction.isInUse)
         }
     }
 

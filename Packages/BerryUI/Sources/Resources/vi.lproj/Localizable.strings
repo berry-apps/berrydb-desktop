@@ -355,7 +355,15 @@
 "%lld of %lld statements were applied and stay in the database. The next one failed: %@\nApplied:\n%@" = "%1$lld trên %2$lld câu lệnh đã được áp dụng và vẫn còn trong database. Câu lệnh tiếp theo thất bại: %3$@\nĐã áp dụng:\n%4$@";
 "The statement opens or ends a transaction, so it cannot run inside the one that wraps the import. Turn off \"%@\" to import this script." = "Câu lệnh mở hoặc kết thúc một transaction nên không chạy được bên trong transaction đang bọc lần nhập này. Tắt \"%@\" để nhập script này.";
 "The error ended the transaction, so the rest was not run: %@" = "Lỗi này đã kết thúc transaction nên phần còn lại không chạy: %@";
-"The transaction was rolled back, so nothing was imported." = "Transaction đã rollback nên không có gì được nhập.";
+"A transaction is open. Changes applied here become permanent only when you commit." = "Đang có transaction mở. Thay đổi áp dụng ở đây chỉ được lưu hẳn khi commit.";
+"A transaction is open, and this database commits it at each schema change. Commit or roll back before you apply." = "Đang có transaction mở và cơ sở dữ liệu này tự commit nó ở mỗi thay đổi cấu trúc. Hãy commit hoặc rollback trước khi áp dụng.";
+"A transaction opened in the editor is still open. Commit or roll back first." = "Transaction mở trong trình soạn thảo vẫn đang mở. Hãy commit hoặc rollback trước.";
+"A transaction is open, and this database commits it at each schema change. Commit or roll back first." = "Đang có transaction mở và cơ sở dữ liệu này tự commit nó ở mỗi thay đổi cấu trúc. Hãy commit hoặc rollback trước.";
+"Autocommit is off, so a transaction is always open, and this database commits it at each schema change. Commit or roll back, then run SET autocommit = 1." = "Autocommit đang tắt nên luôn có transaction mở và cơ sở dữ liệu này tự commit nó ở mỗi thay đổi cấu trúc. Hãy commit hoặc rollback, rồi chạy SET autocommit = 1.";
+"The statement can commit the transaction that was already open, so it was not run. Commit or roll back first." = "Câu lệnh có thể commit transaction đang mở từ trước nên không được chạy. Hãy commit hoặc rollback trước.";
+"The statement can commit the transaction that is always open while autocommit is off, so it was not run. Commit or roll back, then run SET autocommit = 1." = "Câu lệnh có thể commit transaction luôn mở khi autocommit đang tắt nên không được chạy. Hãy commit hoặc rollback, rồi chạy SET autocommit = 1.";
+"The error also ended the transaction that was open, so everything done in it was undone: %@" = "Lỗi này cũng đã kết thúc transaction đang mở nên mọi thay đổi trong đó đã bị hoàn tác: %@";
+"The import was rolled back, so nothing was imported." = "Lần nhập đã được rollback nên không có gì được nhập.";
 "A statement in the script committed the transaction, so it could not be rolled back. Statements that stay applied: %lld" = "Một câu lệnh trong script đã commit transaction nên không rollback được. Số câu lệnh vẫn còn hiệu lực: %lld";
 "MySQL and MariaDB save the import so far at each CREATE, ALTER or DROP, so a rollback cannot undo it." = "MySQL và MariaDB lưu ngay phần đã nhập khi gặp CREATE, ALTER hoặc DROP, nên rollback không hoàn tác được phần đó.";
 "Import failed between lines %lld and %lld: %@" = "Nhập thất bại trong khoảng dòng %1$lld đến %2$lld: %3$@";

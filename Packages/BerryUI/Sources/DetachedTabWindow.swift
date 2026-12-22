@@ -63,6 +63,7 @@ public struct DetachedTabWindow: View {
                 isProduction: viewModel.isProductionSession,
                 onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value) }
             )
+            .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .alterTable(let original):
             TableDesignerSheet(
                 preview: { edited in
@@ -83,6 +84,7 @@ public struct DetachedTabWindow: View {
                 },
                 driver: viewModel.session?.config.driver ?? .sqlite
             )
+            .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
         case .tool:
             // Tools are singleton tabs tied to the main window's chrome.
             ContentUnavailableView(

@@ -347,6 +347,17 @@ public final class TableTabState: @preconcurrency Identifiable {
 
  // MARK: - Apply (06)
 
+    /// Edits applied here joined a transaction that was still open then.
+    private var awaitsCommit = false
+
+    /// Reads the table again when a rollback undid edits applied here. Staged
+    /// edits are kept instead, since a reload discards them.
+    func transactionRolledBack(session: Session) {
+        guard awaitsCommit else { return }
+        awaitsCommit = false
+        if pendingCount == 0, !isApplying { reload(session: session) }
+    }
+
     /// Must be called directly from the tap handler, before any `Task` is
     /// created — this is what makes `isApplying` (and the spinner/disabled
     /// state it drives, `BufferStatusBar`) flip instantly on tap instead of
@@ -367,6 +378,7 @@ public final class TableTabState: @preconcurrency Identifiable {
     public func finishApply(session: Session) async {
         do {
             try await combinedChangeSet().apply(on: session)
+            awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
             reload(session: session)
         } catch DriverError.cancelled {
             // Declined in the confirmation dialog: the staged edits stay, and

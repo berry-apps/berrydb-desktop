@@ -243,6 +243,7 @@ public struct WorkspaceView: View {
             if let session = viewModel.session {
                 ImportSQLSheet(
                     session: session,
+                    transaction: viewModel.transaction,
                     initialFileURL: importSQLInitialURL,
                     onDismiss: {
                         showImportSQLSheet = false
@@ -2585,6 +2586,7 @@ public struct WorkspaceView: View {
                 isProduction: viewModel.isProductionSession,
                 onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value) }
             )
+            .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .editor(let document):
             EditorTabView(
                 document: document,
@@ -2627,6 +2629,7 @@ public struct WorkspaceView: View {
                 driver: viewModel.session?.config.driver ?? .sqlite,
                 availableSchemas: viewModel.availableSchemas
             )
+            .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
         case .collection(let state):
             CollectionTabView(
                 state: state,
@@ -2722,6 +2725,7 @@ public struct WorkspaceView: View {
                 driver: viewModel.session?.config.driver ?? .sqlite,
                 availableSchemas: viewModel.availableSchemas
             )
+            .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
         case .importCSV:
             ImportCSVSheet(
                 tables: viewModel.importableTables(),
@@ -2733,6 +2737,7 @@ public struct WorkspaceView: View {
                 },
                 onClose: close
             )
+            .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .processes:
             ProcessListView(
                 buffer: processBuffer,
@@ -2752,6 +2757,7 @@ public struct WorkspaceView: View {
                     onCreate: { design in await viewModel.applyUserDesign(design) },
                     onClose: close
                 )
+                .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
             } else if viewModel.dataSourceSession != nil, viewModel.userManagementSupported {
                 DataSourceUserManagementView(
                     onLoad: { try await viewModel.loadDataSourceUsers() },

@@ -1300,7 +1300,7 @@ public final class WorkspaceViewModel {
             if let profileID { leftGraphProfiles.remove(profileID) }
             activeProfileID = profileID
             catalog = SchemaCatalog(session: newSession, snapshotSink: snapshotSink)
-            transaction = TransactionController()
+            transaction = transactionController(for: newSession)
             tabs = []
             groups = []
             layoutRows = []
@@ -2446,6 +2446,17 @@ public final class WorkspaceViewModel {
     public var availableSchemas: [String] {
         guard session?.capabilities.schemas == true else { return [] }
         return Array(Set(objects.compactMap(\.database))).sorted()
+    }
+
+    /// The controller of `session`'s transaction. Its rollback also undoes
+    /// edits that open grids show as applied, so those read their table again.
+    private func transactionController(for session: Session) -> TransactionController {
+        let controller = TransactionController(session: session)
+        controller.onRollback = { [weak self] in
+            guard let self else { return }
+            for case .table(let state) in tabs { state.transactionRolledBack(session: session) }
+        }
+        return controller
     }
 
     /// Runs a CSV import through the importer and formats a user-facing result
