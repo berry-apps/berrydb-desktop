@@ -224,7 +224,7 @@ public final class WorkspaceViewModel {
 
     // MARK: Active session
 
-    public private(set) var session: Session?
+    public internal(set) var session: Session?
     public private(set) var activeProfileID: UUID?
     public private(set) var catalog: SchemaCatalog?
  /// Manual transaction control for the editor — reset per session
@@ -2166,7 +2166,7 @@ public final class WorkspaceViewModel {
     ) async -> ReplaySaveOutcome {
         Self.saveQueryReplay(
             sql: sql, durationMS: durationMS, origin: origin,
-            entitled: intelligenceEntitled, profileID: activeProfileID, store: store
+            entitled: intelligenceEntitled, driver: session?.config.driver, profileID: activeProfileID, store: store
         )
     }
 
@@ -2174,15 +2174,18 @@ public final class WorkspaceViewModel {
     /// session, so it has no connection to send a statement on.
     static func saveQueryReplay(
         sql: String, durationMS: Double, origin: EditorResult.Origin,
-        entitled: Bool, profileID: UUID?, store: BerryStore?
+        entitled: Bool, driver: DriverID?, profileID: UUID?, store: BerryStore?
     ) -> ReplaySaveOutcome {
         guard origin == .run else { return .notSaved(.snapshotResult) }
         guard entitled else { return .notSaved(.featureUnavailable) }
         guard let profileID else { return .notSaved(.noProfile) }
         guard let store else { return .notSaved(.noStore) }
-        let hash = QueryReplayRecord.hash(of: sql)
+        // The snapshot stays in the store, so it holds no password, and
+        // neither does its hash, which can be searched for a short one.
+        let stored = SQLSecretRedactor.redact(sql, driver: driver)
+        let hash = QueryReplayRecord.hash(of: stored)
         let snapshot = QueryReplaySnapshotRecord(
-            profileID: profileID, queryHash: hash, sql: sql, ts: Date(), durationMS: durationMS
+            profileID: profileID, queryHash: hash, sql: stored, ts: Date(), durationMS: durationMS
         )
         do {
             // Read before the insert, so the newest stored snapshot is the
@@ -2588,10 +2591,11 @@ public final class WorkspaceViewModel {
 
     /// Streams the server's user/role list into a buffer, through the
     /// single SQL path. Columns normalized to: user, host, superuser,
-    /// can_login.
+    /// can_login. Not recorded in history: the app runs it each time the
+    /// Users tab loads, and history feeds the workload analysis.
     public func loadUsers(into buffer: ResultBuffer) {
         guard let session, let sql = session.dialect.listUsersSQL() else { return }
-        buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil))
+        buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false))
         refreshUserDesignDialect(session)
     }
 
@@ -2629,9 +2633,10 @@ public final class WorkspaceViewModel {
         }
     }
 
+    /// The statements the user designer shows, the password masked.
     public func userDesignPreview(_ design: UserDesign) -> [String] {
         guard let session else { return [] }
-        return design.statements(dialect: userDesignDialect(for: session))
+        return design.statements(dialect: userDesignDialect(for: session)).map(\.display)
     }
 
     public func userDesignRejection(_ design: UserDesign) -> String? {
@@ -2642,11 +2647,16 @@ public final class WorkspaceViewModel {
     public func applyUserDesign(_ design: UserDesign) async -> String? {
         guard let session else { return L("No connection") }
         defer { refreshUserDesignDialect(session) }
+        let previewed = design.statements(dialect: userDesignDialect(for: session))
         do {
-            try await design.apply(on: session, previewed: userDesignPreview(design))
+            try await design.apply(on: session, previewed: previewed)
             return nil
         } catch {
-            return writeFailureMessage(error)
+            // The designer shows the message, and a server's syntax error
+            // quotes the statement.
+            return SQLSecretRedactor.redact(
+                message: writeFailureMessage(error), of: previewed.map(\.sql), driver: session.config.driver
+            )
         }
     }
 

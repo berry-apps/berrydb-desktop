@@ -21,7 +21,7 @@ struct UserDesignTests {
 
     @Test func createUserWithNoGrantsProducesOnlyTheCreateStatement() {
         let design = UserDesign(username: "alice", password: "s3cret", host: "")
-        let sql = design.statements(dialect: dialect)
+        let sql = design.statements(dialect: dialect).map(\.sql)
         #expect(sql == [#"CREATE USER "alice" [-] PW='s3cret'"#])
     }
 
@@ -35,7 +35,7 @@ struct UserDesignTests {
                 UserGrantDesign(privilege: "CONNECT", database: "appdb"),
             ]
         )
-        let sql = design.statements(dialect: dialect)
+        let sql = design.statements(dialect: dialect).map(\.sql)
         #expect(sql == [
             #"CREATE USER "bob" [%] PW='pw'"#,
             #"GRANT SELECT ON appdb TO "bob" [%]"#,
@@ -45,7 +45,7 @@ struct UserDesignTests {
 
     @Test func passwordWithAQuoteIsEscaped() {
         let design = UserDesign(username: "eve", password: "o'brien")
-        #expect(design.statements(dialect: dialect)[0].contains("'o''brien'"))
+        #expect(design.statements(dialect: dialect)[0].sql.contains("'o''brien'"))
     }
 
     /// A dialect without user-management overrides keeps the protocol's nil
@@ -53,6 +53,17 @@ struct UserDesignTests {
     @Test func unsupportedDialectProducesNoStatements() {
         let design = UserDesign(username: "alice", password: "s3cret")
         #expect(design.statements(dialect: TestSQLDialect()).isEmpty)
+    }
+
+    /// The sheet shows `display`, which keeps the rest of the statement.
+    @Test func displayedStatementsHaveNoPassword() {
+        let design = UserDesign(
+            username: "app", password: "hunter2", grants: [UserGrantDesign(privilege: "SELECT", database: "shop")]
+        )
+        #expect(design.statements(dialect: MySQLDialect()).map(\.display) == [
+            "CREATE USER `app`@`%` IDENTIFIED BY '\(SQLSecretRedactor.mask)'",
+            "GRANT SELECT ON `shop`.* TO `app`@`%`",
+        ])
     }
 
     /// A password the dialect refuses builds no statement at all, not the
@@ -69,7 +80,7 @@ struct UserDesignTests {
         var accepted = design
         accepted.password = "a'b"
         #expect(accepted.rejection(dialect: MySQLDriver.dialect) == nil)
-        #expect(accepted.statements(dialect: MySQLDriver.dialect) == [
+        #expect(accepted.statements(dialect: MySQLDriver.dialect).map(\.sql) == [
             "CREATE USER `app`@`%` IDENTIFIED BY 'a''b'",
             "GRANT SELECT ON `shop`.* TO `app`@`%`",
         ])
@@ -81,9 +92,9 @@ struct UserDesignTests {
         let design = UserDesign(username: "app", password: #"a\b"#)
         let defaultMode = MySQLDriver.dialect.adjustedForQuotingSettings(.text("STRICT_TRANS_TABLES"))
         #expect(design.rejection(dialect: defaultMode) == nil)
-        #expect(design.statements(dialect: defaultMode) == [#"CREATE USER `app`@`%` IDENTIFIED BY 'a\\b'"#])
+        #expect(design.statements(dialect: defaultMode).map(\.sql) == [#"CREATE USER `app`@`%` IDENTIFIED BY 'a\\b'"#])
         let noEscapes = MySQLDriver.dialect.adjustedForQuotingSettings(.text("NO_BACKSLASH_ESCAPES"))
-        #expect(design.statements(dialect: noEscapes) == [#"CREATE USER `app`@`%` IDENTIFIED BY 'a\b'"#])
+        #expect(design.statements(dialect: noEscapes).map(\.sql) == [#"CREATE USER `app`@`%` IDENTIFIED BY 'a\b'"#])
     }
 
     /// A dialect whose quoting depends on no session setting reads nothing
@@ -103,7 +114,7 @@ struct UserDesignTests {
         defer { try? FileManager.default.removeItem(atPath: path) }
         let design = UserDesign(username: "alice", password: "s3cret")
         await #expect(throws: DriverError.self) {
-            try await design.apply(on: session, previewed: ["CREATE USER alice"])
+            try await design.apply(on: session, previewed: [DesignStatement(sql: "CREATE USER alice")])
         }
         #expect(try await design.apply(on: session, previewed: []) == 0)
     }
@@ -132,7 +143,7 @@ struct UserDesignTests {
     @Test func applyRequestsAuthorization() async throws {
         let design = UserDesign(username: "alice", password: "s3cret-pw", host: "%")
         let dialect = MySQLDialect()
-        let statements = design.statements(dialect: dialect)
+        let statements = design.statements(dialect: dialect).map(\.sql)
         // `apply` reads the session's sql_mode before it builds the
         // statements; the read needs no approval, the writes do.
         let modeRead = try #require(dialect.quotingSettingsSQL())

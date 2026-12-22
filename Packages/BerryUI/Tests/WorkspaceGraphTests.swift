@@ -421,7 +421,7 @@ struct WorkspaceGraphTests {
     /// function the view model calls.
     @Test func saveForReplayReportsNotSavedWithoutAStore() {
         let outcome = WorkspaceViewModel.saveQueryReplay(
-            sql: "SELECT 1", durationMS: 10, origin: .run, entitled: true, profileID: UUID(), store: nil
+            sql: "SELECT 1", durationMS: 10, origin: .run, entitled: true, driver: .sqlite, profileID: UUID(), store: nil
         )
 
         #expect(outcome == .notSaved(.noStore))
