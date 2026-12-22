@@ -355,6 +355,28 @@ struct ImportSQLGateTests {
         #expect(launcher.commands.isEmpty)
     }
 
+    /// The file a run was approved for is the file psql is given.
+    @Test func toolIsNotStartedOnAFileOtherThanTheApprovedOne() async throws {
+        let script = try ExternalToolFixture.temporaryScript("SELECT 1;\n")
+        let other = try ExternalToolFixture.temporaryScript("DROP TABLE t;\n")
+        defer {
+            try? FileManager.default.removeItem(at: script)
+            try? FileManager.default.removeItem(at: other)
+        }
+        let session = ExternalToolFixture.session(driver: .postgres, isProduction: true)
+        let launcher = RecordingToolLauncher()
+        let plan = ExternalToolPlan(executable: .psql, executableURL: ExternalToolFixture.psql, fileURL: script)
+
+        await #expect(throws: ExternalToolError.fileDiffers(approved: script.lastPathComponent)) {
+            _ = try await ImportSQLSheet.runApprovedClient(
+                plan, on: session, presenter: RecordingToolPrompter(.approved(typed: "shop")), launcher: launcher
+            ) { _ in
+                try session.cliInvocation(for: .psql, fileURL: other, mysqlClient: nil, inheritedEnvironment: [:])
+            }
+        }
+        #expect(launcher.commands.isEmpty)
+    }
+
     /// mysql has no option for a single transaction. The import is refused
     /// before the question, not after the name is typed.
     @Test func unsupportedOptionIsRefusedBeforeAsking() async throws {
@@ -401,6 +423,104 @@ struct ImportSQLGateTests {
         #expect(SQLCLIImporter.buildArguments(
             for: .sqlite3, fileURL: script, host: nil, port: nil, database: "/data/app.db", user: nil
         ) == ["-bail", "/data/app.db"])
+    }
+
+    // MARK: The app's own launcher
+
+    /// The launcher that runs a process, with the system's sqlite3: the
+    /// script reaches the client on its standard input, and a statement
+    /// that fails comes back as the import's error. A SQLite profile has no
+    /// database name, so the connection's name is the one typed.
+    @Test func sqlite3ImportRunsThroughTheProcessLauncher() async throws {
+        let sqlite3 = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        try #require(FileManager.default.isExecutableFile(atPath: sqlite3.path))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("berrydb-sqlite3-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = directory.appendingPathComponent("shop.db")
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: true,
+            config: .sqlite(path: database.path, name: "Shop file"),
+            connection: RecordedConnection(matching: .contains), capabilities: Capabilities(transactions: true),
+            dialect: TestSQLDialect(), driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+        let script = directory.appendingPathComponent("rows.sql")
+        try "CREATE TABLE t(a);\nINSERT INTO t VALUES (1);\nINSERT INTO t VALUES (2);\n".write(to: script, atomically: true, encoding: .utf8)
+        let typed = RecordingToolPrompter(.approved(typed: "Shop file"))
+
+        try await ImportSQLSheet.runCLIImport(
+            fileURL: script, into: session, executable: .sqlite3, exeURL: sqlite3,
+            options: ImportSQLOptions(stopOnError: true), presenter: typed
+        )
+
+        #expect(typed.prompts.map(\.level) == [
+            .typedConfirm(objectName: "Shop file", reason: .externalToolOnProduction(tool: "sqlite3", destructive: false)),
+        ])
+        let count = try await ProcessToolLauncher().run(ExternalToolCommand(
+            executableURL: sqlite3, arguments: [database.path, "SELECT count(*), sum(a) FROM t;"],
+            environment: [:], standardInput: nil, capturesStandardOutput: true
+        ))
+        #expect(String(decoding: count.standardOutput, as: UTF8.self) == "2|3\n")
+
+        let failing = directory.appendingPathComponent("failing.sql")
+        try "INSERT INTO t VALUES (3);\nINSERT INTO missing VALUES (1);\nINSERT INTO t VALUES (4);\n"
+            .write(to: failing, atomically: true, encoding: .utf8)
+        do {
+            try await ImportSQLSheet.runCLIImport(
+                fileURL: failing, into: session, executable: .sqlite3, exeURL: sqlite3,
+                options: ImportSQLOptions(stopOnError: true), presenter: typed
+            )
+            Issue.record("a script with a failing statement must fail the import")
+        } catch {
+            #expect(error.localizedDescription.contains("no such table: missing"), "\(error.localizedDescription)")
+        }
+    }
+
+    // MARK: Translations
+
+    private static let translatedKeys = [
+        "Run %@ on a PRODUCTION connection?",
+        "Run %@ on a PRODUCTION connection? It drops or deletes existing data.",
+        "Run by %@",
+        "Run by %@ with %@",
+        "Found in the file: %@",
+        "No DROP, TRUNCATE or DELETE found in the file.",
+        "No estimate: the file could not be read.",
+        "Estimate from the first %@ of the file: %@",
+        "Estimate from the first %@ of the file: no DROP, TRUNCATE or DELETE found.",
+        "Archive: %lld table(s), %lld with data, %lld index(es)",
+        "--clean will DROP %lld table(s) and the other archived objects before restoring them.",
+        "No estimate: the archive could not be listed.",
+    ]
+
+    private func table(_ language: String) throws -> Bundle {
+        let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+        return try #require(Bundle(path: path))
+    }
+
+    /// Every sentence the dialog adds has an entry in both tables, under
+    /// the key the code builds, and the dialog's lines resolve against the
+    /// Vietnamese one.
+    @Test func dialogTextIsTranslatedForEveryShippedLanguage() async throws {
+        let missing = "\u{0}missing"
+        for key in Self.translatedKeys {
+            #expect(try table("en").localizedString(forKey: key, value: missing, table: nil) == key)
+            let vietnamese = try table("vi").localizedString(forKey: key, value: missing, table: nil)
+            #expect(vietnamese != missing && vietnamese != key, "vi.lproj has no entry for \(key)")
+        }
+
+        let script = try ExternalToolFixture.url("pg_dump-16.16-clean.sql")
+        let prompt = try await productionPrompt(for: script, driver: .postgres)
+        #expect(try WriteEstimateText.lines(for: prompt, bundle: table("vi")) == [
+            "Chạy bằng psql với ON_ERROR_STOP=1",
+            "Tìm thấy trong file: 8 × DROP, 4 × xóa cột hoặc ràng buộc",
+        ])
+        var archive = prompt
+        archive.estimate = .archive(ArchiveEstimate(tables: 3, tablesWithData: 2, indexes: 1, dropsObjectsFirst: true))
+        #expect(try WriteEstimateText.lines(for: archive, bundle: table("vi")).suffix(2) == [
+            "Archive: 3 bảng, 2 bảng có dữ liệu, 1 index",
+            "--clean sẽ DROP 3 bảng và các đối tượng khác trong archive trước khi khôi phục.",
+        ])
     }
 
     // MARK: In-process import

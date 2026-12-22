@@ -137,11 +137,16 @@ public enum ExternalToolError: Error, Equatable, LocalizedError {
     /// The arguments built for the tool carry other flags than the ones the
     /// approval showed.
     case flagsDiffer(approved: [String], built: [String])
+    /// The arguments built for a tool that opens its file itself do not
+    /// name the file the approval showed.
+    case fileDiffers(approved: String)
 
     public var errorDescription: String? {
         switch self {
         case .flagsDiffer(let approved, let built):
             "The tool was not started: it would run with \(built.joined(separator: " ")), and the run was approved with \(approved.joined(separator: " "))."
+        case .fileDiffers(let approved):
+            "The tool was not started: it would not read \(approved), the file the run was approved for."
         }
     }
 }
@@ -235,12 +240,20 @@ public struct ApprovedToolRun: Sendable {
 
     /// Starts the tool with `invocation`, the arguments and environment
     /// built for this session, and returns what it printed once it exits.
+    /// Refused when the arguments name another file or carry other flags
+    /// than the approval showed.
     /// mysql and sqlite3 read the script from standard input; psql and
     /// pg_restore are given its path. Only a psql run that continues past
     /// errors prints a line the caller reads, with its query results sent
     /// to /dev/null; every other run prints results nobody reads.
     public func launch(_ invocation: CLIInvocation) async throws -> ExternalToolOutput {
         let readsFileFromInput = plan.executable == .mysql || plan.executable == .sqlite3
+        // The file is this run's own when it is the standard input. psql
+        // and pg_restore open the path in their arguments, which must be
+        // the approved one.
+        if !readsFileFromInput, !invocation.arguments.contains(plan.fileURL.path(percentEncoded: false)) {
+            throw ExternalToolError.fileDiffers(approved: run.fileName)
+        }
         let command = ExternalToolCommand(
             executableURL: plan.executableURL,
             arguments: invocation.arguments,
