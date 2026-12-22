@@ -43,13 +43,13 @@ struct TransactionScopeTests {
     // MARK: Ending
 
     @Test func commitsWhatTheBodyRan() async throws {
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)])
         let session = session(.postgres, PostgresDialect(), on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
         let outcome = try await runAll(["INSERT 1", "INSERT 2"], on: session, options: .init())
 
-        #expect(connection.statements == ["BEGIN", "INSERT 1", "INSERT 2", "COMMIT"])
+        #expect(connection.statementsWithoutProbe == ["BEGIN", "INSERT 1", "INSERT 2", "COMMIT"])
         #expect(outcome.isAtomic)
         #expect(outcome.succeeded == 2)
         #expect(outcome.kept == 2)
@@ -57,7 +57,7 @@ struct TransactionScopeTests {
     }
 
     @Test func rollsBackWhenTheBodyAsksTo() async throws {
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)])
         let session = session(.postgres, PostgresDialect(), on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
@@ -66,7 +66,7 @@ struct TransactionScopeTests {
             return ("done", .rollback)
         }
 
-        #expect(connection.statements == ["BEGIN", "INSERT 1", "ROLLBACK"])
+        #expect(connection.statementsWithoutProbe == ["BEGIN", "INSERT 1", "ROLLBACK"])
         #expect(outcome.value == "done")
         #expect(outcome.succeeded == 1)
         #expect(outcome.kept == 0)
@@ -74,7 +74,7 @@ struct TransactionScopeTests {
 
     @Test func rollsBackAndRethrowsWhatTheBodyThrows() async throws {
         struct Unreadable: Error {}
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)])
         let session = session(.postgres, PostgresDialect(), on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
@@ -85,7 +85,7 @@ struct TransactionScopeTests {
             }
         }
 
-        #expect(connection.statements == ["BEGIN", "INSERT 1", "ROLLBACK"])
+        #expect(connection.statementsWithoutProbe == ["BEGIN", "INSERT 1", "ROLLBACK"])
     }
 
     /// A refused COMMIT can leave the transaction open, as SQLite's does when
@@ -106,8 +106,10 @@ struct TransactionScopeTests {
     /// answer COMMIT with a silent rollback, and MySQL would save the rest.
     @Test(arguments: [DriverID.postgres, .mysql])
     func commitAfterAFailureIsReportedAsARollback(driver: DriverID) async throws {
-        let connection = RecordedConnection(matching: .contains, replies: [.fails("INSERT 2", with: Self.refused)])
         let dialect: any SQLDialect = driver == .mysql ? MySQLDialect() : PostgresDialect()
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .noTransactionIsOpen(dialect.transactions), .fails("INSERT 2", with: Self.refused),
+        ])
         let session = session(driver, dialect, on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
@@ -122,7 +124,7 @@ struct TransactionScopeTests {
         }
 
         let begin = try #require(dialect.transactions.begin)
-        #expect(connection.statements == [begin, "INSERT 1", "INSERT 2", "ROLLBACK"])
+        #expect(connection.statementsWithoutProbe == [begin, "INSERT 1", "INSERT 2", "ROLLBACK"])
     }
 
     /// The caller is cancelled while a statement runs. The ROLLBACK is sent
@@ -130,7 +132,7 @@ struct TransactionScopeTests {
     /// it, so the transaction is not left open on the connection.
     @Test func rollsBackWhenCallerIsCancelled() async throws {
         let (started, startedContinuation) = AsyncStream<Void>.makeStream()
-        let connection = RecordedConnection(matching: .contains, hold: { sql in
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)], hold: { sql in
             guard sql == "INSERT 1" else { return }
             startedContinuation.yield()
             // Returns as soon as the statement's task is cancelled.
@@ -151,14 +153,14 @@ struct TransactionScopeTests {
         run.cancel()
 
         await #expect(throws: CancellationError.self) { try await run.value }
-        #expect(connection.statements == ["BEGIN", "INSERT 1", "ROLLBACK"])
+        #expect(connection.statementsWithoutProbe == ["BEGIN", "INSERT 1", "ROLLBACK"])
         #expect(!SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
     }
 
     /// A stream read by a cancelled task ends as if it were complete, so the
     /// body returns `.commit` for half of the script.
     @Test func doesNotCommitForACancelledCaller() async throws {
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)])
         let session = session(.postgres, PostgresDialect(), on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
@@ -171,7 +173,7 @@ struct TransactionScopeTests {
         }
 
         await #expect(throws: CancellationError.self) { try await run.value }
-        #expect(connection.statements == ["BEGIN", "INSERT 1", "ROLLBACK"])
+        #expect(connection.statementsWithoutProbe == ["BEGIN", "INSERT 1", "ROLLBACK"])
     }
 
     // MARK: Engines that keep less than a transaction
@@ -179,7 +181,7 @@ struct TransactionScopeTests {
     /// MySQL commits each schema change, so a transaction around them would
     /// promise a rollback that undoes nothing.
     @Test func implicitCommitDDLRunsWithoutBegin() async throws {
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.mysql)])
         let session = session(.mysql, MySQLDialect(), on: connection)
 
         let count = try await TransactionScope.run(
@@ -187,29 +189,31 @@ struct TransactionScopeTests {
         )
 
         #expect(count == 2)
-        #expect(connection.statements == ["ALTER TABLE t ADD a INT", "ALTER TABLE t ADD b INT"])
+        #expect(connection.statementsWithoutProbe == ["ALTER TABLE t ADD a INT", "ALTER TABLE t ADD b INT"])
     }
 
     @Test func transactionalDDLRunsInsideATransaction() async throws {
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.transactSQL)])
         let session = session(.sqlserver, SQLServerDialect(), on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
         try await TransactionScope.run(["ALTER TABLE t ADD a INT"], on: session, changesSchema: true)
 
-        #expect(connection.statements == ["BEGIN TRANSACTION", "ALTER TABLE t ADD a INT", "COMMIT TRANSACTION"])
+        #expect(connection.statementsWithoutProbe == ["BEGIN TRANSACTION", "ALTER TABLE t ADD a INT", "COMMIT TRANSACTION"])
     }
 
     @Test func partialApplyReportsAppliedStatements() async throws {
         let statements = ["CREATE USER 'u' IDENTIFIED BY 'Berry-1'", "GRANT SELECT ON a TO 'u'", "GRANT SELECT ON b TO 'u'"]
-        let connection = RecordedConnection(matching: .contains, replies: [.fails("ON b", with: Self.refused)])
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .noTransactionIsOpen(.mysql), .fails("ON b", with: Self.refused),
+        ])
         let session = session(.mysql, MySQLDialect(), on: connection)
 
         let error = try await #require(throws: PartialApplyError.self) {
             try await TransactionScope.run(statements, on: session, changesSchema: true)
         }
 
-        #expect(connection.statements == statements)
+        #expect(connection.statementsWithoutProbe == statements)
         #expect(error.applied.count == 2)
         #expect(error.total == 3)
         #expect(error.failedAt.index == 2)
@@ -222,13 +226,15 @@ struct TransactionScopeTests {
 
     /// Nothing was applied, so the server's own error says it all.
     @Test func aFailedFirstStatementIsThrownAsItCame() async throws {
-        let connection = RecordedConnection(matching: .contains, replies: [.fails("ALTER", with: Self.refused)])
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .noTransactionIsOpen(.mysql), .fails("ALTER", with: Self.refused),
+        ])
         let session = session(.mysql, MySQLDialect(), on: connection)
 
         await #expect(throws: DriverError.self) {
             try await TransactionScope.run(["ALTER TABLE t ADD a INT", "SELECT 1"], on: session, changesSchema: true)
         }
-        #expect(connection.statements == ["ALTER TABLE t ADD a INT"])
+        #expect(connection.statementsWithoutProbe == ["ALTER TABLE t ADD a INT"])
     }
 
     /// Either half missing leaves the statements on their own: a driver that
@@ -251,7 +257,9 @@ struct TransactionScopeTests {
     // MARK: Continuing past failures
 
     @Test func continueOnErrorUsesSavepointPerStatement() async throws {
-        let connection = RecordedConnection(matching: .contains, replies: [.fails("INSERT 1", with: Self.refused)])
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .noTransactionIsOpen(.postgres), .fails("INSERT 1", with: Self.refused),
+        ])
         let session = session(.postgres, PostgresDialect(), on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
@@ -259,7 +267,7 @@ struct TransactionScopeTests {
 
         // A rollback to a savepoint keeps it, so the failed statement's is
         // released too.
-        #expect(connection.statements == [
+        #expect(connection.statementsWithoutProbe == [
             "BEGIN",
             "SAVEPOINT berrydb_stmt", "INSERT 1", "ROLLBACK TO SAVEPOINT berrydb_stmt", "RELEASE SAVEPOINT berrydb_stmt",
             "SAVEPOINT berrydb_stmt", "INSERT 2", "RELEASE SAVEPOINT berrydb_stmt",
@@ -277,7 +285,9 @@ struct TransactionScopeTests {
         let dialects: [DriverID: any SQLDialect] = [
             .postgres: PostgresDialect(), .mysql: MySQLDialect(), .sqlite: SQLiteDialect(),
         ]
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .noTransactionIsOpen(try #require(dialects[driver]).transactions),
+        ])
         let session = session(driver, try #require(dialects[driver]), on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
@@ -285,12 +295,14 @@ struct TransactionScopeTests {
             ["INSERT 1", "INSERT 2", "INSERT 3"], on: session, options: .init(continueOnError: true)
         )
 
-        #expect(connection.statements.filter { $0 == "SAVEPOINT berrydb_stmt" }.count == 3)
-        #expect(connection.statements.filter { $0 == "RELEASE SAVEPOINT berrydb_stmt" }.count == 3)
+        #expect(connection.statementsWithoutProbe.filter { $0 == "SAVEPOINT berrydb_stmt" }.count == 3)
+        #expect(connection.statementsWithoutProbe.filter { $0 == "RELEASE SAVEPOINT berrydb_stmt" }.count == 3)
     }
 
     @Test func continueOnErrorReportsEveryFailureAndRollsBack() async throws {
-        let connection = RecordedConnection(matching: .contains, replies: [.fails("BAD", with: Self.refused)])
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .noTransactionIsOpen(.postgres), .fails("BAD", with: Self.refused),
+        ])
         let session = session(.postgres, PostgresDialect(), on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
         let statements = ["INSERT 1", "BAD 2", "INSERT 3", "BAD 4", "INSERT 5"]
@@ -309,8 +321,8 @@ struct TransactionScopeTests {
         #expect(outcome.failures.map(\.index) == [1, 3])
         #expect(outcome.succeeded == 3)
         #expect(outcome.kept == 0)
-        #expect(connection.statements.last == "ROLLBACK")
-        #expect(!connection.statements.contains("COMMIT"))
+        #expect(connection.statementsWithoutProbe.last == "ROLLBACK")
+        #expect(!connection.statementsWithoutProbe.contains("COMMIT"))
     }
 
     /// A script can hold millions of statements that all fail.
@@ -329,7 +341,7 @@ struct TransactionScopeTests {
     }
 
     @Test func sqlServerReusesOneSavepointName() async throws {
-        let connection = RecordedConnection(matching: .contains, replies: [
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.transactSQL), 
             .fails("INSERT 2", with: Self.refused),
             .rows("XACT_STATE", columns: ["state"], rows: [[.int(1)]]),
         ])
@@ -340,7 +352,7 @@ struct TransactionScopeTests {
             ["INSERT 1", "INSERT 2", "INSERT 3"], on: session, options: .init(continueOnError: true)
         )
 
-        #expect(connection.statements == [
+        #expect(connection.statementsWithoutProbe == [
             "BEGIN TRANSACTION",
             "SAVE TRANSACTION berrydb_stmt", "INSERT 1",
             "SAVE TRANSACTION berrydb_stmt", "INSERT 2", "SELECT XACT_STATE()", "ROLLBACK TRANSACTION berrydb_stmt",
@@ -356,7 +368,7 @@ struct TransactionScopeTests {
     /// the script outside any transaction.
     @Test(arguments: [Int64(-1), 0])
     func stopsWhenSQLServerLostTheTransaction(state: Int64) async throws {
-        let connection = RecordedConnection(matching: .contains, replies: [
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.transactSQL), 
             .fails("INSERT 2", with: Self.refused),
             .rows("XACT_STATE", columns: ["state"], rows: [[.int(state)]]),
         ])
@@ -369,17 +381,17 @@ struct TransactionScopeTests {
             )
         }
 
-        #expect(!connection.statements.contains("INSERT 3"))
-        #expect(!connection.statements.contains("ROLLBACK TRANSACTION berrydb_stmt"))
+        #expect(!connection.statementsWithoutProbe.contains("INSERT 3"))
+        #expect(!connection.statementsWithoutProbe.contains("ROLLBACK TRANSACTION berrydb_stmt"))
         // SQL Server refuses ROLLBACK when no transaction is open.
-        #expect(connection.statements.contains("ROLLBACK TRANSACTION") == (state == -1))
+        #expect(connection.statementsWithoutProbe.contains("ROLLBACK TRANSACTION") == (state == -1))
         #expect(!SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
     }
 
     /// A MySQL deadlock rolls the whole transaction back, which the missing
     /// savepoint shows.
     @Test func stopsWhenAnErrorEndedTheTransaction() async throws {
-        let connection = RecordedConnection(matching: .contains, replies: [
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.mysql), 
             .fails("UPDATE", with: DriverError.queryFailed(message: "Deadlock found", code: nil)),
             .fails("ROLLBACK TO", with: Self.noSavepoint),
         ])
@@ -393,14 +405,14 @@ struct TransactionScopeTests {
         }
 
         #expect(error.localizedDescription.contains("Deadlock found"))
-        #expect(!connection.statements.contains("INSERT 3"))
-        #expect(connection.statements.last == "ROLLBACK")
+        #expect(!connection.statementsWithoutProbe.contains("INSERT 3"))
+        #expect(connection.statementsWithoutProbe.last == "ROLLBACK")
     }
 
     /// The next statement could run on a new connection, outside any
     /// transaction.
     @Test func stopsWhenTheConnectionIsLost() async throws {
-        let connection = RecordedConnection(matching: .contains, replies: [
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres), 
             .fails("INSERT 2", with: DriverError.connectionLost("closed")),
         ])
         let session = session(.postgres, PostgresDialect(), on: connection)
@@ -412,7 +424,7 @@ struct TransactionScopeTests {
             )
         }
 
-        #expect(!connection.statements.contains("INSERT 3"))
+        #expect(!connection.statementsWithoutProbe.contains("INSERT 3"))
     }
 
     // MARK: Implicit commits in a script
@@ -420,7 +432,7 @@ struct TransactionScopeTests {
     /// The CREATE commits what ran before it, so nothing after it is undone
     /// by a rollback and no savepoint exists any more.
     @Test func mysqlDDLDuringContinueOnErrorMarksNonAtomic() async throws {
-        let connection = RecordedConnection(matching: .contains, replies: [
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.mysql), 
             .fails("RELEASE SAVEPOINT", with: Self.noSavepoint), .fails("BAD", with: Self.refused),
         ])
         let session = session(.mysql, MySQLDialect(), on: connection)
@@ -435,7 +447,7 @@ struct TransactionScopeTests {
             return (0, .rollback)
         }
 
-        #expect(connection.statements == [
+        #expect(connection.statementsWithoutProbe == [
             "START TRANSACTION", "SAVEPOINT berrydb_stmt", "CREATE TABLE t (id INT)", "RELEASE SAVEPOINT berrydb_stmt",
             "INSERT INTO t VALUES (1)", "BAD",
         ])
@@ -449,7 +461,7 @@ struct TransactionScopeTests {
     /// committed in a transaction it opened itself, so a run that succeeded
     /// still ends in COMMIT.
     @Test func commitsWhatRanAfterAnImplicitCommit() async throws {
-        let connection = RecordedConnection(matching: .contains, replies: [
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.mysql), 
             .fails("RELEASE SAVEPOINT", with: Self.noSavepoint),
         ])
         let session = session(.mysql, MySQLDialect(), on: connection)
@@ -459,7 +471,7 @@ struct TransactionScopeTests {
             ["CREATE TABLE t (id INT)", "INSERT INTO t VALUES (1)"], on: session, options: .init()
         )
 
-        #expect(connection.statements == [
+        #expect(connection.statementsWithoutProbe == [
             "START TRANSACTION", "SAVEPOINT berrydb_stmt", "CREATE TABLE t (id INT)", "RELEASE SAVEPOINT berrydb_stmt",
             "INSERT INTO t VALUES (1)", "COMMIT",
         ])
@@ -471,13 +483,13 @@ struct TransactionScopeTests {
     /// Without `continueOnError` only a statement that may commit is probed.
     /// A CALL whose procedure commits nothing keeps the transaction.
     @Test func probesOnlyStatementsThatMayCommit() async throws {
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.mysql)])
         let session = session(.mysql, MySQLDialect(), on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
         let outcome = try await runAll(["INSERT 1", "CALL p()"], on: session, options: .init())
 
-        #expect(connection.statements == [
+        #expect(connection.statementsWithoutProbe == [
             "START TRANSACTION", "INSERT 1", "SAVEPOINT berrydb_stmt", "CALL p()", "RELEASE SAVEPOINT berrydb_stmt", "COMMIT",
         ])
         #expect(outcome.isAtomic)
@@ -487,7 +499,7 @@ struct TransactionScopeTests {
     /// refused before that keeps the transaction. The savepoint tells which.
     @Test(arguments: [true, false])
     func aFailedDDLStatementMayHaveCommitted(committed: Bool) async throws {
-        var replies = [RecordedConnection.Reply.fails("DROP TABLE", with: Self.refused)]
+        var replies = [RecordedConnection.Reply.noTransactionIsOpen(.mysql), .fails("DROP TABLE", with: Self.refused)]
         if committed { replies.append(.fails("ROLLBACK TO", with: Self.noSavepoint)) }
         let connection = RecordedConnection(matching: .contains, replies: replies)
         let session = session(.mysql, MySQLDialect(), on: connection)
@@ -506,13 +518,13 @@ struct TransactionScopeTests {
         #expect(outcome.value)
         #expect(outcome.isAtomic == !committed)
         #expect(outcome.kept == (committed ? 1 : 0))
-        #expect((connection.statements.last == "ROLLBACK") == !committed)
+        #expect((connection.statementsWithoutProbe.last == "ROLLBACK") == !committed)
     }
 
     /// Dumps turn autocommit off and commit at the end. Once a statement has
     /// committed the transaction there is none left to protect from them.
     @Test func transactionControlPassesOnceTheTransactionIsGone() async throws {
-        let connection = RecordedConnection(matching: .contains, replies: [
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.mysql), 
             .fails("RELEASE SAVEPOINT", with: Self.noSavepoint),
         ])
         let session = session(.mysql, MySQLDialect(), on: connection)
@@ -523,7 +535,7 @@ struct TransactionScopeTests {
         )
 
         // The script's own COMMIT, then the one that ends the run.
-        #expect(connection.statements.suffix(4) == ["SET autocommit=0", "INSERT 1", "COMMIT", "COMMIT"])
+        #expect(connection.statementsWithoutProbe.suffix(4) == ["SET autocommit=0", "INSERT 1", "COMMIT", "COMMIT"])
         #expect(outcome.failureCount == 0)
         #expect(!outcome.isAtomic)
     }
@@ -532,7 +544,7 @@ struct TransactionScopeTests {
 
     @Test(arguments: ["BEGIN", "START TRANSACTION", "COMMIT", "ROLLBACK", "SAVEPOINT a", "END"])
     func refusesTransactionControlInsideScope(statement: String) async throws {
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)])
         let session = session(.postgres, PostgresDialect(), on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
@@ -541,27 +553,27 @@ struct TransactionScopeTests {
         }
 
         #expect(error.line == 2)
-        #expect(connection.statements == ["BEGIN", "INSERT 1", "ROLLBACK"])
+        #expect(connection.statementsWithoutProbe == ["BEGIN", "INSERT 1", "ROLLBACK"])
     }
 
     /// With `continueOnError` the refusal is one of the failures reported.
     @Test func aRefusedStatementCountsAsAFailure() async throws {
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)])
         let session = session(.postgres, PostgresDialect(), on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
         let outcome = try await runAll(["COMMIT", "INSERT 2"], on: session, options: .init(continueOnError: true))
 
         #expect(outcome.failures.map(\.line) == [1])
-        #expect(connection.statements.filter { $0 == "COMMIT" }.count == 1)
-        #expect(connection.statements.last == "COMMIT")
+        #expect(connection.statementsWithoutProbe.filter { $0 == "COMMIT" }.count == 1)
+        #expect(connection.statementsWithoutProbe.last == "COMMIT")
     }
 
     /// T-SQL needs no separator between statements, so the COMMIT is not
     /// where the text starts. A procedure's body does not run when it is
     /// created.
     @Test func findsTransactionControlAfterAnotherTransactSQLStatement() async throws {
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.transactSQL)])
         let session = session(.sqlserver, SQLServerDialect(), on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
         let procedure = "CREATE PROCEDURE p AS BEGIN TRANSACTION INSERT INTO t VALUES (1) COMMIT"
@@ -571,7 +583,7 @@ struct TransactionScopeTests {
         }
         _ = try await runAll([procedure], on: session, options: .init())
 
-        #expect(connection.statements == [
+        #expect(connection.statementsWithoutProbe == [
             "BEGIN TRANSACTION", "SELECT XACT_STATE()", "ROLLBACK TRANSACTION",
             "BEGIN TRANSACTION", procedure, "COMMIT TRANSACTION",
         ])
@@ -579,7 +591,7 @@ struct TransactionScopeTests {
 
     /// A script imported without a transaction may hold its own.
     @Test func sendsTransactionControlWhenItOpensNone() async throws {
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)])
         let session = session(.postgres, PostgresDialect(), on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
@@ -587,7 +599,7 @@ struct TransactionScopeTests {
             ["BEGIN", "INSERT 1", "COMMIT"], on: session, options: .init(opensTransaction: false)
         )
 
-        #expect(connection.statements == ["BEGIN", "INSERT 1", "COMMIT"])
+        #expect(connection.statementsWithoutProbe == ["BEGIN", "INSERT 1", "COMMIT"])
         #expect(!outcome.isAtomic)
     }
 
@@ -597,7 +609,7 @@ struct TransactionScopeTests {
     /// must never be saved.
     @Test func pinpointAlwaysRollsBack() async throws {
         // Only the three-row batch fails, so every replayed row succeeds.
-        let connection = RecordedConnection(matching: .contains, replies: [
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.transactSQL), 
             .fails("('1'),\n  ('2')", with: Self.refused),
         ])
         let session = session(.sqlserver, SQLServerDialect(), on: connection)
@@ -610,7 +622,7 @@ struct TransactionScopeTests {
 
         #expect(result.insertedRows == 0)
         #expect(result.failure?.line == 2)
-        let statements = connection.statements
+        let statements = connection.statementsWithoutProbe
         #expect(statements.filter { $0 == "BEGIN TRANSACTION" }.count == 2)
         #expect(statements.filter { $0 == "ROLLBACK TRANSACTION" }.count == 2)
         #expect(!statements.contains("COMMIT TRANSACTION"))
@@ -641,5 +653,348 @@ struct TransactionScopeTests {
 
         #expect(outcome.value == 3)
         #expect(connection.statements == ["BEGIN", "INSERT 0", "INSERT 1", "INSERT 2", "COMMIT"])
+    }
+
+    // MARK: Inside a transaction that is already open
+
+    /// A session whose transaction `TransactionController` opened, on a
+    /// connection that reports no transaction state unless a test sets one.
+    @MainActor
+    private func sessionInManualTransaction(
+        _ driver: DriverID, _ dialect: any SQLDialect, on connection: RecordedConnection
+    ) async -> Session {
+        let session = session(driver, dialect, on: connection)
+        #expect(await TransactionController(session: session).begin(session: session))
+        return session
+    }
+
+    /// The connection of SQL Server and libSQL reports the state, so the
+    /// scope asks nothing else.
+    @Test(arguments: [true, false])
+    func usesSavepointWhenServerReportsOpenTransaction(succeeds: Bool) async throws {
+        let connection = RecordedConnection(
+            matching: .contains, replies: succeeds ? [] : [.fails("INSERT 2", with: Self.refused)]
+        )
+        let session = session(.libsql, SQLiteDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        await connection.reportServerTransactionState(.open)
+
+        do {
+            try await TransactionScope.run(["INSERT 1", "INSERT 2"], on: session)
+            #expect(succeeds)
+        } catch {
+            #expect(!succeeds)
+            #expect(error.localizedDescription == Self.refused.localizedDescription)
+        }
+
+        let undo = succeeds ? [] : ["ROLLBACK TO SAVEPOINT berrydb_apply_1"]
+        #expect(connection.statements
+            == ["SAVEPOINT berrydb_apply_1", "INSERT 1", "INSERT 2"] + undo + ["RELEASE SAVEPOINT berrydb_apply_1"])
+        #expect(SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+    }
+
+    /// PostgreSQL's connection reports nothing. It accepts the savepoint only
+    /// inside a transaction, so the savepoint is also the question.
+    @Test func postgresJoinsTheTransactionItsSavepointFinds() async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = session(.postgres, PostgresDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        try await TransactionScope.run(["CREATE TABLE t (id INT)"], on: session, changesSchema: true)
+
+        #expect(connection.statements == [
+            "SAVEPOINT berrydb_apply_1", "CREATE TABLE t (id INT)", "RELEASE SAVEPOINT berrydb_apply_1",
+        ])
+        // The statements sent so far did not tell the app about it.
+        #expect(SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+    }
+
+    @Test func postgresFallsBackToBeginWhenSavepointRefused() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)])
+        let session = session(.postgres, PostgresDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        try await TransactionScope.run(["INSERT 1"], on: session)
+
+        #expect(connection.statements == ["SAVEPOINT berrydb_apply_1", "BEGIN", "INSERT 1", "COMMIT"])
+    }
+
+    /// A transaction that already failed refuses the savepoint as well, and
+    /// then the BEGIN. The user still has it to roll back.
+    @Test func aFailedPostgresTransactionRunsNothing() async throws {
+        let aborted = DriverError.queryFailed(message: "current transaction is aborted", code: nil)
+        let connection = RecordedConnection(replies: [
+            .completes("BEGIN READ WRITE"), .fails("SAVEPOINT berrydb_apply_1", with: aborted),
+            .fails("BEGIN", with: aborted),
+        ])
+        let session = session(.postgres, PostgresDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        for try await _ in QueryService.execute("BEGIN READ WRITE", on: session, recordHistory: false) {}
+
+        let error = try await #require(throws: DriverError.self) {
+            try await TransactionScope.run(["INSERT 1"], on: session)
+        }
+
+        #expect(error.localizedDescription == aborted.localizedDescription)
+        #expect(!connection.statements.contains("INSERT 1"))
+        #expect(SessionStateTracker.shared.openTransactionOrigin(for: session.id) == .statement)
+    }
+
+    /// The first change would commit the user's work, whoever opened the
+    /// transaction. Nothing is sent but the question.
+    @Test func refusesImplicitCommitDDLInsideOpenTransaction() async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = await sessionInManualTransaction(.mysql, MySQLDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        await #expect(throws: OpenTransactionRefusal.schemaChange) {
+            try await TransactionScope.run(["ALTER TABLE t ADD a INT"], on: session, changesSchema: true)
+        }
+
+        #expect(connection.statementsWithoutProbe == ["START TRANSACTION", "SELECT @@autocommit"])
+        #expect(SessionStateTracker.shared.openTransactionOrigin(for: session.id) == .manual)
+    }
+
+    /// A script's schema change and a CALL, whose procedure may commit, are
+    /// refused one by one, and the rest of the script is undone.
+    @Test(arguments: ["CREATE TABLE u (id INT)", "CALL p()"])
+    func refusesAStatementThatMayCommitTheOpenTransaction(statement: String) async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = await sessionInManualTransaction(.mysql, MySQLDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        await #expect(throws: OpenTransactionRefusal.statementMayCommit(line: 2)) {
+            try await self.runAll(["INSERT 1", statement], on: session, options: .init())
+        }
+
+        #expect(!connection.statements.contains(statement))
+        #expect(connection.statements.suffix(2) == [
+            "ROLLBACK TO SAVEPOINT berrydb_apply_1", "RELEASE SAVEPOINT berrydb_apply_1",
+        ])
+    }
+
+    /// The transaction was opened by a statement, which on MySQL is all the
+    /// app knows about it.
+    @Test func mysqlRefusesWhenTrackerOpenButControllerInactive() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .rows("@@autocommit", columns: ["@@autocommit"], rows: [[.int(1)]]),
+        ])
+        let session = session(.mysql, MySQLDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        for try await _ in QueryService.execute("START TRANSACTION", on: session, recordHistory: false) {}
+
+        await #expect(throws: OpenTransactionRefusal.openedElsewhere) {
+            try await TransactionScope.run(["INSERT 1"], on: session)
+        }
+
+        #expect(!connection.statements.contains("INSERT 1"))
+        #expect(!connection.statements.contains("COMMIT"))
+        #expect(SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+    }
+
+    @Test func mysqlJoinsTheManualTransaction() async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = await sessionInManualTransaction(.mysql, MySQLDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        try await TransactionScope.run(["INSERT 1"], on: session)
+
+        #expect(connection.statements == [
+            "START TRANSACTION", "SAVEPOINT berrydb_apply_1", "RELEASE SAVEPOINT berrydb_apply_1",
+            "SAVEPOINT berrydb_apply_1", "INSERT 1", "RELEASE SAVEPOINT berrydb_apply_1",
+        ])
+    }
+
+    /// A schema change typed in the editor committed the manual transaction,
+    /// and no keyword said so. A savepoint alone would undo nothing then.
+    @Test func mysqlOpensATransactionWhenTheManualOneIsGone() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.mysql)])
+        let session = await sessionInManualTransaction(.mysql, MySQLDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        try await TransactionScope.run(["INSERT 1"], on: session)
+
+        #expect(connection.statementsWithoutProbe == ["START TRANSACTION", "START TRANSACTION", "INSERT 1", "COMMIT"])
+        #expect(!SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+    }
+
+    /// With autocommit off every statement waits for a COMMIT, so the edits
+    /// do too. A schema change stays refused, and committing first would not
+    /// help, since the next transaction is open at once.
+    @Test func mysqlWithAutocommitOffJoinsAndRefusesSchemaChanges() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .rows("@@autocommit", columns: ["@@autocommit"], rows: [[.int(0)]]),
+        ])
+        let session = session(.mysql, MySQLDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        try await TransactionScope.run(["INSERT 1"], on: session)
+        await #expect(throws: OpenTransactionRefusal.schemaChangeWithoutAutocommit) {
+            try await TransactionScope.run(["ALTER TABLE t ADD a INT"], on: session, changesSchema: true)
+        }
+
+        #expect(connection.statementsWithoutProbe == ["SELECT @@autocommit", "INSERT 1", "SELECT @@autocommit"])
+    }
+
+    /// `ROLLBACK TRANSACTION <savepoint>` names no transaction, and reading it
+    /// as the end of one would hide the user's. The connection reports
+    /// nothing here, so this rests on the tracker's own reading.
+    @Test func sqlServerSavepointRollbackKeepsTrackerOpen() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .fails("INSERT 2", with: Self.refused), .rows("XACT_STATE", columns: ["state"], rows: [[.int(1)]]),
+        ])
+        let session = await sessionInManualTransaction(.sqlserver, SQLServerDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        await #expect(throws: DriverError.self) {
+            try await TransactionScope.run(["INSERT 1", "INSERT 2"], on: session)
+        }
+
+        #expect(connection.statements == [
+            "BEGIN TRANSACTION", "SAVE TRANSACTION berrydb_apply_1", "INSERT 1", "INSERT 2", "SELECT XACT_STATE()",
+            "ROLLBACK TRANSACTION berrydb_apply_1",
+        ])
+        #expect(SessionStateTracker.shared.openTransactionOrigin(for: session.id) == .manual)
+    }
+
+    /// The error took the user's transaction with it, which matters more to
+    /// them than the statement that failed. At -1 only a full rollback is
+    /// left, and at 0 the server has done it.
+    @Test(arguments: [Int64(-1), 0])
+    func reportsAnOpenTransactionLostOnSQLServer(state: Int64) async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .fails("INSERT 1", with: Self.refused), .rows("XACT_STATE", columns: ["state"], rows: [[.int(state)]]),
+        ])
+        let session = await sessionInManualTransaction(.sqlserver, SQLServerDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let error = try await #require(throws: OpenTransactionLost.self) {
+            try await TransactionScope.run(["INSERT 1"], on: session)
+        }
+
+        #expect(error.localizedDescription.contains("refused"))
+        #expect(connection.statements.contains("ROLLBACK TRANSACTION") == (state == -1))
+        #expect(!connection.statements.contains("ROLLBACK TRANSACTION berrydb_apply_1"))
+        #expect(!SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+    }
+
+    /// A MySQL deadlock rolls the whole transaction back. The missing
+    /// savepoint shows it, with and without a savepoint per statement.
+    @Test(arguments: [true, false])
+    func reportsAnOpenTransactionLostToADeadlock(continueOnError: Bool) async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .fails("UPDATE", with: DriverError.queryFailed(message: "Deadlock found", code: nil)),
+            .fails("ROLLBACK TO", with: Self.noSavepoint),
+        ])
+        let session = await sessionInManualTransaction(.mysql, MySQLDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let error = try await #require(throws: OpenTransactionLost.self) {
+            try await self.runAll(
+                ["UPDATE t SET a = 1", "INSERT 2"], on: session, options: .init(continueOnError: continueOnError)
+            )
+        }
+
+        #expect(error.localizedDescription.contains("Deadlock found"))
+        #expect(!connection.statements.contains("INSERT 2"))
+        #expect(!SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+    }
+
+    /// A cancelled run undoes its own statements and leaves the rest.
+    @Test func cancellingInsideAnOpenTransactionKeepsIt() async throws {
+        let (started, startedContinuation) = AsyncStream<Void>.makeStream()
+        let connection = RecordedConnection(matching: .contains, hold: { sql in
+            guard sql == "INSERT 1" else { return }
+            startedContinuation.yield()
+            try? await Task.sleep(for: .seconds(600))
+        })
+        let session = session(.postgres, PostgresDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let run = Task { try await TransactionScope.run(["INSERT 1", "INSERT 2"], on: session) }
+        var iterator = started.makeAsyncIterator()
+        await iterator.next()
+        run.cancel()
+
+        await #expect(throws: CancellationError.self) { try await run.value }
+        #expect(connection.statements == [
+            "SAVEPOINT berrydb_apply_1", "INSERT 1", "ROLLBACK TO SAVEPOINT berrydb_apply_1",
+            "RELEASE SAVEPOINT berrydb_apply_1",
+        ])
+        #expect(SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+    }
+
+    /// The replay of a failed batch stays inside the user's transaction too.
+    @Test func csvImportInsideAnOpenTransactionKeepsIt() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.fails("('1')", with: Self.refused)])
+        let session = session(.postgres, PostgresDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let result = try await CSVImporter.import(
+            records: [CSVParser.Record(line: 2, fields: ["1"])],
+            into: TableRef(name: "t"), mapping: [.init(csvIndex: 0, tableColumn: "id")], on: session
+        )
+
+        #expect(result.failure?.line == 2)
+        for ending in ["BEGIN", "COMMIT", "ROLLBACK"] { #expect(!connection.statements.contains(ending)) }
+        #expect(connection.statements.filter { $0.hasPrefix("RELEASE SAVEPOINT berrydb_apply_") }.count == 2)
+    }
+
+    // MARK: One statement that needs no transaction
+
+    private func events(of sql: String, on session: Session) async throws {
+        let (events, run) = TransactionScope.stream(sql, on: session)
+        do {
+            for try await _ in events {}
+        } catch {
+            await run.value
+            throw error
+        }
+        await run.value
+    }
+
+    @Test func aStreamedStatementOpensNoTransaction() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)])
+        let session = session(.postgres, PostgresDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        try await events(of: "EXPLAIN SELECT 1", on: session)
+
+        #expect(connection.statements == ["SAVEPOINT berrydb_apply_1", "EXPLAIN SELECT 1"])
+    }
+
+    /// Grid edits are refused here, but a plan changes nothing and an error
+    /// ends no transaction on MySQL, so it runs as it is.
+    @Test func aStreamedStatementRunsPlainInAMySQLTransactionTheAppDidNotOpen() async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = session(.mysql, MySQLDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        try await events(of: "EXPLAIN SELECT 1", on: session)
+
+        #expect(connection.statements.last == "EXPLAIN SELECT 1")
+    }
+
+    // MARK: Who the transaction belongs to
+
+    /// The toolbar offers Commit and Rollback for the user's transaction. For
+    /// one that an import holds they would end it half way.
+    @MainActor
+    @Test func aScopesOwnTransactionIsNotTheUsers() async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = session(.sqlite, SQLiteDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let controller = TransactionController(session: session)
+
+        _ = try await TransactionScope.run(on: session) { runner in
+            #expect(SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+            #expect(!controller.isActive)
+            try await runner.run("INSERT 1")
+            return (0, .commit)
+        }
+        #expect(!controller.isActive)
+
+        for try await _ in QueryService.execute("BEGIN", on: session, recordHistory: false) {}
+        #expect(controller.isActive)
     }
 }

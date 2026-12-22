@@ -113,15 +113,40 @@ struct WriteFailureMessageTests {
 
     @Test func translatesTheTransactionErrors() throws {
         let bundle = try vietnamese()
-        let errors: [any Error] = [TransactionControlRefused(line: 3), TransactionEndedByServer(cause: refused)]
+        let errors: [any Error] = [
+            TransactionControlRefused(line: 3), TransactionEndedByServer(cause: refused),
+            OpenTransactionLost(cause: refused), OpenTransactionRefusal.openedElsewhere,
+            OpenTransactionRefusal.schemaChange, OpenTransactionRefusal.schemaChangeWithoutAutocommit,
+            OpenTransactionRefusal.statementMayCommit(line: 3),
+            OpenTransactionRefusal.statementMayCommitWithoutAutocommit(line: 3),
+        ]
         for error in errors {
             #expect(writeFailureMessage(error, bundle: bundle) != writeFailureMessage(error))
         }
         #expect(writeFailureMessage(errors[1], bundle: bundle).contains("Duplicate column"))
+        #expect(writeFailureMessage(errors[2], bundle: bundle).contains("Duplicate column"))
+    }
+
+    /// The banner of a designer on MySQL must not promise that a schema
+    /// change waits for the commit.
+    @Test func openTransactionNoteFollowsTheEngine() throws {
+        let bundle = try vietnamese()
+        let joins = openTransactionNote(.postgres, changesSchema: true, bundle: bundle)
+        let refuses = openTransactionNote(.mysql, changesSchema: true, bundle: bundle)
+
+        #expect(openTransactionNote(.mysql, changesSchema: false, bundle: bundle) == joins)
+        #expect(refuses != joins)
+        #expect(joins != openTransactionNote(.postgres, changesSchema: true))
+        #expect(refuses != openTransactionNote(.mysql, changesSchema: true))
     }
 
     @Test func keepsTheServersOwnError() {
         #expect(writeFailureMessage(refused) == refused.localizedDescription)
+    }
+
+    /// Foundation describes a `CancellationError` by its Swift type name.
+    @Test func aCancelledTaskReadsAsACancelledStatement() {
+        #expect(writeFailureMessage(CancellationError()) == DriverError.cancelled.localizedDescription)
     }
 
     @Test func importMessageCountsTheRowsThatStay() throws {

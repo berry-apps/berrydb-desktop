@@ -1,5 +1,6 @@
-import BerryCore
+@testable import BerryCore
 import BerryDriverKit
+import BerryDriverPostgres
 import BerryDriverSQLite
 import BerryDriverTestKit
 import Foundation
@@ -166,6 +167,51 @@ struct EditorDocumentTests {
 /// statements it approved then run without asking again. The test passes
 /// its prompter to the run rather than installing it process-wide, where
 /// suites running at the same time would answer each other's prompts.
+@MainActor
+@Suite("EditorDocument explain")
+struct EditorDocumentExplainTests {
+    /// The plan of the statement at the cursor, asked for inside the user's
+    /// transaction. On PostgreSQL a refused EXPLAIN would otherwise leave
+    /// every later statement of it refused as well.
+    @Test(arguments: [true, false])
+    func explainInsideOpenTransactionUsesSavepoint(succeeds: Bool) async throws {
+        let connection = RecordedConnection(
+            matching: .contains, replies: succeeds ? [.rows("EXPLAIN", columns: ["QUERY PLAN"], rows: [[.text("Result")]])]
+                : [.fails("EXPLAIN")]
+        )
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false,
+            config: ConnectionConfig(driver: .postgres, name: "recorded"),
+            connection: connection, capabilities: Capabilities(transactions: true, explain: true),
+            dialect: PostgresDialect(), driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let controller = TransactionController(session: session)
+        #expect(await controller.begin(session: session))
+        let document = EditorDocument(title: "Plan", text: "SELECT 1")
+
+        document.explain(on: session)
+        while document.isRunning { try await Task.sleep(for: .milliseconds(5)) }
+
+        let explain = session.dialect.explainPrefix(analyze: false) + " SELECT 1"
+        let undo = succeeds ? [] : ["ROLLBACK TO SAVEPOINT berrydb_apply_1"]
+        #expect(connection.statements
+            == ["BEGIN", "SAVEPOINT berrydb_apply_1", explain] + undo + ["RELEASE SAVEPOINT berrydb_apply_1"])
+        let buffer = try #require(document.results.first?.buffer)
+        if succeeds {
+            #expect(buffer.state == .complete)
+            #expect(buffer.rows == [[.text("Result")]])
+        } else {
+            guard case .failed(let message) = buffer.state else {
+                Issue.record("The refused plan ended as \(buffer.state)")
+                return
+            }
+            #expect(message.contains("permission denied"))
+        }
+        #expect(controller.isActive)
+    }
+}
+
 @MainActor
 @Suite("EditorDocument write approval")
 struct EditorDocumentWriteApprovalTests {

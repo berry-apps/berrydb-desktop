@@ -195,6 +195,18 @@ struct ProcessListStateTests {
         #expect(model.state == .loaded)
     }
 
+    /// A server lists another session's statement as it was typed. The row,
+    /// its tooltip and the confirmation show it without the password.
+    @Test(arguments: ["active", "idle"])
+    func aListedStatementShowsNoPassword(state: String) {
+        let listed = Self.session(1, state: state, query: "CREATE ROLE app PASSWORD 'hunter2'")
+
+        #expect(ProcessListText.statement(of: listed) == "CREATE ROLE app PASSWORD '\(SQLSecretRedactor.mask)'")
+        let details = ProcessListText.details(of: listed)
+        #expect(details.contains { $0.contains("CREATE ROLE app") })
+        #expect(details.allSatisfy { !$0.contains("hunter2") })
+    }
+
     /// Kill is off for a session a connection of this process holds, and
     /// stays on for one known only by the name it gave the server.
     @Test func ownSessionsAreLabelledAndOnlyThisProcessesAreProtected() {

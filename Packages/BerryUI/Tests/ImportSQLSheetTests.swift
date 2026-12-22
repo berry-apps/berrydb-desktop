@@ -360,7 +360,7 @@ struct ImportSQLSheetTests {
             "Import with %@",
             "Import failed at line %lld: %@",
             "[%lld more lines not shown]",
-            "The transaction was rolled back, so nothing was imported.",
+            "The import was rolled back, so nothing was imported.",
             "A statement in the script committed the transaction, so it could not be rolled back. Statements that stay applied: %lld",
             "MySQL and MariaDB save the import so far at each CREATE, ALTER or DROP, so a rollback cannot undo it.",
             "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client.",

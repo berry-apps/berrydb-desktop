@@ -242,6 +242,7 @@ public struct WorkspaceView: View {
             if let session = viewModel.session {
                 ImportSQLSheet(
                     session: session,
+                    transaction: viewModel.transaction,
                     initialFileURL: importSQLInitialURL,
                     onDismiss: {
                         showImportSQLSheet = false
@@ -1782,29 +1783,19 @@ public struct WorkspaceView: View {
                     let sql = session.dialect.truncateSQL(TableRef(database: object.database, name: object.name))
                     viewModel.runDestructiveStatements([sql])
                 }
-                Button(L("Drop Table…"), role: .destructive) {
-                    viewModel.runDestructiveStatements(["DROP TABLE IF EXISTS \(object.name);"])
-                }
+                dropButton(L("Drop Table…"), object)
             }
             if object.kind == .view {
-                Button(L("Drop View…"), role: .destructive) {
-                    viewModel.runDestructiveStatements(["DROP VIEW IF EXISTS \(object.name);"])
-                }
+                dropButton(L("Drop View…"), object)
             }
             if object.kind == .function {
-                Button(L("Drop Function…"), role: .destructive) {
-                    viewModel.runDestructiveStatements(["DROP FUNCTION IF EXISTS \(object.name);"])
-                }
+                dropButton(L("Drop Function…"), object)
             }
             if object.kind == .procedure {
-                Button(L("Drop Procedure…"), role: .destructive) {
-                    viewModel.runDestructiveStatements(["DROP PROCEDURE IF EXISTS \(object.name);"])
-                }
+                dropButton(L("Drop Procedure…"), object)
             }
             if object.kind == .trigger {
-                Button(L("Drop Trigger…"), role: .destructive) {
-                    viewModel.runDestructiveStatements(["DROP TRIGGER IF EXISTS \(object.name);"])
-                }
+                dropButton(L("Drop Trigger…"), object)
             }
             if viewModel.selectedObjectIDs.count > 1 {
                 Divider()
@@ -1812,6 +1803,20 @@ public struct WorkspaceView: View {
                     viewModel.dropSelectedObjects()
                 }
             }
+        }
+    }
+
+    /// The drop item of an object's context menu. An object no statement
+    /// names exactly has it disabled, with the reason as the line below: a
+    /// menu line is always visible, where a tooltip needs a pause over an
+    /// item that looks inactive.
+    @ViewBuilder
+    private func dropButton(_ title: String, _ object: SchemaObject) -> some View {
+        let isAvailable = viewModel.canDrop(object)
+        Button(title, role: .destructive) { viewModel.dropObjects([object]) }
+            .disabled(!isAvailable)
+        if !isAvailable {
+            Text(DropPlan.unavailableReason(for: object.kind))
         }
     }
 
@@ -2584,6 +2589,7 @@ public struct WorkspaceView: View {
                 isProduction: viewModel.isProductionSession,
                 onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value) }
             )
+            .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .editor(let document):
             EditorTabView(
                 document: document,
@@ -2617,6 +2623,9 @@ public struct WorkspaceView: View {
                     viewModel.closeTab(id: "alter:\(original.database ?? "").\(original.name)", inGroup: groupID)
                 },
                 editingExisting: original,
+                alterReview: { edited in
+                    viewModel.alterReview(original: original, edited: edited)
+                },
                 alterWarnings: { edited in
                     viewModel.alterWarnings(original: original, edited: edited)
                 },
@@ -2628,6 +2637,7 @@ public struct WorkspaceView: View {
                 driver: viewModel.session?.config.driver ?? .sqlite,
                 availableSchemas: viewModel.availableSchemas
             )
+            .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
         case .collection(let state):
             CollectionTabView(
                 state: state,
@@ -2718,22 +2728,26 @@ public struct WorkspaceView: View {
                 preview: { design in viewModel.designPreview(design) },
                 onApply: { design in await viewModel.applyTableDesign(design) },
                 onClose: close,
+                alterReview: { _ in AlterationReview() },
                 tableNames: viewModel.relationalTableNames,
                 columnsProvider: { await viewModel.columns(ofTableNamed: $0) },
                 driver: viewModel.session?.config.driver ?? .sqlite,
                 availableSchemas: viewModel.availableSchemas
             )
+            .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
         case .importCSV:
             ImportCSVSheet(
                 tables: viewModel.importableTables(),
                 loadColumns: { object in await viewModel.columns(of: object) },
-                onImport: { records, table, mapping, batchSize in
+                onImport: { records, file, table, mapping, batchSize in
                     await viewModel.runImport(
-                        records: records, into: table, mapping: mapping, batchSize: batchSize
+                        records: records, from: CSVImporter.SourceFile(url: file), into: table, mapping: mapping,
+                        batchSize: batchSize
                     )
                 },
                 onClose: close
             )
+            .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .processes:
             ProcessListView(
                 load: { try await viewModel.serverActivity() },
@@ -2747,6 +2761,7 @@ public struct WorkspaceView: View {
                 UserManagementView(
                     buffer: usersBuffer,
                     driver: viewModel.session?.config.driver ?? .sqlite,
+                    grantOptions: viewModel.userGrantOptions,
                     onReload: { viewModel.loadUsers(into: usersBuffer) },
                     onDrop: { username, host in await viewModel.dropUser(username: username, host: host) },
                     designPreview: { design in viewModel.userDesignPreview(design) },
@@ -2754,6 +2769,7 @@ public struct WorkspaceView: View {
                     onCreate: { design in await viewModel.applyUserDesign(design) },
                     onClose: close
                 )
+                .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
             } else if viewModel.dataSourceSession != nil, viewModel.userManagementSupported {
                 DataSourceUserManagementView(
                     onLoad: { try await viewModel.loadDataSourceUsers() },

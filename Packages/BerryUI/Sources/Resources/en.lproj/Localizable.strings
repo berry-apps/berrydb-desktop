@@ -367,7 +367,15 @@
 "Each statement is saved as it runs. If one fails, the ones before it stay applied and cannot be rolled back." = "Each statement is saved as it runs. If one fails, the ones before it stay applied and cannot be rolled back.";
 "The statement opens or ends a transaction, so it cannot run inside the one that wraps the import. Turn off \"%@\" to import this script." = "The statement opens or ends a transaction, so it cannot run inside the one that wraps the import. Turn off \"%@\" to import this script.";
 "The error ended the transaction, so the rest was not run: %@" = "The error ended the transaction, so the rest was not run: %@";
-"The transaction was rolled back, so nothing was imported." = "The transaction was rolled back, so nothing was imported.";
+"A transaction is open. Changes applied here become permanent only when you commit." = "A transaction is open. Changes applied here become permanent only when you commit.";
+"A transaction is open, and this database commits it at each schema change. Commit or roll back before you apply." = "A transaction is open, and this database commits it at each schema change. Commit or roll back before you apply.";
+"A transaction opened in the editor is still open. Commit or roll back first." = "A transaction opened in the editor is still open. Commit or roll back first.";
+"A transaction is open, and this database commits it at each schema change. Commit or roll back first." = "A transaction is open, and this database commits it at each schema change. Commit or roll back first.";
+"Autocommit is off, so a transaction is always open, and this database commits it at each schema change. Commit or roll back, then run SET autocommit = 1." = "Autocommit is off, so a transaction is always open, and this database commits it at each schema change. Commit or roll back, then run SET autocommit = 1.";
+"The statement can commit the transaction that was already open, so it was not run. Commit or roll back first." = "The statement can commit the transaction that was already open, so it was not run. Commit or roll back first.";
+"The statement can commit the transaction that is always open while autocommit is off, so it was not run. Commit or roll back, then run SET autocommit = 1." = "The statement can commit the transaction that is always open while autocommit is off, so it was not run. Commit or roll back, then run SET autocommit = 1.";
+"The error also ended the transaction that was open, so everything done in it was undone: %@" = "The error also ended the transaction that was open, so everything done in it was undone: %@";
+"The import was rolled back, so nothing was imported." = "The import was rolled back, so nothing was imported.";
 "A statement in the script committed the transaction, so it could not be rolled back. Statements that stay applied: %lld" = "A statement in the script committed the transaction, so it could not be rolled back. Statements that stay applied: %lld";
 "MySQL and MariaDB save the import so far at each CREATE, ALTER or DROP, so a rollback cannot undo it." = "MySQL and MariaDB save the import so far at each CREATE, ALTER or DROP, so a rollback cannot undo it.";
 "Import failed between lines %lld and %lld: %@" = "Import failed between lines %lld and %lld: %@";
@@ -640,6 +648,27 @@
 "Edit Table…" = "Edit Table…";
 "Edit Table" = "Edit Table";
 "Apply Changes" = "Apply Changes";
+"Delete column \"%@\" and its data" = "Delete column \"%@\" and its data";
+"Undo This Edit" = "Undo This Edit";
+"This database has no statements for changing a table." = "This database has no statements for changing a table.";
+"Renaming a table or moving it to another schema isn't supported here." = "Renaming a table or moving it to another schema isn't supported here.";
+"A column has no name. Fill it in or remove the row." = "A column has no name. Fill it in or remove the row.";
+"An index needs a name and at least one column. Fill them in or remove the row." = "An index needs a name and at least one column. Fill them in or remove the row.";
+"A foreign key needs a column, a referenced table and a referenced column. Fill them in or remove the row." = "A foreign key needs a column, a referenced table and a referenced column. Fill them in or remove the row.";
+"Changing the type of column \"%@\" isn't supported yet." = "Changing the type of column \"%@\" isn't supported yet.";
+"Changing whether column \"%@\" allows NULL isn't supported yet." = "Changing whether column \"%@\" allows NULL isn't supported yet.";
+"Changing the default of column \"%@\" isn't supported yet." = "Changing the default of column \"%@\" isn't supported yet.";
+"Changing the primary key (\"%@\") isn't supported yet." = "Changing the primary key (\"%@\") isn't supported yet.";
+"These take each other's names, which can't be done in one step here: %@. Rename one of them to a free name first." = "These take each other's names, which can't be done in one step here: %@. Rename one of them to a free name first.";
+"This database can't rename index \"%@\". Remove it and add an index with the new name." = "This database can't rename index \"%@\". Remove it and add an index with the new name.";
+"The foreign key on \"%@\" uses column \"%@\", which is being removed." = "The foreign key on \"%@\" uses column \"%@\", which is being removed.";
+"Index \"%@\" uses column \"%@\", which is being removed. Remove or change the index too." = "Index \"%@\" uses column \"%@\", which is being removed. Remove or change the index too.";
+"This database can't add a foreign key to an existing table." = "This database can't add a foreign key to an existing table.";
+"Changing the foreign key on \"%@\" isn't supported yet." = "Changing the foreign key on \"%@\" isn't supported yet.";
+"Removing the foreign key on \"%@\" isn't supported yet." = "Removing the foreign key on \"%@\" isn't supported yet.";
+"A changed index is dropped and built again from the columns and uniqueness shown here. Anything else it has, such as a filter, a sort order or an expression, is lost." = "A changed index is dropped and built again from the columns and uniqueness shown here. Anything else it has, such as a filter, a sort order or an expression, is lost.";
+"This database can't undo these statements together. If one fails, the ones before it stay applied." = "This database can't undo these statements together. If one fails, the ones before it stay applied.";
+"The table \"%@\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it." = "The table \"%@\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it.";
 "Client certificate (optional)" = "Client certificate (optional)";
 "Client key" = "Client key";
 "Toggle Comment" = "Toggle Comment";
@@ -1152,6 +1181,11 @@
 "Archive: %lld table(s), %lld with data, %lld index(es)" = "Archive: %lld table(s), %lld with data, %lld index(es)";
 "--clean will DROP %lld table(s) and the other archived objects before restoring them." = "--clean will DROP %lld table(s) and the other archived objects before restoring them.";
 "No estimate: the archive could not be listed." = "No estimate: the archive could not be listed.";
+"Import rows on a PRODUCTION connection?" = "Import rows on a PRODUCTION connection?";
+"%lld row(s) into table “%@”" = "%lld row(s) into table “%@”";
+"The table is empty." = "The table is empty.";
+"The table already holds rows." = "The table already holds rows.";
+"The table could not be read, so it may already hold rows." = "The table could not be read, so it may already hold rows.";
 "…and %lld more" = "…and %lld more";
 "Show All %lld Statements" = "Show All %lld Statements";
 "Connection “%@”, database “%@”" = "Connection “%@”, database “%@”";
@@ -1172,6 +1206,7 @@
 "Not recognized as a read on a production database" = "Not recognized as a read on a production database";
 "Contains %lld statements for a production database" = "Contains %lld statements for a production database";
 "Runs %@ on a production database" = "Runs %@ on a production database";
+"Imports rows into %@ on a production database" = "Imports rows into %@ on a production database";
 "Diagram took too long to render" = "Diagram took too long to render";
 "The diagram renderer is missing from this copy of the app" = "The diagram renderer is missing from this copy of the app";
 "The diagram renderer stopped: %@" = "The diagram renderer stopped: %@";
@@ -1180,3 +1215,21 @@
 "the diagram has no usable size" = "the diagram has no usable size";
 "Diagram: %@" = "Diagram: %@";
 "Render Again" = "Render Again";
+
+/* Grants of a new database user */
+"Privilege" = "Privilege";
+"Server role" = "Server role";
+"Privileges on a database (optional)" = "Privileges on a database (optional)";
+"Server roles (optional)" = "Server roles (optional)";
+"Add grant" = "Add grant";
+"High privilege: %@. It reaches the whole server, not only one database." = "High privilege: %@. It reaches the whole server, not only one database.";
+"Grant %@ on a PRODUCTION connection? It reaches the whole server, not only one database." = "Grant %@ on a PRODUCTION connection? It reaches the whole server, not only one database.";
+"Grants %@ on a production server" = "Grants %@ on a production server";
+
+/* Drop from the sidebar */
+"Not dropped:" = "Not dropped:";
+"%@ and %lld more" = "%@ and %lld more";
+"Needs the exact argument types, which the sidebar does not have" = "Needs the exact argument types, which the sidebar does not have";
+"Needs the name of the trigger's table, which the sidebar does not have" = "Needs the name of the trigger's table, which the sidebar does not have";
+"Needs the name of the index's table, which the sidebar does not have" = "Needs the name of the index's table, which the sidebar does not have";
+"No statement drops exactly this object on this connection" = "No statement drops exactly this object on this connection";

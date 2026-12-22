@@ -290,3 +290,82 @@ struct QueryServiceAuthorizationTests {
         #expect(connection.statements == ["SELECT 1"])
     }
 }
+
+/// What leaves `QueryService` for history and for a prompt never holds the
+/// password a statement sets, while the connection receives it.
+@Suite("QueryService passwords")
+struct QueryServicePasswordTests {
+    private func session(
+        on connection: RecordedConnection, driver: DriverID = .mysql, isProduction: Bool = false
+    ) -> Session {
+        Session(
+            id: UUID(), profileID: UUID(), isProduction: isProduction,
+            config: ConnectionConfig(driver: driver, name: "recorded", database: "appdb"),
+            connection: connection,
+            capabilities: Capabilities(), dialect: TestSQLDialect(),
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: true
+        )
+    }
+
+    private let create = "CREATE USER `app`@`%` IDENTIFIED BY 'hunter2'"
+
+    @Test func historyReceivesRedactedSQL() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [])
+        let session = session(on: connection)
+        let recorded = try await RecordedHistory.statements(of: session) {
+            for try await _ in QueryService.execute(create, on: session, autoLimit: nil) {}
+        }
+        #expect(recorded.map(\.sql) == ["CREATE USER `app`@`%` IDENTIFIED BY '\(SQLSecretRedactor.mask)'"])
+        #expect(connection.statements.contains(create))
+    }
+
+    @Test func historyErrorMessageIsRedacted() async throws {
+        let failing = "CREATE USER app IDENTIFIED 'hunter2'"
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .fails(failing, with: DriverError.queryFailed(message: "syntax to use near ''hunter2'' at line 1", code: 1064)),
+        ])
+        let session = session(on: connection)
+        let recorded = try await RecordedHistory.statements(of: session) {
+            await #expect(throws: DriverError.self) {
+                for try await _ in QueryService.execute(failing, on: session, autoLimit: nil) {}
+            }
+        }
+        let entry = try #require(recorded.first)
+        #expect(entry.status == .failed)
+        #expect(!entry.sql.contains("hunter2"))
+        let message = try #require(entry.errorMessage)
+        #expect(message.contains("syntax to use near"))
+        #expect(!message.contains("hunter2"))
+    }
+
+    /// A literal behind SQL Server's `N` prefix and one inside a DO block
+    /// are passwords too.
+    @Test func prompterReceivesRedactedSQL() async throws {
+        let statements: [(String, DriverID)] = [
+            (create, .mysql),
+            ("CREATE LOGIN [app] WITH PASSWORD = N'hunter2'", .sqlserver),
+            ("DO $$ BEGIN CREATE ROLE app PASSWORD 'hunter2'; END $$", .postgres),
+        ]
+        for (sql, driver) in statements {
+            let session = session(on: RecordedConnection(replies: []), driver: driver, isProduction: true)
+            let prompter = RecordingPrompter(.typeExpectedName)
+            _ = await QueryService.authorize([sql], on: session, presenter: prompter)
+            let shown = prompter.prompts.flatMap(\.operations).map(\.display)
+            #expect(!shown.isEmpty)
+            #expect(shown.allSatisfy { !$0.contains("hunter2") }, "\(shown)")
+        }
+    }
+
+    /// Run again from history, the statement would set the mask itself as
+    /// the password.
+    @Test func aMaskedStatementIsNotSent() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [])
+        let session = session(on: connection)
+        let masked = SQLSecretRedactor.redact(create, driver: .mysql)
+        do {
+            for try await _ in QueryService.execute(masked, on: session, autoLimit: nil) {}
+            Issue.record("the statement ran")
+        } catch DriverError.passwordMasked {}
+        #expect(connection.statements.isEmpty)
+    }
+}
