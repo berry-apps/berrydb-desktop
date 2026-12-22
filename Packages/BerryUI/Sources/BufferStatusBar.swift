@@ -88,6 +88,7 @@ struct BufferStatusBar: View {
                     Text(error)
                         .lineLimit(1)
                         .textSelection(.enabled)
+                        .help(error)
                 }
                 .foregroundStyle(.red)
             }

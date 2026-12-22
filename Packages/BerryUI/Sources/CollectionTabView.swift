@@ -1,16 +1,17 @@
 import BerryDataSourceKit
 import SwiftUI
 
-/// One collection/point-collection tab: query params + result grid + write
-/// actions, all funneled through
-/// `onWrite` (`WorkspaceViewModel.applyDataSourceWrite`) so nothing bypasses
-/// the native-command preview/confirm. Mirrors `TableTabView`'s shape,
-/// simplified: writes are single-shot, not staged (see `CollectionTabState`).
+/// One collection or point-collection tab: query parameters, result grid
+/// and write actions. Every write goes through `onWrite`
+/// (`WorkspaceViewModel.applyDataSourceWrite`), which approves the changes
+/// it is given together, so nothing bypasses the protection gate. Mirrors
+/// `TableTabView`'s shape, simplified: writes are single-shot, not staged
+/// (see `CollectionTabState`).
 struct CollectionTabView: View {
     @Bindable var state: CollectionTabState
     let session: DataSourceSession?
     let isProduction: Bool
-    let onWrite: (DataSourceChangeSet) async -> String?
+    let onWrite: ([DataSourceChangeSet]) async -> String?
 
     @State private var viewerTarget: DocumentTarget?
     @State private var showInsertSheet = false
@@ -35,7 +36,7 @@ struct CollectionTabView: View {
                 onSave: target.editable ? { edited in
                     let patch = CollectionTabState.patch(from: edited, kind: state.kind)
                     Task {
-                        writeError = await onWrite(.update(collection: state.ref.name, id: target.id, patch: patch))
+                        writeError = await onWrite([.update(collection: state.ref.name, id: target.id, patch: patch)])
                         state.run()
                     }
                 } : nil
@@ -48,7 +49,7 @@ struct CollectionTabView: View {
                 editable: true,
                 onSave: { doc in
                     Task {
-                        writeError = await onWrite(.insert(collection: state.ref.name, document: doc))
+                        writeError = await onWrite([.insert(collection: state.ref.name, document: doc)])
                         state.run()
                     }
                 }
@@ -115,17 +116,19 @@ struct CollectionTabView: View {
                     )
                 },
                 onDeleteRows: { rows in
-                    // Each id deletes individually — the write model carries one
-                    // id per `.delete` (no batch delete), so a multi-row delete
-                    // shows one confirm per row (only for the dangerous
-                    // empty-filter case; ordinary by-id deletes are `.safe` and
-                    // skip the alert, see `AlertWritePrompter`).
+                    // The write model carries one id per `.delete`, so the
+                    // selected rows become one change each, approved
+                    // together: one confirmation for the selection, not one
+                    // per row.
                     Task {
-                        for row in rows.sorted(by: >) where row < state.buffer.items.count {
-                            let doc = state.buffer.items[row]
-                            let id = CollectionTabState.id(of: doc, kind: state.kind)
-                            writeError = await onWrite(.delete(collection: state.ref.name, id: id))
+                        let deletes = rows.sorted(by: >).filter { $0 < state.buffer.items.count }.map { row in
+                            DataSourceChangeSet.delete(
+                                collection: state.ref.name,
+                                id: CollectionTabState.id(of: state.buffer.items[row], kind: state.kind)
+                            )
                         }
+                        guard !deletes.isEmpty else { return }
+                        writeError = await onWrite(deletes)
                         state.run()
                     }
                 }

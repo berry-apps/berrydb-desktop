@@ -110,12 +110,11 @@ public protocol SQLDialect: Sendable {
     /// so its dialect overrides this to `DELETE FROM` instead.
     func truncateSQL(_ table: TableRef) -> String
 
-    /// Statement that opens a transaction on the session. Every app path
-    /// that wraps its statements in a transaction sends this, so an engine
-    /// whose spelling differs overrides it once instead of at each path.
-    /// The commit and rollback statements stay `COMMIT` and `ROLLBACK`,
-    /// which every engine with `capabilities.transactions` accepts.
-    func beginTransactionSQL() -> String
+    /// The statements that open, end and nest a transaction on this engine,
+    /// and what it does with schema changes inside one. No default: an
+    /// engine that inherited another's statements would fail, or run without
+    /// a transaction where one was promised.
+    var transactions: TransactionDialect { get }
 }
 
 extension SQLDialect {
@@ -169,15 +168,6 @@ extension SQLDialect {
     public func truncateSQL(_ table: TableRef) -> String {
         "TRUNCATE TABLE \(qualifiedName(of: table));"
     }
-
-    /// A plain `BEGIN` opens a transaction on SQLite
-    /// (https://www.sqlite.org/lang_transaction.html), PostgreSQL
-    /// (https://www.postgresql.org/docs/current/sql-begin.html) and MySQL,
-    /// where it is an alias of `START TRANSACTION` outside stored programs
-    /// (https://dev.mysql.com/doc/refman/8.4/en/commit.html). The leading
-    /// `BEGIN` is also the word the DynamoDB and libSQL connections and the
-    /// session state tracker read to recognise a transaction start.
-    public func beginTransactionSQL() -> String { "BEGIN" }
 
     /// True when `id` is a bare server session id, safe to write unquoted
     /// into `KILL` or `pg_terminate_backend`. Only the digits 0-9 count, and
@@ -348,6 +338,8 @@ extension SQLDialect {
 /// Shared dialect for SQLite and libSQL.
 public struct SQLiteDialect: SQLDialect {
     public init() {}
+
+    public var transactions: TransactionDialect { .sqlite }
 
     public func quoteIdentifier(_ identifier: String) -> String {
         SQLQuoting.quoted(identifier, open: "\"", close: "\"")

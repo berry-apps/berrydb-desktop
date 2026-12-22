@@ -1,0 +1,83 @@
+import BerryDriverKit
+import BerryDriverTestKit
+import Testing
+
+/// Tests of the engine-neutral part of `TransactionDialect` and of the
+/// SQLite preset, which the SQLite and libSQL drivers share. The presets of
+/// the other engines are checked through the dialect of each driver.
+@Suite("Transaction dialect")
+struct TransactionDialectTests {
+    @Test func sqliteSpellsEachStatement() {
+        let transactions = SQLiteDialect().transactions
+        #expect(transactions.support == .sql)
+        #expect(transactions.ddl == .transactional)
+        #expect(transactions.begin == "BEGIN")
+        #expect(transactions.commit == "COMMIT")
+        #expect(transactions.rollback == "ROLLBACK")
+        #expect(transactions.savepoint("s") == "SAVEPOINT s")
+        #expect(transactions.rollbackToSavepoint("s") == "ROLLBACK TO SAVEPOINT s")
+        #expect(transactions.releaseSavepoint("s") == "RELEASE SAVEPOINT s")
+    }
+
+    /// The libSQL connection keeps its HTTP stream open for a statement whose
+    /// first word is `BEGIN` or `SAVEPOINT`, and reads the end of a
+    /// transaction from `COMMIT`, `ROLLBACK` and `RELEASE`. A statement
+    /// opening with any other word, such as `START TRANSACTION`, would close
+    /// the stream and with it the transaction.
+    @Test func libSQLStatementsStartWithWordsTheDriverTracks() {
+        let transactions = SQLiteDialect().transactions
+        let statements: [String?] = [
+            transactions.begin, transactions.commit, transactions.rollback, transactions.savepoint("s"),
+            transactions.rollbackToSavepoint("s"), transactions.releaseSavepoint("s"),
+        ]
+        let firstWords: [Substring?] = statements.map { $0?.split(separator: " ").first }
+        #expect(firstWords == ["BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "ROLLBACK", "RELEASE"])
+    }
+
+    /// An engine without transactions has no statement to send at all, so a
+    /// caller cannot open something it believes to be a transaction.
+    @Test func noneHasNoStatements() {
+        let transactions = TransactionDialect.none
+        #expect(transactions.support == .none)
+        #expect(transactions.ddl == .notApplicable)
+        #expect(transactions.begin == nil)
+        #expect(transactions.commit == nil)
+        #expect(transactions.rollback == nil)
+        #expect(transactions.savepoint("s") == nil)
+        #expect(transactions.rollbackToSavepoint("s") == nil)
+        #expect(transactions.releaseSavepoint("s") == nil)
+        #expect(!transactions.isTransactionControl("COMMIT"))
+        #expect(!transactions.mayCommitImplicitly("CREATE TABLE t (id INT)"))
+    }
+
+    @Test(arguments: [
+        "BEGIN", "begin immediate", "BEGIN EXCLUSIVE TRANSACTION", "COMMIT", "commit;", "END", "END TRANSACTION",
+        "ROLLBACK", "ROLLBACK TO a", "SAVEPOINT a", "RELEASE a",
+        "  \n-- a comment\nCOMMIT", "/* a comment */ COMMIT", "/**/COMMIT",
+    ])
+    func sqliteTransactionControl(statement: String) {
+        #expect(SQLiteDialect().transactions.isTransactionControl(statement))
+    }
+
+    /// The word only counts where the statement starts.
+    @Test(arguments: [
+        "INSERT INTO t VALUES ('COMMIT')", "-- COMMIT\nSELECT 1", "/* COMMIT */ SELECT 1", "SELECT \"commit\" FROM t",
+        "CREATE TRIGGER g AFTER INSERT ON t BEGIN DELETE FROM u; END", "COMMITTED", "", "-- COMMIT",
+        "UPDATE t SET a = 1", "'COMMIT'",
+    ])
+    func notSQLiteTransactionControl(statement: String) {
+        #expect(!SQLiteDialect().transactions.isTransactionControl(statement))
+    }
+
+    /// SQLite runs schema changes inside the transaction, so none commits it.
+    @Test func sqliteSchemaChangesCommitNothing() {
+        #expect(!SQLiteDialect().transactions.mayCommitImplicitly("CREATE TABLE t (id INT)"))
+    }
+
+    /// `TestSQLDialect` keeps the plain statements unless a test asks for
+    /// another engine's.
+    @Test func testDialectTakesAnotherEnginesStatements() {
+        #expect(TestSQLDialect().transactions == .sqlite)
+        #expect(TestSQLDialect(transactions: .transactSQL).transactions.begin == "BEGIN TRANSACTION")
+    }
+}

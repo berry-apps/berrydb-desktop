@@ -38,6 +38,8 @@ public struct MySQLDialect: SQLDialect {
         self.noBackslashEscapes = noBackslashEscapes
     }
 
+    public var transactions: TransactionDialect { .mysql }
+
     /// Doubles each backtick, including one followed by a combining mark,
     /// which `Character` comparison sees as a different character (see
     /// `SQLQuoting`). Every MySQL table, column and account name goes

@@ -113,7 +113,7 @@ struct QueryToolExecutorTests {
             gate: gate,
             options: .init(autoApproveSelects: false),
             onPropose: { _, _ in },
-            executeStatement: { _, lease, _ in
+            executeStatement: { _, lease, _, _ in
                 guard lease.isValid else { return .denied }
                 actionCount += 1
                 return .payload(["executed": true])
@@ -150,7 +150,7 @@ struct QueryToolExecutorTests {
             gate: gate,
             options: .init(autoApproveSelects: false),
             onPropose: { _, _ in },
-            executeStatement: { _, lease, _ in
+            executeStatement: { _, lease, _, _ in
                 for _ in 0..<3 {
                     guard lease.isValid else { return .denied }
                     actionCount += 1
@@ -490,6 +490,183 @@ struct QueryToolExecutorTests {
         #expect(rowCount == 1, "the approved DELETE must actually have run")
     }
 
+    /// Counts the prompts for one session. The prompter slot is
+    /// process-wide, so for any other session it answers as if no prompter
+    /// were installed.
+    private final class CountsPromptsFor: WritePrompter, @unchecked Sendable {
+        private let lock = NSLock()
+        private var asked = 0
+        let sessionID: UUID
+
+        init(sessionID: UUID) { self.sessionID = sessionID }
+
+        var count: Int { lock.withLock { asked } }
+
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+            guard prompt.target.sessionID == sessionID else {
+                return prompt.isProduction ? .declined : .approved(typed: prompt.expectedTypedName)
+            }
+            lock.withLock { asked += 1 }
+            return .declined
+        }
+    }
+
+    /// A write on production is confirmed once, on the card: the write gate
+    /// asks the card's answer, and the installed prompter, whose native
+    /// alert the chat does not show, is never asked.
+    @Test func approvalCardPresenterReplacesInterimPresenter() async throws {
+        let session = try await makeSession(isProduction: true)
+        let gate = ScriptedGate(true)
+        let executor = makeExecutor(session: session, gate: gate)
+
+        let installed = CountsPromptsFor(sessionID: session.id)
+        let previousPrompter = QueryService.writePrompter
+        QueryService.writePrompter = installed
+        defer { QueryService.writePrompter = previousPrompter }
+
+        let outcome = await executor.execute(
+            AIToolCall(id: "c", name: "run_sql", args: ["sql": "INSERT INTO t (id, name) VALUES (3, 'cal')"])
+        )
+
+        #expect(outcome.status == "ok")
+        #expect(gate.asked.map(\.danger) == [.confirm(.writeOnProduction)])
+        #expect(installed.count == 0)
+        var rowCount = 0
+        for try await event in session.connection.execute("SELECT id FROM t") {
+            if case let .rows(batch) = event { rowCount += batch.count }
+        }
+        #expect(rowCount == 3)
+    }
+
+    private func gateApproves(
+        _ operations: [ClassifiedOperation], isProduction: Bool, card: AIApprovalCardPrompter
+    ) async -> Bool {
+        await ProtectionGate.authorize(
+            .classified(
+                operations,
+                target: WriteTarget(sessionID: UUID(), connectionName: "orders", databaseName: nil, driver: nil)
+            ),
+            policy: ProtectionPolicy(isProduction: isProduction, softDeletionConfirms: true),
+            presenter: card
+        ) != nil
+    }
+
+    /// The card answers the gate only for what it showed.
+    @Test func approvalCardAnswersOnlyThePromptItShowed() async {
+        let insert = ClassifiedOperation(
+            effect: .dataWrite(.insert, hasTopLevelWhere: true), display: "db.users.insertOne({})", typedName: nil
+        )
+        let dropUser = ClassifiedOperation(effect: .accountDrop, display: #"db.dropUser("ann")"#, typedName: "ann")
+        let clicked = AIApprovalCardPrompter(shown: .confirm(.writeOnProduction), typed: nil)
+        let dropAccount = DangerLevel.typedConfirm(objectName: "ann", reason: .dropAccount)
+
+        #expect(await gateApproves([insert], isProduction: true, card: clicked))
+        #expect(await gateApproves([insert], isProduction: true, card: .noCard) == false)
+        #expect(await gateApproves([dropUser], isProduction: true, card: clicked) == false)
+        #expect(await gateApproves(
+            [dropUser], isProduction: true, card: AIApprovalCardPrompter(shown: dropAccount, typed: "ann")
+        ))
+        #expect(await gateApproves(
+            [dropUser], isProduction: true, card: AIApprovalCardPrompter(shown: dropAccount, typed: "an")
+        ) == false)
+        // A card that asked for another name does not answer this prompt.
+        #expect(await gateApproves(
+            [dropUser], isProduction: true,
+            card: AIApprovalCardPrompter(shown: .typedConfirm(objectName: "bob", reason: .dropAccount), typed: "ann")
+        ) == false)
+        // A card that claimed the statement safe confirmed nothing.
+        #expect(await gateApproves([insert], isProduction: true, card: AIApprovalCardPrompter(shown: .safe, typed: nil)) == false)
+    }
+
+    @MainActor
+    private final class TypingGate: AIApprovalGate {
+        let typed: String?
+        private(set) var typedCards: [DangerLevel] = []
+        private(set) var clickCards = 0
+
+        init(typed: String?) { self.typed = typed }
+
+        func approve(sql: String, danger: DangerLevel, autoApprovable: Bool) async -> Bool {
+            clickCards += 1
+            return true
+        }
+
+        func approveTyped(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval) async -> String? {
+            typedCards.append(danger)
+            return typed
+        }
+    }
+
+    /// A statement for a document, vector or search store that the gate
+    /// confirms with a typed name gets a card with a field for it, and the
+    /// boundary receives the card's answer for the gate.
+    @Test func directStatementAtATypedLevelCarriesTheTypedNameToTheBoundary() async {
+        let level = DangerLevel.typedConfirm(objectName: "orders", reason: .batchOnProduction(count: 2))
+        let gate = TypingGate(typed: "orders")
+        var cards: [AIApprovalCardPrompter] = []
+        let executor = QueryToolExecutor(
+            gate: gate,
+            onPropose: { _, _ in },
+            executeStatement: { _, _, _, card in
+                cards.append(card)
+                return .payload(["executed": true])
+            },
+            directStatementDanger: { _ in level }
+        )
+
+        let outcome = await executor.execute(AIToolCall(
+            id: "c", name: "run_sql", args: ["sql": "db.users.insertMany([{a: 1}, {a: 2}])"]
+        ))
+
+        #expect(outcome.status == "ok")
+        #expect(gate.typedCards == [level])
+        #expect(gate.clickCards == 0)
+        #expect(cards == [AIApprovalCardPrompter(shown: level, typed: "orders")])
+    }
+
+    /// A gate with no field to type into denies such a statement, as it
+    /// denies a SQL statement at that level.
+    @Test func directStatementAtATypedLevelIsDeniedWithoutATypedCard() async {
+        let gate = ScriptedGate(true)
+        var executed = 0
+        let executor = QueryToolExecutor(
+            gate: gate,
+            onPropose: { _, _ in },
+            executeStatement: { _, _, _, _ in
+                executed += 1
+                return .payload(["executed": true])
+            },
+            directStatementDanger: { _ in .typedConfirm(objectName: "orders", reason: .batchOnProduction(count: 2)) }
+        )
+
+        let outcome = await executor.execute(AIToolCall(
+            id: "c", name: "run_sql", args: ["sql": "db.users.insertMany([{a: 1}, {a: 2}])"]
+        ))
+
+        #expect(outcome.status == "denied")
+        #expect(gate.asked.isEmpty)
+        #expect(executed == 0)
+    }
+
+    /// The card of a direct statement shows the level the boundary reports,
+    /// and a write the boundary's gate refused is an error the model reads.
+    @Test func directStatementShowsTheBoundaryLevelAndReportsARefusedWrite() async {
+        let gate = ScriptedGate(true)
+        let executor = QueryToolExecutor(
+            gate: gate,
+            onPropose: { _, _ in },
+            executeStatement: { _, _, _, _ in .failed("Write was not approved") },
+            directStatementDanger: { _ in .confirm(.writeOnProduction) }
+        )
+
+        let outcome = await executor.execute(AIToolCall(
+            id: "c", name: "run_sql", args: ["sql": "db.users.insertOne({a: 1})"]
+        ))
+
+        #expect(gate.asked.map(\.danger) == [.confirm(.writeOnProduction)])
+        #expect(outcome == .failed("Write was not approved"))
+    }
+
     @Test func runSQLDeniedByGateDoesNotRun() async throws {
         let session = try await makeSession()
         let gate = ScriptedGate(false)
@@ -558,7 +735,7 @@ struct QueryToolExecutorTests {
         let executor = QueryToolExecutor(
             gate: gate,
             onPropose: { _, _ in },
-            executeStatement: { sql, _, _ in
+            executeStatement: { sql, _, _, _ in
                 executed.append(sql)
                 return .payload(["executed": true])
             }
@@ -595,7 +772,7 @@ struct QueryToolExecutorTests {
         let executor = QueryToolExecutor(
             gate: gate,
             onPropose: { _, _ in },
-            executeStatement: { sql, _, _ in
+            executeStatement: { sql, _, _, _ in
                 executed.append(sql)
                 return .payload(["executed": true])
             }
@@ -888,7 +1065,7 @@ struct QueryToolExecutorTests {
             options: .init(autoApproveSelects: false),
             onPropose: { _, _ in },
             activeTabStatements: { _ in ["SELECT 1", "SELECT 2"] },
-            executeStatement: { _, _, _ in .payload(["rows": []]) },
+            executeStatement: { _, _, _, _ in .payload(["rows": []]) },
             executionDeadlineSeconds: 0.2,
             now: { clock.now }
         )
@@ -914,7 +1091,7 @@ struct QueryToolExecutorTests {
             gate: ScriptedGate(true),
             onPropose: { _, _ in },
             activeTabStatements: { _ in ["SELECT 1", "SELECT 2"] },
-            executeStatement: { sql, lease, _ in
+            executeStatement: { sql, lease, _, _ in
                 if sql == "SELECT 2" {
                     try? await Task.sleep(for: .seconds(10))
                 }
@@ -1010,6 +1187,60 @@ struct QueryToolExecutorTests {
         #expect(gate.asked.isEmpty)
     }
 
+    /// On production the explain's card is its one confirmation too: the
+    /// plan of a write runs after the card, and the installed prompter is
+    /// never asked.
+    @Test func explainQueryOnProductionIsConfirmedOnTheCardAlone() async throws {
+        let session = try await makeSession(isProduction: true)
+        let gate = ScriptedGate(true)
+        let executor = QueryToolExecutor(
+            session: session, catalog: SchemaCatalog(session: session), gate: gate,
+            onPropose: { _, _ in },
+            activeTabStatements: { _ in ["DELETE FROM t WHERE id = 1"] }
+        )
+        let installed = CountsPromptsFor(sessionID: session.id)
+        let previousPrompter = QueryService.writePrompter
+        QueryService.writePrompter = installed
+        defer { QueryService.writePrompter = previousPrompter }
+
+        let outcome = await executor.execute(AIToolCall(id: "c", name: "explain_query", args: ["analyze": "true"]))
+
+        #expect(outcome.status == "ok")
+        #expect(gate.asked.map(\.danger) == [.confirm(.writeOnProduction)])
+        #expect(installed.count == 0)
+    }
+
+    /// The explain's card shows what the gate asks about the wrapped text,
+    /// so an approved card is never followed by a refusal: PostgreSQL's
+    /// `EXPLAIN ANALYZE` of a statement its grammar does not list is not
+    /// proven a read, although the statement alone is one.
+    @Test func explainCardShowsWhatTheGateAsksAboutTheWrappedStatement() async {
+        let target = WriteTarget(sessionID: UUID(), connectionName: "orders", databaseName: "shop", driver: .postgres)
+        func level(_ sql: String) -> DangerLevel {
+            DangerGuard.classify(sql, isProduction: true, driver: .postgres, target: target)
+        }
+        let statement = "SHOW search_path"
+        let wrapped = "EXPLAIN (ANALYZE, BUFFERS) " + statement
+        #expect(level(statement) == .safe)
+        #expect(level(wrapped) == .confirm(.unrecognizedOnProduction))
+
+        let shown = QueryToolExecutor.explainCardLevel(statement: level(statement), wrapped: level(wrapped))
+        #expect(shown == .confirm(.unrecognizedOnProduction))
+        let authorization = await ProtectionGate.authorize(
+            .classified(DangerGuard.classify(wrapped, driver: .postgres), target: target),
+            policy: ProtectionPolicy(isProduction: true, softDeletionConfirms: true),
+            presenter: AIApprovalCardPrompter(shown: shown, typed: nil)
+        )
+        #expect(authorization != nil)
+
+        // An EXPLAIN that only plans a write asks nothing, and the card
+        // still names the write; a typed level is kept, which denies.
+        #expect(QueryToolExecutor.explainCardLevel(statement: .confirm(.writeOnProduction), wrapped: .safe)
+            == .confirm(.writeOnProduction))
+        let drop = DangerLevel.typedConfirm(objectName: "t", reason: .dropOnProduction)
+        #expect(QueryToolExecutor.explainCardLevel(statement: drop, wrapped: .safe) == drop)
+    }
+
     @Test func drainSampleTimesOutPromptlyEvenWhenQueryIgnoresCancellation() async throws {
         final class HungContinuationHolder: @unchecked Sendable {
             var cont: CheckedContinuation<Void, Never>?
@@ -1051,7 +1282,7 @@ struct QueryToolExecutorTests {
         let executor = QueryToolExecutor(
             gate: ScriptedGate(true),
             onPropose: { _, _ in },
-            executeStatement: { _, _, _ in
+            executeStatement: { _, _, _, _ in
                 signal.signalStarted()
                 // Simulates a stuck thread/socket that completely ignores cancellation
                 await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -1569,6 +1800,31 @@ struct QueryToolExecutorTests {
         #expect(second["artifact_version"] as? Int == 2)
         let artifactID = try #require(UUID(uuidString: artifactIDString))
         #expect(try store.artifactVersions(artifactID: artifactID).count == 2)
+    }
+
+    /// A restored tab can still be linked to an artifact a newer build wrote.
+    /// The run goes ahead, and that artifact gets no version from this build.
+    @Test func runningSQLOnATabLinkedToAnUnknownKindLeavesTheArtifactAlone() async throws {
+        let session = try await makeSession()
+        let store = try BerryStore(path: ":memory:")
+        let profileID = UUID()
+        let artifact = Artifact(profileID: profileID, kind: .unknown("notebook"), title: "Newer")
+        try store.saveArtifact(artifact)
+        try store.appendArtifactVersion(artifactID: artifact.id, payload: "{}")
+        let host = FakeTabHost(tabID: "editor:tab-3", tabTitle: "Newer", text: "SELECT 1")
+        host.artifactID = artifact.id
+        let executor = makeArtifactExecutor(
+            session: session, gate: ScriptedGate(false), store: store, profileID: profileID, host: host
+        )
+
+        let outcome = decode(await executor.execute(
+            AIToolCall(id: "c", name: "run_sql", args: ["sql": "SELECT 1 AS one"])
+        ))
+
+        #expect(outcome["columns"] as? [String] == ["one"])
+        #expect(outcome["artifact_id"] == nil)
+        #expect(try store.artifactVersions(artifactID: artifact.id).map(\.payload) == ["{}"])
+        #expect(host.artifactID == artifact.id)
     }
 
     @Test func runSQLWithNoActiveTabGroupsRepeatedAdHocRunsIntoOneArtifact() async throws {

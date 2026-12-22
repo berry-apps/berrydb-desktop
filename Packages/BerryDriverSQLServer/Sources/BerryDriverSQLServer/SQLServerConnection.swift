@@ -27,7 +27,7 @@ private final class SQLServerSessionBox: @unchecked Sendable {
     }
 }
 
-public actor SQLServerConnection: DriverConnection, ServerSessionIdentifying {
+public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdentifying {
     public nonisolated let id = UUID()
     nonisolated let handle: SQLServerHandle
     private nonisolated let sessionBox = SQLServerSessionBox()
@@ -511,6 +511,31 @@ public actor SQLServerConnection: DriverConnection, ServerSessionIdentifying {
         } catch {
             throw reported(error)
         }
+    }
+
+    // MARK: - TransactionStateReporting
+
+    /// Read from `@@TRANCOUNT`, which is above zero while a transaction is
+    /// open, nested ones included
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/trancount-transact-sql).
+    /// A SELECT without a table opens no transaction of its own when
+    /// IMPLICIT_TRANSACTIONS is on
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-implicit-transactions-transact-sql).
+    ///
+    /// DB-Library takes no command while rows are unread, so this waits for
+    /// the turn like any other statement, behind those already running or
+    /// queued.
+    public func serverTransactionState() async -> ServerTransactionState {
+        guard let rows = try? await queryAll("SELECT @@TRANCOUNT") else { return .unknown }
+        return Self.transactionState(fromTrancount: rows)
+    }
+
+    /// `.unknown` for anything but one integer: with SHOWPLAN, NOEXEC,
+    /// PARSEONLY or FMTONLY on, the server answers with a plan or no row,
+    /// which says nothing about the transaction.
+    static func transactionState(fromTrancount rows: [[BerryValue]]) -> ServerTransactionState {
+        guard rows.count == 1, rows[0].count == 1, case .int(let count) = rows[0][0] else { return .unknown }
+        return count > 0 ? .open : .none
     }
 
     // MARK: - Internal query for introspection (synchronous, small results)

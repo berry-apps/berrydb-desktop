@@ -587,12 +587,14 @@ let package = Package(
         ),
         .testTarget(
             name: "BerryDataSourceKitTests",
-            dependencies: ["TestBrokenPipeGuard", "BerryDataSourceKit", "BerryDriverKit"],
+            // BerryCore: the tests hold each classification to what the
+            // protection policy asks for it.
+            dependencies: ["TestBrokenPipeGuard", "BerryDataSourceKit", "BerryDriverKit", "BerryCore"],
             path: "Packages/BerryDataSourceKit/Tests/BerryDataSourceKitTests"
         ),
         .testTarget(
             name: "BerryKeyValueKitTests",
-            dependencies: ["TestBrokenPipeGuard", "BerryKeyValueKit", "BerryDriverKit"],
+            dependencies: ["TestBrokenPipeGuard", "BerryKeyValueKit", "BerryDriverKit", "BerryCore"],
             path: "Packages/BerryKeyValueKit/Tests"
         ),
         .testTarget(

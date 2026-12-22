@@ -202,4 +202,54 @@ struct SQLServerConnectionTurnTests {
         }
         #expect(Self.isNotConnected(error), "queryAll failed with \(error)")
     }
+
+    @Test func serverTransactionStateFollowsTrancount() async throws {
+        let connection = try await openConnection()
+        defer { Task { await connection.close() } }
+
+        #expect(await connection.serverTransactionState() == ServerTransactionState.none)
+        _ = try await firstColumn(of: connection.execute("BEGIN TRANSACTION"))
+        #expect(await connection.serverTransactionState() == .open)
+        _ = try await firstColumn(of: connection.execute("BEGIN TRANSACTION; COMMIT"))
+        #expect(await connection.serverTransactionState() == .open)
+        _ = try await firstColumn(of: connection.execute("ROLLBACK"))
+        #expect(await connection.serverTransactionState() == ServerTransactionState.none)
+    }
+
+    @Test func serverTransactionStateWaitsForStreamingRun() async throws {
+        let connection = try await openConnection()
+        defer { Task { await connection.close() } }
+
+        var probe: Task<ServerTransactionState, Never>?
+        let values = try await firstColumn(of: connection.execute(Self.numbers(digits: 5))) {
+            probe = Task { await connection.serverTransactionState() }
+        }
+
+        #expect(values.count == 100_000)
+        #expect(await probe?.value == ServerTransactionState.none)
+    }
+
+    /// With these options on, the server returns a plan, no rows or nothing
+    /// for `SELECT @@TRANCOUNT`. The state must not read as "no transaction"
+    /// then, and the connection must stay usable.
+    @Test(arguments: ["SHOWPLAN_XML", "SHOWPLAN_ALL", "SHOWPLAN_TEXT", "NOEXEC", "PARSEONLY", "FMTONLY"])
+    func serverTransactionStateIsUnknownWhileStatementsDoNotRun(option: String) async throws {
+        let connection = try await openConnection()
+        defer { Task { await connection.close() } }
+        _ = try await firstColumn(of: connection.execute("BEGIN TRANSACTION"))
+
+        _ = try await firstColumn(of: connection.execute("SET \(option) ON"))
+        #expect(await connection.serverTransactionState() == .unknown)
+
+        _ = try await firstColumn(of: connection.execute("SET \(option) OFF"))
+        #expect(await connection.serverTransactionState() == .open)
+        _ = try await firstColumn(of: connection.execute("ROLLBACK"))
+        #expect(await connection.serverTransactionState() == ServerTransactionState.none)
+    }
+
+    @Test func serverTransactionStateOfClosedConnectionIsUnknown() async throws {
+        let connection = try await openConnection()
+        await connection.close()
+        #expect(await connection.serverTransactionState() == .unknown)
+    }
 }

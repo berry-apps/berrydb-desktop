@@ -40,16 +40,22 @@ struct ImportSQLSheetTests {
     }
 
     @Test(
-        "The transaction toggle applies only where the driver supports transactions",
+        "The transaction toggle applies only where the session supports transactions",
         arguments: [true, false], [true, false]
     )
     func wrapFollowsTheTransactionCapability(transactions: Bool, wrapInTransaction: Bool) {
         let options = ImportSQLOptions(stopOnError: false, useCLIIfAvailable: true, wrapInTransaction: wrapInTransaction)
-        let resolved = options.resolved(for: Capabilities(transactions: transactions))
+        let resolved = options.resolved(for: recordedSession(transactions: transactions).0)
         #expect(resolved.wrapInTransaction == (wrapInTransaction && transactions))
         #expect(resolved.cliScriptOptions.singleTransaction == (wrapInTransaction && transactions))
         #expect(resolved.stopOnError == options.stopOnError)
         #expect(resolved.useCLIIfAvailable == options.useCLIIfAvailable)
+    }
+
+    @Test("A dialect without transaction statements turns the toggle off whatever the driver reports")
+    func wrapNeedsADialectWithTransactions() {
+        let (session, _) = recordedSession(transactions: true, dialect: TestSQLDialect(transactions: .none))
+        #expect(!ImportSQLOptions(wrapInTransaction: true).resolved(for: session).wrapInTransaction)
     }
 
     @Test(
@@ -86,7 +92,7 @@ struct ImportSQLSheetTests {
         let result = await ImportSQLSheet.importDirectly(from: script.url, on: session, options: options, report: { _ in })
 
         #expect(connection.statements == [
-            session.dialect.beginTransactionSQL(), "INSERT INTO t VALUES (1)", "INSERT INTO t VALUES (2)", "COMMIT;",
+            "BEGIN", "INSERT INTO t VALUES (1)", "INSERT INTO t VALUES (2)", "COMMIT",
         ])
         #expect(result.succeeded)
         #expect(result.executed == 2)
@@ -106,13 +112,111 @@ struct ImportSQLSheetTests {
         let options = ImportSQLOptions(stopOnError: stopOnError, wrapInTransaction: true)
         let result = await ImportSQLSheet.importDirectly(from: script.url, on: session, options: options, report: { _ in })
 
+        // Going on past a failure needs each statement undone on its own.
+        let savepoint = "SAVEPOINT berrydb_stmt", release = "RELEASE SAVEPOINT berrydb_stmt"
         let ran = stopOnError
             ? ["INSERT INTO t VALUES (1)", "INSERT INTO missing VALUES (2)"]
-            : ["INSERT INTO t VALUES (1)", "INSERT INTO missing VALUES (2)", "INSERT INTO t VALUES (3)"]
-        #expect(connection.statements == [session.dialect.beginTransactionSQL()] + ran + ["ROLLBACK;"])
+            : [
+                savepoint, "INSERT INTO t VALUES (1)", release,
+                savepoint, "INSERT INTO missing VALUES (2)", "ROLLBACK TO SAVEPOINT berrydb_stmt", release,
+                savepoint, "INSERT INTO t VALUES (3)", release,
+            ]
+        #expect(connection.statements == ["BEGIN"] + ran + ["ROLLBACK"])
         #expect(result.stoppedOnError == stopOnError)
         #expect(result.failed == 1)
+        #expect(result.executed == (stopOnError ? 1 : 2))
         #expect(!result.succeeded)
+        // The count of executed statements alone reads as if they were saved.
+        let note = ImportSQLSheet.wrappedFailureNote(isAtomic: true, kept: 0)
+        #expect(result.errorMessage?.hasSuffix("\n" + note) == true)
+    }
+
+    @Test("A wrapped import whose COMMIT is refused says that nothing was imported")
+    @MainActor
+    func wrappedImportReportsARefusedCommit() async throws {
+        let script = try ImportScriptFile("INSERT INTO t VALUES (1);\nINSERT INTO t VALUES (2);")
+        defer { script.remove() }
+        let (session, connection) = recordedSession(transactions: true, replies: [.fails("COMMIT")])
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let options = ImportSQLOptions(wrapInTransaction: true)
+        let result = await ImportSQLSheet.importDirectly(from: script.url, on: session, options: options, report: { _ in })
+
+        #expect(connection.statements.suffix(2) == ["COMMIT", "ROLLBACK"])
+        #expect(!result.succeeded)
+        // Both statements ran, so the count alone reads as if they were saved.
+        #expect(result.executed == 2)
+        let note = ImportSQLSheet.wrappedFailureNote(isAtomic: true, kept: 0)
+        #expect(result.errorMessage?.hasSuffix("\n" + note) == true)
+    }
+
+    /// Whether the server saved the script before the connection went is not
+    /// known, so the message must not say that it did not.
+    @Test("A wrapped import that loses the connection at COMMIT does not say what was saved")
+    @MainActor
+    func wrappedImportDoesNotGuessAfterALostCommit() async throws {
+        let script = try ImportScriptFile("INSERT INTO t VALUES (1);")
+        defer { script.remove() }
+        let (session, _) = recordedSession(
+            transactions: true, replies: [.fails("COMMIT", with: DriverError.connectionLost("closed"))]
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let options = ImportSQLOptions(wrapInTransaction: true)
+        let result = await ImportSQLSheet.importDirectly(from: script.url, on: session, options: options, report: { _ in })
+
+        #expect(result.errorMessage == DriverError.connectionLost("closed").localizedDescription)
+    }
+
+    @Test("A wrapped import whose BEGIN is refused reports that error alone")
+    @MainActor
+    func wrappedImportReportsARefusedBegin() async throws {
+        let script = try ImportScriptFile("INSERT INTO t VALUES (1);")
+        defer { script.remove() }
+        let refused = DriverError.queryFailed(message: "refused", code: nil)
+        let (session, connection) = recordedSession(transactions: true, replies: [.fails("BEGIN", with: refused)])
+
+        let options = ImportSQLOptions(wrapInTransaction: true)
+        let result = await ImportSQLSheet.importDirectly(from: script.url, on: session, options: options, report: { _ in })
+
+        #expect(connection.statements == ["BEGIN"])
+        #expect(result.errorMessage == refused.localizedDescription)
+    }
+
+    @Test("A transaction statement in a wrapped script is refused with its line")
+    @MainActor
+    func wrappedImportRefusesTransactionControl() async throws {
+        let script = try ImportScriptFile("INSERT INTO t VALUES (1);\n\nCOMMIT;\nINSERT INTO t VALUES (3);")
+        defer { script.remove() }
+        let (session, connection) = recordedSession(transactions: true)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let options = ImportSQLOptions(wrapInTransaction: true)
+        let result = await ImportSQLSheet.importDirectly(from: script.url, on: session, options: options, report: { _ in })
+
+        #expect(connection.statements == ["BEGIN", "INSERT INTO t VALUES (1)", "ROLLBACK"])
+        #expect(result.errorMessage?.contains("3") == true)
+        #expect(result.stoppedOnError)
+    }
+
+    @Test("A script that commits its transaction on MySQL reports what stays applied")
+    @MainActor
+    func wrappedImportReportsAnImplicitCommit() async throws {
+        let script = try ImportScriptFile("CREATE TABLE t (id INT);\nINSERT INTO t VALUES (1);\nINSERT INTO missing VALUES (2);")
+        defer { script.remove() }
+        let (session, connection) = recordedSession(
+            transactions: true, config: ConnectionConfig(driver: .mysql, name: "recorded"),
+            dialect: TestSQLDialect(transactions: .mysql), replies: [.fails("RELEASE SAVEPOINT")]
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let options = ImportSQLOptions(wrapInTransaction: true)
+        let result = await ImportSQLSheet.importDirectly(from: script.url, on: session, options: options, report: { _ in })
+
+        #expect(!connection.statements.contains("ROLLBACK"))
+        #expect(result.failed == 1)
+        let note = ImportSQLSheet.wrappedFailureNote(isAtomic: false, kept: 2)
+        #expect(result.errorMessage?.hasSuffix("\n" + note) == true)
     }
 
     @Test(
@@ -141,15 +245,17 @@ struct ImportSQLSheetTests {
     /// ones that name the table `missing`.
     private func recordedSession(
         transactions: Bool,
-        config: ConnectionConfig = ConnectionConfig(driver: .sqlite, name: "recorded")
+        config: ConnectionConfig = ConnectionConfig(driver: .sqlite, name: "recorded"),
+        dialect: any SQLDialect = TestSQLDialect(),
+        replies: [RecordedConnection.Reply] = []
     ) -> (Session, RecordedConnection) {
-        let connection = RecordedConnection(matching: .contains, replies: [
+        let connection = RecordedConnection(matching: .contains, replies: replies + [
             .fails("missing", with: DriverError.queryFailed(message: "no such table: missing", code: nil)),
         ])
         let session = Session(
             id: UUID(), profileID: nil, isProduction: false,
             config: config,
-            connection: connection, capabilities: Capabilities(transactions: transactions), dialect: TestSQLDialect(),
+            connection: connection, capabilities: Capabilities(transactions: transactions), dialect: dialect,
             driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
         )
         return (session, connection)
@@ -254,6 +360,9 @@ struct ImportSQLSheetTests {
             "Import with %@",
             "Import failed at line %lld: %@",
             "[%lld more lines not shown]",
+            "The transaction was rolled back, so nothing was imported.",
+            "A statement in the script committed the transaction, so it could not be rolled back. Statements that stay applied: %lld",
+            "MySQL and MariaDB save the import so far at each CREATE, ALTER or DROP, so a rollback cannot undo it.",
             "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client.",
         ] {
             let missing = "\u{0}missing"

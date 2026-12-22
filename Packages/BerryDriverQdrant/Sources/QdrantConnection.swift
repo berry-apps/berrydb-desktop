@@ -199,12 +199,13 @@ public actor QdrantConnection: DataSourceConnection {
         return DataSourceWriteResult(affectedCount: 1)
     }
 
- /// An empty/missing id is the "no filter" delete case
-    /// `DataSourceDangerGuard`) — the caller already confirmed via the danger
- /// gate before this runs; here it just decides HOW to delete.
+    /// An empty id is the delete with no filter that
+    /// `DataSourceDangerGuard.isUnfiltered` describes: it deletes every
+    /// point of the collection by an empty filter, where any other id
+    /// deletes one point. The caller has confirmed the write before it gets
+    /// here.
     private func delete(collection: String, id: BerryDocument) async throws -> DataSourceWriteResult {
-        let classification = DataSourceDangerGuard.classify(.delete(collection: collection, id: id))
-        if classification == .confirm(.deleteWithoutFilter) {
+        if DataSourceDangerGuard.isUnfiltered(.delete(collection: collection, id: id)) {
             let countBefore = try? await client.collectionInfo(name: collection).pointsCount
             try await client.deleteByFilter(collection: collection, filter: [:])
             return DataSourceWriteResult(affectedCount: countBefore ?? 0)

@@ -193,10 +193,12 @@ rm -f "$EMBED_LEDGER"
 # none). Deliberately NOT Homebrew's own freetds COPYING.txt — that file is
 # GPLv2, which covers FreeTDS's bundled command-line tools (tsql, bsqldb,
 # ...), not the libsybdb/DB-Library we actually link. The library itself is
-# LGPL 2.1 (confirmed against FreeTDS's own project docs,
-#) — vendored verbatim from gnu.org in deploy/third-party-notices/ so
-# packaging doesn't depend on Homebrew shipping the right file, or on
-# network access at build time.
+# under the GNU Library General Public License, version 2 or any later
+# version (the headers of its sources and COPYING_LIB.txt in the FreeTDS
+# 1.6.5 tarball), and ships here under version 2.1, whose text is vendored
+# verbatim from gnu.org in deploy/third-party-notices/ so packaging doesn't
+# depend on Homebrew shipping the right file, or on network access at build
+# time.
 if [ "$EMBEDDED_FREETDS" = 1 ]; then
     cp deploy/third-party-notices/NOTICE-FreeTDS.txt "$APP/Contents/Resources/NOTICE-FreeTDS.txt"
     cp deploy/third-party-notices/LGPL-2.1.txt "$APP/Contents/Resources/LGPL-2.1.txt"
@@ -237,6 +239,27 @@ cp deploy/third-party-notices/LICENSE-OpenSSH-bcrypt.txt "$APP/Contents/Resource
 # BSD licenses, which require their notices in every copy; the minified file
 # keeps only a few of them.
 cp deploy/third-party-notices/NOTICE-Mermaid.txt "$APP/Contents/Resources/NOTICE-Mermaid.txt"
+
+# The notices of every third-party component and each licence text they
+# name, in one folder of the bundle. The files above cover only the embedded
+# libraries; MIT, BSD and Apache-2.0 require the notices of the Swift
+# packages linked into the binary in every copy as well, and Apache-2.0
+# section 4(d) the content of each NOTICE file. THIRD-PARTY-NOTICES.md names
+# its licence texts by their path in the repository; its first section says
+# that they are in licenses/ beside it here. sqlite-vec's licence is copied
+# from the vendored sources, where its digest is checked. The FreeTDS notice
+# is taken from Contents/Resources when FreeTDS is embedded, because that
+# copy ends with the version of the library in this bundle.
+# scripts/check-bundle-notices.sh checks the result, and
+# scripts/test-check-size.sh runs these lines on its fixtures.
+ACKNOWLEDGEMENTS="$APP/Contents/Resources/Acknowledgements"
+mkdir -p "$ACKNOWLEDGEMENTS/licenses"
+cp THIRD-PARTY-NOTICES.md "$ACKNOWLEDGEMENTS/THIRD-PARTY-NOTICES.md"
+cp deploy/third-party-notices/*.txt "$ACKNOWLEDGEMENTS/licenses/"
+cp Packages/BerryStore/Sources/CSQLiteVec/LICENSE "$ACKNOWLEDGEMENTS/licenses/LICENSE-sqlite-vec.txt"
+if [ "$EMBEDDED_FREETDS" = 1 ]; then
+    cp "$APP/Contents/Resources/NOTICE-FreeTDS.txt" "$ACKNOWLEDGEMENTS/licenses/NOTICE-FreeTDS.txt"
+fi
 
 # Read by macOS once, when the sandboxed app first launches and its container
 # is created: it moves Application Support/BerryDB into the container, where

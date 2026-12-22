@@ -164,6 +164,14 @@ if otool -L "$BIN" | grep -q 'libsybdb'; then
     fi
 fi
 
+# --- Third-party notices (see scripts/check-bundle-notices.sh) ---
+# Every bundle carries the notices of all third-party components and their
+# licence texts, whichever libraries it embeds: the Swift packages and the
+# Mermaid script are in each build, and their licences require the notices
+# in every copy.
+BUNDLE_NOTICES_FAIL=0
+sh "$(dirname "$0")/check-bundle-notices.sh" "$APP" || BUNDLE_NOTICES_FAIL=1
+
 # --- Embedded dylib minimum-OS drift (see scripts/check-minos.sh) ---
 # A dependency's bottle (freetds/libsybdb today, potentially others later) gets
 # rebuilt by Homebrew against whatever macOS the build machine runs, which only
@@ -218,6 +226,10 @@ if [ -n "$FREETDS_MISMATCH" ]; then
     echo "FAIL: shipped FreeTDS is not the pinned version ($FREETDS_MISMATCH)." >&2
     echo "  Either 'brew upgrade freetds' to match, or bump deploy/freetds-version.txt" >&2
     echo "  and publish the matching source tarball with the next release." >&2
+    FAIL=1
+fi
+
+if [ "$BUNDLE_NOTICES_FAIL" -ne 0 ]; then
     FAIL=1
 fi
 

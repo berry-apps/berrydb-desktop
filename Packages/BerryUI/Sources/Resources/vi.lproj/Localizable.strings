@@ -277,6 +277,24 @@
 "Include CREATE TABLE" = "Kèm CREATE TABLE";
 "Schema not available" = "Chưa có schema";
 
+/* Export dialog */
+"Export Rows" = "Xuất dòng dữ liệu";
+"Rows to export:" = "Dòng cần xuất:";
+"Whole table" = "Toàn bộ bảng";
+"Every row that matches the filter" = "Mọi dòng khớp bộ lọc";
+"Every row (runs the query again)" = "Mọi dòng (chạy lại truy vấn)";
+"%lld rows shown" = "%lld dòng đang hiển thị";
+"%lld loaded rows" = "%lld dòng đã tải";
+"%lld rows written" = "Đã ghi %lld dòng";
+"Export cancelled. No unfinished file was kept." = "Đã huỷ xuất. Không giữ lại tệp dở dang.";
+"This tab has no open connection, so only the rows shown can be exported." = "Tab này không có kết nối đang mở nên chỉ xuất được các dòng đang hiển thị.";
+"The filter may do more than read, so it is not run again. Only the rows shown can be exported." = "Bộ lọc có thể làm nhiều hơn việc đọc nên không được chạy lại. Chỉ xuất được các dòng đang hiển thị.";
+"This statement is not proven to only read, so it is not run again. Only the loaded rows can be exported." = "Không chứng minh được câu lệnh này chỉ đọc nên nó không được chạy lại. Chỉ xuất được các dòng đã tải.";
+"This result did not come from the current connection, so only the loaded rows can be exported." = "Kết quả này không đến từ kết nối hiện tại nên chỉ xuất được các dòng đã tải.";
+"Read the whole table on production?" = "Đọc toàn bộ bảng trên production?";
+"This export reads every item the query covers on “%@” and uses its read capacity, which DynamoDB bills. On a table with provisioned capacity it can also slow down your application." = "Lượt xuất này đọc mọi mục mà truy vấn bao trùm trên “%@” và tiêu tốn dung lượng đọc (read capacity) mà DynamoDB tính phí. Với bảng dùng dung lượng đặt trước, nó còn có thể làm ứng dụng chậm lại.";
+"Read and Export" = "Đọc và xuất";
+
 /* License & commercialization (M5) */
 "License" = "Giấy phép";
 "BerryDB License" = "Giấy phép BerryDB";
@@ -334,6 +352,14 @@
 "Import" = "Nhập";
 "Imported %lld rows" = "Đã nhập %lld dòng";
 "Import failed at line %lld: %@" = "Nhập thất bại tại dòng %lld: %@";
+"%lld of %lld statements were applied and stay in the database. The next one failed: %@\nApplied:\n%@" = "%1$lld trên %2$lld câu lệnh đã được áp dụng và vẫn còn trong database. Câu lệnh tiếp theo thất bại: %3$@\nĐã áp dụng:\n%4$@";
+"The statement opens or ends a transaction, so it cannot run inside the one that wraps the import. Turn off \"%@\" to import this script." = "Câu lệnh mở hoặc kết thúc một transaction nên không chạy được bên trong transaction đang bọc lần nhập này. Tắt \"%@\" để nhập script này.";
+"The error ended the transaction, so the rest was not run: %@" = "Lỗi này đã kết thúc transaction nên phần còn lại không chạy: %@";
+"The transaction was rolled back, so nothing was imported." = "Transaction đã rollback nên không có gì được nhập.";
+"A statement in the script committed the transaction, so it could not be rolled back. Statements that stay applied: %lld" = "Một câu lệnh trong script đã commit transaction nên không rollback được. Số câu lệnh vẫn còn hiệu lực: %lld";
+"MySQL and MariaDB save the import so far at each CREATE, ALTER or DROP, so a rollback cannot undo it." = "MySQL và MariaDB lưu ngay phần đã nhập khi gặp CREATE, ALTER hoặc DROP, nên rollback không hoàn tác được phần đó.";
+"Import failed between lines %lld and %lld: %@" = "Nhập thất bại trong khoảng dòng %1$lld đến %2$lld: %3$@";
+"Rows imported before it that stay in the table: %lld" = "Số dòng đã nhập trước đó và vẫn còn trong bảng: %lld";
 "Import with %@" = "Nhập bằng %@";
 "[%lld more lines not shown]" = "[còn %lld dòng không hiển thị]";
 "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client." = "%1$@ không chạy được lệnh nhập trong một giao dịch duy nhất. Tắt \"%2$@\", hoặc tắt \"%3$@\" để nhập không qua công cụ dòng lệnh.";
@@ -456,6 +482,8 @@
 "Listing skills" = "Đang liệt kê skill";
 "Loading skill" = "Đang tải skill";
 "Reading artifact" = "Đang đọc artifact";
+"Open %@" = "Mở %@";
+"Created by a newer version" = "Được tạo bởi phiên bản mới hơn";
 "Your balance is running low — add more credit soon." = "Số dư sắp hết — hãy nạp thêm sớm.";
 "Your balance is running low — add more credit to keep using AI." = "Số dư sắp hết — nạp thêm để tiếp tục dùng AI.";
 "UPDATE without a WHERE clause" = "UPDATE không có mệnh đề WHERE";
@@ -659,10 +687,6 @@
 "Invalid JSON" = "JSON không hợp lệ";
 "Pick a collection from the sidebar" = "Chọn một collection từ thanh bên";
 "Collections (%lld)" = "Collections (%lld)";
-"This updates every document in the collection — there is no filter." = "Lệnh này cập nhật toàn bộ tài liệu trong collection — không có điều kiện lọc nào.";
-"This deletes every document/point in the collection — there is no filter." = "Lệnh này xoá toàn bộ document/point trong collection — không có điều kiện lọc nào.";
-"This permanently removes the collection and all its documents." = "Thao tác này xóa vĩnh viễn collection và toàn bộ tài liệu bên trong.";
-"This drops an index — queries relying on it may slow down until it's recreated." = "Thao tác này xóa một index — các truy vấn phụ thuộc vào nó có thể chậm lại cho đến khi được tạo lại.";
 "%lld items" = "%lld mục";
 "Cancelled — kept %lld received items" = "Đã huỷ — giữ lại %lld mục đã nhận";
 "JSON filter, e.g. { \"active\": true }" = "Bộ lọc JSON, ví dụ { \"active\": true }";
@@ -734,6 +758,10 @@
 "Recreates each collection and re-inserts its documents. Existing data may be duplicated or overwritten." = "Tạo lại từng collection và chèn lại document. Dữ liệu hiện có có thể bị trùng hoặc ghi đè.";
 "Choose Backup Folder…" = "Chọn thư mục sao lưu…";
 "Restored %lld document(s) across %lld collection(s)." = "Đã phục hồi %lld document trong %lld collection.";
+"Not confirmed. Nothing was changed." = "Chưa xác nhận. Không có gì thay đổi.";
+"%lld document(s) could not be restored." = "Không phục hồi được %lld document.";
+"%@, line %lld: %@" = "%1$@, dòng %2$lld: %3$@";
+"not a JSON document" = "không phải document JSON";
 
 // Backup/Restore tabs + object selection (feature/04)
 "Backup" = "Sao lưu";

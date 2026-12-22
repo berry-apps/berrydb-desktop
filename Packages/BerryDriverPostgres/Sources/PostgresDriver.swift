@@ -31,6 +31,8 @@ public struct PostgresDriver: DatabaseDriver {
 public struct PostgresDialect: SQLDialect {
     public init() {}
 
+    public var transactions: TransactionDialect { .postgres }
+
     public func quoteIdentifier(_ identifier: String) -> String {
         SQLQuoting.quoted(identifier, open: "\"", close: "\"")
     }

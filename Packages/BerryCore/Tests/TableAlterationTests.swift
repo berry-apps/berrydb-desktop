@@ -1,5 +1,8 @@
 import BerryDriverKit
+import BerryDriverMySQL
+import BerryDriverPostgres
 import BerryDriverTestKit
+import Foundation
 import Testing
 
 @testable import BerryCore
@@ -101,5 +104,49 @@ struct TableAlterationTests {
         let sqls = TableAlteration(original: base(), edited: edited, driver: .sqlserver)
             .statements(dialect: dialect)
         #expect(sqls.contains(#"DROP INDEX "idx_email" ON "users""#))
+    }
+
+    // MARK: Apply
+
+    /// Two added columns, of which the server refuses the second.
+    private func applyTwoColumns(
+        driver: DriverID, dialect: any SQLDialect, connection: RecordedConnection
+    ) async throws -> Int {
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: driver, name: "recorded"),
+            connection: connection, capabilities: Capabilities(transactions: true), dialect: dialect,
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        var edited = base()
+        for name in ["first", "second"] { edited.columns.append(ColumnDesign(name: name, type: "int")) }
+        return try await TableAlteration(original: base(), edited: edited, driver: driver).apply(on: session)
+    }
+
+    /// MySQL keeps the first ALTER whatever happens to the second, so the
+    /// error names it instead of reading as if nothing changed.
+    @Test func mysqlFailureReportsTheAlterThatStays() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.fails("second")])
+
+        let error = try await #require(throws: PartialApplyError.self) {
+            try await self.applyTwoColumns(driver: .mysql, dialect: MySQLDialect(), connection: connection)
+        }
+
+        #expect(error.applied.count == 1)
+        #expect(error.applied.first?.contains("`first`") == true)
+        #expect(error.failedAt.index == 1)
+        #expect(connection.statements.allSatisfy { $0.hasPrefix("ALTER TABLE") })
+    }
+
+    /// PostgreSQL undoes both, so the server's own error is enough.
+    @Test func postgresFailureRollsBackTheWholeAlteration() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.fails("second")])
+
+        await #expect(throws: DriverError.self) {
+            try await self.applyTwoColumns(driver: .postgres, dialect: PostgresDialect(), connection: connection)
+        }
+
+        #expect(connection.statements.first == "BEGIN")
+        #expect(connection.statements.last == "ROLLBACK")
     }
 }
