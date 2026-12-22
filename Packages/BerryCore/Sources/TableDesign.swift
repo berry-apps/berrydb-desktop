@@ -214,8 +214,10 @@ public struct TableDesign: Sendable, Equatable {
 
     // MARK: - Apply
 
-    /// Runs the generated DDL through the single SQL path, inside a
-    /// transaction when the driver supports it. Returns statements executed.
+    /// Runs the generated DDL through the single SQL path, in one
+    /// transaction where the engine undoes schema changes with it; elsewhere
+    /// a failure after the first statement is a `PartialApplyError`. Returns
+    /// statements executed.
     /// The statements are approved as one request: `authorization` when the
     /// caller holds one, otherwise one prompt now. Throws
     /// `DriverError.cancelled` when refused.
@@ -224,20 +226,6 @@ public struct TableDesign: Sendable, Equatable {
         let sqls = statements(dialect: session.dialect)
         guard !sqls.isEmpty else { return 0 }
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
-        let useTransaction = session.capabilities.transactions
-
-        func run(_ sql: String) async throws {
-            for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, authorization: approval) {}
-        }
-
-        if useTransaction { try await run(session.dialect.beginTransactionSQL()) }
-        do {
-            for sql in sqls { try await run(sql) }
-            if useTransaction { try await run("COMMIT") }
-        } catch {
-            if useTransaction { try? await run("ROLLBACK") }
-            throw error
-        }
-        return sqls.count
+        return try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval)
     }
 }

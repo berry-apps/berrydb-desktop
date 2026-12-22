@@ -15,7 +15,18 @@ extension Artifact.Kind {
         case .trigger: "bolt"
         case .function: "function"
         case .other: "shippingbox"
+        case .unknown: "questionmark.square.dashed"
         }
+    }
+
+    /// The caption of an artifact in the library.
+    var listLabel: String {
+        isKnown ? rawValue : L("Created by a newer version")
+    }
+
+    /// The tooltip of a button that opens an artifact of this kind.
+    func openHelp(_ title: String) -> String {
+        isKnown ? L("Open \(title)") : L("Created by a newer version")
     }
 }
 
@@ -115,7 +126,7 @@ struct ArtifactsView: View {
                 .padding(.top, 3)
             VStack(alignment: .leading, spacing: 3) {
                 Text(artifact.title).fontWeight(.medium)
-                Text(artifact.kind.rawValue)
+                Text(artifact.kind.listLabel)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -127,7 +138,8 @@ struct ArtifactsView: View {
                 Image(systemName: "arrow.up.right.square")
             }
             .buttonStyle(.borderless)
-            .help(L("Open"))
+            .help(artifact.kind.isKnown ? L("Open") : L("Created by a newer version"))
+            .disabled(!artifact.kind.isKnown)
             Button(role: .destructive) {
                 onDelete(artifact.id)
                 artifacts = reload()

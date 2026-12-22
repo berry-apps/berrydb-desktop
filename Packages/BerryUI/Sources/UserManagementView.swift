@@ -44,7 +44,9 @@ struct UserManagementView: View {
                 rejection: designRejection,
                 onApply: { design in
                     let error = await onCreate(design)
-                    if error == nil { onReload() }
+                    // After an error too: MySQL keeps a user whose GRANT
+                    // was refused.
+                    onReload()
                     return error
                 },
                 onClose: { showCreateSheet = false }

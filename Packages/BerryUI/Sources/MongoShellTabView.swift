@@ -9,7 +9,7 @@ struct MongoShellTabView: View {
     let session: DataSourceSession?
     let isProduction: Bool
     let collections: [String]
-    let onApplyWrite: (DataSourceChangeSet) async -> DataSourceWriteOutcome
+    let onApplyWrites: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     var onRefreshSchema: (() -> Void)? = nil
     /// Fires when this editor takes focus, so the workspace activates its
  /// split pane — same as EditorTabView's onFocus. Without
@@ -44,7 +44,7 @@ struct MongoShellTabView: View {
         }
         .onAppear {
             if state.results.isEmpty, let session {
-                state.run(session: session, applyWrite: onApplyWrite, onComplete: onRefreshSchema)
+                state.run(session: session, applyWrites: onApplyWrites, onComplete: onRefreshSchema)
             }
         }
     }
@@ -61,7 +61,7 @@ struct MongoShellTabView: View {
 
     private func run() {
         guard let session else { return }
-        state.run(session: session, applyWrite: onApplyWrite, onComplete: onRefreshSchema)
+        state.run(session: session, applyWrites: onApplyWrites, onComplete: onRefreshSchema)
     }
 
     @ViewBuilder

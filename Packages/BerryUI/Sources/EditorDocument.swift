@@ -21,6 +21,11 @@ public struct EditorResult: Identifiable {
     public let sql: String
     public let buffer: ResultBuffer
     public let origin: Origin
+    /// The session `sql` ran on; nil for rows that were loaded without
+    /// running it.
+    let sessionID: UUID?
+    /// The automatic row limit of the run, nil when it had none.
+    let rowLimit: Int?
     /// In-place editing over this result when it maps to a single table
  /// (D4a); stays read-only otherwise.
     let editing = ResultEditState()
@@ -33,6 +38,14 @@ public struct EditorResult: Identifiable {
     public var label: String {
         let flat = sql.replacingOccurrences(of: "\n", with: " ")
         return flat.count > 32 ? String(flat.prefix(32)) + "…" : flat
+    }
+
+    /// Same rule as `TableTabState.canLoadMore`.
+    var canLoadMore: Bool { buffer.canLoadMore && editing.pendingCount == 0 }
+
+    func loadMore(on session: Session) {
+        guard canLoadMore else { return }
+        buffer.loadMore(on: session)
     }
 }
 
@@ -143,6 +156,8 @@ public final class EditorDocument: Identifiable {
         guard !isRunning, !statements.isEmpty else { return }
 
         isRunning = true
+        // An earlier result may still be loading more rows.
+        for result in results { result.buffer.cancel() }
         results = []
         selectedResultID = nil
 
@@ -161,7 +176,10 @@ public final class EditorDocument: Identifiable {
 
             for statement in statements {
                 let buffer = ResultBuffer()
-                let result = EditorResult(sql: statement, buffer: buffer, origin: .run)
+                let result = EditorResult(
+                    sql: statement, buffer: buffer, origin: .run,
+                    sessionID: session.id, rowLimit: autoLimit
+                )
                 self.results.append(result)
                 if self.selectedResultID == nil {
                     self.selectedResultID = result.id
@@ -182,7 +200,7 @@ public final class EditorDocument: Identifiable {
 
     public func cancel(session: Session?) {
         session?.connection.cancelCurrentQuery()
-        results.last?.buffer.cancel()
+        for result in results { result.buffer.cancel() }
     }
 
  /// Populates this tab with previously-captured result snapshots
@@ -204,7 +222,9 @@ public final class EditorDocument: Identifiable {
                 continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
                 continuation.finish()
             })
-            return EditorResult(sql: snapshot.sql, buffer: buffer, origin: .snapshot)
+            return EditorResult(
+                sql: snapshot.sql, buffer: buffer, origin: .snapshot, sessionID: nil, rowLimit: nil
+            )
         }
         results = newResults
         selectedResultID = newResults.last?.id

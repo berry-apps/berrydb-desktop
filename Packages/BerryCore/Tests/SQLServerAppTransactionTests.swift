@@ -17,7 +17,7 @@ import Testing
 /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/begin-transaction-transact-sql);
 /// a plain `BEGIN` starts a `BEGIN...END` block and fails with "Incorrect
 /// syntax near 'BEGIN'". These paths sent a plain `BEGIN` before they took
-/// the statement from `SQLDialect.beginTransactionSQL()`. Each test checks
+/// the statement from `SQLDialect.transactions`. Each test checks
 /// that one run of its path commits, that a run whose later step fails
 /// leaves nothing it wrote before that step, and that no transaction stays
 /// open on the session afterwards.

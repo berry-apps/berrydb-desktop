@@ -42,20 +42,20 @@ public enum MySQLClientFlavor: Sendable, Equatable {
         self = .oracle
     }
 
-    /// Runs `executable --version` and reads its output; nil when the
-    /// output names neither client.
-    public static func detect(executable: URL) throws -> MySQLClientFlavor? {
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = ["--no-defaults", "--version"]
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
-        try process.run()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return MySQLClientFlavor(versionOutput: String(decoding: data, as: UTF8.self))
+    /// Runs `executable --version` through `launcher` and reads its
+    /// output; nil when the output names neither client. The run is given no
+    /// host, user or password, so it reaches no server.
+    static func detect(
+        executable: URL, launcher: any ExternalToolLauncher, environment: [String: String]
+    ) async throws -> MySQLClientFlavor? {
+        let output = try await launcher.run(ExternalToolCommand(
+            executableURL: executable,
+            arguments: ["--no-defaults", "--version"],
+            environment: environment,
+            standardInput: nil,
+            capturesStandardOutput: true
+        ))
+        return MySQLClientFlavor(versionOutput: String(decoding: output.standardOutput, as: UTF8.self))
     }
 }
 
@@ -383,9 +383,35 @@ public enum SQLCLIImporter {
             // and exits 1 in both cases: verified with sqlite3 3.54.0.
             // https://sqlite.org/cli.html
             if scriptOptions.stopOnError { args.append("-bail") }
-            if let database, !database.isEmpty { args.append(database) }
+            // The database is the one argument given by position, and
+            // sqlite3 reads an argument that starts with "-" as an option:
+            // sqlite3 3.54.0 given -x.db stopped with "unknown option:
+            // -x.db", and given ./-x.db opened that file. So such a name is
+            // given as a path in the current directory, which is the same
+            // file.
+            if let database, !database.isEmpty { args.append(database.hasPrefix("-") ? "./" + database : database) }
         }
         return args
+    }
+
+    /// The flags among `arguments` that change what a run does to the
+    /// database, in the order given: the ones a confirmation shows, and the
+    /// ones a run must still carry, unchanged, when the tool starts.
+    static func notableFlags(in arguments: [String]) -> [String] {
+        arguments.filter(notableFlagNames.contains)
+    }
+
+    private static let notableFlagNames: Set<String> = [
+        "--clean", "--if-exists", "--no-owner", "--no-privileges",
+        "--single-transaction", "ON_ERROR_STOP=1", "--force", "-bail",
+    ]
+
+    /// Throws for a tool that has no option to wrap a script in a single
+    /// transaction.
+    static func checkSingleTransaction(for executable: CLIExecutable) throws {
+        if executable == .mysql || executable == .sqlite3 {
+            throw CLIScriptOptionError.singleTransactionUnsupported(executable)
+        }
     }
 
     /// Whether `line` is an error psql reports itself rather than relays
@@ -503,8 +529,8 @@ public enum SQLCLIImporter {
         scriptOptions: CLIScriptOptions = CLIScriptOptions(),
         systemTrustRoots: () throws -> URL
     ) throws -> CLIInvocation {
-        if scriptOptions.singleTransaction, executable == .mysql || executable == .sqlite3 {
-            throw CLIScriptOptionError.singleTransactionUnsupported(executable)
+        if scriptOptions.singleTransaction {
+            try checkSingleTransaction(for: executable)
         }
         let effective = config.throughTunnel(localPort: tunnelLocalPort)
         var environment = inheritedEnvironment

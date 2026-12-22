@@ -21,6 +21,12 @@ on:
       - "scripts/test-check-dependency-sources.sh"
       - "scripts/check-resolved-pins.sh"
       - "scripts/test-check-resolved-pins.sh"
+      # The notices the bundle carries, and the checks of them this
+      # workflow runs on the resolved packages and on the bundle it builds.
+      - "THIRD-PARTY-NOTICES.md"
+      - "deploy/third-party-notices/**"
+      - "scripts/check-third-party-notices.sh"
+      - "scripts/check-bundle-notices.sh"
       - "deploy/postgresql-version.txt"
       - "deploy/freetds-version.txt"
       - "deploy/freetds-source.sha256"
@@ -79,6 +85,12 @@ on:
       - "scripts/test-check-dependency-sources.sh"
       - "scripts/check-resolved-pins.sh"
       - "scripts/test-check-resolved-pins.sh"
+      # The notices the bundle carries, and the checks of them this
+      # workflow runs on the resolved packages and on the bundle it builds.
+      - "THIRD-PARTY-NOTICES.md"
+      - "deploy/third-party-notices/**"
+      - "scripts/check-third-party-notices.sh"
+      - "scripts/check-bundle-notices.sh"
       - "deploy/postgresql-version.txt"
       - "deploy/freetds-version.txt"
       - "deploy/freetds-source.sha256"
@@ -268,6 +280,22 @@ jobs:
         # --force-resolved-versions on this runner's Swift 6.1.
         run: scripts/check-resolved-pins.sh
 
+      - name: Check the license texts against the pinned packages
+        # The step above has fetched every package at its pinned commit, so
+        # the LICENSE and NOTICE texts that THIRD-PARTY-NOTICES.md ships can
+        # be compared with the packages' own files; an update that changes
+        # one fails here until the text is brought up to date. The pins come
+        # from the committed Package.resolved: the step above leaves in place
+        # the file SwiftPM wrote, which on this runner's Swift 6.1 adds
+        # packages that are not compiled and does not fetch
+        # swift-configuration (scripts/check-resolved-pins.sh says why).
+        # Whether every component is listed is checked in
+        # dependency-sources.yml, which has no path filter.
+        run: |
+          git show HEAD:Package.resolved > "$RUNNER_TEMP/Package.resolved"
+          scripts/check-third-party-notices.sh --resolved "$RUNNER_TEMP/Package.resolved" \
+            --checkouts .build/checkouts --allow-missing swift-configuration
+
       - name: Build BerryDB
         run: |
           swift build -c debug
@@ -308,6 +336,12 @@ jobs:
           swift build -c debug --scratch-path "$BERRYDB_BUILD_DIR"
           sh scripts/make_app.sh debug
           sh scripts/check-app-store-bundle.sh dist/BerryDB.app
+
+      - name: Check the third-party notices in the bundle
+        # scripts/check-size.sh runs this gate on the release and App Store
+        # bundles. Run here on the bundle just packaged, a bundle without the
+        # notices or their license texts fails a pull request, not a release.
+        run: sh scripts/check-bundle-notices.sh dist/BerryDB.app
 
       - name: Check library paths, weak imports and the Frameworks list
         # The script check-size.sh runs on the release and App Store bundles,

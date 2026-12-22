@@ -10,9 +10,10 @@ import Foundation
 /// to this actor, not the transport directly — same layering as
 /// `QdrantHTTPClient` sitting under `QdrantConnection`
 /// just over a socket instead of REST. An actor (not a plain struct
-/// like `QdrantHTTPClient`) because a raw TCP connection can only run one
-/// request/response round trip at a time — concurrent `runCommand` calls
-/// would interleave bytes and corrupt framing.
+/// like `QdrantHTTPClient`) for the counters and the transport it swaps
+/// while it looks for the primary. Being an actor does not keep two
+/// commands apart: a second caller enters at every `await` of the first,
+/// so `runCommand` hands out turns itself (`beginRoundTrip`).
 actor MongoWireClient {
     private var transport: MongoTransport
     /// Seed members to try, in order — `config.host`/`.port` first, then
@@ -39,6 +40,10 @@ actor MongoWireClient {
     private let username: String?
     private let password: String?
     private var requestIDCounter: Int32 = 0
+    /// Whether a request is on the socket whose reply has not been read to
+    /// its end, and the callers waiting for that, oldest first.
+    private var roundTripInFlight = false
+    private var roundTripWaiters: [CheckedContinuation<Void, Never>] = []
     private var isConnected = false
     private var objectIDCounter = UInt32.random(in: 0...0xFFFFFF)
 
@@ -311,10 +316,42 @@ actor MongoWireClient {
 
     // MARK: - Command round trip
 
+    /// Waits until no other command is between its request and the end of
+    /// its reply. The socket is one byte stream and a reply is read in two
+    /// steps, the 16-byte header and then the rest, so two commands in
+    /// flight take each other's bytes. Observed against MongoDB 7.0.50 with
+    /// `listCollections` and `find` started together on one connection:
+    /// one failed with "Malformed message length" and the other while
+    /// decoding its reply's BSON. The first is what a header read returns
+    /// when it gets the 16 bytes after another reply's header, which begin
+    /// with that reply's flag bits, all zero.
+    ///
+    /// The turn passes straight to the oldest waiter, so a caller arriving
+    /// in between cannot take it. A cancelled caller keeps its place and
+    /// runs its command as it would without a wait: neither the send nor
+    /// the reads observe cancellation.
+    private func beginRoundTrip() async {
+        guard roundTripInFlight else {
+            roundTripInFlight = true
+            return
+        }
+        await withCheckedContinuation { roundTripWaiters.append($0) }
+    }
+
+    private func endRoundTrip() {
+        if roundTripWaiters.isEmpty {
+            roundTripInFlight = false
+        } else {
+            roundTripWaiters.removeFirst().resume()
+        }
+    }
+
     func runCommand(_ body: BerryDocument, database: String) async throws -> BerryDocument {
         guard case .object(let fields) = body else {
             throw DataSourceError.queryFailed("Command body must be a document")
         }
+        await beginRoundTrip()
+        defer { endRoundTrip() }
         requestIDCounter += 1
         let requestID = requestIDCounter
         let requestData = MongoOpMsg.encodeRequest(requestID: requestID, body: .object(fields + [("$db", .string(database))]))

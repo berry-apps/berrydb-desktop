@@ -13,6 +13,14 @@ struct PartiQLDialectTests {
         #expect(dialect.quoteIdentifier("a\"b") == "\"a\"\"b\"")
     }
 
+    /// PartiQL for DynamoDB has no BEGIN, COMMIT or ROLLBACK statement
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.statements.html);
+    /// several statements are made atomic only by the `ExecuteTransaction`
+    /// call.
+    @Test func dynamoDBHasNoTransactions() {
+        #expect(dialect.transactions == .none)
+    }
+
     /// A quote followed by a combining mark is one `Character`, which does
     /// not equal the quote; the quote is still doubled in a name and in a
     /// string. Compared as UTF-8 bytes, since `String` equality treats
