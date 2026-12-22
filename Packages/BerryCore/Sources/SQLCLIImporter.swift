@@ -44,14 +44,16 @@ public enum MySQLClientFlavor: Sendable, Equatable {
 
     /// Runs `executable --version` through `launcher` and reads its
     /// output; nil when the output names neither client. The run is given no
-    /// host, user or password, so it reaches no server.
+    /// host, user or password, so it reaches no server, and none of the
+    /// client variables `environment` holds, an inherited password among
+    /// them.
     static func detect(
         executable: URL, launcher: any ExternalToolLauncher, environment: [String: String]
     ) async throws -> MySQLClientFlavor? {
         let output = try await launcher.run(ExternalToolCommand(
             executableURL: executable,
             arguments: ["--no-defaults", "--version"],
-            environment: environment,
+            environment: SQLCLIImporter.withoutMySQLClientVariables(environment),
             standardInput: nil,
             capturesStandardOutput: true
         ))
@@ -127,14 +129,15 @@ public enum CLIScriptOptionError: Error, Equatable, LocalizedError {
 public struct CLIInvocation: Sendable, Equatable {
     public let arguments: [String]
     public let environment: [String: String]
-    /// Files written for this run, such as exported root certificates.
-    /// The tool reads them for as long as it runs, so they are removed only
-    /// after it exits.
+    /// Files written for this run: the exported root certificates and the
+    /// file the tool reads the connection's password from. The tool reads
+    /// them for as long as it runs, so they are removed only after it
+    /// exits.
     public let temporaryFiles: [URL]
 
     public func removeTemporaryFiles() {
         for file in temporaryFiles {
-            KeychainTrustRoots.removeFile(file)
+            ToolRunFile.remove(file)
         }
     }
 }
@@ -510,10 +513,15 @@ public enum SQLCLIImporter {
     /// server as the session's driver, with TLS settings taken from the
     /// profile instead of the tool's defaults. `tunnelLocalPort` is the local
     /// end of the session's SSH tunnel, nil when the session has none.
-    /// Passwords go into the environment, never into an argument, which
-    /// `ps` shows to every local user. `systemTrustRoots` writes the
-    /// keychain's trusted roots to a file; it runs only when the tool
-    /// verifies the server without a CA file from the profile.
+    /// The password goes into a file only the user can read, never into an
+    /// argument, which `ps` shows to every local user, nor into the
+    /// environment; see `ClientPasswordFile`. `passwordFile` writes that
+    /// file and returns where it is; it runs last, and only for a profile
+    /// with a password, so a run that is refused leaves no password on
+    /// disk. `systemTrustRoots` writes the keychain's trusted roots to a
+    /// file; it runs only when the tool verifies the server without a CA
+    /// file from the profile. Both files are listed in the result's
+    /// `temporaryFiles`; when this throws, any already written is removed.
     /// `mysqlClient` is the flavour of the mysql binary that will run, nil
     /// when it was not recognised; it has no default so that a `.mysql`
     /// caller cannot leave it out by accident.
@@ -527,15 +535,18 @@ public enum SQLCLIImporter {
         clean: Bool = false,
         skipOwnershipAndPrivileges: Bool = false,
         scriptOptions: CLIScriptOptions = CLIScriptOptions(),
-        systemTrustRoots: () throws -> URL
+        systemTrustRoots: () throws -> URL,
+        passwordFile: (ClientPasswordFile) throws -> URL
     ) throws -> CLIInvocation {
         if scriptOptions.singleTransaction {
             try checkSingleTransaction(for: executable)
         }
         let effective = config.throughTunnel(localPort: tunnelLocalPort)
-        var environment = inheritedEnvironment
+        let user = config.username ?? driverDefaultUser(for: executable)
+        var environment = withoutPasswordVariables(inheritedEnvironment)
         var temporaryFiles: [URL] = []
         var leadingArguments: [String] = []
+        var password: ClientPasswordFile?
         let host: String?
         switch executable {
         case .psql, .pg_restore:
@@ -560,6 +571,19 @@ public enum SQLCLIImporter {
             if tunnelLocalPort != nil {
                 environment["PGHOSTADDR"] = effective.host
             }
+            // Made before the keychain's roots are exported, so a password
+            // the file cannot hold leaves no file behind. libpq looks the
+            // line up by the -h, -p and -U values `buildArguments` passes
+            // under the same conditions; through a tunnel that is the
+            // profile's host with the tunnel's port.
+            if let secret = config.password, !secret.isEmpty {
+                password = try ClientPasswordFile.pgpass(
+                    host: host.flatMap { $0.isEmpty ? nil : $0 },
+                    port: effective.port.flatMap { $0 > 0 ? $0 : nil },
+                    user: user.flatMap { $0.isEmpty ? nil : $0 },
+                    password: secret, for: executable
+                )
+            }
             let rootsFile: URL?
             if config.tlsMode.verifiesCertificate, config.caCertPath == nil {
                 let file = try systemTrustRoots()
@@ -569,9 +593,6 @@ public enum SQLCLIImporter {
                 rootsFile = nil
             }
             environment.merge(libpqTLSEnvironment(config, systemTrustRoots: rootsFile)) { _, profile in profile }
-            if let password = config.password, !password.isEmpty {
-                environment["PGPASSWORD"] = password
-            }
             // PGRestoreOutcome matches pg_restore's untranslated summary
             // line, and scriptFailure matches psql's untranslated "error:".
             // A psql built with translations printed "psql: erreur :" given
@@ -594,25 +615,23 @@ public enum SQLCLIImporter {
             // to --ssl-ca, or a TLS server name, so none is read: with a
             // ~/.my.cnf [client] group setting host, mysql 8.4.13 dialed
             // that host when no -h was given, and with --no-defaults it did
-            // not. --no-defaults must come first. The login path file is
-            // still read under --no-defaults: one created by
-            // mysql_config_editor with a host redirected mysql 8.4.13, and
+            // not. --no-defaults must come first. A profile with a password
+            // gets --defaults-file in its place, further down: that reads
+            // the one file named and no other, so it keeps the same
+            // promise. --defaults-extra-file would not, since the global
+            // option files are still read with it. The login path file is
+            // read under both options: one created by mysql_config_editor
+            // with a host redirected mysql 8.4.13 under --no-defaults, and
             // MYSQL_TEST_LOGIN_FILE=/dev/null stopped it. The variable is
             // used instead of --no-login-paths, which the MySQL 8.0 manual
             // does not list among the option-file options.
             // https://dev.mysql.com/doc/refman/8.4/en/option-file-options.html
             // https://dev.mysql.com/doc/refman/8.0/en/option-file-options.html
             leadingArguments = ["--no-defaults", "--protocol=TCP"]
-            // Every inherited client variable is removed, as for libpq:
-            // MYSQL_HOST and MYSQL_TCP_PORT redirect the client,
-            // LIBMYSQL_ENABLE_CLEARTEXT_PLUGIN lets it send the password in
-            // clear, LIBMYSQL_PLUGINS loads plugins, and an inherited
-            // MYSQL_PWD would log in with a password the profile does not
-            // hold.
-            // https://dev.mysql.com/doc/refman/8.4/en/environment-variables.html
-            environment = environment.filter {
-                !$0.key.hasPrefix("MYSQL") && !$0.key.hasPrefix("LIBMYSQL") && !$0.key.hasPrefix("MARIADB")
+            if let secret = config.password, !secret.isEmpty {
+                password = try ClientPasswordFile.mysqlOptionFile(password: secret, for: executable)
             }
+            environment = withoutMySQLClientVariables(environment)
             environment["MYSQL_TEST_LOGIN_FILE"] = "/dev/null"
             if let mysqlClient {
                 // Checked before the keychain's roots are exported, so a
@@ -634,9 +653,6 @@ public enum SQLCLIImporter {
             // were not checked here, gets none. Under disable and prefer the
             // profile promises no protection that the client's own defaults
             // can take away, so it still runs; the other modes stop above.
-            if let password = config.password, !password.isEmpty {
-                environment["MYSQL_PWD"] = password
-            }
         case .sqlite3:
             host = nil
         }
@@ -646,12 +662,53 @@ public enum SQLCLIImporter {
             host: host,
             port: effective.port,
             database: config.driver == .sqlite ? (config.filePath ?? config.database) : config.database,
-            user: config.username ?? driverDefaultUser(for: executable),
+            user: user,
             clean: clean,
             skipOwnershipAndPrivileges: skipOwnershipAndPrivileges,
             scriptOptions: scriptOptions
         )
+        if let password {
+            let file: URL
+            do {
+                file = try passwordFile(password)
+            } catch {
+                temporaryFiles.forEach(ToolRunFile.remove)
+                throw error
+            }
+            temporaryFiles.append(file)
+            switch executable {
+            case .psql, .pg_restore:
+                environment["PGPASSFILE"] = file.path
+            case .mysql:
+                // In place of --no-defaults, which must come first too.
+                leadingArguments[0] = "--defaults-file=\(file.path)"
+            case .sqlite3:
+                break
+            }
+        }
         return CLIInvocation(arguments: leadingArguments + arguments, environment: environment, temporaryFiles: temporaryFiles)
+    }
+
+    /// The variables that hand a client a password. No tool is given one:
+    /// the profile's password travels in a file, and one inherited from the
+    /// app's own environment belongs to no profile.
+    static let passwordVariables: Set<String> = ["PGPASSWORD", "MYSQL_PWD"]
+
+    static func withoutPasswordVariables(_ environment: [String: String]) -> [String: String] {
+        environment.filter { !passwordVariables.contains($0.key) }
+    }
+
+    /// `environment` without the variables the mysql and mariadb clients
+    /// read, as the libpq ones are removed for psql: MYSQL_HOST and
+    /// MYSQL_TCP_PORT redirect the client, LIBMYSQL_ENABLE_CLEARTEXT_PLUGIN
+    /// lets it send the password in clear, LIBMYSQL_PLUGINS loads plugins,
+    /// and an inherited MYSQL_PWD would log in with a password the profile
+    /// does not hold.
+    /// https://dev.mysql.com/doc/refman/8.4/en/environment-variables.html
+    static func withoutMySQLClientVariables(_ environment: [String: String]) -> [String: String] {
+        environment.filter {
+            !$0.key.hasPrefix("MYSQL") && !$0.key.hasPrefix("LIBMYSQL") && !$0.key.hasPrefix("MARIADB")
+        }
     }
 
     /// The user the session's driver logs in as when the profile names

@@ -368,6 +368,9 @@
 "Import with %@" = "Nhập bằng %@";
 "[%lld more lines not shown]" = "[còn %lld dòng không hiển thị]";
 "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client." = "%1$@ không chạy được lệnh nhập trong một giao dịch duy nhất. Tắt \"%2$@\", hoặc tắt \"%3$@\" để nhập không qua công cụ dòng lệnh.";
+"%@ was not started: the connection's password, user name or host contains a line break or a null character, which the file it reads the password from cannot hold." = "Chưa chạy %@: mật khẩu, tên người dùng hoặc host của kết nối có ký tự xuống dòng hoặc ký tự null, mà file mật khẩu của công cụ này không chứa được.";
+"%@ was not started: the connection's password is too long for the file it reads the password from." = "Chưa chạy %@: mật khẩu của kết nối quá dài so với file mật khẩu của công cụ này.";
+"The command-line client was not started: the folder for password files in the temporary directory does not belong to this user alone." = "Chưa chạy công cụ dòng lệnh: thư mục chứa file mật khẩu trong thư mục tạm không thuộc riêng người dùng này.";
 
 /* Process list */
 "Processes" = "Tiến trình";

@@ -10,9 +10,9 @@ import Testing
 final class RecordingToolLauncher: ExternalToolLauncher, @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [ExternalToolCommand] = []
-    private let reply: @Sendable (ExternalToolCommand) -> ExternalToolOutput
+    private let reply: @Sendable (ExternalToolCommand) throws -> ExternalToolOutput
 
-    init(reply: @escaping @Sendable (ExternalToolCommand) -> ExternalToolOutput = { _ in ExternalToolOutput(terminationStatus: 0) }) {
+    init(reply: @escaping @Sendable (ExternalToolCommand) throws -> ExternalToolOutput = { _ in ExternalToolOutput(terminationStatus: 0) }) {
         self.reply = reply
     }
 
@@ -20,7 +20,47 @@ final class RecordingToolLauncher: ExternalToolLauncher, @unchecked Sendable {
 
     func run(_ command: ExternalToolCommand) async throws -> ExternalToolOutput {
         lock.withLock { recorded.append(command) }
-        return reply(command)
+        return try reply(command)
+    }
+}
+
+extension ExternalToolCommand {
+    /// Where the command tells its tool to read the connection's password:
+    /// PGPASSFILE for psql and pg_restore, the option file mysql is given
+    /// as its first argument.
+    var passwordFilePath: String? {
+        if let path = environment["PGPASSFILE"] { return path }
+        let option = "--defaults-file="
+        return arguments.first.flatMap { $0.hasPrefix(option) ? String($0.dropFirst(option.count)) : nil }
+    }
+}
+
+/// Reads the password file of each command it is shown, from inside a
+/// launcher's reply: what the tool would find while it runs.
+final class PasswordFileWitness: @unchecked Sendable {
+    struct Sighting: Equatable {
+        let text: String
+        let permissions: Int?
+        let directoryPermissions: Int?
+    }
+
+    private let lock = NSLock()
+    private var seen: [Sighting] = []
+
+    var sightings: [Sighting] { lock.withLock { seen } }
+
+    func look(_ command: ExternalToolCommand) {
+        guard let path = command.passwordFilePath,
+              let text = try? String(contentsOfFile: path, encoding: .utf8) else { return }
+        let directory = (path as NSString).deletingLastPathComponent
+        let sighting = Sighting(
+            text: text, permissions: Self.permissions(path), directoryPermissions: Self.permissions(directory)
+        )
+        lock.withLock { seen.append(sighting) }
+    }
+
+    private static func permissions(_ path: String) -> Int? {
+        (try? FileManager.default.attributesOfItem(atPath: path))?[.posixPermissions] as? Int
     }
 }
 

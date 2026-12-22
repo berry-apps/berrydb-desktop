@@ -368,6 +368,9 @@
 "Import with %@" = "Import with %@";
 "[%lld more lines not shown]" = "[%lld more lines not shown]";
 "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client." = "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client.";
+"%@ was not started: the connection's password, user name or host contains a line break or a null character, which the file it reads the password from cannot hold." = "%@ was not started: the connection's password, user name or host contains a line break or a null character, which the file it reads the password from cannot hold.";
+"%@ was not started: the connection's password is too long for the file it reads the password from." = "%@ was not started: the connection's password is too long for the file it reads the password from.";
+"The command-line client was not started: the folder for password files in the temporary directory does not belong to this user alone." = "The command-line client was not started: the folder for password files in the temporary directory does not belong to this user alone.";
 
 /* Process list */
 "Processes" = "Processes";
