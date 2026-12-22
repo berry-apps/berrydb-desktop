@@ -238,6 +238,27 @@ cp deploy/third-party-notices/LICENSE-OpenSSH-bcrypt.txt "$APP/Contents/Resource
 # keeps only a few of them.
 cp deploy/third-party-notices/NOTICE-Mermaid.txt "$APP/Contents/Resources/NOTICE-Mermaid.txt"
 
+# The notices of every third-party component and each licence text they
+# name, in one folder of the bundle. The files above cover only the embedded
+# libraries; MIT, BSD and Apache-2.0 require the notices of the Swift
+# packages linked into the binary in every copy as well, and Apache-2.0
+# section 4(d) the content of each NOTICE file. THIRD-PARTY-NOTICES.md names
+# its licence texts by their path in the repository; its first section says
+# that they are in licenses/ beside it here. sqlite-vec's licence is copied
+# from the vendored sources, where its digest is checked. The FreeTDS notice
+# is taken from Contents/Resources when FreeTDS is embedded, because that
+# copy ends with the version of the library in this bundle.
+# scripts/check-bundle-notices.sh checks the result, and
+# scripts/test-check-size.sh runs these lines on its fixtures.
+ACKNOWLEDGEMENTS="$APP/Contents/Resources/Acknowledgements"
+mkdir -p "$ACKNOWLEDGEMENTS/licenses"
+cp THIRD-PARTY-NOTICES.md "$ACKNOWLEDGEMENTS/THIRD-PARTY-NOTICES.md"
+cp deploy/third-party-notices/*.txt "$ACKNOWLEDGEMENTS/licenses/"
+cp Packages/BerryStore/Sources/CSQLiteVec/LICENSE "$ACKNOWLEDGEMENTS/licenses/LICENSE-sqlite-vec.txt"
+if [ "$EMBEDDED_FREETDS" = 1 ]; then
+    cp "$APP/Contents/Resources/NOTICE-FreeTDS.txt" "$ACKNOWLEDGEMENTS/licenses/NOTICE-FreeTDS.txt"
+fi
+
 # Read by macOS once, when the sandboxed app first launches and its container
 # is created: it moves Application Support/BerryDB into the container, where
 # DataDirectory.legacy() then finds it
