@@ -28,6 +28,7 @@ public struct AlertWritePrompter: WritePrompter {
             let size = prompt.byteCount.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
             lines.append(size.map { "\(name) (\($0))" } ?? name)
         }
+        lines += WriteEstimateText.lines(for: prompt)
         guard let typed = ask(
             message: message,
             details: lines.joined(separator: "\n"),
@@ -204,6 +205,10 @@ public struct AlertWritePrompter: WritePrompter {
             String(localized: "This drops a database account.", bundle: berryModuleBundle)
         case .unrecognizedOnProduction:
             String(localized: "Statement not recognized as a read on a PRODUCTION connection.", bundle: berryModuleBundle)
+        case .externalToolOnProduction(let tool, destructive: false):
+            String(localized: "Run \(tool) on a PRODUCTION connection?", bundle: berryModuleBundle)
+        case .externalToolOnProduction(let tool, destructive: true):
+            String(localized: "Run \(tool) on a PRODUCTION connection? It drops or deletes existing data.", bundle: berryModuleBundle)
         case .batchOnProduction(let count):
             String(localized: "Run \(count) statements on a PRODUCTION connection?", bundle: berryModuleBundle)
         case .scriptOnProduction:

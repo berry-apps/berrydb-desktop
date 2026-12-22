@@ -2376,7 +2376,10 @@ public final class WorkspaceViewModel {
             refreshSchema(harvestReason: .ownDDL)
             return nil
         } catch {
-            return error.localizedDescription
+            // Some statements stay applied on an engine that commits each
+            // schema change, so the sidebar is out of date here too.
+            if error is PartialApplyError { refreshSchema(harvestReason: .ownDDL) }
+            return writeFailureMessage(error)
         }
     }
 
@@ -2462,17 +2465,28 @@ public final class WorkspaceViewModel {
                 batchSize: batchSize,
                 on: session
             )
-            if let failure = result.failure {
-                return L("Import failed at line \(failure.line): \(failure.message)")
-            }
             // Reload the table tab if it's open so imported rows show up.
-            if case .table(let state)? = tabs.first(where: { $0.id == "table:\(object.id)" }) {
+            if result.insertedRows > 0, case .table(let state)? = tabs.first(where: { $0.id == "table:\(object.id)" }) {
                 state.reload(session: session)
             }
-            return L("Imported \(result.insertedRows) rows")
+            return Self.importMessage(for: result)
         } catch {
-            return error.localizedDescription
+            return writeFailureMessage(error)
         }
+    }
+
+    /// What the sheet says about a finished import. A failure on an engine
+    /// without transactions keeps the rows before it, which importing the
+    /// same file again would write twice.
+    nonisolated static func importMessage(for result: CSVImporter.Result, bundle: Bundle = berryModuleBundle) -> String {
+        guard let failure = result.failure else {
+            return String(localized: "Imported \(result.insertedRows) rows", bundle: bundle)
+        }
+        let message = failure.lastLine > failure.line
+            ? String(localized: "Import failed between lines \(failure.line) and \(failure.lastLine): \(failure.message)", bundle: bundle)
+            : String(localized: "Import failed at line \(failure.line): \(failure.message)", bundle: bundle)
+        guard result.insertedRows > 0 else { return message }
+        return message + "\n" + String(localized: "Rows imported before it that stay in the table: \(result.insertedRows)", bundle: bundle)
     }
 
  // MARK: - Process list
@@ -2588,7 +2602,7 @@ public final class WorkspaceViewModel {
             try await design.apply(on: session, previewed: userDesignPreview(design))
             return nil
         } catch {
-            return error.localizedDescription
+            return writeFailureMessage(error)
         }
     }
 
@@ -2645,7 +2659,9 @@ public final class WorkspaceViewModel {
             try await refreshObjects(harvestReason: .ownDDL)
             return nil
         } catch {
-            return error.localizedDescription
+            // The table can exist without the indexes that follow it.
+            if error is PartialApplyError { refreshSchema(harvestReason: .ownDDL) }
+            return writeFailureMessage(error)
         }
     }
 
@@ -3488,6 +3504,14 @@ public final class WorkspaceViewModel {
                 "artifact open failed", detail: "kind=.other not openable title=\(artifact.title)"
             )
             return
+        case .unknown(let raw):
+            // The buttons that open it are disabled; this covers any other
+            // caller. A tab for it could write a version the newer build
+            // cannot read.
+            DiagnosticLog.default.event(
+                "artifact open failed", detail: "kind=\(raw) is from a newer version title=\(artifact.title)"
+            )
+            return
         case .editorTab, .mongoShell, .qdrantQuery, .elasticsearchQuery:
             break
         }
@@ -3585,7 +3609,7 @@ public final class WorkspaceViewModel {
                 detail: "tab=editor:\(document.id.uuidString) activeTabID=\(activeTabID ?? "nil") "
                     + "tabs=\(tabs.count) groups=\(groups.count) payloadBytes=\(version.payload.utf8.count)"
             )
-        case .table, .view, .trigger, .function, .other:
+        case .table, .view, .trigger, .function, .other, .unknown:
             break // handled above
         }
     }

@@ -6,7 +6,8 @@ import BerryDriverKit
 /// a quote inside it, so the SQL a test expects reads exactly as written.
 /// Escaping belongs to each real dialect. `limitClause` renders `LIMIT n`.
 /// `stringLiteral` and `plainQuotedString` write the standard `'…'` with
-/// `'` doubled. `createUserSQL` and `grantSQL` can be set through `init`;
+/// `'` doubled. `transactions`, `createUserSQL` and `grantSQL` can be set
+/// through `init`, `transactions` being SQLite's plain statements otherwise;
 /// every other requirement keeps the protocol's default, so a requirement
 /// added to `SQLDialect` is added here once instead of in every suite that
 /// needs a dialect.
@@ -23,8 +24,10 @@ public struct TestSQLDialect: SQLDialect {
     public let createUser: CreateUser?
     /// Renders `grantSQL`. Nil keeps the protocol default.
     public let grant: Grant?
+    public let transactions: TransactionDialect
 
-    public init(createUser: CreateUser? = nil, grant: Grant? = nil) {
+    public init(transactions: TransactionDialect = .sqlite, createUser: CreateUser? = nil, grant: Grant? = nil) {
+        self.transactions = transactions
         self.createUser = createUser
         self.grant = grant
     }

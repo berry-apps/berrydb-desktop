@@ -19,9 +19,75 @@ struct MySQLDialectTests {
         #expect(sql == "TRUNCATE TABLE `shop`.`orders`;")
     }
 
-    /// `BEGIN` opens a transaction on MySQL; the dialect keeps the default.
-    @Test func opensATransactionWithBegin() {
-        #expect(MySQLDialect().beginTransactionSQL() == "BEGIN")
+    @Test func spellsTransactionStatements() {
+        let transactions = dialect.transactions
+        #expect(transactions.support == .sql)
+        #expect(transactions.begin == "START TRANSACTION")
+        #expect(transactions.commit == "COMMIT")
+        #expect(transactions.rollback == "ROLLBACK")
+        #expect(transactions.savepoint("s") == "SAVEPOINT s")
+        #expect(transactions.rollbackToSavepoint("s") == "ROLLBACK TO SAVEPOINT s")
+        #expect(transactions.releaseSavepoint("s") == "RELEASE SAVEPOINT s")
+    }
+
+    /// A CREATE, ALTER or DROP commits the open transaction
+    /// (https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html), so a
+    /// caller must not promise that a rollback undoes one.
+    @Test func mysqlMarksDDLAsImplicitCommit() {
+        #expect(dialect.transactions.ddl == .implicitCommit)
+    }
+
+    /// The statements of
+    /// https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html, a
+    /// dump's executable comments, and a call, whose body can commit.
+    @Test(arguments: [
+        "CREATE TABLE t (id INT)", "create  table t (id INT)", "ALTER TABLE t ADD c INT", "DROP TABLE t",
+        "TRUNCATE TABLE t", "RENAME TABLE t TO u", "CREATE USER a", "GRANT SELECT ON t TO a", "REVOKE SELECT ON t FROM a",
+        "SET PASSWORD = 'x'", "LOCK TABLES t WRITE", "UNLOCK TABLES", "ANALYZE TABLE t", "FLUSH TABLES", "CALL p()",
+        "/*!40000 ALTER TABLE `t` DISABLE KEYS */", "/*!50003 CREATE*/ /*!50017 DEFINER=CURRENT_USER*/ /*!50003 TRIGGER g",
+        "/*M!100100 CREATE TABLE t (id INT) */", "# a comment\nDROP TABLE t", "CREATE OR REPLACE TABLE t (id INT)",
+        "CREATE TABLE temporary (id INT)",
+    ])
+    func statementsThatMayCommit(statement: String) {
+        #expect(dialect.transactions.mayCommitImplicitly(statement))
+    }
+
+    /// Temporary tables are the documented exception of the same page.
+    @Test(arguments: [
+        "INSERT INTO t VALUES (1)", "REPLACE INTO t VALUES (1)", "UPDATE t SET a = 1", "DELETE FROM t", "SELECT 1",
+        "(SELECT 1)", "WITH c AS (SELECT 1) SELECT * FROM c", "SET NAMES utf8mb4", "/*!40101 SET NAMES utf8 */",
+        "USE shop", "SHOW TABLES", "CREATE TEMPORARY TABLE t (id INT)", "DROP TEMPORARY TABLE t",
+        "CREATE OR REPLACE TEMPORARY TABLE t (id INT)", "",
+    ])
+    func statementsThatNeverCommit(statement: String) {
+        #expect(!dialect.transactions.mayCommitImplicitly(statement))
+    }
+
+    /// Turning `autocommit` on commits an open transaction and turning it
+    /// off leaves the session in one after the next COMMIT
+    /// (https://dev.mysql.com/doc/refman/8.4/en/commit.html).
+    @Test(arguments: [
+        "BEGIN", "BEGIN WORK", "START TRANSACTION", "START TRANSACTION READ ONLY", "COMMIT", "COMMIT AND CHAIN",
+        "ROLLBACK", "ROLLBACK TO SAVEPOINT a", "SAVEPOINT a", "RELEASE SAVEPOINT a", "XA START 'x'",
+        "SET autocommit = 0", "SET AUTOCOMMIT=1", "SET SESSION autocommit = ON", "SET @@autocommit := 0",
+        "SET @@session.autocommit = 0", "SET UNIQUE_CHECKS=0, AUTOCOMMIT=0", "SET sql_mode='it\\'s', autocommit=0",
+        "/*!40101 SET autocommit=0 */",
+        "/*!40101 COMMIT */", "# a comment\nCOMMIT",
+    ])
+    func transactionControl(statement: String) {
+        #expect(dialect.transactions.isTransactionControl(statement))
+    }
+
+    /// Reading `autocommit` or naming a user variable after it changes
+    /// nothing, `START REPLICA` starts no transaction, and MariaDB's `BEGIN
+    /// NOT ATOMIC` opens a compound statement
+    /// (https://mariadb.com/kb/en/begin-end/).
+    @Test(arguments: [
+        "SET @OLD_AUTOCOMMIT=@@AUTOCOMMIT", "SET @autocommit = 1", "START REPLICA", "BEGIN NOT ATOMIC SELECT 1; END",
+        "INSERT INTO t VALUES ('COMMIT')", "SET NAMES utf8mb4",
+    ])
+    func notTransactionControl(statement: String) {
+        #expect(!dialect.transactions.isTransactionControl(statement))
     }
 
     /// Text without a backslash reads the same under every `sql_mode`, so it

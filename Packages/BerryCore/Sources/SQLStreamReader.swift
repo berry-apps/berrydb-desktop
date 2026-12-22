@@ -207,6 +207,16 @@ struct SQLScriptSplitter {
     }
 
     let syntax: SQLStreamReader.Syntax
+    /// Set when the statements are only counted, never run. What a client
+    /// would supply or act on is then passed over instead of ending the
+    /// split: the rows after `COPY … FROM stdin` are skipped up to the line
+    /// that ends them, and a psql meta-command is handed out as a statement
+    /// of its own.
+    let skipsClientInput: Bool
+    /// Inside the rows that follow `COPY … FROM stdin`. A line holding only
+    /// `\.` ends them
+    /// (https://www.postgresql.org/docs/current/sql-copy.html).
+    private var inCopyRows = false
     private var pending: [UInt8] = []
     /// Absolute offset of `pending[0]` in the file.
     private var pendingOffset = 0
@@ -242,8 +252,9 @@ struct SQLScriptSplitter {
     private var statementLine = 1
     private var statementOffset = 0
 
-    init(syntax: SQLStreamReader.Syntax) {
+    init(syntax: SQLStreamReader.Syntax, skipsClientInput: Bool = false) {
         self.syntax = syntax
+        self.skipsClientInput = skipsClientInput
     }
 
     mutating func feed(_ data: Data, into output: inout [SQLStreamStatement]) throws {
@@ -271,6 +282,8 @@ struct SQLScriptSplitter {
         static let bang = UInt8(ascii: "!")
         static let dollar = UInt8(ascii: "$")
         static let newline = UInt8(ascii: "\n")
+        static let carriageReturn = UInt8(ascii: "\r")
+        static let period = UInt8(ascii: ".")
         static let space = UInt8(ascii: " ")
         static let tab = UInt8(ascii: "\t")
         static let underscore = UInt8(ascii: "_")
@@ -319,6 +332,20 @@ struct SQLScriptSplitter {
         scanning: while index < count {
             let byte = bytes[index]
 
+            if inCopyRows {
+                guard let lineEnd = bytes[index...].firstIndex(of: Byte.newline) else {
+                    // Rows the file ends in the middle of.
+                    if isFinal { index = count }
+                    break scanning
+                }
+                var line = bytes[index..<lineEnd]
+                if line.last == Byte.carriageReturn { line = line.dropLast() }
+                if line.elementsEqual([Byte.backslash, Byte.period]) { inCopyRows = false }
+                lineNumber += 1
+                index = lineEnd + 1
+                continue
+            }
+
             if atStatementStart && state == .normal {
                 if Byte.isWhitespace(byte) {
                     if byte == Byte.newline { lineNumber += 1 }
@@ -352,8 +379,14 @@ struct SQLScriptSplitter {
                         break scanning
                     }
                     let name = String(decoding: bytes[(index + 1)..<lineEnd].prefix(while: { !Byte.isWhitespace($0) }), as: UTF8.self)
-                    guard Self.pgDumpBrackets.contains(name) else {
-                        throw SQLStreamError.psqlCommand(name, lineNumber: lineNumber)
+                    if !Self.pgDumpBrackets.contains(name) {
+                        guard skipsClientInput else {
+                            throw SQLStreamError.psqlCommand(name, lineNumber: lineNumber)
+                        }
+                        output.append(SQLStreamStatement(
+                            sql: String(decoding: bytes[index..<lineEnd], as: UTF8.self),
+                            lineNumber: lineNumber, byteOffset: pendingOffset + index
+                        ))
                     }
                     index = lineEnd
                     continue
@@ -711,7 +744,10 @@ struct SQLScriptSplitter {
                 }
                 postgresWords.endWord()
                 if postgresWords.isCopyFromStandardInput {
-                    throw SQLStreamError.copyFromStandardInput(lineNumber: statementLine)
+                    guard skipsClientInput else {
+                        throw SQLStreamError.copyFromStandardInput(lineNumber: statementLine)
+                    }
+                    inCopyRows = true
                 }
             }
         } else if syntax == .mysql && namesAreUTF8 {

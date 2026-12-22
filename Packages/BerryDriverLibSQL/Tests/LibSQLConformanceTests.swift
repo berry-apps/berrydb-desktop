@@ -124,6 +124,44 @@ struct LibSQLConformanceTests {
         try await harness.exec(conn, ["DROP TABLE IF EXISTS \(table)"])
     }
 
+    /// The statements an import that goes on past errors sends: a savepoint
+    /// around every statement, released after a success, rolled back to and
+    /// then released after a failure. The second table row proves that the
+    /// failure undid only its own statement, and the last `ROLLBACK` that the
+    /// releases before it did not commit.
+    @Test func savepointPerStatementStaysInOneTransaction() async throws {
+        let table = "berry_spstmt_\(String(UUID().uuidString.prefix(8)).lowercased())"
+        let conn = try await harness.makeConnection()
+        defer { Task { await conn.close() } }
+        let transactions = LibSQLDriver.dialect.transactions
+        let begin = try #require(transactions.begin)
+        let commit = try #require(transactions.commit)
+        let rollback = try #require(transactions.rollback)
+        let savepoint = try #require(transactions.savepoint("sp"))
+        let rollbackTo = try #require(transactions.rollbackToSavepoint("sp"))
+        let release = try #require(transactions.releaseSavepoint("sp"))
+
+        try await harness.exec(conn, ["CREATE TABLE \(table) (id INTEGER PRIMARY KEY)"])
+        do {
+            for (end, first) in [(commit, 1), (rollback, 11)] {
+                try await harness.exec(conn, [begin, savepoint, "INSERT INTO \(table) VALUES (\(first))", release, savepoint])
+                await #expect(throws: DriverError.self) {
+                    try await harness.exec(conn, ["INSERT INTO \(table) VALUES (\(first))"])
+                }
+                try await harness.exec(conn, [
+                    rollbackTo, release, savepoint, "INSERT INTO \(table) VALUES (\(first + 1))", release, end,
+                ])
+            }
+            let rows = try await harness.drain(conn.execute("SELECT id FROM \(table) ORDER BY id"))
+            #expect(rows.rows == [[.int(1)], [.int(2)]])
+        } catch {
+            _ = try? await harness.exec(conn, ["ROLLBACK"])
+            _ = try? await harness.exec(conn, ["DROP TABLE IF EXISTS \(table)"])
+            throw error
+        }
+        try await harness.exec(conn, ["DROP TABLE IF EXISTS \(table)"])
+    }
+
     @Test func multiStatementScriptStopsOnFirstError() async throws {
         let table = "berry_batch_\(String(UUID().uuidString.prefix(8)).lowercased())"
         let conn = try await harness.makeConnection()

@@ -58,13 +58,13 @@ struct QueryServiceAutoLimitTests {
 
 /// A connection that reports the server's transaction state corrects what
 /// the statements' keywords told the tracker, after every run on the
-/// session's own connection, failed runs included.
+/// session's own connection that can have changed it, failed runs included.
 @Suite("QueryService and the server's transaction state")
 struct QueryServiceServerTransactionStateTests {
-    private func session(on connection: RecordedConnection) -> Session {
+    private func session(on connection: RecordedConnection, driver: DriverID = .libsql) -> Session {
         Session(
             id: UUID(), profileID: nil, isProduction: false,
-            config: ConnectionConfig(driver: .libsql, name: "recorded"),
+            config: ConnectionConfig(driver: driver, name: "recorded"),
             connection: connection,
             capabilities: Capabilities(), dialect: TestSQLDialect(),
             driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
@@ -107,6 +107,105 @@ struct QueryServiceServerTransactionStateTests {
 
         #expect(connection.serverTransactionStateReads == 0)
         #expect(!SessionStateTracker.shared.isTracking(sessionID: session.id))
+    }
+
+    /// SQL Server answers with a round trip, which also resets the
+    /// session's `@@ROWCOUNT`, so a statement that cannot have opened or
+    /// ended a transaction asks nothing.
+    @Test(arguments: [
+        ("SELECT * FROM t", 0),
+        ("INSERT INTO t VALUES ('commit tran')", 0),
+        ("; WITH x AS (SELECT 1 AS a) SELECT a FROM x", 0),
+        ("CREATE TABLE #t (id int)", 0),
+        ("SAVE TRANSACTION s1", 0),
+        ("SET TRANSACTION ISOLATION LEVEL SNAPSHOT", 0),
+        ("BEGIN TRAN", 1),
+        ("COMMIT", 1),
+        ("rollback transaction", 1),
+        ("ROLLBACK TRANSACTION s1", 1),
+        ("SET IMPLICIT_TRANSACTIONS OFF", 1),
+        ("SET ANSI_DEFAULTS OFF", 1),
+        ("BEGIN SELECT 1 END", 1),
+        ("EXEC dbo.transfer", 1),
+        ("EXECUTE ('BEGIN TRAN')", 1),
+        ("dbo.transfer 1, 2", 1),
+        ("[dbo].[transfer]", 1),
+    ])
+    func sqlServerIsAskedOnlyAfterTextThatMayChangeATransaction(_ sql: String, _ reads: Int) async throws {
+        let connection = RecordedConnection(replies: [.completes(sql)])
+        let session = session(on: connection, driver: .sqlserver)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {}
+
+        #expect(connection.serverTransactionStateReads == reads)
+    }
+
+    /// The other reporter answers from memory, and is asked every time.
+    @Test func libSQLIsAskedAfterEveryStatement() async throws {
+        let connection = RecordedConnection(replies: [.completes("SELECT 1")])
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        for try await _ in QueryService.execute("SELECT 1", on: session, autoLimit: nil, recordHistory: false) {}
+
+        #expect(connection.serverTransactionStateReads == 1)
+    }
+
+    @Test func failedSQLServerBatchLeavingTransactionOpenIsTrackedAsOpen() async throws {
+        let batch = "BEGIN TRAN; INSERT INTO t VALUES (1); INSERT INTO t VALUES (1)"
+        let connection = RecordedConnection(replies: [
+            .fails(batch, with: DriverError.queryFailed(message: "Violation of PRIMARY KEY constraint", code: 2627)),
+        ])
+        let session = session(on: connection, driver: .sqlserver)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        await connection.reportServerTransactionState(.open)
+
+        await #expect(throws: DriverError.self) {
+            for try await _ in QueryService.execute(batch, on: session, recordHistory: false) {}
+        }
+
+        #expect(SessionStateTracker.shared.state(for: session.id) == SessionStateTracker.State(hasOpenTransaction: true))
+    }
+
+    /// Under XACT_ABORT a failed INSERT rolls the whole transaction back
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-xact-abort-transact-sql),
+    /// and its text says nothing about a transaction.
+    @Test func failedSQLServerStatementThatEndedTheTransactionIsTrackedAsEnded() async throws {
+        let insert = "INSERT INTO t VALUES (1)"
+        let connection = RecordedConnection(replies: [
+            .completes("BEGIN TRAN"),
+            .fails(insert, with: DriverError.queryFailed(message: "Violation of PRIMARY KEY constraint", code: 2627)),
+        ])
+        let session = session(on: connection, driver: .sqlserver)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        await connection.reportServerTransactionState(.open)
+        for try await _ in QueryService.execute("BEGIN TRAN", on: session, recordHistory: false) {}
+        #expect(SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+
+        await connection.reportServerTransactionState(.none)
+        await #expect(throws: DriverError.self) {
+            for try await _ in QueryService.execute(insert, on: session, recordHistory: false) {}
+        }
+
+        #expect(SessionStateTracker.shared.state(for: session.id) == SessionStateTracker.State())
+    }
+
+    /// COMMIT of an inner transaction only lowers `@@TRANCOUNT`.
+    @Test func innerCommitOnSQLServerKeepsTheTransactionTheServerReports() async throws {
+        let connection = RecordedConnection(replies: [.completes("BEGIN TRAN"), .completes("COMMIT")])
+        let session = session(on: connection, driver: .sqlserver)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        await connection.reportServerTransactionState(.open)
+
+        for sql in ["BEGIN TRAN", "BEGIN TRAN", "COMMIT"] {
+            for try await _ in QueryService.execute(sql, on: session, recordHistory: false) {}
+        }
+        #expect(SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+
+        await connection.reportServerTransactionState(.none)
+        for try await _ in QueryService.execute("COMMIT", on: session, recordHistory: false) {}
+        #expect(SessionStateTracker.shared.state(for: session.id) == SessionStateTracker.State())
     }
 }
 

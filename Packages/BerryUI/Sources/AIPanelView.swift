@@ -1587,6 +1587,7 @@ struct AIPanelView: View {
         case .terminateSession: L("Ends another session")
         case .dropAccount: L("Drops a database account")
         case .unrecognizedOnProduction: L("Not recognized as a read on a production database")
+        case .externalToolOnProduction(let tool, _): L("Runs \(tool) on a production database")
         case .batchOnProduction(let count): L("Contains \(count) statements for a production database")
         case .scriptOnProduction(let name): L("Runs \(name) on a production database")
         }
@@ -1853,7 +1854,8 @@ struct TurnView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 6).fill(BerryTheme.bento.opacity(0.5)))
-                .help(L("Open \(ref.title)"))
+                .help(ref.kind.openHelp(ref.title))
+                .disabled(!ref.kind.isKnown)
             }
         }
         .padding(.horizontal, 4)
@@ -2259,7 +2261,8 @@ struct WorkStepRow: View {
                         .lineLimit(1)
                 }
                 .buttonStyle(.link)
-                .help(L("Open \(ref.title)"))
+                .help(ref.kind.openHelp(ref.title))
+                .disabled(!ref.kind.isKnown)
             }
         }
     }
