@@ -1,0 +1,351 @@
+import BerryDriverKit
+import BerryDriverSQLite
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryCore
+
+/// Which changes an edit of a table's design is, and which edits are blocked.
+@Suite("Design edit diff")
+struct DesignEditDiffTests {
+    private static let sqlEngines: [DriverID] = [.postgres, .mysql, .sqlite, .libsql, .sqlserver]
+    private static let table = TableRef(database: "sales", name: "orders")
+
+    /// `customer_id` has a foreign key and is in an index with `code`.
+    private let original = TableDesign(
+        name: Self.table.name, database: Self.table.database,
+        columns: [
+            ColumnDesign(name: "id", type: "int", isNullable: false, isPrimaryKey: true),
+            ColumnDesign(name: "customer_id", type: "int"),
+            ColumnDesign(name: "code", type: "text"),
+        ],
+        indexes: [IndexDesign(name: "idx_a", columns: ["customer_id", "code"])],
+        foreignKeys: [ForeignKeyDesign(
+            column: "customer_id", referencedSchema: "crm", referencedTable: "customers", referencedColumn: "id"
+        )]
+    )
+
+    private func plan(_ driver: DriverID = .postgres, _ edit: (inout TableDesign) -> Void) -> SchemaChangePlan {
+        var edited = original
+        edit(&edited)
+        return DesignEditDiff.plan(original: original, edited: edited, driver: driver)
+    }
+
+    /// The reasons `edit` is blocked for. Undoing every one of them has to
+    /// leave the table as it was.
+    private func blockedReasons(
+        _ driver: DriverID = .postgres, sourceLocation: SourceLocation = #_sourceLocation,
+        _ edit: (inout TableDesign) -> Void
+    ) -> [BlockedEdit.Reason] {
+        var edited = original
+        edit(&edited)
+        let blocked = DesignEditDiff.plan(original: original, edited: edited, driver: driver).blocked
+        for item in blocked { edited = item.reverted(in: edited, original: original) }
+        #expect(edited == original, sourceLocation: sourceLocation)
+        return blocked.map(\.reason)
+    }
+
+    // MARK: Renamed columns
+
+    @Test(arguments: sqlEngines)
+    func renameOfForeignKeyColumnIsNotBlocked(driver: DriverID) {
+        let plan = plan(driver) { $0.columns[1].name = "client_id" }
+        #expect(plan.blocked.isEmpty)
+        #expect(plan.changes == [.renameColumn(Self.table, from: "customer_id", to: "client_id")])
+    }
+
+    /// The index and the key may still hold the old name, or have been
+    /// retyped with the new one; neither is a change to them.
+    @Test(arguments: ["customer_id", "client_id", "CLIENT_ID"])
+    func renameDoesNotRebuildIndex(nameInIndexAndKey: String) {
+        let plan = plan { design in
+            design.columns[1].name = "client_id"
+            design.indexes[0].columns = [nameInIndexAndKey, "code"]
+            design.foreignKeys[0].column = nameInIndexAndKey
+        }
+        #expect(plan == SchemaChangePlan(changes: [.renameColumn(Self.table, from: "customer_id", to: "client_id")]))
+    }
+
+    @Test func aChangeOfCaseIsARename() {
+        #expect(plan { $0.columns[2].name = "Code" }.changes == [.renameColumn(Self.table, from: "code", to: "Code")])
+    }
+
+    /// A new index is created after the rename, so it needs the final name
+    /// even when it was typed with the old one.
+    @Test func newIndexAndKeyUseTheFinalColumnName() {
+        let plan = plan { design in
+            design.columns[2].name = "sku"
+            design.indexes.append(IndexDesign(name: "idx_b", columns: ["code"]))
+            design.foreignKeys.append(ForeignKeyDesign(column: "code", referencedTable: "skus", referencedColumn: "id"))
+        }
+        #expect(plan.blocked.isEmpty)
+        #expect(plan.changes == [
+            .renameColumn(Self.table, from: "code", to: "sku"),
+            .createIndex(Self.table, IndexSpec(name: "idx_b", columns: ["sku"])),
+            .addForeignKey(Self.table, ForeignKeySpec(column: "sku", referencedTable: "skus", referencedColumn: "id")),
+        ])
+    }
+
+    /// The column that is removed goes first, so the name is free.
+    @Test func aColumnCanTakeTheNameOfARemovedOne() {
+        let plan = plan { design in
+            design.columns.remove(at: 2)
+            design.columns[1].name = "code"
+            design.indexes = []
+        }
+        #expect(plan.blocked.isEmpty)
+        #expect(plan.changes == [
+            .dropColumn(Self.table, ColumnSpec(name: "code", type: "text")),
+            .renameColumn(Self.table, from: "customer_id", to: "code"),
+        ])
+    }
+
+    @Test(arguments: [DriverID.postgres, .sqlite, .libsql, .sqlserver])
+    func cyclicRenameIsBlockedOutsideMySQL(driver: DriverID) {
+        func swapNames(_ design: inout TableDesign) {
+            design.columns[1].name = "code"
+            design.columns[2].name = "customer_id"
+        }
+        #expect(blockedReasons(driver, swapNames) == [.renameCycle(["customer_id", "code"])])
+        #expect(plan(.mysql, swapNames).blocked.isEmpty)
+    }
+
+    /// Clearing the name field is not a request to remove the column.
+    @Test(arguments: sqlEngines, ["", "  "])
+    func aClearedNameIsBlocked(driver: DriverID, name: String) {
+        #expect(blockedReasons(driver) { $0.columns[1].name = name } == [.incomplete])
+        #expect(blockedReasons(driver) { $0.indexes[0].name = name } == [.incomplete])
+        #expect(plan(driver) { $0.columns[1].name = name }.changes.isEmpty)
+    }
+
+    // MARK: Blocked edits
+
+    @Test(arguments: sqlEngines)
+    func typeChangeIsBlockedNotWarned(driver: DriverID) {
+        #expect(blockedReasons(driver) { $0.columns[2].type = "varchar(9)" } == [.typeChanged])
+        #expect(blockedReasons(driver) { $0.columns[2].isNullable = false } == [.nullabilityChanged])
+        #expect(blockedReasons(driver) { $0.columns[2].defaultValue = "'x'" } == [.defaultChanged])
+        #expect(blockedReasons(driver) { $0.columns[2].isPrimaryKey = true } == [.primaryKeyChanged])
+        #expect(plan(driver) { $0.columns[2].defaultValue = " " } == SchemaChangePlan())
+    }
+
+    /// The rest of the plan is kept, so undoing the blocked edit is enough.
+    @Test func undoingOneEditKeepsTheOthers() throws {
+        var edited = original
+        edited.columns[2].type = "varchar(9)"
+        edited.columns[2].name = "sku"
+        let blocked = try #require(DesignEditDiff.plan(original: original, edited: edited, driver: .postgres).blocked.first)
+
+        let reverted = blocked.reverted(in: edited, original: original)
+
+        #expect(DesignEditDiff.plan(original: original, edited: reverted, driver: .postgres)
+            == SchemaChangePlan(changes: [.renameColumn(Self.table, from: "code", to: "sku")]))
+    }
+
+    @Test(arguments: sqlEngines)
+    func primaryKeyFlagOnNewColumnIsBlocked(driver: DriverID) {
+        var edited = original
+        edited.columns.append(ColumnDesign(name: "extra", type: "int", isPrimaryKey: true))
+        let plan = DesignEditDiff.plan(original: original, edited: edited, driver: driver)
+        #expect(plan.blocked.map(\.reason) == [.primaryKeyChanged])
+        // Undoing it leaves the new column, without the flag.
+        #expect(plan.blocked[0].reverted(in: edited, original: original).columns.last?.isPrimaryKey == false)
+    }
+
+    @Test(arguments: sqlEngines)
+    func schemaChangeOnExistingTableIsBlocked(driver: DriverID) {
+        #expect(blockedReasons(driver) { $0.database = "archive" } == [.tableMoved])
+        #expect(blockedReasons(driver) { $0.name = "orders2" } == [.tableMoved])
+    }
+
+    @Test(arguments: sqlEngines)
+    func foreignKeyRedefinitionIsBlocked(driver: DriverID) {
+        #expect(blockedReasons(driver) { $0.foreignKeys[0].referencedTable = "people" } == [.foreignKeyChanged])
+        #expect(blockedReasons(driver) { $0.foreignKeys[0].referencedColumn = "code" } == [.foreignKeyChanged])
+        #expect(blockedReasons(driver) { $0.foreignKeys[0].column = "code" } == [.foreignKeyChanged])
+        #expect(blockedReasons(driver) { $0.foreignKeys[0].onDelete = .cascade } == [.foreignKeyChanged])
+        #expect(blockedReasons(driver) { $0.foreignKeys[0].onUpdate = .setNull } == [.foreignKeyChanged])
+    }
+
+    @Test(arguments: sqlEngines)
+    func droppedForeignKeyIsBlocked(driver: DriverID) {
+        #expect(blockedReasons(driver) { $0.foreignKeys = [] } == [.foreignKeyRemoved])
+    }
+
+    @Test(arguments: [DriverID.sqlite, .libsql])
+    func sqliteAddedForeignKeyIsBlocked(driver: DriverID) {
+        let reasons = blockedReasons(driver) { design in
+            design.foreignKeys.append(ForeignKeyDesign(column: "code", referencedTable: "skus", referencedColumn: "id"))
+        }
+        #expect(reasons == [.foreignKeyAdded])
+    }
+
+    @Test(arguments: [DriverID.sqlite, .libsql])
+    func sqliteIndexRenameIsBlocked(driver: DriverID) {
+        #expect(blockedReasons(driver) { $0.indexes[0].name = "idx_b" } == [.indexRenamed])
+    }
+
+    /// Rows added to the form and not filled in used to be left out of the
+    /// statements without a word.
+    @Test func unfinishedRowsAreBlocked() {
+        #expect(blockedReasons { $0.columns.append(ColumnDesign()) } == [.incomplete])
+        #expect(blockedReasons { $0.indexes.append(IndexDesign(name: "idx_b")) } == [.incomplete])
+        #expect(blockedReasons { $0.indexes.append(IndexDesign(columns: ["code"])) } == [.incomplete])
+        #expect(blockedReasons { $0.foreignKeys.append(ForeignKeyDesign(column: "code")) } == [.incomplete])
+        #expect(blockedReasons { $0.indexes[0].columns = [] } == [.incomplete])
+    }
+
+    /// PartiQL has no ALTER TABLE.
+    @Test func anEngineWithoutSchemaStatementsBlocksEveryEdit() {
+        #expect(blockedReasons(.dynamodb) { $0.columns.remove(at: 2) } == [.unsupportedEngine])
+        #expect(plan(.dynamodb) { _ in } == SchemaChangePlan())
+    }
+
+    /// MySQL lists the primary key among the indexes, and DROP INDEX on it
+    /// drops the key.
+    @Test func mysqlPrimaryKeyIndexIsBlocked() {
+        var table = original
+        table.indexes = [IndexDesign(name: "PRIMARY", columns: ["id"], isUnique: true)]
+        for edit in [
+            { $0.indexes = [] }, { $0.indexes[0].name = "pk" }, { $0.indexes[0].columns = ["code"] },
+        ] as [(inout TableDesign) -> Void] {
+            var edited = table
+            edit(&edited)
+            let plan = DesignEditDiff.plan(original: table, edited: edited, driver: .mysql)
+            #expect(plan.blocked.map(\.reason) == [.primaryKeyChanged])
+            #expect(plan.changes.isEmpty)
+        }
+    }
+
+    // MARK: Removed columns
+
+    /// Left to the server, the index would vanish with the column on some
+    /// engines and stop the statement on others.
+    @Test(arguments: sqlEngines)
+    func anIndexOrKeyOnARemovedColumnIsBlocked(driver: DriverID) {
+        #expect(blockedReasons(driver) { $0.columns.remove(at: 2) } == [.usesRemovedColumn("code")])
+        let plan = plan(driver) { design in
+            design.columns.remove(at: 1)
+            design.indexes = []
+        }
+        #expect(plan.blocked.map(\.subject) == [.foreignKey(original.foreignKeys[0].id)])
+        #expect(plan.blocked.map(\.reason) == [.usesRemovedColumn("customer_id")])
+    }
+
+    /// A column removed and another added under its name is a new column, so
+    /// the index has to be built on it.
+    @Test func anIndexFollowsANameToANewColumn() {
+        let plan = plan(.sqlserver) { design in
+            design.columns.remove(at: 2)
+            design.columns.append(ColumnDesign(name: "code", type: "int"))
+        }
+        let index = IndexSpec(name: "idx_a", columns: ["customer_id", "code"])
+        #expect(plan.blocked.isEmpty)
+        #expect(plan.rebuiltIndexes == ["idx_a"])
+        #expect(plan.changes == [
+            .dropIndex(Self.table, index),
+            .dropColumn(Self.table, ColumnSpec(name: "code", type: "text")),
+            .addColumn(Self.table, ColumnSpec(name: "code", type: "int")),
+            .createIndex(Self.table, index),
+        ])
+    }
+
+    /// PostgreSQL drops both with the column; the other engines need the
+    /// constraint's name first.
+    @Test func removingAColumnWithItsKeyAndIndex() {
+        func remove(_ design: inout TableDesign) {
+            design.columns.remove(at: 1)
+            design.foreignKeys = []
+            design.indexes = []
+        }
+        #expect(plan(.postgres, remove) == SchemaChangePlan(
+            changes: [.dropColumn(Self.table, ColumnSpec(name: "customer_id", type: "int"))]
+        ))
+        #expect(plan(.sqlserver, remove).blocked.map(\.reason) == [.foreignKeyRemoved])
+    }
+
+    /// Both pairs could be one constraint, which would go as a whole.
+    @Test func aKeyThatMayHaveMoreColumnsStaysBlocked() {
+        var table = original
+        table.indexes = []
+        table.foreignKeys.append(ForeignKeyDesign(
+            column: "code", referencedSchema: "crm", referencedTable: "customers", referencedColumn: "code"
+        ))
+        var edited = table
+        edited.columns.remove(at: 1)
+        edited.foreignKeys.remove(at: 0)
+        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: .postgres).blocked.map(\.reason)
+            == [.foreignKeyRemoved])
+    }
+
+    // MARK: Inverses
+
+    @Test(arguments: [
+        SchemaChange.addColumn(table, ColumnSpec(name: "a", type: "int")),
+        .dropColumn(table, ColumnSpec(name: "a", type: "int")),
+        .renameColumn(table, from: "a", to: "b"),
+        .createIndex(table, IndexSpec(name: "i", columns: ["a"])),
+        .dropIndex(table, IndexSpec(name: "i", columns: ["a"])),
+        .renameIndex(table, from: "i", to: "j"),
+        .addForeignKey(table, ForeignKeySpec(constraintName: "k", column: "a", referencedTable: "t", referencedColumn: "id")),
+        .dropForeignKey(table, ForeignKeySpec(constraintName: "k", column: "a", referencedTable: "t", referencedColumn: "id")),
+    ])
+    func everySchemaChangeHasInverse(change: SchemaChange) {
+        #expect(change.inverse != change)
+        #expect(change.inverse.inverse == change)
+        #expect(change.inverse.table == change.table)
+    }
+
+    // MARK: On a real SQLite database
+
+    /// A rename on a column with a foreign key and an index, together with a
+    /// column that takes the name of a removed one.
+    @Test func renamesOnSQLiteKeepTheRows() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let path = NSTemporaryDirectory() + "berrydb-rename-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let manager = ConnectionManager()
+        let session = try await manager.open(.sqlite(path: path))
+        func run(_ sql: String) async throws -> [[BerryValue]] {
+            var rows: [[BerryValue]] = []
+            for try await event in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {
+                if case .rows(let batch) = event { rows += batch }
+            }
+            return rows
+        }
+        for sql in [
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY)",
+            "INSERT INTO customers VALUES (7)",
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INT REFERENCES customers(id), old TEXT, note TEXT)",
+            "CREATE INDEX idx_customer ON orders (customer_id)",
+            "INSERT INTO orders VALUES (1, 7, 'gone', 'kept')",
+        ] { _ = try await run(sql) }
+        let ref = TableRef(name: "orders")
+        let original = TableDesign(detail: try await session.connection.introspector.tableDetail(ref))
+        var edited = original
+        edited.columns.remove(at: 2)
+        edited.columns[1].name = "Client_ID"
+        edited.columns[2].name = "old"
+
+        try await TableAlteration(original: original, edited: edited, driver: .sqlite).apply(on: session)
+
+        #expect(try await run("SELECT id, Client_ID, old FROM orders") == [[.int(1), .int(7), .text("kept")]])
+        let after = try await session.connection.introspector.tableDetail(ref)
+        #expect(after.indexes.map(\.columns) == [["Client_ID"]])
+        #expect(after.foreignKeys.map(\.column) == ["Client_ID"])
+        // The design it was opened with no longer describes the table.
+        await #expect(throws: TableChangedError.self) {
+            try await TableAlteration(original: original, edited: edited, driver: .sqlite).apply(on: session)
+        }
+
+        // Only the case differs.
+        let renamed = TableDesign(detail: after)
+        var lowercased = renamed
+        lowercased.columns[1].name = "client_id"
+        try await TableAlteration(original: renamed, edited: lowercased, driver: .sqlite).apply(on: session)
+        #expect(try await session.connection.introspector.tableDetail(ref).columns.map(\.name) == ["id", "client_id", "old"])
+        await manager.close(session.id)
+    }
+}

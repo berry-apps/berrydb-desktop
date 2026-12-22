@@ -75,9 +75,17 @@ public struct SQLServerIntrospector: Introspector {
         return result
     }
 
+    /// The argument of OBJECT_ID, with each part quoted: a dot in a bare
+    /// name splits it into a schema and a table that do not exist, and the
+    /// catalog reads then return no rows instead of an error
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/object-id-transact-sql).
+    private func objectName(schema: String, name: String) -> String {
+        dialect.stringLiteral("\(dialect.quoteIdentifier(schema)).\(dialect.quoteIdentifier(name))")
+    }
+
     public func tableDetail(_ ref: TableRef) async throws -> TableDetail {
         let schema = ref.database ?? "dbo"
-        let qualifiedLiteral = dialect.stringLiteral("\(schema).\(ref.name)")
+        let qualifiedLiteral = objectName(schema: schema, name: ref.name)
 
         let columnRows = try await connection.queryAll(
             """
@@ -166,7 +174,7 @@ public struct SQLServerIntrospector: Introspector {
     /// `MS_Description` comment if one was ever set via `sp_addextendedproperty`.
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
         let schema = ref.database ?? "dbo"
-        let qualifiedLiteral = dialect.stringLiteral("\(schema).\(ref.name)")
+        let qualifiedLiteral = objectName(schema: schema, name: ref.name)
         let rows = try await connection.queryAll(
             """
             SELECT

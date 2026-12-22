@@ -75,6 +75,9 @@ public struct DetachedTabWindow: View {
                     viewModel.closeDetachedTab("alter:\(original.database ?? "").\(original.name)")
                 },
                 editingExisting: original,
+                alterReview: { edited in
+                    viewModel.alterReview(original: original, edited: edited)
+                },
                 alterWarnings: { edited in
                     viewModel.alterWarnings(original: original, edited: edited)
                 },

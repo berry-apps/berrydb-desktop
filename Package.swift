@@ -725,11 +725,12 @@ let package = Package(
             // rather than a new test target, so CI builds no extra target.
             // BerryDriverDynamoDB: PartiQLDialect is the one dialect without
             // a LIMIT clause, which decides how QueryService bounds a read.
+            // BerryDriverLibSQL: a table's design is altered on a real sqld.
             dependencies: [
                 "TestBrokenPipeGuard",
                 "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverRedis", "BerryDriverTestKit", "BerryTunnel",
-                "BerryDriverSQLServer", "BerryDriverDynamoDB",
+                "BerryDriverSQLServer", "BerryDriverDynamoDB", "BerryDriverLibSQL",
             ],
             path: "Packages/BerryCore/Tests"
         ),

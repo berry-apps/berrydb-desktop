@@ -46,12 +46,15 @@ struct TransactionStatementTests {
     }
 
     @Test func tableAlterationApply() async throws {
-        let connection = RecordedConnection(matching: .contains)
+        let table = TableDetail(
+            ref: TableRef(name: "t"),
+            columns: [ColumnInfo(name: "id", declaredType: "int", isNullable: false, defaultValue: nil, isPrimaryKey: true)],
+            indexes: [], foreignKeys: []
+        )
+        let connection = RecordedConnection(matching: .contains, tableDetail: table)
         let session = session(on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
-        let original = TableDesign(name: "t", columns: [
-            ColumnDesign(name: "id", type: "INT", isNullable: false, isPrimaryKey: true),
-        ])
+        let original = TableDesign(detail: table)
         var edited = original
         edited.columns.append(ColumnDesign(name: "added", type: "INT"))
 

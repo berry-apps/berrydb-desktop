@@ -2324,15 +2324,29 @@ public final class WorkspaceViewModel {
     }
 
     public func alterStatements(original: TableDesign, edited: TableDesign) -> [String] {
-        guard let session else { return [] }
-        return TableAlteration(original: original, edited: edited, driver: session.config.driver)
-            .statements(dialect: session.dialect)
+        plannedAlteration(original: original, edited: edited).map(\.sql)
     }
 
+    /// What the statements cost beyond the edits themselves. Dropped columns
+    /// and edits that cannot be applied are in `alterReview`.
     public func alterWarnings(original: TableDesign, edited: TableDesign) -> [String] {
+        alterationWarnings(for: plannedAlteration(original: original, edited: edited))
+    }
+
+    /// What decides whether the designer can apply the edits.
+    func alterReview(original: TableDesign, edited: TableDesign) -> AlterationReview {
+        guard let session else { return AlterationReview() }
+        return AlterationReview(plan: TableAlteration(
+            original: original, edited: edited, driver: session.config.driver
+        ).plan)
+    }
+
+    /// Empty when a change cannot be written; `applyAlteration` then reports
+    /// the error.
+    private func plannedAlteration(original: TableDesign, edited: TableDesign) -> [PlannedStatement] {
         guard let session else { return [] }
-        return TableAlteration(original: original, edited: edited, driver: session.config.driver)
-            .warnings
+        let alteration = TableAlteration(original: original, edited: edited, driver: session.config.driver)
+        return (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
     }
 
  /// AI Schema Review for an in-progress edit

@@ -4,9 +4,8 @@ import BerryGraph
 import SwiftUI
 
 /// Table designer — a form that edits a `TableDesign`, shows the
-/// generated DDL live (always-preview rule), and applies it through the
-/// single SQL path. Creates a NEW table; ALTER of existing tables is a
-/// separate follow-up.
+/// generated DDL live, and applies it through the single SQL path. Creates a
+/// new table, or changes the existing one given as `editingExisting`.
 struct TableDesignerSheet: View {
     let preview: (TableDesign) -> [String]
     let onApply: (TableDesign) async -> String?
@@ -16,7 +15,11 @@ struct TableDesignerSheet: View {
  /// Non-nil when EDITING an existing table (ALTER mode): the
     /// name is fixed and the caller's preview/apply closures diff against it.
     let editingExisting: TableDesign?
-    /// Unsupported-edit warnings from the alteration diff (ALTER mode).
+    /// Edits that cannot be applied and columns that would be dropped (ALTER
+    /// mode). Both hold back Apply, so the parameter has no default: a caller
+    /// that left it out would offer Apply without either check.
+    let alterReview: (TableDesign) -> AlterationReview
+    /// What the statements cost beyond the edits (ALTER mode).
     let alterWarnings: (TableDesign) -> [String]
  /// AI Schema Review findings for the edit-in-progress (ALTER mode).
     let migrationPreview: (TableDesign) async -> [Insight]
@@ -32,6 +35,8 @@ struct TableDesignerSheet: View {
     @State private var design: TableDesign
     @State private var isApplying = false
     @State private var applyError: String?
+    /// Columns whose deletion was ticked, by the name they have in the table.
+    @State private var acknowledgedDrops: Set<String> = []
  /// Fetched columns per referenced table, for FK column suggestions.
     @State private var refColumnCache: [String: [String]] = [:]
     /// Debounced AI Schema Review results (see `schedulePreviewRefresh`) — the
@@ -45,6 +50,7 @@ struct TableDesignerSheet: View {
         onApply: @escaping (TableDesign) async -> String?,
         onClose: @escaping () -> Void,
         editingExisting: TableDesign? = nil,
+        alterReview: @escaping (TableDesign) -> AlterationReview,
         alterWarnings: @escaping (TableDesign) -> [String] = { _ in [] },
         migrationPreview: @escaping (TableDesign) async -> [Insight] = { _ in [] },
         tableNames: [String] = [],
@@ -56,6 +62,7 @@ struct TableDesignerSheet: View {
         self.onApply = onApply
         self.onClose = onClose
         self.editingExisting = editingExisting
+        self.alterReview = alterReview
         self.alterWarnings = alterWarnings
         self.migrationPreview = migrationPreview
         self.tableNames = tableNames
@@ -84,7 +91,11 @@ struct TableDesignerSheet: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { schedulePreviewRefresh() }
-        .onChange(of: design) { schedulePreviewRefresh() }
+        .onChange(of: design) {
+            schedulePreviewRefresh()
+            // A column put back and removed again is asked for again.
+            acknowledgedDrops.formIntersection(review.droppedColumns)
+        }
         .onDisappear { previewTask?.cancel() }
     }
 
@@ -124,6 +135,9 @@ struct TableDesignerSheet: View {
                     }
                 }
                 .frame(width: 140)
+                // Moving an existing table to another schema is not a change
+                // the designer makes.
+                .disabled(editingExisting != nil)
             }
             HStack(spacing: 4) {
                 Text(verbatim: editingExisting == nil ? "CREATE TABLE" : "ALTER TABLE")
@@ -344,7 +358,25 @@ struct TableDesignerSheet: View {
             }
             .padding(10)
             Divider()
-            // Unsupported edits are surfaced, never silently dropped (CT v1).
+            if let editingExisting {
+                ForEach(review.blocked) { edit in
+                    blockedEditRow(edit, original: editingExisting)
+                }
+                ForEach(review.droppedColumns, id: \.self) { column in
+                    Toggle(isOn: Binding(
+                        get: { acknowledgedDrops.contains(column) },
+                        set: { isOn in
+                            if isOn { acknowledgedDrops.insert(column) } else { acknowledgedDrops.remove(column) }
+                        }
+                    )) {
+                        Text(L("Delete column \"\(column)\" and its data")).foregroundStyle(.red)
+                    }
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 6)
+                }
+            }
             ForEach(alterWarnings(design), id: \.self) { warning in
                 Label(warning, systemImage: "exclamationmark.triangle")
                     .font(.caption)
@@ -376,6 +408,22 @@ struct TableDesignerSheet: View {
             }
         }
         .background(.quaternary.opacity(0.15))
+    }
+
+    private func blockedEditRow(_ edit: BlockedEdit, original: TableDesign) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Label(blockedEditMessage(edit), systemImage: "nosign")
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button(L("Undo This Edit")) {
+                design = edit.reverted(in: design, original: original)
+            }
+            .controlSize(.small)
+        }
+        .font(.caption)
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
     }
 
     private var footer: some View {
@@ -410,7 +458,8 @@ struct TableDesignerSheet: View {
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
             .disabled(!design.isValid || isApplying
-                || (editingExisting != nil && statements.isEmpty))
+                || (editingExisting != nil
+                    && (statements.isEmpty || !review.allowsApply(acknowledging: acknowledgedDrops))))
         }
         .padding(10)
     }
@@ -426,6 +475,8 @@ struct TableDesignerSheet: View {
             .accessibilityLabel(L("Add"))
         }
     }
+
+    private var review: AlterationReview { alterReview(design) }
 
     private var statements: [String] {
         preview(design)
