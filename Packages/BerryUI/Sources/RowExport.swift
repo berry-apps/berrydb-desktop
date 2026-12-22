@@ -93,8 +93,8 @@ extension EditorResult {
     /// The statement run again without the automatic limit, only when it is
     /// proven to read and nothing else (`SQLReadProof`) and `session` is the
     /// one it ran on. The classifier behind write prompts is not enough
-    /// here: off production it lets text it cannot tell apart run without
-    /// asking, and the user asked for a file, not for a second run.
+    /// here: off production it lets text it cannot read for certain run
+    /// without asking, and an export must never repeat a write.
     func exportSource(session: Session?) -> ExportSource {
         let reason: String?
         if let session, session.id == sessionID {
