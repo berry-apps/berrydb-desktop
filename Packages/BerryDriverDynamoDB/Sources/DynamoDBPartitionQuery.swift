@@ -179,9 +179,8 @@ enum DynamoDBPartitionQueryRequest {
         }
         let items = try (json["Items"] as? [Any] ?? []).map(attributes)
         let last = try json["LastEvaluatedKey"].map(attributes)
-        let capacity = (json["ConsumedCapacity"] as? [String: Any])?["CapacityUnits"] as? Double
         return DynamoDBQueryPage(
-            items: items, lastEvaluatedKey: last, consumedCapacityUnits: capacity,
+            items: items, lastEvaluatedKey: last, consumedCapacityUnits: DynamoDBHTTPClient.capacityUnits(json),
             scannedCount: json["ScannedCount"] as? Int ?? 0
         )
     }

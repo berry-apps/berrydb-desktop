@@ -42,6 +42,12 @@
 "Loading…" = "Loading…";
 "%lld rows" = "%lld rows";
 "Cancelled — kept %lld received rows" = "Cancelled — kept %lld received rows";
+"Load %lld more" = "Load %lld more";
+"The read stopped before the end. Continue from there." = "The read stopped before the end. Continue from there.";
+"Apply or discard the pending changes first" = "Apply or discard the pending changes first";
+"%@ RCU" = "%@ RCU";
+"Read capacity units consumed" = "Read capacity units consumed";
+"Consumed capacity" = "Consumed capacity";
 "Connection successful" = "Connection successful";
 
 /* Connection sheet */
@@ -1091,6 +1097,18 @@
 "Statement not recognized as a read on a PRODUCTION connection." = "Statement not recognized as a read on a PRODUCTION connection.";
 "Run %lld statements on a PRODUCTION connection?" = "Run %lld statements on a PRODUCTION connection?";
 "Run a script on a PRODUCTION connection?" = "Run a script on a PRODUCTION connection?";
+"Run %@ on a PRODUCTION connection?" = "Run %@ on a PRODUCTION connection?";
+"Run %@ on a PRODUCTION connection? It drops or deletes existing data." = "Run %@ on a PRODUCTION connection? It drops or deletes existing data.";
+"Run by %@" = "Run by %@";
+"Run by %@ with %@" = "Run by %@ with %@";
+"Found in the file: %@" = "Found in the file: %@";
+"No DROP, TRUNCATE or DELETE found in the file." = "No DROP, TRUNCATE or DELETE found in the file.";
+"No estimate: the file could not be read." = "No estimate: the file could not be read.";
+"Estimate from the first %@ of the file: %@" = "Estimate from the first %@ of the file: %@";
+"Estimate from the first %@ of the file: no DROP, TRUNCATE or DELETE found." = "Estimate from the first %@ of the file: no DROP, TRUNCATE or DELETE found.";
+"Archive: %lld table(s), %lld with data, %lld index(es)" = "Archive: %lld table(s), %lld with data, %lld index(es)";
+"--clean will DROP %lld table(s) and the other archived objects before restoring them." = "--clean will DROP %lld table(s) and the other archived objects before restoring them.";
+"No estimate: the archive could not be listed." = "No estimate: the archive could not be listed.";
 "…and %lld more" = "…and %lld more";
 "Show All %lld Statements" = "Show All %lld Statements";
 "Connection “%@”, database “%@”" = "Connection “%@”, database “%@”";

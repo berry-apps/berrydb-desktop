@@ -767,16 +767,20 @@ struct MySQLClientFlavorTests {
             ("mariadb from 11.4.14-MariaDB, client 15.2 for debian-linux-gnu (aarch64) using  EditLine wrapper", .mariaDB),
         ]
     )
-    func detect(line: String, flavor: MySQLClientFlavor) throws {
+    func detect(line: String, flavor: MySQLClientFlavor) async throws {
         let script = try fakeClient(printing: line)
         defer { try? FileManager.default.removeItem(at: script.deletingLastPathComponent()) }
-        #expect(try MySQLClientFlavor.detect(executable: script) == flavor)
+        #expect(try await MySQLClientFlavor.detect(
+            executable: script, launcher: ProcessToolLauncher(), environment: ProcessInfo.processInfo.environment
+        ) == flavor)
     }
 
     @Test("detect returns nil for a client whose version line names neither flavour")
-    func detectUnknown() throws {
+    func detectUnknown() async throws {
         let script = try fakeClient(printing: "mysql  Ver 14.14 Distrib 5.7.44, for osx10.19 (x86_64) using  EditLine wrapper")
         defer { try? FileManager.default.removeItem(at: script.deletingLastPathComponent()) }
-        #expect(try MySQLClientFlavor.detect(executable: script) == nil)
+        #expect(try await MySQLClientFlavor.detect(
+            executable: script, launcher: ProcessToolLauncher(), environment: ProcessInfo.processInfo.environment
+        ) == nil)
     }
 }

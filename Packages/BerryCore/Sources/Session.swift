@@ -37,9 +37,9 @@ public struct Session: Sendable, Identifiable {
     /// session's database: it dials the session's tunnel when there is one
     /// and verifies the server as the driver does. The caller runs the tool
     /// and then calls `removeTemporaryFiles()` on the result. `mysqlClient`
-    /// is the result of `MySQLClientFlavor.detect(executable:)` for `.mysql`
-    /// and nil for the other tools; it has no default so that a `.mysql`
-    /// caller cannot leave it out by accident.
+    /// is the result of `ApprovedToolRun.mysqlClient()` for `.mysql` and nil
+    /// for the other tools; it has no default so that a `.mysql` caller
+    /// cannot leave it out by accident.
     public func cliInvocation(
         for executable: CLIExecutable,
         fileURL: URL,

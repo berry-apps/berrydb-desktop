@@ -213,7 +213,11 @@ public enum WriteRequest: Sendable {
     case sqlStatements([String], target: WriteTarget)
     /// A script read and run statement by statement, such as an import or a
     /// restore, whose statements are not known when it is approved.
-    case sqlStream(name: String, byteCount: Int64?, target: WriteTarget)
+    /// `estimate` is what reading ahead in the file found, for the dialog.
+    case sqlStream(name: String, byteCount: Int64?, estimate: ScriptEstimate? = nil, target: WriteTarget)
+    /// A file handed to a client tool such as psql, mysql, sqlite3 or
+    /// pg_restore, which sends its statements itself.
+    case externalTool(ExternalToolRun, target: WriteTarget)
     /// Operations a non-SQL classifier produced.
     case classified([ClassifiedOperation], target: WriteTarget)
     /// Ending one server session with `terminationSQL`. The session is the
@@ -235,6 +239,10 @@ public struct WritePrompt: Sendable {
     public let byteCount: Int64?
     public let target: WriteTarget
     public let isProduction: Bool
+    /// The tool and its flags, when a client tool runs the file.
+    public internal(set) var externalTool: ExternalToolRun?
+    /// What reading ahead in the file found; nil when nothing was counted.
+    public internal(set) var estimate: WriteEstimate?
 
     /// The text a typed confirmation must match, when the level needs one.
     public var expectedTypedName: String? {
@@ -264,11 +272,14 @@ public struct WriteAuthorization: Sendable {
     let sessionID: UUID
     let policy: ProtectionPolicy
     let allowance: Allowance
+    /// The client tool run this approves; nil for statements and scripts.
+    let externalTool: ExternalToolRun?
 
-    init(sessionID: UUID, policy: ProtectionPolicy, allowance: Allowance) {
+    init(sessionID: UUID, policy: ProtectionPolicy, allowance: Allowance, externalTool: ExternalToolRun? = nil) {
         self.sessionID = sessionID
         self.policy = policy
         self.allowance = allowance
+        self.externalTool = externalTool
     }
 
     /// Ends the authorization: statements it did not cover yet, and every
@@ -289,6 +300,14 @@ public struct WriteAuthorization: Sendable {
             guard case .confirm(let reason) = level, reason.isSoftDataDeletion else { return false }
         }
         return allowance.consume(sql)
+    }
+
+    /// Whether this is the approval of the client tool run `run` on
+    /// `sessionID`, not yet finished. An approval of a tool run covers no
+    /// statement, and an approval of statements or of a script starts no
+    /// tool.
+    func permits(_ run: ExternalToolRun, sessionID: UUID) -> Bool {
+        sessionID == self.sessionID && externalTool == run && !allowance.isFinished
     }
 
     /// The statements of a request, each usable as many times as it was
@@ -322,6 +341,10 @@ public struct WriteAuthorization: Sendable {
         func finish() {
             lock.withLock { finished = true }
         }
+
+        var isFinished: Bool {
+            lock.withLock { finished }
+        }
     }
 }
 
@@ -340,6 +363,8 @@ extension ProtectionGate {
         let allowance: WriteAuthorization.Allowance
         var scriptName: String?
         var byteCount: Int64?
+        var externalTool: ExternalToolRun?
+        var estimate: WriteEstimate?
         switch request {
         case .sqlStatements(let statements, let requestTarget):
             target = requestTarget
@@ -347,7 +372,7 @@ extension ProtectionGate {
             level = self.level(for: classified, policy: policy, target: requestTarget)
             operations = classified.flatMap { $0 }
             allowance = .init(statements: statements)
-        case .sqlStream(let name, let size, let requestTarget):
+        case .sqlStream(let name, let size, let found, let requestTarget):
             target = requestTarget
             // A script is approved as a whole on production by typing the
             // database name. Off production nothing is asked up front; its
@@ -359,6 +384,18 @@ extension ProtectionGate {
             allowance = .init(stream: ())
             scriptName = name
             byteCount = size
+            estimate = found.map(WriteEstimate.script)
+        case .externalTool(let run, let requestTarget):
+            target = requestTarget
+            level = self.level(for: run, policy: policy, target: requestTarget)
+            operations = []
+            // No statement is covered: the tool sends its own, and the
+            // approval is checked where the tool is started.
+            allowance = .init(statements: [])
+            scriptName = run.fileName
+            byteCount = run.byteCount
+            externalTool = run
+            estimate = run.estimate
         case .classified(let classified, let requestTarget):
             target = requestTarget
             level = self.level(for: classified.map { [$0] }, policy: policy, target: requestTarget)
@@ -369,12 +406,16 @@ extension ProtectionGate {
                 terminating: session, sql: terminationSQL, policy: policy, target: requestTarget, presenter: presenter
             )
         }
-        let prompt = WritePrompt(
+        var prompt = WritePrompt(
             level: level, operations: operations, scriptName: scriptName, byteCount: byteCount,
             target: target, isProduction: policy.isProduction
         )
+        prompt.externalTool = externalTool
+        prompt.estimate = estimate
         guard await approves(prompt, policy: policy, presenter: presenter) else { return nil }
-        return WriteAuthorization(sessionID: target.sessionID, policy: policy, allowance: allowance)
+        return WriteAuthorization(
+            sessionID: target.sessionID, policy: policy, allowance: allowance, externalTool: externalTool
+        )
     }
 
     static func approves(_ prompt: WritePrompt, policy: ProtectionPolicy, presenter: (any WritePrompter)?) async -> Bool {
