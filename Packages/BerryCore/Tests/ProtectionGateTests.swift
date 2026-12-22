@@ -167,4 +167,78 @@ struct ProtectionGateTests {
         #expect(DangerGuard.classify("DROP TABLE orders", isProduction: true, driver: .postgres, target: target)
             == onProduction.prompts.first?.level)
     }
+
+    @Test func noSQLInsertOnProductionConfirms() async {
+        let insert = ClassifiedOperation(
+            effect: .dataWrite(.insert, hasTopLevelWhere: true), display: #"db.orders.insertOne({"total":1})"#
+        )
+        let onProduction = RecordingPrompter(.typeExpectedName)
+        let offProduction = RecordingPrompter(.decline)
+
+        #expect(await ProtectionGate.authorize(.classified([insert], target: target), policy: production, presenter: onProduction) != nil)
+        #expect(await ProtectionGate.authorize(.classified([insert], target: target), policy: unlabelled, presenter: offProduction) != nil)
+
+        #expect(onProduction.prompts.map(\.level) == [.confirm(.writeOnProduction)])
+        #expect(offProduction.prompts.isEmpty, "an insert asks nothing off production")
+        #expect(await ProtectionGate.authorize(.classified([insert], target: target), policy: production, presenter: nil) == nil)
+        #expect(await ProtectionGate.authorize(
+            .classified([insert], target: target), policy: production, presenter: RecordingPrompter(.decline)
+        ) == nil)
+    }
+
+    /// Dropping an account is typed on every connection, and the soft
+    /// deletion switch does not lower it.
+    @Test func noSQLDropUserAlwaysTypedConfirm() async {
+        let drop = ClassifiedOperation(effect: .accountDrop, display: #"db.dropUser("reporting")"#, typedName: "reporting")
+        let request = WriteRequest.classified([drop], target: target)
+        let quiet = ProtectionPolicy(isProduction: false, softDeletionConfirms: false)
+
+        for policy in [production, unlabelled, quiet] {
+            let prompter = RecordingPrompter(.typeExpectedName)
+            #expect(await ProtectionGate.authorize(request, policy: policy, presenter: prompter) != nil)
+            #expect(prompter.prompts.map(\.level) == [.typedConfirm(objectName: "reporting", reason: .dropAccount)])
+            #expect(await ProtectionGate.authorize(request, policy: policy, presenter: RecordingPrompter(.type("report"))) == nil)
+            #expect(await ProtectionGate.authorize(request, policy: policy, presenter: RecordingPrompter(.type(nil))) == nil)
+        }
+    }
+
+    @Test func classifiedAuthorizationCoversOnlyApprovedOperations() async throws {
+        let insert = ClassifiedOperation(effect: .dataWrite(.insert, hasTopLevelWhere: true), display: "SET greeting hello")
+        let other = ClassifiedOperation(effect: .dataWrite(.insert, hasTopLevelWhere: true), display: "SET greeting bye")
+        let authorization = try #require(await ProtectionGate.authorize(
+            .classified([insert, insert], target: target), policy: production, presenter: RecordingPrompter(.typeExpectedName)
+        ))
+
+        #expect(!authorization.covers(other, sessionID: target.sessionID, policy: production))
+        #expect(!authorization.covers(insert, sessionID: UUID(), policy: production))
+        #expect(!authorization.covers(insert, sessionID: target.sessionID, policy: unlabelled))
+        #expect(authorization.covers(insert, sessionID: target.sessionID, policy: production))
+        #expect(authorization.covers(insert, sessionID: target.sessionID, policy: production))
+        #expect(!authorization.covers(insert, sessionID: target.sessionID, policy: production), "each approved operation runs once")
+    }
+
+    /// A bundle approved as a whole covers its operations until it
+    /// finishes. Off production nothing was asked for it, so it does not
+    /// cover an operation that needs more than a soft deletion confirm.
+    @Test func scriptAuthorizationCoversClassifiedOperationsUntilFinished() async throws {
+        let insert = ClassifiedOperation(effect: .dataWrite(.insert, hasTopLevelWhere: true), display: "insert")
+        let wipe = ClassifiedOperation(effect: .dataWrite(.delete, hasTopLevelWhere: false), display: "wipe")
+        let dropUser = ClassifiedOperation(effect: .accountDrop, display: "drop user", typedName: "reporting")
+
+        let onProduction = try #require(await ProtectionGate.authorize(
+            .sqlStream(name: "bundle", byteCount: nil, target: target), policy: production,
+            presenter: RecordingPrompter(.typeExpectedName)
+        ))
+        #expect(onProduction.covers(insert, sessionID: target.sessionID, policy: production))
+        #expect(onProduction.covers(wipe, sessionID: target.sessionID, policy: production))
+        onProduction.finish()
+        #expect(!onProduction.covers(insert, sessionID: target.sessionID, policy: production))
+
+        let offProduction = try #require(await ProtectionGate.authorize(
+            .sqlStream(name: "bundle", byteCount: nil, target: target), policy: unlabelled, presenter: nil
+        ))
+        #expect(offProduction.covers(insert, sessionID: target.sessionID, policy: unlabelled))
+        #expect(!offProduction.covers(wipe, sessionID: target.sessionID, policy: unlabelled))
+        #expect(!offProduction.covers(dropUser, sessionID: target.sessionID, policy: unlabelled))
+    }
 }

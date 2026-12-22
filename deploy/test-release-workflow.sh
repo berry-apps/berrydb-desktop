@@ -161,6 +161,38 @@ check("check-size.sh runs the same linkage gates",
         !File.read(File.join(root, path)).include?("--pull-request"), "")
 end
 
+# The third-party notices: check-size.sh fails a release or App Store bundle
+# without them, and CI runs the same gate on the App Store bundle it builds,
+# so a packaging change that drops them fails a pull request first. Whether
+# the notices list every dependency is checked in dependency-sources.yml,
+# which has no path filter, so a pull request that changes only
+# Package.resolved or deploy/upstreams.json is checked too. ci.yml compares
+# the license texts with the packages once they are resolved, from the
+# committed pins.
+bundle_notices = ci_steps.index { |s| s["run"].to_s.strip == "sh scripts/check-bundle-notices.sh dist/BerryDB.app" }
+check("ci.yml checks the notices in the App Store bundle it builds",
+      app_store_build && bundle_notices && app_store_build < bundle_notices, [app_store_build, bundle_notices].inspect)
+check("check-size.sh runs the same notices gate",
+      File.read(File.join(root, "scripts/check-size.sh")).include?('sh "$(dirname "$0")/check-bundle-notices.sh" "$APP"'), "")
+%w[THIRD-PARTY-NOTICES.md deploy/third-party-notices/** scripts/check-third-party-notices.sh scripts/check-bundle-notices.sh scripts/make_app.sh].each do |path|
+  check("ci.yml pull_request paths include #{path}", ci_triggers.fetch("pull_request").fetch("paths").include?(path), "")
+end
+pins_checked = ci_steps.index { |s| s["run"].to_s.strip == "scripts/check-resolved-pins.sh" }
+license_texts = ci_steps.find { |s| s["run"].to_s.include?("scripts/check-third-party-notices.sh") }
+check("ci.yml compares the license texts with the packages after resolving them, from the committed pins",
+      pins_checked && license_texts && pins_checked < ci_steps.index(license_texts) &&
+        license_texts["run"].to_s.include?("git show HEAD:Package.resolved") &&
+        license_texts["run"].to_s.include?("--checkouts .build/checkouts"),
+      license_texts.inspect)
+sources = YAML.load_file(File.join(root, ".github/workflows/dependency-sources.yml"))
+sources_triggers = sources["on"] || sources[true]
+sources_lines = sources.fetch("jobs").values.flat_map { |j| j.fetch("steps", []) }.flat_map { |s| s["run"].to_s.lines.map(&:strip) }
+check("dependency-sources.yml runs the notices check and its tests",
+      sources_lines.include?("scripts/check-third-party-notices.sh") && sources_lines.include?("scripts/test-check-third-party-notices.sh"),
+      sources_lines.inspect)
+check("dependency-sources.yml has no path filter",
+      %w[push pull_request].none? { |event| sources_triggers.fetch(event, {}).to_h.key?("paths") }, sources_triggers.inspect)
+
 # The signed supervisor is started in the App Sandbox and runs ssh -G on the
 # fixture of the longest route, right after the sandbox entitlements are
 # checked and on dry runs too, so a release is not the first run of ssh

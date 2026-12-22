@@ -49,7 +49,7 @@ public final class ElasticsearchQueryTabState: Identifiable {
 
     public func run(
         session: DataSourceSession,
-        applyWrite: @escaping (DataSourceChangeSet) async -> DataSourceWriteOutcome,
+        applyWrites: @escaping ([DataSourceChangeSet]) async -> DataSourceBatchOutcome,
         onComplete: (() -> Void)? = nil
     ) {
         guard !isRunning else { return }
@@ -81,18 +81,13 @@ public final class ElasticsearchQueryTabState: Identifiable {
         } else if let changes = query.changeSets {
             Task { [weak self] in
                 guard let self else { return }
-                var succeeded = 0
-                var outcome: DataSourceWriteOutcome = .succeeded
-                for change in changes {
-                    outcome = await applyWrite(change)
-                    guard case .succeeded = outcome else { break }
-                    succeeded += 1
-                }
-                switch outcome {
+                // One approval for every change of the script.
+                let batch = await applyWrites(changes)
+                switch batch.outcome {
                 case .succeeded:
-                    self.buffer.consume(Self.ackStream(count: succeeded))
+                    self.buffer.consume(Self.ackStream(count: batch.succeeded))
                 case .cancelled:
-                    self.buffer.consume(Self.ackStream(count: succeeded, cancelled: true, total: changes.count))
+                    self.buffer.consume(Self.ackStream(count: batch.succeeded, cancelled: true, total: changes.count))
                 case .failed(let message):
                     self.buffer.consume(Self.failedStream(message))
                 }

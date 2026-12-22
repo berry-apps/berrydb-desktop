@@ -3,14 +3,14 @@ import SwiftUI
 
 /// One Qdrant query tab: a hybrid Form/JSON editor on top, the
 /// result grid below — the vector sibling of `MongoShellTabView`. Reads stream
-/// into the grid; writes (upsert/delete points) go through `onApplyWrite` so the
+/// into the grid; writes (upsert/delete points) go through `onApplyWrites` so the
 /// danger-gate/confirm is never bypassed.
 struct QdrantQueryTabView: View {
     @Bindable var state: QdrantQueryTabState
     let session: DataSourceSession?
     let isProduction: Bool
     let collections: [String]
-    let onApplyWrite: (DataSourceChangeSet) async -> DataSourceWriteOutcome
+    let onApplyWrites: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     var onRefreshSchema: (() -> Void)? = nil
     var onSave: (() -> Void)? = nil
     /// Same reasoning as MongoShellTabView.onFocus: without this,
@@ -168,6 +168,6 @@ struct QdrantQueryTabView: View {
 
     private func run() {
         guard let session else { return }
-        state.run(session: session, applyWrite: onApplyWrite, onComplete: onRefreshSchema)
+        state.run(session: session, applyWrites: onApplyWrites, onComplete: onRefreshSchema)
     }
 }

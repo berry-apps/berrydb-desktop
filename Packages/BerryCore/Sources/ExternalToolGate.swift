@@ -69,6 +69,20 @@ public struct ExternalToolCommand: Equatable, Sendable {
     /// Whether what the tool prints is kept. Left out for a tool that
     /// prints every query result, which can be as large as the script.
     public let capturesStandardOutput: Bool
+
+    /// `environment` is kept without `SQLCLIImporter.passwordVariables`,
+    /// so no start of a tool, whoever builds it, hands a password over in
+    /// the environment.
+    init(
+        executableURL: URL, arguments: [String], environment: [String: String],
+        standardInput: URL?, capturesStandardOutput: Bool
+    ) {
+        self.executableURL = executableURL
+        self.arguments = arguments
+        self.environment = SQLCLIImporter.withoutPasswordVariables(environment)
+        self.standardInput = standardInput
+        self.capturesStandardOutput = capturesStandardOutput
+    }
 }
 
 public struct ExternalToolOutput: Equatable, Sendable {

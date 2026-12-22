@@ -1,16 +1,13 @@
 import BerryDataSourceKit
 import SwiftUI
 
-/// Explicit collection creation (gap fix):
-/// a fresh Mongo/Qdrant connection starts with zero collections and — unlike
-/// SQL's "New Table…" — there was previously no UI action to create one.
-/// A Name field always; `.vector` (Qdrant) additionally needs vector size +
-/// distance metric up front, since `PUT /collections/{name}` has no
-/// implicit-creation-on-insert equivalent to Mongo's (see
-/// `QdrantConnection.createCollection`). Small enough to fit without internal
-/// scrolling. Not gated behind `DataSourceDangerGuard`/write-confirm:
-/// creating a collection isn't a destructive action, so `onCreate` calls
-/// `WorkspaceViewModel.createCollection` directly.
+/// Creates a collection explicitly: a fresh MongoDB or Qdrant connection
+/// starts with none. The sheet always has a name field; a vector store also
+/// needs the vector size and distance metric up front, since Qdrant creates
+/// no collection on the first insert the way MongoDB does (see
+/// `QdrantConnection.createCollection`). `onCreate` returns an error to show,
+/// which on a production connection includes a declined confirmation: the
+/// write gate asks there before the collection is created.
 struct NewCollectionSheet: View {
     let kind: DataSourceKind
     let existingNames: Set<String>

@@ -30,7 +30,11 @@ struct ImportSQLGateTests {
         let session = ExternalToolFixture.session(driver: .postgres, isProduction: true)
 
         let typed = RecordingToolPrompter(.approved(typed: "shop"))
-        let started = RecordingToolLauncher()
+        let witness = PasswordFileWitness()
+        let started = RecordingToolLauncher { command in
+            witness.look(command)
+            return ExternalToolOutput(terminationStatus: 0)
+        }
         try await importScript(script, into: session, presenter: typed, launcher: started)
 
         #expect(typed.prompts.map(\.level) == [
@@ -43,7 +47,14 @@ struct ImportSQLGateTests {
         #expect(command.executableURL == ExternalToolFixture.psql)
         #expect(command.arguments.contains("ON_ERROR_STOP=1"))
         #expect(command.arguments.suffix(2) == ["-f", script.path(percentEncoded: false)])
-        #expect(command.environment["PGPASSWORD"] == ExternalToolFixture.password)
+        // The password is in a file only the user can read, which is there
+        // while psql runs and gone once it has exited.
+        #expect(!(Array(command.environment.values) + command.arguments).contains { $0.contains(ExternalToolFixture.password) })
+        let passwordFile = try #require(command.passwordFilePath)
+        #expect(witness.sightings == [PasswordFileWitness.Sighting(
+            text: "db.example:5432:*:app:\(ExternalToolFixture.password)\n", permissions: 0o600, directoryPermissions: 0o700
+        )])
+        #expect(!FileManager.default.fileExists(atPath: passwordFile))
 
         for refusal in [WritePromptAnswer.approved(typed: "shop2"), .approved(typed: nil), .declined] {
             let launcher = RecordingToolLauncher()
@@ -98,8 +109,10 @@ struct ImportSQLGateTests {
         }
         #expect(refused.commands.isEmpty)
 
+        let witness = PasswordFileWitness()
         let approved = RecordingToolLauncher { command in
-            command.arguments == ["--no-defaults", "--version"]
+            witness.look(command)
+            return command.arguments == ["--no-defaults", "--version"]
                 ? ExternalToolOutput(terminationStatus: 0, standardOutput: Data("mysql  Ver 8.4.13 for macos15 on arm64".utf8))
                 : ExternalToolOutput(terminationStatus: 0)
         }
@@ -107,15 +120,112 @@ struct ImportSQLGateTests {
             script, into: session, executable: .mysql, presenter: RecordingToolPrompter(.approved(typed: "shop")),
             launcher: approved
         )
-        #expect(approved.commands.map(\.arguments.first) == ["--no-defaults", "--no-defaults"])
+        #expect(approved.commands.count == 2)
         let version = try #require(approved.commands.first)
         #expect(version.arguments == ["--no-defaults", "--version"])
         #expect(version.environment["MYSQL_PWD"] == nil)
+        #expect(version.passwordFilePath == nil)
         let run = try #require(approved.commands.last)
         #expect(run.arguments.contains("--database=shop"))
         #expect(run.arguments.contains("--ssl-mode=DISABLED"))
         #expect(run.standardInput == script)
-        #expect(run.environment["MYSQL_PWD"] == ExternalToolFixture.password)
+        // The password is in the option file named first, which is there
+        // while mysql runs and gone once it has exited.
+        #expect(!(Array(run.environment.values) + run.arguments).contains { $0.contains(ExternalToolFixture.password) })
+        let passwordFile = try #require(run.passwordFilePath)
+        #expect(witness.sightings == [PasswordFileWitness.Sighting(
+            text: "[client]\npassword=\"\(ExternalToolFixture.password)\"\n", permissions: 0o600, directoryPermissions: 0o700
+        )])
+        #expect(!FileManager.default.fileExists(atPath: passwordFile))
+    }
+
+    /// The password file does not outlive a run that ends badly: a tool
+    /// that cannot be started, a run that is cancelled, and a tool that
+    /// exits with an error.
+    @Test(arguments: [CLIExecutable.psql, .mysql])
+    func passwordFileIsRemovedWhenTheRunFails(executable: CLIExecutable) async throws {
+        struct NotStarted: Error {}
+        let script = try ExternalToolFixture.temporaryScript("INSERT INTO t VALUES (1);\n")
+        defer { try? FileManager.default.removeItem(at: script) }
+        let session = ExternalToolFixture.session(driver: executable == .mysql ? .mysql : .postgres, isProduction: false)
+        let version = ExternalToolOutput(terminationStatus: 0, standardOutput: Data("mysql  Ver 8.4.13 for macos15 on arm64".utf8))
+
+        let witness = PasswordFileWitness()
+        let unstartable = RecordingToolLauncher { command in
+            if command.arguments.last == "--version" { return version }
+            witness.look(command)
+            throw NotStarted()
+        }
+        await #expect(throws: NotStarted.self) {
+            try await importScript(script, into: session, executable: executable, presenter: nil, launcher: unstartable)
+        }
+        let cancelled = RecordingToolLauncher { command in
+            if command.arguments.last == "--version" { return version }
+            witness.look(command)
+            throw CancellationError()
+        }
+        await #expect(throws: CancellationError.self) {
+            try await importScript(script, into: session, executable: executable, presenter: nil, launcher: cancelled)
+        }
+        let failing = RecordingToolLauncher { command in
+            if command.arguments.last == "--version" { return version }
+            witness.look(command)
+            return ExternalToolOutput(terminationStatus: 1, standardError: Data("ERROR 1045 (28000): Access denied".utf8))
+        }
+        await #expect(throws: NSError.self) {
+            try await importScript(script, into: session, executable: executable, presenter: nil, launcher: failing)
+        }
+
+        #expect(witness.sightings.count == 3)
+        for launcher in [unstartable, cancelled, failing] {
+            let path = try #require(launcher.commands.last?.passwordFilePath)
+            #expect(!FileManager.default.fileExists(atPath: path))
+        }
+    }
+
+    /// A password the file cannot hold stops the run before any tool is
+    /// started, and the sheet says why in its own language.
+    @Test func unsupportedPasswordIsRefusedInTheSheetsLanguage() async throws {
+        let script = try ExternalToolFixture.temporaryScript("INSERT INTO t VALUES (1);\n")
+        defer { try? FileManager.default.removeItem(at: script) }
+        let password = "two\nlines"
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false,
+            config: ConnectionConfig(
+                driver: .postgres, name: "Shop", host: "db.example", port: 5432,
+                username: "app", password: password, database: "shop", tlsMode: .disable
+            ),
+            connection: RecordedConnection(matching: .contains), capabilities: Capabilities(),
+            dialect: TestSQLDialect(), driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+        let launcher = RecordingToolLauncher()
+        var thrown: (any Error)?
+        do {
+            try await importScript(script, into: session, presenter: nil, launcher: launcher)
+        } catch {
+            thrown = error
+        }
+        #expect(launcher.commands.isEmpty)
+        let error = try #require(thrown as? ClientPasswordFileError)
+        #expect(error == .unsupportedCharacter(.psql))
+
+        let path = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj"))
+        let vi = try #require(Bundle(path: path))
+        let failures: [(ClientPasswordFileError, String?)] = [
+            (.unsupportedCharacter(.psql), "psql"),
+            (.unsupportedCharacter(.pg_restore), "pg_restore"),
+            (.passwordTooLong(.mysql), "mysql"),
+            (.directoryNotPrivate, nil),
+        ]
+        for (failure, name) in failures {
+            let english = try ImportSQLSheet.cliFailureMessage(failure, bundle: ExternalToolFixture.english())
+            #expect(english == failure.localizedDescription)
+            let translated = ImportSQLSheet.cliFailureMessage(failure, bundle: vi)
+            #expect(translated != english, "vi.lproj has no entry for \(failure)")
+            if let name { #expect(translated.contains(name)) }
+            #expect(RestoreDumpSheet.failureMessage(failure, bundle: vi) == translated)
+            #expect(!translated.contains(password) && !english.contains(password))
+        }
     }
 
     // MARK: Estimate
