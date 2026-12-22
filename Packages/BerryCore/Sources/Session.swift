@@ -64,6 +64,9 @@ public struct Session: Sendable, Identifiable {
     /// `systemTrustRoots` writes the roots a verifying profile without a CA
     /// file checks against. Tests pass a fixture so that they never read the
     /// keychain or trust settings of the machine running them.
+    /// `passwordDirectory` is where the file holding the profile's password
+    /// is written, for a profile that has one; tests pass a directory of
+    /// their own to look at what was written.
     func cliInvocation(
         for executable: CLIExecutable,
         fileURL: URL,
@@ -72,7 +75,8 @@ public struct Session: Sendable, Identifiable {
         clean: Bool = false,
         skipOwnershipAndPrivileges: Bool = false,
         scriptOptions: CLIScriptOptions = CLIScriptOptions(),
-        systemTrustRoots: () throws -> URL
+        systemTrustRoots: () throws -> URL,
+        passwordDirectory: URL = ClientPasswordFile.directory
     ) throws -> CLIInvocation {
         try SQLCLIImporter.invocation(
             for: executable,
@@ -84,7 +88,8 @@ public struct Session: Sendable, Identifiable {
             clean: clean,
             skipOwnershipAndPrivileges: skipOwnershipAndPrivileges,
             scriptOptions: scriptOptions,
-            systemTrustRoots: systemTrustRoots
+            systemTrustRoots: systemTrustRoots,
+            passwordFile: { try $0.write(in: passwordDirectory) }
         )
     }
 }

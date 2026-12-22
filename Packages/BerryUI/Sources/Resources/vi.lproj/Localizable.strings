@@ -178,6 +178,11 @@
 "was" = "trước là";
 "faster" = "nhanh hơn";
 "slower" = "chậm hơn";
+"Not saved: %@" = "Chưa lưu: %@";
+"Not saved: this license does not include Intelligence." = "Chưa lưu: giấy phép này không gồm Intelligence.";
+"Not saved: Replay needs a saved connection." = "Chưa lưu: cần một kết nối đã lưu để so sánh các lần chạy.";
+"Not saved: BerryDB could not open its data store." = "Chưa lưu: BerryDB không thể mở kho dữ liệu cục bộ.";
+"Not saved: this result was not run in this tab." = "Chưa lưu: kết quả này không được chạy trong tab này.";
 "Format:" = "Định dạng:";
 "Encoding:" = "Bảng mã:";
 "Include header row" = "Kèm dòng tiêu đề";
@@ -353,6 +358,13 @@
 "Imported %lld rows" = "Đã nhập %lld dòng";
 "Import failed at line %lld: %@" = "Nhập thất bại tại dòng %lld: %@";
 "%lld of %lld statements were applied and stay in the database. The next one failed: %@\nApplied:\n%@" = "%1$lld trên %2$lld câu lệnh đã được áp dụng và vẫn còn trong database. Câu lệnh tiếp theo thất bại: %3$@\nĐã áp dụng:\n%4$@";
+"Failed:" = "Lỗi:";
+"The server did not confirm the result, so it may have been applied. Check the row before you apply it again." = "Server không xác nhận kết quả của câu lệnh này nên nó có thể đã được áp dụng. Hãy kiểm tra dòng đó trước khi áp dụng lại.";
+"Not run:" = "Chưa chạy:";
+"Saved one by one" = "Lưu từng thay đổi";
+"These changes are not saved in one transaction. Each one is saved as it runs. If one fails, the ones before it stay saved and cannot be rolled back." = "Các thay đổi này không được lưu trong cùng một transaction. Mỗi thay đổi được lưu ngay khi chạy. Nếu một thay đổi lỗi, các thay đổi trước đó vẫn được giữ và không hoàn tác được.";
+"%lld of %lld saved" = "Đã lưu %1$lld trên %2$lld";
+"Each statement is saved as it runs. If one fails, the ones before it stay applied and cannot be rolled back." = "Mỗi câu lệnh được lưu ngay khi chạy. Nếu một câu lệnh lỗi, các câu lệnh trước đó vẫn được giữ và không hoàn tác được.";
 "The statement opens or ends a transaction, so it cannot run inside the one that wraps the import. Turn off \"%@\" to import this script." = "Câu lệnh mở hoặc kết thúc một transaction nên không chạy được bên trong transaction đang bọc lần nhập này. Tắt \"%@\" để nhập script này.";
 "The error ended the transaction, so the rest was not run: %@" = "Lỗi này đã kết thúc transaction nên phần còn lại không chạy: %@";
 "The transaction was rolled back, so nothing was imported." = "Transaction đã rollback nên không có gì được nhập.";
@@ -363,6 +375,9 @@
 "Import with %@" = "Nhập bằng %@";
 "[%lld more lines not shown]" = "[còn %lld dòng không hiển thị]";
 "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client." = "%1$@ không chạy được lệnh nhập trong một giao dịch duy nhất. Tắt \"%2$@\", hoặc tắt \"%3$@\" để nhập không qua công cụ dòng lệnh.";
+"%@ was not started: the connection's password, user name or host contains a line break or a null character, which the file it reads the password from cannot hold." = "Chưa chạy %@: mật khẩu, tên người dùng hoặc host của kết nối có ký tự xuống dòng hoặc ký tự null, mà file mật khẩu của công cụ này không chứa được.";
+"%@ was not started: the connection's password is too long for the file it reads the password from." = "Chưa chạy %@: mật khẩu của kết nối quá dài so với file mật khẩu của công cụ này.";
+"The command-line client was not started: the folder for password files in the temporary directory does not belong to this user alone." = "Chưa chạy công cụ dòng lệnh: thư mục chứa file mật khẩu trong thư mục tạm không thuộc riêng người dùng này.";
 
 /* Process list */
 "Processes" = "Tiến trình";

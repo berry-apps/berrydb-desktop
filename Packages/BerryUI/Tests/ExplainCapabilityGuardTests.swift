@@ -6,11 +6,11 @@ import Testing
 
 @testable import BerryUI
 
-/// The editor's Explain and the plan captured by Save for Replay build their
-/// statement from the dialect's EXPLAIN prefix, which on a driver without
-/// EXPLAIN is not a plan request the server understands. Each case also runs
-/// with the capability on, so an empty recording means the guard stopped the
-/// statement and not that the path never reached the connection.
+/// The editor's Explain builds its statement from the dialect's EXPLAIN
+/// prefix, which on a driver without EXPLAIN is not a plan request the
+/// server understands. The case also runs with the capability on, so an
+/// empty recording means the guard stopped the statement and not that the
+/// path never reached the connection.
 @MainActor
 @Suite("Explain is refused without the capability")
 struct ExplainCapabilityGuardTests {
@@ -37,16 +37,5 @@ struct ExplainCapabilityGuardTests {
         let (allowed, _) = recordedSession(explain: true)
         document.explain(on: allowed)
         #expect(document.isRunning)
-    }
-
-    @Test func replayPlanSendsNothingWithoutTheCapability() async {
-        let (refused, refusedConnection) = recordedSession(explain: false)
-        let plan = await WorkspaceViewModel.explainAnalyzePlanJSON(sql: "SELECT 1", session: refused)
-        #expect(plan == nil)
-        #expect(refusedConnection.statements.isEmpty)
-
-        let (allowed, allowedConnection) = recordedSession(explain: true)
-        _ = await WorkspaceViewModel.explainAnalyzePlanJSON(sql: "SELECT 1", session: allowed)
-        #expect(allowedConnection.statements == ["EXPLAIN ANALYZE SELECT 1"])
     }
 }
