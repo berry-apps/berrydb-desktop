@@ -461,6 +461,8 @@
 "Listing skills" = "Listing skills";
 "Loading skill" = "Loading skill";
 "Reading artifact" = "Reading artifact";
+"Open %@" = "Open %@";
+"Created by a newer version" = "Created by a newer version";
 "Your balance is running low — add more credit soon." = "Your balance is running low — add more credit soon.";
 "Your balance is running low — add more credit to keep using AI." = "Your balance is running low — add more credit to keep using AI.";
 "UPDATE without a WHERE clause" = "UPDATE without a WHERE clause";

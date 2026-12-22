@@ -27,6 +27,14 @@ struct ArtifactMentionItemTests {
         #expect(items.map(\.name) == ["Top customers", "public.customers", "public.active_customers"])
     }
 
+    /// A mention is a link that opens the artifact, which this build cannot
+    /// do for a kind it does not know.
+    @Test func artifactOfAnUnknownKindIsNotSuggested() {
+        let newer = Artifact(profileID: UUID(), kind: .unknown("diagram"), title: "Customer flow")
+        let items = ArtifactMentionItem.filter(artifacts: artifacts + [newer], objects: [], query: "")
+        #expect(items.map(\.name) == ["Top customers", "Recent orders"])
+    }
+
     @Test func noMatchReturnsEmpty() {
         let items = ArtifactMentionItem.filter(artifacts: artifacts, objects: objects, query: "zzz")
         #expect(items.isEmpty)

@@ -461,6 +461,8 @@
 "Listing skills" = "Đang liệt kê skill";
 "Loading skill" = "Đang tải skill";
 "Reading artifact" = "Đang đọc artifact";
+"Open %@" = "Mở %@";
+"Created by a newer version" = "Được tạo bởi phiên bản mới hơn";
 "Your balance is running low — add more credit soon." = "Số dư sắp hết — hãy nạp thêm sớm.";
 "Your balance is running low — add more credit to keep using AI." = "Số dư sắp hết — nạp thêm để tiếp tục dùng AI.";
 "UPDATE without a WHERE clause" = "UPDATE không có mệnh đề WHERE";

@@ -1100,6 +1100,9 @@ public final class QueryToolExecutor: AIToolExecutor {
         guard let store, let profileID else { return nil }
         let artifactID: UUID
         if let existing = resolveArtifactID(tabID) {
+            // Only a newer build knows what an artifact of an unknown kind
+            // holds, and it may not be able to read a SQL version of it.
+            if let artifact = try? store.artifact(id: existing), !artifact.kind.isKnown { return nil }
             artifactID = existing
         } else {
             let artifact = Artifact(profileID: profileID, kind: kind, title: title)
