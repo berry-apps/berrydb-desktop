@@ -687,7 +687,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
     /// - `IOError`, for a socket read that failed, such as on a reset, with
     ///   or without TLS (`BaseSocketChannel.readable0`);
     /// - `ioOnClosedChannel`, for a statement written just after the channel
-    ///   closed (`BaseSocketChannel.write0`).
+    ///   closed and its handlers were removed (`ChannelPipeline._write0`).
     private static func lostConnection(_ error: Error) -> String? {
         switch error {
         case MySQLError.closed, NIOSSLError.uncleanShutdown, ChannelError.ioOnClosedChannel:
