@@ -146,12 +146,66 @@ public struct SQLServerDialect: SQLDialect {
         return s.utf8.allSatisfy { $0 < 0x80 } ? quoted : "N" + quoted
     }
 
+    /// `literal(_:)`, and outside ASCII a comparison by code point unless the
+    /// catalog says the column is Unicode.
+    ///
+    /// `N'...'` converts a `char` or `varchar` column to `nvarchar`, and the
+    /// comparison then follows the Unicode rules of the column's collation.
+    /// Under a SQL collation those are not the rules the column's own unique
+    /// index follows. Observed on SQL Server 2022 with
+    /// `SQL_Latin1_General_CP1_CI_AS`: a primary key held both `Strasse` and
+    /// `Straße`, and `= N'Straße'` matched the two rows, so one edited row
+    /// changed or deleted another. Leaving the prefix out is no way around it:
+    /// the literal then passes through the code page of the database's
+    /// collation, and on a `varchar` column with a UTF-8 collation a
+    /// Vietnamese name matched the row that held `?` in place of its letters.
+    ///
+    /// An explicit binary collation decides the comparison whatever the
+    /// column's own is
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/collation-precedence-transact-sql),
+    /// and a `_BIN2` one compares code points
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/collations/collation-and-unicode-support),
+    /// so only the value the driver read matches. The server scans the key
+    /// instead of seeking it, as it does under a SQL collation for `N'...'`
+    /// alone. A type that is not known to be Unicode, an alias type
+    /// included, takes this form too: it is never wrong there, only slower.
+    public func literal(_ value: BerryValue, catalogType: String?) -> String {
+        let rendered = literal(value)
+        guard rendered.utf8.starts(with: "N'".utf8) else { return rendered }
+        switch catalogType?.lowercased() {
+        case "nchar", "nvarchar", "sysname": return rendered
+        default: return rendered + " COLLATE Latin1_General_100_BIN2"
+        }
+    }
+
+    /// T-SQL has no `TRUE` and `FALSE` constants: `bit` takes 1 and 0
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/bit-transact-sql).
+    /// SQL Server 2022 answered an unquoted `TRUE` with "Invalid column name".
+    public func boolLiteral(_ value: Bool) -> String {
+        value ? "1" : "0"
+    }
+
     /// `stringLiteral` already writes a quoted string, `N'…'` outside ASCII,
     /// which `CREATE LOGIN ... WITH PASSWORD` takes.
     public func plainQuotedString(_ s: String) -> String {
         stringLiteral(s)
     }
 
+    /// `'yyyyMMdd'`, which every date type reads the same whatever
+    /// `SET DATEFORMAT` and `SET LANGUAGE` say. `'yyyy-MM-dd'` is not: SQL
+    /// Server 2022 read `'2024-03-04'` into a `datetime` as 3 April under
+    /// `SET DATEFORMAT dmy`.
+    public func dateLiteral(_ components: DateComponents) -> String {
+        let y = components.year ?? 0, m = components.month ?? 0, d = components.day ?? 0
+        return stringLiteral(String(format: "%04d%02d%02d", y, m, d))
+    }
+
+    /// `'yyyy-MM-ddTHH:mm:ss.fff'` in UTC, without an offset: `datetime` and
+    /// `smalldatetime`, the types the driver decodes to a timestamp, store
+    /// none. The `T` makes it the ISO 8601 form, which does not depend on
+    /// `SET DATEFORMAT` or `SET LANGUAGE`; with a space in its place, SQL
+    /// Server 2022 swapped day and month under `SET LANGUAGE British`.
+    ///
     /// Three fraction digits: `datetime` holds no more, and a literal with
     /// more fails to convert to it
     /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/datetime-transact-sql).
@@ -159,7 +213,7 @@ public struct SQLServerDialect: SQLDialect {
     /// from to its ticks of .000, .003 and .007 seconds, so a value read back
     /// and written again lands on the same tick.
     public func timestampLiteral(_ date: Date, hasTimezone: Bool) -> String {
-        stringLiteral(SQLTimestampText.utc(date, fractionDigits: 3))
+        stringLiteral(SQLTimestampText.utc(date, fractionDigits: 3, separator: "T"))
     }
 
     /// `SET SHOWPLAN_XML ON` is a session-state toggle applied BEFORE the
