@@ -1181,6 +1181,11 @@
 "Archive: %lld table(s), %lld with data, %lld index(es)" = "Archive: %lld table(s), %lld with data, %lld index(es)";
 "--clean will DROP %lld table(s) and the other archived objects before restoring them." = "--clean will DROP %lld table(s) and the other archived objects before restoring them.";
 "No estimate: the archive could not be listed." = "No estimate: the archive could not be listed.";
+"Import rows on a PRODUCTION connection?" = "Import rows on a PRODUCTION connection?";
+"%lld row(s) into table “%@”" = "%lld row(s) into table “%@”";
+"The table is empty." = "The table is empty.";
+"The table already holds rows." = "The table already holds rows.";
+"The table could not be read, so it may already hold rows." = "The table could not be read, so it may already hold rows.";
 "…and %lld more" = "…and %lld more";
 "Show All %lld Statements" = "Show All %lld Statements";
 "Connection “%@”, database “%@”" = "Connection “%@”, database “%@”";
@@ -1201,6 +1206,7 @@
 "Not recognized as a read on a production database" = "Not recognized as a read on a production database";
 "Contains %lld statements for a production database" = "Contains %lld statements for a production database";
 "Runs %@ on a production database" = "Runs %@ on a production database";
+"Imports rows into %@ on a production database" = "Imports rows into %@ on a production database";
 "Diagram took too long to render" = "Diagram took too long to render";
 "The diagram renderer is missing from this copy of the app" = "The diagram renderer is missing from this copy of the app";
 "The diagram renderer stopped: %@" = "The diagram renderer stopped: %@";
@@ -1209,3 +1215,21 @@
 "the diagram has no usable size" = "the diagram has no usable size";
 "Diagram: %@" = "Diagram: %@";
 "Render Again" = "Render Again";
+
+/* Grants of a new database user */
+"Privilege" = "Privilege";
+"Server role" = "Server role";
+"Privileges on a database (optional)" = "Privileges on a database (optional)";
+"Server roles (optional)" = "Server roles (optional)";
+"Add grant" = "Add grant";
+"High privilege: %@. It reaches the whole server, not only one database." = "High privilege: %@. It reaches the whole server, not only one database.";
+"Grant %@ on a PRODUCTION connection? It reaches the whole server, not only one database." = "Grant %@ on a PRODUCTION connection? It reaches the whole server, not only one database.";
+"Grants %@ on a production server" = "Grants %@ on a production server";
+
+/* Drop from the sidebar */
+"Not dropped:" = "Not dropped:";
+"%@ and %lld more" = "%@ and %lld more";
+"Needs the exact argument types, which the sidebar does not have" = "Needs the exact argument types, which the sidebar does not have";
+"Needs the name of the trigger's table, which the sidebar does not have" = "Needs the name of the trigger's table, which the sidebar does not have";
+"Needs the name of the index's table, which the sidebar does not have" = "Needs the name of the index's table, which the sidebar does not have";
+"No statement drops exactly this object on this connection" = "No statement drops exactly this object on this connection";

@@ -173,6 +173,43 @@ struct PostgresTransactionScopeTests {
         }
     }
 
+    /// A production import reads one row of the table first. A role that may
+    /// not read it gets an error there, which must not cost the user the
+    /// transaction the import joins.
+    @Test(arguments: TestServer.postgresFamily, [true, false])
+    func aProductionCSVImportJoinsTheTransaction(server: TestServer, canRead: Bool) async throws {
+        try await withTable(on: server) { fixture in
+            let table = fixture.table
+            let role = table + "_role"
+            try await fixture.rows("CREATE ROLE \(role)", on: fixture.observer)
+            var failure: (any Error)?
+            do {
+                try await fixture.rows(
+                    "GRANT INSERT\(canRead ? ", SELECT" : "") ON \(table) TO \(role)", on: fixture.observer
+                )
+                let empty = try await ProductionCSVImport.prompt(importing: [1], into: table, on: fixture.session)
+                #expect(empty.estimate == ProductionCSVImport.estimate(1, into: table, .empty))
+
+                for sql in ["BEGIN", "SET LOCAL ROLE \(role)", "INSERT INTO \(table) VALUES (2)"] {
+                    try await fixture.rows(sql, on: fixture.session)
+                }
+                let prompt = try await ProductionCSVImport.prompt(importing: [3, 4], into: table, on: fixture.session)
+                #expect(prompt.estimate == ProductionCSVImport.estimate(2, into: table, canRead ? .holdsRows : .unknown))
+                #expect(prompt.expectedTypedName == server.database)
+                #expect(try await fixture.savedIDs() == [[.int(1)]])
+
+                try await fixture.rows("COMMIT", on: fixture.session)
+                #expect(try await fixture.savedIDs() == [[.int(1)], [.int(2)], [.int(3)], [.int(4)]])
+            } catch {
+                failure = error
+            }
+            _ = try? await fixture.rows("ROLLBACK", on: fixture.session)
+            _ = try? await fixture.rows("DROP OWNED BY \(role)", on: fixture.observer)
+            _ = try? await fixture.rows("DROP ROLE \(role)", on: fixture.observer)
+            if let failure { throw failure }
+        }
+    }
+
     /// A failed transaction refuses the savepoint like no transaction does.
     /// The BEGIN sent next is refused as well, so nothing is applied outside
     /// the transaction and the user reads why.

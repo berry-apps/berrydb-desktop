@@ -260,13 +260,16 @@ public enum SQLSecretRedactor {
             var matched = 0
             while matched < secret.count, index + matched < text.count, text[index + matched] == secret[matched] { matched += 1 }
             let rest = text[(index + matched)...]
-            let whole = matched == secret.count
-                && !(rest.first.map { $0.properties.isAlphabetic || $0.properties.numericType != nil || $0 == "_" } ?? false)
+            let whole = matched == secret.count && !(rest.first.map(continuesWord) ?? false)
             guard matched > 0, whole || matched >= 8 || rest.starts(with: excerptEnd) else { continue }
             result.append(contentsOf: mask.unicodeScalars)
             index += matched
         }
         return String(result)
+    }
+
+    private static func continuesWord(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == "_" || scalar.properties.isAlphabetic || scalar.properties.numericType != nil
     }
 
     /// Drops what follows `near` in `message`. Used when the server may end
