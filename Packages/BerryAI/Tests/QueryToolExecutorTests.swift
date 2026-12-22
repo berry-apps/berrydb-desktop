@@ -1547,6 +1547,31 @@ struct QueryToolExecutorTests {
         #expect(try store.artifactVersions(artifactID: artifactID).count == 2)
     }
 
+    /// A restored tab can still be linked to an artifact a newer build wrote.
+    /// The run goes ahead, and that artifact gets no version from this build.
+    @Test func runningSQLOnATabLinkedToAnUnknownKindLeavesTheArtifactAlone() async throws {
+        let session = try await makeSession()
+        let store = try BerryStore(path: ":memory:")
+        let profileID = UUID()
+        let artifact = Artifact(profileID: profileID, kind: .unknown("notebook"), title: "Newer")
+        try store.saveArtifact(artifact)
+        try store.appendArtifactVersion(artifactID: artifact.id, payload: "{}")
+        let host = FakeTabHost(tabID: "editor:tab-3", tabTitle: "Newer", text: "SELECT 1")
+        host.artifactID = artifact.id
+        let executor = makeArtifactExecutor(
+            session: session, gate: ScriptedGate(false), store: store, profileID: profileID, host: host
+        )
+
+        let outcome = decode(await executor.execute(
+            AIToolCall(id: "c", name: "run_sql", args: ["sql": "SELECT 1 AS one"])
+        ))
+
+        #expect(outcome["columns"] as? [String] == ["one"])
+        #expect(outcome["artifact_id"] == nil)
+        #expect(try store.artifactVersions(artifactID: artifact.id).map(\.payload) == ["{}"])
+        #expect(host.artifactID == artifact.id)
+    }
+
     @Test func runSQLWithNoActiveTabGroupsRepeatedAdHocRunsIntoOneArtifact() async throws {
         let session = try await makeSession()
         let store = try BerryStore(path: ":memory:")

@@ -3492,6 +3492,14 @@ public final class WorkspaceViewModel {
                 "artifact open failed", detail: "kind=.other not openable title=\(artifact.title)"
             )
             return
+        case .unknown(let raw):
+            // The buttons that open it are disabled; this covers any other
+            // caller. A tab for it could write a version the newer build
+            // cannot read.
+            DiagnosticLog.default.event(
+                "artifact open failed", detail: "kind=\(raw) is from a newer version title=\(artifact.title)"
+            )
+            return
         case .editorTab, .mongoShell, .qdrantQuery, .elasticsearchQuery:
             break
         }
@@ -3589,7 +3597,7 @@ public final class WorkspaceViewModel {
                 detail: "tab=editor:\(document.id.uuidString) activeTabID=\(activeTabID ?? "nil") "
                     + "tabs=\(tabs.count) groups=\(groups.count) payloadBytes=\(version.payload.utf8.count)"
             )
-        case .table, .view, .trigger, .function, .other:
+        case .table, .view, .trigger, .function, .other, .unknown:
             break // handled above
         }
     }
