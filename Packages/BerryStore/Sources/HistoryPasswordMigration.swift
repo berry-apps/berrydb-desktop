@@ -438,12 +438,8 @@ enum HistoryPasswordMigration {
             if account == nil {
                 let previous = word(position - 1)
                 let beforePrevious = word(position - 2)
-                // `REPLACE user SET password = 'x'` writes a row of a table
-                // called user, so REPLACE counts only after CREATE OR.
-                let opensAccount = ["USER", "ROLE", "LOGIN", "GROUP"].contains(current)
-                    && (previous == "CREATE" || previous == "ALTER"
-                        || previous == "REPLACE" && beforePrevious == "OR"
-                        || previous == "APPLICATION" && ["CREATE", "ALTER"].contains(beforePrevious))
+                let opensAccount = Self.accountKinds.contains(current)
+                    && Self.opensAccount(after: previous, before: beforePrevious)
                 let grants = position == 0 && current == "GRANT"
                 let setsPassword = position == 1 && current == "PASSWORD" && previous == "SET"
                 guard opensAccount || grants || setsPassword else { continue }
@@ -469,6 +465,27 @@ enum HistoryPasswordMigration {
             }
         }
         return (ranges, account)
+    }
+
+    private static let accountKinds: Set<String> = ["USER", "ROLE", "LOGIN", "GROUP"]
+
+    /// Whether the two words before `USER`, `ROLE`, `LOGIN` or `GROUP` make
+    /// the statement one that creates or changes an account. Written as a
+    /// switch because Swift 6.1 cannot type-check the same rule as a single
+    /// Boolean expression in reasonable time.
+    private static func opensAccount(after previous: String?, before beforePrevious: String?) -> Bool {
+        switch previous {
+        case "CREATE", "ALTER":
+            return true
+        case "REPLACE":
+            // `REPLACE user SET password = 'x'` writes a row of a table
+            // called user, so REPLACE counts only after CREATE OR.
+            return beforePrevious == "OR"
+        case "APPLICATION":
+            return beforePrevious == "CREATE" || beforePrevious == "ALTER"
+        default:
+            return false
+        }
     }
 
     // MARK: Bytes
