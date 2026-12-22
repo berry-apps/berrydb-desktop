@@ -1,6 +1,7 @@
 import BerryDriverKit
 import CFreeTDS
 import Foundation
+import os
 
 /// FreeTDS DB-Library is a process-global C API: `dbinit()` runs once per
 /// process, and `dberrhandle`/`dbmsghandle` are process-wide function
@@ -16,6 +17,10 @@ import Foundation
 /// init/open sequence itself needs this global lock.
 actor SQLServerRuntime {
     static let shared = SQLServerRuntime()
+    /// What FreeTDS converts character data to and from on the client side.
+    static let clientCharset = "UTF-8"
+
+    private static let log = Logger(subsystem: "dev.berrydb", category: "sqlserver")
     private var initialized = false
 
     /// Returns a `SQLServerHandle` (not a raw `OpaquePointer`, which isn't
@@ -41,10 +46,32 @@ actor SQLServerRuntime {
             _ = dbsetlogintime(15)
             initialized = true
         }
+        let login = try Self.makeLogin(username: username, password: password, appName: appName)
+        defer { dbloginfree(login) }
+
+        SQLServerErrorBox.shared.clearMostRecent()
+        guard let dbproc = dbopen(login, "\(host):\(port)") else {
+            let message = SQLServerErrorBox.shared.takeMostRecent() ?? "Could not connect to \(host):\(port)"
+            throw DriverError.connectionFailed(message)
+        }
+        // For a report of garbled text. The client charset is named as set on
+        // the login: the Homebrew libsybdb does not export `dbgetcharset`,
+        // which would read it back.
+        let serverCharset = dbservcharset(dbproc).map { String(cString: $0) } ?? "unknown"
+        Self.log.info("Client charset \(Self.clientCharset, privacy: .public), server charset \(serverCharset, privacy: .public)")
+        return SQLServerHandle(dbproc: dbproc)
+    }
+
+    /// A login record with everything `dbopen` needs; the caller frees it
+    /// with `dbloginfree`. `setCharset` is the shim's wrapper, replaced only
+    /// by a test.
+    static func makeLogin(
+        username: String, password: String, appName: String,
+        setCharset: (OpaquePointer, String) -> RETCODE = { cfreetds_dbsetlcharset($0, $1) }
+    ) throws -> OpaquePointer {
         guard let login = dblogin() else {
             throw DriverError.connectionFailed("FreeTDS dblogin() failed")
         }
-        defer { dbloginfree(login) }
         cfreetds_dbsetluser(login, username)
         cfreetds_dbsetlpwd(login, password)
         cfreetds_dbsetlapp(login, appName)
@@ -61,16 +88,11 @@ actor SQLServerRuntime {
         // `use_utf16`), so characters outside the Basic Multilingual Plane
         // convert too. A failure here would bring the ISO-8859-1 conversion
         // back, so it fails the connection instead.
-        guard cfreetds_dbsetlcharset(login, "UTF-8") == SUCCEED else {
-            throw DriverError.connectionFailed("FreeTDS could not set the client charset to UTF-8")
+        guard setCharset(login, clientCharset) == SUCCEED else {
+            dbloginfree(login)
+            throw DriverError.connectionFailed("FreeTDS could not set the client charset to \(clientCharset)")
         }
-
-        SQLServerErrorBox.shared.clearMostRecent()
-        guard let dbproc = dbopen(login, "\(host):\(port)") else {
-            let message = SQLServerErrorBox.shared.takeMostRecent() ?? "Could not connect to \(host):\(port)"
-            throw DriverError.connectionFailed(message)
-        }
-        return SQLServerHandle(dbproc: dbproc)
+        return login
     }
 }
 
