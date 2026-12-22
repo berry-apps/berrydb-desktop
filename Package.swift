@@ -551,11 +551,15 @@ let package = Package(
         // Packages/*/Tests directory.
         .testTarget(
             name: "BerryAppTests",
-            dependencies: ["BerryApp", "BerryDriverBootstrap", "BerryUI", "BerryCore"],
+            dependencies: ["TestBrokenPipeGuard", "BerryApp", "BerryDriverBootstrap", "BerryUI", "BerryCore"],
             path: "App/Tests"
         ),
 
         // MARK: Tests
+        // A SIGPIPE handler that every test bundle links. Each test target
+        // lists it first in its dependencies; TestProcessBrokenPipeTests
+        // fails when one does not. BrokenPipeGuard.c says why.
+        .target(name: "TestBrokenPipeGuard", path: "Tests/broken-pipe-guard"),
         .target(
             name: "BerryDriverTestKit",
             dependencies: [
@@ -573,37 +577,38 @@ let package = Package(
         ),
         .testTarget(
             name: "BerryCredentialsTests",
-            dependencies: ["BerryCredentials"],
+            dependencies: ["TestBrokenPipeGuard", "BerryCredentials"],
             path: "Packages/BerryCredentials/Tests"
         ),
         .testTarget(
             name: "BerryDriverKitTests",
-            dependencies: ["BerryDriverKit", "BerryDriverTestKit"],
+            dependencies: ["TestBrokenPipeGuard", "BerryDriverKit", "BerryDriverTestKit"],
             path: "Packages/BerryDriverKit/Tests"
         ),
         .testTarget(
             name: "BerryDataSourceKitTests",
-            dependencies: ["BerryDataSourceKit", "BerryDriverKit"],
+            dependencies: ["TestBrokenPipeGuard", "BerryDataSourceKit", "BerryDriverKit"],
             path: "Packages/BerryDataSourceKit/Tests/BerryDataSourceKitTests"
         ),
         .testTarget(
             name: "BerryKeyValueKitTests",
-            dependencies: ["BerryKeyValueKit", "BerryDriverKit"],
+            dependencies: ["TestBrokenPipeGuard", "BerryKeyValueKit", "BerryDriverKit"],
             path: "Packages/BerryKeyValueKit/Tests"
         ),
         .testTarget(
             name: "BerryDriverSQLiteTests",
-            dependencies: ["BerryDriverSQLite", "BerryDriverKit", "BerryDriverTestKit"],
+            dependencies: ["TestBrokenPipeGuard", "BerryDriverSQLite", "BerryDriverKit", "BerryDriverTestKit"],
             path: "Packages/BerryDriverSQLite/Tests"
         ),
         .testTarget(
             name: "BerryDriverLibSQLTests",
-            dependencies: ["BerryDriverLibSQL", "BerryDriverKit", "BerryDriverTestKit"],
+            dependencies: ["TestBrokenPipeGuard", "BerryDriverLibSQL", "BerryDriverKit", "BerryDriverTestKit"],
             path: "Packages/BerryDriverLibSQL/Tests"
         ),
         .testTarget(
             name: "BerryDriverPostgresTests",
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryDriverPostgres", "BerryDriverKit", "BerryDriverTestKit",
                 .product(name: "PostgresNIO", package: "postgres-nio"),
             ],
@@ -611,7 +616,7 @@ let package = Package(
         ),
         .testTarget(
             name: "BerryDriverSQLServerTests",
-            dependencies: ["BerryDriverSQLServer", "BerryDriverKit", "BerryDriverTestKit"],
+            dependencies: ["TestBrokenPipeGuard", "BerryDriverSQLServer", "BerryDriverKit", "BerryDriverTestKit"],
             path: "Packages/BerryDriverSQLServer/Tests",
             cSettings: [.unsafeFlags([
                 "-I/opt/homebrew/opt/freetds/include",
@@ -632,6 +637,7 @@ let package = Package(
         .testTarget(
             name: "BerryDriverMySQLTests",
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryDriverMySQL", "BerryDriverKit", "BerryDriverTestKit",
                 .product(name: "MySQLNIO", package: "mysql-nio"),
             ],
@@ -640,6 +646,7 @@ let package = Package(
         .testTarget(
             name: "BerryDriverQdrantTests",
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryDriverQdrant", "BerryDataSourceKit", "BerryDriverKit", "BerryDriverTestKit",
             ],
             path: "Packages/BerryDriverQdrant/Tests"
@@ -647,18 +654,20 @@ let package = Package(
         .testTarget(
             name: "BerryDriverElasticsearchTests",
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryDriverElasticsearch", "BerryDataSourceKit", "BerryDriverKit", "BerryDriverTestKit",
             ],
             path: "Packages/BerryDriverElasticsearch/Tests"
         ),
         .testTarget(
             name: "BerryDriverDynamoDBTests",
-            dependencies: ["BerryDriverDynamoDB", "BerryDriverKit", "BerryDriverTestKit"],
+            dependencies: ["TestBrokenPipeGuard", "BerryDriverDynamoDB", "BerryDriverKit", "BerryDriverTestKit"],
             path: "Packages/BerryDriverDynamoDB/Tests"
         ),
         .testTarget(
             name: "BerryDriverRedisTests",
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryDriverRedis", "BerryKeyValueKit", "BerryDriverKit", "BerryDriverTestKit",
                 .product(name: "Valkey", package: "valkey-swift"),
             ],
@@ -667,6 +676,7 @@ let package = Package(
         .testTarget(
             name: "BerryDriverMongoTests",
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryDriverMongo", "BerryDataSourceKit", "BerryDriverKit", "BerryDriverTestKit",
             ],
             path: "Packages/BerryDriverMongo/Tests"
@@ -675,12 +685,13 @@ let package = Package(
             name: "BerrySSHSupervisorTests",
             // The executable is a dependency so that `swift test` builds
             // the binary the lifecycle tests run.
-            dependencies: ["BerrySSHSupervisorCore", "BerrySSHSupervisor"],
+            dependencies: ["TestBrokenPipeGuard", "BerrySSHSupervisorCore", "BerrySSHSupervisor"],
             path: "Packages/BerrySSHSupervisor/Tests"
         ),
         .testTarget(
             name: "BerryTunnelTests",
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryTunnel", "BerryDriverKit", "BerryDriverTestKit",
                 // Built for the suites that run the system SSH engine.
                 "BerrySSHSupervisor",
@@ -711,6 +722,7 @@ let package = Package(
             // BerryCore session on a real server. A dependency of this target
             // rather than a new test target, so CI builds no extra target.
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverRedis", "BerryDriverTestKit", "BerryTunnel",
                 "BerryDriverSQLServer",
@@ -720,6 +732,7 @@ let package = Package(
         .testTarget(
             name: "BerryStoreTests",
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryStore", "BerryDriverKit",
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
@@ -727,7 +740,7 @@ let package = Package(
         ),
         .testTarget(
             name: "BerryLicenseTests",
-            dependencies: ["BerryLicense"],
+            dependencies: ["TestBrokenPipeGuard", "BerryLicense"],
             path: "Packages/BerryLicense/Tests",
             // StoreKit configuration for trying purchases in Xcode. It is
             // not a test resource: `SKTestSession(contentsOf:)` aborts in
@@ -745,6 +758,7 @@ let package = Package(
             // BerryDriverSQLServer: the plan harvester runs on a real SQL
             // Server session.
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryGraph", "BerryDriverKit", "BerryStore", "BerryCore",
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverSQLite",
                 "BerryDriverTestKit", "BerryDriverSQLServer",
@@ -768,6 +782,7 @@ let package = Package(
             // BerryDriverPostgres: Save for Replay runs through the
             // workspace on a real PostgreSQL server.
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryUI", "BerryCore", "BerryCredentials", "BerryStore", "BerryGraph", "BerryAI", "BerryLicense",
                 "BerryDriverKit", "BerryDriverSQLite", "BerryAppGroup",
                 "BerryDataSourceKit", "BerryDriverMongo", "BerryDriverQdrant", "BerryDriverTestKit",
@@ -787,6 +802,7 @@ let package = Package(
             // in-process database through QueryService. BerryStore/BerryGraph:
             // the graph_query tool reads a persisted DSG.
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryAI", "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
                 "BerryStore", "BerryGraph",
             ],
@@ -797,6 +813,7 @@ let package = Package(
             // GRDB: a test breaks a store's tables to make every read fail.
             // BerryDriverKit: a scripted read-only connection serves live reads.
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryMCPServer", "BerryMCP", "BerryCredentials", "BerryStore", "BerryGraph", "BerryDriverKit",
                 .product(name: "MCP", package: "swift-sdk"),
                 .product(name: "GRDB", package: "GRDB.swift"),
@@ -805,12 +822,13 @@ let package = Package(
         ),
         .testTarget(
             name: "BerryAppGroupTests",
-            dependencies: ["BerryAppGroup"],
+            dependencies: ["TestBrokenPipeGuard", "BerryAppGroup"],
             path: "Packages/BerryAppGroup/Tests"
         ),
         .testTarget(
             name: "BerryMCPTransportTests",
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryMCPTransport",
                 .product(name: "MCP", package: "swift-sdk"),
             ],
@@ -820,6 +838,7 @@ let package = Package(
             name: "BerryMCPRelayTests",
             // BerryCredentials: key stores that never touch the login Keychain.
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryMCPRelay", "BerryMCPServer", "BerryMCP", "BerryCredentials", "BerryStore",
             ],
             path: "Packages/BerryMCPRelay/Tests"
@@ -830,6 +849,7 @@ let package = Package(
             // BerryDriverDynamoDB: the live suite drives the real DynamoDB
             // driver through the helper's services.
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryMCP", "BerryCredentials", "BerryDriverKit", "BerryGraph", "BerryStore", "BerryDriverSQLite",
                 "BerryDriverTestKit", "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverDynamoDB",
                 .product(name: "GRDB", package: "GRDB.swift"),
@@ -843,6 +863,7 @@ let package = Package(
             // BerryMCP write the store it reads, and BerryCredentials gives
             // it key stores that never touch the login Keychain.
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryDBMCP", "BerryAppGroup", "BerryCredentials", "BerryMCP", "BerryMCPRelay", "BerryStore",
             ],
             path: "MCP/Tests"
@@ -856,6 +877,7 @@ let package = Package(
             // GRDB: the schema graph scale suite writes a store in an earlier
             // schema version and runs the store's migrator on it.
             dependencies: [
+                "TestBrokenPipeGuard",
                 "BerryCore", "BerryDriverKit", "BerryDriverTestKit",
                 "BerryDriverPostgres", "BerryDriverMySQL",
                 "BerryStore", "BerryGraph", "BerryMCP",
@@ -865,3 +887,4 @@ let package = Package(
         ),
     ]
 )
+

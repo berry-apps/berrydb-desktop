@@ -98,6 +98,7 @@ public struct MCPLiveReadService: Sendable {
     let coordinator: MCPConnectionCoordinator
     let openBudget: Duration
     let slots: MCPLiveReadSlots
+    let sleep: MCPRequestDeadline.Sleep
 
     /// `openBudget` bounds resolving the profile and opening its session,
     /// tunnel included; the statement then has the profile's own limit.
@@ -108,10 +109,15 @@ public struct MCPLiveReadService: Sendable {
         )
     }
 
-    init(coordinator: MCPConnectionCoordinator, openBudget: Duration, slots: MCPLiveReadSlots) {
+    /// `sleep` waits out the request's open budget and whole limit.
+    init(
+        coordinator: MCPConnectionCoordinator, openBudget: Duration, slots: MCPLiveReadSlots,
+        sleep: @escaping MCPRequestDeadline.Sleep = MCPRequestDeadline.realTime
+    ) {
         self.coordinator = coordinator
         self.openBudget = openBudget
         self.slots = slots
+        self.sleep = sleep
     }
 
     /// Checks the statement against the read policy, then resolves the
@@ -133,7 +139,7 @@ public struct MCPLiveReadService: Sendable {
         do {
             return try await MCPLiveReadAdmission.run(
                 profileID: request.profileID, slots: slots, openBudget: openBudget,
-                statementBudget: MCPResultLimits.liveRead.maximumElapsed,
+                statementBudget: MCPResultLimits.liveRead.maximumElapsed, sleep: sleep,
                 check: { profile in
                     guard profile.driverID == Self.driverID(for: request.dialect) else {
                         throw MCPLiveReadError.unsupportedDatabase

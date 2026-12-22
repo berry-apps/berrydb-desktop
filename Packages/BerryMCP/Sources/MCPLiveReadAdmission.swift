@@ -136,11 +136,13 @@ extension MCPLiveReadAdmission {
     /// every other error arrives as raised, except that a request that
     /// waited for a slot and then ran out of its open budget throws
     /// `MCPLiveReadError.tooManyConcurrentReads`. Callers map the rest.
+    /// `sleep` waits out both budgets.
     static func run<Session: Sendable, T: Sendable>(
         profileID: UUID,
         slots: MCPLiveReadSlots,
         openBudget: Duration,
         statementBudget: Duration,
+        sleep: @escaping MCPRequestDeadline.Sleep = MCPRequestDeadline.realTime,
         check: @escaping @Sendable (MCPConnectionProfile) throws -> Void,
         open: @escaping @Sendable (
             _ requestID: String,
@@ -156,7 +158,7 @@ extension MCPLiveReadAdmission {
             // bound to fire first; two more cover building the result and
             // closing the session.
             return try await MCPRequestDeadline.run(
-                openBudget + statementBudget + .seconds(2), opening: openBudget
+                openBudget + statementBudget + .seconds(2), opening: openBudget, sleep: sleep
             ) { opening in
                 // The slot is released once the coordinator has closed the
                 // session or given up opening it, which can be after the

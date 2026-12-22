@@ -252,6 +252,15 @@ enum SandboxGate {
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
         guard descriptor >= 0 else { return report("result=no-socket errno=\(errno)", status: 3) }
         defer { close(descriptor) }
+        // The agent closes a refused connection at once. Without
+        // SO_NOSIGPIPE the request written after that close raises SIGPIPE,
+        // which ends this process before it reports the refusal. Set before
+        // connect: once the agent has closed, setsockopt(2) fails with
+        // EINVAL (observed on macOS 27.3).
+        var on: Int32 = 1
+        guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            return report("result=no-socket detail=SO_NOSIGPIPE errno=\(errno)", status: 3)
+        }
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(path.utf8)
