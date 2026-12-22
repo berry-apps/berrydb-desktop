@@ -190,10 +190,18 @@ descendants() {
 }
 
 # Processes of this user that launchd adopted after the run started: what
-# a test process started and left behind when it died.
+# a test process started and left behind when it died. ps gives each
+# process's elapsed time as whole seconds of its own clock reading minus
+# whole seconds of the start (checked on macOS against processes started
+# and read at known fractions of a second), so the run's elapsed time is
+# taken after ps has answered. Taken before, a ps that read its clock in a
+# later second gave a process started in the run's first second one second
+# more than the run had lasted, and that process was left out.
 orphans_since_start() {
-    local elapsed=$(( $(date +%s) - started_at ))
-    ps -axo pid=,ppid=,uid=,etime= | awk -v uid="$(id -u)" -v limit="$elapsed" '
+    local processes elapsed
+    processes=$(ps -axo pid=,ppid=,uid=,etime=)
+    elapsed=$(( $(date +%s) - started_at ))
+    echo "$processes" | awk -v uid="$(id -u)" -v limit="$elapsed" '
         function seconds(t,   days, parts, n) {
             days = 0
             if (index(t, "-")) { split(t, parts, "-"); days = parts[1]; t = parts[2] }
