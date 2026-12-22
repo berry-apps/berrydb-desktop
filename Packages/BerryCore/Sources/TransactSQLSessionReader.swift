@@ -75,6 +75,8 @@ struct TransactSQLSessionReader {
                 }
                 mayChangeTransaction = true
             case "SAVE":
+                // Opens and ends no transaction, so nothing is asked: an
+                // import can set a savepoint before every statement.
                 if let name = transactionName(after: index) { effects.append(.setsSavepoint(name)) }
             case "SET":
                 readOptions(after: index)
@@ -86,7 +88,7 @@ struct TransactSQLSessionReader {
                 // session closes unless it is declared LOCAL
                 // (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/declare-cursor-transact-sql).
                 if self.word(at: index + 1)?.hasPrefix("@") != true { effects.append(.sessionLocal) }
-            case "TRAN", "TRANSACTION", "EXEC", "EXECUTE":
+            case "EXEC", "EXECUTE":
                 mayChangeTransaction = true
             default:
                 // Unquoted, `#` starts only the names of temporary objects.
