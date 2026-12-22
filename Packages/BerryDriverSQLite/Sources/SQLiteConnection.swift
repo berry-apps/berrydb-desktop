@@ -12,7 +12,7 @@ final class SQLiteHandle: @unchecked Sendable {
 
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-public actor SQLiteConnection: DriverConnection {
+public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
     public nonisolated let id = UUID()
     nonisolated let handle: SQLiteHandle
     /// Registered before the database opens, removed once it is closed.
@@ -205,6 +205,18 @@ public actor SQLiteConnection: DriverConnection {
         isClosed = true
         sqlite3_close_v2(handle.db)
         relatedItems?.remove()
+    }
+
+    // MARK: - TransactionStateReporting
+
+    /// Read from SQLite's autocommit mode, which BEGIN turns off and a
+    /// COMMIT, a ROLLBACK or an error that rolls the transaction back turns
+    /// on again (https://www.sqlite.org/c3ref/get_autocommit.html). An
+    /// interrupted INSERT, UPDATE or DELETE is such an error
+    /// (https://www.sqlite.org/c3ref/interrupt.html).
+    public func serverTransactionState() -> ServerTransactionState {
+        guard !isClosed else { return .unknown }
+        return sqlite3_get_autocommit(handle.db) == 0 ? .open : .none
     }
 
     // MARK: - Internal query for introspection (synchronous, small results)

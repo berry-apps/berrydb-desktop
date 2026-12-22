@@ -104,9 +104,17 @@ Elasticsearch family smoke|ElasticsearchFamilySmokeTests GET /|BERRYDB_TEST_ELAS
 REQUIRED_SUITES="Client tools sign in with a password read from a file
 DynamoDB driver conformance
 DynamoDB partition query conformance
+Drop object on libSQL
+Drop object on MySQL
+Drop object on Postgres
+Drop object on SQL Server
 Elasticsearch driver conformance
 Elasticsearch family smoke
 Harvest on Postgres
+Grid filter on DynamoDB
+Grid filter on libSQL
+Grid filter on MySQL
+Grid filter on Postgres
 KnownHosts over a real SSH connection
 libSQL driver conformance
 Load more rows from DynamoDB
@@ -121,6 +129,7 @@ Mongo replica-set conformance (v1)
 MySQL backslash literal reproduction
 MySQL backslash write paths
 MySQL bulk introspection
+MySQL connection lost during a statement
 MySQL driver conformance
 MySQL errors told apart by number
 MySQL family smoke
@@ -144,6 +153,7 @@ Postgres family smoke
 Postgres read-only connection
 Postgres Save for Replay
 Postgres temporal literals in a non-UTC session
+Postgres transaction scope
 Process monitor on MySQL
 Process monitor on Postgres
 Process monitor on SQL Server
@@ -162,6 +172,7 @@ SQL Server grid filter
 SQL Server session smoke
 SQL Server session state
 SQL Server statement reproduction
+SQL Server transaction scope
 SQL Server Unicode through FreeTDS
 SQL Server whole table export
 SSH server with only an ECDSA host key
@@ -182,7 +193,13 @@ Statistics on Postgres
 System SSH engine on the RSA-only bastion
 System SSH engine on an sshd older than OpenSSH 7.2
 System SSH engine on the three-key bastion
+Table alteration on libSQL
+Table alteration on MySQL
+Table alteration on Postgres
+Table alteration on SQL Server
 TLS through an SSH tunnel
+User grants on real servers
+User passwords in history on real servers
 Whole table export
 Workspace Mongo data source
 Workspace processes on Postgres

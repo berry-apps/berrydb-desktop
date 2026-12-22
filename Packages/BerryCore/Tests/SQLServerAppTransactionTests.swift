@@ -110,12 +110,11 @@ struct SQLServerAppTransactionTests {
 
     @Test func tableAlterationApplyRollsBackAFailedStep() async throws {
         let fixture = try await fixture()
-        let original = TableDesign(name: fixture.table, columns: [
-            ColumnDesign(name: "id", type: "INT", isNullable: false, isPrimaryKey: true),
-            ColumnDesign(name: "name", type: "NVARCHAR(50)"),
-        ])
+        let introspector = fixture.observer.connection.introspector
+        let table = TableRef(name: fixture.table)
         var thrown: (any Error)?
         do {
+            let original = TableDesign(detail: try await introspector.tableDetail(table))
             var added = original
             added.columns.append(ColumnDesign(name: "added", type: "INT"))
             try await TableAlteration(original: original, edited: added, driver: .sqlserver).apply(on: fixture.session)
@@ -123,9 +122,8 @@ struct SQLServerAppTransactionTests {
 
             // The second column's type does not exist, so the alteration
             // fails after its first statement ran.
-            let current = try await columnNames(fixture)
-            var failing = TableDesign(name: fixture.table, columns: current.map { ColumnDesign(name: $0, type: "INT") })
-            let before = failing
+            let before = TableDesign(detail: try await introspector.tableDetail(table))
+            var failing = before
             failing.columns.append(ColumnDesign(name: "kept", type: "INT"))
             failing.columns.append(ColumnDesign(name: "broken", type: "berry_no_such_type"))
             var failingError: (any Error)?
@@ -199,17 +197,35 @@ struct SQLServerAppTransactionTests {
             #expect(try await loginCount(named: created, fixture) == 1)
 
             // The server role does not exist, so the design fails after its
-            // CREATE LOGIN ran.
+            // CREATE LOGIN ran. The dialect offers it as a choice, because a
+            // design with any other role is refused before a statement runs.
+            let server = SQLServerDialect()
+            let offering = TestSQLDialect(
+                transactions: server.transactions,
+                createUser: { server.createUserSQL(username: $0, password: $1, host: $2) },
+                grant: { server.grantSQL(privilege: $0, on: $1, to: $2, host: $3) },
+                grantOptions: [GrantOption("berry_no_such_role", scope: .serverRole)]
+            )
+            let session = fixture.session
+            let offeringSession = Session(
+                id: session.id, profileID: session.profileID, isProduction: session.isProduction, config: session.config,
+                connection: session.connection, capabilities: session.capabilities, dialect: offering,
+                driverDisplayName: session.driverDisplayName, tunnel: nil, recordHistory: false
+            )
             var failingError: (any Error)?
             do {
                 try await UserDesign(
-                    username: failing, password: password,
-                    grants: [UserGrantDesign(privilege: "berry_no_such_role", database: "master")]
-                ).apply(on: fixture.session)
+                    username: failing, password: password, grants: [UserGrantDesign(privilege: "berry_no_such_role")]
+                ).apply(on: offeringSession)
             } catch {
                 failingError = error
             }
-            #expect(failingError != nil)
+            #expect(failingError?.localizedDescription.contains("berry_no_such_role") == true, "\(String(describing: failingError))")
+            // The designer's own refusal names the role too, and leaves no
+            // login either because nothing ran.
+            if case .unsupported? = failingError as? DriverError {
+                Issue.record("the design was refused before the server saw it")
+            }
             try await requireNoOpenTransaction(fixture)
             #expect(try await loginCount(named: failing, fixture) == 0)
         } catch {
@@ -250,6 +266,38 @@ struct SQLServerAppTransactionTests {
             #expect(failing.failure?.line == 3)
             try await requireNoOpenTransaction(fixture)
             #expect(try await committedRows(fixture, id: 4) == 0)
+        } catch {
+            thrown = error
+        }
+        await fixture.close()
+        if let thrown { throw thrown }
+    }
+
+    /// A production import reads one row of the table first, then asks. In an
+    /// open transaction its rows wait for the COMMIT, so they are counted on
+    /// the session that wrote them: the observer would wait on their locks.
+    @Test func productionCSVImportJoinsTheTransaction() async throws {
+        let fixture = try await fixture()
+        let table = fixture.table
+        // SQL Server 2022 refused a row without `name` in the table this
+        // connection (FreeTDS 1.6) creates: the column takes no NULL.
+        let columns = ["id", "name"]
+        var thrown: (any Error)?
+        do {
+            let empty = try await ProductionCSVImport.prompt(importing: [5], into: table, columns: columns, on: fixture.session)
+            #expect(empty.estimate == ProductionCSVImport.estimate(1, into: table, .empty))
+            try await requireNoOpenTransaction(fixture)
+
+            _ = try await SQLServerAppTransaction.rows("BEGIN TRANSACTION", on: fixture.session)
+            let prompt = try await ProductionCSVImport.prompt(importing: [6, 7], into: table, columns: columns, on: fixture.session)
+            #expect(prompt.estimate == ProductionCSVImport.estimate(2, into: table, .holdsRows))
+            #expect(prompt.expectedTypedName == fixture.session.config.database)
+            #expect(try await SQLServerAppTransaction.count("SELECT @@TRANCOUNT", on: fixture.session) == 1)
+            #expect(try await SQLServerAppTransaction.count("SELECT COUNT(*) FROM \(table)", on: fixture.session) == 3)
+
+            _ = try await SQLServerAppTransaction.rows("ROLLBACK TRANSACTION", on: fixture.session)
+            #expect(try await committedRows(fixture, id: 5) == 1)
+            #expect(try await committedRows(fixture, id: 6) == 0)
         } catch {
             thrown = error
         }
