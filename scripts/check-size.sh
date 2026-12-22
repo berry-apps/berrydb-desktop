@@ -100,7 +100,8 @@ fi
 # nothing else. libreadline is named on its own because Homebrew's psql links
 # it: GNU readline is GPL-3.0 and cannot ship in this app, so the tools are
 # built from source without it (scripts/build-pg-tools.sh). Every other
-# Mach-O in Helpers and Frameworks is held to the no-Homebrew, no-readline rule.
+# Mach-O in Helpers and Frameworks is held to the no-readline rule; where any
+# of them may load a library from is checked by check-bundle-linkage.sh.
 PG_FAIL=""
 for tool in psql pg_restore; do
     path="$APP/Contents/Helpers/$tool"
@@ -125,11 +126,19 @@ done
 for f in "$APP"/Contents/Helpers/* "$APP"/Contents/Frameworks/lib*.dylib; do
     [ -f "$f" ] || continue
     for dep in $(otool -L "$f" 2>/dev/null | tail -n +2 | awk '{print $1}' \
-        | grep -e '/opt/homebrew' -e '^/usr/local/' -e 'libreadline' || true); do
+        | grep -e 'libreadline' || true); do
         PG_FAIL="$PG_FAIL
   ${f#"$APP"/} links $dep"
     done
 done
+
+# --- Library paths, weak imports and Contents/Frameworks (see check-bundle-linkage.sh) ---
+# CI runs the same script on the App Store bundle of every pull request, in a
+# mode that only warns when an embedded OpenSSL, LZ4 or Zstd is another major
+# release than its pin. Called here, without that flag, for a release, the
+# mismatch fails.
+LINKAGE_FAIL=0
+sh "$(dirname "$0")/check-bundle-linkage.sh" "$APP" || LINKAGE_FAIL=1
 
 # --- LGPL notices ---
 # libsybdb (FreeTDS DB-Library) is LGPL-2.1 and dynamically linked. Shipping the
@@ -217,6 +226,10 @@ if [ "$MINOS_FAIL" -ne 0 ]; then
 fi
 
 if [ "$LIBRARY_VERSIONS_FAIL" -ne 0 ]; then
+    FAIL=1
+fi
+
+if [ "$LINKAGE_FAIL" -ne 0 ]; then
     FAIL=1
 fi
 

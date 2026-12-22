@@ -222,9 +222,16 @@ public final class MCPRelayServer: @unchecked Sendable {
         let flags = fcntl(descriptor, F_GETFL)
         guard flags >= 0, fcntl(descriptor, F_SETFL, flags & ~O_NONBLOCK) == 0 else { return nil }
         // A host that disconnects while a response is being written would
-        // otherwise raise SIGPIPE, whose default action ends the app.
+        // otherwise raise SIGPIPE, whose default action ends the app. A host
+        // that closed before the accept leaves a socket that refuses the
+        // option with EINVAL (observed on macOS 27.3) yet still yields the
+        // handshake it sent. Without a peer check, as in a debug build, the
+        // reply to that handshake would raise SIGPIPE; such a socket is
+        // closed unanswered instead.
         var on: Int32 = 1
-        setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            return nil
+        }
         var timeout = Self.handshakeTimeout
         setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))

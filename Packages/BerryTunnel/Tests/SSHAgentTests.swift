@@ -649,6 +649,20 @@ struct SSHAgentServerTests {
 
     private static func connectTo(_ path: String) -> Int32? {
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+        // A write after the agent closed the connection fails with EPIPE
+        // rather than ending the test process. The options are set before
+        // connect: the agent can accept and close the connection before
+        // connect returns here, and setsockopt then fails with EINVAL, as
+        // it does on any socket whose peer is gone (observed on macOS 27.3),
+        // so a later write raised SIGPIPE.
+        var on: Int32 = 1
+        var timeout = timeval(tv_sec: 5, tv_usec: 0)
+        guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0,
+              setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0
+        else {
+            close(descriptor)
+            return nil
+        }
         var address = address(path)
         let connected = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -659,13 +673,16 @@ struct SSHAgentServerTests {
             close(descriptor)
             return nil
         }
-        var timeout = timeval(tv_sec: 5, tv_usec: 0)
-        setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        // A write after the agent closed the connection fails with EPIPE
-        // rather than ending the test process.
-        var on: Int32 = 1
-        setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         return descriptor
+    }
+
+    /// Waits up to five seconds for the agent to close `descriptor`'s
+    /// connection; true once it has.
+    private static func waitForClose(_ descriptor: Int32) -> Bool {
+        var event = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+        guard poll(&event, 1, 5000) == 1 else { return false }
+        var byte: UInt8 = 0
+        return recv(descriptor, &byte, 1, MSG_PEEK) == 0
     }
 
     /// Sends one message and reads one reply; nil when the agent closed the
@@ -750,11 +767,24 @@ struct SSHAgentServerTests {
         defer { server.close() }
         let client = try #require(Self.connectTo(folder.socket(0)))
         defer { close(client) }
+        // The request is written only once the agent has closed the
+        // connection, the order a busy machine produced at random.
+        #expect(Self.waitForClose(client))
         #expect(Self.exchange(client, [11]) == nil)
     }
 
     /// The agent closes once ssh has signed in: the open connection ends and
     /// no new one is accepted, so a request after readiness gets nothing.
+    ///
+    /// A connect after `close` can still succeed. A process that another
+    /// thread of this process spawns at that moment holds a copy of every
+    /// descriptor, the listener included, until its exec closes them. With
+    /// a thread spawning `/usr/bin/true` in a loop, 273 of 1300 connects
+    /// made right after `close` succeeded, and 0 of 300 without it (macOS
+    /// 27.3). Each of those connections ended without being accepted, so
+    /// the test requires the end, not a refused connect. A request goes out
+    /// first, so an agent that still served a late connection would answer
+    /// it and fail the test however soon it closed the connection.
     @Test func closingEndsOpenConnectionsAndTheListener() throws {
         let folder = try Folder()
         let server = try start(folder, hops: [SSHAgentHop(username: "berry", key: try decodedKey("ed25519"), trustsHostKey: { _ in true })])
@@ -764,7 +794,14 @@ struct SSHAgentServerTests {
 
         server.close()
         #expect(Self.exchange(client, [11]) == nil)
-        #expect(Self.connectTo(folder.socket(0)) == nil)
+        if let late = Self.connectTo(folder.socket(0)) {
+            defer { close(late) }
+            // The write fails with EPIPE when the connection has already
+            // ended; either way no reply may arrive before the end.
+            let request = SSHAgentFrames.frame([11])
+            _ = request.withUnsafeBytes { write(late, $0.baseAddress, $0.count) }
+            #expect(Self.waitForClose(late))
+        }
         server.close()
     }
 }
