@@ -352,6 +352,66 @@ check "a required suite that never started fails the run" \
     "$([ "$STATUS" -ne 0 ] && grep -qF "did not run: Workspace Redis key-value" "$OUT"; echo $?)" "exit $STATUS"
 
 setup
+grep -vF 'Test pgDumpInsertsOutputImports() started' "$GOOD_LOG" > "$TMP/absent.log"
+FAKE_SWIFT_LOG="$TMP/absent.log" run
+check "a required test with neither a start line nor a result line fails the run" \
+    "$([ "$STATUS" -ne 0 ] && grep -qF "did not run: pgDumpInsertsOutputImports()" "$OUT"; echo $?)" "exit $STATUS"
+
+# `swift test` drops lines of the test output now and then (the comment above
+# ran_in_log in the script says how), so the result line of a suite or test
+# proves that it ran as well as its start line does. Each result line has
+# the form a real run printed, known issues included.
+for pair in 'Test postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn()|✔ Test postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn() passed after 1.434 seconds.' \
+    'Test pgDumpInsertsOutputImports()|━ Test pgDumpInsertsOutputImports() passed after 0.763 seconds with 1 known issue.' \
+    "Test \"Through a real SSH tunnel psql dials the tunnel's local port and reaches the server\"|✔ Test \"Through a real SSH tunnel psql dials the tunnel's local port and reaches the server\" passed after 2.117 seconds." \
+    'Suite "Workspace Redis key-value"|✔ Suite "Workspace Redis key-value" passed after 0.103 seconds.' \
+    'Suite "Mongo driver conformance"|━ Suite "Mongo driver conformance" passed after 6.797 seconds with 3 known issues.'; do
+    IFS='|' read -r subject result <<< "$pair"
+    setup
+    { grep -vF "$subject started" "$GOOD_LOG"; echo "$result"; } > "$TMP/result-only.log"
+    FAKE_SWIFT_LOG="$TMP/result-only.log" run
+    check "a result line without a start line counts as run: $result" \
+        "$([ "$STATUS" -eq 0 ] && ! grep -qF "did not run" "$OUT"; echo $?)" "exit $STATUS"
+done
+
+# A failed suite or test did run; `swift test` fails the run with its exit
+# status, and the check neither hides that nor reports "did not run".
+for pair in 'Test pgDumpInsertsOutputImports()|✘ Test pgDumpInsertsOutputImports() failed after 37.805 seconds with 1 issue.' \
+    'Suite "Workspace Redis key-value"|✘ Suite "Workspace Redis key-value" failed after 1.033 seconds with 2 issues.'; do
+    IFS='|' read -r subject result <<< "$pair"
+    setup
+    { grep -vF "$subject started" "$GOOD_LOG"; echo "$result"; } > "$TMP/result-only.log"
+    FAKE_SWIFT_LOG="$TMP/result-only.log" FAKE_SWIFT_STATUS=1 run
+    check "a failed result line without a start line still fails the run: $result" \
+        "$([ "$STATUS" -eq 1 ] && ! grep -qF "did not run" "$OUT"; echo $?)" "exit $STATUS"
+done
+
+# The result line of "SSH tunnel byte probe" says nothing about "SSH tunnel",
+# and neither does that of a test whose name only starts the same way.
+setup
+{
+    grep -vF -e 'Suite "SSH tunnel" started' -e 'Test tunnelEndOnTheSQLConnectPath() started' "$GOOD_LOG"
+    echo '✔ Suite "SSH tunnel byte probe" passed after 0.412 seconds.'
+    echo '✔ Test tunnelEndOnTheSQLConnectPath(server:) with 2 test cases passed after 0.412 seconds.'
+} > "$TMP/other-result.log"
+FAKE_SWIFT_LOG="$TMP/other-result.log" run
+check "the result line of another suite or test does not count" \
+    "$([ "$STATUS" -ne 0 ] && grep -qxF "  did not run: SSH tunnel" "$OUT" &&
+        grep -qxF "  did not run: tunnelEndOnTheSQLConnectPath()" "$OUT"; echo $?)" "exit $STATUS"
+
+# A skipped suite or test prints no start line and no result line; a skip
+# with a comment ends in the comment instead of a full stop.
+for pair in 'Suite "Redis driver conformance"|➜ Suite "Redis driver conformance" skipped: "BERRYDB_TEST_REDIS is not set"|skipped: Redis driver conformance' \
+    'Test pgDumpInsertsOutputImports()|➜ Test pgDumpInsertsOutputImports() skipped: "MSSQL is a MariaDB SQL mode; MySQL 8.4.11 refuses it"|skipped: pgDumpInsertsOutputImports()'; do
+    IFS='|' read -r subject result message <<< "$pair"
+    setup
+    { grep -vF "$subject started" "$GOOD_LOG"; echo "$result"; } > "$TMP/skipped.log"
+    FAKE_SWIFT_LOG="$TMP/skipped.log" run
+    check "a skip with a comment fails the run: $result" \
+        "$([ "$STATUS" -ne 0 ] && grep -qxF "  $message" "$OUT"; echo $?)" "exit $STATUS"
+done
+
+setup
 grep -v 'BERRYDB_TEST_MARIADB to reportsServerVersion' "$GOOD_LOG" > "$TMP/one-case.log"
 FAKE_SWIFT_LOG="$TMP/one-case.log" run
 check "MySQL family smoke without its MariaDB case fails the run" \
