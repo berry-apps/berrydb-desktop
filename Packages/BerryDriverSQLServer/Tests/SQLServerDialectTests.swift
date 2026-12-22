@@ -10,12 +10,38 @@ import Testing
 struct SQLServerDialectTests {
     /// A plain `BEGIN` starts a T-SQL `BEGIN...END` block, so the dialect
     /// spells out `BEGIN TRANSACTION`. The app reads the dialect through
-    /// `any SQLDialect`, so the override must be the protocol requirement's
-    /// implementation, not a method only the concrete type sees.
-    @Test func opensATransactionWithBeginTransaction() {
-        #expect(SQLServerDialect().beginTransactionSQL() == "BEGIN TRANSACTION")
+    /// `any SQLDialect`, so this does too.
+    @Test func sqlServerUsesBeginTransaction() {
         let dialect: any SQLDialect = SQLServerDriver.dialect
-        #expect(dialect.beginTransactionSQL() == "BEGIN TRANSACTION")
+        let transactions = dialect.transactions
+        #expect(transactions.support == .sql)
+        #expect(transactions.ddl == .transactional)
+        #expect(transactions.begin == "BEGIN TRANSACTION")
+        #expect(transactions.commit == "COMMIT TRANSACTION")
+        #expect(transactions.rollback == "ROLLBACK TRANSACTION")
+    }
+
+    /// T-SQL sets a savepoint with SAVE and has no statement that releases
+    /// one (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/save-transaction-transact-sql).
+    @Test func savepointsUseSaveTransactionAndAreNeverReleased() {
+        let transactions = SQLServerDialect().transactions
+        #expect(transactions.savepoint("s") == "SAVE TRANSACTION s")
+        #expect(transactions.rollbackToSavepoint("s") == "ROLLBACK TRANSACTION s")
+        #expect(transactions.releaseSavepoint("s") == nil)
+    }
+
+    @Test(arguments: [
+        "BEGIN TRAN", "BEGIN TRANSACTION", "begin transaction t1", "BEGIN DISTRIBUTED TRANSACTION", "COMMIT", "COMMIT WORK",
+        "COMMIT TRAN", "ROLLBACK", "ROLLBACK TRANSACTION s", "SAVE TRAN s", "SAVE TRANSACTION s",
+    ])
+    func transactionControl(statement: String) {
+        #expect(SQLServerDialect().transactions.isTransactionControl(statement))
+    }
+
+    /// `BEGIN` alone, `BEGIN TRY` and `END` open and close blocks.
+    @Test(arguments: ["BEGIN SELECT 1 END", "BEGIN TRY SELECT 1 END TRY", "END", "SELECT 1", "SET XACT_ABORT ON"])
+    func notTransactionControl(statement: String) {
+        #expect(!SQLServerDialect().transactions.isTransactionControl(statement))
     }
 
     /// A `]` followed by a combining mark is one `Character`, which does not

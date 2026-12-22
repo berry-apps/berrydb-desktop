@@ -74,10 +74,11 @@ public struct ProbeInput: Sendable, Equatable {
 /// Daily Review then stores its partial digest instead of retrying on every
 /// refresh for a probe that can never run.
 ///
-/// The session state comes from `SessionStateTracker`, which learns only from
-/// statements that succeeded. A batch that fails after opening a transaction
-/// can leave it open without the tracker seeing it, and a probe would then
-/// run inside that transaction.
+/// The session state comes from `SessionStateTracker`, which learns from
+/// statements that succeeded and, on libSQL and SQL Server, from the
+/// transaction state the server reports after a failure. On the other engines
+/// a batch that fails after opening a transaction can leave it open without
+/// the tracker seeing it, and a probe would then run inside that transaction.
 public enum PlanProbePolicy {
     public static func decide(_ input: ProbeInput) -> ProbeDecision {
         if input.profileID == nil { return .skip(.noProfile) }

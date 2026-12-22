@@ -161,4 +161,31 @@ struct UserDesignTests {
         #expect(!shown.isEmpty)
         #expect(shown.allSatisfy { !$0.contains("s3cret-pw") })
     }
+
+    /// MySQL commits CREATE USER on its own, so a refused GRANT leaves a user
+    /// behind. The error says so and never shows the password.
+    @Test func mysqlRefusedGrantReportsTheUserThatStays() async throws {
+        let design = UserDesign(
+            username: "alice", password: "s3cret-pw", host: "%",
+            grants: [UserGrantDesign(privilege: "SELECT", database: "shop")]
+        )
+        let connection = RecordedConnection(matching: .contains, replies: [.fails("GRANT")])
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .mysql, name: "Shop"),
+            connection: connection, capabilities: Capabilities(transactions: true),
+            // The connection answers no rows for sql_mode, and only a
+            // password without a backslash is written without knowing it.
+            dialect: MySQLDialect(), driverDisplayName: "MySQL", tunnel: nil, recordHistory: false
+        )
+
+        let error = try await #require(throws: PartialApplyError.self) {
+            try await design.apply(on: session)
+        }
+
+        #expect(error.applied.count == 1)
+        #expect(error.applied.first?.hasPrefix("CREATE USER") == true)
+        #expect(!error.applied.joined().contains("s3cret-pw"))
+        #expect(!error.localizedDescription.contains("s3cret-pw"))
+        #expect(!connection.statements.contains("START TRANSACTION"))
+    }
 }

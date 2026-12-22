@@ -24,6 +24,14 @@ public struct EditorResult: Identifiable {
         let flat = sql.replacingOccurrences(of: "\n", with: " ")
         return flat.count > 32 ? String(flat.prefix(32)) + "…" : flat
     }
+
+    /// Same rule as `TableTabState.canLoadMore`.
+    var canLoadMore: Bool { buffer.canLoadMore && editing.pendingCount == 0 }
+
+    func loadMore(on session: Session) {
+        guard canLoadMore else { return }
+        buffer.loadMore(on: session)
+    }
 }
 
 /// One SQL editor tab: document text + its result sets.
@@ -133,6 +141,8 @@ public final class EditorDocument: Identifiable {
         guard !isRunning, !statements.isEmpty else { return }
 
         isRunning = true
+        // An earlier result may still be loading more rows.
+        for result in results { result.buffer.cancel() }
         results = []
         selectedResultID = nil
 
@@ -174,7 +184,7 @@ public final class EditorDocument: Identifiable {
 
     public func cancel(session: Session?) {
         session?.connection.cancelCurrentQuery()
-        results.last?.buffer.cancel()
+        for result in results { result.buffer.cancel() }
     }
 
  /// Populates this tab with previously-captured result snapshots

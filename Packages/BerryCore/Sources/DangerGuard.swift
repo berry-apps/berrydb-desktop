@@ -33,6 +33,10 @@ public enum DangerReason: Equatable, Sendable {
     case dropAccount
     /// A statement on production that could not be proven to be a read.
     case unrecognizedOnProduction
+    /// A file run on production by a client tool such as psql or
+    /// pg_restore, approved as a whole. `destructive` when the run drops or
+    /// deletes existing objects or rows.
+    case externalToolOnProduction(tool: String, destructive: Bool)
     /// Several statements on production, approved together.
     case batchOnProduction(count: Int)
     /// A script file run on production, approved as a whole.
