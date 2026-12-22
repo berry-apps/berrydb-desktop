@@ -306,9 +306,13 @@ struct ImportCSVSheet: View {
             guard let index = row.sourceIndex else { return nil }
             return CSVImporter.ColumnMapping(csvIndex: index, tableColumn: row.tableColumn)
         }
+        // Taken now, with the file and the mapping: a newly picked file can
+        // finish loading before the task starts.
+        let rows = dataRecords
+        let batchSize = batchSize
         isRunning = true
         Task {
-            result = await onImport(dataRecords, recordsFile, selectedTable, mapping, batchSize)
+            result = await onImport(rows, recordsFile, selectedTable, mapping, batchSize)
             isRunning = false
         }
     }
