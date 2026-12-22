@@ -141,12 +141,12 @@ struct ExplainClassificationTests {
             "UPDATE t JOIN u ON u.id = get_lock('a', 1) SET t.a = 1", "SELECT 1 HAVING get_lock('a', 1)",
             // A partitioned table is pruned by the values.
             "INSERT INTO t VALUES (get_lock('a', 1))", "INSERT INTO t SET id = get_lock('a', 1)",
-            "REPLACE INTO t VALUE (get_lock('a', 1))",
+            "REPLACE INTO t VALUE (get_lock('a', 1))", "INSERT INTO t VALUES (`get_lock`('a', 1))",
         ] {
             #expect(effects("EXPLAIN \(statement)", .mysql) == [.serverSideEffect], "\(statement)")
         }
         for statement in [
-            "SELECT get_lock('a', 1), id FROM t WHERE id = 1", "INSERT INTO t VALUES (1, 'a')",
+            "SELECT get_lock('a', 1), id FROM t WHERE id = 1", "INSERT INTO t VALUES (nextval(s), 1)",
             "UPDATE t SET a = nextval(s) WHERE id = 1", "WITH c AS (SELECT 1) UPDATE t, c SET t.a = 1",
             "SELECT * FROM t WHERE a = replace(b, 'x', 'y') FOR UPDATE", "INSERT INTO t SELECT * FROM u",
             "DELETE FROM t WHERE id IN (SELECT id FROM u)",
@@ -212,6 +212,7 @@ struct ExplainClassificationTests {
         #expect(effects("EXPLAIN SELECT /*!999999 a, */ b FROM t", .mysql) == [.read])
         // Nothing after the comment need belong to the statement in it.
         #expect(level("/*!999999 EXPLAIN SELECT */ FLUSH TABLES", .mysql) != .safe)
+        #expect(level("/*!999999 (EXPLAIN SELECT */ FLUSH TABLES /*!999999 ) */", .mysql) != .safe)
         // Every server reads these.
         #expect(effects("/*!40101 EXPLAIN */ \(Self.update)", .mysql) == [.read])
         #expect(effects("EXPLAIN SELECT /*! STRAIGHT_JOIN */ * FROM t FOR UPDATE", .mysql) == [.read])

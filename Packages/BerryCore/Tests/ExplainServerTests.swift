@@ -232,7 +232,8 @@ struct MySQLExplainServerTests {
             if isMariaDB {
                 cases += calledByMySQL.map { .runsElsewhere($0) }
                 cases += [
-                    .runsElsewhere("EXPLAIN INSERT INTO \(table) VALUES (NEXTVAL(\(table)_seq), 0)"),
+                    .plans("EXPLAIN INSERT INTO \(table) VALUES (NEXTVAL(\(table)_seq), 0)"),
+                    .plans("EXPLAIN INSERT INTO \(table)_p VALUES (NEXTVAL(\(table)_seq))"),
                     .plans("EXPLAIN UPDATE \(table) SET hits = NEXTVAL(\(table)_seq) WHERE id = 1"),
                     .runs("EXPLAIN SELECT * FROM (SELECT NEXTVAL(\(table)_seq)) AS d"),
                     .plans("EXPLAIN EXTENDED \(update)"), .plans("EXPLAIN PARTITIONS \(update)"),

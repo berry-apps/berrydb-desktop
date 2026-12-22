@@ -397,7 +397,7 @@ struct SQLStatementClassifier {
             return [operation(.unknown, nil)]
         }
         let behind = classifyStatement(Array(tokens[target...]), display: display)
-        let isUnproven = analyzesLater || tokens[leadIndex].followsSkippableComment
+        let isUnproven = analyzesLater || tokens[...leadIndex].contains(where: \.followsSkippableComment)
         return behind + variable + (isUnproven ? [operation(.unknown, nil)] : [])
     }
 
@@ -421,10 +421,12 @@ struct SQLStatementClassifier {
     /// `GET_LOCK` in a derived table, a subquery, a WHERE, a HAVING, the ON
     /// of a joined UPDATE, and the VALUES of an INSERT into a partitioned
     /// table, and MariaDB 11.8.10 took it in a derived table and advanced a
-    /// sequence there. The text does not show whether a table is
-    /// partitioned, so a call anywhere in an INSERT or REPLACE counts. A
-    /// call in the select list of a SELECT or the SET of an UPDATE, before
-    /// any of these, was left alone, so it does not count.
+    /// sequence there. A call in the select list of a SELECT or the SET of
+    /// an UPDATE, before any of these, was left alone, so it does not count.
+    /// The text does not show whether a table is partitioned, so a listed
+    /// function counts anywhere in an INSERT or REPLACE. A sequence does
+    /// not: only MariaDB has them, and 11.8.10 left the sequence and the
+    /// lock alone for a partitioned table too.
     private mutating func callsWhilePlanning(
         _ tokens: [Token], prefix: SQLExplainPrefix, operation: (WriteEffect, String?) -> ClassifiedOperation
     ) -> [ClassifiedOperation] {
@@ -433,15 +435,31 @@ struct SQLStatementClassifier {
             steps += 1
             switch tokens[index].word {
             case "FROM", "WHERE", "ON", "HAVING": return true
-            case "INSERT", "REPLACE": return index == target
             case "SELECT", "WITH", "VALUES", "TABLE": return index > target && tokens[index - 1].kind == .punctuation("(")
             default: return false
             }
         }
-        guard let start else { return [] }
-        return extras(tokens, from: start, readLike: false, operation: operation).filter { found in
-            if case .dataWrite = found.effect { return false }
-            return true
+        var called: [ClassifiedOperation] = []
+        if let start {
+            called = extras(tokens, from: start, readLike: false, operation: operation).filter { found in
+                if case .dataWrite = found.effect { return false }
+                return true
+            }
+        }
+        let isInsert = tokens[target].word == "INSERT" || tokens[target].word == "REPLACE"
+        if called.isEmpty, isInsert, callsListedFunction(tokens[target...]) {
+            called = [operation(.serverSideEffect, nil)]
+        }
+        return called
+    }
+
+    private mutating func callsListedFunction(_ tokens: ArraySlice<Token>) -> Bool {
+        steps += tokens.count
+        return zip(tokens, tokens.dropFirst()).contains { name, next in
+            guard next.kind == .punctuation("(") else { return false }
+            if let word = name.word { return SQLReadProof.isSideEffectFunction(word) }
+            guard name.kind == .quotedIdentifier else { return false }
+            return SQLReadProof.isSideEffectFunction(Self.unquoted(name.text(in: source)).uppercased())
         }
     }
 
