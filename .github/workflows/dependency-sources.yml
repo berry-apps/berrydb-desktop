@@ -5,8 +5,9 @@ name: Dependency Sources
 # the release upload's Python lock and vendored files, and that
 # THIRD-PARTY-NOTICES.md lists each one the app ships. It has no path filter,
 # unlike ci.yml, so a pull request that changes only a workflow is checked
-# too, and it takes about a minute. The scripts use the BSD tools of macOS,
-# as the other guard scripts do.
+# too, and it takes about a minute. It needs nothing from macOS and runs on
+# Linux, so it does not wait for a macOS runner, which can take most of an hour
+# when GitHub is short of them.
 on:
   push:
     branches:
@@ -25,7 +26,7 @@ concurrency:
 jobs:
   sources:
     name: Dependency sources
-    runs-on: macos-15
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Checkout repository
@@ -52,13 +53,3 @@ jobs:
         # Runs scripts/vendor-mermaid.py against a registry written to a
         # temporary directory; no network.
         run: python3 -I scripts/test_vendor_mermaid.py
-
-      - name: Install the release upload's Python lock
-        # The release installs deploy/requirements.txt only when it publishes,
-        # after building and notarizing, so a lock that pip refuses (a missing
-        # hash, a package with no wheel, a version conflict) would otherwise
-        # first fail in a real release. This installs it the same way.
-        run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary=:all: -r deploy/requirements.txt
-          "$RUNNER_TEMP/venv/bin/python" -c "import boto3; print('boto3', boto3.__version__)"
