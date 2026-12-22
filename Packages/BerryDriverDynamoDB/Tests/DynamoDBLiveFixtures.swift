@@ -82,6 +82,18 @@ struct DynamoDBLiveFixtures {
         return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
 
+    /// Writes `count` items keyed `item-0`, `item-1`, … under `partitionKey`,
+    /// each with its number in `n`. BatchWriteItem takes at most 25 items:
+    /// https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html
+    func putNumberedItems(table: String, partitionKey: String, count: Int) async throws {
+        for start in stride(from: 0, to: count, by: 25) {
+            let puts: [[String: Any]] = (start..<min(start + 25, count)).map {
+                ["PutRequest": ["Item": [partitionKey: ["S": "item-\($0)"], "n": ["N": "\($0)"]]]]
+            }
+            try await rawCall(target: "BatchWriteItem", body: ["RequestItems": [table: puts]])
+        }
+    }
+
     func putItem(table: String, item: [String: Any]) async throws {
         _ = try await rawCall(target: "PutItem", body: ["TableName": table, "Item": item])
     }

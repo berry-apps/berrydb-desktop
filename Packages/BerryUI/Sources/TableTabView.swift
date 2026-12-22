@@ -41,7 +41,9 @@ struct TableTabView: View {
                         Task { await state.finishApply(session: session) }
                     }
                 },
-                rowInspectorOpen: $isRowInspectorOpen
+                rowInspectorOpen: $isRowInspectorOpen,
+                onLoadMore: session.map { session in { state.loadMore(session: session) } },
+                canLoadMore: state.canLoadMore
             )
         }
         .sheet(item: $viewerTarget) { target in
@@ -96,7 +98,7 @@ struct TableTabView: View {
             }
             .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
-            .disabled(!state.canInsert)
+            .disabled(!state.canInsert || state.buffer.isAppending)
             .help(L("Add Row"))
 
             Button {

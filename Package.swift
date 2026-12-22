@@ -721,11 +721,13 @@ let package = Package(
             // BerryDriverSQLServer: the SQL Server session smoke test opens a
             // BerryCore session on a real server. A dependency of this target
             // rather than a new test target, so CI builds no extra target.
+            // BerryDriverDynamoDB: PartiQLDialect is the one dialect without
+            // a LIMIT clause, which decides how QueryService bounds a read.
             dependencies: [
                 "TestBrokenPipeGuard",
                 "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverRedis", "BerryDriverTestKit", "BerryTunnel",
-                "BerryDriverSQLServer",
+                "BerryDriverSQLServer", "BerryDriverDynamoDB",
             ],
             path: "Packages/BerryCore/Tests"
         ),
@@ -781,12 +783,15 @@ let package = Package(
             // status.
             // BerryDriverPostgres: Save for Replay runs through the
             // workspace on a real PostgreSQL server.
+            // BerryDriverDynamoDB: a table tab and an editor result load
+            // more rows after the row limit, the dialect without a LIMIT
+            // clause being DynamoDB's.
             dependencies: [
                 "TestBrokenPipeGuard",
                 "BerryUI", "BerryCore", "BerryCredentials", "BerryStore", "BerryGraph", "BerryAI", "BerryLicense",
                 "BerryDriverKit", "BerryDriverSQLite", "BerryAppGroup",
                 "BerryDataSourceKit", "BerryDriverMongo", "BerryDriverQdrant", "BerryDriverTestKit",
-                "BerryKeyValueKit", "BerryDriverRedis", "BerryDriverPostgres",
+                "BerryKeyValueKit", "BerryDriverRedis", "BerryDriverPostgres", "BerryDriverDynamoDB",
             ],
             path: "Packages/BerryUI/Tests",
             // The tests that tell the two builds apart branch on APP_STORE
