@@ -296,9 +296,13 @@ struct TransactSQLSessionStateTests {
         "create table ##shared (id int)",
         "CREATE TABLE [#t] (id int)",
         "CREATE TABLE tempdb..#t (id int)",
+        "CREATE TABLE [dbo].[#t] (id int)",
+        "CREATE TABLE [tempdb]..[#t] (id int)",
         "SET NOCOUNT ON\nCREATE TABLE #t (id int)",
         "IF OBJECT_ID('tempdb..#t') IS NOT NULL DROP TABLE #t CREATE TABLE #t (id int)",
         "CREATE PROCEDURE #p AS SELECT 1",
+        "CREATE PROCEDURE dbo.#p AS SELECT 1",
+        "CREATE OR ALTER PROC [dbo].[#p] AS SELECT 1",
         "INSERT INTO #t VALUES (1)",
     ])
     func tsqlHashTempTableIsSessionLocal(_ sql: String) {
@@ -308,6 +312,7 @@ struct TransactSQLSessionStateTests {
     @Test(arguments: [
         "SELECT * INTO #t FROM orders",
         "select a into [#t] from orders",
+        "SELECT * INTO [tempdb].[dbo].[#t] FROM orders",
         "WITH o AS (SELECT 1 AS a) SELECT a INTO ##t FROM o",
         "DECLARE @day date = '2026-01-01'\nSELECT * INTO #t FROM orders WHERE day = @day",
     ])
@@ -431,6 +436,7 @@ struct TransactSQLSessionStateTests {
         "SELECT 'CREATE TABLE #t' AS note",
         "SELECT 1 /* BEGIN TRAN */ -- INTO #t",
         "SELECT COUNT(*) AS [# orders] FROM orders",
+        "INSERT INTO t2 SELECT o.[# orders] FROM dbo.o AS o",
         "SELECT a INTO t2 FROM t",
         "CREATE TABLE t (id int)",
         "DECLARE @total int = 1; SELECT @total",

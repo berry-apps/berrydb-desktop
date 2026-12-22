@@ -83,6 +83,30 @@ struct SQLServerSessionStateTests {
         }
     }
 
+    /// Were the second run not to open a transaction of its own, its row
+    /// would be committed while the editor still offered Rollback.
+    @Test func manualModeOpensANewTransactionAfterAnErrorEndedOne() async throws {
+        try await withSession { session, table in
+            let controller = await TransactionController()
+            await controller.setAutoCommit(false, session: session)
+            try await run("SET XACT_ABORT ON", on: session)
+
+            #expect(await controller.beginIfNeeded(session: session))
+            try await run("INSERT INTO \(table) VALUES (1)", on: session)
+            await #expect(throws: DriverError.self) {
+                try await run("INSERT INTO \(table) VALUES (1)", on: session)
+            }
+            #expect(state(session) == State())
+
+            #expect(await controller.beginIfNeeded(session: session))
+            #expect(state(session) == State(hasOpenTransaction: true))
+            try await run("INSERT INTO \(table) VALUES (2)", on: session)
+            #expect(await controller.rollback(session: session))
+            #expect(state(session) == State())
+            #expect(try await SQLServerAppTransaction.count("SELECT COUNT(*) FROM \(table)", on: session) == 0)
+        }
+    }
+
     @Test func innerCommitKeepsTheTransactionOpen() async throws {
         try await withSession { session, _ in
             try await run("BEGIN TRAN", on: session)
@@ -170,6 +194,7 @@ struct SQLServerSessionStateTests {
 
     @Test(arguments: [
         "CREATE TABLE #berry_state (id INT)",
+        "CREATE TABLE [dbo].[#berry_state] (id INT)",
         "SELECT 1 AS id INTO #berry_state",
         "SET NOCOUNT ON\nDECLARE @id INT = 1\nSELECT @id AS id INTO #berry_state",
     ])

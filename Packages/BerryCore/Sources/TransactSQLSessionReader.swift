@@ -30,7 +30,7 @@ struct TransactSQLSessionReader {
             return
         }
         if let kind = routineKind(definedAt: lead) {
-            if isTemporaryName(at: kind + 1) { effects = [.sessionLocal] }
+            if isTemporaryName(at: lastPart(ofNameAt: kind + 1)) { effects = [.sessionLocal] }
             return
         }
         read()
@@ -49,10 +49,9 @@ struct TransactSQLSessionReader {
             guard let word else {
                 // Quoted, `#` also starts ordinary names such as the column
                 // alias [# orders], so only a table being created counts.
-                let previous = self.word(at: index - 1)
-                if previous == "TABLE" || previous == "INTO", isTemporaryName(at: index) {
-                    effects.append(.sessionLocal)
-                }
+                guard isTemporaryName(at: index) else { continue }
+                let previous = self.word(at: firstPart(ofNameEndingAt: index) - 1)
+                if previous == "TABLE" || previous == "INTO" { effects.append(.sessionLocal) }
                 continue
             }
             switch word {
@@ -163,6 +162,26 @@ struct TransactSQLSessionReader {
 
     private func isTemporaryName(at index: Int) -> Bool {
         name(at: index)?.unicodeScalars.first == "#"
+    }
+
+    /// The index where the name ending at `index` starts: at its database or
+    /// schema when it has one, as in [dbo].[#t]. A part can be left out, as
+    /// in tempdb..#t.
+    private func firstPart(ofNameEndingAt index: Int) -> Int {
+        var first = index
+        while first > 0, tokens[first - 1].kind == .punctuation(".") {
+            first -= 1
+            if name(at: first - 1) != nil { first -= 1 }
+        }
+        return first
+    }
+
+    /// The index of the object's own name in the one that starts at `index`,
+    /// after the schema when it has one.
+    private func lastPart(ofNameAt index: Int) -> Int {
+        var last = index
+        while last + 1 < tokens.count, tokens[last + 1].kind == .punctuation(".") { last += 2 }
+        return last
     }
 
     /// A name without its brackets or quotes, in its own case.
