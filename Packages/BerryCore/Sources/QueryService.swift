@@ -142,7 +142,8 @@ public enum QueryService {
     /// Whether `table` holds a row, from a read of at most one. The read runs
     /// on the session's own connection, which sees what its open transaction
     /// wrote, and behind a savepoint there: on PostgreSQL a refused read
-    /// would otherwise end that transaction.
+    /// would otherwise end that transaction (checked on a server by
+    /// `PostgresTransactionScopeTests`).
     static func contents(of table: TableRef, on session: Session) async throws -> RowImportEstimate.TableContents {
         let sql = session.dialect.selectAll(from: table, limit: nil)
         // A table name can keep the limit from being added, and the read

@@ -2566,8 +2566,10 @@ public final class WorkspaceViewModel {
             }
         case .failure(DriverError.cancelled), .failure(is CancellationError):
             result = "cancelled, rows imported: 0"
-        case .failure(DriverError.connectionLost), .failure(DriverError.notConnected):
+        case .failure(DriverError.connectionLost), .failure(DriverError.connectionFailed), .failure(DriverError.notConnected):
             // The server may have saved the rows before the connection went.
+            // libSQL reports an HTTP request without an answer as
+            // `connectionFailed`, a COMMIT's too.
             result = "connection lost, rows imported: unknown"
         case .failure:
             result = "failed, rows imported: 0"

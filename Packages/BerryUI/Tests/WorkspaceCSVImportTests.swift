@@ -93,6 +93,21 @@ struct WorkspaceCSVImportTests {
         #expect(!sent.contains { $0.hasPrefix("INSERT") })
     }
 
+    /// The rows wait for the user's COMMIT, and the log must not call them
+    /// saved.
+    @Test func anImportInAnOpenTransactionIsLoggedAsNotCommitted() async throws {
+        let (vm, session) = try workspace([])
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        #expect(await vm.transaction.begin(session: session))
+
+        _ = await importTwoRows(vm, presenter: RecordingToolPrompter(.approved(typed: nil)))
+
+        #expect(try logged(vm) == [
+            #"CSV import of 2 rows from "people.csv" into "public.people": rows imported: 2 (not committed yet)"#,
+        ])
+        #expect(vm.transaction.isActive)
+    }
+
     @Test func logEntryTellsWhatStaysInTheTable() {
         func entry(_ outcome: Result<CSVImporter.Result, any Error>, isUncommitted: Bool = false) -> String {
             let text = WorkspaceViewModel.importLogEntry(
@@ -113,6 +128,8 @@ struct WorkspaceCSVImportTests {
         #expect(entry(.failure(Self.duplicate), isUncommitted: true) == "failed, rows imported: 0")
         #expect(entry(.failure(CancellationError())) == "cancelled, rows imported: 0")
         #expect(entry(.failure(DriverError.connectionLost(Self.value))) == "connection lost, rows imported: unknown")
+        // libSQL reports a COMMIT that got no answer this way.
+        #expect(entry(.failure(DriverError.connectionFailed(Self.value))) == "connection lost, rows imported: unknown")
     }
 
     // MARK: The confirmation
