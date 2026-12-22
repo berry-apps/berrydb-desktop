@@ -277,6 +277,24 @@
 "Include CREATE TABLE" = "Kèm CREATE TABLE";
 "Schema not available" = "Chưa có schema";
 
+/* Export dialog */
+"Export Rows" = "Xuất dòng dữ liệu";
+"Rows to export:" = "Dòng cần xuất:";
+"Whole table" = "Toàn bộ bảng";
+"Every row that matches the filter" = "Mọi dòng khớp bộ lọc";
+"Every row (runs the query again)" = "Mọi dòng (chạy lại truy vấn)";
+"%lld rows shown" = "%lld dòng đang hiển thị";
+"%lld loaded rows" = "%lld dòng đã tải";
+"%lld rows written" = "Đã ghi %lld dòng";
+"Export cancelled. No unfinished file was kept." = "Đã huỷ xuất. Không giữ lại tệp dở dang.";
+"This tab has no open connection, so only the rows shown can be exported." = "Tab này không có kết nối đang mở nên chỉ xuất được các dòng đang hiển thị.";
+"The filter may do more than read, so it is not run again. Only the rows shown can be exported." = "Bộ lọc có thể làm nhiều hơn việc đọc nên không được chạy lại. Chỉ xuất được các dòng đang hiển thị.";
+"This statement is not proven to only read, so it is not run again. Only the loaded rows can be exported." = "Không chứng minh được câu lệnh này chỉ đọc nên nó không được chạy lại. Chỉ xuất được các dòng đã tải.";
+"This result did not come from the current connection, so only the loaded rows can be exported." = "Kết quả này không đến từ kết nối hiện tại nên chỉ xuất được các dòng đã tải.";
+"Read the whole table on production?" = "Đọc toàn bộ bảng trên production?";
+"This export reads every item the query covers on “%@” and uses its read capacity, which DynamoDB bills. On a table with provisioned capacity it can also slow down your application." = "Lượt xuất này đọc mọi mục mà truy vấn bao trùm trên “%@” và tiêu tốn dung lượng đọc (read capacity) mà DynamoDB tính phí. Với bảng dùng dung lượng đặt trước, nó còn có thể làm ứng dụng chậm lại.";
+"Read and Export" = "Đọc và xuất";
+
 /* License & commercialization (M5) */
 "License" = "Giấy phép";
 "BerryDB License" = "Giấy phép BerryDB";
