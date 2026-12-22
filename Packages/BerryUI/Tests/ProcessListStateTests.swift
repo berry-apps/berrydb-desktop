@@ -176,6 +176,25 @@ struct ProcessListStateTests {
         #expect(server.loads == 2)
     }
 
+    /// Reload and Try Again drop the outcome of an earlier kill, which
+    /// describes the list as it was.
+    @Test func aReloadTheUserAsksForDropsAnEarlierKillError() async {
+        let server = Server()
+        server.termination = .failure(DriverError.queryFailed(message: "must be a superuser to terminate", code: nil))
+        let model = server.model()
+        model.reload()
+        await model.waitForLoad()
+        await model.end(model.sessions[0])
+        #expect(model.terminationError != nil)
+
+        model.reloadOnRequest()
+        await model.waitForLoad()
+
+        #expect(model.terminationError == nil)
+        #expect(server.loads == 2)
+        #expect(model.state == .loaded)
+    }
+
     /// Kill is off for a session a connection of this process holds, and
     /// stays on for one known only by the name it gave the server.
     @Test func ownSessionsAreLabelledAndOnlyThisProcessesAreProtected() {

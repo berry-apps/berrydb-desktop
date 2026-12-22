@@ -59,7 +59,7 @@ struct ProcessListView: View {
                 ProgressView().controlSize(.small)
             }
             Button {
-                model.reload()
+                model.reloadOnRequest()
             } label: {
                 Label(L("Reload"), systemImage: "arrow.clockwise")
             }
@@ -78,7 +78,7 @@ struct ProcessListView: View {
             } description: {
                 Text(message)
             } actions: {
-                Button(L("Try Again")) { model.reload() }
+                Button(L("Try Again")) { model.reloadOnRequest() }
             }
             .frame(maxHeight: .infinity)
         case .loading where model.sessions.isEmpty:
@@ -96,7 +96,12 @@ struct ProcessListView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     columnHeader
                     Divider()
-                    ForEach(model.sessions) { session in
+                    // Keyed by position: SQL Server lists one row per
+                    // request, and a session can run several at once, each
+                    // with its own `request_id`
+                    // (https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-requests-transact-sql),
+                    // so a session id can appear on more than one row.
+                    ForEach(Array(model.sessions.enumerated()), id: \.offset) { _, session in
                         row(session)
                         Divider()
                     }

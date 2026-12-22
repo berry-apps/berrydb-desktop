@@ -56,6 +56,15 @@ final class ProcessListModel {
         }
     }
 
+    /// Reload and Try Again. The outcome of an earlier kill describes the
+    /// list as it was, so it goes when the user asks for the list again.
+    /// The reload after a refused kill is not this one: its message says
+    /// why the list was read again.
+    func reloadOnRequest() {
+        terminationError = nil
+        reload()
+    }
+
     /// Waits for the read in flight, for a caller that needs its result.
     func waitForLoad() async {
         await loadTask?.value
