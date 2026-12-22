@@ -199,8 +199,9 @@ struct QueryToolExecutorExplainTests {
 
     /// Each of these follows `EXPLAIN` as an option list, so the server would
     /// run the write although no ANALYZE was asked for, or is a second
-    /// statement. SQLite applies some pragmas while it compiles them, even
-    /// under EXPLAIN QUERY PLAN.
+    /// statement. PostgreSQL computes the parameters of an EXECUTE to plan
+    /// it, so a function called there runs. SQLite applies some pragmas while
+    /// it compiles them, even under EXPLAIN QUERY PLAN.
     @Test(arguments: [
         (DriverID.postgres, "ANALYZE UPDATE t SET a = 1 WHERE id = 1"),
         (.postgres, "(ANALYZE) UPDATE t SET a = 1 WHERE id = 1"),
@@ -209,6 +210,11 @@ struct QueryToolExecutorExplainTests {
         (.postgres, "/* note */ VERBOSE UPDATE t SET a = 1 WHERE id = 1"),
         (.postgres, "EXPLAIN ANALYZE UPDATE t SET a = 1 WHERE id = 1"),
         (.postgres, "SELECT 1; UPDATE t SET a = 1 WHERE id = 1"),
+        (.postgres, "EXECUTE saved(nextval('s'))"),
+        (.postgres, #"EXECUTE saved(1, "archive_orders"(2))"#),
+        (.postgres, "EXECUTE saved('1'::wrapped)"),
+        (.postgres, "EXECUTE saved(1 + 1)"),
+        (.postgres, "CREATE TABLE copy AS EXECUTE saved(nextval('s'))"),
         (.mysql, "/*!80018 ANALYZE */ UPDATE t, u SET t.a = 1 WHERE t.id = u.id"),
         (.mysql, "FORMAT=TREE UPDATE t SET a = 1 WHERE id = 1"),
         (.sqlite, "PRAGMA foreign_keys = ON"),
@@ -228,12 +234,28 @@ struct QueryToolExecutorExplainTests {
         #expect(gate.asked.isEmpty)
     }
 
+    /// Whether the backslash escapes the quote is a setting of the server, so
+    /// where the statement ends is not known. The model is told why a SELECT
+    /// is refused.
+    @Test func aBackslashBeforeAQuoteIsRefusedByName() async throws {
+        let connection = connection(.mysql)
+        let session = session(.mysql, on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let outcome = await explain(#"SELECT * FROM t WHERE a = 'it\'s'"#, analyze: false, on: session)
+
+        #expect(outcome.status == "error")
+        #expect(outcome.resultJSON?.contains("backslash before a quote") == true)
+        #expect(connection.statements.isEmpty)
+    }
+
     @Test(arguments: [
         "SELECT 1;", "-- note\nSELECT 1", "(SELECT 1) UNION (SELECT 2)", "WITH a AS (SELECT 1) SELECT * FROM a",
         "VALUES (1)", "TABLE t", "UPDATE t SET a = 1 WHERE id = 1",
         "INSERT INTO t (id) SELECT id FROM u ON CONFLICT (id) DO UPDATE SET a = 1",
         "MERGE INTO t USING u ON t.id = u.id WHEN MATCHED THEN UPDATE SET a = 1 WHEN NOT MATCHED THEN INSERT (id) VALUES (u.id)",
-        "CREATE TABLE copy AS SELECT * FROM t", "REFRESH MATERIALIZED VIEW v", "EXECUTE saved(1)",
+        "CREATE TABLE copy AS SELECT * FROM t", "REFRESH MATERIALIZED VIEW v",
+        "EXECUTE saved", "EXECUTE saved(1)", #"EXECUTE "Saved" (-1.5, 'a', NULL, true);"#,
         "DECLARE c CURSOR FOR SELECT * FROM t",
     ])
     func everyStatementPostgresPlansIsStillExplained(sql: String) async throws {

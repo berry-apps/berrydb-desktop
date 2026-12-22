@@ -115,7 +115,30 @@ struct ExplainRequest: Equatable {
               let lead = tokens.first(where: { $0.kind != .punctuation("(") }), lead.kind == .word
         else { return false }
         let leads = tokens.first?.kind == .punctuation("(") ? parenthesizedLeads : plannedLeads
-        return leads.contains(lead.text(in: statement).uppercased())
+        let word = lead.text(in: statement).uppercased()
+        return leads.contains(word) && (word != "EXECUTE" || hasOnlyLiteralParameters(tokens, in: statement))
+    }
+
+    /// PostgreSQL computes the parameters of a prepared statement to plan
+    /// it, without ANALYZE too: `EXPLAIN EXECUTE saved(nextval('s'))`
+    /// advances the sequence (observed on PostgreSQL 16). A call, a cast or
+    /// an operator can run a function, so only literals and their signs may
+    /// follow the name.
+    private static func hasOnlyLiteralParameters(_ tokens: [SQLToken], in statement: String) -> Bool {
+        tokens.indices.dropFirst(2).allSatisfy { index in
+            switch tokens[index].kind {
+            case .number, .string:
+                true
+            case .punctuation("("), .punctuation(")"), .punctuation(","), .punctuation("."), .punctuation(";"):
+                true
+            case .punctuation("-"), .punctuation("+"):
+                [.punctuation("("), .punctuation(",")].contains(tokens[index - 1].kind)
+            case .word:
+                ["NULL", "TRUE", "FALSE"].contains(tokens[index].text(in: statement).uppercased())
+            default:
+                false
+            }
+        }
     }
 
     /// One statement, which the classifier reads in one way and finds

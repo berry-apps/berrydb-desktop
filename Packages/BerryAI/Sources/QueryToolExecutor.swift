@@ -894,7 +894,11 @@ public final class QueryToolExecutor: AIToolExecutor {
         // confirm a destructive SQL statement stays a manual action.
         if case .typedConfirm = danger { return .denied }
         guard var request = ExplainRequest(statement: sql, analyze: analyze, on: session) else {
-            return .failed("Only one statement that has a query plan, such as SELECT, INSERT, UPDATE or DELETE, can be explained")
+            return .failed(
+                "Only one statement that has a query plan, such as SELECT, INSERT, UPDATE or DELETE, can be explained. "
+                    + "Explain options before it, EXECUTE parameters other than literals, and a backslash before a quote "
+                    + "are not accepted."
+            )
         }
 
         let startTime = now()

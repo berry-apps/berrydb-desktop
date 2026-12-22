@@ -124,6 +124,29 @@ struct PostgresExplainToolTests {
         }
     }
 
+    /// The server computes the parameters of an EXECUTE to plan it, without
+    /// ANALYZE too, so a function called there runs.
+    @Test(arguments: TestServer.postgresFamily)
+    func aParameterOfAPreparedStatementRunsNothing(server: TestServer) async throws {
+        try await ExplainServerFixture.with(server, driver: PostgresDriver.self) { fixture in
+            let session = fixture.session
+            try await fixture.rows("CREATE TEMP SEQUENCE berry_parameter", on: session)
+            try await fixture.rows("PREPARE berry_saved(bigint) AS SELECT $1", on: session)
+            func advanced() async throws -> [[BerryValue]] {
+                try await fixture.rows("SELECT is_called FROM berry_parameter", on: session)
+            }
+            let call = "EXECUTE berry_saved(nextval('berry_parameter'))"
+
+            #expect(try await fixture.explainAnalyze(call).status == "error")
+            #expect(try await advanced() == [[.bool(false)]])
+            #expect(try await fixture.explainAnalyze("EXECUTE berry_saved(1)").status == "ok")
+
+            // What the tool must never send: a plain EXPLAIN calls it.
+            try await fixture.rows("EXPLAIN \(call)", on: session)
+            #expect(try await advanced() == [[.bool(true)]])
+        }
+    }
+
     @Test(arguments: TestServer.postgresFamily)
     func aReadIsStillMeasured(server: TestServer) async throws {
         try await ExplainServerFixture.with(server, driver: PostgresDriver.self) { fixture in
