@@ -135,6 +135,13 @@ public struct PostgresDialect: SQLDialect {
         "DROP ROLE \(quoteIdentifier(username))"
     }
 
+    /// The privileges `GRANT ... ON DATABASE` accepts
+    /// (https://www.postgresql.org/docs/current/sql-grant.html). SELECT,
+    /// INSERT, UPDATE and DELETE belong to tables and are refused there.
+    public func grantOptions() -> [GrantOption] {
+        ["CONNECT", "CREATE", "TEMPORARY", "ALL PRIVILEGES"].map { GrantOption($0, scope: .database) }
+    }
+
     public func grantSQL(privilege: String, on target: String, to username: String, host: String?) -> String? {
         "GRANT \(privilege) ON DATABASE \(quoteIdentifier(target)) TO \(quoteIdentifier(username))"
     }

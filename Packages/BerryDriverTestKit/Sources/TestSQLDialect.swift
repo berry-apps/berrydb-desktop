@@ -7,8 +7,9 @@ import BerryDriverKit
 /// Escaping belongs to each real dialect. `limitClause` renders `LIMIT n`.
 /// `stringLiteral` and `plainQuotedString` write the standard `'…'` with
 /// `'` doubled, and `likePattern` escapes with an `ESCAPE` clause, as SQLite
-/// does. `transactions`, `createUserSQL` and `grantSQL` can be set
-/// through `init`, `transactions` being SQLite's plain statements otherwise;
+/// does. `transactions`, `createUserSQL`, `grantSQL` and `grantOptions` can
+/// be set through `init`, `transactions` being SQLite's plain statements
+/// otherwise;
 /// every other requirement keeps the protocol's default, so a requirement
 /// added to `SQLDialect` is added here once instead of in every suite that
 /// needs a dialect.
@@ -25,13 +26,20 @@ public struct TestSQLDialect: SQLDialect {
     public let createUser: CreateUser?
     /// Renders `grantSQL`. Nil keeps the protocol default.
     public let grant: Grant?
+    private let options: [GrantOption]
     public let transactions: TransactionDialect
 
-    public init(transactions: TransactionDialect = .sqlite, createUser: CreateUser? = nil, grant: Grant? = nil) {
+    public init(
+        transactions: TransactionDialect = .sqlite, createUser: CreateUser? = nil, grant: Grant? = nil,
+        grantOptions: [GrantOption] = []
+    ) {
         self.transactions = transactions
         self.createUser = createUser
         self.grant = grant
+        options = grantOptions
     }
+
+    public func grantOptions() -> [GrantOption] { options }
 
     public func quoteIdentifier(_ identifier: String) -> String { "\"\(identifier)\"" }
 

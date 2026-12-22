@@ -39,6 +39,9 @@ public enum DangerReason: Equatable, Sendable {
     case externalToolOnProduction(tool: String, destructive: Bool)
     /// Several statements on production, approved together.
     case batchOnProduction(count: Int)
+    /// An account created on production with grants that give control over
+    /// the server itself, such as SQL Server's `sysadmin` role.
+    case highPrivilegeGrant([String])
     /// A script file run on production, approved as a whole.
     case scriptOnProduction(name: String)
 }

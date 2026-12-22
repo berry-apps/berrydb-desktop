@@ -64,6 +64,58 @@ struct WorkspaceUsersTests {
         #expect(!error.contains("hunter2"))
     }
 
+    /// The designer offers the connected engine's own grants, and none
+    /// without a connection.
+    @Test func grantOptionsFollowTheConnection() throws {
+        let (vm, _) = try workspace([])
+        #expect(vm.userGrantOptions == PostgresDialect().grantOptions())
+        #expect(!vm.userGrantOptions.isEmpty)
+        vm.session = nil
+        #expect(vm.userGrantOptions.isEmpty)
+    }
+
+    /// A high privilege on production reaches the prompter with its name,
+    /// and a declined prompt creates no user.
+    @Test func highPrivilegeOnProductionIsAskedBeforeTheUserIsCreated() async throws {
+        let vm = try WorkspaceViewModel(storePath: NSTemporaryDirectory() + "berry-users-\(UUID().uuidString).sqlite")
+        let connection = RecordedConnection(matching: .contains, replies: [])
+        vm.session = Session(
+            id: UUID(), profileID: nil, isProduction: true,
+            config: ConnectionConfig(driver: .sqlserver, name: "Shop", database: "shop"),
+            connection: connection, capabilities: Capabilities(userManagement: true),
+            dialect: TestSQLDialect(
+                createUser: { username, _, _ in "CREATE LOGIN \(username)" },
+                grant: { role, _, username, _ in "ALTER SERVER ROLE \(role) ADD MEMBER \(username)" },
+                grantOptions: [GrantOption("sysadmin", scope: .serverRole, isHighPrivilege: true)]
+            ),
+            driverDisplayName: "SQL Server", tunnel: nil, recordHistory: false
+        )
+        let design = UserDesign(username: "app", password: "hunter2", grants: [UserGrantDesign(privilege: "sysadmin")])
+
+        let declining = Prompter(approves: false)
+        #expect(await vm.applyUserDesign(design, presenter: declining) != nil)
+        #expect(declining.levels == [.typedConfirm(objectName: "shop", reason: .highPrivilegeGrant(["sysadmin"]))])
+        #expect(!connection.statements.contains { $0.contains("LOGIN") })
+
+        #expect(await vm.applyUserDesign(design, presenter: Prompter(approves: true)) == nil)
+        #expect(connection.statements.contains("ALTER SERVER ROLE sysadmin ADD MEMBER app"))
+    }
+
+    private final class Prompter: WritePrompter, @unchecked Sendable {
+        private let lock = NSLock()
+        private let approves: Bool
+        private var asked: [DangerLevel] = []
+
+        init(approves: Bool) { self.approves = approves }
+
+        var levels: [DangerLevel] { lock.withLock { asked } }
+
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+            lock.withLock { asked.append(prompt.level) }
+            return approves ? .approved(typed: prompt.expectedTypedName) : .declined
+        }
+    }
+
     /// Saved for Replay, a statement keeps neither its password nor a hash
     /// of it.
     @Test func savedReplayHoldsNoPassword() async throws {

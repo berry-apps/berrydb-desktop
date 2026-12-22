@@ -1,6 +1,8 @@
 import BerryDriverKit
 import BerryDriverMySQL
+import BerryDriverPostgres
 import BerryDriverSQLite
+import BerryDriverSQLServer
 import BerryDriverTestKit
 import Foundation
 import Testing
@@ -16,7 +18,8 @@ struct UserDesignTests {
         },
         grant: { privilege, target, username, host in
             "GRANT \(privilege) ON \(target) TO \(TestSQLDialect().quoteIdentifier(username)) [\(host ?? "-")]"
-        }
+        },
+        grantOptions: [GrantOption("SELECT", scope: .database), GrantOption("CONNECT", scope: .database)]
     )
 
     @Test func createUserWithNoGrantsProducesOnlyTheCreateStatement() {
@@ -127,17 +130,163 @@ struct UserDesignTests {
     }
 
     @Test func validityRequiresUsernamePasswordAndCompleteGrants() {
-        #expect(!UserDesign(username: "", password: "pw").isValid)
-        #expect(!UserDesign(username: "alice", password: "").isValid)
-        #expect(UserDesign(username: "alice", password: "pw").isValid)
-        #expect(!UserDesign(
-            username: "alice", password: "pw",
-            grants: [UserGrantDesign(privilege: "", database: "appdb")]
-        ).isValid, "a grant missing a privilege must invalidate the whole design")
-        #expect(UserDesign(
-            username: "alice", password: "pw",
-            grants: [UserGrantDesign(privilege: "SELECT", database: "appdb")]
-        ).isValid)
+        let options = dialect.grantOptions()
+        func grant(_ privilege: String, _ database: String) -> UserDesign {
+            UserDesign(username: "alice", password: "pw", grants: [UserGrantDesign(privilege: privilege, database: database)])
+        }
+        #expect(!UserDesign(username: "", password: "pw").isValid(grantOptions: options))
+        #expect(!UserDesign(username: "alice", password: "").isValid(grantOptions: options))
+        #expect(UserDesign(username: "alice", password: "pw").isValid(grantOptions: []))
+        #expect(!grant("", "appdb").isValid(grantOptions: options), "a grant missing a privilege must invalidate the whole design")
+        #expect(!grant("SELECT", " ").isValid(grantOptions: options))
+        #expect(grant("SELECT", "appdb").isValid(grantOptions: options))
+        #expect(!grant("SUPERUSER", "appdb").isValid(grantOptions: options), "only the engine's own options are valid")
+        #expect(!grant("SELECT", "appdb").isValid(grantOptions: []))
+    }
+
+    /// PostgreSQL grants four privileges on a database; the table privileges
+    /// are refused there
+    /// (https://www.postgresql.org/docs/current/sql-grant.html).
+    @Test func postgresOffersOnlyDatabasePrivileges() {
+        let options = PostgresDriver.dialect.grantOptions()
+        #expect(options.map(\.id) == ["CONNECT", "CREATE", "TEMPORARY", "ALL PRIVILEGES"])
+        #expect(options.allSatisfy { $0.scope == .database && !$0.isHighPrivilege })
+        #expect(sql(granting: "CONNECT", on: "shop", dialect: PostgresDriver.dialect)
+            == #"GRANT CONNECT ON DATABASE "shop" TO "app""#)
+    }
+
+    /// MySQL has no CONNECT privilege, and MariaDB, which the same dialect
+    /// serves, has none either
+    /// (https://dev.mysql.com/doc/refman/8.4/en/privileges-provided.html,
+    /// https://mariadb.com/kb/en/grant/).
+    @Test func mysqlDoesNotOfferConnect() {
+        let options = MySQLDriver.dialect.grantOptions()
+        #expect(options.map(\.id) == [
+            "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER", "INDEX", "ALL PRIVILEGES",
+        ])
+        #expect(options.allSatisfy { $0.scope == .database && !$0.isHighPrivilege })
+        #expect(sql(granting: "INDEX", on: "shop", dialect: MySQLDriver.dialect) == "GRANT INDEX ON `shop`.* TO `app`@`%`")
+    }
+
+    /// `public` is left out: its membership cannot be changed
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/authentication-access/server-level-roles).
+    @Test func sqlServerOffersFixedServerRoles() {
+        let options = SQLServerDriver.dialect.grantOptions()
+        #expect(Set(options.map(\.id)) == [
+            "sysadmin", "securityadmin", "serveradmin", "setupadmin", "processadmin", "diskadmin", "dbcreator", "bulkadmin",
+        ])
+        #expect(options.allSatisfy { $0.scope == .serverRole })
+        #expect(Set(options.filter(\.isHighPrivilege).map(\.id)) == ["sysadmin", "securityadmin", "serveradmin", "setupadmin"])
+        #expect(sql(granting: "dbcreator", on: "", dialect: SQLServerDriver.dialect)
+            == "ALTER SERVER ROLE [dbcreator] ADD MEMBER [app]")
+    }
+
+    @Test func engineWithoutUserManagementOffersNoGrants() {
+        #expect(SQLiteDriver.dialect.grantOptions().isEmpty)
+    }
+
+    /// A server role names no database: the field is hidden, also before a
+    /// role is chosen, and the design is complete without it.
+    @Test func sqlServerHidesDatabaseFieldForServerRole() {
+        let roles = SQLServerDriver.dialect.grantOptions()
+        #expect(!UserGrantDesign().takesDatabase(in: roles))
+        #expect(!UserGrantDesign(privilege: "dbcreator").takesDatabase(in: roles))
+        #expect(UserDesign(username: "app", password: "pw", grants: [UserGrantDesign(privilege: "dbcreator")])
+            .isValid(grantOptions: roles))
+
+        let privileges = PostgresDriver.dialect.grantOptions()
+        #expect(UserGrantDesign().takesDatabase(in: privileges))
+        #expect(UserGrantDesign(privilege: "CONNECT").takesDatabase(in: privileges))
+        #expect(!UserDesign(username: "app", password: "pw", grants: [UserGrantDesign(privilege: "CONNECT")])
+            .isValid(grantOptions: privileges))
+    }
+
+    /// A privilege the engine cannot grant builds no statement, and applying
+    /// the design sends none: MySQL would keep the account created before
+    /// the refused GRANT.
+    @Test func unlistedPrivilegeIsRefusedBeforeAnythingRuns() async throws {
+        let design = UserDesign(
+            username: "app", password: "hunter2", host: "%",
+            grants: [UserGrantDesign(privilege: "CONNECT", database: "shop")]
+        )
+        #expect(design.statements(dialect: MySQLDialect()).isEmpty)
+        #expect(design.rejection(dialect: MySQLDialect())?.contains("CONNECT") == true)
+
+        let (session, connection) = recordedSession(.mysql, dialect: MySQLDialect(), isProduction: false)
+        await #expect(throws: DriverError.self) { try await design.apply(on: session) }
+        #expect(!connection.statements.contains { $0.contains("CREATE USER") || $0.contains("GRANT") })
+    }
+
+    /// While a grant is being filled in, the preview shows the rest and no
+    /// reason; Create is disabled by `isValid`, and `apply` refuses too.
+    @Test func unfinishedGrantIsLeftOutOfThePreviewAndNotApplied() async throws {
+        for grant in [UserGrantDesign(), UserGrantDesign(privilege: "SELECT"), UserGrantDesign(database: "shop")] {
+            let design = UserDesign(username: "app", password: "hunter2", grants: [grant])
+            #expect(design.statements(dialect: MySQLDialect()).map(\.sql) == ["CREATE USER `app`@`%` IDENTIFIED BY 'hunter2'"])
+            #expect(design.rejection(dialect: MySQLDialect()) == nil)
+
+            let (session, connection) = recordedSession(.mysql, dialect: MySQLDialect(), isProduction: false)
+            await #expect(throws: DriverError.self) { try await design.apply(on: session) }
+            #expect(!connection.statements.contains { $0.contains("CREATE USER") })
+        }
+    }
+
+    /// The prompt names the role, and only the exact database name approves
+    /// it. A role without that reach keeps the prompt any two statements on
+    /// production get.
+    @Test func sqlServerHighPrivilegeRoleRequiresTypedConfirmOnProduction() async throws {
+        func design(_ roles: String...) -> UserDesign {
+            UserDesign(username: "app", password: "Hunter2-secret", grants: roles.map { UserGrantDesign(privilege: $0) })
+        }
+        let dialect = SQLServerDialect()
+
+        for role in ["sysadmin", "securityadmin", "serveradmin", "setupadmin"] {
+            let (session, connection) = recordedSession(.sqlserver, dialect: dialect, isProduction: true)
+            let approving = RecordingPrompter(.typeExpectedName)
+            #expect(try await design(role).apply(on: session, presenter: approving) == 2)
+            #expect(approving.prompts.map(\.level) == [.typedConfirm(objectName: "shop", reason: .highPrivilegeGrant([role]))])
+            #expect(approving.prompts.flatMap(\.operations).allSatisfy { !$0.display.contains("Hunter2") })
+            #expect(connection.statements.contains("ALTER SERVER ROLE [\(role)] ADD MEMBER [app]"))
+
+            for refusal in [RecordingPrompter(.type("sho")), RecordingPrompter(.type(nil)), RecordingPrompter(.decline), nil] {
+                let (refused, untouched) = recordedSession(.sqlserver, dialect: dialect, isProduction: true)
+                await #expect(throws: DriverError.self) { try await design(role).apply(on: refused, presenter: refusal) }
+                #expect(!untouched.statements.contains { $0.contains("LOGIN") || $0.contains("ROLE") })
+            }
+        }
+
+        let (session, _) = recordedSession(.sqlserver, dialect: dialect, isProduction: true)
+        let several = RecordingPrompter(.typeExpectedName)
+        try await design("dbcreator", "sysadmin", "sysadmin", "setupadmin").apply(on: session, presenter: several)
+        #expect(several.prompts.map(\.level)
+            == [.typedConfirm(objectName: "shop", reason: .highPrivilegeGrant(["sysadmin", "setupadmin"]))])
+
+        let (ordinarySession, _) = recordedSession(.sqlserver, dialect: dialect, isProduction: true)
+        let ordinary = RecordingPrompter(.typeExpectedName)
+        try await design("dbcreator").apply(on: ordinarySession, presenter: ordinary)
+        #expect(ordinary.prompts.map(\.level) == [.typedConfirm(objectName: "shop", reason: .batchOnProduction(count: 2))])
+
+        let (unlabelled, _) = recordedSession(.sqlserver, dialect: dialect, isProduction: false)
+        let silent = RecordingPrompter(.decline)
+        #expect(try await design("sysadmin").apply(on: unlabelled, presenter: silent) == 2)
+        #expect(silent.prompts.isEmpty, "off production the designer's own warning is enough")
+    }
+
+    private func sql(granting privilege: String, on database: String, dialect: any SQLDialect) -> String? {
+        dialect.grantOptions().first { $0.id == privilege }?.sql(on: database, to: "app", host: nil, dialect: dialect)
+    }
+
+    private func recordedSession(
+        _ driver: DriverID, dialect: any SQLDialect, isProduction: Bool
+    ) -> (Session, RecordedConnection) {
+        let connection = RecordedConnection(matching: .contains, replies: [])
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: isProduction,
+            config: ConnectionConfig(driver: driver, name: "Shop", database: "shop"),
+            connection: connection, capabilities: Capabilities(), dialect: dialect,
+            driverDisplayName: driver.rawValue, tunnel: nil, recordHistory: false
+        )
+        return (session, connection)
     }
 
     @Test func applyRequestsAuthorization() async throws {

@@ -1588,6 +1588,7 @@ struct AIPanelView: View {
         case .dropAccount: L("Drops a database account")
         case .unrecognizedOnProduction: L("Not recognized as a read on a production database")
         case .externalToolOnProduction(let tool, _): L("Runs \(tool) on a production database")
+        case .highPrivilegeGrant(let names): L("Grants \(names.joined(separator: ", ")) on a production server")
         case .batchOnProduction(let count): L("Contains \(count) statements for a production database")
         case .scriptOnProduction(let name): L("Runs \(name) on a production database")
         }
