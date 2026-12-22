@@ -633,8 +633,16 @@ final class SSHAgentServer: @unchecked Sendable {
             _ = fcntl(connection, F_SETFD, FD_CLOEXEC)
             let connectionFlags = fcntl(connection, F_GETFL)
             if connectionFlags >= 0 { _ = fcntl(connection, F_SETFL, connectionFlags & ~O_NONBLOCK) }
+            // A client that closed before the accept leaves a socket that
+            // refuses SO_NOSIGPIPE with EINVAL (observed on macOS 27.3), and
+            // a reply written to it would raise SIGPIPE and end the app. The
+            // peer check refuses that socket as well, since LOCAL_PEERTOKEN
+            // fails on it with ENOTCONN, but the agent does not rely on it.
             var on: Int32 = 1
-            setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+            guard setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+                Darwin.close(connection)
+                continue
+            }
             var sendTimeout = timeval(tv_sec: 5, tv_usec: 0)
             setsockopt(connection, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, socklen_t(MemoryLayout<timeval>.size))
             let admitted = state.withLockedValue { state -> Bool in

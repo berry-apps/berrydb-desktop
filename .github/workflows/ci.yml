@@ -26,6 +26,11 @@ on:
       - "deploy/freetds-source.sha256"
       - "scripts/fetch-freetds-source.sh"
       - "scripts/test-fetch-freetds-source.sh"
+      - "scripts/build-native-libs.sh"
+      - "scripts/test-build-native-libs.sh"
+      - "deploy/openssl-source.sha256"
+      - "deploy/lz4-source.sha256"
+      - "deploy/zstd-source.sha256"
       - "scripts/build-pg-tools.sh"
       - "deploy/openssl-version.txt"
       - "deploy/lz4-version.txt"
@@ -79,6 +84,11 @@ on:
       - "deploy/freetds-source.sha256"
       - "scripts/fetch-freetds-source.sh"
       - "scripts/test-fetch-freetds-source.sh"
+      - "scripts/build-native-libs.sh"
+      - "scripts/test-build-native-libs.sh"
+      - "deploy/openssl-source.sha256"
+      - "deploy/lz4-source.sha256"
+      - "deploy/zstd-source.sha256"
       - "scripts/build-pg-tools.sh"
       - "deploy/openssl-version.txt"
       - "deploy/lz4-version.txt"
@@ -91,6 +101,7 @@ on:
       - "scripts/test-check-comment-hygiene.sh"
       - "scripts/check-size.sh"
       - "scripts/test-check-size.sh"
+      - "scripts/check-bundle-linkage.sh"
       - "scripts/check-minos.sh"
       - "scripts/test-check-minos.sh"
       - "scripts/make_app.sh"
@@ -173,7 +184,9 @@ jobs:
         # The release workflow relies on these guards; their tests build tiny
         # Mach-O fixtures with clang and need no FreeTDS or signing identity.
         # The FreeTDS source download runs against stubs of curl and brew,
-        # and the package pin check against a stub of swift.
+        # the source build of the native libraries against a stub of curl
+        # (pins and downloads only, nothing is compiled), and the package pin
+        # check against a stub of swift.
         # The signing test signs its fixture ad hoc; the App Store test runs
         # deploy/app-store.sh against stubs of the build and Apple tools.
         # The DMG and stapling helpers run against stubs of hdiutil and xcrun.
@@ -187,6 +200,7 @@ jobs:
           scripts/test-check-size.sh
           scripts/test-check-resolved-pins.sh
           scripts/test-fetch-freetds-source.sh
+          scripts/test-build-native-libs.sh
           scripts/test-check-bundled-library-versions.sh
           scripts/test-check-embed-source.sh
           scripts/test-check-minos.sh
@@ -294,6 +308,15 @@ jobs:
           swift build -c debug --scratch-path "$BERRYDB_BUILD_DIR"
           sh scripts/make_app.sh debug
           sh scripts/check-app-store-bundle.sh dist/BerryDB.app
+
+      - name: Check library paths, weak imports and the Frameworks list
+        # The script check-size.sh runs on the release and App Store bundles,
+        # run on this one, so a gate that refuses a legitimate bundle fails a
+        # pull request rather than a release. --pull-request only warns when
+        # an embedded OpenSSL, LZ4 or Zstd is another major release than its
+        # pin: that follows the runner's Homebrew, not the pull request. The
+        # release and App Store builds still fail on it.
+        run: sh scripts/check-bundle-linkage.sh --pull-request dist/BerryDB.app
 
       - name: Record the embedded OpenSSL, LZ4 and Zstd releases
         # The release and App Store workflows fail when these differ from the
