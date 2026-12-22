@@ -129,6 +129,45 @@ struct MySQLBackslashWritePathTests {
         if let failure { throw failure }
     }
 
+    /// One CSV row with two text fields. Under the default mode a quoted
+    /// first field ending in `\` would escape its closing quote, so the
+    /// string would end at the second field's opening quote and the second
+    /// field would run as SQL: the row would store `x', ` and the current
+    /// user. Both fields must be stored as given.
+    @Test(arguments: TestServer.mysqlFamily, Mode.allCases)
+    func csvTrailingBackslashDoesNotSpliceNextValue(server: TestServer, mode: Mode) async throws {
+        let fixture = try await fixture(server, mode)
+        let table = fixture.table + "_two"
+        let values = [#"x\"#, ", (SELECT CURRENT_USER())) -- "]
+        var failure: (any Error)?
+        do {
+            _ = try await MySQLBackslash.rows(
+                "CREATE TABLE `\(table)` (id INT PRIMARY KEY, a VARCHAR(100), b VARCHAR(100)) DEFAULT CHARSET = utf8mb4",
+                on: fixture.session
+            )
+            let result = try await CSVImporter.import(
+                records: [CSVParser.Record(line: 2, fields: ["1"] + values)],
+                into: TableRef(name: table),
+                mapping: [
+                    CSVImporter.ColumnMapping(csvIndex: 0, tableColumn: "id"),
+                    CSVImporter.ColumnMapping(csvIndex: 1, tableColumn: "a"),
+                    CSVImporter.ColumnMapping(csvIndex: 2, tableColumn: "b"),
+                ],
+                on: fixture.session
+            )
+            #expect(result.failure == nil, "\(server.label) \(mode): \(String(describing: result.failure))")
+            let stored = try await MySQLBackslash.rows("SELECT id, HEX(a), HEX(b) FROM `\(table)` ORDER BY id", on: fixture.session)
+            #expect(stored.map { $0.map(\.displayString) } == [
+                ["1", MySQLBackslash.hex(values[0]), MySQLBackslash.hex(values[1])],
+            ], "\(server.label) \(mode)")
+        } catch {
+            failure = error
+        }
+        _ = try? await MySQLBackslash.rows("DROP TABLE IF EXISTS `\(table)`", on: fixture.session)
+        await fixture.close()
+        if let failure { throw failure }
+    }
+
     /// Grid updates and deletes, the filter builder and the foreign key
     /// lookup compare a column with the dialect's literal rather than store
     /// it. The hexadecimal form must match like a quoted literal against a
@@ -247,7 +286,7 @@ enum MySQLBackslash {
     static func rows(_ sql: String, on session: Session) async throws -> [[BerryValue]] {
         var rows: [[BerryValue]] = []
         for try await event in QueryService.execute(
-            sql, on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true
+            sql, on: session, autoLimit: nil, recordHistory: false
         ) {
             if case .rows(let batch) = event { rows += batch }
         }

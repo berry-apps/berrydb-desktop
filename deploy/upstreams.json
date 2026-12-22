@@ -275,7 +275,7 @@
       "upstream": "https://github.com/FreeTDS/freetds",
       "owner": "FreeTDS",
       "source": "Homebrew formula freetds, built from https://www.freetds.org/files/stable/freetds-<version>.tar.bz2. The same tarball is published with each release.",
-      "pin": "deploy/freetds-version.txt, compared with the embedded libsybdb by scripts/check-size.sh. deploy/freetds-source.sha256, compared with the downloaded tarball and with Homebrew's formula by scripts/fetch-freetds-source.sh.",
+      "pin": "deploy/freetds-version.txt, compared with the embedded libsybdb by scripts/check-size.sh. deploy/freetds-source.sha256, compared with the downloaded tarball and with Homebrew's formula by scripts/fetch-freetds-source.sh. scripts/build-native-libs.sh, which only the native libraries pilot workflow runs, builds from the tarball whose SHA-256 deploy/freetds-source.sha256 pins.",
       "pin_files": [
         "deploy/freetds-version.txt",
         "deploy/freetds-source.sha256"
@@ -286,9 +286,10 @@
       "upstream": "https://github.com/openssl/openssl",
       "owner": "openssl",
       "source": "Homebrew formula openssl@4: the copy FreeTDS's libsybdb links, which scripts/build-pg-tools.sh also builds libpq against.",
-      "pin": "deploy/openssl-version.txt, compared with the version string in the embedded libcrypto by scripts/check-bundled-library-versions.sh, which also logs the SHA-256 and LC_UUID of libssl and libcrypto. libssl has no version string; scripts/make_app.sh fails unless it is copied from the same OpenSSL directory as libcrypto (scripts/check-embed-source.sh).",
+      "pin": "deploy/openssl-version.txt, compared with the version string in the embedded libcrypto by scripts/check-bundled-library-versions.sh, which also logs the SHA-256 and LC_UUID of libssl and libcrypto. libssl has no version string; scripts/make_app.sh fails unless it is copied from the same OpenSSL directory as libcrypto (scripts/check-embed-source.sh). scripts/build-native-libs.sh, which only the native libraries pilot workflow runs, builds from the tarball whose SHA-256 deploy/openssl-source.sha256 pins.",
       "pin_files": [
-        "deploy/openssl-version.txt"
+        "deploy/openssl-version.txt",
+        "deploy/openssl-source.sha256"
       ]
     },
     {
@@ -296,9 +297,10 @@
       "upstream": "https://github.com/lz4/lz4",
       "owner": "lz4",
       "source": "Homebrew formula lz4, linked by pg_restore.",
-      "pin": "deploy/lz4-version.txt, compared with the embedded library's version by scripts/check-bundled-library-versions.sh.",
+      "pin": "deploy/lz4-version.txt, compared with the embedded library's version by scripts/check-bundled-library-versions.sh. scripts/build-native-libs.sh, which only the native libraries pilot workflow runs, builds from the tarball whose SHA-256 deploy/lz4-source.sha256 pins.",
       "pin_files": [
-        "deploy/lz4-version.txt"
+        "deploy/lz4-version.txt",
+        "deploy/lz4-source.sha256"
       ]
     },
     {
@@ -306,9 +308,10 @@
       "upstream": "https://github.com/meta/zstd",
       "owner": "meta",
       "source": "Homebrew formula zstd, linked by pg_restore.",
-      "pin": "deploy/zstd-version.txt, compared with the embedded library's version by scripts/check-bundled-library-versions.sh.",
+      "pin": "deploy/zstd-version.txt, compared with the embedded library's version by scripts/check-bundled-library-versions.sh. scripts/build-native-libs.sh, which only the native libraries pilot workflow runs, builds from the tarball whose SHA-256 deploy/zstd-source.sha256 pins.",
       "pin_files": [
-        "deploy/zstd-version.txt"
+        "deploy/zstd-version.txt",
+        "deploy/zstd-source.sha256"
       ]
     },
     {

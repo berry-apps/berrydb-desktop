@@ -10,8 +10,8 @@ public enum QueryService {
 
  /// History sink — wired once at startup by the app layer.
     nonisolated(unsafe) private static var _historySink: (any QueryHistorySink)?
- /// Danger confirmation gate — wired once by the UI layer.
-    nonisolated(unsafe) private static var _dangerConfirmer: (any DangerConfirmer)?
+    /// Shows write prompts; installed once by the app at launch.
+    nonisolated(unsafe) private static var _writePrompter: (any WritePrompter)?
     private static let sinkLock = NSLock()
 
     public static var historySink: (any QueryHistorySink)? {
@@ -19,9 +19,11 @@ public enum QueryService {
         set { sinkLock.lock(); defer { sinkLock.unlock() }; _historySink = newValue }
     }
 
-    public static var dangerConfirmer: (any DangerConfirmer)? {
-        get { sinkLock.lock(); defer { sinkLock.unlock() }; return _dangerConfirmer }
-        set { sinkLock.lock(); defer { sinkLock.unlock() }; _dangerConfirmer = newValue }
+    /// With none installed, a statement that needs a prompt is refused on
+    /// production and runs elsewhere.
+    public static var writePrompter: (any WritePrompter)? {
+        get { sinkLock.lock(); defer { sinkLock.unlock() }; return _writePrompter }
+        set { sinkLock.lock(); defer { sinkLock.unlock() }; _writePrompter = newValue }
     }
 
  /// User switch for the soft data-deletion confirms — production
@@ -36,25 +38,67 @@ public enum QueryService {
     public typealias StatementRunner = @Sendable (String) -> AsyncThrowingStream<ResultEvent, Error>
 
     /// `via` sends the statement to another connection of the same session,
-    /// such as its read-only connection, after the same auto-LIMIT, danger
+    /// such as its read-only connection, after the same auto-LIMIT, write
     /// gate and history as a statement on the session's own connection. Only
     /// statements on the session's own connection reach
     /// `SessionStateTracker`, since only they leave state there.
+    ///
+    /// A statement that needs a prompt runs without one only when
+    /// `authorization` covers it, compared on the text before auto-LIMIT;
+    /// any other statement is classified and asked about on its own.
     public static func execute(
         _ sql: String,
         on session: Session,
         autoLimit: Int? = defaultAutoLimit,
         recordHistory: Bool = true,
-        dangerPreconfirmed: Bool = false,
+        authorization: WriteAuthorization? = nil,
         via runner: StatementRunner? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let effectiveSQL = applyAutoLimitIfNeeded(sql, dialect: session.dialect, limit: autoLimit)
         return instrumented(
-            sql: effectiveSQL, session: session, recordHistory: recordHistory,
-            dangerPreconfirmed: dangerPreconfirmed, tracksSessionState: runner == nil
+            sql: effectiveSQL, approvalSQL: sql, session: session, recordHistory: recordHistory,
+            authorization: authorization, tracksSessionState: runner == nil
         ) {
             runner?(effectiveSQL) ?? session.connection.execute(effectiveSQL)
         }
+    }
+
+    /// The policy the session's statements are confirmed under.
+    public static func policy(for session: Session) -> ProtectionPolicy {
+        ProtectionPolicy(isProduction: session.isProduction, softDeletionConfirms: confirmsDataDeletion)
+    }
+
+    /// One approval for a run of statements, asked through `presenter`,
+    /// the installed prompter unless a caller passes its own. Nil when
+    /// refused.
+    public static func authorize(
+        _ statements: [String], on session: Session, presenter: (any WritePrompter)? = writePrompter
+    ) async -> WriteAuthorization? {
+        await ProtectionGate.authorize(
+            .sqlStatements(statements, target: WriteTarget(session: session)),
+            policy: policy(for: session), presenter: presenter
+        )
+    }
+
+    /// `given` when the caller already holds one, otherwise one asked for
+    /// now. Throws `DriverError.cancelled` when refused.
+    public static func authorization(
+        for statements: [String], on session: Session, given: WriteAuthorization?
+    ) async throws -> WriteAuthorization {
+        if let given { return given }
+        guard let approved = await authorize(statements, on: session) else { throw DriverError.cancelled }
+        return approved
+    }
+
+    /// One approval for a script run statement by statement, such as an
+    /// import. The caller calls `finish()` on it once the script ends.
+    public static func authorizeScript(
+        named name: String, byteCount: Int64?, on session: Session, presenter: (any WritePrompter)? = writePrompter
+    ) async -> WriteAuthorization? {
+        await ProtectionGate.authorize(
+            .sqlStream(name: name, byteCount: byteCount, target: WriteTarget(session: session)),
+            policy: policy(for: session), presenter: presenter
+        )
     }
 
  /// SELECT an entire table for the grid with optional filter/sort
@@ -69,22 +113,25 @@ public enum QueryService {
         let sql = session.dialect.select(
             from: table, whereClause: whereClause, orderBy: orderBy, limit: limit
         )
-        return instrumented(sql: sql, session: session) {
+        return instrumented(sql: sql, approvalSQL: sql, session: session) {
             session.connection.execute(sql)
         }
     }
 
- // MARK: - Danger gate + history instrumentation
+    // MARK: - Write gate + history instrumentation
 
-    /// Pass-through stream that (1) gates dangerous statements behind the
-    /// confirmer and (2) reports the outcome to the history sink. One hook
-    /// covers every SQL path in the app. The inner stream is built
-    /// LAZILY — drivers must not start work before the user confirms.
+    /// Pass-through stream that (1) asks the write gate before a statement
+    /// that needs it and (2) reports the outcome to the history sink. One
+    /// hook covers every SQL path in the app. The inner stream is built
+    /// lazily, so drivers start no work before the statement is approved.
+    /// `approvalSQL` is the text as written, before auto-LIMIT, which is
+    /// what an approval names and what a prompt shows.
     private static func instrumented(
         sql: String,
+        approvalSQL: String,
         session: Session,
         recordHistory: Bool = true,
-        dangerPreconfirmed: Bool = false,
+        authorization: WriteAuthorization? = nil,
         tracksSessionState: Bool = true,
         makeInner: @escaping @Sendable () -> AsyncThrowingStream<ResultEvent, Error>
     ) -> AsyncThrowingStream<ResultEvent, Error> {
@@ -98,18 +145,6 @@ public enum QueryService {
         // without a keyword saying so. A run on another connection leaves
         // nothing on this one, so it asks nothing.
         let stateReporter = tracksSessionState ? session.connection as? any TransactionStateReporting : nil
- // Soft data-deletion confirms: skipped when the user turned
-        // them off, or when the whole run was already confirmed in one summary
- // dialog. Production rules never downgrade.
-        let classified = DangerGuard.classify(sql, isProduction: session.isProduction)
-        let danger: DangerLevel
-        if case .confirm(let reason) = classified, reason.isSoftDataDeletion,
-           dangerPreconfirmed || !confirmsDataDeletion {
-            danger = .safe
-        } else {
-            danger = classified
-        }
-
         return AsyncThrowingStream { continuation in
             let task = Task {
                 let startedAt = Date()
@@ -140,12 +175,10 @@ public enum QueryService {
                     SessionStateTracker.shared.recordServerTransactionState(serverState, sessionID: sessionID)
                 }
 
-                if danger != .safe, let confirmer = dangerConfirmer {
-                    guard await confirmer.confirm(danger, sql: sql) else {
-                        report(.cancelled)
-                        continuation.finish(throwing: DriverError.cancelled)
-                        return
-                    }
+                guard await isApproved(approvalSQL, on: session, authorization: authorization) else {
+                    report(.cancelled)
+                    continuation.finish(throwing: DriverError.cancelled)
+                    return
                 }
 
                 do {
@@ -182,6 +215,24 @@ public enum QueryService {
                 }
             }
         }
+    }
+
+    /// True when `sql` needs no prompt, is covered by `authorization`, or
+    /// is approved now on its own.
+    private static func isApproved(_ sql: String, on session: Session, authorization: WriteAuthorization?) async -> Bool {
+        let policy = policy(for: session)
+        let target = WriteTarget(session: session)
+        let operations = DangerGuard.classify(sql, driver: target.driver)
+        let level = ProtectionGate.level(for: [operations], policy: policy, target: target)
+        if level == .safe { return true }
+        if let authorization, authorization.covers(sql, sessionID: session.id, policy: policy, level: level) {
+            return true
+        }
+        let prompt = WritePrompt(
+            level: level, operations: operations, scriptName: nil, byteCount: nil,
+            target: target, isProduction: policy.isProduction
+        )
+        return await ProtectionGate.approves(prompt, policy: policy, presenter: writePrompter)
     }
 
     // MARK: - Auto-LIMIT

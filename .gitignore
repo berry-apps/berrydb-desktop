@@ -24,6 +24,10 @@ webapp/deploy/node_modules/
 # GSAP is not open source and is not redistributed in this repository;
 # build-assets.mjs copies it from the pinned npm package.
 webapp/public/vendor/gsap/
+# Written by webapp/deploy/deploy.sh on every deploy, from the version it
+# publishes; a committed copy only goes out of date.
+webapp/version.json
+webapp/public/version.json
 
 # Python venv + bytecode cache for the release uploader (deploy/README.md)
 deploy/.venv/

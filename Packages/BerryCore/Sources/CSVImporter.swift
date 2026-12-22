@@ -29,6 +29,27 @@ public enum CSVImporter {
         public let failure: Failure?
     }
 
+    /// One multi-row `INSERT` for `batch`, every field written by
+    /// `dialect.literal`, so it takes the dialect's escaping.
+    static func insertSQL(
+        _ batch: some Collection<CSVParser.Record>,
+        into table: TableRef,
+        mapping: [ColumnMapping],
+        treatEmptyAsNull: Bool,
+        dialect: any SQLDialect
+    ) -> String {
+        let columns = mapping.map { dialect.quoteIdentifier($0.tableColumn) }.joined(separator: ", ")
+        let tuples = batch.map { record in
+            let values: [BerryValue] = mapping.map { column in
+                let value = column.csvIndex < record.fields.count ? record.fields[column.csvIndex] : ""
+                return value.isEmpty && treatEmptyAsNull ? .null : .text(value)
+            }
+            return "(" + values.map(dialect.literal).joined(separator: ", ") + ")"
+        }
+        return "INSERT INTO \(dialect.qualifiedName(of: table)) (\(columns)) VALUES\n  "
+            + tuples.joined(separator: ",\n  ")
+    }
+
     /// Imports data records (header already stripped by the caller).
     public static func `import`(
         records: [CSVParser.Record],
@@ -42,22 +63,10 @@ public enum CSVImporter {
             return Result(insertedRows: 0, failure: nil)
         }
         let dialect = session.dialect
-        let columns = mapping.map { dialect.quoteIdentifier($0.tableColumn) }.joined(separator: ", ")
-        let target = dialect.qualifiedName(of: table)
         let useTransaction = session.capabilities.transactions
 
-        func row(_ record: CSVParser.Record) -> [BerryValue] {
-            mapping.map { column in
-                let value = column.csvIndex < record.fields.count ? record.fields[column.csvIndex] : ""
-                return value.isEmpty && treatEmptyAsNull ? .null : .text(value)
-            }
-        }
-
         func insertSQL(_ batch: ArraySlice<CSVParser.Record>) -> String {
-            let tuples = batch
-                .map { "(" + row($0).map(dialect.literal).joined(separator: ", ") + ")" }
-                .joined(separator: ",\n  ")
-            return "INSERT INTO \(target) (\(columns)) VALUES\n  \(tuples)"
+            Self.insertSQL(batch, into: table, mapping: mapping, treatEmptyAsNull: treatEmptyAsNull, dialect: dialect)
         }
 
         func run(_ sql: String) async throws {

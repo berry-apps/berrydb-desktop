@@ -101,8 +101,13 @@ public final class EditorDocument: Identifiable {
     /// Executes through the single SQL path — auto-LIMIT, DangerGuard,
     /// and history come for free. Statements run sequentially; the run stops
     /// at the first failure (matching every serious SQL tool).
-    public func run(_ mode: RunMode, on session: Session, onCompleted: (() -> Void)? = nil) {
-        runStatements(statements(for: mode), on: session, autoLimit: autoLimit, onCompleted: onCompleted)
+    /// `presenter` asks for the run's approval; tests pass their own instead
+    /// of swapping the process-wide one.
+    public func run(
+        _ mode: RunMode, on session: Session,
+        presenter: (any WritePrompter)? = QueryService.writePrompter, onCompleted: (() -> Void)? = nil
+    ) {
+        runStatements(statements(for: mode), on: session, autoLimit: autoLimit, presenter: presenter, onCompleted: onCompleted)
     }
 
     /// EXPLAIN for the statement at the cursor; plan rows land in a normal
@@ -116,7 +121,10 @@ public final class EditorDocument: Identifiable {
         runStatements(["\(prefix) \(statement)"], on: session, autoLimit: nil)
     }
 
-    private func runStatements(_ statements: [String], on session: Session, autoLimit: Int? = QueryService.defaultAutoLimit, onCompleted: (() -> Void)? = nil) {
+    private func runStatements(
+        _ statements: [String], on session: Session, autoLimit: Int? = QueryService.defaultAutoLimit,
+        presenter: (any WritePrompter)? = QueryService.writePrompter, onCompleted: (() -> Void)? = nil
+    ) {
         guard !isRunning, !statements.isEmpty else { return }
 
         isRunning = true
@@ -126,29 +134,15 @@ public final class EditorDocument: Identifiable {
         Task { [weak self] in
             guard let self else { return }
 
- // One summary confirmation for the whole run: count the
-            // data-destroying statements up front; 100 DELETEs ask once, not 100
- // times. Production rules still confirm per statement.
-            var preconfirmed = false
-            if QueryService.confirmsDataDeletion, !session.isProduction {
-                let destructive = statements.filter {
-                    if case .confirm(let reason) = DangerGuard.classify($0, isProduction: false),
-                       reason.isSoftDataDeletion { return true }
-                    return false
-                }
-                if !destructive.isEmpty {
-                    let approved = await QueryService.dangerConfirmer?.confirm(
-                        .confirm(.deleteBatch(count: destructive.count)),
-                        sql: destructive.prefix(5).joined(separator: "\n")
-                            + (destructive.count > 5 ? "\n…" : "")
-                    ) ?? true
-                    guard approved else {
-                        self.isRunning = false
-                        return
-                    }
-                    preconfirmed = true
-                }
+            // One approval for the whole run, on every connection: a hundred
+            // DELETEs ask once, and on production a batch asks once for the
+            // database name. A statement the approval did not name, such as
+            // one the run never listed, still asks on its own.
+            guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else {
+                self.isRunning = false
+                return
             }
+            defer { authorization.finish() }
 
             for statement in statements {
                 let buffer = ResultBuffer()
@@ -159,7 +153,7 @@ public final class EditorDocument: Identifiable {
                 }
                 buffer.consume(QueryService.execute(
                     statement, on: session, autoLimit: autoLimit,
-                    dangerPreconfirmed: preconfirmed
+                    authorization: authorization
                 ))
                 await buffer.waitUntilFinished()
                 self.selectedResultID = result.id

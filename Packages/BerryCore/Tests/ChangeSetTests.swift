@@ -1,4 +1,6 @@
 import BerryDriverKit
+import BerryDriverPostgres
+import BerryDriverMySQL
 import BerryDriverSQLite
 import BerryDriverTestKit
 import Foundation
@@ -125,5 +127,68 @@ struct ChangeSetTests {
         #expect(after == [[.text("an-mới")]], "rollback must undo the first statement")
 
         await manager.close(session.id)
+    }
+
+    /// The grid shows no SQL before Apply, so its statements go through the
+    /// gate as one request instead of skipping the soft confirms. On
+    /// production, with no prompter, the request is refused.
+    @Test func applyUsesAuthorizationNotPreconfirmFlag() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let path = NSTemporaryDirectory() + "berrydb-changeset-gate-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let manager = ConnectionManager()
+        let session = try await manager.open(.sqlite(path: path, name: "Orders"), isProduction: true)
+        for sql in ["CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)", "INSERT INTO t VALUES (1, 'a'), (2, 'b')"] {
+            for try await _ in session.connection.execute(sql) {}
+        }
+        func count() async throws -> [[BerryValue]] {
+            var rows: [[BerryValue]] = []
+            for try await event in session.connection.execute("SELECT count(*) FROM t") {
+                if case .rows(let batch) = event { rows += batch }
+            }
+            return rows
+        }
+
+        var changeSet = ChangeSet(table: TableRef(name: "t"), pkColumns: ["id"])
+        changeSet.stageDelete(pk: ["id": .int(2)])
+        await #expect(throws: DriverError.self) {
+            try await changeSet.apply(on: session)
+        }
+        #expect(try await count() == [[.int(2)]], "an unapproved delete must not run")
+
+        let prompter = RecordingPrompter(.typeExpectedName)
+        let authorization = try #require(await QueryService.authorize(
+            changeSet.statements(dialect: session.dialect), on: session, presenter: prompter
+        ))
+        #expect(try await changeSet.apply(on: session, authorization: authorization) == 1)
+        #expect(try await count() == [[.int(1)]])
+        #expect(prompter.prompts.count == 1)
+        await manager.close(session.id)
+    }
+
+    /// The grid holds the dialect as `any SQLDialect`; MySQL's literal for a
+    /// value with a backslash must still be the one that statement gets.
+    @Test func mysqlUpdateWithBackslashUsesDialectLiteral() {
+        var changeSet = ChangeSet(table: table, pkColumns: ["id"])
+        changeSet.stageUpdate(pk: ["id": .text(#"k\"#)], column: "path", value: .text(#"C:\new"#))
+        #expect(changeSet.statements(dialect: MySQLDriver.dialect) == [
+            "UPDATE `users` SET `path` = _utf8mb4 X'433a5c6e6577' WHERE `id` = _utf8mb4 X'6b5c'"
+        ])
+    }
+
+    /// A PostgreSQL `date` key is matched with a date literal, and a
+    /// `timestamptz` value carries its offset, so neither depends on the
+    /// session's `TimeZone`.
+    @Test func postgresDateUsesDateLiteral() {
+        var changeSet = ChangeSet(table: table, pkColumns: ["day"])
+        let instant = Date(timeIntervalSince1970: 1_700_000_000.123456)
+        changeSet.stageUpdate(
+            pk: ["day": .date(DateComponents(year: 2024, month: 2, day: 29))],
+            column: "seen", value: .timestamp(instant, hasTimezone: true)
+        )
+        #expect(changeSet.statements(dialect: PostgresDriver.dialect) == [
+            #"UPDATE "users" SET "seen" = '2023-11-14 22:13:20.123456+00:00' WHERE "day" = '2024-02-29'"#
+        ])
     }
 }
