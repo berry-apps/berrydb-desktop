@@ -9,10 +9,9 @@ import BerryDriverKit
 /// `'` doubled, and `likePattern` escapes with an `ESCAPE` clause, as SQLite
 /// does. `transactions`, `createUserSQL`, `grantSQL` and `grantOptions` can
 /// be set through `init`, `transactions` being SQLite's plain statements
-/// otherwise;
-/// every other requirement keeps the protocol's default, so a requirement
-/// added to `SQLDialect` is added here once instead of in every suite that
-/// needs a dialect.
+/// otherwise; every other requirement keeps the protocol's default, so a
+/// requirement added to `SQLDialect` is added here once instead of in every
+/// suite that needs a dialect.
 public struct TestSQLDialect: SQLDialect {
     public typealias CreateUser = @Sendable (
         _ username: String, _ password: String, _ host: String?
