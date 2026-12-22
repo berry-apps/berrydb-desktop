@@ -21,6 +21,11 @@ struct BoundedCache<Key: Hashable, Value> {
         }
     }
 
+    mutating func remove(_ key: Key) {
+        guard values.removeValue(forKey: key) != nil else { return }
+        insertionOrder.removeAll { $0 == key }
+    }
+
     mutating func removeAll() {
         values.removeAll()
         insertionOrder.removeAll()

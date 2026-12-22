@@ -531,8 +531,8 @@ struct EditorTabView: View {
                     onSetNull: { row, column in result.editing.stageNull(row: row, column: column) },
                     onDeleteRows: { rows in result.editing.stageDeleteRows(rows) },
                     onPasteRows: {
-                        guard let text = NSPasteboard.general.string(forType: .string) else { return }
-                        result.editing.pasteRows(text)
+                        guard let paste = GridCopy.pasteText() else { return }
+                        result.editing.pasteRows(paste.text, removingFormulaProtection: paste.formulaProtected)
                     },
                     copyFormats: [.csv, .json, .markdown],
                     onCopy: { rows, format in
