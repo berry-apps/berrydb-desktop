@@ -1,7 +1,6 @@
 import BerryDriverKit
 import BerryDriverTestKit
 import Foundation
-import Network
 import PostgresNIO
 import Testing
 
@@ -37,14 +36,6 @@ struct PostgresClientErrorTests {
             #expect(message == "PostgreSQL client error: \(code)")
         }
     }
-}
-
-/// How `DroppingRelay` ends the connections it carries.
-enum RelayDrop: Sendable {
-    /// Each socket ends with FIN, as when the far end closes it.
-    case close
-    /// Each socket ends with RST, as when the far end resets it.
-    case reset
 }
 
 /// Runs against a real PostgreSQL from `BERRYDB_TEST_POSTGRES`; skipped when
@@ -216,88 +207,5 @@ struct PostgresClientErrorLiveTests {
         #expect(message == "PostgreSQL client error: tooManyParameters")
         #expect(debugText(in: message).isEmpty, "\(message)")
         #expect(try await drain(readOnly.executeReadOnly("SELECT 1", timeout: .seconds(30))) == [[.int(1)]])
-    }
-}
-
-/// A TCP relay on the loopback interface to the test server that can drop
-/// every connection it carries at once, as a network failure does: the
-/// client's socket ends with no message from the server first.
-private final class DroppingRelay: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "berrydb.test.dropping-relay")
-    private let listener: NWListener
-    private let target: NWEndpoint
-    /// Touched on `queue` only, after `start()` sets it.
-    private var ready: CheckedContinuation<Void, Error>?
-    /// Touched on `queue` only.
-    private var carried: [NWConnection] = []
-
-    init(host: String, port: Int) throws {
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-        listener = try NWListener(using: parameters)
-        target = .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: UInt16(port))!)
-    }
-
-    /// Starts listening and returns the port the relay listens on.
-    func start() async throws -> Int {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            ready = continuation
-            listener.newConnectionHandler = { [self] client in accept(client) }
-            listener.stateUpdateHandler = { [self] state in
-                switch state {
-                case .ready: resumeReady(throwing: nil)
-                case .failed(let error): resumeReady(throwing: error)
-                default: break
-                }
-            }
-            listener.start(queue: queue)
-        }
-        return Int(listener.port!.rawValue)
-    }
-
-    func drop(_ drop: RelayDrop) {
-        queue.sync {
-            for connection in carried {
-                switch drop {
-                case .close: connection.cancel()
-                case .reset: connection.forceCancel()
-                }
-            }
-            carried.removeAll()
-        }
-    }
-
-    func stop() {
-        drop(.close)
-        listener.cancel()
-    }
-
-    private func resumeReady(throwing error: Error?) {
-        guard let continuation = ready else { return }
-        ready = nil
-        if let error { continuation.resume(throwing: error) } else { continuation.resume() }
-    }
-
-    private func accept(_ client: NWConnection) {
-        let server = NWConnection(to: target, using: .tcp)
-        carried += [client, server]
-        client.start(queue: queue)
-        server.start(queue: queue)
-        relay(from: client, to: server)
-        relay(from: server, to: client)
-    }
-
-    private func relay(from source: NWConnection, to sink: NWConnection) {
-        source.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [self] data, _, isComplete, error in
-            if let data, !data.isEmpty {
-                sink.send(content: data, completion: .contentProcessed { _ in })
-            }
-            guard !isComplete, error == nil else {
-                sink.cancel()
-                source.cancel()
-                return
-            }
-            relay(from: source, to: sink)
-        }
     }
 }
