@@ -3,7 +3,14 @@ import Foundation
 
 /// Export formats. XLSX is a later phase.
 public enum ExportFormat: Sendable {
-    case csv(delimiter: String = ",", header: Bool = true, encoding: String.Encoding = .utf8)
+    /// `formulaProtection` keeps text cells from running as formulas when
+    /// the file is opened in a spreadsheet (see `CSVFormulaProtection`). On
+    /// by default; a file meant for another program can turn it off to get
+    /// every value exactly as stored.
+    case csv(
+        delimiter: String = ",", header: Bool = true, encoding: String.Encoding = .utf8,
+        formulaProtection: Bool = true
+    )
     case jsonArray
     case ndjson
  /// INSERT statements — multi-row VALUES batched at `batchSize`,
@@ -151,8 +158,11 @@ public enum ExportEngine {
 
     private static func makeEncoder(_ format: ExportFormat) -> any RowEncoder {
         switch format {
-        case .csv(let delimiter, let header, let encoding):
-            CSVRowEncoder(delimiter: delimiter, includeHeader: header, encoding: encoding)
+        case .csv(let delimiter, let header, let encoding, let formulaProtection):
+            CSVRowEncoder(
+                delimiter: delimiter, includeHeader: header, encoding: encoding,
+                formulaProtection: formulaProtection
+            )
         case .jsonArray:
             JSONArrayRowEncoder()
         case .ndjson:
@@ -178,12 +188,17 @@ struct CSVRowEncoder: RowEncoder {
     let delimiter: String
     let includeHeader: Bool
     let encoding: String.Encoding
+    let formulaProtection: Bool
     private var columnNames: [String] = []
 
-    init(delimiter: String, includeHeader: Bool, encoding: String.Encoding = .utf8) {
+    init(
+        delimiter: String, includeHeader: Bool, encoding: String.Encoding = .utf8,
+        formulaProtection: Bool = true
+    ) {
         self.delimiter = delimiter
         self.includeHeader = includeHeader
         self.encoding = encoding
+        self.formulaProtection = formulaProtection
     }
 
     /// Encode a chunk WITHOUT a byte-order mark — for UTF-16 the BOM is written
@@ -200,7 +215,7 @@ struct CSVRowEncoder: RowEncoder {
  // UTF-16 LE BOM up front so Excel reads non-ASCII correctly.
         if encoding == .utf16 { out.append(contentsOf: [0xFF, 0xFE]) }
         if includeHeader, !columnNames.isEmpty {
-            out.append(data(columnNames.map(escape).joined(separator: delimiter) + "\n"))
+            out.append(data(columnNames.map { escape($0, isNumber: false) }.joined(separator: delimiter) + "\n"))
         }
         return out.isEmpty ? nil : out
     }
@@ -210,7 +225,7 @@ struct CSVRowEncoder: RowEncoder {
             // NULL exports as an empty unquoted field — distinguishable from
  // the quoted empty string "" (carried into exports).
             guard let text = value.displayString else { return "" }
-            return escape(text)
+            return escape(text, isNumber: value.isNumeric)
         }
         .joined(separator: delimiter)
         return data(line + "\n")
@@ -218,12 +233,29 @@ struct CSVRowEncoder: RowEncoder {
 
     func end() -> Data? { nil }
 
-    private func escape(_ field: String) -> String {
+    /// Numbers are never protected, so a negative number stays a number in
+    /// the spreadsheet.
+    private func escape(_ field: String, isNumber: Bool) -> String {
+        if formulaProtection, !isNumber, CSVFormulaProtection.needsProtection(field) {
+            return "\"" + ("'" + field).replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
         if field.contains(delimiter) || field.contains("\"") || field.contains("\n")
             || field.contains("\r") || field.isEmpty {
             return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
         }
         return field
+    }
+}
+
+private extension BerryValue {
+    /// A decimal is kept verbatim as the driver received it, so it counts as
+    /// a number only when it reads as one.
+    var isNumeric: Bool {
+        switch self {
+        case .int, .double: true
+        case .decimal(let text): SQLNumericLiteral.isValid(text)
+        default: false
+        }
     }
 }
 

@@ -175,6 +175,8 @@
 "Format:" = "Format:";
 "Encoding:" = "Encoding:";
 "Include header row" = "Include header row";
+"Protect when opened in a spreadsheet" = "Protect when opened in a spreadsheet";
+"CSV and TSV: text starting with =, +, - or @ gets a leading apostrophe so a spreadsheet shows it as text instead of running it as a formula." = "CSV and TSV: text starting with =, +, - or @ gets a leading apostrophe so a spreadsheet shows it as text instead of running it as a formula.";
 "CSV (comma)" = "CSV (comma)";
 "TSV (tab)" = "TSV (tab)";
 "JSON array" = "JSON array";
