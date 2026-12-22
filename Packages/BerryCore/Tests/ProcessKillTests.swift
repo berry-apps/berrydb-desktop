@@ -38,6 +38,7 @@ struct ProcessKillTests {
         let main: MonitorScript
         let pool: MetadataConnections
         let monitor: ServerActivityMonitor
+        let ownSessions: OwnServerSessions
     }
 
     private static func fixture(
@@ -60,7 +61,7 @@ struct ProcessKillTests {
         let pool = MetadataConnections(purpose: purpose, ownSessions: ownSessions) { _ in MonitorScriptedDriver.self }
         return Fixture(
             session: session, script: script, main: main, pool: pool,
-            monitor: ServerActivityMonitor(connections: pool, ownSessions: ownSessions)
+            monitor: ServerActivityMonitor(connections: pool, ownSessions: ownSessions), ownSessions: ownSessions
         )
     }
 
@@ -238,6 +239,61 @@ struct ProcessKillTests {
         #expect(Self.kills(await fixture.script.executed).isEmpty)
     }
 
+    /// The catalog and the monitor pool register the connection they open,
+    /// each under its own role, so a list can mark its session.
+    @Test func aSideConnectionRegistersItsSession() async throws {
+        let monitor = await Self.fixture(lists: [])
+        defer { Task { await monitor.pool.closeAll() } }
+        _ = try await monitor.pool.connection(for: monitor.session)
+        #expect(
+            await monitor.ownSessions.roles(sessionID: monitor.session.id, profileID: nil)
+                == [MonitorScriptedConnection.sessionID: .monitor]
+        )
+
+        let catalog = await Self.fixture(lists: [], purpose: .metadata)
+        defer { Task { await catalog.pool.closeAll() } }
+        _ = try await catalog.pool.connection(for: catalog.session)
+        #expect(
+            await catalog.ownSessions.roles(sessionID: catalog.session.id, profileID: nil)
+                == [MonitorScriptedConnection.sessionID: .metadata]
+        )
+    }
+
+    /// A session a registered connection holds is marked when it is listed
+    /// and is never ended, also when the app came to hold it only while the
+    /// confirmation was open.
+    @Test func aSessionTheAppHoldsIsMarkedAndNeverEnded() async throws {
+        let fixture = await Self.fixture(lists: [[Self.row()]])
+        defer { Task { await fixture.pool.closeAll() } }
+        let before = try await fixture.monitor.listing(for: fixture.session)
+        let unmarked = try #require(before.sessions.first)
+        #expect(unmarked.ownRole == nil)
+
+        let held = HeldSession(4242)
+        await fixture.ownSessions.register(held, role: .aiReadOnly, sessionID: fixture.session.id, profileID: nil)
+
+        // Listed before the app held it: the confirmation is shown, and the
+        // read after it finds the session to be the app's own.
+        let asked = RecordingPrompter(.typeExpectedName)
+        await #expect(throws: SessionTerminationError.ownSession) {
+            _ = try await fixture.monitor.terminate(unmarked, listedIn: before, on: fixture.session, presenter: asked)
+        }
+        #expect(asked.prompts.count == 1)
+        #expect(Self.kills(await fixture.script.executed).isEmpty)
+
+        let after = try await fixture.monitor.listing(for: fixture.session)
+        let marked = try #require(after.sessions.first)
+        #expect(marked.ownRole == .aiReadOnly)
+        let unasked = RecordingPrompter(.typeExpectedName)
+        await #expect(throws: SessionTerminationError.ownSession) {
+            _ = try await fixture.monitor.terminate(marked, listedIn: after, on: fixture.session, presenter: unasked)
+        }
+        #expect(unasked.prompts.isEmpty)
+        #expect(Self.kills(await fixture.script.executed).isEmpty)
+        // The registry keeps no connection alive, so this test does.
+        #expect(held.serverSessionID == ServerSessionID(4242))
+    }
+
     /// `pg_terminate_backend` answers false when the pid names no backend.
     @Test func aKillTheServerDidNotCarryOutIsReported() async throws {
         let fixture = await Self.fixture(lists: [[Self.row()]])
@@ -410,8 +466,21 @@ private struct MonitorScriptedDriver: DatabaseDriver {
     }
 }
 
-private actor MonitorScriptedConnection: StatementBoundingConnection {
+/// A connection of the app, as the registry of its sessions knows one: by
+/// the session id its server gave it.
+private final class HeldSession: ServerSessionIdentifying {
+    let serverSessionID: ServerSessionID?
+
+    init(_ number: Int64) { serverSessionID = ServerSessionID(number) }
+}
+
+private actor MonitorScriptedConnection: StatementBoundingConnection, ServerSessionIdentifying {
+    /// The session id every scripted connection reports. No listed row uses
+    /// it, as a server's list leaves out the connection that reads it.
+    static let sessionID = ServerSessionID(9001)
+
     nonisolated let id = UUID()
+    nonisolated var serverSessionID: ServerSessionID? { Self.sessionID }
     private let script: MonitorScript
 
     init(script: MonitorScript) { self.script = script }
