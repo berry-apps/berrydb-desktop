@@ -96,7 +96,7 @@ public enum BackupService {
         let statements = StatementSplitter.split(try String(contentsOf: url, encoding: .utf8))
         let byteCount = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
         guard let authorization = await QueryService.authorizeScript(
-            named: url.lastPathComponent, byteCount: byteCount, on: session
+            named: url.lastPathComponent, byteCount: byteCount, file: url, on: session
         ) else { throw DriverError.cancelled }
         defer { authorization.finish() }
         let total = statements.count

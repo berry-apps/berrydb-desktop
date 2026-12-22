@@ -182,13 +182,29 @@ public struct RestoreDumpSheet: View {
         }
     }
 
-    private func runPGRestore(fileURL: URL, exeURL: URL, session: Session) async throws -> (PGRestoreOutcome, String) {
-        let clean = state.cleanBeforeRestore
-        let skipOwnershipAndPrivileges = state.skipOwnershipAndPrivileges
-        return try await Task.detached {
-            // Off the main actor: exporting the keychain's roots reads every
-            // trusted certificate.
-            let invocation = try session.cliInvocation(
+    /// Restores the archive at `fileURL` into `session` with the pg_restore
+    /// at `exeURL`, once the gate for client tools approves the run, and
+    /// returns how it ended with what it printed. `clean` and
+    /// `skipOwnershipAndPrivileges` are the sheet's toggles as they stood
+    /// when the restore was started: the approval shows the flags they
+    /// become, and pg_restore gets the same ones.
+    nonisolated static func runPGRestore(
+        fileURL: URL,
+        exeURL: URL,
+        session: Session,
+        clean: Bool,
+        skipOwnershipAndPrivileges: Bool,
+        presenter: (any WritePrompter)? = QueryService.writePrompter,
+        launcher: (any ExternalToolLauncher)? = nil
+    ) async throws -> (PGRestoreOutcome, String) {
+        let plan = ExternalToolPlan(
+            executable: .pg_restore, executableURL: exeURL, fileURL: fileURL,
+            clean: clean, skipOwnershipAndPrivileges: skipOwnershipAndPrivileges
+        )
+        let output = try await ImportSQLSheet.runApprovedClient(
+            plan, on: session, presenter: presenter, launcher: launcher
+        ) { _ in
+            try session.cliInvocation(
                 for: .pg_restore,
                 fileURL: fileURL,
                 mysqlClient: nil,
@@ -196,38 +212,21 @@ public struct RestoreDumpSheet: View {
                 clean: clean,
                 skipOwnershipAndPrivileges: skipOwnershipAndPrivileges
             )
-            defer { invocation.removeTemporaryFiles() }
-            let process = Process()
-            process.executableURL = exeURL
-            process.arguments = invocation.arguments
-            process.environment = invocation.environment
-            process.standardOutput = FileHandle.nullDevice
-            process.standardInput = FileHandle.nullDevice
-
-            let errorPipe = Pipe()
-            process.standardError = errorPipe
-
-            // Concurrently drain stderr to prevent pipe buffer deadlock (>64KB output)
-            let errorReadTask = Task.detached {
-                errorPipe.fileHandleForReading.readDataToEndOfFile()
-            }
-
-            try process.run()
-            process.waitUntilExit()
-
-            let errorData = await errorReadTask.value
-            let errorText = String(decoding: errorData, as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let outcome = PGRestoreOutcome(exitStatus: process.terminationStatus, stderr: errorText)
-            let log = errorText.isEmpty && outcome == .failed
-                ? "pg_restore exited with status code \(process.terminationStatus)"
-                : errorText
-            return (outcome, log)
-        }.value
+        }
+        let errorText = String(decoding: output.standardError, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let outcome = PGRestoreOutcome(exitStatus: output.terminationStatus, stderr: errorText)
+        let log = errorText.isEmpty && outcome == .failed
+            ? "pg_restore exited with status code \(output.terminationStatus)"
+            : errorText
+        return (outcome, log)
     }
 
     private func startRestore() {
         guard let url = fileURL else { return }
+        // Read once: the toggles stay on screen while the approval is asked.
+        let clean = state.cleanBeforeRestore
+        let skipOwnershipAndPrivileges = state.skipOwnershipAndPrivileges
         isRestoring = true
         finishedWithWarnings = false
         restoreLog = nil
@@ -261,9 +260,10 @@ public struct RestoreDumpSheet: View {
                             )
                         }
                         if let exeURL = SQLCLIImporter.findExecutable(.pg_restore) {
-                            let (outcome, log) = try await ImportSQLSheet.runApprovedClient(reading: url, on: session) {
-                                try await runPGRestore(fileURL: url, exeURL: exeURL, session: session)
-                            }
+                            let (outcome, log) = try await Self.runPGRestore(
+                                fileURL: url, exeURL: exeURL, session: session,
+                                clean: clean, skipOwnershipAndPrivileges: skipOwnershipAndPrivileges
+                            )
                             let shownLog = log.isEmpty ? nil : RestoreLog.truncated(log, maxLines: Self.maxLogLines)
                             await MainActor.run {
                                 restoreLog = shownLog
@@ -295,7 +295,7 @@ public struct RestoreDumpSheet: View {
                     } else {
                         let byteCount = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
                         guard let authorization = await QueryService.authorizeScript(
-                            named: url.lastPathComponent, byteCount: byteCount, on: session
+                            named: url.lastPathComponent, byteCount: byteCount, file: url, on: session
                         ) else { throw DriverError.cancelled }
                         defer { authorization.finish() }
                         var count = 0
