@@ -4385,7 +4385,9 @@ public final class WorkspaceViewModel {
     /// `object`.
     func canDrop(_ object: SchemaObject) -> Bool {
         guard let session else { return false }
-        return DropPlan(dropping: [object], dialect: session.dialect).unavailable.isEmpty
+        return session.dialect.dropObjectSQL(
+            kind: object.kind, ref: TableRef(database: object.database, name: object.name)
+        ) != nil
     }
 
     /// Drops `objects` with the session's dialect after one approval for all
