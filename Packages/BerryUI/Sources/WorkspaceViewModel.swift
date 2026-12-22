@@ -2488,9 +2488,10 @@ public final class WorkspaceViewModel {
     /// open then.
     @ObservationIgnored private var schemaAwaitsCommit = false
 
-    /// The controller of `session`'s transaction. Its rollback also undoes
-    /// edits that open grids show as applied, so those read their table
-    /// again, and schema changes the sidebar already shows.
+    /// The controller of `session`'s transaction. A rollback, also one the
+    /// server made on its own, undoes edits that open grids show as applied,
+    /// so those read their table again, and schema changes the sidebar
+    /// already shows.
     private func transactionController(for session: Session) -> TransactionController {
         let controller = TransactionController(session: session)
         controller.onRollback = { [weak self] in

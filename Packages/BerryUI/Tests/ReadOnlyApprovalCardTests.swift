@@ -9,7 +9,8 @@ import Testing
 @testable import BerryUI
 
 /// The line an approval card shows when its statement would have run
-/// without it but the read-only connection could not take it.
+/// without it but the read-only connection could not take it, or when
+/// approving it only gets the statement's plan.
 ///
 /// Serialized: one test registers the SQLite driver in the process-wide
 /// registry, like the other suites that open an in-process database.
@@ -163,5 +164,48 @@ struct ReadOnlyApprovalCardTests {
         #expect(controller.pendingApproval?.offersRunAllSafe == false)
         controller.resolveApproval(false)
         #expect(await carded.value == false)
+    }
+
+    // MARK: A card that only gets a plan
+
+    @Test func aPlanOnlyCardSaysSoAndWarnsOfNothing() {
+        let write = DangerLevel.confirm(.writeOnProduction)
+        let plan = Card(sql: "UPDATE t SET a = 1 WHERE id = 1", danger: write, planOnly: true)
+        let run = Card(sql: "UPDATE t SET a = 1 WHERE id = 1", danger: write)
+
+        #expect(plan.title() == L("The assistant wants the query plan of this SQL"))
+        #expect(plan.planOnlyMessage() == L("Only gets the plan. The statement is not run."))
+        #expect(plan.warnedLevel == .safe)
+        #expect(!plan.isDangerous)
+        #expect(!plan.offersRunAllSafe)
+        #expect(run.title() == L("The assistant wants to run this SQL"))
+        #expect(run.planOnlyMessage() == nil)
+        #expect(run.warnedLevel == write)
+        #expect(run.isDangerous)
+    }
+
+    @Test func thePlanOnlyLinesAreTranslated() throws {
+        let vietnamese = try localization("vi")
+        let card = Card(sql: "SELECT 1", danger: .safe, planOnly: true)
+
+        #expect(card.title(in: vietnamese) == "Trợ lý muốn lấy kế hoạch truy vấn của câu SQL này")
+        #expect(card.planOnlyMessage(in: vietnamese) == "Chỉ lấy kế hoạch, không chạy câu lệnh.")
+        for key in ["The assistant wants the query plan of this SQL", "Only gets the plan. The statement is not run."] {
+            #expect(localized(key, in: "en") == key)
+        }
+    }
+
+    @Test func thePanelShowsAPlanOnlyCard() async throws {
+        let controller = try makeController()
+        let gate = ApprovalGateAdapter(controller: controller)
+        let pending = Task { @MainActor in
+            await gate.approvePlanOnly(sql: "SELECT 1", danger: .safe, timeoutSeconds: 120)
+        }
+        await waitForCard(on: controller)
+
+        #expect(controller.pendingApproval?.planOnly == true)
+        #expect(controller.pendingApproval?.offersRunAllSafe == false)
+        controller.resolveApproval(true)
+        #expect(await pending.value)
     }
 }

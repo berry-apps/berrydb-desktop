@@ -71,12 +71,16 @@ enum MCPAccessIntegrity {
     /// `username` and `database` (for DynamoDB these carry the endpoint
     /// override, the access key ID and the region); `tlsMode` and the three
     /// TLS certificate/key paths; `mongoAdditionalHosts` and
-    /// `mongoReplicaSet`; `elasticsearchAPIKeyEnabled`, which picks the
+    /// `mongoReplicaSet`; `mongoAuthMechanism`, since a weaker mechanism
+    /// makes the password easier to attack, and `mongoAppName`, which is
+    /// sent to the server; `elasticsearchAPIKeyEnabled`, which picks the
     /// secret sent; and `sshEnabled`, `sshHost`, `sshPort`, `sshUsername`
     /// and `sshKeyPath` (key versus password authentication); and each of
     /// `sshJumpHosts` but its bookmark, in order, since the tunnel signs in
     /// to every one of them. A profile without jump hosts leaves the field
     /// out, so its bytes are those of rows sealed before jump hosts existed.
+    /// The two MongoDB sign-in fields are left out while nil for the same
+    /// reason: `JSONEncoder` writes no key for a nil optional.
     ///
     /// A profile-access tag covers this fingerprint as it was when the app
     /// sealed the row, and verification recomputes it from the profile row
@@ -101,6 +105,8 @@ enum MCPAccessIntegrity {
         let tlsClientKeyPath: String?
         let mongoAdditionalHosts: String?
         let mongoReplicaSet: String?
+        let mongoAuthMechanism: String?
+        let mongoAppName: String?
         let elasticsearchAPIKeyEnabled: Bool
         let sshEnabled: Bool
         let sshHost: String?
@@ -129,6 +135,8 @@ enum MCPAccessIntegrity {
             tlsClientKeyPath = profile.tlsClientKeyPath
             mongoAdditionalHosts = profile.mongoAdditionalHosts
             mongoReplicaSet = profile.mongoReplicaSet
+            mongoAuthMechanism = profile.mongoAuthMechanism
+            mongoAppName = profile.mongoAppName
             elasticsearchAPIKeyEnabled = profile.elasticsearchAPIKeyEnabled
             sshEnabled = profile.sshEnabled
             sshHost = profile.sshHost

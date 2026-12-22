@@ -19,7 +19,9 @@ import Foundation
 /// Server), `QueryService` records that after a failed run too, and it wins
 /// over the keywords for the open transaction. On PostgreSQL and MySQL a
 /// failed text changes nothing here, so a transaction that a script opened
-/// before it failed is missed until a `TransactionScope` finds it open.
+/// before it failed is missed until a `TransactionScope` finds it open. The
+/// one exception is a COMMIT that PostgreSQL answered with a rollback, which
+/// ends the transaction (`recordRolledBackCommit(_:sessionID:)`).
 public final class SessionStateTracker: @unchecked Sendable {
     public struct State: Sendable, Equatable {
         /// Lasts until the session closes.
@@ -71,6 +73,18 @@ public final class SessionStateTracker: @unchecked Sendable {
         case scope
     }
 
+    /// What an observer of a session is told.
+    enum Change: Sendable {
+        /// Whether the session holds a transaction, who opened it, or whether
+        /// a scope runs inside it.
+        case transaction
+        /// The server undid the user's transaction although no ROLLBACK asked
+        /// for it, so what was applied in it is no longer there. It can come
+        /// more than once for one transaction, and for one that no
+        /// statement's keywords had shown to be open.
+        case undone
+    }
+
     /// Keeps a handler registered with `observe(sessionID:_:)` for as long as
     /// it is held.
     final class Observation: Sendable {
@@ -95,7 +109,7 @@ public final class SessionStateTracker: @unchecked Sendable {
     private var joined: Set<UUID> = []
     /// How many savepoints `TransactionScope` has named on each session.
     private var savepointCounts: [UUID: Int] = [:]
-    private var observers: [UUID: [UUID: @Sendable () -> Void]] = [:]
+    private var observers: [UUID: [UUID: @Sendable (Change) -> Void]] = [:]
 
     public init() {}
 
@@ -173,9 +187,29 @@ public final class SessionStateTracker: @unchecked Sendable {
     /// open, without a keyword saying so. `.none` clears only the open
     /// transaction; autocommit stays off if it was, since the server opens
     /// the next transaction as soon as one ends. `.unknown` changes nothing.
-    public func recordServerTransactionState(_ serverState: ServerTransactionState, sessionID: UUID) {
+    ///
+    /// `afterFailure` says that the statement before it failed. A transaction
+    /// of the user's that is gone then is announced as undone. A T-SQL batch
+    /// that commits before it fails is announced too, and what shows the
+    /// changes then only reads them once more.
+    public func recordServerTransactionState(
+        _ serverState: ServerTransactionState, sessionID: UUID, afterFailure: Bool = false
+    ) {
         guard serverState != .unknown else { return }
+        let origin = openTransactionOrigin(for: sessionID)
         update(sessionID) { apply(serverState, sessionID: sessionID) }
+        if afterFailure, serverState == .none, let origin, origin != .scope { announceUndone(sessionID: sessionID) }
+    }
+
+    /// Records that the server answered `sql`, which asked to commit, with a
+    /// rollback (`DriverError.commitRolledBack`). The transaction is over,
+    /// and AND CHAIN has opened the next one all the same (checked on a
+    /// server by `PostgresTransactionScopeTests`).
+    func recordRolledBackCommit(_ sql: String, sessionID: UUID) {
+        let isScopes = openTransactionOrigin(for: sessionID) == .scope
+        let opensNext = Self.opensNextTransaction(Self.words(in: sql, limit: 6))
+        update(sessionID) { apply(opensNext ? .open : .none, sessionID: sessionID) }
+        if !isScopes { announceUndone(sessionID: sessionID) }
     }
 
     /// Called with the lock held.
@@ -253,10 +287,9 @@ public final class SessionStateTracker: @unchecked Sendable {
         return number
     }
 
-    /// Calls `handler` after each change of whether the session holds a
-    /// transaction, of who opened it and of whether a scope runs inside it,
-    /// on the thread that recorded it.
-    func observe(sessionID: UUID, _ handler: @escaping @Sendable () -> Void) -> Observation {
+    /// Calls `handler` after each `Change` of the session, on the thread that
+    /// recorded it.
+    func observe(sessionID: UUID, _ handler: @escaping @Sendable (Change) -> Void) -> Observation {
         let id = UUID()
         lock.withLock { observers[sessionID, default: [:]][id] = handler }
         return Observation { [weak self] in self?.removeObserver(id, sessionID: sessionID) }
@@ -267,6 +300,12 @@ public final class SessionStateTracker: @unchecked Sendable {
             observers[sessionID]?[id] = nil
             if observers[sessionID]?.isEmpty == true { observers[sessionID] = nil }
         }
+    }
+
+    /// Tells the observers that the user's transaction was undone.
+    func announceUndone(sessionID: UUID) {
+        let handlers = lock.withLock { Array((observers[sessionID] ?? [:]).values) }
+        for handler in handlers { handler(.undone) }
     }
 
     /// Called with the lock held.
@@ -285,7 +324,7 @@ public final class SessionStateTracker: @unchecked Sendable {
         let isSame = before == currentOrigin(sessionID) && wasJoined == joined.contains(sessionID)
         let handlers = isSame ? [] : Array((observers[sessionID] ?? [:]).values)
         lock.unlock()
-        for handler in handlers { handler() }
+        for handler in handlers { handler(.transaction) }
     }
 
     /// Whether anything was recorded for the session since it was last
@@ -315,15 +354,8 @@ public final class SessionStateTracker: @unchecked Sendable {
         case "START":
             return rest.first == "TRANSACTION" ? .beginsTransaction : nil
         case "COMMIT", "ROLLBACK", "END", "ABORT":
-            // ROLLBACK TO ends a savepoint, not the transaction; AND CHAIN
-            // starts the next transaction at once, while AND NO CHAIN (the
-            // default) does not.
-            if rest.contains("TO") { return nil }
-            if let chain = rest.firstIndex(of: "CHAIN"),
-               chain == rest.startIndex || rest[rest.index(before: chain)] != "NO" {
-                return nil
-            }
-            return .endsTransaction
+            // ROLLBACK TO ends a savepoint, not the transaction.
+            return rest.contains("TO") || opensNextTransaction(lead) ? nil : .endsTransaction
         case "CREATE":
             let kind = rest.first { !["OR", "REPLACE", "GLOBAL", "LOCAL"].contains($0) }
             return kind == "TEMP" || kind == "TEMPORARY" ? .sessionLocal : nil
@@ -347,6 +379,13 @@ public final class SessionStateTracker: @unchecked Sendable {
         default:
             return nil
         }
+    }
+
+    /// Whether a statement that ends a transaction starts the next one at
+    /// once: AND CHAIN does, while AND NO CHAIN (the default) does not.
+    private static func opensNextTransaction(_ words: [String]) -> Bool {
+        guard let chain = words.firstIndex(of: "CHAIN") else { return false }
+        return chain == words.startIndex || words[words.index(before: chain)] != "NO"
     }
 
     /// MySQL's `SET autocommit`. Turned off, it keeps a transaction open from

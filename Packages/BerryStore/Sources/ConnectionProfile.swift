@@ -44,6 +44,12 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     /// Mongo `replicaSet=<name>` — verified against the connected primary's
     /// own `hello` `setName` at connect time.
     public var mongoReplicaSet: String?
+    /// The mechanism to sign in to MongoDB with, by its
+    /// `MongoAuthMechanism` name. Nil negotiates one with the server.
+    public var mongoAuthMechanism: String?
+    /// The application name sent to MongoDB, `appName` in a connection
+    /// string.
+    public var mongoAppName: String?
 
  /// Elasticsearch auth mode: `true` = API key
     /// (Keychain `.elasticsearchAPIKey`), `false` = Basic (`username`/the
@@ -89,6 +95,8 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
         tlsClientKeyPath: String? = nil,
         mongoAdditionalHosts: String? = nil,
         mongoReplicaSet: String? = nil,
+        mongoAuthMechanism: String? = nil,
+        mongoAppName: String? = nil,
         elasticsearchAPIKeyEnabled: Bool = false,
         sshEnabled: Bool = false,
         sshHost: String? = nil,
@@ -116,6 +124,8 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
         self.tlsClientKeyPath = tlsClientKeyPath
         self.mongoAdditionalHosts = mongoAdditionalHosts
         self.mongoReplicaSet = mongoReplicaSet
+        self.mongoAuthMechanism = mongoAuthMechanism
+        self.mongoAppName = mongoAppName
         self.elasticsearchAPIKeyEnabled = elasticsearchAPIKeyEnabled
         self.sshEnabled = sshEnabled
         self.sshHost = sshHost
@@ -189,6 +199,8 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
             awsRegion: isDynamoDB ? database : nil,
             additionalHosts: driver == .mongodb ? parsedAdditionalHosts : nil,
             mongoReplicaSet: driver == .mongodb ? mongoReplicaSet : nil,
+            mongoAuthMechanism: driver == .mongodb ? mongoAuthMechanism : nil,
+            mongoAppName: driver == .mongodb ? mongoAppName : nil,
             elasticsearchAPIKey: (driver == .elasticsearch && elasticsearchAPIKeyEnabled) ? elasticsearchAPIKey : nil
         )
     }
