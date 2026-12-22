@@ -1,6 +1,7 @@
 import BerryDriverKit
 import BerryDriverTestKit
 import Foundation
+import NIOPosix
 import Testing
 
 @testable import BerryTunnel
@@ -65,14 +66,35 @@ struct TunnelProbeTests {
 /// local socket, after keepalives have gone out and been answered.
 @Suite("SSH tunnel to the bastion itself", .enabled(if: TestServer.ssh != nil), .timeLimit(.minutes(1)))
 struct TunnelToTheBastionTests {
+    /// The SSH connection runs on an event loop group of its own. A loop of
+    /// the shared singleton group runs every task that is due before it
+    /// reads its sockets again (`SelectableEventLoop.runOneLoopTick` in
+    /// SwiftNIO 2), so tasks that other tests keep queueing there can run
+    /// the keepalive's checks while OpenSSH's replies wait unread. With 20 ms
+    /// tasks queued one after another on every shared loop for 2.5 s, the
+    /// engine closed this connection after two unanswered keepalives in 3 of
+    /// 3 runs; one 2.5 s task on every loop left it up in 3 of 3.
     @Test func greetingArrivesThroughThePortAndTheSocketAfterKeepalives() async throws {
         let server = TestServer.ssh!
         let config = SSHConfig(host: server.host, port: server.port, username: server.username, password: server.password)
         var hop = try await SSHTunnel.hop(for: config, knownHosts: makeIsolatedKnownHosts())
         hop.keepAlive = SSHKeepAlive(interval: .milliseconds(200), maxMissed: 2)
-        let tunnel = try await SSHTunnel.open(
-            hop: hop, targetHost: "127.0.0.1", targetPort: 2222, engine: NIOSSHEngine())
-        defer { Task { await tunnel.close() } }
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let tunnel: SSHTunnel
+        do {
+            tunnel = try await SSHTunnel.open(
+                hop: hop, targetHost: "127.0.0.1", targetPort: 2222, engine: NIOSSHEngine(eventLoopGroup: group))
+        } catch {
+            try? await group.shutdownGracefully()
+            throw error
+        }
+        // The group shuts down only after the tunnel has closed its channels.
+        defer {
+            Task {
+                await tunnel.close()
+                try? await group.shutdownGracefully()
+            }
+        }
 
         // Five intervals with nothing else on the connection: OpenSSH must
         // answer the probes, or the engine closes after two misses.
