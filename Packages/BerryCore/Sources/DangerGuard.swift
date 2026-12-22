@@ -41,6 +41,9 @@ public enum DangerReason: Equatable, Sendable {
     case batchOnProduction(count: Int)
     /// A script file run on production, approved as a whole.
     case scriptOnProduction(name: String)
+    /// The rows of a data file inserted into one table on production,
+    /// approved as a whole.
+    case importOnProduction(table: String)
 }
 
 extension DangerReason {

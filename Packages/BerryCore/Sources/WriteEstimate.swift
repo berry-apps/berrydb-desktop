@@ -3,17 +3,43 @@ import Foundation
 
 /// What a script or an archive is expected to do to a database, counted
 /// before it runs. It is shown in the confirmation and can only raise what
-/// is asked: a missing, partial or empty estimate lowers nothing.
+/// is asked: a missing, partial or empty estimate lowers nothing. The one
+/// exception is `rowImport`, which counts statements the app writes itself.
 public enum WriteEstimate: Equatable, Sendable {
     case script(ScriptEstimate)
     case archive(ArchiveEstimate)
+    /// Rows of a data file, such as a CSV, inserted into one table.
+    case rowImport(RowImportEstimate)
 
     /// Whether what was counted removes objects or rows.
     public var isDestructive: Bool {
         switch self {
         case .script(let script): script.isDestructive
         case .archive(let archive): archive.dropsObjectsFirst
+        case .rowImport: false
         }
+    }
+}
+
+/// What an import of rows adds, and to what.
+public struct RowImportEstimate: Equatable, Sendable {
+    public enum TableContents: Equatable, Sendable {
+        case empty
+        case holdsRows
+        /// The table could not be read, for example by an account that may
+        /// only insert. Asked about as if it held rows.
+        case unknown
+    }
+
+    /// The target table as the dialog names it, not quoted for SQL.
+    public let table: String
+    public let rowCount: Int
+    public let tableContents: TableContents
+
+    public init(table: String, rowCount: Int, tableContents: TableContents) {
+        self.table = table
+        self.rowCount = rowCount
+        self.tableContents = tableContents
     }
 }
 

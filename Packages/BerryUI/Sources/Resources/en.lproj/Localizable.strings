@@ -1181,6 +1181,11 @@
 "Archive: %lld table(s), %lld with data, %lld index(es)" = "Archive: %lld table(s), %lld with data, %lld index(es)";
 "--clean will DROP %lld table(s) and the other archived objects before restoring them." = "--clean will DROP %lld table(s) and the other archived objects before restoring them.";
 "No estimate: the archive could not be listed." = "No estimate: the archive could not be listed.";
+"Import rows on a PRODUCTION connection?" = "Import rows on a PRODUCTION connection?";
+"%lld row(s) into table “%@”" = "%lld row(s) into table “%@”";
+"The table is empty." = "The table is empty.";
+"The table already holds rows." = "The table already holds rows.";
+"The table could not be read, so it may already hold rows." = "The table could not be read, so it may already hold rows.";
 "…and %lld more" = "…and %lld more";
 "Show All %lld Statements" = "Show All %lld Statements";
 "Connection “%@”, database “%@”" = "Connection “%@”, database “%@”";
@@ -1201,6 +1206,7 @@
 "Not recognized as a read on a production database" = "Not recognized as a read on a production database";
 "Contains %lld statements for a production database" = "Contains %lld statements for a production database";
 "Runs %@ on a production database" = "Runs %@ on a production database";
+"Imports rows into %@ on a production database" = "Imports rows into %@ on a production database";
 "Diagram took too long to render" = "Diagram took too long to render";
 "The diagram renderer is missing from this copy of the app" = "The diagram renderer is missing from this copy of the app";
 "The diagram renderer stopped: %@" = "The diagram renderer stopped: %@";

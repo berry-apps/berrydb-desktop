@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 struct ImportCSVSheet: View {
     let tables: [SchemaObject]
     let loadColumns: (SchemaObject) async -> [String]
-    let onImport: (_ records: [CSVParser.Record], _ table: SchemaObject,
+    let onImport: (_ records: [CSVParser.Record], _ file: URL, _ table: SchemaObject,
                    _ mapping: [CSVImporter.ColumnMapping], _ batchSize: Int) async -> String
 
  /// Close this tool tab.
@@ -19,6 +19,10 @@ struct ImportCSVSheet: View {
 
     @State private var fileURL: URL?
     @State private var records: [CSVParser.Record] = []
+    /// The file `records` came from. A file just picked is still being read
+    /// while `fileURL` already names it, and the confirmation must name the
+    /// one whose rows it approves.
+    @State private var recordsFile: URL?
     @State private var delimiter: DelimiterOption = .comma
     @State private var hasHeader = true
     @State private var batchSize = 100
@@ -249,6 +253,7 @@ struct ImportCSVSheet: View {
     private func reparse() {
         guard let fileURL else {
             records = []
+            recordsFile = nil
             return
         }
         // Read + parse off the main actor — a large CSV would otherwise block the
@@ -261,6 +266,7 @@ struct ImportCSVSheet: View {
                 return CSVParser.parse(text, delimiter: delim)
             }.value
             records = parsed
+            recordsFile = fileURL
             rebuildMappings()
         }
     }
@@ -295,14 +301,14 @@ struct ImportCSVSheet: View {
     }
 
     private func runImport() {
-        guard let selectedTable, !isRunning else { return }
+        guard let selectedTable, let recordsFile, !isRunning else { return }
         let mapping = mappings.compactMap { row -> CSVImporter.ColumnMapping? in
             guard let index = row.sourceIndex else { return nil }
             return CSVImporter.ColumnMapping(csvIndex: index, tableColumn: row.tableColumn)
         }
         isRunning = true
         Task {
-            result = await onImport(dataRecords, selectedTable, mapping, batchSize)
+            result = await onImport(dataRecords, recordsFile, selectedTable, mapping, batchSize)
             isRunning = false
         }
     }
