@@ -29,6 +29,9 @@ public enum DriverError: Error, Sendable {
     case cancelled
     case notConnected
     case unsupported(String)
+    /// The statement holds the mask history shows in place of a password, so
+    /// it was not sent.
+    case passwordMasked
     /// The SSH bastion presented a host key different from the one trusted on
  /// first use — a possible man-in-the-middle. The
     /// connection is refused; the UI offers to trust the new key explicitly.
@@ -46,6 +49,12 @@ public enum DriverError: Error, Sendable {
     /// server enforces, so the statement did not run. The payload is the
     /// server's or the driver's own reason.
     case readOnlyUnavailable(String)
+    /// The server answered a statement that asks to commit by rolling the
+    /// transaction back, so nothing of it was saved and it is over.
+    /// PostgreSQL does that without an error of its own once a statement of
+    /// the transaction has failed
+    /// (https://www.postgresql.org/docs/current/sql-commit.html).
+    case commitRolledBack
 }
 
 extension DriverError {
@@ -88,6 +97,11 @@ extension DriverError: LocalizedError {
             return String(localized: "Not connected", bundle: driverKitModuleBundle)
         case .unsupported(let detail):
             return String(localized: "Unsupported: \(detail)", bundle: driverKitModuleBundle)
+        case .passwordMasked:
+            return String(
+                localized: "The password in this statement was hidden when it was saved. Type the password, then run the statement again.",
+                bundle: driverKitModuleBundle
+            )
         case .sshHostKeyChanged(let host, let port, _, _):
             return String(
                 localized: "The SSH host key for \(host):\(port) has changed. This could be a man-in-the-middle attack. The connection was refused.",
@@ -106,6 +120,12 @@ extension DriverError: LocalizedError {
             )
         case .readOnlyUnavailable(let detail):
             return String(localized: "Read-only mode unavailable: \(detail)", bundle: driverKitModuleBundle)
+        case .commitRolledBack:
+            // The result comes first: the editor's toolbar shows one line.
+            return String(
+                localized: "Nothing was saved. A statement in this transaction had failed, so the server rolled the transaction back instead of committing it.",
+                bundle: driverKitModuleBundle
+            )
         }
     }
 }

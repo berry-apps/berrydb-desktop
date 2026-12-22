@@ -28,6 +28,13 @@ struct SQLStatementClassifier {
         let depth: Int
         /// The uppercased text of a word, nil for every other kind.
         let word: String?
+
+        init(_ token: SQLToken, in source: String) {
+            kind = token.kind
+            range = token.range
+            depth = token.depth
+            word = token.kind == .word ? token.text(in: source).uppercased() : nil
+        }
     }
 
     mutating func classifyText() -> [ClassifiedOperation] {
@@ -38,8 +45,8 @@ struct SQLStatementClassifier {
                 operations += classifyStatement(piece)
             }
         }
-        if isAmbiguous(lexed) {
-            let shown = Self.maskedAmbiguous(source, lexed: lexed)
+        if Self.isAmbiguous(lexed, driver: driver, steps: &steps) {
+            let shown = SQLSecretRedactor.redact(source, driver: driver)
             if shown != source {
                 // The statements were masked where this lexer saw literals,
                 // which need not be where the server sees them.
@@ -70,8 +77,7 @@ struct SQLStatementClassifier {
             }
             if case .executableComment = token.kind { continue }
             if token.kind == .punctuation(";"), token.depth == 0 { continue }
-            let word: String? = token.kind == .word ? token.text(in: source).uppercased() : nil
-            current.append(Token(kind: token.kind, range: token.range, depth: token.depth, word: word))
+            current.append(Token(token, in: source))
         }
         if !current.isEmpty { pieces.append(current) }
         return pieces
@@ -90,7 +96,7 @@ struct SQLStatementClassifier {
     /// statement unwrapped from `EXPLAIN ANALYZE` is shown whole.
     mutating func classifyStatement(_ tokens: [Token], display: String? = nil) -> [ClassifiedOperation] {
         guard !tokens.isEmpty else { return [] }
-        let shown = display ?? Self.masked(source, tokens: tokens)
+        let shown = display ?? SQLSecretRedactor.redact(source, tokens: tokens)
         func operation(_ effect: WriteEffect, _ typedName: String? = nil) -> ClassifiedOperation {
             ClassifiedOperation(effect: effect, display: shown, typedName: typedName)
         }
@@ -420,7 +426,7 @@ struct SQLStatementClassifier {
                     operations += body.classifyStatement(Array(piece[start...]))
                 } else {
                     operations += body.extras(piece, from: 0, readLike: false) { effect, name in
-                        ClassifiedOperation(effect: effect, display: Self.masked(bodyText, tokens: piece), typedName: name)
+                        ClassifiedOperation(effect: effect, display: SQLSecretRedactor.redact(bodyText, tokens: piece), typedName: name)
                     }
                 }
             }
@@ -555,7 +561,8 @@ struct SQLStatementClassifier {
     /// and PostgreSQL reads as one unless standard_conforming_strings is on
     /// (https://www.postgresql.org/docs/current/runtime-config-compatible.html#GUC-STANDARD-CONFORMING-STRINGS).
     /// With no engine known every hazard is ambiguous.
-    private mutating func isAmbiguous(_ lexed: SQLLexResult) -> Bool {
+    /// `steps` grows by the tokens visited.
+    static func isAmbiguous(_ lexed: SQLLexResult, driver: DriverID?, steps: inout Int) -> Bool {
         guard let driver else { return !lexed.hazards.isEmpty }
         if !lexed.hazards.isDisjoint(with: [.controlCharacter, .unterminated, .nonWordCharacter]) { return true }
         // SQL Server, SQLite and libSQL never escape with a backslash in a
@@ -566,10 +573,10 @@ struct SQLStatementClassifier {
         for statement in lexed.statements {
             for token in statement.tokens where token.kind == .string {
                 steps += 1
-                let text = token.text(in: source)
+                let text = token.text(in: lexed.text)
                 // An `E'...'` string escapes on every PostgreSQL server.
                 if driver == .postgres, text.first == "E" || text.first == "e" { continue }
-                if Self.backslashPrecedesQuote(text) { return true }
+                if backslashPrecedesQuote(text) { return true }
             }
         }
         return false
@@ -592,53 +599,7 @@ struct SQLStatementClassifier {
         return false
     }
 
-    // MARK: Display
-
-    /// The statement as shown in a prompt, with a literal that follows
-    /// PASSWORD or IDENTIFIED ... BY replaced, so a confirmation never
-    /// shows a new password.
-    static func masked(_ source: String, tokens: [Token]) -> String {
-        guard let first = tokens.first, let last = tokens.last else { return source }
-        let words = Set(tokens.compactMap(\.word))
-        guard words.contains("PASSWORD") || words.contains("IDENTIFIED") else {
-            return String(source.unicodeScalars[first.range.lowerBound..<last.range.upperBound])
-        }
-        var text = ""
-        var cursor = first.range.lowerBound
-        for (index, token) in tokens.enumerated() where index > 0 && Self.isLiteral(token.kind) {
-            let previous = tokens[index - 1]
-            // MySQL's `REPLACE 'current'` names the password being replaced
-            // (https://dev.mysql.com/doc/refman/8.4/en/alter-user.html).
-            let secret = previous.word == "PASSWORD"
-                || previous.word == "BY" && words.contains("IDENTIFIED")
-                || previous.word == "REPLACE"
-                || (previous.kind == .punctuation("=") || previous.kind == .punctuation("(")) && words.contains("PASSWORD")
-            guard secret else { continue }
-            text += String(source.unicodeScalars[cursor..<token.range.lowerBound]) + "'********'"
-            cursor = token.range.upperBound
-        }
-        text += String(source.unicodeScalars[cursor..<last.range.upperBound])
-        return text
-    }
-
-    private static func isLiteral(_ kind: SQLToken.Kind) -> Bool {
-        if case .dollarBody = kind { return true }
-        return kind == .string
-    }
-
-    /// The whole text of an ambiguous request, shown as one operation. The
-    /// lexer's literals may not be where the server sees them, so nothing
-    /// after the first PASSWORD or IDENTIFIED is shown.
-    private static func maskedAmbiguous(_ source: String, lexed: SQLLexResult) -> String {
-        for statement in lexed.statements {
-            for token in statement.tokens where token.kind == .word {
-                let word = String(source.unicodeScalars[token.range]).uppercased()
-                guard word == "PASSWORD" || word == "IDENTIFIED" else { continue }
-                return String(source.unicodeScalars[source.startIndex..<token.range.upperBound]) + " ********"
-            }
-        }
-        return source
-    }
+    // MARK: Names
 
     /// A quoted name or literal without its quotes: `"a""b"` → `a"b`,
     /// `[a]]b]` → `a]b`, `N'x'` → `x`.

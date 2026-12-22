@@ -60,6 +60,7 @@ private struct TypeNamingDialect: SQLDialect {
     func limitClause(_ limit: Int) -> String { "LIMIT \(limit)" }
     func stringLiteral(_ s: String) -> String { "'\(s)'" }
     func plainQuotedString(_ s: String) -> String { stringLiteral(s) }
+    func likePattern(_ value: String, match: LikeMatch) -> String? { nil }
     var transactions: TransactionDialect { .none }
     func literal(_ value: BerryValue, catalogType: String?) -> String {
         "\(literal(value)) as \(catalogType ?? "unknown")"

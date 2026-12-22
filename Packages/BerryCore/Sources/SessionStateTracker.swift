@@ -15,11 +15,13 @@ import Foundation
 ///
 /// A text that failed is not read, although the statements before the one
 /// that failed may have run. Where the connection reports the server's
-/// transaction state (`TransactionStateReporting`: libSQL and SQL Server),
-/// `QueryService` records that after a failed run too, and it wins over the
-/// keywords for the open transaction. On PostgreSQL, MySQL and SQLite a
+/// transaction state (`TransactionStateReporting`: SQLite, libSQL and SQL
+/// Server), `QueryService` records that after a failed run too, and it wins
+/// over the keywords for the open transaction. On PostgreSQL and MySQL a
 /// failed text changes nothing here, so a transaction that a script opened
-/// before it failed is missed.
+/// before it failed is missed until a `TransactionScope` finds it open. The
+/// one exception is a COMMIT that PostgreSQL answered with a rollback, which
+/// ends the transaction (`recordRolledBackCommit(_:sessionID:)`).
 public final class SessionStateTracker: @unchecked Sendable {
     public struct State: Sendable, Equatable {
         /// Lasts until the session closes.
@@ -61,6 +63,38 @@ public final class SessionStateTracker: @unchecked Sendable {
         case rollsBackTo(String)
     }
 
+    /// Who opened the transaction a connection holds.
+    enum TransactionOrigin: Sendable, Equatable {
+        /// A statement the user ran, or a session setting.
+        case statement
+        /// `TransactionController`, for the user to commit or roll back.
+        case manual
+        /// A `TransactionScope`, which ends it itself.
+        case scope
+    }
+
+    /// What an observer of a session is told.
+    enum Change: Sendable {
+        /// Whether the session holds a transaction, who opened it, or whether
+        /// a scope runs inside it.
+        case transaction
+        /// The server undid the user's transaction although no ROLLBACK asked
+        /// for it, so what was applied in it is no longer there. It can come
+        /// more than once for one transaction, and for one that no
+        /// statement's keywords had shown to be open.
+        case undone
+    }
+
+    /// Keeps a handler registered with `observe(sessionID:_:)` for as long as
+    /// it is held.
+    final class Observation: Sendable {
+        private let end: @Sendable () -> Void
+
+        fileprivate init(end: @escaping @Sendable () -> Void) { self.end = end }
+
+        deinit { end() }
+    }
+
     public static let shared = SessionStateTracker()
 
     private let lock = NSLock()
@@ -69,6 +103,13 @@ public final class SessionStateTracker: @unchecked Sendable {
     /// SQL Server compares these names case-sensitively whatever its collation
     /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/save-transaction-transact-sql).
     private var savepoints: [UUID: Set<String>] = [:]
+    /// Absent for a transaction that a statement opened.
+    private var origins: [UUID: TransactionOrigin] = [:]
+    /// Sessions on which a scope runs inside the transaction of the user.
+    private var joined: Set<UUID> = []
+    /// How many savepoints `TransactionScope` has named on each session.
+    private var savepointCounts: [UUID: Int] = [:]
+    private var observers: [UUID: [UUID: @Sendable (Change) -> Void]] = [:]
 
     public init() {}
 
@@ -102,8 +143,11 @@ public final class SessionStateTracker: @unchecked Sendable {
 
     private func record(_ effects: [Effect], sessionID: UUID) {
         guard !effects.isEmpty else { return }
-        lock.lock()
-        defer { lock.unlock() }
+        update(sessionID) { apply(effects, sessionID: sessionID) }
+    }
+
+    /// Called with the lock held.
+    private func apply(_ effects: [Effect], sessionID: UUID) {
         var state = states[sessionID] ?? State()
         for effect in effects {
             switch effect {
@@ -143,10 +187,33 @@ public final class SessionStateTracker: @unchecked Sendable {
     /// open, without a keyword saying so. `.none` clears only the open
     /// transaction; autocommit stays off if it was, since the server opens
     /// the next transaction as soon as one ends. `.unknown` changes nothing.
-    public func recordServerTransactionState(_ serverState: ServerTransactionState, sessionID: UUID) {
+    ///
+    /// `afterFailure` says that the statement before it failed. A transaction
+    /// of the user's that is gone then is announced as undone. A T-SQL batch
+    /// that commits before it fails is announced too, and what shows the
+    /// changes then only reads them once more.
+    public func recordServerTransactionState(
+        _ serverState: ServerTransactionState, sessionID: UUID, afterFailure: Bool = false
+    ) {
         guard serverState != .unknown else { return }
-        lock.lock()
-        defer { lock.unlock() }
+        let origin = openTransactionOrigin(for: sessionID)
+        update(sessionID) { apply(serverState, sessionID: sessionID) }
+        if afterFailure, serverState == .none, let origin, origin != .scope { announceUndone(sessionID: sessionID) }
+    }
+
+    /// Records that the server answered `sql`, which asked to commit, with a
+    /// rollback (`DriverError.commitRolledBack`). The transaction is over,
+    /// and AND CHAIN has opened the next one all the same (checked on a
+    /// server by `PostgresTransactionScopeTests`).
+    func recordRolledBackCommit(_ sql: String, sessionID: UUID) {
+        let isScopes = openTransactionOrigin(for: sessionID) == .scope
+        let opensNext = Self.opensNextTransaction(Self.words(in: sql, limit: 6))
+        update(sessionID) { apply(opensNext ? .open : .none, sessionID: sessionID) }
+        if !isScopes { announceUndone(sessionID: sessionID) }
+    }
+
+    /// Called with the lock held.
+    private func apply(_ serverState: ServerTransactionState, sessionID: UUID) {
         // A session with nothing recorded already reads as no transaction.
         if serverState == .none, states[sessionID] == nil { return }
         var state = states[sessionID] ?? State()
@@ -163,10 +230,101 @@ public final class SessionStateTracker: @unchecked Sendable {
     }
 
     public func forget(sessionID: UUID) {
+        update(sessionID) {
+            states[sessionID] = nil
+            savepoints[sessionID] = nil
+            origins[sessionID] = nil
+            joined.remove(sessionID)
+            savepointCounts[sessionID] = nil
+        }
+    }
+
+    // MARK: Who holds the transaction
+
+    /// Who opened the transaction the session holds, nil when it holds none.
+    func openTransactionOrigin(for sessionID: UUID) -> TransactionOrigin? {
         lock.lock()
-        states[sessionID] = nil
-        savepoints[sessionID] = nil
+        defer { lock.unlock() }
+        return currentOrigin(sessionID)
+    }
+
+    /// Names who opens the session's transaction: the one it holds, or the
+    /// next one when it holds none, so that a scope's own transaction is
+    /// never seen as the user's. It lasts until that transaction ends.
+    func setTransactionOrigin(_ origin: TransactionOrigin, sessionID: UUID) {
+        update(sessionID) { origins[sessionID] = origin }
+    }
+
+    /// Called once a scope has ended its transaction. One that is still open
+    /// is the user's from then on: with IMPLICIT_TRANSACTIONS on, SQL Server
+    /// opens two levels at a BEGIN TRANSACTION and COMMIT ends one
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-implicit-transactions-transact-sql).
+    func endScopeOrigin(sessionID: UUID) {
+        update(sessionID) {
+            if origins[sessionID] == .scope { origins[sessionID] = nil }
+        }
+    }
+
+    /// Whether a scope runs inside the user's transaction now. Ending that
+    /// transaction meanwhile would take the scope's savepoint away.
+    func isTransactionJoined(for sessionID: UUID) -> Bool {
+        lock.withLock { joined.contains(sessionID) }
+    }
+
+    func setTransactionJoined(_ isJoined: Bool, sessionID: UUID) {
+        update(sessionID) {
+            if isJoined { joined.insert(sessionID) } else { joined.remove(sessionID) }
+        }
+    }
+
+    /// Counts the savepoints named on a session, so that no two of one
+    /// transaction share a name.
+    func nextSavepointNumber(for sessionID: UUID) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let number = (savepointCounts[sessionID] ?? 0) + 1
+        savepointCounts[sessionID] = number
+        return number
+    }
+
+    /// Calls `handler` after each `Change` of the session, on the thread that
+    /// recorded it.
+    func observe(sessionID: UUID, _ handler: @escaping @Sendable (Change) -> Void) -> Observation {
+        let id = UUID()
+        lock.withLock { observers[sessionID, default: [:]][id] = handler }
+        return Observation { [weak self] in self?.removeObserver(id, sessionID: sessionID) }
+    }
+
+    private func removeObserver(_ id: UUID, sessionID: UUID) {
+        lock.withLock {
+            observers[sessionID]?[id] = nil
+            if observers[sessionID]?.isEmpty == true { observers[sessionID] = nil }
+        }
+    }
+
+    /// Tells the observers that the user's transaction was undone.
+    func announceUndone(sessionID: UUID) {
+        let handlers = lock.withLock { Array((observers[sessionID] ?? [:]).values) }
+        for handler in handlers { handler(.undone) }
+    }
+
+    /// Called with the lock held.
+    private func currentOrigin(_ sessionID: UUID) -> TransactionOrigin? {
+        states[sessionID]?.hasOpenTransaction == true ? origins[sessionID] ?? .statement : nil
+    }
+
+    /// Runs `change` with the lock held, forgets who opened a transaction
+    /// that it ended, and tells the observers once the lock is free.
+    private func update(_ sessionID: UUID, _ change: () -> Void) {
+        lock.lock()
+        let before = currentOrigin(sessionID)
+        let wasJoined = joined.contains(sessionID)
+        change()
+        if before != nil, currentOrigin(sessionID) == nil { origins[sessionID] = nil }
+        let isSame = before == currentOrigin(sessionID) && wasJoined == joined.contains(sessionID)
+        let handlers = isSame ? [] : Array((observers[sessionID] ?? [:]).values)
         lock.unlock()
+        for handler in handlers { handler(.transaction) }
     }
 
     /// Whether anything was recorded for the session since it was last
@@ -196,15 +354,8 @@ public final class SessionStateTracker: @unchecked Sendable {
         case "START":
             return rest.first == "TRANSACTION" ? .beginsTransaction : nil
         case "COMMIT", "ROLLBACK", "END", "ABORT":
-            // ROLLBACK TO ends a savepoint, not the transaction; AND CHAIN
-            // starts the next transaction at once, while AND NO CHAIN (the
-            // default) does not.
-            if rest.contains("TO") { return nil }
-            if let chain = rest.firstIndex(of: "CHAIN"),
-               chain == rest.startIndex || rest[rest.index(before: chain)] != "NO" {
-                return nil
-            }
-            return .endsTransaction
+            // ROLLBACK TO ends a savepoint, not the transaction.
+            return rest.contains("TO") || opensNextTransaction(lead) ? nil : .endsTransaction
         case "CREATE":
             let kind = rest.first { !["OR", "REPLACE", "GLOBAL", "LOCAL"].contains($0) }
             return kind == "TEMP" || kind == "TEMPORARY" ? .sessionLocal : nil
@@ -228,6 +379,13 @@ public final class SessionStateTracker: @unchecked Sendable {
         default:
             return nil
         }
+    }
+
+    /// Whether a statement that ends a transaction starts the next one at
+    /// once: AND CHAIN does, while AND NO CHAIN (the default) does not.
+    private static func opensNextTransaction(_ words: [String]) -> Bool {
+        guard let chain = words.firstIndex(of: "CHAIN") else { return false }
+        return chain == words.startIndex || words[words.index(before: chain)] != "NO"
     }
 
     /// MySQL's `SET autocommit`. Turned off, it keeps a transaction open from
