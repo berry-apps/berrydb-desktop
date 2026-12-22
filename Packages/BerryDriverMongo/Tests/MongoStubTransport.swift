@@ -11,10 +11,10 @@ import Foundation
 /// decodes the outgoing command straight into a `BerryDocument` instead of
 /// scripting raw bytes by hand.
 ///
-/// Safe as a plain class (not an actor): `MongoWireClient` is itself an
-/// actor and only ever has one `send`/`receive` round trip in flight at a
-/// time, so the lock only guards against the test's own assertions reading
-/// `sentCommands` concurrently with the actor.
+/// Safe as a plain class (not an actor): `MongoWireClient` runs one
+/// `send`/`receive` round trip at a time (`beginRoundTrip`), so the lock
+/// only guards against the test's own assertions reading `sentCommands`
+/// concurrently with the client.
 final class MongoStubTransport: MongoTransport, @unchecked Sendable {
     typealias Handler = @Sendable (BerryDocument) throws -> BerryDocument
 
