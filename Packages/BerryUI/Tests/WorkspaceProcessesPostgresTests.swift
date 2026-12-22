@@ -44,17 +44,16 @@ struct WorkspaceProcessesPostgresTests {
             _ = try #require(vm.session)
             #expect(vm.processListSupported)
             let victimID = try #require(victim.serverSessionID)
+            // Never awaited: the test reads the server's list to learn
+            // that the session ended, not what the client made of it.
             let sleeping = Task {
                 do {
                     for try await _ in victim.execute("SELECT pg_sleep(60)") {}
-                    return false
-                } catch {
-                    return true
-                }
+                } catch {}
             }
 
             var listing = try await vm.serverActivity()
-            let deadline = ContinuousClock.now + .seconds(20)
+            let deadline = ContinuousClock.now + .seconds(40)
             while !listing.sessions.contains(where: { $0.id == victimID && $0.query.contains("pg_sleep(60)") }) {
                 guard ContinuousClock.now < deadline else {
                     throw ConformanceFailure("the sleeping session was never listed")
@@ -67,7 +66,13 @@ struct WorkspaceProcessesPostgresTests {
             let outcome = try await vm.terminateServerSession(target, listedIn: listing, presenter: Approving())
 
             #expect(outcome == .terminated)
-            #expect(await sleeping.value, "the sleeping statement ended without an error")
+            while try await vm.serverActivity().sessions.contains(where: { $0.id == victimID }) {
+                guard ContinuousClock.now < deadline else {
+                    throw ConformanceFailure("the ended session is still listed")
+                }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            sleeping.cancel()
             let actions = try BerryStore(path: store.path).recentWorkspaceActions(profileID: profile.id)
             let logged = try #require(actions.first { $0.kind == "session_terminated" })
             #expect(logged.description.contains(victimID.text))
@@ -78,7 +83,8 @@ struct WorkspaceProcessesPostgresTests {
         vm.disconnect()
         await vm.closingGraphWork?.value
         KeychainService.deleteSecrets(profileID: profile.id)
-        await victim.close()
+        // Not awaited: the server ended this connection's session.
+        Task { await victim.close() }
         store.remove()
         if let failure { throw failure }
     }

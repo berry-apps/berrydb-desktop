@@ -209,6 +209,7 @@ struct OwnServerSessionsTests {
         for column in ["session_start", "statement_start", "application", "client", "transaction_seconds"] {
             #expect(postgres.contains("AS \(column)"), "\(column)")
         }
+        #expect(postgres.contains("host(client_addr) AS client"))
         for column in ["statement_start", "client"] {
             #expect(mysql.contains("AS \(column)"), "\(column)")
         }

@@ -166,7 +166,8 @@ enum ProcessMonitorScenario {
         } catch {
             failure = error
         }
-        await other?.close()
+        // Not awaited: the server ended this connection's session.
+        if let other { Task { await other.close() } }
         await setup.close()
         if let failure { throw failure }
     }
@@ -295,7 +296,7 @@ struct ProcessMonitorSQLServerTests {
             let session = setup.session
             let waiting = Task {
                 try await ProcessMonitorScenario.rows(
-                    QueryService.execute("WAITFOR DELAY '00:00:04'; SELECT 1", on: session, autoLimit: nil)
+                    QueryService.execute("WAITFOR DELAY '00:00:04'", on: session, autoLimit: nil)
                 )
             }
             let listing = try await ProcessMonitorScenario.listing(of: setup) { listing in
@@ -313,7 +314,8 @@ struct ProcessMonitorSQLServerTests {
                 monitor.execute("SELECT program_name FROM sys.dm_exec_sessions WHERE session_id = @@SPID")
             )
             #expect(program == [[.text("BerryDB monitor")]])
-            #expect(try await waiting.value == [[.int(1)]])
+            // The request runs to its end while the list is read.
+            #expect(try await waiting.value.isEmpty)
         } catch {
             failure = error
         }

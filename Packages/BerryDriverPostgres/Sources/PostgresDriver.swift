@@ -80,13 +80,16 @@ public struct PostgresDialect: SQLDialect {
     /// `pg_backend_pid()` leaves out only the connection that reads the
     /// list; the app's other sessions are listed and marked by the reader.
     /// `backend_start` is printed as text, so the session's start compares
-    /// exactly between two reads. The columns are those of
+    /// exactly between two reads. `host()` gives the client's address
+    /// without the netmask a cast of `inet` to text appends
+    /// (https://www.postgresql.org/docs/current/functions-net.html). The
+    /// columns are those of
     /// https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW.
     public func processListSQL() -> String? {
         """
         SELECT pid, usename AS user, datname AS db, state, query,
                EXTRACT(EPOCH FROM (now() - query_start))::int AS seconds,
-               application_name AS application, client_addr::text AS client,
+               application_name AS application, host(client_addr) AS client,
                EXTRACT(EPOCH FROM backend_start)::text AS session_start,
                EXTRACT(EPOCH FROM query_start)::float8 AS statement_start,
                EXTRACT(EPOCH FROM (now() - xact_start))::int AS transaction_seconds
