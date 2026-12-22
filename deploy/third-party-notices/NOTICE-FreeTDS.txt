@@ -1,10 +1,15 @@
 BerryDB dynamically links libsybdb (FreeTDS DB-Library) to support SQL
 Server connections. FreeTDS's core libraries
 (libsybdb/DB-Library, libct/CT-Library, libtds) are licensed under the GNU
-Lesser General Public License, version 2.1 - see LGPL-2.1.txt in this
-directory. This is distinct from the license covering FreeTDS's bundled
-command-line utilities (tsql, bsqldb, etc., GPLv2), which BerryDB does not
-use or distribute.
+Library General Public License, version 2 or, at your option, any later
+version, as the headers of their source files state. BerryDB uses and
+distributes libsybdb under version 2.1 of that license, the GNU Lesser
+General Public License - see LGPL-2.1.txt in this directory. This is
+distinct from the license covering FreeTDS's bundled command-line utilities
+(tsql, bsqldb, etc., GPLv2), which BerryDB does not use or distribute.
+
+Copyright (C) 1998-2005 Brian Bruns, Copyright (C) 2006-2015 Frediano Ziglio
+and the other authors named in the FreeTDS source files.
 
 FreeTDS is used unmodified, exactly as published upstream.
 
