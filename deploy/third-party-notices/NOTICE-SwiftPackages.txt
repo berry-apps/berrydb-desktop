@@ -31,6 +31,16 @@ which applies to what. Sparkle's LICENSE file includes the licenses of the
 code it bundles: bsdiff and SUSignatureVerifier.m (BSD-2-Clause), sais-lite
 (MIT) and a portable Ed25519 implementation (Zlib).
 
+GRDB.swift and valkey-swift contain code derived from other projects, named
+in the headers of the files concerned and, for valkey-swift, in its NOTICE.
+The second list names each. The Rails license text is copied from the header
+of the GRDB.swift file that carries it. The NOTICE files of RediStack,
+Hummingbird and valkey-glide are from those projects' repositories at the
+commits given with them: valkey-swift names the RediStack commit; for the
+other two it names no commit, so the Hummingbird one is the last change to
+the adapted file before valkey-swift adapted it, and the valkey-glide one is
+the commit that last changed its NOTICE.
+
 Packages
 --------
 eventsource 1.5.1 (MIT)
@@ -147,6 +157,46 @@ cpp_magic.h from uSHET c09e0acafd86720efe42dc15c63e0cc228244c32 (MIT)
     in swift-nio 2.101.3 as Sources/CNIOAtomics/src/cpp_magic.h
     https://github.com/18sg/uSHET
     Copyright (c) 2014 Thomas Nixon, Jonathan Heathcote
+Inflection rules of Rails Active Support b2eb1d1c55a59fee1e6c4cba7030d8ceb524267c (MIT)
+    in grdb.swift 7.11.1 as GRDB/Utils/Inflections+English.swift
+    https://github.com/rails/rails
+    Copyright (c) 2005-2019 David Heinemeier Hansson
+Parts of the Swift standard library (Apache-2.0 WITH Swift-exception)
+    in grdb.swift 7.11.1, in GRDB/Core/Cursor.swift
+    https://github.com/swiftlang/swift
+    Copyright (c) 2014 - 2018 Apple Inc. and the Swift project authors
+crc16 by Georges Menie, in the Redis coding style (BSD-3-Clause)
+    in valkey-swift 1.4.0, in Sources/Valkey/Cluster/HashSlot.swift
+    https://redis.io/docs/reference/cluster-spec/#appendix-a-crc16-reference-implementation-in-ansi-c
+    Copyright 2001-2010 Georges Menie (www.menie.org)
+    Copyright 2010 Salvatore Sanfilippo (adapted to Redis coding style)
+    License text: in the NOTICE of valkey-swift below
+Hash slot and RESP3 code derived from RediStack 2df32390e2366b58cc15c2612bb324b3fc37a190 (Apache-2.0)
+    in valkey-swift 1.4.0, in Sources/Valkey
+    https://github.com/swift-server/RediStack
+    Copyright (c) 2023 Apple Inc. and the RediStack project authors
+    Copyright 2019 The RediStack Project
+SplitStringSequences.swift adapted from Hummingbird 814c496c25132e2f0a892c404ed90740f45cc154 (Apache-2.0)
+    in valkey-swift 1.4.0 as Sources/Valkey/Utils/SplitStringSequences.swift
+    https://github.com/hummingbird-project/hummingbird
+    Copyright (c) the Hummingbird authors
+    Copyright 2024 The Hummingbird Project
+Retry timing and hash slot update logic adopted from valkey-glide (Apache-2.0)
+    in valkey-swift 1.4.0, in Sources/Valkey/ValkeyClientConfiguration.swift
+    and Sources/Valkey/Cluster/HashSlotShardMap.swift
+    https://github.com/valkey-io/valkey-glide
+    Copyright 2023 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+ConnectionPoolModule of postgres-nio (MIT)
+    in valkey-swift 1.4.0 as Sources/ValkeyConnectionPool
+    https://github.com/vapor/postgres-nio
+    Copyright (c) 2019 Tanner Nelson
+    License text: the LICENSE of postgres-nio below
+NIOLock.swift and NIOLockedValueBox.swift from SwiftNIO (Apache-2.0)
+    in postgres-nio 1.33.0 as Sources/ConnectionPoolModule
+    and in valkey-swift 1.4.0 as Sources/ValkeyConnectionPool
+    https://github.com/apple/swift-nio
+    Copyright (c) 2017-2022 Apple Inc. and the SwiftNIO project authors
+    License text and NOTICE: those of swift-nio below
 
 
 NOTICE files
@@ -742,6 +792,130 @@ This product was influenced by valkey-glide.
   * HOMEPAGE:
     * https://github.com/valkey-io/valkey-glide
 
+------------------------------------------------------------------------------
+NOTICE of: RediStack at 2df32390e2366b58cc15c2612bb324b3fc37a190 (NOTICE.txt),
+    for the code valkey-swift 1.4.0 derives from it
+------------------------------------------------------------------------------
+                            The RediStack Project
+                            ====================
+
+Please visit the RediStack web site for more information:
+
+  * https://github.com/mordil/nio-redis
+
+Copyright 2019 The RediStack Project
+
+The RediStack Project licenses this file to you under the Apache License,
+version 2.0 (the "License"); you may not use this file except in compliance
+with the License. You may obtain a copy of the License at:
+
+  https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+License for the specific language governing permissions and limitations
+under the License.
+
+Also, please refer to each LICENSE.<component>.txt file, which is located in
+the 'license' directory of the distribution file, for the license terms of the
+components that this product depends on.
+
+-------------------------------------------------------------------------------
+
+This product was heavily influenced by Vapor and NozeIO.
+
+    * NozeIO
+      * LICENSE (Apache License 2.0)
+        * https://github.com/NozeIO/swift-nio-redis-client/blob/6ff4ffbadf8cc48324ee4ab65826475969d6e645/LICENSE.txt
+      * HOMEPAGE:
+        * https://github.com/NozeIO/swift-nio-redis-client/tree/6ff4ffbadf8cc48324ee4ab65826475969d6e645
+    * Vapor
+      * LICENSE (MIT)
+        * https://github.com/vapor/redis/blob/2bf2d367d1ddcbd18abf5117fb8f73b861848e2e/LICENSE
+      * HOMEPAGE:
+        * https://github.com/vapor/redis/tree/2bf2d367d1ddcbd18abf5117fb8f73b861848e2e
+
+---
+
+This product contains a a derivation of Georges Menie's crc16 algorithm that was adopted
+to Redis coding style by Salvatore Sanfilippo.
+
+  * LICENSE:
+    /*
+     * Copyright 2001-2010 Georges Menie (www.menie.org)
+     * Copyright 2010 Salvatore Sanfilippo (adapted to Redis coding style)
+     * All rights reserved.
+     * Redistribution and use in source and binary forms, with or without
+     * modification, are permitted provided that the following conditions are met:
+     *
+     *     * Redistributions of source code must retain the above copyright
+     *       notice, this list of conditions and the following disclaimer.
+     *     * Redistributions in binary form must reproduce the above copyright
+     *       notice, this list of conditions and the following disclaimer in the
+     *       documentation and/or other materials provided with the distribution.
+     *     * Neither the name of the University of California, Berkeley nor the
+     *       names of its contributors may be used to endorse or promote products
+     *       derived from this software without specific prior written permission.
+     *
+     * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND ANY
+     * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+     * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+     * DISCLAIMED. IN NO EVENT SHALL THE REGENTS AND CONTRIBUTORS BE LIABLE FOR ANY
+     * DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+     * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+     * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+     * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+     * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+     * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+     */
+  * HOMEPAGE:
+    * https://redis.io/docs/reference/cluster-spec/#appendix-a-crc16-reference-implementation-in-ansi-c
+
+------------------------------------------------------------------------------
+NOTICE of: Hummingbird at 814c496c25132e2f0a892c404ed90740f45cc154 (NOTICE.txt),
+    for the file valkey-swift 1.4.0 adapts from it
+------------------------------------------------------------------------------
+                            The Hummingbird Project
+                            ====================
+
+Please visit the Hummingbird web site for more information:
+
+  * https://hummingbird.codes
+
+Copyright 2024 The Hummingbird Project
+
+The Hummingbird Project licenses this file to you under the Apache License,
+version 2.0 (the "License"); you may not use this file except in compliance
+with the License. You may obtain a copy of the License at:
+
+  https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+License for the specific language governing permissions and limitations
+under the License.
+
+-------------------------------------------------------------------------------
+
+This product contains code from swift-foundation.
+
+  * LICENSE (MIT):
+    * https://github.com/swiftlang/swift-foundation/blob/main/LICENSE.md
+  * HOMEPAGE:
+    * https://github.com/swiftlang/swift-foundation/
+
+------------------------------------------------------------------------------
+NOTICE of: valkey-glide at 38f0093c6484bfe14b06bf68f83d587633de542c (NOTICE),
+    for the logic valkey-swift 1.4.0 adopts from it
+------------------------------------------------------------------------------
+Valkey General Language Independent Driver for the Enterprise (GLIDE), is an open-source Valkey client library. Valkey GLIDE is one of the official client libraries for Valkey, and it supports all Valkey commands. Valkey GLIDE supports Valkey 7.2 and above, and Redis open-source 6.2, 7.0 and 7.2. Application programmers use Valkey GLIDE to safely and reliably connect their applications to Valkey- and Redis OSS- compatible services. Valkey GLIDE is designed for reliability, optimized performance, and high-availability, for Valkey and Redis OSS based applications. It is sponsored and supported by AWS, and is pre-configured with best practices learned from over a decade of operating Redis OSS-compatible services used by hundreds of thousands of customers. To help ensure consistency in application development and operations, Valkey GLIDE is implemented using a core driver framework, written in Rust, with language specific extensions. This design ensures consistency in features across languages and reduces overall complexity.
+
+Copyright 2023 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+redis-rs code copyright 2022 by redis-rs contributors.
+libfabric headers and Rust bindings copyright libfabric contributors, used under the BSD-2-Clause license.
+
 
 License texts
 =============
@@ -972,7 +1146,9 @@ POSSIBILITY OF SUCH DAMAGE.
 Applies to: swift-algorithms 1.2.1 (LICENSE.txt);
     swift-async-algorithms 1.1.5 (LICENSE.txt);
     swift-atomics 1.3.1 (LICENSE.txt); swift-collections 1.6.0 (LICENSE.txt);
-    swift-numerics 1.1.1 (LICENSE.txt); swift-system 1.7.4 (LICENSE.txt)
+    swift-numerics 1.1.1 (LICENSE.txt); swift-system 1.7.4 (LICENSE.txt);
+    and the parts of the Swift standard library in grdb.swift 7.11.1, whose
+    LICENSE.txt at https://github.com/swiftlang/swift is this text
 ------------------------------------------------------------------------------
                                  Apache License
                            Version 2.0, January 2004
@@ -2250,3 +2426,28 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+------------------------------------------------------------------------------
+Applies to: the inflection rules of Rails Active Support in grdb.swift 7.11.1
+    (header of GRDB/Utils/Inflections+English.swift)
+------------------------------------------------------------------------------
+Copyright (c) 2005-2019 David Heinemeier Hansson
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

@@ -15,7 +15,10 @@
 #                        pin is a fork and the row links the upstream too.
 #                        deploy/third-party-notices/NOTICE-SwiftPackages.txt,
 #                        which holds the packages' licence and NOTICE texts,
-#                        has a line starting `<identity> <version> (`.
+#                        has a line starting `<identity> <version> (`, and
+#                        names the package at no other version anywhere: it
+#                        also says which package carries code from another
+#                        project, and that is read again when a package moves.
 #   deploy/upstreams.json
 #                        every entry under `native` (embedded libraries, the
 #                        PostgreSQL tools, vendored sources, Mermaid) has a
@@ -198,6 +201,18 @@ for pin in pins:
             f"{identity} {label}: {PACKAGE_TEXTS} has no line starting '{identity} {label} ('; list the package "
             f"there and bring its licence and NOTICE texts to the ones of this version"
         )
+    # The texts name a package's version again wherever they say which
+    # package carries code from another project. A mention left at an earlier
+    # version means that list was not read again for the version now pinned.
+    if state.get("version"):
+        mention = re.compile(r"(?<![\w./-])" + re.escape(identity) + r" (\d+(?:\.\d+)+)(?![\w.-]*\w)")
+        for number, line in enumerate((package_texts or "").split("\n"), 1):
+            for other in mention.findall(line):
+                if other != label:
+                    fail(
+                        f"{identity} {label}: {PACKAGE_TEXTS} names {identity} {other} on line {number}; "
+                        f"check what that line says against version {label} and correct it"
+                    )
 
 # --- Libraries, tools and vendored files --------------------------------------
 

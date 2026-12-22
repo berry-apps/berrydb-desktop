@@ -130,17 +130,27 @@ requests.
 
 ### 10. Code inside the Swift packages
 
-Some packages carry code from other projects in their sources. The code below is compiled for macOS and has a license of its own. The license texts are in [`deploy/third-party-notices/NOTICE-SwiftPackages.txt`](deploy/third-party-notices/NOTICE-SwiftPackages.txt) with the packages' own.
+Some packages carry code from other projects in their sources. The code below is compiled for macOS and has a license of its own. Each row describes the code as the package version in section 9 carries it. The license texts are in [`deploy/third-party-notices/NOTICE-SwiftPackages.txt`](deploy/third-party-notices/NOTICE-SwiftPackages.txt) with the packages' own.
 
 | Code | Version | Inside | License | Copyright |
 | :--- | :--- | :--- | :--- | :--- |
 | [BoringSSL](https://boringssl.googlesource.com/boringssl) | revision `817ab07ebb53da35afea409ab9328f578492832d` | SwiftNIO SSL, `Sources/CNIOBoringSSL` | OpenSSL License, SSLeay License and ISC License; its fiat-crypto code is MIT | (c) 1998-2011 The OpenSSL Project; (C) 1995-1998 Eric Young; 2015 The BoringSSL Authors; (c) 2015-2020 the fiat-crypto authors |
 | [BoringSSL](https://boringssl.googlesource.com/boringssl) | revision `0226f30467f540a3f62ef48d453f93927da199b6` | Swift Crypto, `Sources/CCryptoBoringSSL` | Apache-2.0, as is its fiat-crypto code | The OpenSSL Project Authors; The BoringSSL Authors; 2015-2020 the fiat-crypto authors |
 | [llhttp](https://github.com/nodejs/llhttp) | 9.3.0 | SwiftNIO, `Sources/CNIOLLHTTP` | MIT | Fedor Indutny, 2018 |
-| `sha1.c` and `sha1.h` from [FreeBSD](https://github.com/freebsd/freebsd-src) | as copied into SwiftNIO 2.101.3 | SwiftNIO, `Sources/CNIOSHA1` | BSD-3-Clause | (C) 1995, 1996, 1997, and 1998 WIDE Project |
+| `sha1.c` and `sha1.h` from [FreeBSD](https://github.com/freebsd/freebsd-src) | none; the copy SwiftNIO carries | SwiftNIO, `Sources/CNIOSHA1` | BSD-3-Clause | (C) 1995, 1996, 1997, and 1998 WIDE Project |
 | `cpp_magic.h` from [uSHET](https://github.com/18sg/uSHET) | commit `c09e0acafd86720efe42dc15c63e0cc228244c32` | SwiftNIO, `Sources/CNIOAtomics` | MIT | (c) 2014 Thomas Nixon, Jonathan Heathcote |
+| Inflection rules of [Rails](https://github.com/rails/rails) Active Support | commit `b2eb1d1c55a59fee1e6c4cba7030d8ceb524267c` | GRDB.swift, `GRDB/Utils/Inflections+English.swift` | MIT | (c) 2005-2019 David Heinemeier Hansson |
+| Parts of the [Swift](https://github.com/swiftlang/swift) standard library | none; the parts GRDB.swift carries | GRDB.swift, `GRDB/Core/Cursor.swift` | Apache-2.0 with Runtime Library Exception | (c) 2014 - 2018 Apple Inc. and the Swift project authors |
+| [crc16](https://redis.io/docs/reference/cluster-spec/#appendix-a-crc16-reference-implementation-in-ansi-c) by Georges Menie, in the Redis coding style | none; the derivation Valkey-Swift carries | Valkey-Swift, `Sources/Valkey/Cluster/HashSlot.swift` | BSD-3-Clause | 2001-2010 Georges Menie; 2010 Salvatore Sanfilippo |
+| Hash slot and RESP3 code derived from [RediStack](https://github.com/swift-server/RediStack) | commit `2df32390e2366b58cc15c2612bb324b3fc37a190` | Valkey-Swift, `Sources/Valkey` | Apache-2.0 | (c) 2023 Apple Inc. and the RediStack project authors; 2019 The RediStack Project |
+| `SplitStringSequences.swift` adapted from [Hummingbird](https://github.com/hummingbird-project/hummingbird) | commit `814c496c25132e2f0a892c404ed90740f45cc154` | Valkey-Swift, `Sources/Valkey/Utils` | Apache-2.0 | (c) the Hummingbird authors; 2024 The Hummingbird Project |
+| Retry timing and hash slot update logic adopted from [valkey-glide](https://github.com/valkey-io/valkey-glide) | none; Valkey-Swift names no commit | Valkey-Swift, `Sources/Valkey` | Apache-2.0 | 2023 Amazon.com, Inc. or its affiliates |
+| `ConnectionPoolModule` of [PostgresNIO](https://github.com/vapor/postgres-nio) | none; the copy Valkey-Swift carries | Valkey-Swift, `Sources/ValkeyConnectionPool` | MIT | (c) 2019 Tanner Nelson |
+| `NIOLock.swift` and `NIOLockedValueBox.swift` from [SwiftNIO](https://github.com/apple/swift-nio) | none; the copies those packages carry | PostgresNIO, `Sources/ConnectionPoolModule`; Valkey-Swift, `Sources/ValkeyConnectionPool` | Apache-2.0 | (c) 2017-2022 Apple Inc. and the SwiftNIO project authors |
 
 Each package records the BoringSSL revision it carries in the `hash.txt` beside those sources. The two revisions are under different licenses: BoringSSL moved to Apache-2.0 between them. The packages do not carry BoringSSL's `LICENSE` file, so both texts are taken from the BoringSSL repository at the revision named. The headers of the BoringSSL source files name further copyright holders.
+
+GRDB.swift and Valkey-Swift name the code they derive from other projects in the headers of the files concerned, and Valkey-Swift also in its `NOTICE`. The Rails license text is copied from the header of the GRDB.swift file. The `NOTICE` files of RediStack, Hummingbird and valkey-glide are reproduced from those projects' repositories; Valkey-Swift names the RediStack commit only, so the Hummingbird commit is the last change to the adapted file before Valkey-Swift adapted it. The crc16 license text is in Valkey-Swift's `NOTICE`. Sparkle's `LICENSE` includes the licenses of the code Sparkle bundles.
 
 ---
 

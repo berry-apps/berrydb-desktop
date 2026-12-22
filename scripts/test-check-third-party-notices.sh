@@ -160,6 +160,14 @@ edit "$D/deploy/third-party-notices/NOTICE-SwiftPackages.txt" 'text.replace("\nv
 expect_fail "a package missing from the licence texts fails" \
     "NOTICE-SwiftPackages.txt has no line starting 'valkey-swift 1.4.0 ('" "$D"
 
+# The texts also name a package's version where they say which package
+# carries code from another project. A line left at the earlier version fails,
+# so the list of that code is read again when the package moves.
+D="$(make_sandbox)"
+edit "$D/deploy/third-party-notices/NOTICE-SwiftPackages.txt" 'text.replace("in swift-nio 2.101.3 as Sources/CNIOLLHTTP", "in swift-nio 2.100.0 as Sources/CNIOLLHTTP")'
+expect_fail "a line that names a package at another version fails" \
+    "NOTICE-SwiftPackages.txt names swift-nio 2.100.0 on line" "$D"
+
 # A version is compared as a whole table cell, so 2.11.0 does not pass for
 # 2.11.
 D="$(make_sandbox)"
