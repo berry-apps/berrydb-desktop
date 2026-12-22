@@ -6,8 +6,8 @@ import Testing
 
 @testable import BerryCore
 
-/// Every app path that wraps its statements in a transaction opens it with
-/// the session dialect's `beginTransactionSQL()`. A path that sent a fixed
+/// Every app path that wraps its statements in a transaction opens and ends it
+/// with the statements of the session dialect. A path that sent a fixed
 /// `BEGIN` failed on SQL Server, where a plain `BEGIN` starts a `BEGIN...END`
 /// block, not a transaction. These tests run each path on a recorded
 /// connection with the SQL Server dialect, so they need no server;
@@ -29,7 +29,7 @@ struct TransactionStatementTests {
     /// The first statement opens the transaction and the last commits it.
     private func expectWrapped(_ statements: [String]) {
         #expect(statements.first == Self.begin)
-        #expect(statements.last == "COMMIT")
+        #expect(statements.last == "COMMIT TRANSACTION")
         #expect(!statements.contains("BEGIN"))
     }
 
@@ -117,7 +117,7 @@ struct TransactionStatementTests {
         #expect(result.failure?.line == 2)
         let statements = connection.statements
         #expect(statements.filter { $0 == Self.begin }.count == 2)
-        #expect(statements.filter { $0 == "ROLLBACK" }.count == 2)
+        #expect(statements.filter { $0 == "ROLLBACK TRANSACTION" }.count == 2)
         #expect(!statements.contains("BEGIN"))
     }
 
@@ -133,6 +133,6 @@ struct TransactionStatementTests {
         #expect(await controller.commit(session: session))
         #expect(await controller.begin(session: session))
 
-        #expect(connection.statements == [Self.begin, "COMMIT", Self.begin])
+        #expect(connection.statements == [Self.begin, "COMMIT TRANSACTION", Self.begin])
     }
 }

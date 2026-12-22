@@ -33,7 +33,7 @@ struct KeyValueBrowserView: View {
     @State private var loadError: String?
     @State private var selectedKey: String?
     @State private var showNewKeySheet = false
-    @State private var pendingDelete: String?
+    @State private var deletingKey: String?
     @State private var currentDatabase: Int
     /// Guards the picker-revert-on-failure path below from re-triggering
     /// `onSelectDatabase` a second time for the same failed switch — setting
@@ -90,29 +90,22 @@ struct KeyValueBrowserView: View {
                 onClose: { showNewKeySheet = false }
             )
         }
-        .alert(L("Delete this key?"), isPresented: Binding(
-            get: { pendingDelete != nil },
-            set: { if !$0 { pendingDelete = nil } }
-        )) {
-            Button(L("Cancel"), role: .cancel) { pendingDelete = nil }
-            Button(L("Delete"), role: .destructive) {
-                guard let key = pendingDelete else { return }
-                pendingDelete = nil
-                Task {
-                    let error = await onWrite(.delete(key: key))
-                    if error == nil {
-                        if selectedKey == key { selectedKey = nil }
-                        await runScan(reset: true)
-                    } else {
-                        loadError = error
-                    }
-                }
-            }
-        } message: {
-            if let key = pendingDelete {
-                Text(preview(.delete(key: key)))
-            }
+    }
+
+    /// Deletes `key` through `onWrite`, which asks before it where the
+    /// protection policy says so; the view shows no confirmation of its own,
+    /// so every write to the store is confirmed in one place. A declined
+    /// confirmation comes back as an error and leaves the list as it is.
+    private func delete(_ key: String) async {
+        guard deletingKey == nil else { return }
+        deletingKey = key
+        defer { deletingKey = nil }
+        if let error = await onWrite(.delete(key: key)) {
+            loadError = error
+            return
         }
+        if selectedKey == key { selectedKey = nil }
+        await runScan(reset: true)
     }
 
     private var header: some View {
@@ -190,11 +183,12 @@ struct KeyValueBrowserView: View {
                             .background(Capsule().fill(Color.secondary.opacity(0.15)))
                         if capabilities.write {
                             Button(role: .destructive) {
-                                pendingDelete = entry.key
+                                Task { await delete(entry.key) }
                             } label: {
                                 Image(systemName: "trash")
                             }
                             .buttonStyle(.borderless)
+                            .disabled(deletingKey != nil)
                         }
                     }
                     .tag(entry.key)

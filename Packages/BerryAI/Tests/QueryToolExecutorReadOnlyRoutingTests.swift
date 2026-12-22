@@ -471,7 +471,7 @@ struct QueryToolExecutorReadOnlyRoutingTests {
         let executor = QueryToolExecutor(
             gate: gate,
             onPropose: { _, _ in },
-            executeStatement: { sql, _, autoRun in
+            executeStatement: { sql, _, autoRun, _ in
                 calls.append((sql, autoRun))
                 return .payload(["executed": true])
             }

@@ -127,6 +127,7 @@ MySQL read-only connection
 MySQL rows read by position
 MySQL statements bounded one by one
 MySQL timestamps in a non-UTC session
+MySQL transaction scope
 pg_restore of lz4 and zstd archives
 Plan harvester on SQL Server
 Postgres aborted transaction reproduction
@@ -147,13 +148,16 @@ RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
 SQL Server app transactions
 SQL Server bulk introspection
+SQL Server change set and transaction scope
 SQL Server connection turn
 SQL Server driver conformance
 SQL Server family smoke
 SQL Server grid filter
 SQL Server session smoke
+SQL Server session state
 SQL Server statement reproduction
 SQL Server Unicode through FreeTDS
+SQL Server whole table export
 SSH server with only an ECDSA host key
 SSH server with only an RSA host key
 SSH sign-in matrix in process
@@ -173,6 +177,7 @@ System SSH engine on the RSA-only bastion
 System SSH engine on an sshd older than OpenSSH 7.2
 System SSH engine on the three-key bastion
 TLS through an SSH tunnel
+Whole table export
 Workspace Mongo data source
 Workspace Qdrant data source
 Workspace Redis key-value"
@@ -183,6 +188,8 @@ REQUIRED_TESTS="aPostgresSessionGetsANamedReadOnlyConnection()
 failedProbeDoesNotAbortUserTransaction()
 mysqlMetadataStatementsLeaveTheSessionUnbounded()
 pgDumpInsertsOutputImports()
+postgresCommitAfterFailedStatementIsReported()
+postgresContinueOnErrorReportsEveryFailureAndRollsBack()
 postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn()
 routinesTriggersAndRawBinaryValuesImport()
 tunnelEndOnTheDataSourceConnectPath()
