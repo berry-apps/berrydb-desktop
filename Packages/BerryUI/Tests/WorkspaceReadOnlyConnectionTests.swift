@@ -203,12 +203,17 @@ struct WorkspaceReadOnlyConnectionTests {
         let transaction = viewModel.transaction
         #expect(await transaction.begin(session: session))
         #expect(SessionStateTracker.shared.isTracking(sessionID: session.id))
+        // Closing the connection would undo the work too, so the ROLLBACK
+        // itself is what shows that the workspace sent one.
+        var rolledBack = false
+        transaction.onRollback = { rolledBack = true }
 
         viewModel.disconnect()
 
         await waitUntil("the rollback, then forgetting the session") {
             !transaction.isActive && !SessionStateTracker.shared.isTracking(sessionID: session.id)
         }
+        #expect(rolledBack)
     }
 
     @Test func closingTheWindowForgetsWhatTheSessionHeld() async throws {

@@ -99,7 +99,8 @@ public enum TransactionScope {
     /// such a COMMIT with a rollback and no error (checked on a server by
     /// `PostgresScriptImportTests`), and the other engines would save the
     /// run without the failed statement, so every engine is rolled back
-    /// alike.
+    /// alike. Inside a transaction that was already open the failure itself is
+    /// thrown instead, since that transaction was not rolled back.
     public static func run<Value: Sendable>(
         on session: Session, options: Options = Options(), isolation: isolated (any Actor)? = #isolation,
         _ body: (TransactionScopeRunner) async throws -> (Value, End)
