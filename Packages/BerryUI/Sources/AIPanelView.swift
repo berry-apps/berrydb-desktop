@@ -675,11 +675,15 @@ struct AIPanelView: View {
 
     private func approvalCard(_ approval: AIPanelController.PendingApproval) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(L("The assistant wants to run this SQL"), systemImage: "play.rectangle")
+            Label(approval.title(), systemImage: approval.planOnly ? "text.magnifyingglass" : "play.rectangle")
                 .font(.subheadline.weight(.semibold))
-            if let note = dangerNote(approval.danger) {
+            if let note = dangerNote(approval.warnedLevel) {
                 Label(note, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange)
+            }
+            if let line = approval.planOnlyMessage() {
+                Label(line, systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if let reason = approval.notAutoRunMessage {
                 Label(reason, systemImage: "lock.open")
@@ -710,7 +714,7 @@ struct AIPanelView: View {
                     }
                     .help(L(String.LocalizationValue(Self.runAllSafeHelp)))
                 }
-                Button(approval.isDangerous ? L("Run anyway") : L("Run")) {
+                Button(approval.planOnly ? L("Explain") : approval.isDangerous ? L("Run anyway") : L("Run")) {
                     controller.resolveApproval(true, typed: approval.expectedTypedName == nil ? nil : approvalTypedName)
                 }
                 .keyboardShortcut(.defaultAction)
