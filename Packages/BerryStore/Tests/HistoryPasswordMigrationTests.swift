@@ -62,6 +62,10 @@ struct BerryStoreMigrationTests {
              "SET PASSWORD FOR 'app'@'%' = '\(mask)' REPLACE '\(mask)'", nil),
             ("postgres", "DO $$ BEGIN CREATE ROLE app PASSWORD 'hunter2'; END $$", nil,
              "DO $$ BEGIN CREATE ROLE app PASSWORD '\(mask)'; END $$", nil),
+            ("postgres", "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS "
+                + "$f$ BEGIN EXECUTE $q$ALTER ROLE a PASSWORD 'hunter2'$q$; END $f$", nil,
+             "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS "
+                + "$f$ BEGIN EXECUTE $q$ALTER ROLE a PASSWORD '\(mask)'$q$; END $f$", nil),
             ("sqlserver", "CREATE LOGIN a WITH PASSWORD = 0x0200AB HASHED", nil,
              "CREATE LOGIN a WITH PASSWORD = \(mask) HASHED", nil),
             // The rest of a script stays.
@@ -116,6 +120,8 @@ struct BerryStoreMigrationTests {
         ("mysql", "SELECT PASSWORD('hunter2')"),
         ("mysql", "INSERT INTO help VALUES ('CREATE USER a IDENTIFIED BY ''hunter2''')"),
         ("mysql", #"INSERT INTO help VALUES ('CREATE USER a IDENTIFIED BY \'hunter2\'')"#),
+        ("postgres", "INSERT INTO help VALUES ($$CREATE ROLE a PASSWORD 'hunter2'$$)"),
+        ("postgres", "SELECT $q$ALTER ROLE a PASSWORD 'hunter2'$q$ AS password"),
         ("postgres", "SELECT 1 -- CREATE ROLE a PASSWORD 'hunter2'"),
         ("postgres", "/* ALTER ROLE a PASSWORD 'hunter2' */ SELECT 1"),
         ("mysql", "SELECT 1 # CREATE USER a IDENTIFIED BY 'hunter2'"),
@@ -290,6 +296,9 @@ struct BerryStoreMigrationTests {
         let (path, remove) = temporaryStore()
         defer { remove() }
         let profiles = [UUID(), UUID(), UUID()]
+        func chunkNumbers(_ db: Database) throws -> [Int] {
+            try Int.fetchAll(db, sql: "SELECT _rowid_ FROM schema_object_embedding_vector_chunks00 ORDER BY 1")
+        }
         func vector(_ tilt: Float) -> [Float] {
             var values = Array(repeating: Float(0), count: BerryStore.schemaObjectEmbeddingDimension)
             values[0] = 1
@@ -320,15 +329,14 @@ struct BerryStoreMigrationTests {
                     sql: "DELETE FROM schema_object_embedding WHERE profileID = ?", arguments: [profiles[0].uuidString]
                 )
             }
-            let chunks = try queue.read {
-                try Int.fetchAll($0, sql: "SELECT _rowid_ FROM schema_object_embedding_vector_chunks00 ORDER BY 1")
-            }
-            #expect(chunks == [2, 3], "the first chunk must be gone for the numbers to have a gap")
+            #expect(try queue.read(chunkNumbers) == [2, 3], "the first chunk must be gone for the numbers to have a gap")
             try queue.close()
         }
 
         let store = try BerryStore(path: path)
         #expect(try pendingTasks(at: path).isEmpty)
+        #expect(try freePages(at: path) == 0)
+        #expect(try DatabaseQueue(path: path, configuration: configuration()).read(chunkNumbers) == [2, 3])
         for index in 1...2 {
             #expect(try store.nearestSchemaObjects(profileID: profiles[index], to: vector(0), limit: 5).map(\.name)
                 == ["a\(index)", "b\(index)"])

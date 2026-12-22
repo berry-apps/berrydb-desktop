@@ -8,7 +8,9 @@ import Foundation
 /// A password is the literal that directly follows one of the words that
 /// introduce one: `PASSWORD`, with or without `=` or `(`, `IDENTIFIED [WITH
 /// plugin] BY` and its `AS` and `USING` forms, MySQL's `REPLACE 'current'`
-/// and `SET PASSWORD FOR user =`. Every other literal stays as it is, since
+/// and `SET PASSWORD FOR user =`. After `PASSWORD =` it is also the first
+/// argument of a function, as in `password = crypt('…', gen_salt('bf'))`.
+/// Every other literal stays as it is, since
 /// history is searched, analysed and run again.
 ///
 /// Only the characters between the quotes are replaced, so the statement
@@ -121,10 +123,16 @@ public enum SQLSecretRedactor {
             var next = index
             if expected == .literalOrOperator, next < tokens.count,
                tokens[next].kind == .punctuation("=") || tokens[next].kind == .punctuation("(") {
+                let assigns = tokens[next].kind == .punctuation("=")
                 next += 1
+                while assigns, next + 1 < tokens.count, tokens[next].word != nil, tokens[next + 1].kind == .punctuation("(") {
+                    next += 2
+                }
             }
             // MySQL and PostgreSQL join literals that follow each other into
-            // one value.
+            // one value
+            // (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html,
+            // https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-CONSTANTS).
             while let (range, after) = literal(tokens, at: next, source: source, acceptsQuotedName: words.changesAccount) {
                 if !range.isEmpty { found.append(range) }
                 next = after
@@ -415,7 +423,9 @@ private struct UnlexedSecretScanner {
             guard expected != .nothing else { continue }
             var next = afterBlanks(position)
             if expected == .literalOrOperator, next < text.count, [UInt8(ascii: "="), UInt8(ascii: "(")].contains(text[next]) {
+                let assigns = text[next] == UInt8(ascii: "=")
                 next = afterBlanks(next + 1)
+                while assigns, let argument = firstArgument(at: next) { next = argument }
             }
             while let (range, after) = literal(at: next) {
                 if !range.isEmpty { found.append(range) }
@@ -430,6 +440,14 @@ private struct UnlexedSecretScanner {
         let start = position
         while position < text.count, Self.isWordByte(text[position]) { position += 1 }
         return String(decoding: text[start..<position], as: UTF8.self).uppercased()
+    }
+
+    /// Where the first argument of the function call at `start` begins, nil
+    /// when there is no call there.
+    private func firstArgument(at start: Int) -> Int? {
+        guard start < text.count, Self.isWordByte(text[start]) else { return nil }
+        let open = afterBlanks(text[start...].firstIndex { !Self.isWordByte($0) } ?? text.count)
+        return open < text.count && text[open] == UInt8(ascii: "(") ? afterBlanks(open + 1) : nil
     }
 
     /// The first offset from `start` on that is neither a blank nor inside a

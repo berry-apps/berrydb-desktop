@@ -169,9 +169,13 @@ enum HistoryPasswordMigration {
     static func passwords(in sql: String, driver: String?) -> Passwords {
         let text = Array(sql.utf8)
         let escaped = read(text, driver: driver, backslashEscapes: true)
-        // Only MySQL, by default, and PostgreSQL, before version 9.1 or in an
-        // `E'…'` string, end a literal elsewhere because of a backslash, so
-        // both readings are made. They are the same for nearly every row.
+        // A backslash can escape the quote after it in MySQL, unless
+        // NO_BACKSLASH_ESCAPES is on
+        // (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html), and
+        // in PostgreSQL in an `E'…'` string or with
+        // standard_conforming_strings off
+        // (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-STRINGS-ESCAPE),
+        // so both readings are made. They are the same for nearly every row.
         let plain = read(text, driver: driver, backslashEscapes: false)
         switch (escaped.isComplete, plain.isComplete) {
         case (true, false): return Passwords(ranges: escaped.passwords)
@@ -297,7 +301,10 @@ enum HistoryPasswordMigration {
                  UInt8(ascii: "-") where at(index + 1) == byte && !(isMySQL && at(index + 2) > 0x20):
                 while index < text.count, text[index] != 0x0A { index += 1 }
             case UInt8(ascii: "/") where at(index + 1) == UInt8(ascii: "*"):
-                // PostgreSQL and SQL Server nest comments; MySQL does not.
+                // PostgreSQL and SQL Server nest comments; MySQL does not
+                // (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-COMMENTS,
+                // https://learn.microsoft.com/en-us/sql/t-sql/language-elements/slash-star-comment-transact-sql,
+                // https://dev.mysql.com/doc/refman/8.4/en/comments.html).
                 var open = 1
                 index += 2
                 while index < text.count, open > 0 {
@@ -317,9 +324,9 @@ enum HistoryPasswordMigration {
                     index += 1
                     continue
                 }
+                let runs = isCode(after: tokens, depth: depth)
                 tokens.append((.dollarQuoted(body.range), index))
-                if depth < 3 {
-                    // The body of a DO block is SQL of its own.
+                if runs, depth < 3 {
                     let inner = read(Array(text[body.range]), driver: driver, backslashEscapes: backslashEscapes, depth: depth + 1)
                     if inner.isComplete {
                         reading.passwords += inner.passwords.map {
@@ -343,6 +350,19 @@ enum HistoryPasswordMigration {
         endStatement()
         reading.passwords = union(reading.passwords, [])
         return reading
+    }
+
+    /// Whether a dollar-quoted string that follows `tokens` is SQL that runs:
+    /// the body of a DO block or of a created function, or in such a body the
+    /// text of EXECUTE. Any other one is a value, like a string in quotes.
+    private static func isCode(after tokens: [(token: Token, start: Int)], depth: Int) -> Bool {
+        guard let last = tokens.last?.token else { return false }
+        if depth > 0, last == .word("EXECUTE") { return true }
+        switch tokens[0].token {
+        case .word("DO"): return true
+        case .word("CREATE"): return last == .word("AS")
+        default: return false
+        }
     }
 
     private static func dollarBody(in text: [UInt8], from start: Int) -> (range: Range<Int>, end: Int)? {

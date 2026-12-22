@@ -90,6 +90,15 @@ struct SQLSecretRedactorTests {
         #expect(redact("CREATE ROLE a PASSWORD 'it's hunter2'", .postgres) == "CREATE ROLE a PASSWORD '\(mask)")
     }
 
+    @Test func redactsAPasswordHandedToAFunction() {
+        #expect(redact("UPDATE users SET password = crypt('hunter2', gen_salt('bf'))", .postgres)
+            == "UPDATE users SET password = crypt('\(mask)', gen_salt('bf'))")
+        let nested = "UPDATE users SET password = hex ( sha2('hunter2', 256)), note = 'a\\w'"
+        let shown = "UPDATE users SET password = hex ( sha2('\(mask)', 256)), note = 'a\\w'"
+        #expect(redact(nested, .mysql) == shown)
+        #expect(redact(nested, nil) == shown)
+    }
+
     @Test func leavesOtherLiteralsAlone() {
         let statements: [(String, DriverID)] = [
             ("SELECT * FROM users WHERE name = 'ann' AND password IS NOT NULL", .postgres),
@@ -97,6 +106,7 @@ struct SQLSecretRedactorTests {
             ("SELECT 'IDENTIFIED BY ''hunter2''', note FROM t", .mysql),
             ("SELECT 1 -- PASSWORD 'hunter2'", .postgres),
             ("SELECT password AS \"Password\" FROM t", .postgres),
+            ("SELECT * FROM users WHERE password IN ('x') OR lower(name) = 'ann'", .postgres),
             ("SELECT identified, kind AS 'flag' FROM t", .mysql),
             (#"INSERT INTO notes (password, body) VALUES (NULL, 'it\'s')"#, .mysql),
             ("ALTER USER a PASSWORD EXPIRE INTERVAL 90 DAY COMMENT 'ops'", .mysql),
