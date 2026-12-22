@@ -24,8 +24,8 @@ extension TransactionScope {
     }
 
     /// Not asked inside an open transaction, which the statements join
-    /// whatever the answer. A server without these objects, such as SQL
-    /// Server 2012, refuses the question, which reads as no.
+    /// whatever the answer. A server whose catalog lacks the columns refuses
+    /// the question and has no such objects, which reads as no.
     private static func holdsObjectsDroppedOnlyAlone(_ session: Session) async -> Bool {
         guard let query = session.dialect.transactions.objectsDroppedOnlyAloneQuery,
               await session.serverTransactionState() != .open
