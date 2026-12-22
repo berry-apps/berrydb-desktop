@@ -126,6 +126,7 @@ MCP privilege check on PostgreSQL
 Mongo driver conformance
 Mongo family smoke
 Mongo replica-set conformance (v1)
+Mongo sign-in mechanisms
 MySQL backslash literal reproduction
 MySQL backslash write paths
 MySQL bulk introspection

@@ -136,4 +136,130 @@ struct MongoConnectionURITests {
         #expect(fields.host == "localhost")
         #expect(fields.port == 27017)
     }
+
+    // MARK: - User information that is not percent-encoded
+
+    @Test func passwordWithUnencodedSlashIsParsed() throws {
+        let fields = try MongoConnectionURI.parse("mongodb://app:abc/def==@db.example.com:27018/shop?tls=true").get()
+        #expect(fields.host == "db.example.com")
+        #expect(fields.port == 27018)
+        #expect(fields.username == "app")
+        #expect(fields.password == "abc/def==")
+        #expect(fields.database == "shop")
+
+        let withoutDatabase = try MongoConnectionURI.parse("mongodb://app:abc/def@db.example.com").get()
+        #expect(withoutDatabase.host == "db.example.com")
+        #expect(withoutDatabase.password == "abc/def")
+        #expect(withoutDatabase.database == nil)
+    }
+
+    /// An "@" in the options belongs to an option, here the application name
+    /// Azure puts in its connection strings.
+    @Test func anAtSignInTheOptionsIsNotUserinfo() throws {
+        let fields = try MongoConnectionURI.parse("mongodb://db.example.com/shop?appName=@account@").get()
+        #expect(fields.host == "db.example.com")
+        #expect(fields.username == nil)
+        #expect(fields.database == "shop")
+    }
+
+    @Test(arguments: [
+        "mongodb://localhost::27017", "mongodb://::", "mongodb://localhost,localhost::",
+        "mongodb://localhost:-1", "mongodb://localhost:0/", "mongodb://localhost:65536",
+        "mongodb://localhost:foo", "mongodb://[::1]:-1", "mongodb://[::1]:0/", "mongodb://[::1]:foo",
+        "mongodb://alice:foo:bar@127.0.0.1", "mongodb://alice@@127.0.0.1", "mongodb://alice@foo:bar@127.0.0.1",
+        "mongodb://alice%foo:bar@127.0.0.1", "mongodb://user%20%:password@localhost", "mongodb://user%w:password@localhost",
+    ])
+    func rejectsTheInvalidURIsOfTheConnectionStringSpecification(uri: String) {
+        #expect(throws: MongoConnectionURI.ParseError.self) { try MongoConnectionURI.parse(uri).get() }
+    }
+
+    @Test func hostsOfTheConnectionStringSpecificationAreRead() throws {
+        let literal = try MongoConnectionURI.parse("mongodb://bob:bar@[::1]:27018/admin").get()
+        #expect(literal.host == "[::1]" && literal.port == 27018)
+        let several = try MongoConnectionURI.parse("mongodb://alice:secret@example.com,[::1]:27019/admin").get()
+        #expect(several.host == "example.com" && several.additionalHosts == ["[::1]:27019"])
+        let subDelimiters = try MongoConnectionURI.parse("mongodb://!$&'()*+,;=:!$&'()*+,;=@127.0.0.1/admin").get()
+        #expect(subDelimiters.username == "!$&'()*+,;=" && subDelimiters.password == "!$&'()*+,;=")
+        #expect(subDelimiters.host == "127.0.0.1")
+    }
+
+    /// Both readings are possible: a host with a database name that has an
+    /// "@", or a user name or password with a "/". A guess could send the
+    /// password to the wrong server.
+    @Test(arguments: [
+        "mongodb://db1:27017/a@b.example.com", "mongodb://alice/bob@b.example.com",
+        "mongodb://alice:secret@db1/a@b.example.com", "mongodb://alice:p@ss@db1/shop",
+    ])
+    func ambiguousUserinfoIsRejectedWithEncodingHint(uri: String) {
+        let result = MongoConnectionURI.parse(uri)
+        #expect(result == .failure(.credentialsNotEncoded))
+        #expect(MongoConnectionURI.ParseError.credentialsNotEncoded.message.contains("percent-encoded"))
+    }
+
+    /// An unescaped "?" ends the user information early, so its password is
+    /// read as a port.
+    @Test func aQuestionMarkInThePasswordPointsAtTheEncoding() {
+        let result = MongoConnectionURI.parse("mongodb://alice:se?cret@db1/shop")
+        #expect(result == .failure(.invalidHosts))
+        #expect(MongoConnectionURI.ParseError.invalidHosts.message.contains("percent-encoded"))
+    }
+
+    // MARK: - Sign-in options
+
+    @Test func parsesAuthMechanismAndAppName() throws {
+        let fields = try MongoConnectionURI.parse(
+            "mongodb://alice:secret@db1/shop?AUTHMechanism=scram-sha-1&appname=back%20office"
+        ).get()
+        #expect(fields.authMechanism == .scramSHA1)
+        #expect(fields.appName == "back office")
+        #expect(fields.database == "shop")
+
+        let without = try MongoConnectionURI.parse("mongodb://alice:secret@db1/shop?w=1").get()
+        #expect(without.authMechanism == nil)
+        #expect(without.appName == nil)
+    }
+
+    /// The error names a mechanism of the specification and repeats no
+    /// other text of the URI.
+    @Test func unusableAuthMechanismsAreRejected() {
+        #expect(
+            MongoConnectionURI.parse("mongodb://alice@db1/?authMechanism=mongodb-x509")
+                == .failure(.unsupportedAuthMechanism("MONGODB-X509"))
+        )
+        #expect(MongoConnectionURI.ParseError.unsupportedAuthMechanism("PLAIN").message.contains("PLAIN"))
+        #expect(MongoConnectionURI.parse("mongodb://alice@db1/?authMechanism=hunter2") == .failure(.unknownAuthMechanism))
+    }
+
+    /// The shape Azure Cosmos DB for MongoDB gives a connection string, with
+    /// a made-up account and key.
+    @Test func parsesCosmosStyleConnectionString() throws {
+        let fields = try MongoConnectionURI.parse(
+            "mongodb://example-account:q83vEjRW/7q+ze8SNFZ4kA==@example-account.mongo.cosmos.example:10255/"
+                + "?ssl=true&replicaSet=globaldb&retrywrites=false&maxIdleTimeMS=120000&appName=@example-account@"
+        ).get()
+        #expect(fields.host == "example-account.mongo.cosmos.example")
+        #expect(fields.port == 10255)
+        #expect(fields.username == "example-account")
+        #expect(fields.password == "q83vEjRW/7q+ze8SNFZ4kA==")
+        #expect(fields.database == nil)
+        #expect(fields.tlsMode == .require)
+        #expect(fields.replicaSet == "globaldb")
+        #expect(fields.appName == "@example-account@")
+        #expect(fields.authMechanism == nil)
+    }
+
+    @Test func percentEncodedCosmosKeyRoundTrips() throws {
+        let key = "q83v+jRW/7q+ze8SNFZ4kA=="
+        let encoded = try #require(key.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+        #expect(try MongoConnectionURI.parse("mongodb://acc:\(encoded)@db1:10255/").get().password == key)
+        // "+" stands for itself in a connection string, escaped or not.
+        let plusUnescaped = encoded.replacingOccurrences(of: "%2B", with: "+")
+        #expect(try MongoConnectionURI.parse("mongodb://acc:\(plusUnescaped)@db1:10255/").get().password == key)
+    }
+
+    @Test func theSheetKeepsAStoredMechanismItDoesNotKnow() {
+        #expect(ConnectionSheet.mongoAuthMechanismNames(including: "") == ["SCRAM-SHA-256", "SCRAM-SHA-1"])
+        #expect(ConnectionSheet.mongoAuthMechanismNames(including: "SCRAM-SHA-1") == ["SCRAM-SHA-256", "SCRAM-SHA-1"])
+        #expect(ConnectionSheet.mongoAuthMechanismNames(including: "NEWER") == ["SCRAM-SHA-256", "SCRAM-SHA-1", "NEWER"])
+    }
 }

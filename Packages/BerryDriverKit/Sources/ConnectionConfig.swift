@@ -130,6 +130,15 @@ public struct ConnectionConfig: Sendable {
     /// primary's own `hello` `setName` at connect time (mismatch is a hard
  /// connect error). `nil` skips the check.
     public let mongoReplicaSet: String?
+    /// The mechanism a MongoDB connection must sign in with, by its
+    /// `MongoAuthMechanism` name. Nil negotiates one with the server. Text,
+    /// not the enum: a name this build does not know has to reach the
+    /// driver and fail there instead of turning into nil.
+    public let mongoAuthMechanism: String?
+    /// The application name of a MongoDB connection string (`appName`),
+    /// which the server logs. It wins over `applicationName`, since a
+    /// provider can require the value it put in the connection string.
+    public let mongoAppName: String?
 
     /// Elasticsearch only — a real auth-mode field, not another
  /// `password`-reuse hack like Qdrant's API key:
@@ -141,7 +150,9 @@ public struct ConnectionConfig: Sendable {
     /// The name the server lists the connection under, sent at connect where
     /// the driver can: Postgres takes it as the `application_name` startup
     /// parameter and shows it in `pg_stat_activity`
-    /// (https://www.postgresql.org/docs/current/runtime-config-logging.html#GUC-APPLICATION-NAME).
+    /// (https://www.postgresql.org/docs/current/runtime-config-logging.html#GUC-APPLICATION-NAME),
+    /// SQL Server as the program name, and MongoDB as the client's
+    /// application name when `mongoAppName` is nil.
     /// Nil leaves the driver's default. Other drivers ignore it.
     public let applicationName: String?
     /// True when `host`/`port` are the local end of an SSH tunnel (set by
@@ -195,6 +206,8 @@ public struct ConnectionConfig: Sendable {
         awsRegion: String? = nil,
         additionalHosts: [String]? = nil,
         mongoReplicaSet: String? = nil,
+        mongoAuthMechanism: String? = nil,
+        mongoAppName: String? = nil,
         elasticsearchAPIKey: String? = nil,
         applicationName: String? = nil,
         throughSSHTunnel: Bool = false,
@@ -224,6 +237,8 @@ public struct ConnectionConfig: Sendable {
         self.awsRegion = awsRegion
         self.additionalHosts = additionalHosts
         self.mongoReplicaSet = mongoReplicaSet
+        self.mongoAuthMechanism = mongoAuthMechanism
+        self.mongoAppName = mongoAppName
         self.elasticsearchAPIKey = elasticsearchAPIKey
         self.applicationName = applicationName
         self.throughSSHTunnel = throughSSHTunnel
@@ -295,6 +310,7 @@ public struct ConnectionConfig: Sendable {
             awsAccessKeyID: awsAccessKeyID, awsSecretAccessKey: awsSecretAccessKey,
             awsSessionToken: awsSessionToken, awsRegion: awsRegion,
             additionalHosts: additionalHosts, mongoReplicaSet: mongoReplicaSet,
+            mongoAuthMechanism: mongoAuthMechanism, mongoAppName: mongoAppName,
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: name,
             throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName,
             tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath
@@ -312,6 +328,7 @@ public struct ConnectionConfig: Sendable {
             awsAccessKeyID: awsAccessKeyID, awsSecretAccessKey: awsSecretAccessKey,
             awsSessionToken: awsSessionToken, awsRegion: awsRegion,
             additionalHosts: additionalHosts, mongoReplicaSet: mongoReplicaSet,
+            mongoAuthMechanism: mongoAuthMechanism, mongoAppName: mongoAppName,
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName,
             throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName,
             tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath
@@ -476,8 +493,9 @@ public struct ConnectionConfig: Sendable {
 
     /// Copy of this config pointing at a different endpoint — used to swap in
     /// the local end of an SSH tunnel. Credentials travel with it, the AWS
-    /// SigV4 key, token and region included; `additionalHosts` and
-    /// `mongoReplicaSet` do not, because the tunnel reaches exactly one host.
+    /// SigV4 key, token and region and the MongoDB mechanism included;
+    /// `additionalHosts` and `mongoReplicaSet` do not, because the tunnel
+    /// reaches exactly one host.
     /// Every caller swaps in a tunnel endpoint, so the copy is marked
     /// `throughSSHTunnel` and keeps the profile's host as `tlsServerName`
     /// and its port as `tunnelTargetPort`.
@@ -492,6 +510,7 @@ public struct ConnectionConfig: Sendable {
             clientCertPath: clientCertPath, clientKeyPath: clientKeyPath, ssh: nil,
             awsAccessKeyID: awsAccessKeyID, awsSecretAccessKey: awsSecretAccessKey,
             awsSessionToken: awsSessionToken, awsRegion: awsRegion,
+            mongoAuthMechanism: mongoAuthMechanism, mongoAppName: mongoAppName,
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName,
             throughSSHTunnel: true,
             tlsServerName: tlsServerName ?? (self.host?.isEmpty == false ? self.host : nil),

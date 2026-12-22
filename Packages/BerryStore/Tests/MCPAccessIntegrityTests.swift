@@ -411,7 +411,8 @@ struct MCPAccessIntegrityTests {
             username: "reader", database: "orders", tlsMode: "require",
             tlsCACertPath: "/certs/ca.pem", tlsClientCertPath: "/certs/client.pem",
             tlsClientKeyPath: "/certs/client.key", mongoAdditionalHosts: "db2.internal:27017",
-            mongoReplicaSet: "rs0", elasticsearchAPIKeyEnabled: false, sshEnabled: true,
+            mongoReplicaSet: "rs0", mongoAuthMechanism: "SCRAM-SHA-256", mongoAppName: "shop",
+            elasticsearchAPIKeyEnabled: false, sshEnabled: true,
             sshHost: "bastion.internal", sshPort: 22, sshUsername: "tunnel", sshKeyPath: "/keys/id_ed25519"
         )
     }
@@ -442,6 +443,9 @@ struct MCPAccessIntegrityTests {
         "filePath = '/tmp/other.sqlite'",
         "mongoAdditionalHosts = 'attacker.example:27017'",
         "mongoReplicaSet = 'rs1'",
+        "mongoAuthMechanism = 'SCRAM-SHA-1'",
+        "mongoAuthMechanism = NULL",
+        "mongoAppName = 'other'",
         "elasticsearchAPIKeyEnabled = 1",
         "sshEnabled = 0",
         "sshHost = 'attacker.example'",
@@ -1093,5 +1097,60 @@ struct MCPAccessIntegrityTests {
         #expect(tags.map { $0["integrityTag"] as Data? } == [nil])
         let verifiedB = try #require(try store.verifiedMCPProject(id: projectB.id, key: key2))
         #expect(verifiedB.liveReadProfileIDs == [b.id])
+    }
+
+    /// The tags are those BerryDB wrote for these rows before the MongoDB
+    /// sign-in columns existed, so the seal's bytes for a profile without
+    /// them must not change.
+    @Test func existingProfileSealStillVerifiesAfterMigration() throws {
+        let key = SymmetricKey(data: Data(repeating: 7, count: 32))
+        let profileID = try #require(UUID(uuidString: "bbbbbbbb-0000-0000-0000-000000000001"))
+        let projectID = try #require(UUID(uuidString: "cccccccc-0000-0000-0000-000000000001"))
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).sqlite").path
+        defer {
+            for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+        }
+        var configuration = Configuration()
+        configuration.prepareDatabase { db in try SQLiteVecExtension.install(into: db) }
+        let queue = try DatabaseQueue(path: path, configuration: configuration)
+        try BerryStore.migrator.migrate(queue, upTo: "v40-mask-history-passwords")
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        try queue.write { db in
+            try db.execute(
+                sql: """
+                    INSERT INTO connection_profile
+                        (id, driverID, name, sortOrder, host, port, username, database, tlsMode,
+                         mongoAdditionalHosts, mongoReplicaSet, elasticsearchAPIKeyEnabled, sshEnabled,
+                         historyEnabled, createdAt)
+                    VALUES (?, 'mongodb', 'Fixture', 0, 'mongo.internal', 27017, 'reader', 'admin', 'require',
+                            'mongo2.internal:27017', 'rs0', 0, 0, 1, ?)
+                    """,
+                arguments: [profileID, now]
+            )
+            try db.execute(
+                sql: """
+                    INSERT INTO mcp_project (id, name, isEnabled, workspaceRootsJSON, integrityTag, createdAt, updatedAt)
+                    VALUES (?, 'P', 1, '[]', x'8FD9B599ED48398569805AED282B83CA0B168C1DF2BE6084AB6BC3C3284F618F', ?, ?)
+                    """,
+                arguments: [projectID, now, now]
+            )
+            try db.execute(
+                sql: """
+                    INSERT INTO mcp_project_profile (projectID, profileID, liveRead, redactedColumnsJSON, integrityTag)
+                    VALUES (?, ?, 1, '[]', x'E182048394E9E4EFD8EB925D96E3E71A985B8BC8FA083DFB766A1C6C49E24589')
+                    """,
+                arguments: [projectID, profileID]
+            )
+        }
+        try queue.close()
+
+        let store = try BerryStore(path: path)
+
+        let profile = try #require(try store.allProfiles().first)
+        #expect(profile.mongoAuthMechanism == nil && profile.mongoAppName == nil)
+        let verified = try #require(try store.verifiedMCPProject(id: projectID, key: key))
+        #expect(verified.projectTagValid)
+        #expect(verified.liveReadProfileIDs == [profileID])
+        #expect(verified.rejectedLiveReadProfileIDs.isEmpty)
     }
 }

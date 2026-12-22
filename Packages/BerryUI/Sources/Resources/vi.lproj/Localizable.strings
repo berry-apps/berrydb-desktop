@@ -76,6 +76,13 @@
 "Database" = "Database";
 "Additional hosts (comma-separated host:port, optional)" = "Host bổ sung (host:port, phân tách bằng dấu phẩy, tùy chọn)";
 "Replica Set name (optional)" = "Tên Replica Set (tùy chọn)";
+"Authentication mechanism" = "Cơ chế xác thực";
+"Automatic" = "Tự động";
+"Application name (optional)" = "Tên ứng dụng (tùy chọn)";
+"The username and password must be percent-encoded: a character such as @, : or / has to be escaped." = "Username và mật khẩu phải được mã hóa phần trăm: các ký tự như @, : hoặc / phải được viết ở dạng mã hóa.";
+"Could not read the hosts in this URI. A port is a number from 1 to 65535, and the username and password must be percent-encoded." = "Không đọc được các host trong URI này. Port là số từ 1 đến 65535, còn username và mật khẩu phải được mã hóa phần trăm.";
+"The authentication mechanism %@ isn't supported. Use SCRAM-SHA-256 or SCRAM-SHA-1." = "Chưa hỗ trợ cơ chế xác thực %@. Hãy dùng SCRAM-SHA-256 hoặc SCRAM-SHA-1.";
+"This URI names an unknown authentication mechanism. Use SCRAM-SHA-256 or SCRAM-SHA-1." = "URI này ghi một cơ chế xác thực không xác định. Hãy dùng SCRAM-SHA-256 hoặc SCRAM-SHA-1.";
 "Test Connection" = "Kiểm tra kết nối";
 "SSH tunnel" = "SSH tunnel";
 "Ping" = "Ping";

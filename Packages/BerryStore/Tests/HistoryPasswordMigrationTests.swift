@@ -25,7 +25,17 @@ struct BerryStoreMigrationTests {
             for driver in ["postgres", "mysql", "sqlserver", "sqlite", "mongodb"] {
                 let id = UUID()
                 profiles[driver] = id
-                try ConnectionProfile(id: id, driverID: driver, name: driver).insert(db)
+                // Written as SQL: the record of today names columns that
+                // later migrations add.
+                try db.execute(
+                    sql: """
+                        INSERT INTO connection_profile
+                            (id, driverID, name, sortOrder, tlsMode, elasticsearchAPIKeyEnabled, sshEnabled,
+                             historyEnabled, createdAt)
+                        VALUES (?, ?, ?, 0, 'prefer', 0, 0, 1, ?)
+                        """,
+                    arguments: [id, driver, driver, Date()]
+                )
             }
         }
         return (queue, profiles)
@@ -164,7 +174,8 @@ struct BerryStoreMigrationTests {
         let replays = try rows(queue, "query_replay")
         let profileRows = try rows(queue, "connection_profile")
 
-        try BerryStore.migrator.migrate(queue)
+        // Later migrations add columns to these tables.
+        try BerryStore.migrator.migrate(queue, upTo: "v40-mask-history-passwords")
 
         for (row, original) in zip(try rows(queue, "query_history"), history) {
             #expect(row == original, "\(original["sql"] as String) of \(original["profileID"] as DatabaseValue)")

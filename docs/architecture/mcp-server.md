@@ -583,8 +583,9 @@ taken from the stored connection profile (payload domain
 `berrydb.mcp.profile-access.v3`): driver, SQLite file path, host, port, user,
 database (for DynamoDB these fields carry the endpoint override, access key
 ID and region), TLS mode and certificate/key paths, MongoDB additional hosts
-and replica set, the Elasticsearch API-key switch, and SSH enabled/host/
-port/user/key path. Without it, a process that can write the store file could
+and replica set, the MongoDB authentication mechanism and application name
+(both left out while unset, so older seals still verify), the Elasticsearch
+API-key switch, and SSH enabled/host/port/user/key path. Without it, a process that can write the store file could
 point a live-read profile at a server it controls and receive the credentials
 the helper reads from Keychain. The app computes the fingerprint from the
 stored profile when it seals the row; the helper recomputes it from the

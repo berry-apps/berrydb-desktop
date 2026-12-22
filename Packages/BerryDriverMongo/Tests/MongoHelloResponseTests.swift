@@ -80,4 +80,40 @@ struct MongoHelloResponseTests {
         #expect(info.primary == nil)
         #expect(info.setName == nil)
     }
+
+    /// The legacy command reports the role in `ismaster` and has no
+    /// `isWritablePrimary`, as `MongoReplicaSetConformanceTests` checks on
+    /// `mongo:7.0.50`.
+    @Test func helloResponseFallsBackToLegacyIsMasterField() {
+        let primary = MongoHelloResponse(decode("""
+        {"helloOk":true,"ismaster":true,"maxWireVersion":21,"readOnly":false,"ok":1}
+        """))
+        #expect(primary.isWritablePrimary == true)
+
+        let secondary = MongoHelloResponse(decode("""
+        {"setName":"berryrs","ismaster":false,"secondary":true,"primary":"mongo-rs0.internal:27017","ok":1}
+        """))
+        #expect(secondary.isWritablePrimary == false)
+        #expect(secondary.primary == "mongo-rs0.internal:27017")
+
+        // `isWritablePrimary` is read first when a reply has both.
+        let both = MongoHelloResponse(decode("""
+        {"isWritablePrimary":false,"ismaster":true,"ok":1}
+        """))
+        #expect(both.isWritablePrimary == false)
+    }
+
+    @Test func negotiationFieldsAreRead() {
+        let info = MongoHelloResponse(decode("""
+        {"helloOk":true,"ismaster":true,"saslSupportedMechs":["SCRAM-SHA-256","MADE-UP"],"maxWireVersion":21,"ok":1}
+        """))
+        #expect(info.helloOk)
+        #expect(info.saslSupportedMechs == ["SCRAM-SHA-256", "MADE-UP"])
+        #expect(info.maxWireVersion == 21)
+
+        let bare = MongoHelloResponse(.object([("ok", .double(1))]))
+        #expect(!bare.helloOk)
+        #expect(bare.saslSupportedMechs == nil)
+        #expect(bare.maxWireVersion == nil)
+    }
 }

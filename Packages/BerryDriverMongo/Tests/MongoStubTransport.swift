@@ -95,6 +95,12 @@ func okReply(_ extra: [(String, BerryDocument)] = []) -> BerryDocument {
     .object([("ok", .double(1))] + extra)
 }
 
-/// A `hello` handshake reply — the first thing every `MongoWireClient.connect()`
+/// A handshake reply for a user that can sign in with SCRAM-SHA-256.
+/// Without the list a client has to use SCRAM-SHA-1.
+let scramSHA256HelloHandler: MongoStubTransport.Handler = { _ in
+    okReply([("saslSupportedMechs", .array([.string("SCRAM-SHA-256")]))])
+}
+
+/// A handshake reply — the first thing every `MongoWireClient.connect()`
 /// sends, regardless of the test's actual focus.
 let helloHandler: MongoStubTransport.Handler = { _ in okReply() }
