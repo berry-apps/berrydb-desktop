@@ -322,7 +322,7 @@ struct TableAlterationTests {
     /// Another client added a column after the designer opened.
     @Test func staleOriginalIsRefused() async throws {
         let extra = ColumnInfo(name: "note", declaredType: "text", isNullable: true, defaultValue: nil, isPrimaryKey: false)
-        let connection = RecordedConnection(matching: .contains, tableDetail: TableDetail(
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)], tableDetail: TableDetail(
             ref: Self.users.ref, columns: Self.users.columns + [extra], indexes: Self.users.indexes, foreignKeys: []
         ))
 
@@ -330,7 +330,7 @@ struct TableAlterationTests {
             try await self.apply(driver: .postgres, connection: connection, self.addTwoColumns)
         }
 
-        #expect(connection.statements.isEmpty)
+        #expect(connection.statementsWithoutProbe == ["BEGIN", "ROLLBACK"])
     }
 
     /// The new columns could be added, but the table would then not have the
