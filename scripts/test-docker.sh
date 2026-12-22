@@ -185,6 +185,10 @@ Statistics on Postgres
 System SSH engine on the RSA-only bastion
 System SSH engine on an sshd older than OpenSSH 7.2
 System SSH engine on the three-key bastion
+Table alteration on libSQL
+Table alteration on MySQL
+Table alteration on Postgres
+Table alteration on SQL Server
 TLS through an SSH tunnel
 Whole table export
 Workspace Mongo data source

@@ -46,6 +46,13 @@ func writeFailureMessage(
             localized: "The error also ended the transaction that was open, so everything done in it was undone: \(lost.cause.localizedDescription)",
             bundle: bundle
         )
+    case let changed as TableChangedError:
+        return String(
+            localized: "The table \"\(changed.table.name)\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it.",
+            bundle: bundle
+        )
+    case let refused as BlockedEditsError:
+        return refused.edits.map { blockedEditMessage($0, bundle: bundle) }.joined(separator: "\n")
     default:
         return error.localizedDescription
     }

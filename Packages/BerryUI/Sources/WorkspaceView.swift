@@ -2619,6 +2619,9 @@ public struct WorkspaceView: View {
                     viewModel.closeTab(id: "alter:\(original.database ?? "").\(original.name)", inGroup: groupID)
                 },
                 editingExisting: original,
+                alterReview: { edited in
+                    viewModel.alterReview(original: original, edited: edited)
+                },
                 alterWarnings: { edited in
                     viewModel.alterWarnings(original: original, edited: edited)
                 },
@@ -2721,6 +2724,7 @@ public struct WorkspaceView: View {
                 preview: { design in viewModel.designPreview(design) },
                 onApply: { design in await viewModel.applyTableDesign(design) },
                 onClose: close,
+                alterReview: { _ in AlterationReview() },
                 tableNames: viewModel.relationalTableNames,
                 columnsProvider: { await viewModel.columns(ofTableNamed: $0) },
                 driver: viewModel.session?.config.driver ?? .sqlite,

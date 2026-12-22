@@ -68,31 +68,47 @@ struct MySQLTransactionScopeTests {
         if let failure { throw failure }
     }
 
-    /// The second column's type does not exist. The first ALTER stays, and
-    /// the error has to say so.
+    /// The second column's type does not exist. Both columns are clauses of
+    /// one ALTER TABLE, so the first is not added either. The server commits
+    /// each statement by itself, so as two statements the first would stay.
     @Test(arguments: TestServer.mysqlFamily)
-    func alterFailureReportsAppliedStatements(server: TestServer) async throws {
+    func alterFailureLeavesNothingApplied(server: TestServer) async throws {
         try await withTable(on: server) { fixture in
-            let original = TableDesign(name: fixture.table, columns: [
-                ColumnDesign(name: "id", type: "INT", isNullable: false, isPrimaryKey: true),
-            ])
+            let ref = TableRef(name: fixture.table)
+            let introspector = fixture.observer.connection.introspector
+            let original = TableDesign(detail: try await introspector.tableDetail(ref))
             var edited = original
             edited.columns.append(ColumnDesign(name: "added", type: "INT"))
             edited.columns.append(ColumnDesign(name: "broken", type: "berry_no_such_type"))
 
-            let error = try await #require(throws: PartialApplyError.self) {
+            await #expect(throws: DriverError.self) {
                 try await TableAlteration(original: original, edited: edited, driver: .mysql).apply(on: fixture.session)
             }
 
-            #expect(error.applied.count == 1)
-            #expect(error.applied.first?.contains("`added`") == true)
-            #expect(error.total == 2)
-            let columns = try await fixture.rows(
-                "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
-                    + " AND TABLE_NAME = '\(fixture.table)' ORDER BY ORDINAL_POSITION",
-                on: fixture.observer
+            #expect(try await introspector.tableDetail(ref).columns.map(\.name) == ["id"])
+        }
+    }
+
+    /// The index names a column the new table does not have. The table is
+    /// committed by then, and the error has to say so.
+    @Test(arguments: TestServer.mysqlFamily)
+    func createFailureReportsTheTableThatStays(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let created = fixture.table + "_two"
+            let design = TableDesign(
+                name: created, columns: [ColumnDesign(name: "id", type: "INT", isNullable: false, isPrimaryKey: true)],
+                indexes: [IndexDesign(name: "idx_missing", columns: ["missing"])]
             )
-            #expect(columns == [[.text("id")], [.text("added")]])
+
+            let error = try await #require(throws: PartialApplyError.self) {
+                try await design.apply(on: fixture.session)
+            }
+
+            #expect(error.applied.count == 1)
+            #expect(error.applied.first?.contains(created) == true)
+            #expect(error.total == 2)
+            let detail = try await fixture.observer.connection.introspector.tableDetail(TableRef(name: created))
+            #expect(detail.columns.map(\.name) == ["id"])
         }
     }
 
