@@ -241,7 +241,7 @@ struct EditorTabView: View {
         .help(L("Automatic row limit"))
     }
 
- /// Manual transaction controls — only when the session supports
+    /// Manual transaction controls — only when the session supports
     /// transactions. Auto-commit toggle plus Commit/Rollback while a
     /// transaction is open.
     @ViewBuilder

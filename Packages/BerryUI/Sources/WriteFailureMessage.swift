@@ -27,8 +27,11 @@ func writeFailureMessage(_ error: any Error, bundle: Bundle = berryModuleBundle)
             bundle: bundle
         )
     case is TransactionControlRefused:
+        // Only a script holds such a statement, so this names the sheet's
+        // toggle as it is labelled.
+        let wrap = String(localized: "Wrap in single transaction", bundle: bundle)
         return String(
-            localized: "The statement opens or ends a transaction, so it cannot run inside the one that wraps the import.",
+            localized: "The statement opens or ends a transaction, so it cannot run inside the one that wraps the import. Turn off \"\(wrap)\" to import this script.",
             bundle: bundle
         )
     case let ended as TransactionEndedByServer:

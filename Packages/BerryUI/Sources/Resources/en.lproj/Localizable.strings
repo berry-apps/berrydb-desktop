@@ -329,7 +329,7 @@
 "Imported %lld rows" = "Imported %lld rows";
 "Import failed at line %lld: %@" = "Import failed at line %lld: %@";
 "The next statement failed: %@\nApplied before it and still in the database (%lld of %lld):\n%@" = "The next statement failed: %@\nApplied before it and still in the database (%lld of %lld):\n%@";
-"The statement opens or ends a transaction, so it cannot run inside the one that wraps the import." = "The statement opens or ends a transaction, so it cannot run inside the one that wraps the import.";
+"The statement opens or ends a transaction, so it cannot run inside the one that wraps the import. Turn off \"%@\" to import this script." = "The statement opens or ends a transaction, so it cannot run inside the one that wraps the import. Turn off \"%@\" to import this script.";
 "The error ended the transaction, so the rest was not run: %@" = "The error ended the transaction, so the rest was not run: %@";
 "The transaction was rolled back, so nothing was imported." = "The transaction was rolled back, so nothing was imported.";
 "A statement in the script committed the transaction, so it could not be rolled back. Statements that stay applied: %lld" = "A statement in the script committed the transaction, so it could not be rolled back. Statements that stay applied: %lld";
