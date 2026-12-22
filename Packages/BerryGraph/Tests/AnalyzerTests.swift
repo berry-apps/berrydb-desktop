@@ -72,24 +72,32 @@ struct SchemaAnalyzerTests {
     /// `hiddenForeignKeys` once checked "already constrained?" with a scan of
     /// every edge per `_id` column, O(tables × edges), where every sibling
     /// rule goes through `SchemaGraph`'s adjacency maps. The test compares
-    /// the time for a graph four times larger against a small one: in a
-    /// debug build the indexed version measured 4.0 to 4.2×, and the edge
-    /// scan, restored for comparison, 15 to 17×. A ratio is used instead
-    /// of a wall-clock bound because a fixed bound failed under parallel
-    /// test load in a debug build (8.6 s against a 2 s limit) while the same
-    /// test took 0.12 s alone. The sizes alternate over five rounds and the
-    /// fastest run of each counts, so a burst of load from other processes
-    /// slows runs of both sizes instead of only the larger graph's.
+    /// the cost of a graph 16 times larger against a small one. The work
+    /// grows as n log n, from sorting the tables by name; in a debug build
+    /// the indexed version measured 17 to 19.5×, and the edge scan,
+    /// restored for comparison, 195 to 215×. The bound of 64 sits about
+    /// 3.3× from each.
+    ///
+    /// The cost is the CPU time of the test's own thread, not elapsed time.
+    /// Elapsed time also counts the time the thread waits for a core: with
+    /// more runnable threads than cores, the 4,000-table run is
+    /// interrupted more often than the 250-table one, and the elapsed ratio
+    /// of the same code reached 84 to 93×. A fixed elapsed-time bound failed
+    /// for the same reason (8.6 s against a 2 s limit, where the test took
+    /// 0.12 s alone). The test function is synchronous, so each analysis
+    /// runs on the thread whose clock is read. The sizes alternate over
+    /// five rounds and the cheapest run of each counts, which absorbs the
+    /// remaining cache and memory-bandwidth noise from other processes.
     @Test func hiddenForeignKeysScalesLinearlyWithTheGraph() {
-        let small = graph(ofTables: 1000)
+        let small = graph(ofTables: 250)
         let large = graph(ofTables: 4000)
-        var fastest = (small: Double.infinity, large: Double.infinity)
+        var cheapest = (small: Double.infinity, large: Double.infinity)
         for _ in 0..<5 {
-            fastest.small = min(fastest.small, analysisTime(small))
-            fastest.large = min(fastest.large, analysisTime(large))
+            cheapest.small = min(cheapest.small, analysisCPUTime(small))
+            cheapest.large = min(cheapest.large, analysisCPUTime(large))
         }
-        let ratio = fastest.large / fastest.small
-        #expect(ratio < 8, "4× the tables took \(ratio)× as long")
+        let ratio = cheapest.large / cheapest.small
+        #expect(ratio < 64, "16× the tables took \(ratio)× the CPU time")
     }
 
     /// A graph of `n` tables, each with one unconstrained `_id` column and
@@ -107,9 +115,11 @@ struct SchemaAnalyzerTests {
         return g
     }
 
-    private func analysisTime(_ g: SchemaGraph) -> Double {
-        let duration = ContinuousClock().measure { _ = SchemaAnalyzer.analyze(g) }
-        return Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+    /// Nanoseconds of CPU time the calling thread spent analysing `g`.
+    private func analysisCPUTime(_ g: SchemaGraph) -> Double {
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        _ = SchemaAnalyzer.analyze(g)
+        return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)
     }
 
     @Test func flagsAllNullableTable() {
