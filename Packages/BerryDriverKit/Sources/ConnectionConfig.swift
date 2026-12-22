@@ -136,8 +136,9 @@ public struct ConnectionConfig: Sendable {
     /// driver and fail there instead of turning into nil.
     public let mongoAuthMechanism: String?
     /// The application name of a MongoDB connection string (`appName`),
-    /// which the server logs. It wins over `applicationName`, since a
-    /// provider can require the value it put in the connection string.
+    /// which the server logs. It wins over `applicationName`: Azure Cosmos
+    /// DB asks for the value of its connection string unchanged
+    /// (https://learn.microsoft.com/en-us/azure/cosmos-db/mongodb/connect-account#driver-requirements).
     public let mongoAppName: String?
 
     /// Elasticsearch only — a real auth-mode field, not another

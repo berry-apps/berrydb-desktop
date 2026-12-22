@@ -72,8 +72,8 @@ enum MCPAccessIntegrity {
     /// override, the access key ID and the region); `tlsMode` and the three
     /// TLS certificate/key paths; `mongoAdditionalHosts` and
     /// `mongoReplicaSet`; `mongoAuthMechanism`, since a weaker mechanism
-    /// makes the password easier to attack, and `mongoAppName`, which a
-    /// provider can route by; `elasticsearchAPIKeyEnabled`, which picks the
+    /// makes the password easier to attack, and `mongoAppName`, which is
+    /// sent to the server; `elasticsearchAPIKeyEnabled`, which picks the
     /// secret sent; and `sshEnabled`, `sshHost`, `sshPort`, `sshUsername`
     /// and `sshKeyPath` (key versus password authentication); and each of
     /// `sshJumpHosts` but its bookmark, in order, since the tunnel signs in

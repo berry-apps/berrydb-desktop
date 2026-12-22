@@ -84,9 +84,9 @@ enum MongoHandshake {
 
     private static var architecture: String {
         #if arch(arm64)
-        "arm64"
+        return "arm64"
         #else
-        "x86_64"
+        return "x86_64"
         #endif
     }
 

@@ -128,8 +128,11 @@ public enum MongoConnectionURI {
                 return .failure(.credentialsNotEncoded)
             }
             guard !decoded.username.isEmpty else { return .failure(.malformed) }
-            (username, password) = decoded
+            username = decoded.username
+            password = decoded.password
             rest = rest[rest.index(after: atIndex)...]
+        } else if let queryString, hasAtSignInOptionName(queryString) {
+            return .failure(.credentialsNotEncoded)
         }
 
         let (hostList, databasePart) = splitDatabase(rest)
@@ -219,6 +222,17 @@ public enum MongoConnectionURI {
         // The characters the specification keeps out of a database name.
         let prohibited: Set<Character> = ["/", "\\", " ", "\"", "$"]
         return !database.contains(where: prohibited.contains) && parseHosts(hostList)?.isEmpty == false
+    }
+
+    /// Whether an option's name has an "@", which no option does. The "?"
+    /// before it is then part of a password: `alice:123?cret@db1` would
+    /// otherwise be the host `alice` with the start of the password as its
+    /// port, which the form and connection errors show. Values are left
+    /// alone, since they may have an unescaped "@".
+    private static func hasAtSignInOptionName(_ options: String) -> Bool {
+        options.split(separator: "&").contains { option in
+            option.prefix { $0 != "=" }.contains("@")
+        }
     }
 
     /// Splits at the first "/". The database is nil when nothing follows.

@@ -131,6 +131,15 @@ struct MongoHandshakeTests {
         #expect(commands.count == 2)
     }
 
+    /// The caller gets an error and no connection to close, so the client
+    /// has to close the socket itself.
+    @Test func aRefusedSignInClosesTheSocket() async throws {
+        let transport = MongoStubTransport(handlers: [handshake(mechanisms: ["SCRAM-SHA-256"]), refused])
+        let client = try MongoWireClient(config: config(username: "berry", password: "p"), transport: transport)
+        await #expect(throws: (any Error).self) { try await client.connect() }
+        #expect(transport.closeCount == 1)
+    }
+
     /// The mechanisms belong to the user as the server that signs it in
     /// knows them, so the primary's reply counts, not the seed's.
     @Test func theMechanismComesFromTheServerSignedInTo() async throws {

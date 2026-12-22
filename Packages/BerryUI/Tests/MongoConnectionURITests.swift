@@ -162,6 +162,9 @@ struct MongoConnectionURITests {
         #expect(fields.database == "shop")
     }
 
+    /// The specification's list also has three URIs with an unescaped "/" in
+    /// the user information. They are accepted, which it allows for
+    /// compatibility.
     @Test(arguments: [
         "mongodb://localhost::27017", "mongodb://::", "mongodb://localhost,localhost::",
         "mongodb://localhost:-1", "mongodb://localhost:0/", "mongodb://localhost:65536",
@@ -199,9 +202,35 @@ struct MongoConnectionURITests {
     /// An unescaped "?" ends the user information early, so its password is
     /// read as a port.
     @Test func aQuestionMarkInThePasswordPointsAtTheEncoding() {
-        let result = MongoConnectionURI.parse("mongodb://alice:se?cret@db1/shop")
+        let result = MongoConnectionURI.parse("mongodb://alice:se?cret=1@db1/shop")
         #expect(result == .failure(.invalidHosts))
         #expect(MongoConnectionURI.ParseError.invalidHosts.message.contains("percent-encoded"))
+    }
+
+    /// The part of the password before the "?" can also be a valid port, so
+    /// the hosts alone do not show the mistake. The "@" that ends the user
+    /// information then stands in an option's name, which never holds one.
+    @Test(arguments: [
+        "mongodb://alice:123?cret@db1/shop", "mongodb://alice:123?cret@db1:27017/?tls=true&appName=x",
+        "mongodb://alice:12/3?cret@db1/shop", "mongodb://alice:se?cret@db1/shop",
+    ])
+    func aPasswordThatStartsLikeAPortIsNotReadAsOne(uri: String) {
+        #expect(MongoConnectionURI.parse(uri) == .failure(.credentialsNotEncoded))
+    }
+
+    /// Option values of the specification's valid URIs, with characters
+    /// that end the user information or the hosts elsewhere.
+    @Test func reservedCharactersInOptionValuesAreAccepted() throws {
+        let replicaSet = try MongoConnectionURI.parse("mongodb://alice:secret@example.com/admin?replicaset=my@replicaset").get()
+        #expect(replicaSet.replicaSet == "my@replicaset" && replicaSet.host == "example.com")
+        let withoutUser = try MongoConnectionURI.parse("mongodb://example.com:27017?replicaset=my@replicaset").get()
+        #expect(withoutUser.replicaSet == "my@replicaset" && withoutUser.port == 27017)
+        #expect(
+            MongoConnectionURI.parse(
+                "mongodb://localhost?authMechanism=MONGODB-OIDC&authMechanismProperties="
+                    + "TOKEN_RESOURCE:mongodb://host1%2Chost2,ENVIRONMENT:azure"
+            ) == .failure(.unsupportedAuthMechanism("MONGODB-OIDC"))
+        )
     }
 
     // MARK: - Sign-in options
