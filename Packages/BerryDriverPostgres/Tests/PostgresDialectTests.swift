@@ -14,9 +14,36 @@ struct PostgresDialectTests {
         #expect(sql == "TRUNCATE TABLE \"shop\".\"orders\";")
     }
 
-    /// `BEGIN` opens a transaction on PostgreSQL; the dialect keeps the default.
-    @Test func opensATransactionWithBegin() {
-        #expect(PostgresDialect().beginTransactionSQL() == "BEGIN")
+    @Test func spellsTransactionStatements() {
+        let dialect: any SQLDialect = PostgresDriver.dialect
+        let transactions = dialect.transactions
+        #expect(transactions.support == .sql)
+        #expect(transactions.ddl == .transactional)
+        #expect(transactions.begin == "BEGIN")
+        #expect(transactions.commit == "COMMIT")
+        #expect(transactions.rollback == "ROLLBACK")
+        #expect(transactions.savepoint("s") == "SAVEPOINT s")
+        #expect(transactions.rollbackToSavepoint("s") == "ROLLBACK TO SAVEPOINT s")
+        #expect(transactions.releaseSavepoint("s") == "RELEASE SAVEPOINT s")
+        #expect(!transactions.mayCommitImplicitly("CREATE TABLE t (id int)"))
+    }
+
+    @Test(arguments: [
+        "BEGIN", "BEGIN ISOLATION LEVEL SERIALIZABLE", "START TRANSACTION", "COMMIT", "COMMIT AND CHAIN", "END", "ABORT",
+        "ROLLBACK", "ROLLBACK TO a", "SAVEPOINT a", "RELEASE a", "PREPARE TRANSACTION 'x'", "COMMIT PREPARED 'x'",
+        "/* outer /* nested */ still a comment */ COMMIT",
+    ])
+    func transactionControl(statement: String) {
+        #expect(PostgresDialect().transactions.isTransactionControl(statement))
+    }
+
+    @Test(arguments: [
+        "PREPARE p AS SELECT 1", "SET TRANSACTION READ ONLY", "DO $$ BEGIN END $$",
+        "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END", "SELECT 1",
+        "/* outer /* nested */ COMMIT */ SELECT 1",
+    ])
+    func notTransactionControl(statement: String) {
+        #expect(!PostgresDialect().transactions.isTransactionControl(statement))
     }
 
     /// A quote followed by a combining mark is one `Character`, which does

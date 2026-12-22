@@ -13,11 +13,10 @@ public struct DynamoDBDriver: DatabaseDriver {
     // — kept in exact lockstep with that table.
     public static let capabilities = Capabilities(
         // TransactWriteItems (≤25 items) is the real atomic mechanism, not
-        // BEGIN/COMMIT — doesn't fit the bool cleanly. `ChangeSet.apply` still
-        // wraps runs in BEGIN/COMMIT/ROLLBACK text; `DynamoDBConnection.execute`
-        // treats those three as client-side no-ops (no real atomicity/rollback)
-        // rather than sending invalid PartiQL — documented in
- //
+        // BEGIN/COMMIT — doesn't fit the bool cleanly. `PartiQLDialect` has no
+        // transaction statements, so the app offers and sends none;
+        // `DynamoDBConnection.execute` treats typed ones as client-side no-ops
+        // (no real atomicity/rollback) rather than sending invalid PartiQL.
         transactions: true,
  cancelQuery: false, // client-side cancellation only — no server-side cancel API
         multipleDatabases: false,    // each table is independent, no database concept
@@ -48,6 +47,12 @@ public struct DynamoDBDriver: DatabaseDriver {
 /// a running `dynamodb-local`, not assumed.
 public struct PartiQLDialect: SQLDialect {
     public init() {}
+
+    /// PartiQL for DynamoDB is SELECT, INSERT, UPDATE and DELETE only
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.statements.html),
+    /// so app paths send each statement on its own and say so when one
+    /// fails after others were written.
+    public var transactions: TransactionDialect { .none }
 
     /// Double-quoted, `""`-escaped — confirmed valid for table names AND
     /// attribute names/WHERE targets against dynamodb-local (`"Artist"`,

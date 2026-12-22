@@ -143,28 +143,17 @@ public struct TableAlteration {
         return result
     }
 
-    /// Runs the alteration through the single SQL path, transactionally
-    /// when supported. Returns the number of statements executed. The
-    /// statements are approved as one request, as `TableDesign.apply` does.
+    /// Runs the alteration through the single SQL path, in one transaction
+    /// where the engine undoes schema changes with it. Elsewhere, as on
+    /// MySQL, a failure after the first statement is a `PartialApplyError`
+    /// naming what stays applied. Returns the number of statements executed.
+    /// The statements are approved as one request, as `TableDesign.apply`
+    /// does.
     @discardableResult
     public func apply(on session: Session, authorization: WriteAuthorization? = nil) async throws -> Int {
         let sqls = statements(dialect: session.dialect)
         guard !sqls.isEmpty else { return 0 }
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
-        let useTransaction = session.capabilities.transactions
-
-        func run(_ sql: String) async throws {
-            for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, authorization: approval) {}
-        }
-
-        if useTransaction { try await run(session.dialect.beginTransactionSQL()) }
-        do {
-            for sql in sqls { try await run(sql) }
-            if useTransaction { try await run("COMMIT") }
-        } catch {
-            if useTransaction { try? await run("ROLLBACK") }
-            throw error
-        }
-        return sqls.count
+        return try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval)
     }
 }

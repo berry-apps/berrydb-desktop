@@ -126,6 +126,7 @@ MySQL read-only connection
 MySQL rows read by position
 MySQL statements bounded one by one
 MySQL timestamps in a non-UTC session
+MySQL transaction scope
 pg_restore of lz4 and zstd archives
 Plan harvester on SQL Server
 Postgres aborted transaction reproduction
@@ -146,6 +147,7 @@ RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
 SQL Server app transactions
 SQL Server bulk introspection
+SQL Server change set and transaction scope
 SQL Server connection turn
 SQL Server driver conformance
 SQL Server family smoke
@@ -179,9 +181,11 @@ Workspace Redis key-value"
 # Tests that need a server inside suites that do not, as Swift Testing
 # prints them: a function name, or a display name in quotes.
 REQUIRED_TESTS="aPostgresSessionGetsANamedReadOnlyConnection()
+continueOnErrorReportsEveryFailureAndRollsBack()
 failedProbeDoesNotAbortUserTransaction()
 mysqlMetadataStatementsLeaveTheSessionUnbounded()
 pgDumpInsertsOutputImports()
+postgresCommitAfterFailedStatementIsReported()
 postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn()
 routinesTriggersAndRawBinaryValuesImport()
 tunnelEndOnTheDataSourceConnectPath()

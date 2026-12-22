@@ -22,12 +22,12 @@ public struct ImportSQLOptions: Sendable, Equatable {
         CLIScriptOptions(stopOnError: stopOnError, singleTransaction: wrapInTransaction)
     }
 
-    /// These options as a session with `capabilities` runs them. A driver
-    /// that reports no transaction support is sent no BEGIN, COMMIT or
-    /// ROLLBACK, on either import path, whatever the toggle held.
-    func resolved(for capabilities: Capabilities) -> ImportSQLOptions {
+    /// These options as `session` runs them. One without transactions is
+    /// sent no statement that opens or ends one, on either import path,
+    /// whatever the toggle held.
+    func resolved(for session: Session) -> ImportSQLOptions {
         var options = self
-        options.wrapInTransaction = wrapInTransaction && capabilities.transactions
+        options.wrapInTransaction = wrapInTransaction && session.supportsTransactions
         return options
     }
 }
@@ -76,8 +76,13 @@ public struct ImportSQLSheet: View {
                 }
 
                 Toggle(L("Stop on first error"), isOn: $options.stopOnError)
-                if session.capabilities.transactions {
+                if session.supportsTransactions {
                     Toggle(L("Wrap in single transaction"), isOn: $options.wrapInTransaction)
+                    if session.dialect.transactions.ddl == .implicitCommit {
+                        Text(L("MySQL and MariaDB save the import so far at each CREATE, ALTER or DROP, so a rollback cannot undo it."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 if let client = cliClient, Self.showsCLIToggle(useCLIIfAvailable: options.useCLIIfAvailable, fileSize: fileSize) {
@@ -120,7 +125,7 @@ public struct ImportSQLSheet: View {
             }
             .padding(12)
         }
-        .frame(width: 520, height: 360)
+        .frame(width: 520, height: 400)
         .task {
             let driver = session.config.driver
             cliClient = await Task.detached {
@@ -217,19 +222,35 @@ public struct ImportSQLSheet: View {
         var executed = 0
         var failed = 0
         var errorMessage: String?
-        /// A statement failed while `stopOnError` was on, so the rest of the
-        /// script did not run.
+        /// A failed statement ended the run, so the rest of the script did
+        /// not run: `stopOnError` was on, or the transaction was lost.
         var stoppedOnError = false
 
         var succeeded: Bool { !stoppedOnError && errorMessage == nil }
     }
 
+    /// What a wrapped import that failed left in the database, added to its
+    /// error: the counts of the sheet also include what was undone. `kept` is
+    /// how many statements stay applied; `isAtomic` is false when one of them
+    /// committed the transaction.
+    nonisolated static func wrappedFailureNote(isAtomic: Bool, kept: Int, bundle: Bundle = berryModuleBundle) -> String {
+        if isAtomic {
+            return String(localized: "The transaction was rolled back, so nothing was imported.", bundle: bundle)
+        }
+        return String(
+            localized: "A statement in the script committed the transaction, so it could not be rolled back. Statements that stay applied: \(kept)",
+            bundle: bundle
+        )
+    }
+
     /// Runs the script at `fileURL` one statement at a time on the session's
     /// connection, inside a transaction only when the options resolved for
-    /// the session's driver ask for one. `report` gets the result so far,
-    /// for the sheet's progress: every 50 statements, after each failure,
-    /// and once the script has run, before the COMMIT or ROLLBACK. The file
-    /// is approved once as a script before anything runs.
+    /// the session ask for one. In one, `stopOnError` off undoes each failed
+    /// statement on its own so that every failure is counted, and any
+    /// failure still rolls everything back at the end. `report` gets the
+    /// result so far, for the sheet's progress: every 50 statements, after
+    /// each failure, and once the script has run, before the transaction
+    /// ends. The file is approved once as a script before anything runs.
     @MainActor
     static func importDirectly(
         from fileURL: URL,
@@ -238,9 +259,8 @@ public struct ImportSQLSheet: View {
         presenter: (any WritePrompter)? = QueryService.writePrompter,
         report: (DirectImportResult) -> Void
     ) async -> DirectImportResult {
-        let options = requested.resolved(for: session.capabilities)
+        let options = requested.resolved(for: session)
         var result = DirectImportResult()
-        var transactionStarted = false
 
         let byteCount = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
         guard let authorization = await QueryService.authorizeScript(
@@ -251,50 +271,46 @@ public struct ImportSQLSheet: View {
         }
         defer { authorization.finish() }
 
+        let scope = TransactionScope.Options(
+            opensTransaction: options.wrapInTransaction, continueOnError: !options.stopOnError,
+            recordHistory: false, authorization: authorization
+        )
         do {
-            if options.wrapInTransaction {
-                try await execute(session.dialect.beginTransactionSQL(), on: session)
-                transactionStarted = true
-            }
-
-            for try await stmt in SQLStreamReader.statements(from: fileURL, syntax: .init(driver: session.config.driver)) {
+            let outcome = try await TransactionScope.run(on: session, options: scope) { runner -> (Void, TransactionScope.End) in
                 do {
-                    try await execute(stmt.sql, on: session, authorization: authorization)
-                    result.executed += 1
-                    if result.executed % 50 == 0 { report(result) }
+                    for try await stmt in SQLStreamReader.statements(from: fileURL, syntax: .init(driver: session.config.driver)) {
+                        do {
+                            if let failure = try await runner.run(stmt.sql, line: stmt.lineNumber) {
+                                result.failed += 1
+                                if result.errorMessage == nil {
+                                    result.errorMessage = failureMessage(writeFailureMessage(failure.error), line: stmt.lineNumber)
+                                }
+                                report(result)
+                            } else {
+                                result.executed += 1
+                                if result.executed % 50 == 0 { report(result) }
+                            }
+                        } catch {
+                            result.failed += 1
+                            result.errorMessage = failureMessage(writeFailureMessage(error), line: stmt.lineNumber)
+                            result.stoppedOnError = true
+                            break
+                        }
+                    }
                 } catch {
-                    result.failed += 1
-                    if options.stopOnError || result.errorMessage == nil {
-                        result.errorMessage = failureMessage(error.localizedDescription, line: stmt.lineNumber)
-                    }
-                    report(result)
-                    if options.stopOnError {
-                        result.stoppedOnError = true
-                        break
-                    }
+                    // The rest of the file could not be read.
+                    result.errorMessage = error.localizedDescription
                 }
+                report(result)
+                return ((), result.succeeded ? .commit : .rollback)
             }
-            report(result)
-
-            if transactionStarted {
-                if result.failed > 0 {
-                    try? await execute("ROLLBACK;", on: session)
-                } else {
-                    try await execute("COMMIT;", on: session)
-                }
+            if options.wrapInTransaction, let message = result.errorMessage {
+                result.errorMessage = message + "\n" + wrappedFailureNote(isAtomic: outcome.isAtomic, kept: outcome.kept)
             }
         } catch {
-            result.errorMessage = error.localizedDescription
-            if transactionStarted {
-                try? await execute("ROLLBACK;", on: session)
-            }
+            result.errorMessage = writeFailureMessage(error)
         }
         return result
-    }
-
-    @MainActor
-    private static func execute(_ sql: String, on session: Session, authorization: WriteAuthorization? = nil) async throws {
-        for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false, authorization: authorization) {}
     }
 
     /// Runs `client`, a command-line client or `pg_restore` that reads the
@@ -334,7 +350,7 @@ public struct ImportSQLSheet: View {
         options requested: ImportSQLOptions,
         inheritedEnvironment: [String: String]
     ) throws -> (invocation: CLIInvocation, scriptOptions: CLIScriptOptions) {
-        let scriptOptions = requested.resolved(for: session.capabilities).cliScriptOptions
+        let scriptOptions = requested.resolved(for: session).cliScriptOptions
         let invocation = try session.cliInvocation(
             for: executable,
             fileURL: fileURL,
@@ -419,7 +435,7 @@ public struct ImportSQLSheet: View {
     private func startImport() {
         guard let fileURL = selectedFileURL else { return }
         // Read once: the toggles stay editable while the import runs.
-        let importOptions = options.resolved(for: session.capabilities)
+        let importOptions = options.resolved(for: session)
         isRunning = true
         errorMessage = nil
         progressMessage = nil

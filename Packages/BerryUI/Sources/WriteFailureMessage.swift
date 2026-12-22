@@ -1,0 +1,42 @@
+import BerryCore
+import Foundation
+
+/// Applied statements listed in a message; a longer list ends in a count.
+private let listedStatements = 5
+/// Characters of each one shown.
+private let listedStatementLength = 160
+
+/// The message for a write that failed: the grid's edits, a designer or an
+/// import. BerryCore's errors about the transaction around the statements are
+/// written here because its text is not translated; any other error keeps its
+/// own description. `bundle` holds the translations; tests pass a single
+/// language's.
+func writeFailureMessage(_ error: any Error, bundle: Bundle = berryModuleBundle) -> String {
+    switch error {
+    case let partial as PartialApplyError:
+        var applied = partial.applied.prefix(listedStatements).map { statement in
+            let line = statement.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return line.count > listedStatementLength ? line.prefix(listedStatementLength) + "…" : line
+        }
+        let omitted = partial.applied.count - applied.count
+        if omitted > 0 { applied.append(String(localized: "[\(omitted) more lines not shown]", bundle: bundle)) }
+        let list = applied.joined(separator: "\n")
+        let reason = writeFailureMessage(partial.failedAt.error, bundle: bundle)
+        return String(
+            localized: "The next statement failed: \(reason)\nApplied before it and still in the database (\(partial.applied.count) of \(partial.total)):\n\(list)",
+            bundle: bundle
+        )
+    case is TransactionControlRefused:
+        return String(
+            localized: "The statement opens or ends a transaction, so it cannot run inside the one that wraps the import.",
+            bundle: bundle
+        )
+    case let ended as TransactionEndedByServer:
+        return String(
+            localized: "The error ended the transaction, so the rest was not run: \(ended.cause.localizedDescription)",
+            bundle: bundle
+        )
+    default:
+        return error.localizedDescription
+    }
+}

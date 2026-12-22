@@ -86,12 +86,10 @@ public actor DynamoDBConnection: DriverConnection {
         case .transactionControl:
             // TransactWriteItems (≤25 items) is DynamoDB's real atomic
             // mechanism — PartiQL has no BEGIN/COMMIT/ROLLBACK statement at
-            // all. `ChangeSet.apply` (BerryCore, untouched) still wraps every
-            // run in that text because `capabilities.transactions == true`
- // (required to match's table exactly).
-            // Treated as a client-side no-op: no network call, no real
-            // atomicity or rollback — a documented gap, not a silent lie.
- // See
+            // all, and the app's own writes send none, since
+            // `PartiQLDialect.transactions` is `.none`. One typed in the
+            // editor or held by a script is a client-side no-op: no network
+            // call, no real atomicity or rollback.
             continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
             continuation.finish()
         case .select:

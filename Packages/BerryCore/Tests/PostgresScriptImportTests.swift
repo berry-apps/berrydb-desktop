@@ -5,15 +5,88 @@ import Foundation
 import Testing
 @testable import BerryCore
 
-/// Runs a plain pg_dump script through the path the import sheets use:
-/// `SQLStreamReader` statements executed one by one on the session's
-/// connection.
+/// Runs scripts the way the import sheet does: `SQLStreamReader` statements
+/// executed one by one on the session's connection, and inside a
+/// `TransactionScope` when the script is wrapped.
 @Suite("PostgreSQL script import")
 struct PostgresScriptImportTests {
     @Test(.enabled(if: TestServer.postgres != nil))
     func pgDumpInsertsOutputImports() async throws {
+        try await Self.withSchemaName { schema, session in
+            try await Self.importAndCheck(into: schema, on: session)
+        }
+    }
+
+    /// Without a savepoint around each statement PostgreSQL refuses every
+    /// statement after the first failure, so the count of failures would be
+    /// the rest of the script.
+    @Test(.enabled(if: TestServer.postgres != nil))
+    func continueOnErrorReportsEveryFailureAndRollsBack() async throws {
+        try await Self.withSchemaName { schema, session in
+            let script = """
+            CREATE SCHEMA \(schema);
+            CREATE TABLE \(schema).t (id integer PRIMARY KEY);
+            INSERT INTO \(schema).t VALUES (1);
+            INSERT INTO \(schema).t VALUES (1);
+            INSERT INTO \(schema).t VALUES (2);
+            INSERT INTO \(schema).missing VALUES (3);
+            INSERT INTO \(schema).t VALUES (4);
+            """
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("pg_wrap_\(UUID().uuidString).sql")
+            try Data(script.utf8).write(to: url)
+            defer { try? FileManager.default.removeItem(at: url) }
+
+            let options = TransactionScope.Options(continueOnError: true, recordHistory: false)
+            let outcome = try await TransactionScope.run(on: session, options: options) { runner in
+                for try await statement in SQLStreamReader.statements(from: url, syntax: .postgres) {
+                    try await runner.run(statement.sql, line: statement.lineNumber)
+                }
+                // The rows a statement could see before the rollback.
+                return (try await Self.rows("SELECT id FROM \(schema).t ORDER BY id", on: session), .rollback)
+            }
+
+            #expect(outcome.failures.map(\.line) == [4, 6])
+            #expect(outcome.failureCount == 2)
+            #expect(outcome.succeeded == 5)
+            #expect(outcome.isAtomic)
+            #expect(outcome.kept == 0)
+            #expect(outcome.value == [[.int(1)], [.int(2)], [.int(4)]])
+            #expect(try await Self.rows("SELECT to_regnamespace('\(schema)')::text", on: session) == [[.null]])
+        }
+    }
+
+    /// PostgreSQL answers COMMIT with a rollback and no error once a
+    /// statement has failed, so a caller that only looks for an error takes
+    /// the work for saved. The scope reports it.
+    @Test(.enabled(if: TestServer.postgres != nil))
+    func postgresCommitAfterFailedStatementIsReported() async throws {
+        try await Self.withSchemaName { schema, session in
+            _ = try await Self.rows("CREATE SCHEMA \(schema)", on: session)
+            _ = try await Self.rows("CREATE TABLE \(schema).t (id integer PRIMARY KEY)", on: session)
+
+            for sql in ["BEGIN", "INSERT INTO \(schema).t VALUES (1)"] { _ = try await Self.rows(sql, on: session) }
+            await #expect(throws: DriverError.self) {
+                try await Self.rows("INSERT INTO \(schema).missing VALUES (1)", on: session)
+            }
+            _ = try await Self.rows("COMMIT", on: session)
+            #expect(try await Self.rows("SELECT id FROM \(schema).t", on: session) == [])
+
+            await #expect(throws: TransactionRolledBackOnCommit.self) {
+                try await TransactionScope.run(on: session) { runner in
+                    try await runner.run("INSERT INTO \(schema).t VALUES (1)")
+                    _ = try? await runner.run("INSERT INTO \(schema).missing VALUES (1)")
+                    return (0, .commit)
+                }
+            }
+            #expect(try await Self.rows("SELECT id FROM \(schema).t", on: session) == [])
+        }
+    }
+
+    /// Runs `body` with a session and the name of a schema of its own, which
+    /// `body` creates.
+    private static func withSchemaName(_ body: (String, Session) async throws -> Void) async throws {
         DriverRegistry.register(PostgresDriver.self)
-        let server = TestServer.postgres!
+        let server = try #require(TestServer.postgres)
         let schema = "berrydb_import_\(UUID().uuidString.prefix(8).lowercased())"
         let manager = ConnectionManager()
         let session = try await manager.open(ConnectionConfig(
@@ -24,11 +97,12 @@ struct PostgresScriptImportTests {
         // test process exits.
         var failure: (any Error)?
         do {
-            try await Self.importAndCheck(into: schema, on: session)
+            try await body(schema, session)
         } catch {
             failure = error
         }
-        _ = try? await Self.rows("DROP SCHEMA IF EXISTS \(schema) CASCADE", on: session)
+        _ = try? await rows("ROLLBACK", on: session)
+        _ = try? await rows("DROP SCHEMA IF EXISTS \(schema) CASCADE", on: session)
         await manager.close(session.id)
         if let failure { throw failure }
     }

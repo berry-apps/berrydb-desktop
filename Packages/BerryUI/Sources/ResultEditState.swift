@@ -272,7 +272,7 @@ final class ResultEditState {
             // Declined in the confirmation dialog: the staged edits stay, and
             // there is no error to show.
         } catch {
-            applyError = error.localizedDescription
+            applyError = writeFailureMessage(error)
         }
         isApplying = false
         return succeeded

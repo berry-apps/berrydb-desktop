@@ -103,33 +103,18 @@ public struct ChangeSet: Sendable {
 
  // MARK: - Apply
 
-    /// The dialect's `beginTransactionSQL()` → each statement → COMMIT; any
-    /// failure rolls back and rethrows.
-    /// Returns the number of executed statements. The grid shows no SQL
-    /// before Apply, so the statements are approved here as one request
-    /// unless the caller passes an `authorization`; throws
+    /// Runs every statement in one `TransactionScope`; any failure rolls
+    /// back and rethrows. On an engine without transactions a failure after
+    /// the first statement is a `PartialApplyError`, which says how many
+    /// edits stay. Returns the number of executed statements. The grid shows
+    /// no SQL before Apply, so the statements are approved here as one
+    /// request unless the caller passes an `authorization`; throws
     /// `DriverError.cancelled` when refused.
     @discardableResult
     public func apply(on session: Session, authorization: WriteAuthorization? = nil) async throws -> Int {
         guard !isEmpty else { return 0 }
         let sqls = statements(dialect: session.dialect)
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
-        let useTransaction = session.capabilities.transactions
-
-        func run(_ sql: String) async throws {
-            for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, authorization: approval) {}
-        }
-
-        if useTransaction { try await run(session.dialect.beginTransactionSQL()) }
-        do {
-            for sql in sqls {
-                try await run(sql)
-            }
-            if useTransaction { try await run("COMMIT") }
-        } catch {
-            if useTransaction { try? await run("ROLLBACK") }
-            throw error
-        }
-        return changes.count
+        return try await TransactionScope.run(sqls, on: session, authorization: approval)
     }
 }

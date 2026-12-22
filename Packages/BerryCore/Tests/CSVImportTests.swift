@@ -1,6 +1,7 @@
 import BerryDriverKit
 import BerryDriverMySQL
 import BerryDriverSQLite
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -117,6 +118,76 @@ struct CSVImportTests {
         // All-or-nothing: only the pre-existing row remains.
         let rows = try await exec("SELECT id FROM t ORDER BY id", on: session)
         #expect(rows == [[.int(2)]])
+    }
+
+    // MARK: - Importer on an engine without transactions
+
+    private func session(on connection: RecordedConnection, transactions: TransactionDialect) -> Session {
+        Session(
+            id: UUID(), profileID: nil, isProduction: false,
+            config: ConnectionConfig(driver: .dynamodb, name: "recorded"),
+            connection: connection, capabilities: Capabilities(transactions: true),
+            dialect: TestSQLDialect(transactions: transactions),
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+    }
+
+    /// Five rows in batches of two, of which the batch holding 4 fails.
+    private func importFiveRows(on session: Session) async throws -> CSVImporter.Result {
+        try await CSVImporter.import(
+            records: (1...5).map { CSVParser.Record(line: $0 + 1, fields: ["\($0)"]) },
+            into: TableRef(name: "t"), mapping: [.init(csvIndex: 0, tableColumn: "id")], batchSize: 2, on: session
+        )
+    }
+
+    /// Replaying a batch row by row writes the rows before the bad one, and
+    /// nothing rolls them back here.
+    @Test func nonTransactionalImportDoesNotReplayFailedBatch() async throws {
+        let refused = DriverError.queryFailed(message: "refused", code: nil)
+        let connection = RecordedConnection(matching: .contains, replies: [.fails("('4')", with: refused)])
+
+        _ = try await importFiveRows(on: session(on: connection, transactions: .none))
+
+        #expect(connection.statements == [
+            "INSERT INTO \"t\" (\"id\") VALUES\n  ('1'),\n  ('2')",
+            "INSERT INTO \"t\" (\"id\") VALUES\n  ('3'),\n  ('4')",
+        ])
+    }
+
+    @Test func reportsRowsAlreadyApplied() async throws {
+        let refused = DriverError.queryFailed(message: "refused", code: nil)
+        let connection = RecordedConnection(matching: .contains, replies: [.fails("('4')", with: refused)])
+
+        let result = try await importFiveRows(on: session(on: connection, transactions: .none))
+
+        #expect(result.insertedRows == 2)
+        #expect(result.failure == CSVImporter.Failure(line: 4, lastLine: 5, message: refused.localizedDescription))
+    }
+
+    /// With a transaction the same failure leaves no rows, and the replay
+    /// names the one line.
+    @Test func transactionalImportReportsNoRowsAndTheExactLine() async throws {
+        let refused = DriverError.queryFailed(message: "refused", code: nil)
+        let connection = RecordedConnection(matching: .contains, replies: [.fails("('4')", with: refused)])
+        let session = session(on: connection, transactions: .sqlite)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let result = try await importFiveRows(on: session)
+
+        #expect(result.insertedRows == 0)
+        #expect(result.failure == CSVImporter.Failure(line: 5, message: refused.localizedDescription))
+    }
+
+    /// A refused COMMIT is no line's fault, so there is no batch to replay.
+    @Test func aRefusedCommitIsThrown() async throws {
+        let refused = DriverError.queryFailed(message: "deferred constraint", code: nil)
+        let connection = RecordedConnection(matching: .contains, replies: [.fails("COMMIT", with: refused)])
+        let session = session(on: connection, transactions: .sqlite)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        await #expect(throws: DriverError.self) { try await self.importFiveRows(on: session) }
+        #expect(connection.statements.last == "ROLLBACK")
+        #expect(connection.statements.filter { $0 == "BEGIN" }.count == 1)
     }
 
     /// A field ending in `\` must not swallow the closing quote of its

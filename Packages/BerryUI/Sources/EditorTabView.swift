@@ -241,12 +241,12 @@ struct EditorTabView: View {
         .help(L("Automatic row limit"))
     }
 
- /// Manual transaction controls — only when the driver supports
+ /// Manual transaction controls — only when the session supports
     /// transactions. Auto-commit toggle plus Commit/Rollback while a
     /// transaction is open.
     @ViewBuilder
     private var transactionControls: some View {
-        if let transaction, session?.capabilities.transactions == true {
+        if let transaction, session?.supportsTransactions == true {
             HStack(spacing: 6) {
                 if transaction.isActive {
                     Label(L("In transaction"), systemImage: "circle.fill")
@@ -256,11 +256,11 @@ struct EditorTabView: View {
                     Button(L("Commit")) {
                         if let session { Task { await transaction.commit(session: session) } }
                     }
-                    .help(Text(verbatim: "COMMIT"))
+                    .help(Text(verbatim: session?.dialect.transactions.commit ?? ""))
                     Button(L("Rollback")) {
                         if let session { Task { await transaction.rollback(session: session) } }
                     }
-                    .help(Text(verbatim: "ROLLBACK"))
+                    .help(Text(verbatim: session?.dialect.transactions.rollback ?? ""))
                 }
                 if let failure = transaction.lastError {
                     // A refused COMMIT can find the transaction already

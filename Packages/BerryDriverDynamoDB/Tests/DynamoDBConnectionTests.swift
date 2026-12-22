@@ -50,7 +50,7 @@ struct DynamoDBConnectionTests {
             }
             return (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON(["TableNames": []]))
         }
-        for sql in [PartiQLDialect().beginTransactionSQL(), "COMMIT", "ROLLBACK"] {
+        for sql in ["BEGIN", "COMMIT", "ROLLBACK"] {
             let result = try await drain(connection.execute(sql))
             #expect(result.rows.isEmpty)
             #expect(result.stats != nil)

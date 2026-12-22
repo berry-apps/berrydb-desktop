@@ -336,7 +336,7 @@ public final class TableTabState: @preconcurrency Identifiable {
             // Declined in the confirmation dialog: the staged edits stay, and
             // there is no error to show.
         } catch {
-            applyError = error.localizedDescription
+            applyError = writeFailureMessage(error)
         }
         isApplying = false
     }
