@@ -510,6 +510,48 @@ struct TransactionControllerRolledBackCommitTests {
         #expect(undone.count == 1)
     }
 
+    /// The failure is about the transaction that ended. Beside one opened in
+    /// the editor later, "Nothing was saved" would read as if it were about
+    /// that one, also after its COMMIT saved it.
+    @Test func theFailureGoesOnceAnotherTransactionOpens() async throws {
+        let session = session(on: RecordedConnection(matching: .contains, replies: [Self.rolledBack]))
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let controller = TransactionController(session: session)
+        let undone = Undone(controller)
+        #expect(await controller.begin(session: session))
+        #expect(await !controller.commit(session: session))
+        // The changes the failed COMMIT itself made arrive before this one.
+        await undone.wait()
+        #expect(controller.lastError != nil)
+
+        let (cleared, continuation) = AsyncStream<Void>.makeStream()
+        withObservationTracking { _ = controller.lastError } onChange: { continuation.yield() }
+        try await execute("BEGIN", on: session)
+
+        var iterator = cleared.makeAsyncIterator()
+        await iterator.next()
+        #expect(controller.isActive)
+        #expect(controller.lastError == nil)
+    }
+
+    /// Without a report from the server a refused ROLLBACK is taken as the end
+    /// of the transaction, and that change must not take its reason away.
+    @Test func aRefusedRollbackKeepsItsReason() async {
+        let session = session(on: RecordedConnection(matching: .contains, replies: [.fails("ROLLBACK", with: Self.failed)]))
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let controller = TransactionController(session: session)
+        let undone = Undone(controller)
+        #expect(await controller.begin(session: session))
+
+        #expect(await !controller.rollback(session: session))
+        // Arrives after the change made by the ROLLBACK.
+        SessionStateTracker.shared.announceUndone(sessionID: session.id)
+        await undone.wait()
+
+        #expect(!controller.isActive)
+        #expect(controller.lastError == Self.failed.localizedDescription)
+    }
+
     /// A script that failed after its BEGIN leaves a transaction the tracker
     /// does not know of, and its COMMIT undoes the edits applied since alike.
     @Test(arguments: [true, false])

@@ -189,7 +189,9 @@ public final class SessionStateTracker: @unchecked Sendable {
     /// the next transaction as soon as one ends. `.unknown` changes nothing.
     ///
     /// `afterFailure` says that the statement before it failed. A transaction
-    /// of the user's that is gone then was undone by the server.
+    /// of the user's that is gone then is announced as undone. A T-SQL batch
+    /// that commits before it fails is announced too, and what shows the
+    /// changes then only reads them once more.
     public func recordServerTransactionState(
         _ serverState: ServerTransactionState, sessionID: UUID, afterFailure: Bool = false
     ) {

@@ -34,8 +34,12 @@ public final class TransactionController {
     /// When false, the editor opens a transaction before the next run and
     /// holds it until the user commits or rolls back.
     public var autoCommit = true
-    /// Last BEGIN/COMMIT/ROLLBACK failure, surfaced by the editor toolbar.
+    /// Last BEGIN/COMMIT/ROLLBACK failure, surfaced by the editor toolbar. It
+    /// goes once a statement typed in the editor opens or ends a transaction
+    /// after it, since it would read as being about that one.
     public private(set) var lastError: String?
+    /// `isActive` as the failure in `lastError` left it.
+    @ObservationIgnored private var wasActiveAtFailure = false
 
     /// A grid apply, a designer or an import runs inside the open transaction
     /// now, so it must not be ended until that is done.
@@ -67,11 +71,19 @@ public final class TransactionController {
         observation = tracker.observe(sessionID: session.id) { [weak self] change in
             Task { @MainActor in
                 switch change {
-                case .transaction: self?.changes += 1
+                case .transaction: self?.transactionChanged()
                 case .undone: self?.onRollback?()
                 }
             }
         }
+    }
+
+    /// The change that a failed statement made itself can arrive after its
+    /// failure is in `lastError`, so only a state other than the one it left
+    /// takes the failure away.
+    private func transactionChanged() {
+        changes += 1
+        if lastError != nil, isActive != wasActiveAtFailure { lastError = nil }
     }
 
     /// Opens a transaction if manual mode is on and none is open yet.
@@ -143,6 +155,7 @@ public final class TransactionController {
             // read on another connection held back for it.
             if await session.serverTransactionState() == .unknown {
                 tracker.recordServerTransactionState(.none, sessionID: session.id)
+                wasActiveAtFailure = false
             }
             return false
         }
@@ -166,6 +179,7 @@ public final class TransactionController {
     private func run(_ statement: KeyPath<TransactionDialect, String?>, session: Session) async -> Bool {
         guard session.supportsTransactions, let sql = session.dialect.transactions[keyPath: statement] else {
             lastError = DriverError.unsupported("\(session.driverDisplayName) has no transactions").localizedDescription
+            wasActiveAtFailure = isActive
             return false
         }
         let buffer = ResultBuffer()
@@ -173,6 +187,7 @@ public final class TransactionController {
         await buffer.waitUntilFinished()
         if case .failed(let message) = buffer.state {
             lastError = message
+            wasActiveAtFailure = isActive
             return false
         }
         lastError = nil
