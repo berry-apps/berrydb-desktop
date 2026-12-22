@@ -189,10 +189,14 @@ struct SQLServerChangeSetTests {
     /// Unicode rules an `N'...'` literal brings to a SQL collation, whose own
     /// rules keep them apart. A literal without the prefix turns the second
     /// key into the first where the column's code page holds more than the
-    /// database's.
+    /// database's. Code page 1258 stores "ễ" as "ê" and a combining tilde, so
+    /// the key matches by code point only if the client and the server both
+    /// leave the two apart when they convert it; an edit that matches no row
+    /// fails nothing.
     @Test(arguments: [
         ("SQL_Latin1_General_CP1_CI_AS", "Strasse", "Straße"),
         ("Latin1_General_100_CI_AS_SC_UTF8", "Nguy?n Van ?n", SQLServerChangeSetTests.sample),
+        ("Vietnamese_CI_AS", "Nguyên", "Nguy\u{EA}\u{303}n"),
     ])
     func editByAVarcharKeyTouchesOneRow(collation: String, other: String, key: String) async throws {
         try await withTable(columns: "k VARCHAR(100) COLLATE \(collation) PRIMARY KEY, n INT NULL") { session, table in
@@ -202,8 +206,17 @@ struct SQLServerChangeSetTests {
             insert.stageInsert(values: ["k": .text(key), "n": .int(2)])
             try await insert.apply(on: session)
 
+            // The key as the driver reads it, which is what a grid edit holds.
+            let read = try #require(try await rows("SELECT k FROM \(table) WHERE n = 2", on: session).first?.first)
+            guard case .text(let readKey) = read else {
+                Issue.record("the key came back as \(read)")
+                return
+            }
+            // Scalar by scalar: `String` equality ignores how a letter is composed.
+            #expect(Array(readKey.unicodeScalars) == Array(key.unicodeScalars))
+
             var update = ChangeSet(table: ref, pkColumns: ["k"])
-            update.stageUpdate(pk: ["k": .text(key)], column: "n", value: .int(3))
+            update.stageUpdate(pk: ["k": read], column: "n", value: .int(3))
             try await update.apply(on: session)
             #expect(
                 try await rows("SELECT k, n FROM \(table) ORDER BY n", on: session)
@@ -211,7 +224,7 @@ struct SQLServerChangeSetTests {
             )
 
             var delete = ChangeSet(table: ref, pkColumns: ["k"])
-            delete.stageDelete(pk: ["k": .text(key)])
+            delete.stageDelete(pk: ["k": read])
             try await delete.apply(on: session)
             #expect(try await rows("SELECT k, n FROM \(table)", on: session) == [[.text(other), .int(1)]])
         }

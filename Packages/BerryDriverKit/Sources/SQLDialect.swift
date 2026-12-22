@@ -14,7 +14,7 @@ public protocol SQLDialect: Sendable {
     /// blindly appending `limitClause` to arbitrary SQL text and producing a
     /// broken statement.
     func requiresOrderByForLimit() -> Bool
-    /// Boolean literal — SQLite/MySQL use 1/0, Postgres TRUE/FALSE.
+    /// Boolean literal — SQLite/MySQL/SQL Server use 1/0, Postgres TRUE/FALSE.
     func boolLiteral(_ value: Bool) -> String
     /// Blob literal — X'..' for SQLite/MySQL, '\x..' for Postgres.
     func blobLiteral(_ data: Data) -> String
