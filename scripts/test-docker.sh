@@ -121,6 +121,7 @@ Mongo replica-set conformance (v1)
 MySQL backslash literal reproduction
 MySQL backslash write paths
 MySQL bulk introspection
+MySQL connection lost during a statement
 MySQL driver conformance
 MySQL errors told apart by number
 MySQL family smoke
