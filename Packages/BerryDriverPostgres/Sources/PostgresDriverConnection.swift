@@ -283,11 +283,16 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let clock = ContinuousClock()
         let started = clock.now
         do {
-            try await inTurn { try await streamRows(sql, into: continuation) }
-            continuation.yield(.complete(QueryStats(
- rowsAffected: nil, // PostgresNIO does not expose the command tag yet — note
-                duration: clock.now - started
-            )))
+            try await inTurn {
+                if TransactionDialect.postgres.mayRollBackInsteadOfCommitting(sql) {
+                    try await commit(sql)
+                } else {
+                    try await streamRows(sql, into: continuation)
+                }
+            }
+            // The row sequence `streamRows` reads does not hand on the
+            // command tag, which has the number of affected rows.
+            continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: clock.now - started)))
             continuation.finish()
         } catch {
             continuation.finish(throwing: Self.mapError(error))
@@ -323,6 +328,27 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             }
         }
         if !batch.isEmpty { continuation.yield(.rows(batch)) }
+    }
+
+    /// Runs a statement that asks to commit, and throws `commitRolledBack`
+    /// when the server rolled the transaction back instead. The command tag
+    /// tells: for a failed transaction the effect of COMMIT is "identical to
+    /// that of ROLLBACK, including the command tag output"
+    /// (https://www.postgresql.org/docs/current/sql-commit.html). A savepoint
+    /// sent first would not do: it is refused outside a transaction too, and
+    /// costs every COMMIT a round trip.
+    ///
+    /// PostgresNIO 1.33.0 gives the tag only through its future-based
+    /// `query`, whose rows come without back-pressure; these statements
+    /// return none.
+    private func commit(_ sql: String) async throws {
+        try requireOpenConnection()
+        let running = cancelBox.started(sql)
+        defer { cancelBox.ended(running) }
+        let tag = try await connection.query(PostgresQuery(unsafeSQL: sql), logger: Self.logger) { _ in }
+            .map { $0.command }
+            .get()
+        if tag == "ROLLBACK" { throw DriverError.commitRolledBack }
     }
 
     /// Every value is sent as text with no type (OID 0), and the server
@@ -701,8 +727,13 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         return try await body()
     }
 
-    /// Sends `query` on the connection, or fails with `.connectionLost` once
-    /// PostgresNIO has seen the connection close. PostgresNIO 1.33.0's
+    private func send(_ query: PostgresQuery) async throws -> PostgresRowSequence {
+        try requireOpenConnection()
+        return try await connection.query(query, logger: Self.logger)
+    }
+
+    /// Fails with `.connectionLost` once PostgresNIO has seen the connection
+    /// close, before a statement is sent on it. PostgresNIO 1.33.0's
     /// `PostgresConnection.query` writes the query to the channel without a
     /// promise of its own; on a closed channel NIO drops that write and the
     /// query's promise is never completed, so the statement would wait
@@ -710,9 +741,8 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     /// `pg_terminate_backend` of the connection's backend, every later
     /// statement and `ping()` waited. A close that lands between this check
     /// and the write is not covered: that statement still waits.
-    private func send(_ query: PostgresQuery) async throws -> PostgresRowSequence {
+    private func requireOpenConnection() throws {
         guard !connection.isClosed else { throw DriverError.connectionLost("PostgreSQL connection closed") }
-        return try await connection.query(query, logger: Self.logger)
     }
 
     private func command(_ sql: String) async throws {

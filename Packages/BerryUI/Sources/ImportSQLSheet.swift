@@ -34,6 +34,9 @@ public struct ImportSQLOptions: Sendable, Equatable {
 
 public struct ImportSQLSheet: View {
     let session: Session
+    /// The transaction of the session, which an import in one transaction
+    /// joins when it is open.
+    var transaction: TransactionController?
     var onDismiss: () -> Void
     var onSuccess: (() -> Void)?
 
@@ -51,8 +54,12 @@ public struct ImportSQLSheet: View {
     /// found, instead of being shown and then silently ignored.
     @State private var cliClient: (executable: CLIExecutable, url: URL)?
 
-    public init(session: Session, initialFileURL: URL? = nil, onDismiss: @escaping () -> Void, onSuccess: (() -> Void)? = nil) {
+    public init(
+        session: Session, transaction: TransactionController? = nil, initialFileURL: URL? = nil,
+        onDismiss: @escaping () -> Void, onSuccess: (() -> Void)? = nil
+    ) {
         self.session = session
+        self.transaction = transaction
         self._selectedFileURL = State(initialValue: initialFileURL)
         self.onDismiss = onDismiss
         self.onSuccess = onSuccess
@@ -129,6 +136,8 @@ public struct ImportSQLSheet: View {
             }
             .padding(12)
         }
+        // A command-line client connects on its own, outside the transaction.
+        .openTransactionBanner(options.useCLIIfAvailable && cliClient != nil ? nil : transaction, session: session)
         .frame(width: 520, height: 400)
         .task {
             let driver = session.config.driver
@@ -268,7 +277,7 @@ public struct ImportSQLSheet: View {
     /// committed the transaction.
     nonisolated static func wrappedFailureNote(isAtomic: Bool, kept: Int, bundle: Bundle = berryModuleBundle) -> String {
         if isAtomic {
-            return String(localized: "The transaction was rolled back, so nothing was imported.", bundle: bundle)
+            return String(localized: "The import was rolled back, so nothing was imported.", bundle: bundle)
         }
         return String(
             localized: "A statement in the script committed the transaction, so it could not be rolled back. Statements that stay applied: \(kept)",
@@ -312,6 +321,9 @@ public struct ImportSQLSheet: View {
         // scope's transaction. A scope that throws after that has rolled the
         // transaction back.
         var endedInTransaction = false
+        // The first COMMIT of the script's own that saved nothing. It follows
+        // the failure that caused it, which is the one the result keeps.
+        var reportedRolledBackCommit = false
         do {
             let outcome = try await TransactionScope.run(on: session, options: scope) { runner -> (Void, TransactionScope.End) in
                 do {
@@ -319,8 +331,14 @@ public struct ImportSQLSheet: View {
                         do {
                             if let failure = try await runner.run(stmt.sql, line: stmt.lineNumber) {
                                 result.failed += 1
-                                if result.errorMessage == nil {
-                                    result.errorMessage = failureMessage(writeFailureMessage(failure.error), line: stmt.lineNumber)
+                                let message = failureMessage(writeFailureMessage(failure.error), line: stmt.lineNumber)
+                                if let first = result.errorMessage {
+                                    if case DriverError.commitRolledBack = failure.error, !reportedRolledBackCommit {
+                                        reportedRolledBackCommit = true
+                                        result.errorMessage = first + "\n" + message
+                                    }
+                                } else {
+                                    result.errorMessage = message
                                 }
                                 report(result)
                             } else {

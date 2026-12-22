@@ -6,8 +6,8 @@ import Testing
 
 @testable import BerryCore
 
-/// The grid filter's `contains` and `startsWith` on a real SQL Server from
-/// `BERRYDB_TEST_SQLSERVER`, checking that the bracket-escaped patterns the
+/// The grid filter's `contains` and `startsWith` on the real servers of
+/// `TestServer.sqlServerFamily`, checking that the bracket-escaped patterns the
 /// SQL Server dialect writes match the typed text and nothing else. Each
 /// value with a wildcard has a decoy row that the pattern would also match
 /// if the wildcard stayed live: `505` for `0%`, `axb` for `a_b`, and every
@@ -15,16 +15,27 @@ import Testing
 ///
 /// `.serialized`: FreeTDS DB-Library's error and message handlers are
 /// process-global C function pointers.
-@Suite("SQL Server grid filter", .serialized, .enabled(if: TestServer.sqlServer != nil))
+@Suite("SQL Server grid filter", .serialized, .enabled(if: !TestServer.sqlServerFamily.isEmpty))
 struct SQLServerFilterTests {
     static let values = [
         "50%", "505", "a_b", "axb", "[a]", "a", "x]y", "^z", "!q",
         "%", "%\u{0301}", "x%\u{0301}y", "[\u{0301}",
     ]
 
-    @Test func likeFiltersMatchTheTypedText() async throws {
+    /// The values every engine is checked with, `=` and `<>` included.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func filtersMatchTheTypedText(server: TestServer) async throws {
         DriverRegistry.register(SQLServerDriver.self)
-        let server = try #require(TestServer.sqlServer)
+        try await GridFilterCheck.withTable(
+            GridFilterCheck.config(.sqlserver, server), type: "NVARCHAR(50)"
+        ) { session, table in
+            try await GridFilterCheck.expectTypedText(column: "v", of: table, on: session, context: server.label)
+        }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func likeFiltersMatchTheTypedText(server: TestServer) async throws {
+        DriverRegistry.register(SQLServerDriver.self)
         let manager = ConnectionManager()
         let session = try await manager.open(
             ConnectionConfig(

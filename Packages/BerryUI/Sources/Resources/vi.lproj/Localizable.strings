@@ -76,6 +76,13 @@
 "Database" = "Database";
 "Additional hosts (comma-separated host:port, optional)" = "Host bổ sung (host:port, phân tách bằng dấu phẩy, tùy chọn)";
 "Replica Set name (optional)" = "Tên Replica Set (tùy chọn)";
+"Authentication mechanism" = "Cơ chế xác thực";
+"Automatic" = "Tự động";
+"Application name (optional)" = "Tên ứng dụng (tùy chọn)";
+"The username and password must be percent-encoded: a character such as @, : or / has to be escaped." = "Username và mật khẩu phải được mã hóa phần trăm: các ký tự như @, : hoặc / phải được viết ở dạng mã hóa.";
+"Could not read the hosts in this URI. A port is a number from 1 to 65535, and the username and password must be percent-encoded." = "Không đọc được các host trong URI này. Port là số từ 1 đến 65535, còn username và mật khẩu phải được mã hóa phần trăm.";
+"The authentication mechanism %@ isn't supported. Use SCRAM-SHA-256 or SCRAM-SHA-1." = "Chưa hỗ trợ cơ chế xác thực %@. Hãy dùng SCRAM-SHA-256 hoặc SCRAM-SHA-1.";
+"This URI names an unknown authentication mechanism. Use SCRAM-SHA-256 or SCRAM-SHA-1." = "URI này ghi một cơ chế xác thực không xác định. Hãy dùng SCRAM-SHA-256 hoặc SCRAM-SHA-1.";
 "Test Connection" = "Kiểm tra kết nối";
 "SSH tunnel" = "SSH tunnel";
 "Ping" = "Ping";
@@ -367,7 +374,15 @@
 "Each statement is saved as it runs. If one fails, the ones before it stay applied and cannot be rolled back." = "Mỗi câu lệnh được lưu ngay khi chạy. Nếu một câu lệnh lỗi, các câu lệnh trước đó vẫn được giữ và không hoàn tác được.";
 "The statement opens or ends a transaction, so it cannot run inside the one that wraps the import. Turn off \"%@\" to import this script." = "Câu lệnh mở hoặc kết thúc một transaction nên không chạy được bên trong transaction đang bọc lần nhập này. Tắt \"%@\" để nhập script này.";
 "The error ended the transaction, so the rest was not run: %@" = "Lỗi này đã kết thúc transaction nên phần còn lại không chạy: %@";
-"The transaction was rolled back, so nothing was imported." = "Transaction đã rollback nên không có gì được nhập.";
+"A transaction is open. Changes applied here become permanent only when you commit." = "Đang có transaction mở. Thay đổi áp dụng ở đây chỉ được lưu hẳn khi commit.";
+"A transaction is open, and this database commits it at each schema change. Commit or roll back before you apply." = "Đang có transaction mở và cơ sở dữ liệu này tự commit nó ở mỗi thay đổi cấu trúc. Hãy commit hoặc rollback trước khi áp dụng.";
+"A transaction opened in the editor is still open. Commit or roll back first." = "Transaction mở trong trình soạn thảo vẫn đang mở. Hãy commit hoặc rollback trước.";
+"A transaction is open, and this database commits it at each schema change. Commit or roll back first." = "Đang có transaction mở và cơ sở dữ liệu này tự commit nó ở mỗi thay đổi cấu trúc. Hãy commit hoặc rollback trước.";
+"Autocommit is off, so a transaction is always open, and this database commits it at each schema change. Commit or roll back, then run SET autocommit = 1." = "Autocommit đang tắt nên luôn có transaction mở và cơ sở dữ liệu này tự commit nó ở mỗi thay đổi cấu trúc. Hãy commit hoặc rollback, rồi chạy SET autocommit = 1.";
+"The statement can commit the transaction that was already open, so it was not run. Commit or roll back first." = "Câu lệnh có thể commit transaction đang mở từ trước nên không được chạy. Hãy commit hoặc rollback trước.";
+"The statement can commit the transaction that is always open while autocommit is off, so it was not run. Commit or roll back, then run SET autocommit = 1." = "Câu lệnh có thể commit transaction luôn mở khi autocommit đang tắt nên không được chạy. Hãy commit hoặc rollback, rồi chạy SET autocommit = 1.";
+"The error also ended the transaction that was open, so everything done in it was undone: %@" = "Lỗi này cũng đã kết thúc transaction đang mở nên mọi thay đổi trong đó đã bị hoàn tác: %@";
+"The import was rolled back, so nothing was imported." = "Lần nhập đã được rollback nên không có gì được nhập.";
 "A statement in the script committed the transaction, so it could not be rolled back. Statements that stay applied: %lld" = "Một câu lệnh trong script đã commit transaction nên không rollback được. Số câu lệnh vẫn còn hiệu lực: %lld";
 "MySQL and MariaDB save the import so far at each CREATE, ALTER or DROP, so a rollback cannot undo it." = "MySQL và MariaDB lưu ngay phần đã nhập khi gặp CREATE, ALTER hoặc DROP, nên rollback không hoàn tác được phần đó.";
 "Import failed between lines %lld and %lld: %@" = "Nhập thất bại trong khoảng dòng %1$lld đến %2$lld: %3$@";
@@ -434,6 +449,8 @@
 "Running %@…" = "Đang chạy %@…";
 "The assistant reached its tool-step limit. Try a more specific request." = "Trợ lý đã đạt giới hạn bước dùng công cụ. Hãy thử một yêu cầu cụ thể hơn.";
 "The assistant wants to run this SQL" = "Trợ lý muốn chạy câu SQL này";
+"The assistant wants the query plan of this SQL" = "Trợ lý muốn lấy kế hoạch truy vấn của câu SQL này";
+"Only gets the plan. The statement is not run." = "Chỉ lấy kế hoạch, không chạy câu lệnh.";
 "Deny" = "Từ chối";
 "Run" = "Chạy";
 "Run anyway" = "Vẫn chạy";
@@ -640,6 +657,27 @@
 "Edit Table…" = "Sửa bảng…";
 "Edit Table" = "Sửa bảng";
 "Apply Changes" = "Áp dụng thay đổi";
+"Delete column \"%@\" and its data" = "Xoá cột \"%@\" cùng dữ liệu của nó";
+"Undo This Edit" = "Hoàn tác thay đổi này";
+"This database has no statements for changing a table." = "Database này không có câu lệnh nào để sửa bảng.";
+"Renaming a table or moving it to another schema isn't supported here." = "Chưa hỗ trợ đổi tên bảng hoặc chuyển bảng sang schema khác tại đây.";
+"A column has no name. Fill it in or remove the row." = "Có một cột chưa có tên. Hãy điền tên hoặc xoá dòng đó.";
+"An index needs a name and at least one column. Fill them in or remove the row." = "Index cần có tên và ít nhất một cột. Hãy điền đủ hoặc xoá dòng đó.";
+"A foreign key needs a column, a referenced table and a referenced column. Fill them in or remove the row." = "Khóa ngoại cần có cột, bảng tham chiếu và cột tham chiếu. Hãy điền đủ hoặc xoá dòng đó.";
+"Changing the type of column \"%@\" isn't supported yet." = "Chưa hỗ trợ đổi kiểu của cột \"%@\".";
+"Changing whether column \"%@\" allows NULL isn't supported yet." = "Chưa hỗ trợ đổi việc cột \"%@\" cho phép NULL hay không.";
+"Changing the default of column \"%@\" isn't supported yet." = "Chưa hỗ trợ đổi giá trị mặc định của cột \"%@\".";
+"Changing the primary key (\"%@\") isn't supported yet." = "Chưa hỗ trợ đổi khóa chính (\"%@\").";
+"These take each other's names, which can't be done in one step here: %@. Rename one of them to a free name first." = "Các tên này đổi chỗ cho nhau, không làm được trong một bước ở đây: %@. Hãy đổi một trong số đó sang tên chưa dùng trước.";
+"This database can't rename index \"%@\". Remove it and add an index with the new name." = "Database này không đổi tên được index \"%@\". Hãy xoá index đó và thêm index với tên mới.";
+"The foreign key on \"%@\" uses column \"%@\", which is being removed." = "Khóa ngoại trên \"%1$@\" dùng cột \"%2$@\", là cột đang bị xoá.";
+"Index \"%@\" uses column \"%@\", which is being removed. Remove or change the index too." = "Index \"%1$@\" dùng cột \"%2$@\", là cột đang bị xoá. Hãy xoá hoặc sửa cả index này.";
+"This database can't add a foreign key to an existing table." = "Database này không thêm được khóa ngoại vào bảng đã có.";
+"Changing the foreign key on \"%@\" isn't supported yet." = "Chưa hỗ trợ sửa khóa ngoại trên \"%@\".";
+"Removing the foreign key on \"%@\" isn't supported yet." = "Chưa hỗ trợ xoá khóa ngoại trên \"%@\".";
+"A changed index is dropped and built again from the columns and uniqueness shown here. Anything else it has, such as a filter, a sort order or an expression, is lost." = "Index được sửa sẽ bị xoá và tạo lại từ các cột và thuộc tính duy nhất hiển thị ở đây. Mọi thuộc tính khác của nó, như bộ lọc, thứ tự sắp xếp hoặc biểu thức, sẽ mất.";
+"This database can't undo these statements together. If one fails, the ones before it stay applied." = "Database này không hoàn tác được các câu lệnh này cùng nhau. Nếu một câu thất bại, các câu trước đó vẫn được áp dụng.";
+"The table \"%@\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it." = "Bảng \"%@\" đã thay đổi kể từ khi được mở ở đây, nên chưa có gì được áp dụng. Hãy đóng tab này và mở lại bảng để sửa.";
 "Client certificate (optional)" = "Chứng chỉ client (tùy chọn)";
 "Client key" = "Khóa client";
 "Toggle Comment" = "Bật/tắt comment";
@@ -1152,6 +1190,11 @@
 "Archive: %lld table(s), %lld with data, %lld index(es)" = "Archive: %1$lld bảng, %2$lld bảng có dữ liệu, %3$lld index";
 "--clean will DROP %lld table(s) and the other archived objects before restoring them." = "--clean sẽ DROP %lld bảng và các đối tượng khác trong archive trước khi khôi phục.";
 "No estimate: the archive could not be listed." = "Không có ước lượng: không liệt kê được archive.";
+"Import rows on a PRODUCTION connection?" = "Nhập dữ liệu trên kết nối PRODUCTION?";
+"%lld row(s) into table “%@”" = "%lld dòng vào bảng “%@”";
+"The table is empty." = "Bảng đang trống.";
+"The table already holds rows." = "Bảng đã có dữ liệu.";
+"The table could not be read, so it may already hold rows." = "Không đọc được bảng nên có thể bảng đã có dữ liệu.";
 "…and %lld more" = "…và %lld câu nữa";
 "Show All %lld Statements" = "Hiện cả %lld câu lệnh";
 "Connection “%@”, database “%@”" = "Kết nối “%1$@”, database “%2$@”";
@@ -1172,6 +1215,7 @@
 "Not recognized as a read on a production database" = "Không được nhận diện là câu đọc trên database production";
 "Contains %lld statements for a production database" = "Có %lld câu lệnh cho database production";
 "Runs %@ on a production database" = "Chạy %@ trên database production";
+"Imports rows into %@ on a production database" = "Nhập dữ liệu vào %@ trên database production";
 "Diagram took too long to render" = "Sơ đồ vẽ quá lâu";
 "The diagram renderer is missing from this copy of the app" = "Bản cài đặt này của ứng dụng thiếu bộ vẽ sơ đồ";
 "The diagram renderer stopped: %@" = "Bộ vẽ sơ đồ đã dừng: %@";
@@ -1180,3 +1224,21 @@
 "the diagram has no usable size" = "sơ đồ không có kích thước dùng được";
 "Diagram: %@" = "Sơ đồ: %@";
 "Render Again" = "Vẽ lại";
+
+/* Grants of a new database user */
+"Privilege" = "Quyền";
+"Server role" = "Server role";
+"Privileges on a database (optional)" = "Quyền trên database (không bắt buộc)";
+"Server roles (optional)" = "Server role (không bắt buộc)";
+"Add grant" = "Thêm quyền";
+"High privilege: %@. It reaches the whole server, not only one database." = "Quyền cao: %@. Quyền này tác động cả server, không chỉ một database.";
+"Grant %@ on a PRODUCTION connection? It reaches the whole server, not only one database." = "Cấp %@ trên kết nối PRODUCTION? Quyền này tác động cả server, không chỉ một database.";
+"Grants %@ on a production server" = "Cấp %@ trên server production";
+
+/* Drop from the sidebar */
+"Not dropped:" = "Không xóa:";
+"%@ and %lld more" = "%@ và %lld đối tượng khác";
+"Needs the exact argument types, which the sidebar does not have" = "Cần kiểu tham số chính xác, sidebar không có thông tin này";
+"Needs the name of the trigger's table, which the sidebar does not have" = "Cần tên bảng của trigger, sidebar không có thông tin này";
+"Needs the name of the index's table, which the sidebar does not have" = "Cần tên bảng của index, sidebar không có thông tin này";
+"No statement drops exactly this object on this connection" = "Kết nối này không có câu lệnh nào xóa đúng đối tượng này";

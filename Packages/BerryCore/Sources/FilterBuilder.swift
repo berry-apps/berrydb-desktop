@@ -6,7 +6,7 @@ import Foundation
 /// string literals — engines coerce them for numeric comparisons — built by
 /// the dialect's `stringLiteral`, the escaping every other generated
 /// statement uses. `contains` and `startsWith` match the typed value as
-/// text: the dialect's `likePattern(matching:)` escapes its wildcards.
+/// text: the dialect's `likePattern` escapes its wildcards.
 /// Anything more expressive (OR, functions, subqueries, a pattern with
 /// wildcards) still uses the raw WHERE field, which stays the source of
 /// truth.
@@ -66,25 +66,30 @@ public enum FilterBuilder {
             case .greaterOrEqual: return "\(ident) >= \(dialect.stringLiteral(value))"
             case .less: return "\(ident) < \(dialect.stringLiteral(value))"
             case .lessOrEqual: return "\(ident) <= \(dialect.stringLiteral(value))"
-            case .contains: return like(ident, value, anywhere: true, dialect: dialect)
-            case .startsWith: return like(ident, value, anywhere: false, dialect: dialect)
+            case .contains: return textMatch(ident, value, .contains, dialect: dialect)
+            case .startsWith: return textMatch(ident, value, .prefix, dialect: dialect)
             case .isNull, .isNotNull: return nil   // handled above
             }
         }
     }
 
-    /// A `LIKE` predicate on `ident` that holds when the column contains
-    /// `value` as typed, or starts with it when `anywhere` is false. The
-    /// `ESCAPE` clause is written only when the dialect's
-    /// `likePattern(matching:)` names an escape character;
-    /// `SQLServerDialect.likePattern(matching:)` explains a dialect that
-    /// names none.
-    private static func like(_ ident: String, _ value: String, anywhere: Bool, dialect: any SQLDialect) -> String {
-        let escaped = dialect.likePattern(matching: value)
-        let pattern = (anywhere ? "%" : "") + escaped.pattern + "%"
-        let predicate = "\(ident) LIKE \(dialect.stringLiteral(pattern))"
-        guard let escape = escaped.escape else { return predicate }
-        return predicate + " ESCAPE \(dialect.stringLiteral(String(Character(escape))))"
+    /// A predicate that holds when the column `ident` contains `value` as
+    /// typed, or starts with it. A dialect without `LIKE` is PartiQL for
+    /// DynamoDB, which has the functions `contains`
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-functions.contains.html)
+    /// and `begins_with`
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-functions.beginswith.html).
+    /// They compare with the text itself, so nothing but the literal needs
+    /// escaping.
+    private static func textMatch(
+        _ ident: String, _ value: String, _ match: LikeMatch, dialect: any SQLDialect
+    ) -> String {
+        if let pattern = dialect.likePattern(value, match: match) { return "\(ident) LIKE \(pattern)" }
+        let function = switch match {
+        case .contains: "contains"
+        case .prefix: "begins_with"
+        }
+        return "\(function)(\(ident), \(dialect.stringLiteral(value)))"
     }
 
     /// Combine every valid condition with AND. Empty when none are valid.

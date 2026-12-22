@@ -1,0 +1,112 @@
+import BerryDriverKit
+
+/// A column as a schema change describes it.
+public struct ColumnSpec: Sendable, Hashable {
+    public var name: String
+    public var type: String
+    public var isNullable: Bool
+    /// Raw SQL default fragment, or nil.
+    public var defaultValue: String?
+    public var isPrimaryKey: Bool
+
+    public init(
+        name: String, type: String, isNullable: Bool = true, defaultValue: String? = nil, isPrimaryKey: Bool = false
+    ) {
+        self.name = name
+        self.type = type
+        self.isNullable = isNullable
+        self.defaultValue = defaultValue
+        self.isPrimaryKey = isPrimaryKey
+    }
+}
+
+/// An index as a schema change describes it.
+public struct IndexSpec: Sendable, Hashable {
+    public var name: String
+    public var columns: [String]
+    public var isUnique: Bool
+
+    public init(name: String, columns: [String], isUnique: Bool = false) {
+        self.name = name
+        self.columns = columns
+        self.isUnique = isUnique
+    }
+}
+
+/// A foreign key of one column as a schema change describes it.
+public struct ForeignKeySpec: Sendable, Hashable {
+    /// Nil when the name is not known, as for a key read by an introspector,
+    /// or when the server is to choose one.
+    public var constraintName: String?
+    public var column: String
+    /// Nil means the schema of the table that holds the key.
+    public var referencedSchema: String?
+    public var referencedTable: String
+    public var referencedColumn: String
+    public var onDelete: ForeignKeyAction
+    public var onUpdate: ForeignKeyAction
+
+    public init(
+        constraintName: String? = nil, column: String, referencedSchema: String? = nil, referencedTable: String,
+        referencedColumn: String, onDelete: ForeignKeyAction = .noAction, onUpdate: ForeignKeyAction = .noAction
+    ) {
+        self.constraintName = constraintName
+        self.column = column
+        self.referencedSchema = referencedSchema
+        self.referencedTable = referencedTable
+        self.referencedColumn = referencedColumn
+        self.onDelete = onDelete
+        self.onUpdate = onUpdate
+    }
+}
+
+/// One change to an existing table, independent of the engine that runs it.
+///
+/// The cases that remove something carry its whole definition, not only its
+/// name, so that every change has an `inverse`.
+public enum SchemaChange: Sendable, Hashable {
+    case addColumn(TableRef, ColumnSpec)
+    case dropColumn(TableRef, ColumnSpec)
+    case renameColumn(TableRef, from: String, to: String)
+    case createIndex(TableRef, IndexSpec)
+    case dropIndex(TableRef, IndexSpec)
+    case renameIndex(TableRef, from: String, to: String)
+    case addForeignKey(TableRef, ForeignKeySpec)
+    case dropForeignKey(TableRef, ForeignKeySpec)
+
+    public var table: TableRef {
+        switch self {
+        case .addColumn(let table, _), .dropColumn(let table, _), .renameColumn(let table, _, _),
+             .createIndex(let table, _), .dropIndex(let table, _), .renameIndex(let table, _, _),
+             .addForeignKey(let table, _), .dropForeignKey(let table, _):
+            table
+        }
+    }
+
+    /// The change that takes the definition back. The inverse of
+    /// `dropColumn` brings back an empty column, not its values, which is why
+    /// `dropColumn` carries `ChangeRisk.dataLoss`.
+    public var inverse: SchemaChange {
+        switch self {
+        case .addColumn(let table, let column): .dropColumn(table, column)
+        case .dropColumn(let table, let column): .addColumn(table, column)
+        case .renameColumn(let table, let from, let to): .renameColumn(table, from: to, to: from)
+        case .createIndex(let table, let index): .dropIndex(table, index)
+        case .dropIndex(let table, let index): .createIndex(table, index)
+        case .renameIndex(let table, let from, let to): .renameIndex(table, from: to, to: from)
+        case .addForeignKey(let table, let key): .dropForeignKey(table, key)
+        case .dropForeignKey(let table, let key): .addForeignKey(table, key)
+        }
+    }
+}
+
+/// What a statement can cost beyond the change it makes.
+public enum ChangeRisk: Sendable, Hashable {
+    /// The values of the column are deleted with it.
+    case dataLoss(column: String)
+    /// An existing index is dropped and built again.
+    case indexRebuild
+    /// The statement is one of several that the engine does not undo
+    /// together, so a failure leaves the ones before it applied.
+    case nonTransactional
+}
