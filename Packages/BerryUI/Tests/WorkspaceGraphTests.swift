@@ -5,6 +5,7 @@ import BerryDriverSQLite
 import BerryGraph
 @testable import BerryStore
 import Foundation
+import SQLite3
 import Testing
 
 @testable import BerryUI
@@ -228,52 +229,202 @@ struct WorkspaceGraphTests {
         #expect(await vm.simulateImpact("customers") == nil)
     }
 
- /// "Save for Replay" reuses the duration
-    /// already measured by the run that just finished — the first save has
-    /// nothing to compare against; the second reports the delta.
-    @Test func saveQueryReplayComparesAgainstThePreviousSnapshot() async throws {
+    // MARK: Save for Replay
+
+    private static let noReplayPlan = ReplayPlanStatus.unavailable("plan capture arrives in a later update")
+
+    /// A workspace whose session connection is a real SQLite connection that
+    /// records the statements it is given.
+    private func recordedWorkspace() async throws -> (WorkspaceViewModel, Session, StatementRecordingConnection) {
+        let path = makeSQLiteDB()
+        DriverRegistry.register(StatementRecordingDriver.self)
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
-        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
-        await vm.connect(profile: profile)
-        _ = try #require(vm.session)
-        let sql = "SELECT * FROM orders"
+        await vm.connect(profile: ConnectionProfile(
+            driverID: StatementRecordingDriver.id.rawValue, name: "recorded", filePath: path
+        ))
+        let session = try #require(vm.session, "connect failed: \(vm.errorMessage ?? "no error message")")
+        let recorded = try #require(session.connection as? StatementRecordingConnection)
+        return (vm, session, recorded)
+    }
 
-        let firstSave = await vm.saveQueryReplay(sql: sql, durationMS: 420)
-        #expect(firstSave == nil)
+    private func replaySnapshots(of sql: String, in vm: WorkspaceViewModel) throws -> [QueryReplaySnapshotRecord] {
+        try #require(vm.store).queryReplaySnapshots(
+            profileID: try #require(vm.activeProfileID), queryHash: QueryReplayRecord.hash(of: sql)
+        )
+    }
 
-        let secondSave = try #require(await vm.saveQueryReplay(sql: sql, durationMS: 63))
-        #expect(secondSave.earlier.durationMS == 420)
-        #expect(secondSave.later.durationMS == 63)
-        #expect(secondSave.improved)
-        #expect(secondSave.deltaMS == -357)
+    private func balance(on session: Session) async throws -> BerryValue? {
+        var value: BerryValue?
+        for try await event in session.connection.execute("SELECT balance FROM replay_accounts WHERE id = 1") {
+            if case .rows(let rows) = event { value = rows.first?.first }
+        }
+        return value
+    }
+
+    /// Saving a finished `UPDATE … WHERE` keeps what its run measured: the
+    /// session's connection is given nothing, the row keeps the value the
+    /// run left, and history gains no entry.
+    @Test func saveForReplaySendsNothingToSessionConnection() async throws {
+        let (vm, session, recorded) = try await recordedWorkspace()
+        let store = try #require(vm.store)
+        let profileID = try #require(vm.activeProfileID)
+        try await exec("CREATE TABLE replay_accounts (id INTEGER PRIMARY KEY, balance INTEGER)", on: session)
+        try await exec("INSERT INTO replay_accounts VALUES (1, 100)", on: session)
+        let sql = "UPDATE replay_accounts SET balance = balance + 10 WHERE id = 1"
+
+        // `QueryService.historySink` is process-wide and every view model a
+        // suite creates replaces it, so it is pointed at this store again
+        // right before the run. A run recorded elsewhere can only make the
+        // history comparison below pass; the statements the connection
+        // recorded are what decides this test.
+        QueryService.historySink = StoreHistorySink(store: store)
+        let document = EditorDocument(title: "Replay", text: sql)
+        document.run(.all, on: session)
+        while document.isRunning { try await Task.sleep(nanoseconds: 10_000_000) }
+        let result = try #require(document.results.last)
+        #expect(result.offersSaveForReplay)
+        #expect(try await balance(on: session) == .int(110))
+        let historyBefore = try store.history(profileID: profileID).count
+
+        let outcome = await vm.saveQueryReplay(sql: result.sql, durationMS: 37, origin: result.origin)
+
+        #expect(outcome == .saved(comparison: nil, plan: Self.noReplayPlan))
+        // Statements carrying the saved statement's own expression, so a
+        // schema read running in the background is not counted.
+        #expect(recorded.statements.filter { $0.contains("balance + 10") } == [sql])
+        #expect(try await balance(on: session) == .int(110))
+        #expect(try store.history(profileID: profileID).count == historyBefore)
 
         vm.disconnect()
     }
 
-    @Test func saveQueryReplayReturnsNilWithoutAnActiveProfile() async throws {
-        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
-        #expect(await vm.saveQueryReplay(sql: "SELECT 1", durationMS: 10) == nil)
-    }
-
-    /// Query Replay's saved snapshot now also captures a fresh EXPLAIN QUERY
- /// PLAN — this exercises real capture
-    /// end-to-end against SQLite (the only dialect available without an
-    /// external server in this test environment).
-    @Test func saveQueryReplayCapturesAPlanForAnExistingTable() async throws {
-        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
+    /// The snapshot holds the time the caller measured and no plan, on a
+    /// table whose plan the connection could have produced.
+    @Test func saveForReplayStoresTheMeasuredTimeAndNoPlan() async throws {
         let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
-        await vm.connect(profile: profile)
-        let session = try #require(vm.session)
+        let (vm, session) = try await connectedWorkspace(profile)
         try await exec("CREATE TABLE orders (id INTEGER PRIMARY KEY)", on: session)
         let sql = "SELECT * FROM orders"
 
-        _ = await vm.saveQueryReplay(sql: sql, durationMS: 100)
-        let comparison = try #require(await vm.saveQueryReplay(sql: sql, durationMS: 80))
+        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 420.5, origin: .run)
 
-        let planJSON = try #require(comparison.later.planJSON)
-        #expect(planJSON.contains("\"text\""))
+        #expect(outcome == .saved(comparison: nil, plan: Self.noReplayPlan))
+        let stored = try replaySnapshots(of: sql, in: vm)
+        #expect(stored.map(\.durationMS) == [420.5])
+        #expect(stored.map(\.planJSON) == [nil])
+        #expect(stored.map(\.sql) == [sql])
 
         vm.disconnect()
+    }
+
+    /// The first save has nothing to compare against; the second reports
+    /// the change from the first.
+    @Test func saveForReplayComparesAgainstThePreviousSnapshot() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, _) = try await connectedWorkspace(profile)
+        let sql = "SELECT * FROM orders"
+
+        let firstSave = await vm.saveQueryReplay(sql: sql, durationMS: 420, origin: .run)
+        #expect(firstSave == .saved(comparison: nil, plan: Self.noReplayPlan))
+
+        let secondSave = await vm.saveQueryReplay(sql: sql, durationMS: 63, origin: .run)
+        guard case .saved(let saved?, let plan) = secondSave else {
+            Issue.record("the second save reported \(secondSave)")
+            return
+        }
+        #expect(plan == Self.noReplayPlan)
+        #expect(saved.earlier.durationMS == 420)
+        #expect(saved.later.durationMS == 63)
+        #expect(saved.improved)
+        #expect(saved.deltaMS == -357)
+        #expect(try replaySnapshots(of: sql, in: vm).count == 2)
+
+        vm.disconnect()
+    }
+
+    /// The store refuses the insert, through a trigger added on a second
+    /// connection to the store's file: the save reports the store's error
+    /// and the button gets no check mark.
+    @Test func saveForReplayReportsFailedSave() async throws {
+        let storePath = tempPath("store")
+        let vm = try WorkspaceViewModel(storePath: storePath)
+        await vm.connect(profile: ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB()))
+        _ = try #require(vm.session)
+        try refuseReplayInserts(inStoreAt: storePath)
+        let sql = "SELECT 1"
+
+        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 10, origin: .run)
+
+        guard case .failed(let message) = outcome else {
+            Issue.record("the refused save reported \(outcome)")
+            return
+        }
+        #expect(message.contains("replay storage refused"))
+        #expect(!ReplaySaveFeedback(outcome).showsCheckmark)
+        #expect(try replaySnapshots(of: sql, in: vm).isEmpty)
+
+        vm.disconnect()
+    }
+
+    private func refuseReplayInserts(inStoreAt path: String) throws {
+        var database: OpaquePointer?
+        defer { sqlite3_close(database) }
+        try #require(sqlite3_open(path, &database) == SQLITE_OK)
+        sqlite3_busy_timeout(database, 5000)
+        let trigger = """
+            CREATE TRIGGER refuse_replay BEFORE INSERT ON query_replay
+            BEGIN SELECT RAISE(ABORT, 'replay storage refused'); END
+            """
+        try #require(sqlite3_exec(database, trigger, nil, nil, nil) == SQLITE_OK)
+    }
+
+    @Test func saveForReplayReportsNotSavedWithoutProfile() async throws {
+        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
+
+        let outcome = await vm.saveQueryReplay(sql: "SELECT 1", durationMS: 10, origin: .run)
+
+        #expect(outcome == .notSaved(.noProfile))
+        #expect(!ReplaySaveFeedback(outcome).showsCheckmark)
+    }
+
+    @Test func saveForReplayReportsNotSavedWithoutTheLicensedFeature() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, _) = try await connectedWorkspace(profile)
+        vm.intelligenceEntitled = false
+        let sql = "SELECT 1"
+
+        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 10, origin: .run)
+
+        #expect(outcome == .notSaved(.featureUnavailable))
+        #expect(try replaySnapshots(of: sql, in: vm).isEmpty)
+
+        vm.disconnect()
+    }
+
+    /// A result loaded from an artifact's stored rows was not run here: its
+    /// time is zero and its statement was never approved on this connection.
+    @Test func saveForReplayReportsNotSavedForASnapshotResult() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, _) = try await connectedWorkspace(profile)
+        let sql = "SELECT 1"
+
+        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 0, origin: .snapshot)
+
+        #expect(outcome == .notSaved(.snapshotResult))
+        #expect(try replaySnapshots(of: sql, in: vm).isEmpty)
+
+        vm.disconnect()
+    }
+
+    /// A view model whose store did not open cannot be built here without
+    /// opening the app's own store, so the missing store is given to the
+    /// function the view model calls.
+    @Test func saveForReplayReportsNotSavedWithoutAStore() {
+        let outcome = WorkspaceViewModel.saveQueryReplay(
+            sql: "SELECT 1", durationMS: 10, origin: .run, entitled: true, profileID: UUID(), store: nil
+        )
+
+        #expect(outcome == .notSaved(.noStore))
     }
 
     // MARK: Plan probes and the session they run on
@@ -384,10 +535,7 @@ struct WorkspaceGraphTests {
         #expect(vm.probeDecision(for: session) == .run)
 
         #expect(await vm.transaction.begin(session: session))
-        // The toolbar's BEGIN also reaches the tracker. Forgetting it leaves
-        // the toolbar's own flag as the only signal, as after a BEGIN the
-        // tracker did not see, so the skip below comes from that flag.
-        SessionStateTracker.shared.forget(sessionID: session.id)
+        #expect(vm.transaction.isActive)
         #expect(vm.probeDecision(for: session) == .skip(.sessionHoldsHiddenState))
         #expect(await vm.transaction.commit(session: session))
         #expect(vm.probeDecision(for: session) == .run)
@@ -881,4 +1029,60 @@ private actor TeardownHold {
     }
 
     func markQuitReturned() { quitReturned = true }
+}
+
+/// The statements a `StatementRecordingConnection` was given, behind a lock
+/// so a test reads them without awaiting the connection.
+private final class StatementLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String] = []
+
+    var statements: [String] { lock.withLock { entries } }
+    func append(_ sql: String) { lock.withLock { entries.append(sql) } }
+}
+
+/// A connection that hands every call to the SQLite connection it wraps and
+/// records each statement first, so a workspace test can read what its
+/// session's connection was sent while the schema and the rows stay real.
+private actor StatementRecordingConnection: DriverConnection {
+    nonisolated let id = UUID()
+    private nonisolated let inner: any DriverConnection
+    private nonisolated let log = StatementLog()
+
+    init(wrapping inner: any DriverConnection) { self.inner = inner }
+
+    nonisolated var statements: [String] { log.statements }
+
+    nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
+        log.append(sql)
+        return inner.execute(sql)
+    }
+
+    nonisolated func cancelCurrentQuery() { inner.cancelCurrentQuery() }
+    func setDatabase(_ name: String) async throws { try await inner.setDatabase(name) }
+    nonisolated var introspector: any Introspector { inner.introspector }
+    func ping() async -> Bool { await inner.ping() }
+    func close() async { await inner.close() }
+}
+
+/// Opens the SQLite file of a profile as a `StatementRecordingConnection`.
+/// A workspace connects through `DriverRegistry`, which has one driver per
+/// ID, and suites running at the same time register `SQLiteDriver` under
+/// `.sqlite` again and again. It registers under `.libsql`, which no test
+/// looks up, so it neither replaces a driver another suite connects with
+/// nor is replaced by one.
+private struct StatementRecordingDriver: DatabaseDriver {
+    static let id = DriverID.libsql
+    static let displayName = "Recording SQLite"
+    static let capabilities = SQLiteDriver.capabilities
+    static let dialect: any SQLDialect = SQLiteDriver.dialect
+
+    init() {}
+
+    func connect(_ config: ConnectionConfig) async throws -> any DriverConnection {
+        guard let path = config.filePath else {
+            throw DriverError.connectionFailed("StatementRecordingDriver needs the path of a SQLite file")
+        }
+        return StatementRecordingConnection(wrapping: try await SQLiteDriver().connect(.sqlite(path: path)))
+    }
 }

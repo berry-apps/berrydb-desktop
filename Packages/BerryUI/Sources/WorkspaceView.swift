@@ -31,7 +31,6 @@ public struct WorkspaceView: View {
     @State private var schemaScope: SchemaScopeModel?
     @State private var license: LicenseManager
     @State private var aiController: AIPanelController
-    @State private var processBuffer = ResultBuffer()
     @State private var usersBuffer = ResultBuffer()
     /// Forwarded to `AboutSheetView`'s "Check for Updates…" button — kept as
     /// a plain closure (not the app target's own `UpdaterControlling` type)
@@ -243,6 +242,7 @@ public struct WorkspaceView: View {
             if let session = viewModel.session {
                 ImportSQLSheet(
                     session: session,
+                    transaction: viewModel.transaction,
                     initialFileURL: importSQLInitialURL,
                     onDismiss: {
                         showImportSQLSheet = false
@@ -2585,6 +2585,7 @@ public struct WorkspaceView: View {
                 isProduction: viewModel.isProductionSession,
                 onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value) }
             )
+            .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .editor(let document):
             EditorTabView(
                 document: document,
@@ -2598,7 +2599,9 @@ public struct WorkspaceView: View {
                 onRefreshSchema: { viewModel.refreshSchema(harvestReason: .ownDDL) },
                 availableProfiles: viewModel.profiles,
                 onAttachProfile: { profile in Task { await viewModel.connect(profile: profile) } },
-                onSaveQueryReplay: { sql, durationMS in await viewModel.saveQueryReplay(sql: sql, durationMS: durationMS) }
+                onSaveQueryReplay: { sql, durationMS, origin in
+                    await viewModel.saveQueryReplay(sql: sql, durationMS: durationMS, origin: origin)
+                }
             )
         case .tool(let kind):
             toolTabView(kind, groupID: groupID)
@@ -2630,6 +2633,7 @@ public struct WorkspaceView: View {
                 driver: viewModel.session?.config.driver ?? .sqlite,
                 availableSchemas: viewModel.availableSchemas
             )
+            .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
         case .collection(let state):
             CollectionTabView(
                 state: state,
@@ -2726,6 +2730,7 @@ public struct WorkspaceView: View {
                 driver: viewModel.session?.config.driver ?? .sqlite,
                 availableSchemas: viewModel.availableSchemas
             )
+            .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
         case .importCSV:
             ImportCSVSheet(
                 tables: viewModel.importableTables(),
@@ -2737,11 +2742,13 @@ public struct WorkspaceView: View {
                 },
                 onClose: close
             )
+            .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .processes:
             ProcessListView(
-                buffer: processBuffer,
-                onReload: { viewModel.loadProcessList(into: processBuffer) },
-                onKill: { pid in await viewModel.killSession(id: pid) },
+                load: { try await viewModel.serverActivity() },
+                terminate: { session, listing in
+                    try await viewModel.terminateServerSession(session, listedIn: listing)
+                },
                 onClose: close
             )
         case .users:
@@ -2756,6 +2763,7 @@ public struct WorkspaceView: View {
                     onCreate: { design in await viewModel.applyUserDesign(design) },
                     onClose: close
                 )
+                .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
             } else if viewModel.dataSourceSession != nil, viewModel.userManagementSupported {
                 DataSourceUserManagementView(
                     onLoad: { try await viewModel.loadDataSourceUsers() },

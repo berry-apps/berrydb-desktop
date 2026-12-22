@@ -22,6 +22,11 @@ struct BufferStatusBar: View {
     var onLoadMore: (() -> Void)? = nil
     /// False while staged changes hold it back.
     var canLoadMore: Bool = false
+    /// The connection has no transactions, so Apply saves each change on its
+    /// own.
+    var savesOneByOne: Bool = false
+    /// How far such an Apply got, while it runs.
+    var applyProgress: ApplyProgress? = nil
 
     var body: some View {
         HStack(spacing: 12) {
@@ -109,9 +114,15 @@ struct BufferStatusBar: View {
             // 4. Compact Actions for Pending Changes (Discard / Apply as icons)
             if pendingCount > 0 {
                 HStack(spacing: 8) {
-                    Text(L("\(pendingCount) pending"))
+                    Text(Self.pendingText(count: pendingCount, progress: applyProgress))
                         .foregroundStyle(BerryTheme.accent)
                         .fontWeight(.medium)
+                    if let note = Self.oneByOneNote(pendingCount: pendingCount, savesOneByOne: savesOneByOne) {
+                        Text(note.label)
+                            .foregroundStyle(.secondary)
+                            .help(note.explanation)
+                            .accessibilityHint(note.explanation)
+                    }
 
                     // Discard Button (Icon)
                     if let onDiscard {
@@ -170,6 +181,27 @@ struct BufferStatusBar: View {
                 .textSelection(.enabled)
                 .help(error)
         }
+    }
+
+    /// "5 pending", or "3 of 5 saved" while they are saved one by one.
+    static func pendingText(count: Int, progress: ApplyProgress?, bundle: Bundle = berryModuleBundle) -> String {
+        guard let progress else { return String(localized: "\(count) pending", bundle: bundle) }
+        return String(localized: "\(progress.saved) of \(progress.total) saved", bundle: bundle)
+    }
+
+    /// Shown beside Apply on a connection without transactions. One change
+    /// is saved or not as a whole, so it needs no note.
+    static func oneByOneNote(
+        pendingCount: Int, savesOneByOne: Bool, bundle: Bundle = berryModuleBundle
+    ) -> (label: String, explanation: String)? {
+        guard savesOneByOne, pendingCount > 1 else { return nil }
+        return (
+            String(localized: "Saved one by one", bundle: bundle),
+            String(
+                localized: "These changes are not saved in one transaction. Each one is saved as it runs. If one fails, the ones before it stay saved and cannot be rolled back.",
+                bundle: bundle
+            )
+        )
     }
 
     /// One decimal is enough: an eventually consistent read of up to 4 KB

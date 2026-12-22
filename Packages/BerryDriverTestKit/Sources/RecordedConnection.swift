@@ -349,6 +349,36 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
     }
 }
 
+/// `BerryCore`'s `TransactionScope` asks a connection that reports no
+/// transaction state whether one is open by setting a savepoint. A connection
+/// that completes every statement answers yes, so a test of a session without
+/// a transaction scripts the other answer.
+extension RecordedConnection {
+    private static let probeName = "berrydb_apply_"
+
+    /// The statements this connection was given besides those that name the
+    /// scope's own savepoint.
+    public nonisolated var statementsWithoutProbe: [String] {
+        statements.filter { !$0.contains(Self.probeName) }
+    }
+}
+
+extension RecordedConnection.Reply {
+    /// Answers that question as the engine of `transactions` does while no
+    /// transaction is open. For a connection with `Matching.contains`, and
+    /// before any reply that matches a savepoint.
+    public static func noTransactionIsOpen(_ transactions: TransactionDialect) -> Self {
+        let name = "berrydb_apply_"
+        let refused = switch transactions.savepointOutsideTransaction {
+        case .forgotten: transactions.releaseSavepoint(name)
+        case .unavailable, .refused, .opensTransaction: transactions.savepoint(name)
+        }
+        return .fails(
+            refused ?? name, with: DriverError.queryFailed(message: "no transaction is open", code: nil)
+        )
+    }
+}
+
 /// Fails every read but the scripted table's, so a test whose code
 /// introspects through a recorded connection fails that test instead of
 /// crashing the shared test process.

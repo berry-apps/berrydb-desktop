@@ -2,6 +2,7 @@ import BerryDriverKit
 import BerryDriverSQLite
 import BerryDriverTestKit
 import Foundation
+import Observation
 import Testing
 
 @testable import BerryCore
@@ -84,6 +85,88 @@ struct TransactionControllerTests {
 
         let rows = try await exec("SELECT id FROM t", on: session)
         #expect(rows == [[.int(5)]], "switching to auto-commit must commit, not roll back")
+    }
+
+    /// Grid edits applied while a manual transaction is open belong to it:
+    /// Rollback undoes both, Commit saves both, and an edit that fails undoes
+    /// the edits alone.
+    @Test func gridApplyInsideManualTransactionKeepsItOpen() async throws {
+        let (_, session, path) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        _ = try await exec("CREATE TABLE t (id INTEGER PRIMARY KEY)", on: session)
+        let tx = TransactionController()
+        tx.autoCommit = false
+        var edits = ChangeSet(table: TableRef(name: "t"), pkColumns: ["id"])
+        edits.stageInsert(values: ["id": .int(2)])
+
+        #expect(await tx.beginIfNeeded(session: session))
+        _ = try await exec("INSERT INTO t VALUES (1)", on: session)
+        #expect(try await edits.apply(on: session) == 1)
+        #expect(tx.isActive)
+        #expect(await tx.rollback(session: session))
+        #expect(try await exec("SELECT id FROM t", on: session).isEmpty)
+
+        #expect(await tx.beginIfNeeded(session: session))
+        _ = try await exec("INSERT INTO t VALUES (1)", on: session)
+        try await edits.apply(on: session)
+        // The first insert of this change set runs, and the second repeats
+        // its key.
+        var failing = ChangeSet(table: TableRef(name: "t"), pkColumns: ["id"])
+        failing.stageInsert(values: ["id": .int(3)])
+        failing.stageInsert(values: ["id": .int(3)])
+        await #expect(throws: DriverError.self) { try await failing.apply(on: session) }
+        #expect(tx.isActive)
+        #expect(await tx.commit(session: session))
+        #expect(!tx.isActive)
+        #expect(try await exec("SELECT id FROM t ORDER BY id", on: session) == [[.int(1)], [.int(2)]])
+    }
+
+    /// An error can end the whole transaction, and the toolbar must not go on
+    /// offering to commit it. The trigger fails the edit the way SQLite's
+    /// ROLLBACK conflict resolution does
+    /// (https://www.sqlite.org/lang_createtrigger.html#raise).
+    @Test func gridApplyThatEndsTheManualTransactionSaysSo() async throws {
+        let (_, session, path) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        _ = try await exec("CREATE TABLE t (id INTEGER PRIMARY KEY)", on: session)
+        _ = try await exec(
+            "CREATE TRIGGER g BEFORE INSERT ON t WHEN NEW.id = 2 BEGIN SELECT RAISE(ROLLBACK, 'refused'); END", on: session
+        )
+        let tx = TransactionController(session: session)
+        #expect(await tx.begin(session: session))
+        _ = try await exec("INSERT INTO t VALUES (1)", on: session)
+        var edits = ChangeSet(table: TableRef(name: "t"), pkColumns: ["id"])
+        edits.stageInsert(values: ["id": .int(2)])
+
+        let error = try await #require(throws: OpenTransactionLost.self) { try await edits.apply(on: session) }
+
+        #expect(error.localizedDescription.contains("refused"))
+        #expect(!tx.isActive)
+        #expect(try await exec("SELECT id FROM t", on: session).isEmpty)
+    }
+
+    /// The designers' statements are undone with the transaction too.
+    @Test func designersInsideManualTransactionKeepItOpen() async throws {
+        let (_, session, path) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let design = TableDesign(name: "t", columns: [
+            ColumnDesign(name: "id", type: "INTEGER", isNullable: false, isPrimaryKey: true),
+        ])
+        var edited = design
+        edited.columns.append(ColumnDesign(name: "added", type: "TEXT"))
+        let tx = TransactionController(session: session)
+        #expect(await tx.begin(session: session))
+
+        try await design.apply(on: session)
+        try await TableAlteration(original: design, edited: edited, driver: .sqlite).apply(on: session)
+
+        #expect(tx.isActive)
+        #expect(try await exec("SELECT name FROM pragma_table_info('t')", on: session) == [[.text("id")], [.text("added")]])
+        #expect(await tx.rollback(session: session))
+        #expect(try await exec("SELECT name FROM sqlite_master", on: session).isEmpty)
     }
 }
 
@@ -237,10 +320,23 @@ struct TransactionControllerRefusedEndTests {
     /// the next run not to open a new one, its statements would commit one
     /// by one while the toolbar still offered Rollback.
     @Test func beginIfNeededOpensNewTransactionAfterTheServerEndedOne() async {
-        let connection = RecordedConnection(replies: [.completes("BEGIN")])
+        // The server reports a transaction from each BEGIN on.
+        let (begun, beganContinuation) = AsyncStream<Void>.makeStream()
+        let (reported, reportedContinuation) = AsyncStream<Void>.makeStream()
+        let connection = RecordedConnection(replies: [.completes("BEGIN")], hold: { _ in
+            beganContinuation.yield()
+            var iterator = reported.makeAsyncIterator()
+            await iterator.next()
+        })
+        let server = Task {
+            for await _ in begun {
+                await connection.reportServerTransactionState(.open)
+                reportedContinuation.yield()
+            }
+        }
+        defer { server.cancel() }
         let session = session(on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
-        await connection.reportServerTransactionState(.open)
         let controller = await openTransaction(on: session)
 
         await connection.reportServerTransactionState(.none)
@@ -312,5 +408,42 @@ struct TransactionControllerRefusedEndTests {
         #expect(!controller.isActive)
         #expect(controller.lastError?.contains("Recorded") == true)
         #expect(connection.statements.isEmpty)
+    }
+
+    /// A COMMIT typed in the editor ends the transaction the toolbar opened,
+    /// and a BEGIN typed there opens one the toolbar can end.
+    @Test func followsStatementsTypedInTheEditor() async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let controller = await openTransaction(on: session)
+
+        for try await _ in QueryService.execute("COMMIT", on: session, recordHistory: false) {}
+        #expect(!controller.isActive)
+
+        for try await _ in QueryService.execute("BEGIN", on: session, recordHistory: false) {}
+        #expect(controller.isActive)
+        #expect(await controller.rollback(session: session))
+        #expect(!controller.isActive)
+        #expect(connection.statements == ["BEGIN", "COMMIT", "BEGIN", "ROLLBACK"])
+    }
+
+    /// The tracker is not observable, so the controller has to pass its
+    /// changes on to the views that read `isActive`.
+    @Test func aViewSeesATransactionEndedInTheEditor() async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let controller = await openTransaction(on: session)
+        // The change the BEGIN itself made arrives on its own turn.
+        await Task.yield()
+
+        let (changed, continuation) = AsyncStream<Void>.makeStream()
+        withObservationTracking { _ = controller.isActive } onChange: { continuation.yield() }
+        for try await _ in QueryService.execute("COMMIT", on: session, recordHistory: false) {}
+
+        var iterator = changed.makeAsyncIterator()
+        await iterator.next()
+        #expect(!controller.isActive)
     }
 }

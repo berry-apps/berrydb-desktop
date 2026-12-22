@@ -1,7 +1,7 @@
 import BerryCore
 import Foundation
 
-/// Applied statements listed in a message; a longer list ends in a count.
+/// Statements shown in each list of a message; a longer list ends in a count.
 private let listedStatements = 5
 /// Characters of each one shown.
 private let listedStatementLength = 160
@@ -9,24 +9,23 @@ private let listedStatementLength = 160
 /// The message for a write that failed: the grid's edits, a designer or an
 /// import. BerryCore's errors about the transaction around the statements are
 /// written here because its text is not translated; any other error keeps its
-/// own description. `bundle` holds the translations; tests pass a single
-/// language's.
-func writeFailureMessage(_ error: any Error, bundle: Bundle = berryModuleBundle) -> String {
+/// own description. `namingTheRest` also lists what was not applied, for the
+/// grid, which keeps those edits staged; the designers' sheets have a fixed
+/// height and no room for it. `bundle` holds the translations; tests pass a
+/// single language's.
+func writeFailureMessage(
+    _ error: any Error, namingTheRest: Bool = false, bundle: Bundle = berryModuleBundle
+) -> String {
     switch error {
     case let partial as PartialApplyError:
-        var applied = partial.applied.prefix(listedStatements).map { statement in
-            let line = statement.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            return line.count > listedStatementLength ? line.prefix(listedStatementLength) + "…" : line
-        }
-        let omitted = partial.applied.count - applied.count
-        if omitted > 0 { applied.append(String(localized: "[\(omitted) more lines not shown]", bundle: bundle)) }
-        let list = applied.joined(separator: "\n")
+        let list = statementList(partial.applied, bundle: bundle)
         let reason = writeFailureMessage(partial.failedAt.error, bundle: bundle)
         // The count comes first: the grid's status bar shows one line.
-        return String(
+        let message = String(
             localized: "\(partial.applied.count) of \(partial.total) statements were applied and stay in the database. The next one failed: \(reason)\nApplied:\n\(list)",
             bundle: bundle
         )
+        return namingTheRest ? message + "\n" + notApplied(partial, bundle: bundle) : message
     case is TransactionControlRefused:
         // Only a script holds such a statement, so this names the sheet's
         // toggle as it is labelled.
@@ -40,6 +39,13 @@ func writeFailureMessage(_ error: any Error, bundle: Bundle = berryModuleBundle)
             localized: "The error ended the transaction, so the rest was not run: \(ended.cause.localizedDescription)",
             bundle: bundle
         )
+    case let refusal as OpenTransactionRefusal:
+        return message(for: refusal, bundle: bundle)
+    case let lost as OpenTransactionLost:
+        return String(
+            localized: "The error also ended the transaction that was open, so everything done in it was undone: \(lost.cause.localizedDescription)",
+            bundle: bundle
+        )
     case let changed as TableChangedError:
         return String(
             localized: "The table \"\(changed.table.name)\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it.",
@@ -49,5 +55,74 @@ func writeFailureMessage(_ error: any Error, bundle: Bundle = berryModuleBundle)
         return refused.edits.map { blockedEditMessage($0, bundle: bundle) }.joined(separator: "\n")
     default:
         return error.localizedDescription
+    }
+}
+
+/// The message for grid edits that failed on `session`: what stays saved and
+/// what does not, as far as that is known. An edit that failed first is
+/// thrown as it came, and without a transaction to undo it, it can be saved
+/// all the same.
+func gridWriteFailureMessage(_ error: any Error, on session: Session, bundle: Bundle = berryModuleBundle) -> String {
+    let message = writeFailureMessage(error, namingTheRest: true, bundle: bundle)
+    guard !(error is PartialApplyError), !session.supportsTransactions, session.mayHaveApplied(error) else { return message }
+    return message + "\n" + outcomeUnknownNote(bundle: bundle)
+}
+
+private func outcomeUnknownNote(bundle: Bundle) -> String {
+    String(
+        localized: "The server did not confirm the result, so it may have been applied. Check the row before you apply it again.",
+        bundle: bundle
+    )
+}
+
+/// The statement that failed and those after it, which were not sent.
+private func notApplied(_ partial: PartialApplyError, bundle: Bundle) -> String {
+    var lines = [
+        String(localized: "Failed:", bundle: bundle), statementList([partial.failedStatement], bundle: bundle),
+    ]
+    if partial.failedMayBeApplied {
+        lines.append(outcomeUnknownNote(bundle: bundle))
+    }
+    if !partial.notRun.isEmpty {
+        lines += [String(localized: "Not run:", bundle: bundle), statementList(partial.notRun, bundle: bundle)]
+    }
+    return lines.joined(separator: "\n")
+}
+
+/// One line per statement, the first few of them, and how many are left out.
+private func statementList(_ statements: [String], bundle: Bundle) -> String {
+    var lines = statements.prefix(listedStatements).map { statement in
+        let line = statement.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return line.count > listedStatementLength ? line.prefix(listedStatementLength) + "…" : line
+    }
+    let omitted = statements.count - lines.count
+    if omitted > 0 { lines.append(String(localized: "[\(omitted) more lines not shown]", bundle: bundle)) }
+    return lines.joined(separator: "\n")
+}
+
+private func message(for refusal: OpenTransactionRefusal, bundle: Bundle) -> String {
+    switch refusal {
+    case .openedElsewhere:
+        String(localized: "A transaction opened in the editor is still open. Commit or roll back first.", bundle: bundle)
+    case .schemaChange:
+        String(
+            localized: "A transaction is open, and this database commits it at each schema change. Commit or roll back first.",
+            bundle: bundle
+        )
+    case .schemaChangeWithoutAutocommit:
+        String(
+            localized: "Autocommit is off, so a transaction is always open, and this database commits it at each schema change. Commit or roll back, then run SET autocommit = 1.",
+            bundle: bundle
+        )
+    case .statementMayCommit:
+        String(
+            localized: "The statement can commit the transaction that was already open, so it was not run. Commit or roll back first.",
+            bundle: bundle
+        )
+    case .statementMayCommitWithoutAutocommit:
+        String(
+            localized: "The statement can commit the transaction that is always open while autocommit is off, so it was not run. Commit or roll back, then run SET autocommit = 1.",
+            bundle: bundle
+        )
     }
 }

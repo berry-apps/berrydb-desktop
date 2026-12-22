@@ -273,7 +273,7 @@ public struct SQLServerIntrospector: Introspector {
                    ISNULL(CHECKSUM_AGG(CHECKSUM(o.object_id, o.modify_date)), 0)
             FROM sys.objects o
             JOIN sys.schemas s ON s.schema_id = o.schema_id
-            WHERE o.type IN ('U', 'V') AND \(scopeFilter(scope, schemaColumn: "s.name"))
+            WHERE o.type IN ('U', 'V') AND \(Self.scopeFilter(scope, schemaColumn: "s.name"))
             """
         )
         guard let row = rows.first,
@@ -296,7 +296,7 @@ public struct SQLServerIntrospector: Introspector {
             SELECT s.name, o.name, o.type, CONVERT(varchar(30), o.modify_date, 126)
             FROM sys.objects o
             JOIN sys.schemas s ON s.schema_id = o.schema_id
-            WHERE o.type IN ('U', 'V') AND \(scopeFilter(scope, schemaColumn: "s.name"))
+            WHERE o.type IN ('U', 'V') AND \(Self.scopeFilter(scope, schemaColumn: "s.name"))
             ORDER BY s.name, o.name
             """
         )
@@ -327,7 +327,7 @@ public struct SQLServerIntrospector: Introspector {
             JOIN sys.objects ro ON ro.object_id = fkc.referenced_object_id
             JOIN sys.schemas rs ON rs.schema_id = ro.schema_id
             JOIN sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id
-            WHERE \(scopeFilter(scope, schemaColumn: "ss.name"))
+            WHERE \(Self.scopeFilter(scope, schemaColumn: "ss.name"))
             ORDER BY ss.name, so.name, fk.name, fkc.constraint_column_id
             """
         )
@@ -468,13 +468,13 @@ public struct SQLServerIntrospector: Introspector {
     /// SQL condition on the schema name `column` for `scope`. `sys` and
     /// `INFORMATION_SCHEMA` are the server's own schemas and never part of
     /// `allUserSchemas`.
-    private func scopeFilter(_ scope: SchemaScope, schemaColumn column: String) -> String {
+    static func scopeFilter(_ scope: SchemaScope, schemaColumn column: String) -> String {
         switch scope {
         case .allUserSchemas:
             return "\(column) NOT IN ('sys', 'INFORMATION_SCHEMA')"
         case .schemas(let names):
             guard !names.isEmpty else { return "1 = 0" }
-            return "\(column) IN (" + names.map(dialect.stringLiteral).joined(separator: ", ") + ")"
+            return "\(column) IN (" + names.map(SQLServerDialect().stringLiteral).joined(separator: ", ") + ")"
         }
     }
 }

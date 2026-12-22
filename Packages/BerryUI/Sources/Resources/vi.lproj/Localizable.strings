@@ -178,6 +178,11 @@
 "was" = "trước là";
 "faster" = "nhanh hơn";
 "slower" = "chậm hơn";
+"Not saved: %@" = "Chưa lưu: %@";
+"Not saved: this license does not include Intelligence." = "Chưa lưu: giấy phép này không gồm Intelligence.";
+"Not saved: Replay needs a saved connection." = "Chưa lưu: cần một kết nối đã lưu để so sánh các lần chạy.";
+"Not saved: BerryDB could not open its data store." = "Chưa lưu: BerryDB không thể mở kho dữ liệu cục bộ.";
+"Not saved: this result was not run in this tab." = "Chưa lưu: kết quả này không được chạy trong tab này.";
 "Format:" = "Định dạng:";
 "Encoding:" = "Bảng mã:";
 "Include header row" = "Kèm dòng tiêu đề";
@@ -353,9 +358,24 @@
 "Imported %lld rows" = "Đã nhập %lld dòng";
 "Import failed at line %lld: %@" = "Nhập thất bại tại dòng %lld: %@";
 "%lld of %lld statements were applied and stay in the database. The next one failed: %@\nApplied:\n%@" = "%1$lld trên %2$lld câu lệnh đã được áp dụng và vẫn còn trong database. Câu lệnh tiếp theo thất bại: %3$@\nĐã áp dụng:\n%4$@";
+"Failed:" = "Lỗi:";
+"The server did not confirm the result, so it may have been applied. Check the row before you apply it again." = "Server không xác nhận kết quả của câu lệnh này nên nó có thể đã được áp dụng. Hãy kiểm tra dòng đó trước khi áp dụng lại.";
+"Not run:" = "Chưa chạy:";
+"Saved one by one" = "Lưu từng thay đổi";
+"These changes are not saved in one transaction. Each one is saved as it runs. If one fails, the ones before it stay saved and cannot be rolled back." = "Các thay đổi này không được lưu trong cùng một transaction. Mỗi thay đổi được lưu ngay khi chạy. Nếu một thay đổi lỗi, các thay đổi trước đó vẫn được giữ và không hoàn tác được.";
+"%lld of %lld saved" = "Đã lưu %1$lld trên %2$lld";
+"Each statement is saved as it runs. If one fails, the ones before it stay applied and cannot be rolled back." = "Mỗi câu lệnh được lưu ngay khi chạy. Nếu một câu lệnh lỗi, các câu lệnh trước đó vẫn được giữ và không hoàn tác được.";
 "The statement opens or ends a transaction, so it cannot run inside the one that wraps the import. Turn off \"%@\" to import this script." = "Câu lệnh mở hoặc kết thúc một transaction nên không chạy được bên trong transaction đang bọc lần nhập này. Tắt \"%@\" để nhập script này.";
 "The error ended the transaction, so the rest was not run: %@" = "Lỗi này đã kết thúc transaction nên phần còn lại không chạy: %@";
-"The transaction was rolled back, so nothing was imported." = "Transaction đã rollback nên không có gì được nhập.";
+"A transaction is open. Changes applied here become permanent only when you commit." = "Đang có transaction mở. Thay đổi áp dụng ở đây chỉ được lưu hẳn khi commit.";
+"A transaction is open, and this database commits it at each schema change. Commit or roll back before you apply." = "Đang có transaction mở và cơ sở dữ liệu này tự commit nó ở mỗi thay đổi cấu trúc. Hãy commit hoặc rollback trước khi áp dụng.";
+"A transaction opened in the editor is still open. Commit or roll back first." = "Transaction mở trong trình soạn thảo vẫn đang mở. Hãy commit hoặc rollback trước.";
+"A transaction is open, and this database commits it at each schema change. Commit or roll back first." = "Đang có transaction mở và cơ sở dữ liệu này tự commit nó ở mỗi thay đổi cấu trúc. Hãy commit hoặc rollback trước.";
+"Autocommit is off, so a transaction is always open, and this database commits it at each schema change. Commit or roll back, then run SET autocommit = 1." = "Autocommit đang tắt nên luôn có transaction mở và cơ sở dữ liệu này tự commit nó ở mỗi thay đổi cấu trúc. Hãy commit hoặc rollback, rồi chạy SET autocommit = 1.";
+"The statement can commit the transaction that was already open, so it was not run. Commit or roll back first." = "Câu lệnh có thể commit transaction đang mở từ trước nên không được chạy. Hãy commit hoặc rollback trước.";
+"The statement can commit the transaction that is always open while autocommit is off, so it was not run. Commit or roll back, then run SET autocommit = 1." = "Câu lệnh có thể commit transaction luôn mở khi autocommit đang tắt nên không được chạy. Hãy commit hoặc rollback, rồi chạy SET autocommit = 1.";
+"The error also ended the transaction that was open, so everything done in it was undone: %@" = "Lỗi này cũng đã kết thúc transaction đang mở nên mọi thay đổi trong đó đã bị hoàn tác: %@";
+"The import was rolled back, so nothing was imported." = "Lần nhập đã được rollback nên không có gì được nhập.";
 "A statement in the script committed the transaction, so it could not be rolled back. Statements that stay applied: %lld" = "Một câu lệnh trong script đã commit transaction nên không rollback được. Số câu lệnh vẫn còn hiệu lực: %lld";
 "MySQL and MariaDB save the import so far at each CREATE, ALTER or DROP, so a rollback cannot undo it." = "MySQL và MariaDB lưu ngay phần đã nhập khi gặp CREATE, ALTER hoặc DROP, nên rollback không hoàn tác được phần đó.";
 "Import failed between lines %lld and %lld: %@" = "Nhập thất bại trong khoảng dòng %1$lld đến %2$lld: %3$@";
@@ -363,11 +383,12 @@
 "Import with %@" = "Nhập bằng %@";
 "[%lld more lines not shown]" = "[còn %lld dòng không hiển thị]";
 "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client." = "%1$@ không chạy được lệnh nhập trong một giao dịch duy nhất. Tắt \"%2$@\", hoặc tắt \"%3$@\" để nhập không qua công cụ dòng lệnh.";
+"%@ was not started: the connection's password, user name or host contains a line break or a null character, which the file it reads the password from cannot hold." = "Chưa chạy %@: mật khẩu, tên người dùng hoặc host của kết nối có ký tự xuống dòng hoặc ký tự null, mà file mật khẩu của công cụ này không chứa được.";
+"%@ was not started: the connection's password is too long for the file it reads the password from." = "Chưa chạy %@: mật khẩu của kết nối quá dài so với file mật khẩu của công cụ này.";
+"The command-line client was not started: the folder for password files in the temporary directory does not belong to this user alone." = "Chưa chạy công cụ dòng lệnh: thư mục chứa file mật khẩu trong thư mục tạm không thuộc riêng người dùng này.";
 
 /* Process list */
 "Processes" = "Tiến trình";
-"No active processes" = "Không có tiến trình nào";
-"Running server sessions appear here" = "Các phiên đang chạy trên server hiện ở đây";
 "PID" = "PID";
 "User" = "User";
 "DB" = "DB";
@@ -377,6 +398,29 @@
 "Kill" = "Kết thúc";
 "%lld processes" = "%lld tiến trình";
 "Cannot terminate this session" = "Không thể kết thúc phiên này";
+"No other sessions" = "Không có phiên nào khác";
+"Sessions of other connections to this server appear here" = "Phiên của các kết nối khác tới server này hiện ở đây";
+"Could not load the server's sessions" = "Không tải được danh sách phiên của server";
+"Try Again" = "Thử lại";
+"About this list" = "Về danh sách này";
+"BerryDB's own sessions are marked and cannot be ended here. Behind a connection pooler in transaction mode a session's process ID can change between statements, so one of BerryDB's own sessions may appear unmarked. Ending any session asks for confirmation first." = "Phiên của chính BerryDB được đánh dấu và không thể kết thúc tại đây. Sau một connection pooler ở chế độ transaction, ID tiến trình của một phiên có thể đổi giữa các câu lệnh, nên một phiên của BerryDB có thể không được đánh dấu. Kết thúc phiên nào cũng phải xác nhận trước.";
+"This session belongs to BerryDB and cannot be ended here." = "Phiên này là của BerryDB và không thể kết thúc tại đây.";
+"The session ended or changed since the list was loaded, so nothing was sent. The list was reloaded." = "Phiên đã kết thúc hoặc đã thay đổi từ lúc tải danh sách, nên không gửi lệnh nào. Danh sách đã được tải lại.";
+"BerryDB (main connection)" = "BerryDB (kết nối chính)";
+"BerryDB (metadata)" = "BerryDB (metadata)";
+"BerryDB (monitor)" = "BerryDB (theo dõi tiến trình)";
+"BerryDB (query plans)" = "BerryDB (kế hoạch truy vấn)";
+"BerryDB (AI, read-only)" = "BerryDB (AI, chỉ đọc)";
+"BerryDB (MCP)" = "BerryDB (MCP)";
+"BerryDB MCP helper, by application name" = "Tiến trình hỗ trợ MCP của BerryDB, nhận theo tên ứng dụng";
+"Session %@: user “%@”, database “%@”" = "Phiên %1$@: user “%2$@”, database “%3$@”";
+"Client: %@" = "Client: %@";
+"Application: %@" = "Ứng dụng: %@";
+"Transaction open for %lld s" = "Transaction đã mở %lld giây";
+"Idle" = "Đang rảnh";
+"Idle. Last statement: %@" = "Đang rảnh. Câu lệnh gần nhất: %@";
+"Running for %lld s: %@" = "Đã chạy %1$lld giây: %2$@";
+"Statement: %@" = "Câu lệnh: %@";
 
 /* AI assistant */
 "AI Assistant" = "Trợ lý AI";

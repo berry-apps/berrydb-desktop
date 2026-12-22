@@ -856,9 +856,12 @@ let package = Package(
             // GRDB: a test breaks a store's tables to make every read fail.
             // BerryDriverDynamoDB: the live suite drives the real DynamoDB
             // driver through the helper's services.
+            // BerryCore: a test reads the registry of the app's own server
+            // sessions, which the SQL factory writes to.
             dependencies: [
                 "TestBrokenPipeGuard",
-                "BerryMCP", "BerryCredentials", "BerryDriverKit", "BerryGraph", "BerryStore", "BerryDriverSQLite",
+                "BerryMCP", "BerryCore", "BerryCredentials", "BerryDriverKit", "BerryGraph", "BerryStore",
+                "BerryDriverSQLite",
                 "BerryDriverTestKit", "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverDynamoDB",
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],

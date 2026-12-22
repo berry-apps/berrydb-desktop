@@ -8,6 +8,7 @@
 "Not connected" = "Not connected";
 "Read-only mode unavailable: %@" = "Read-only mode unavailable: %@";
 "Unsupported: %@" = "Unsupported: %@";
+"%@ has no BEGIN, COMMIT or ROLLBACK. Each statement is saved as it runs and cannot be rolled back." = "%@ has no BEGIN, COMMIT or ROLLBACK. Each statement is saved as it runs and cannot be rolled back.";
 
 "The SSH host key for %@:%lld has changed. This could be a man-in-the-middle attack. The connection was refused." = "The SSH host key for %1$@:%2$lld has changed. This could be a man-in-the-middle attack. The connection was refused.";
 "The SSH server %@:%@ only offers an outdated algorithm (%@), which is used only after you allow it for this server." = "The SSH server %1$@:%2$@ only offers an outdated algorithm (%3$@), which is used only after you allow it for this server.";

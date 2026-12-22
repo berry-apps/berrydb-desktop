@@ -294,29 +294,29 @@ struct TableAlterationTests {
     /// no statement of a transaction that could not undo it is sent.
     @Test func mysqlFailureLeavesNothingApplied() async throws {
         let connection = RecordedConnection(
-            matching: .contains, replies: [.fails("second")], tableDetail: Self.users
+            matching: .contains, replies: [.noTransactionIsOpen(.mysql), .fails("second")], tableDetail: Self.users
         )
 
         await #expect(throws: DriverError.self) {
             try await self.apply(driver: .mysql, connection: connection, self.addTwoColumns)
         }
 
-        #expect(connection.statements.count == 1)
-        #expect(connection.statements.first?.hasPrefix("ALTER TABLE") == true)
+        #expect(connection.statementsWithoutProbe.count == 1)
+        #expect(connection.statementsWithoutProbe.first?.hasPrefix("ALTER TABLE") == true)
     }
 
     /// PostgreSQL undoes both, so the server's own error is enough.
     @Test func postgresFailureRollsBackTheWholeAlteration() async throws {
         let connection = RecordedConnection(
-            matching: .contains, replies: [.fails("second")], tableDetail: Self.users
+            matching: .contains, replies: [.noTransactionIsOpen(.postgres), .fails("second")], tableDetail: Self.users
         )
 
         await #expect(throws: DriverError.self) {
             try await self.apply(driver: .postgres, connection: connection, self.addTwoColumns)
         }
 
-        #expect(connection.statements.first == "BEGIN")
-        #expect(connection.statements.last == "ROLLBACK")
+        #expect(connection.statementsWithoutProbe.first == "BEGIN")
+        #expect(connection.statementsWithoutProbe.last == "ROLLBACK")
     }
 
     /// Another client added a column after the designer opened.
