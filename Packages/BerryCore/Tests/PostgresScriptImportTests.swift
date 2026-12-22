@@ -21,7 +21,7 @@ struct PostgresScriptImportTests {
     /// statement after the first failure, so the count of failures would be
     /// the rest of the script.
     @Test(.enabled(if: TestServer.postgres != nil))
-    func continueOnErrorReportsEveryFailureAndRollsBack() async throws {
+    func postgresContinueOnErrorReportsEveryFailureAndRollsBack() async throws {
         try await Self.withSchemaName { schema, session in
             let script = """
             CREATE SCHEMA \(schema);

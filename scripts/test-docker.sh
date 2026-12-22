@@ -181,11 +181,11 @@ Workspace Redis key-value"
 # Tests that need a server inside suites that do not, as Swift Testing
 # prints them: a function name, or a display name in quotes.
 REQUIRED_TESTS="aPostgresSessionGetsANamedReadOnlyConnection()
-continueOnErrorReportsEveryFailureAndRollsBack()
 failedProbeDoesNotAbortUserTransaction()
 mysqlMetadataStatementsLeaveTheSessionUnbounded()
 pgDumpInsertsOutputImports()
 postgresCommitAfterFailedStatementIsReported()
+postgresContinueOnErrorReportsEveryFailureAndRollsBack()
 postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn()
 routinesTriggersAndRawBinaryValuesImport()
 tunnelEndOnTheDataSourceConnectPath()
