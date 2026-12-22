@@ -111,6 +111,32 @@ struct SQLSecretRedactorTests {
         }
     }
 
+    /// Cut anywhere, a statement is still masked without a trap, by every
+    /// engine's rules.
+    @Test func readsEveryPrefixOfAStatement() {
+        let statements = [
+            #"CREATE ROLE a PASSWORD E'h\'x' 'y' VALID UNTIL 'z'"#,
+            "DO $a$ BEGIN EXECUTE 'CREATE ROLE a PASSWORD ''o''''x'''; END $a$",
+            "ALTER ROLE a PASSWORD $p$x$p$ $$y$$; SELECT 1",
+            #"PREPARE s FROM 'CREATE USER a IDENTIFIED BY \'o\\\'x\''"#,
+            "EXEC sp_executesql N'ALTER LOGIN [a] WITH PASSWORD = N''x'' OLD_PASSWORD = N''y'''",
+            "SET PASSWORD FOR 'a'@'%' = PASSWORD('x') REPLACE \"y\" /* c */ -- d",
+            "CREATE USER a IDENTIFIED WITH `p` BY _utf8mb4'mật khẩu', b IDENTIFIED BY U&\"x\"",
+            "CREATE LOGIN a WITH PASSWORD = 0x02AB HASHED; UPDATE t SET password = f(g('x'))",
+        ]
+        for statement in statements {
+            for length in 0...statement.count {
+                let sql = String(statement.prefix(length))
+                for driver in [DriverID.postgres, .mysql, .sqlserver, .sqlite, nil] {
+                    let once = redact(sql, driver)
+                    #expect(once.hasPrefix(String(sql.prefix(3))))
+                    _ = DangerGuard.classify(sql, driver: driver)
+                    _ = SQLSecretRedactor.redact(message: "error near '\(sql.suffix(9))'", of: [sql], driver: driver)
+                }
+            }
+        }
+    }
+
     /// Text that a statement runs doubles or escapes the quotes of its
     /// literals.
     @Test func redactsAPasswordInsideTextThatRuns() {

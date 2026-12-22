@@ -173,6 +173,30 @@ struct BerryStoreMigrationTests {
         #expect(try rows(queue, "connection_profile") == profileRows)
     }
 
+    /// History holds statements cut anywhere, and a trap in the migration
+    /// would keep the store from opening.
+    @Test func readsEveryPrefixOfAStatement() {
+        let statements = Self.lookalikes.map(\.sql) + [
+            #"CREATE ROLE a PASSWORD E'h\'x' 'y' VALID UNTIL 'z'"#,
+            "DO $a$ BEGIN EXECUTE $q$ALTER ROLE a PASSWORD 'x'$q$; END $a$",
+            "ALTER ROLE a PASSWORD $p$x$p$ $$y$$; SELECT 1",
+            "ALTER LOGIN [a]]b] WITH PASSWORD = N'o''x' OLD_PASSWORD = 'y' /* c /* d */ */",
+            "SET PASSWORD FOR 'a'@'%' = PASSWORD('x') REPLACE \"y\" -- d",
+            "CREATE USER a IDENTIFIED WITH `p` BY _utf8mb4'mật khẩu', b IDENTIFIED BY U&\"x\"",
+            "CREATE LOGIN a WITH PASSWORD = 0x02AB HASHED",
+        ]
+        for statement in statements {
+            for length in 0...statement.count {
+                let sql = String(statement.prefix(length))
+                for driver in ["postgres", "mysql", "sqlserver", "sqlite", nil] {
+                    let found = HistoryPasswordMigration.passwords(in: sql, driver: driver)
+                    #expect(HistoryPasswordMigration.masked(sql, found).hasPrefix(String(sql.prefix(3))))
+                    _ = HistoryPasswordMigration.masked(message: "error near '\(sql.suffix(9))'", sql: sql, found)
+                }
+            }
+        }
+    }
+
     /// The hash groups the snapshots of one statement. It is computed from
     /// the text, so it follows the masked text, and a snapshot saved later
     /// joins the group.
