@@ -34,6 +34,9 @@ public struct ImportSQLOptions: Sendable, Equatable {
 
 public struct ImportSQLSheet: View {
     let session: Session
+    /// The transaction of the session, which an import in one transaction
+    /// joins when it is open.
+    var transaction: TransactionController?
     var onDismiss: () -> Void
     var onSuccess: (() -> Void)?
 
@@ -51,8 +54,12 @@ public struct ImportSQLSheet: View {
     /// found, instead of being shown and then silently ignored.
     @State private var cliClient: (executable: CLIExecutable, url: URL)?
 
-    public init(session: Session, initialFileURL: URL? = nil, onDismiss: @escaping () -> Void, onSuccess: (() -> Void)? = nil) {
+    public init(
+        session: Session, transaction: TransactionController? = nil, initialFileURL: URL? = nil,
+        onDismiss: @escaping () -> Void, onSuccess: (() -> Void)? = nil
+    ) {
         self.session = session
+        self.transaction = transaction
         self._selectedFileURL = State(initialValue: initialFileURL)
         self.onDismiss = onDismiss
         self.onSuccess = onSuccess
@@ -83,6 +90,10 @@ public struct ImportSQLSheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                } else {
+                    Text(L("Each statement is saved as it runs. If one fails, the ones before it stay applied and cannot be rolled back."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 if let client = cliClient, Self.showsCLIToggle(useCLIIfAvailable: options.useCLIIfAvailable, fileSize: fileSize) {
@@ -125,6 +136,8 @@ public struct ImportSQLSheet: View {
             }
             .padding(12)
         }
+        // A command-line client connects on its own, outside the transaction.
+        .openTransactionBanner(options.useCLIIfAvailable && cliClient != nil ? nil : transaction, session: session)
         .frame(width: 520, height: 400)
         .task {
             let driver = session.config.driver
@@ -168,6 +181,9 @@ public struct ImportSQLSheet: View {
     /// sheet shows them, which are translated, unlike BerryCore's text.
     /// `bundle` holds the translations; tests pass a single language's.
     nonisolated static func cliFailureMessage(_ error: any Error, bundle: Bundle = berryModuleBundle) -> String {
+        if let error = error as? ClientPasswordFileError {
+            return passwordFileFailureMessage(error, bundle: bundle)
+        }
         if case CLIScriptOptionError.singleTransactionUnsupported(let executable) = error {
             let name = executable.binaryName
             let wrap = String(localized: "Wrap in single transaction", bundle: bundle)
@@ -178,6 +194,32 @@ public struct ImportSQLSheet: View {
             )
         }
         return cappedCLIError(error.localizedDescription, bundle: bundle)
+    }
+
+    /// Why a client tool could not be handed the connection's password, in
+    /// the app's language. The text never holds the password.
+    nonisolated static func passwordFileFailureMessage(
+        _ error: ClientPasswordFileError, bundle: Bundle = berryModuleBundle
+    ) -> String {
+        switch error {
+        case .unsupportedCharacter(let executable):
+            let name = executable.binaryName
+            return String(
+                localized: "\(name) was not started: the connection's password, user name or host contains a line break or a null character, which the file it reads the password from cannot hold.",
+                bundle: bundle
+            )
+        case .passwordTooLong(let executable):
+            let name = executable.binaryName
+            return String(
+                localized: "\(name) was not started: the connection's password is too long for the file it reads the password from.",
+                bundle: bundle
+            )
+        case .directoryNotPrivate:
+            return String(
+                localized: "The command-line client was not started: the folder for password files in the temporary directory does not belong to this user alone.",
+                bundle: bundle
+            )
+        }
     }
 
     /// `output` with the lines between its first `cliErrorHeadLines` and
@@ -235,7 +277,7 @@ public struct ImportSQLSheet: View {
     /// committed the transaction.
     nonisolated static func wrappedFailureNote(isAtomic: Bool, kept: Int, bundle: Bundle = berryModuleBundle) -> String {
         if isAtomic {
-            return String(localized: "The transaction was rolled back, so nothing was imported.", bundle: bundle)
+            return String(localized: "The import was rolled back, so nothing was imported.", bundle: bundle)
         }
         return String(
             localized: "A statement in the script committed the transaction, so it could not be rolled back. Statements that stay applied: \(kept)",

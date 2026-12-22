@@ -1,0 +1,384 @@
+import BerryDriverKit
+import Foundation
+
+/// Compares a table's design with an edited copy of it and lists the schema
+/// changes between the two.
+///
+/// Columns, indexes and foreign keys are matched by `id`, which an edit
+/// keeps. Matched by name, a renamed column would read as one column removed
+/// and another added, and its values would be deleted.
+public enum DesignEditDiff {
+    /// `driver` decides which edits are blocked: SQLite adds no foreign key
+    /// to an existing table, for example.
+    public static func plan(original: TableDesign, edited: TableDesign, driver: DriverID) -> SchemaChangePlan {
+        guard driver.schemaChangeEmitter != nil else {
+            guard original != edited else { return SchemaChangePlan() }
+            return SchemaChangePlan(blocked: [
+                BlockedEdit(subject: .table, name: original.name, reason: .unsupportedEngine),
+            ])
+        }
+        var comparison = Comparison(original: original, edited: edited, driver: driver)
+        return comparison.plan()
+    }
+}
+
+private struct Comparison {
+    private enum ColumnReference: Hashable {
+        case column(UUID)
+        case removed(String)
+        /// A name neither design has as a column.
+        case unknown(String)
+    }
+
+    private struct Rename {
+        let id: UUID
+        let from: String
+        let to: String
+
+        var takesOwnName: Bool { from.lowercased() == to.lowercased() }
+    }
+
+    let original: TableDesign
+    let edited: TableDesign
+    let driver: DriverID
+    private let table: TableRef
+    private let originalNames: ColumnNames
+    private let editedNames: ColumnNames
+    /// Names once every change has run. A column whose name was cleared
+    /// keeps the one it had.
+    private let finalNames: [UUID: String]
+    private var blocked: [BlockedEdit] = []
+
+    init(original: TableDesign, edited: TableDesign, driver: DriverID) {
+        self.original = original
+        self.edited = edited
+        self.driver = driver
+        table = TableRef(database: original.database, name: original.name)
+        originalNames = ColumnNames(original.columns)
+        editedNames = ColumnNames(edited.columns)
+        var names = editedNames.byID
+        for (id, name) in originalNames.byID where names[id]?.isBlank == true { names[id] = name }
+        finalNames = names
+    }
+
+    /// Drops run first and by the names the table has now, so a column or an
+    /// index can take the name of one the same edit removes. Indexes go
+    /// before columns, because SQL Server refuses to drop a column an index
+    /// uses
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql),
+    /// and are renamed after them, because on PostgreSQL an index removed
+    /// with its column keeps its name until the column is gone. New indexes
+    /// come after the renames, by the final column names.
+    mutating func plan() -> SchemaChangePlan {
+        if edited.name != original.name || edited.database != original.database {
+            block(.table, original.name, .tableMoved)
+        }
+        let columns = compareColumns()
+        let indexes = compareIndexes()
+        let addedKeys = compareForeignKeys()
+        return SchemaChangePlan(
+            changes: indexes.dropped + columns.dropped + indexes.renamed + columns.renamed + columns.added
+                + indexes.created + addedKeys,
+            blocked: blocked, rebuiltIndexes: indexes.rebuilt
+        )
+    }
+
+    private mutating func block(_ subject: BlockedEdit.Subject, _ name: String, _ reason: BlockedEdit.Reason) {
+        blocked.append(BlockedEdit(subject: subject, name: name, reason: reason))
+    }
+
+    // MARK: Columns
+
+    private mutating func compareColumns() -> (dropped: [SchemaChange], renamed: [SchemaChange], added: [SchemaChange]) {
+        let originals = Dictionary(original.columns.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var added: [SchemaChange] = []
+        var renames: [Rename] = []
+        for column in edited.columns {
+            let subject = BlockedEdit.Subject.column(column.id)
+            guard let before = originals[column.id] else {
+                if column.name.isBlank {
+                    block(subject, "", .incomplete)
+                } else if column.isPrimaryKey {
+                    block(subject, column.name, .primaryKeyChanged)
+                } else {
+                    added.append(.addColumn(table, ColumnSpec(column)))
+                }
+                continue
+            }
+            if column.name.isBlank {
+                block(subject, before.name, .incomplete)
+            } else if column.name != before.name {
+                renames.append(Rename(id: column.id, from: before.name, to: column.name))
+            }
+            if column.type != before.type { block(subject, before.name, .typeChanged) }
+            if column.isNullable != before.isNullable { block(subject, before.name, .nullabilityChanged) }
+            if ColumnSpec(column).defaultValue != ColumnSpec(before).defaultValue {
+                block(subject, before.name, .defaultChanged)
+            }
+            if column.isPrimaryKey != before.isPrimaryKey { block(subject, before.name, .primaryKeyChanged) }
+        }
+        let dropped = original.columns.filter { editedNames.byID[$0.id] == nil }
+            .map { SchemaChange.dropColumn(table, ColumnSpec($0)) }
+
+        var (ordered, cyclic) = Self.runnable(renames)
+        if driver == .mysql {
+            // One ALTER TABLE can swap names
+            // (https://dev.mysql.com/doc/refman/8.4/en/alter-table.html).
+            ordered += cyclic
+        } else if let first = cyclic.first {
+            block(.column(first.id), first.from, .renameCycle(cyclic.map(\.from)))
+        }
+        return (dropped, ordered.map { .renameColumn(table, from: $0.from, to: $0.to) }, added)
+    }
+
+    /// `renames` in an order where each new name is free by the time it is
+    /// taken, and those that wait for each other.
+    private static func runnable(_ renames: [Rename]) -> (ordered: [Rename], cyclic: [Rename]) {
+        var ordered: [Rename] = []
+        var pending = renames
+        while !pending.isEmpty {
+            let taken = Set(pending.map { $0.from.lowercased() })
+            let ready = pending.filter { $0.takesOwnName || !taken.contains($0.to.lowercased()) }
+            if ready.isEmpty { break }
+            ordered += ready
+            let done = Set(ready.map(\.id))
+            pending.removeAll { done.contains($0.id) }
+        }
+        return (ordered, pending)
+    }
+
+    // MARK: Column names in indexes and foreign keys
+
+    /// The column a name in an index or a foreign key stands for. Both store
+    /// names, and an edit that renames a column leaves them as they were:
+    /// `unchanged` says the names are still the original's, which then keep
+    /// their original meaning even when another column has taken the name.
+    private func reference(_ name: String, unchanged: Bool) -> ColumnReference {
+        let before = originalNames.id(of: name)
+        let isKept = before.map { editedNames.byID[$0] != nil } ?? false
+        if unchanged, isKept, let before { return .column(before) }
+        if let now = editedNames.id(of: name) { return .column(now) }
+        guard let before else { return .unknown(name) }
+        return isKept ? .column(before) : .removed(originalNames.byID[before] ?? name)
+    }
+
+    private func originalReference(_ name: String) -> ColumnReference {
+        originalNames.id(of: name).map { .column($0) } ?? .unknown(name)
+    }
+
+    private func finalName(_ reference: ColumnReference) -> String {
+        switch reference {
+        case .column(let id): finalNames[id] ?? ""
+        case .removed(let name), .unknown(let name): name
+        }
+    }
+
+    private func removedColumn(in references: [ColumnReference]) -> String? {
+        for case .removed(let name) in references { return name }
+        return nil
+    }
+
+    private func isRemoved(_ name: String) -> Bool {
+        originalNames.id(of: name).map { editedNames.byID[$0] == nil } ?? false
+    }
+
+    // MARK: Indexes
+
+    private mutating func compareIndexes() -> (
+        dropped: [SchemaChange], renamed: [SchemaChange], created: [SchemaChange], rebuilt: Set<String>
+    ) {
+        let originals = Dictionary(original.indexes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var dropped: [SchemaChange] = []
+        var created: [SchemaChange] = []
+        var rebuilt: Set<String> = []
+        var renames: [Rename] = []
+        for index in edited.indexes {
+            let subject = BlockedEdit.Subject.index(index.id)
+            let before = originals[index.id]
+            let spec = IndexSpec(index)
+            let beforeSpec = before.map(IndexSpec.init)
+            let references = spec.columns.map { reference($0, unchanged: spec.columns == beforeSpec?.columns) }
+            let isRedefined = beforeSpec.map {
+                references != $0.columns.map(originalReference) || spec.isUnique != $0.isUnique
+            } ?? true
+            if let removed = removedColumn(in: references) {
+                block(subject, before?.name ?? index.name, .usesRemovedColumn(removed))
+                continue
+            }
+            if index.name.isBlank || (isRedefined && spec.columns.isEmpty) {
+                block(subject, before?.name ?? index.name, .incomplete)
+                continue
+            }
+            var target = spec
+            target.columns = references.map(finalName)
+            guard let beforeSpec else {
+                created.append(.createIndex(table, target))
+                continue
+            }
+            guard isRedefined || index.name != beforeSpec.name else { continue }
+            if isPrimaryKey(beforeSpec) {
+                block(subject, beforeSpec.name, .primaryKeyChanged)
+            } else if isRedefined {
+                dropped.append(.dropIndex(table, beforeSpec))
+                created.append(.createIndex(table, target))
+                rebuilt.insert(beforeSpec.name)
+            } else if driver == .sqlite || driver == .libsql {
+                // SQLite has no statement for it: ALTER TABLE renames tables
+                // and columns only (https://www.sqlite.org/lang_altertable.html).
+                block(subject, beforeSpec.name, .indexRenamed)
+            } else {
+                renames.append(Rename(id: index.id, from: beforeSpec.name, to: index.name))
+            }
+        }
+
+        let kept = Set(edited.indexes.map(\.id))
+        for index in original.indexes where !kept.contains(index.id) {
+            let spec = IndexSpec(index)
+            if isPrimaryKey(spec) {
+                block(.index(index.id), index.name, .primaryKeyChanged)
+            } else if driver == .postgres, spec.columns.contains(where: isRemoved) {
+                // PostgreSQL drops the index with the column
+                // (https://www.postgresql.org/docs/current/sql-altertable.html),
+                // also one that belongs to a UNIQUE or PRIMARY KEY
+                // constraint, which DROP INDEX refuses.
+                continue
+            } else {
+                dropped.append(.dropIndex(table, spec))
+            }
+        }
+
+        let (ordered, cyclic) = Self.runnable(renames)
+        if let first = cyclic.first {
+            block(.index(first.id), first.from, .renameCycle(cyclic.map(\.from)))
+        }
+        return (dropped, ordered.map { .renameIndex(table, from: $0.from, to: $0.to) }, created, rebuilt)
+    }
+
+    /// MySQL lists the primary key as an index of this name, which no other
+    /// index can have (https://dev.mysql.com/doc/refman/8.4/en/create-table.html).
+    private func isPrimaryKey(_ index: IndexSpec) -> Bool {
+        driver == .mysql && index.name.uppercased() == "PRIMARY"
+    }
+
+    // MARK: Foreign keys
+
+    private mutating func compareForeignKeys() -> [SchemaChange] {
+        let originals = Dictionary(original.foreignKeys.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var added: [SchemaChange] = []
+        for key in edited.foreignKeys {
+            let subject = BlockedEdit.Subject.foreignKey(key.id)
+            let before = originals[key.id]
+            let column = reference(key.column, unchanged: key.column == before?.column)
+            let pointsToItself = referencesItself(key)
+            let referenced: ColumnReference = pointsToItself
+                ? reference(key.referencedColumn, unchanged: key.referencedColumn == before?.referencedColumn)
+                : .unknown(key.referencedColumn)
+            if let removed = removedColumn(in: [column, referenced]) {
+                block(subject, before?.column ?? key.column, .usesRemovedColumn(removed))
+                continue
+            }
+            if let before {
+                let referencedBefore: ColumnReference = referencesItself(before)
+                    ? originalReference(before.referencedColumn) : .unknown(before.referencedColumn)
+                let isSame = column == originalReference(before.column) && referenced == referencedBefore
+                    && key.referencedTable == before.referencedTable && key.referencedSchema == before.referencedSchema
+                    && key.onDelete == before.onDelete && key.onUpdate == before.onUpdate
+                if !isSame { block(subject, before.column, .foreignKeyChanged) }
+            } else if [key.column, key.referencedTable, key.referencedColumn].contains(where: \.isBlank) {
+                block(subject, key.column, .incomplete)
+            } else if driver == .sqlite || driver == .libsql {
+                block(subject, key.column, .foreignKeyAdded)
+            } else {
+                added.append(.addForeignKey(table, ForeignKeySpec(
+                    column: finalName(column), referencedSchema: key.referencedSchema,
+                    referencedTable: key.referencedTable, referencedColumn: finalName(referenced),
+                    onDelete: key.onDelete, onUpdate: key.onUpdate
+                )))
+            }
+        }
+        let kept = Set(edited.foreignKeys.map(\.id))
+        for key in original.foreignKeys where !kept.contains(key.id) && !isDroppedWithItsColumn(key) {
+            block(.foreignKey(key.id), key.column, .foreignKeyRemoved)
+        }
+        return added
+    }
+
+    private func referencesItself(_ key: ForeignKeyDesign) -> Bool {
+        key.referencedTable == original.name && (key.referencedSchema ?? original.database) == original.database
+    }
+
+    /// PostgreSQL drops the constraints of a column with it
+    /// (https://www.postgresql.org/docs/current/sql-altertable.html), the
+    /// whole of one that has more columns. Each pair of such a key is listed
+    /// apart, without the constraint's name, so a key still listed for
+    /// another column of the same table may be part of this one.
+    private func isDroppedWithItsColumn(_ key: ForeignKeyDesign) -> Bool {
+        guard driver == .postgres, isRemoved(key.column) else { return false }
+        return !edited.foreignKeys.contains {
+            $0.referencedTable == key.referencedTable && $0.referencedSchema == key.referencedSchema
+                && $0.referencedColumn != key.referencedColumn
+        }
+    }
+}
+
+/// Looks columns up by name: the exact one first, since PostgreSQL tells
+/// `"a"` from `"A"`, then ignoring case, as the other engines compare them.
+private struct ColumnNames {
+    let byID: [UUID: String]
+    private let exact: [String: UUID]
+    private let folded: [String: UUID]
+
+    init(_ columns: [ColumnDesign]) {
+        byID = Dictionary(columns.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        exact = Dictionary(columns.map { ($0.name, $0.id) }, uniquingKeysWith: { first, _ in first })
+        folded = Dictionary(columns.map { ($0.name.lowercased(), $0.id) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func id(of name: String) -> UUID? { exact[name] ?? folded[name.lowercased()] }
+}
+
+extension String {
+    fileprivate var isBlank: Bool { allSatisfy(\.isWhitespace) }
+}
+
+// MARK: - Definitions without ids
+
+extension ColumnSpec {
+    init(_ column: ColumnDesign) {
+        let hasDefault = column.defaultValue.map { !$0.isBlank } ?? false
+        self.init(
+            name: column.name, type: column.type, isNullable: column.isNullable,
+            defaultValue: hasDefault ? column.defaultValue : nil, isPrimaryKey: column.isPrimaryKey
+        )
+    }
+}
+
+extension IndexSpec {
+    init(_ index: IndexDesign) {
+        self.init(name: index.name, columns: index.columns.filter { !$0.isBlank }, isUnique: index.isUnique)
+    }
+}
+
+extension ForeignKeySpec {
+    init(_ key: ForeignKeyDesign) {
+        self.init(
+            column: key.column, referencedSchema: key.referencedSchema, referencedTable: key.referencedTable,
+            referencedColumn: key.referencedColumn, onDelete: key.onDelete, onUpdate: key.onUpdate
+        )
+    }
+}
+
+extension TableDesign {
+    /// Whether both describe the same table, whatever the ids. Indexes and
+    /// foreign keys are compared without their order, which not every
+    /// introspection query fixes.
+    func hasSameDefinition(as other: TableDesign) -> Bool {
+        func count<Element: Hashable>(_ elements: [Element]) -> [Element: Int] {
+            Dictionary(elements.map { ($0, 1) }, uniquingKeysWith: +)
+        }
+        return name == other.name && database == other.database
+            && columns.map(ColumnSpec.init) == other.columns.map(ColumnSpec.init)
+            && count(indexes.map(IndexSpec.init)) == count(other.indexes.map(IndexSpec.init))
+            && count(foreignKeys.map(ForeignKeySpec.init)) == count(other.foreignKeys.map(ForeignKeySpec.init))
+    }
+}

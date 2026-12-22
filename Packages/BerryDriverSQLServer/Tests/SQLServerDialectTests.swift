@@ -61,13 +61,29 @@ struct SQLServerDialectTests {
     /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/datetime-transact-sql),
     /// so SQL Server keeps three where the other dialects write six. The
     /// fraction is rounded to the millisecond, which is where `datetime`
-    /// rounds to its own ticks of .000, .003 and .007 seconds.
-    @Test func datetimeLiteralKeepsThreeFractionDigits() {
+    /// rounds to its own ticks of .000, .003 and .007 seconds. The `T` makes
+    /// the form independent of `SET DATEFORMAT` and `SET LANGUAGE`.
+    @Test func datetimeLiteralIsISO8601WithThreeFractionDigits() {
         let dialect: any SQLDialect = SQLServerDriver.dialect
         let date = Date(timeIntervalSince1970: 1_700_000_000.123456)
-        #expect(dialect.literal(.timestamp(date, hasTimezone: false)) == "'2023-11-14 22:13:20.123'")
+        #expect(dialect.literal(.timestamp(date, hasTimezone: false)) == "'2023-11-14T22:13:20.123'")
         let tick = Date(timeIntervalSince1970: 1_700_000_000 + 2.0 / 300.0)
-        #expect(dialect.literal(.timestamp(tick, hasTimezone: false)) == "'2023-11-14 22:13:20.007'")
+        #expect(dialect.literal(.timestamp(tick, hasTimezone: false)) == "'2023-11-14T22:13:20.007'")
+    }
+
+    /// A fraction that rounds up to a whole second carries into the date, and
+    /// an instant the driver marks as having a zone is written in UTC all the
+    /// same, without an offset, which `datetime` does not take.
+    @Test func datetimeLiteralCarriesAndNamesNoOffset() {
+        let dialect: any SQLDialect = SQLServerDriver.dialect
+        let lastMoment = Date(timeIntervalSince1970: 1_704_067_199.9996)
+        #expect(dialect.literal(.timestamp(lastMoment, hasTimezone: true)) == "'2024-01-01T00:00:00.000'")
+    }
+
+    /// `yyyyMMdd` does not depend on `SET DATEFORMAT` either.
+    @Test func dateLiteralHasNoSeparators() {
+        let dialect: any SQLDialect = SQLServerDriver.dialect
+        #expect(dialect.literal(.date(DateComponents(year: 987, month: 3, day: 4))) == "'09870304'")
     }
 
     /// Passwords keep the form `stringLiteral` writes: `N'…'` outside ASCII.

@@ -55,7 +55,7 @@ struct SQLServerDialectLiteralTests {
     @Test func quotedValuesOfOtherTypesArePlainLiterals() throws {
         let uuid = try #require(UUID(uuidString: "6F9619FF-8B86-D011-B42D-00C04FC964FF"))
         #expect(dialect.literal(.uuid(uuid)) == "'6f9619ff-8b86-d011-b42d-00c04fc964ff'")
-        #expect(dialect.literal(.date(DateComponents(year: 2024, month: 2, day: 29))) == "'2024-02-29'")
+        #expect(dialect.literal(.date(DateComponents(year: 2024, month: 2, day: 29))) == "'20240229'")
         #expect(dialect.literal(.decimal("1--")) == "'1--'")
     }
 
@@ -64,6 +64,48 @@ struct SQLServerDialectLiteralTests {
         #expect(dialect.literal(.int(42)) == "42")
         #expect(dialect.literal(.decimal("12.50")) == "12.50")
         #expect(dialect.literal(.bytes(Data([0xDE, 0xAD]))) == "0xdead")
+    }
+
+    @Test func boolLiteralIsBit() {
+        #expect(dialect.literal(.bool(true)) == "1")
+        #expect(dialect.literal(.bool(false)) == "0")
+    }
+
+    /// `N'...'` alone matches a second row of a `varchar` key under a SQL
+    /// collation, so a key outside ASCII is compared by code point unless the
+    /// catalog says the column is Unicode. An alias type and a type nobody
+    /// read count as not known to be.
+    @Test(arguments: ["varchar", "char", "text", "VARCHAR", "phone_number", "", nil] as [String?])
+    func keyOutsideASCIIIsComparedByCodePoint(catalogType: String?) {
+        #expect(
+            dialect.literal(.text("Straße"), catalogType: catalogType)
+                == "N'Straße' COLLATE Latin1_General_100_BIN2"
+        )
+    }
+
+    /// No collation clause here, so a seek on the column's index stays
+    /// possible.
+    @Test(arguments: ["nvarchar", "nchar", "sysname", "NVARCHAR"])
+    func keyOfAUnicodeColumnIsAPlainUnicodeLiteral(catalogType: String) {
+        #expect(dialect.literal(.text("Straße"), catalogType: catalogType) == "N'Straße'")
+    }
+
+    /// ASCII text reads the same in every code page and keeps the column's
+    /// own collation and index seek; other types have no code page. A
+    /// combining mark right after the opening quote joins it into one
+    /// `Character` and is still found to be outside ASCII.
+    @Test func catalogTypeChangesOnlyTextOutsideASCII() {
+        for value: BerryValue in [
+            .text("Strasse"), .int(1), .null, .bool(true), .decimal("1.5"), .bytes(Data([0xDE])),
+            .timestamp(Date(timeIntervalSince1970: 0), hasTimezone: false),
+        ] {
+            #expect(dialect.literal(value, catalogType: "varchar") == dialect.literal(value))
+            #expect(dialect.literal(value, catalogType: nil) == dialect.literal(value))
+        }
+        #expect(
+            Array(dialect.literal(.text("\u{0301}"), catalogType: nil).utf8)
+                == Array("N'\u{0301}' COLLATE Latin1_General_100_BIN2".utf8)
+        )
     }
 
     @Test func loginPasswordIsUnicodeOnlyOutsideASCII() {

@@ -22,6 +22,24 @@ public struct TransactionDialect: Sendable, Equatable {
         case notApplicable
     }
 
+    /// What setting a savepoint does while no transaction is open. It is how
+    /// a connection that does not report its transaction state
+    /// (`TransactionStateReporting`) can still be asked for it. Each case was
+    /// observed on the servers of `Tests/docker/compose.yml` by
+    /// `PostgresTransactionScopeTests`, `MySQLTransactionScopeTests` and
+    /// `SQLServerTransactionScopeTests`.
+    public enum SavepointOutsideTransaction: Sendable, Equatable {
+        /// The engine has no savepoints.
+        case unavailable
+        /// The server answers with an error.
+        case refused
+        /// The server accepts it and forgets it at once, since the statement
+        /// is a transaction of its own; releasing it then fails.
+        case forgotten
+        /// It opens a transaction, which releasing it commits.
+        case opensTransaction
+    }
+
     public let support: Support
     public let ddl: DDLBehavior
     public let begin: String?
@@ -35,6 +53,11 @@ public struct TransactionDialect: Sendable, Equatable {
     /// One text can hold several statements with no `;` between them, so a
     /// transaction statement can stand after another statement.
     public let runsUnseparatedStatements: Bool
+    public let savepointOutsideTransaction: SavepointOutsideTransaction
+    /// Reads whether the session commits each statement on its own: 0 when it
+    /// does not, so that a transaction is always open. Nil where a transaction
+    /// opened that way is not told apart from another.
+    public let autocommitQuery: String?
     private let grammar: Grammar
 
     /// The statements an engine reads as transaction control and its
@@ -53,7 +76,8 @@ public struct TransactionDialect: Sendable, Equatable {
     /// An engine that groups no statements.
     public static let none = TransactionDialect(
         support: .none, ddl: .notApplicable, begin: nil, commit: nil, rollback: nil, stateQuery: nil,
-        runsUnseparatedStatements: false, grammar: .none
+        runsUnseparatedStatements: false, savepointOutsideTransaction: .unavailable,
+        autocommitQuery: nil, grammar: .none
     )
 
     /// https://www.postgresql.org/docs/current/sql-begin.html and
@@ -64,7 +88,8 @@ public struct TransactionDialect: Sendable, Equatable {
     /// every other schema change is undone with it.
     public static let postgres = TransactionDialect(
         support: .sql, ddl: .transactional, begin: "BEGIN", commit: "COMMIT", rollback: "ROLLBACK", stateQuery: nil,
-        runsUnseparatedStatements: false, grammar: .postgres
+        runsUnseparatedStatements: false, savepointOutsideTransaction: .refused,
+        autocommitQuery: nil, grammar: .postgres
     )
 
     /// MySQL and MariaDB. `START TRANSACTION` rather than `BEGIN`, which the
@@ -72,7 +97,8 @@ public struct TransactionDialect: Sendable, Equatable {
     /// (https://dev.mysql.com/doc/refman/8.4/en/commit.html).
     public static let mysql = TransactionDialect(
         support: .sql, ddl: .implicitCommit, begin: "START TRANSACTION", commit: "COMMIT", rollback: "ROLLBACK",
-        stateQuery: nil, runsUnseparatedStatements: false, grammar: .mysql
+        stateQuery: nil, runsUnseparatedStatements: false, savepointOutsideTransaction: .forgotten,
+        autocommitQuery: "SELECT @@autocommit", grammar: .mysql
     )
 
     /// SQLite and libSQL (https://www.sqlite.org/lang_transaction.html,
@@ -80,7 +106,8 @@ public struct TransactionDialect: Sendable, Equatable {
     /// recognises a transaction by the first word of these statements.
     public static let sqlite = TransactionDialect(
         support: .sql, ddl: .transactional, begin: "BEGIN", commit: "COMMIT", rollback: "ROLLBACK", stateQuery: nil,
-        runsUnseparatedStatements: false, grammar: .sqlite
+        runsUnseparatedStatements: false, savepointOutsideTransaction: .opensTransaction,
+        autocommitQuery: nil, grammar: .sqlite
     )
 
     /// SQL Server
@@ -93,7 +120,8 @@ public struct TransactionDialect: Sendable, Equatable {
     public static let transactSQL = TransactionDialect(
         support: .sql, ddl: .transactional, begin: "BEGIN TRANSACTION", commit: "COMMIT TRANSACTION",
         rollback: "ROLLBACK TRANSACTION", stateQuery: "SELECT XACT_STATE()", runsUnseparatedStatements: true,
-        grammar: .transactSQL
+        savepointOutsideTransaction: .refused,
+        autocommitQuery: nil, grammar: .transactSQL
     )
 
     /// Sets the savepoint `name`, a plain identifier of at most 32

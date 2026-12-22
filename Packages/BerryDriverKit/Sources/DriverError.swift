@@ -29,6 +29,9 @@ public enum DriverError: Error, Sendable {
     case cancelled
     case notConnected
     case unsupported(String)
+    /// The statement holds the mask history shows in place of a password, so
+    /// it was not sent.
+    case passwordMasked
     /// The SSH bastion presented a host key different from the one trusted on
  /// first use — a possible man-in-the-middle. The
     /// connection is refused; the UI offers to trust the new key explicitly.
@@ -56,6 +59,20 @@ extension DriverError {
     public static let sshSHA1SignInAlgorithm = "ssh-rsa sign-in"
 }
 
+extension DriverError {
+    /// Refuses a BEGIN, COMMIT or ROLLBACK on an engine without
+    /// transactions. A driver that accepted one without an effect would let
+    /// a ROLLBACK look as if it had undone what is already saved. The detail
+    /// is translated, unlike a server's own text, because this library
+    /// writes it.
+    public static func transactionStatementUnsupported(by engine: String) -> DriverError {
+        .unsupported(String(
+            localized: "\(engine) has no BEGIN, COMMIT or ROLLBACK. Each statement is saved as it runs and cannot be rolled back.",
+            bundle: driverKitModuleBundle
+        ))
+    }
+}
+
 extension DriverError: LocalizedError {
     public var errorDescription: String? {
         switch self {
@@ -74,6 +91,11 @@ extension DriverError: LocalizedError {
             return String(localized: "Not connected", bundle: driverKitModuleBundle)
         case .unsupported(let detail):
             return String(localized: "Unsupported: \(detail)", bundle: driverKitModuleBundle)
+        case .passwordMasked:
+            return String(
+                localized: "The password in this statement was hidden when it was saved. Type the password, then run the statement again.",
+                bundle: driverKitModuleBundle
+            )
         case .sshHostKeyChanged(let host, let port, _, _):
             return String(
                 localized: "The SSH host key for \(host):\(port) has changed. This could be a man-in-the-middle attack. The connection was refused.",
