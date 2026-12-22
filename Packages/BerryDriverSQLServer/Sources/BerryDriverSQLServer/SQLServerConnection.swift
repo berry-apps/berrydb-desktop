@@ -520,10 +520,11 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// The current database as the server last announced it. It announces
     /// every change
     /// (https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/2b3eb7e5-d43d-4d1b-bf4d-76b9e3afc791),
-    /// so this takes no round trip. FreeTDS 1.6 gives at most 128 bytes of
-    /// it, and a name can be 128 characters long, so `isWhole` tells whether
-    /// it can be compared. `SQLServerCurrentDatabaseTests` checks both
-    /// against `DB_NAME()` on a server.
+    /// so this takes no round trip. `dbname` gives at most 128 bytes of it
+    /// (observed with FreeTDS 1.6 on SQL Server 2022 and 2025), and a name
+    /// can be 128 characters long, so `isWhole` tells whether it can be
+    /// compared. `SQLServerCurrentDatabaseTests` checks both against
+    /// `DB_NAME()` on a server.
     private static func announcedDatabase(_ dbproc: OpaquePointer) -> String? {
         dbname(dbproc).map { String(cString: $0) }
     }

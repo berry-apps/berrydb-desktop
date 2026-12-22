@@ -47,6 +47,7 @@ private struct TwoDatabases {
             // connection of their own with a prepared statement, and
             // mysql-nio 1.10.0 stops a debug build that closes a connection
             // while one runs ("Statement not closed", `MySQLQueryCommand`).
+            // Remove once a mysql-nio release no longer asserts there.
             workspace.intelligenceEntitled = false
             let password = server.password
             workspace.secretReader = { kind, _ in kind == .database ? password : nil }
@@ -95,6 +96,13 @@ private struct TwoDatabases {
         try await until("the editor run ended") { !document.isRunning }
         for result in document.results { #expect(result.buffer.state == .complete, "\(result.sql)") }
         return document
+    }
+
+    /// Whether `message` is the refusal for the first database while the
+    /// connection is in the second.
+    func isRefusal(_ message: String?) -> Bool {
+        guard let message else { return false }
+        return message.contains(DriverError.databaseChanged(expected: first, current: second).localizedDescription)
     }
 
     func object(_ kind: SchemaObjectKind, _ name: String) throws -> SchemaObject {
@@ -163,7 +171,7 @@ struct WorkspaceAfterUseOnSQLServerTests {
                 listed, on: databases.session, presenter: TwoDatabases.Approving()
             )
 
-            #expect(message != nil)
+            #expect(databases.isRefusal(message), "\(message ?? "dropped")")
             #expect(try await objects(in: databases.second, databases) == Self.everyObject)
             #expect(try await objects(in: databases.first, databases) == Self.everyObject)
         }
@@ -180,7 +188,7 @@ struct WorkspaceAfterUseOnSQLServerTests {
             #expect(grid.beginApply())
             await grid.finishApply(session: databases.session)
 
-            #expect(grid.applyError != nil)
+            #expect(databases.isRefusal(grid.applyError), "\(grid.applyError ?? "saved")")
             #expect(grid.pendingCount == 1)
             #expect(try await names(in: databases.second, databases) == [.text("second")])
             #expect(try await names(in: databases.first, databases) == [.text("first")])
@@ -260,13 +268,21 @@ struct WorkspaceAfterUseOnSQLServerTests {
     @Test(arguments: TestServer.sqlServerFamily)
     func aDesignMadeBeforeUseCreatesNothingInTheOtherDatabase(server: TestServer) async throws {
         try await withDatabases(server) { databases in
-            let design = TableDesign(name: "designed", database: "dbo", columns: [ColumnDesign(name: "id", type: "INT")])
+            let design = TableDesign(
+                name: "designed", database: "dbo", columns: [ColumnDesign(name: "id", type: "INT")],
+                catalog: databases.workspace.listedDatabase
+            )
             try await databases.runInEditor("USE \(databases.second)")
 
-            #expect(await databases.workspace.applyTableDesign(design) != nil)
-
+            let error = await databases.workspace.applyTableDesign(design)
+            #expect(databases.isRefusal(error), "\(error ?? "applied")")
             #expect(try await objects(in: databases.second, databases) == Self.everyObject)
             #expect(try await objects(in: databases.first, databases) == Self.everyObject)
+
+            try await databases.runInEditor("USE \(databases.first)")
+            #expect(await databases.workspace.applyTableDesign(design) == nil)
+            #expect(try await objects(in: databases.second, databases) == Self.everyObject)
+            #expect(try await objects(in: databases.first, databases) != Self.everyObject)
         }
     }
 
@@ -287,6 +303,13 @@ struct WorkspaceAfterUseOnSQLServerTests {
         }
     }
 
+    private func columnCount(in database: String, _ databases: TwoDatabases) async throws -> Int {
+        try await TwoDatabases.run(
+            "SELECT name FROM \(database).sys.columns WHERE object_id = OBJECT_ID('\(database).dbo.t')",
+            on: databases.observer
+        ).count
+    }
+
     @Test(arguments: TestServer.sqlServerFamily)
     func anAlterDesignerOpenedBeforeUseAltersNothingInTheOtherDatabase(server: TestServer) async throws {
         try await withDatabases(server) { databases in
@@ -296,15 +319,14 @@ struct WorkspaceAfterUseOnSQLServerTests {
             var edited = original
             edited.columns.append(ColumnDesign(name: "added", type: "INT", isNullable: true, isPrimaryKey: false))
             let error = await databases.workspace.applyAlteration(original: original, edited: edited)
+            #expect(databases.isRefusal(error), "\(error ?? "applied")")
+            #expect(try await columnCount(in: databases.first, databases) == 2)
+            #expect(try await columnCount(in: databases.second, databases) == 2)
 
-            #expect(error != nil)
-            for database in [databases.first, databases.second] {
-                let columns = try await TwoDatabases.run(
-                    "SELECT name FROM \(database).sys.columns WHERE object_id = OBJECT_ID('\(database).dbo.t')",
-                    on: databases.observer
-                )
-                #expect(columns.count == 2, "\(database)")
-            }
+            try await databases.runInEditor("USE \(databases.first)")
+            #expect(await databases.workspace.applyAlteration(original: original, edited: edited) == nil)
+            #expect(try await columnCount(in: databases.first, databases) == 3)
+            #expect(try await columnCount(in: databases.second, databases) == 2)
         }
     }
 }
@@ -388,18 +410,26 @@ struct WorkspaceAfterUseOnMySQLTests {
     @Test(arguments: TestServer.mysqlFamily)
     func aDesignMadeBeforeUseCreatesNothingInTheOtherDatabase(server: TestServer) async throws {
         try await withDatabases(server) { databases in
-            let design = TableDesign(name: "designed", columns: [ColumnDesign(name: "id", type: "INT")])
+            func created() async throws -> [[BerryValue]] {
+                try await TwoDatabases.run(
+                    "SELECT table_schema FROM information_schema.tables WHERE table_name = 'designed'"
+                        + " AND table_schema IN ('\(databases.first)', '\(databases.second)')",
+                    on: databases.observer
+                )
+            }
+            let design = TableDesign(
+                name: "designed", columns: [ColumnDesign(name: "id", type: "INT")],
+                catalog: databases.workspace.listedDatabase
+            )
             try await databases.runInEditor("USE \(databases.second)")
 
             let error = await databases.workspace.applyTableDesign(design)
+            #expect(databases.isRefusal(error), "\(error ?? "applied")")
+            #expect(try await created() == [])
 
-            #expect(error != nil)
-            let created = try await TwoDatabases.run(
-                "SELECT table_schema FROM information_schema.tables WHERE table_name = 'designed'"
-                    + " AND table_schema IN ('\(databases.first)', '\(databases.second)')",
-                on: databases.observer
-            )
-            #expect(created == [])
+            try await databases.runInEditor("USE \(databases.first)")
+            #expect(await databases.workspace.applyTableDesign(design) == nil)
+            #expect(try await created() == [[.text(databases.first)]])
         }
     }
 }
