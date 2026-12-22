@@ -213,6 +213,28 @@ struct MySQLTransactionScopeTests {
         }
     }
 
+    /// A production import reads one row of the table first, then asks. In a
+    /// transaction opened from the toolbar its rows wait for the COMMIT.
+    @MainActor
+    @Test(arguments: TestServer.mysqlFamily)
+    func aProductionCSVImportJoinsTheTransaction(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let table = fixture.table
+            let empty = try await ProductionCSVImport.prompt(importing: [1], into: table, on: fixture.session)
+            #expect(empty.estimate == ProductionCSVImport.estimate(1, into: table, .empty))
+
+            let transaction = TransactionController(session: fixture.session)
+            #expect(await transaction.begin(session: fixture.session))
+            let prompt = try await ProductionCSVImport.prompt(importing: [2, 3], into: table, on: fixture.session)
+            #expect(prompt.estimate == ProductionCSVImport.estimate(2, into: table, .holdsRows))
+            #expect(prompt.expectedTypedName == server.database)
+            #expect(try await fixture.savedIDs() == [[.int(1)]])
+
+            #expect(await transaction.commit(session: fixture.session))
+            #expect(try await fixture.savedIDs() == [[.int(1)], [.int(2)], [.int(3)]])
+        }
+    }
+
     /// Servers differ in which refused schema changes commit first, so the
     /// report is compared with the rows another session sees.
     @Test(arguments: TestServer.mysqlFamily)

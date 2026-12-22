@@ -680,9 +680,14 @@ public final class WorkspaceViewModel {
  /// See the rejected alternative for why an unbounded
     /// version of this would be a mistake).
     private func logWorkspaceAction(_ kind: String, description: String) {
+        logWorkspaceAction(kind, description: description, profileID: activeProfileID)
+    }
+
+    /// For an action that can outlast the connection it began on.
+    private func logWorkspaceAction(_ kind: String, description: String, profileID: UUID?) {
         guard let store else { return }
         try? store.recordWorkspaceAction(WorkspaceActionRecord(
-            profileID: activeProfileID, kind: kind, description: description
+            profileID: profileID, kind: kind, description: description
         ))
     }
 
@@ -2493,29 +2498,86 @@ public final class WorkspaceViewModel {
 
     /// Runs a CSV import through the importer and formats a user-facing result
  /// `records` are the data rows (header already stripped).
+    /// The workspace action log gets one line about the import, and the
+    /// query history none of its statements.
     public func runImport(
         records: [CSVParser.Record],
+        from file: CSVImporter.SourceFile,
         into object: SchemaObject,
         mapping: [CSVImporter.ColumnMapping],
-        batchSize: Int
+        batchSize: Int,
+        presenter: (any WritePrompter)? = QueryService.writePrompter
     ) async -> String {
         guard let session else { return L("No connection") }
+        let profileID = activeProfileID
+        let transaction = transaction
+        let table = TableRef(database: object.database, name: object.name)
+        func log(_ outcome: Result<CSVImporter.Result, any Error>) {
+            logWorkspaceAction(
+                "csv_import",
+                description: Self.importLogEntry(
+                    file: file, table: table, rowCount: records.count, outcome: outcome,
+                    isUncommitted: transaction.isActive
+                ),
+                profileID: profileID
+            )
+        }
         do {
             let result = try await CSVImporter.import(
                 records: records,
-                into: TableRef(database: object.database, name: object.name),
+                into: table,
                 mapping: mapping,
                 batchSize: batchSize,
-                on: session
+                from: file,
+                on: session,
+                presenter: presenter
             )
+            log(.success(result))
             // Reload the table tab if it's open so imported rows show up.
             if result.insertedRows > 0, case .table(let state)? = tabs.first(where: { $0.id == "table:\(object.id)" }) {
                 state.reload(session: session)
             }
             return Self.importMessage(for: result)
         } catch {
+            log(.failure(error))
             return writeFailureMessage(error)
         }
+    }
+
+    /// The action log's line about an import: the file, the table, the row
+    /// count and the result. The assistant can read the log, so a failure is
+    /// told by its lines alone: a server may quote a value of the file in its
+    /// message. `isUncommitted` when the import joined a transaction that the
+    /// user has not ended.
+    nonisolated static func importLogEntry(
+        file: CSVImporter.SourceFile, table: TableRef, rowCount: Int,
+        outcome: Result<CSVImporter.Result, any Error>, isUncommitted: Bool
+    ) -> String {
+        let result: String
+        var insertedRows = 0
+        switch outcome {
+        case .success(let imported):
+            insertedRows = imported.insertedRows
+            if let failure = imported.failure {
+                let place = failure.lastLine > failure.line
+                    ? "between lines \(failure.line) and \(failure.lastLine)" : "at line \(failure.line)"
+                result = "failed \(place), rows imported: \(insertedRows)"
+            } else {
+                result = "rows imported: \(insertedRows)"
+            }
+        case .failure(DriverError.cancelled), .failure(is CancellationError):
+            result = "cancelled, rows imported: 0"
+        case .failure(DriverError.connectionLost), .failure(DriverError.connectionFailed), .failure(DriverError.notConnected):
+            // The server may have saved the rows before the connection went.
+            // libSQL reports an HTTP request without an answer as
+            // `connectionFailed`, a COMMIT's too.
+            result = "connection lost, rows imported: unknown"
+        case .failure:
+            result = "failed, rows imported: 0"
+        }
+        let name = [table.database, table.name].compactMap { $0 }.joined(separator: ".")
+        return "CSV import of \(rowCount) rows from \"\(file.name)\" into \"\(name)\": \(result)"
+            + (isUncommitted && insertedRows > 0 ? " (not committed yet)" : "")
     }
 
     /// What the sheet says about a finished import. A failure on an engine
@@ -2634,6 +2696,11 @@ public final class WorkspaceViewModel {
         }
     }
 
+    /// What the user designer can grant on the connected engine.
+    public var userGrantOptions: [GrantOption] {
+        session?.dialect.grantOptions() ?? []
+    }
+
     /// The statements the user designer shows, the password masked.
     public func userDesignPreview(_ design: UserDesign) -> [String] {
         guard let session else { return [] }
@@ -2645,12 +2712,17 @@ public final class WorkspaceViewModel {
         return design.rejection(dialect: userDesignDialect(for: session))
     }
 
-    public func applyUserDesign(_ design: UserDesign) async -> String? {
+    /// Creates the user, asking first on a production connection. Returns an
+    /// error message, also when the confirmation was declined, and nil on
+    /// success.
+    public func applyUserDesign(
+        _ design: UserDesign, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
         guard let session else { return L("No connection") }
         defer { refreshUserDesignDialect(session) }
         let previewed = design.statements(dialect: userDesignDialect(for: session))
         do {
-            try await design.apply(on: session, previewed: previewed)
+            try await design.apply(on: session, previewed: previewed, presenter: presenter)
             return nil
         } catch {
             // The designer shows the message, and a server's syntax error
@@ -4316,17 +4388,29 @@ public final class WorkspaceViewModel {
         } else if session != nil {
             let selected = objects.filter { selectedObjectIDs.contains($0.id) }
             guard !selected.isEmpty else { return }
-            let statements = selected.map { obj -> String in
-                switch obj.kind {
-                case .table: return "DROP TABLE IF EXISTS \(obj.name);"
-                case .view: return "DROP VIEW IF EXISTS \(obj.name);"
-                case .function: return "DROP FUNCTION IF EXISTS \(obj.name);"
-                case .procedure: return "DROP PROCEDURE IF EXISTS \(obj.name);"
-                case .trigger: return "DROP TRIGGER IF EXISTS \(obj.name);"
-                case .index: return "DROP INDEX IF EXISTS \(obj.name);"
-                }
+            dropObjects(selected)
+        }
+    }
+
+    /// Whether the session's dialect has a statement that drops exactly
+    /// `object`.
+    func canDrop(_ object: SchemaObject) -> Bool {
+        guard let session else { return false }
+        return session.dialect.dropObjectSQL(
+            kind: object.kind, ref: TableRef(database: object.database, name: object.name)
+        ) != nil
+    }
+
+    /// Drops `objects` with the session's dialect after one approval for all
+    /// of them. What could not be dropped, and why, goes to
+    /// `quickActionError`.
+    public func dropObjects(_ objects: [SchemaObject]) {
+        guard let session, !objects.isEmpty else { return }
+        Task {
+            if let message = await DestructiveStatementRunner.drop(objects, on: session) {
+                quickActionError = message
             }
-            runDestructiveStatements(statements)
+            refreshSchema(harvestReason: .ownDDL)
         }
     }
 
@@ -4356,26 +4440,51 @@ public final class WorkspaceViewModel {
 /// function over an explicit `Session` (not `self.session`) so it's testable
 /// against a bare `Session` without constructing a `WorkspaceViewModel`.
 enum DestructiveStatementRunner {
+    /// Drops `objects` after one approval for all of them. Returns what the
+    /// user has to know: the error that stopped the run, the objects left
+    /// alone because no statement names exactly them, or both. Nil when
+    /// every object was dropped, and when the approval was declined or the
+    /// run was cancelled.
+    static func drop(
+        _ objects: [SchemaObject], on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
+        let plan = DropPlan(dropping: objects, dialect: session.dialect)
+        guard !plan.statements.isEmpty else { return plan.unavailableMessage }
+        switch await outcome(of: plan.statements, on: session, presenter: presenter) {
+        case .cancelled: return nil
+        case .succeeded: return plan.unavailableMessage
+        case .failed(let error): return [error, plan.unavailableMessage].compactMap { $0 }.joined(separator: "\n\n")
+        }
+    }
+
     /// Returns an error message on failure, nil on success OR user cancel
     /// (same "can't distinguish, and doesn't need to" shape as
     /// `WorkspaceViewModel.applyDataSourceWrite`).
     static func run(
         _ statements: [String], on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter
     ) async -> String? {
+        if case .failed(let error) = await outcome(of: statements, on: session, presenter: presenter) { return error }
+        return nil
+    }
+
+    private static func outcome(
+        of statements: [String], on session: Session, presenter: (any WritePrompter)?
+    ) async -> DataSourceWriteOutcome {
         // One approval for the whole batch, as `EditorDocument` asks for a run.
-        guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else { return nil }
+        guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else {
+            return .cancelled
+        }
         defer { authorization.finish() }
         for statement in statements {
             do {
                 for try await _ in QueryService.execute(statement, on: session, authorization: authorization) {}
-            } catch let error as DriverError {
-                if case .cancelled = error { return nil }
-                return error.localizedDescription
+            } catch DriverError.cancelled {
+                return .cancelled
             } catch {
-                return error.localizedDescription
+                return .failed(error.localizedDescription)
             }
         }
-        return nil
+        return .succeeded
     }
 }
 

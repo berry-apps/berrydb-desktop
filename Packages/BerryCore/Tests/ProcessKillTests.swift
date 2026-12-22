@@ -321,28 +321,25 @@ struct ProcessKillTests {
         }
     }
 
-    /// The history sink is process-wide, so this test records through its
-    /// own and reads back only the statements of its own profile.
+    /// `RecordedHistory` runs the work again when a suite of another target
+    /// replaced the process-wide sink meanwhile, so the ended sessions are
+    /// counted per run.
     @Test func listAndKillAreNotRecordedInHistory() async throws {
         let fixture = await Self.fixture(lists: [[Self.row()]])
         defer { Task { await fixture.pool.closeAll() } }
-        let sink = RecordingHistorySink()
-        let previous = QueryService.historySink
-        QueryService.historySink = sink
-        defer { QueryService.historySink = previous }
-        let profileID = try #require(fixture.session.profileID)
 
-        // A statement of the user's is recorded, so the sink is in place.
-        for try await _ in QueryService.execute("SELECT 1", on: fixture.session, autoLimit: nil) {}
-        let listing = try await fixture.monitor.listing(for: fixture.session)
-        let target = try #require(listing.sessions.first)
-        let outcome = try await fixture.monitor.terminate(
-            target, listedIn: listing, on: fixture.session, presenter: RecordingPrompter(.typeExpectedName)
-        )
+        let recorded = try await RecordedHistory.statements(of: fixture.session) {
+            let ended = Self.kills(await fixture.script.executed).count
+            let listing = try await fixture.monitor.listing(for: fixture.session)
+            let target = try #require(listing.sessions.first)
+            let outcome = try await fixture.monitor.terminate(
+                target, listedIn: listing, on: fixture.session, presenter: RecordingPrompter(.typeExpectedName)
+            )
+            #expect(outcome == .terminated)
+            #expect(Self.kills(await fixture.script.executed).count == ended + 1)
+        }
 
-        #expect(outcome == .terminated)
-        #expect(Self.kills(await fixture.script.executed).count == 1)
-        #expect(sink.statements(of: profileID) == ["SELECT 1"])
+        #expect(recorded.map(\.sql) == [])
     }
 
     // MARK: The monitor connection
@@ -380,19 +377,6 @@ struct ProcessKillTests {
         defer { Task { await older.pool.closeAll() } }
         _ = try await older.monitor.listing(for: older.session)
         #expect(await older.script.executed.first == "SET SESSION max_execution_time = 15000")
-    }
-}
-
-private final class RecordingHistorySink: QueryHistorySink, @unchecked Sendable {
-    private let lock = NSLock()
-    private var recorded: [ExecutedStatement] = []
-
-    func record(_ statement: ExecutedStatement) {
-        lock.withLock { recorded.append(statement) }
-    }
-
-    func statements(of profileID: UUID) -> [String] {
-        lock.withLock { recorded.filter { $0.profileID == profileID }.map(\.sql) }
     }
 }
 

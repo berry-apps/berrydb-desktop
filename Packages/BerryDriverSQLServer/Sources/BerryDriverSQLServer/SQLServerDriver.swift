@@ -97,9 +97,9 @@ public struct SQLServerDialect: SQLDialect {
     /// `SQL_Latin1_General_CP1_CI_AS`), `[%]` followed by U+0301 matched
     /// `%` and not `%` followed by U+0301, while `[%` U+0301 `]` matched
     /// only the latter, as `ESCAPE` does.
-    public func likePattern(matching text: String) -> (pattern: String, escape: Unicode.Scalar?) {
+    public func likePattern(_ value: String, match: LikeMatch) -> String? {
         var pattern = ""
-        for character in text {
+        for character in value {
             if let first = character.unicodeScalars.first, first == "%" || first == "_" || first == "[" {
                 pattern.unicodeScalars.append("[")
                 pattern.unicodeScalars.append(contentsOf: character.unicodeScalars)
@@ -108,7 +108,7 @@ public struct SQLServerDialect: SQLDialect {
                 pattern.unicodeScalars.append(contentsOf: character.unicodeScalars)
             }
         }
-        return (pattern, nil)
+        return stringLiteral(match.pattern(around: pattern))
     }
 
     public func blobLiteral(_ data: Data) -> String {
@@ -269,6 +269,22 @@ public struct SQLServerDialect: SQLDialect {
         return "KILL \(id)"
     }
 
+    /// Nil without a schema, which the server would then take from the
+    /// user's default schema. A trigger on a table is named by its schema
+    /// alone
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-trigger-transact-sql).
+    /// Nil for an index, which `DROP INDEX` finds only with its table
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-index-transact-sql).
+    /// `DROP VIEW` and the routine statements take no database name, so the
+    /// statement acts on the session's current database.
+    public func dropObjectSQL(kind: SchemaObjectKind, ref: TableRef) -> String? {
+        guard ref.database != nil else { return nil }
+        switch kind {
+        case .table, .view, .function, .procedure, .trigger: return dropStatement(kind: kind, ref: ref)
+        case .index: return nil
+        }
+    }
+
  // MARK: User management — SQL Server logins are server-level
     // (like Postgres roles, not host-scoped like MySQL) — `host` is ignored.
 
@@ -294,10 +310,25 @@ public struct SQLServerDialect: SQLDialect {
         "DROP LOGIN \(quoteIdentifier(username))"
     }
 
-    /// v1 grant scope, matching Postgres/MySQL's own curated common-grant
- /// set: server-level roles only
-    /// (`sysadmin`, `dbcreator`, etc. — `privilege` here IS the role name),
-    /// not per-database/per-table GRANT statements.
+    /// The fixed server roles of every release this driver connects to
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/authentication-access/server-level-roles).
+    /// `public` is left out because its membership cannot be changed, and
+    /// the `##MS_...##` roles because releases before SQL Server 2022 do not
+    /// have them. Marked as high privilege: `sysadmin`, which can do
+    /// anything; `securityadmin`, which that page says to treat as equal to
+    /// it; `serveradmin`, which changes the server's configuration and shuts
+    /// it down; `setupadmin`, which adds linked servers.
+    public func grantOptions() -> [GrantOption] {
+        ["dbcreator", "processadmin", "diskadmin", "bulkadmin"].map { GrantOption($0, scope: .serverRole) }
+            + ["setupadmin", "serveradmin", "securityadmin", "sysadmin"].map {
+                GrantOption($0, scope: .serverRole, isHighPrivilege: true)
+            }
+    }
+
+    /// `privilege` is the name of a server role; `target` is ignored. A
+    /// database role needs a database user made for the login first
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-user-transact-sql),
+    /// which `createUserSQL` does not create.
     public func grantSQL(privilege: String, on target: String, to username: String, host: String?) -> String? {
         "ALTER SERVER ROLE \(quoteIdentifier(privilege)) ADD MEMBER \(quoteIdentifier(username))"
     }
