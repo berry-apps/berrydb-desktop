@@ -22,8 +22,9 @@ func writeFailureMessage(_ error: any Error, bundle: Bundle = berryModuleBundle)
         if omitted > 0 { applied.append(String(localized: "[\(omitted) more lines not shown]", bundle: bundle)) }
         let list = applied.joined(separator: "\n")
         let reason = writeFailureMessage(partial.failedAt.error, bundle: bundle)
+        // The count comes first: the grid's status bar shows one line.
         return String(
-            localized: "The next statement failed: \(reason)\nApplied before it and still in the database (\(partial.applied.count) of \(partial.total)):\n\(list)",
+            localized: "\(partial.applied.count) of \(partial.total) statements were applied and stay in the database. The next one failed: \(reason)\nApplied:\n\(list)",
             bundle: bundle
         )
     case is TransactionControlRefused:

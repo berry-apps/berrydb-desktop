@@ -29,8 +29,20 @@ struct WriteFailureMessageTests {
         let message = writeFailureMessage(error, bundle: try vietnamese())
 
         #expect(message.contains("ALTER TABLE t ADD a INT"))
-        #expect(message.contains("(1 trên 3)"))
+        #expect(message.contains("1 trên 3"))
         #expect(message.contains("Duplicate column"))
+    }
+
+    /// The grid's status bar shows one line of the message, so the first
+    /// line has to say that statements stay applied.
+    @Test(arguments: ["en", "vi"])
+    func saysOnTheFirstLineThatStatementsStay(language: String) throws {
+        let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+        let message = writeFailureMessage(partial(applied: ["INSERT 1"], total: 3), bundle: try #require(Bundle(path: path)))
+
+        let firstLine = try #require(message.components(separatedBy: "\n").first)
+        #expect(firstLine.contains(language == "vi" ? "1 trên 3" : "1 of 3"))
+        #expect(firstLine.contains("Duplicate column"))
     }
 
     /// The designers' sheets have a fixed height.
