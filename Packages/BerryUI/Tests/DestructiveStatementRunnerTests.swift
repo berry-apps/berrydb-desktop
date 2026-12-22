@@ -1,9 +1,10 @@
-import BerryCore
 import BerryDriverKit
 import BerryDriverSQLite
+import BerryDriverTestKit
 import Foundation
 import Testing
 
+@testable import BerryCore
 @testable import BerryUI
 
 /// Dropping sidebar objects, on a SQLite file. The session is labelled
@@ -155,6 +156,66 @@ struct DestructiveStatementRunnerTests {
             #expect(message == nil)
             #expect(try await names(on: session).isEmpty)
         }
+    }
+
+    /// SQLite undoes a drop with its transaction, so a selection is dropped
+    /// as a whole or not at all.
+    @Test func aFailedDropKeepsTheWholeSelection() async throws {
+        try await withSession(["CREATE TABLE a (x)", "CREATE TABLE b (x)"]) { session in
+            let selected = try await objects(["a", "b"], on: session)
+            for try await _ in session.connection.execute("DROP TABLE b") {}
+
+            let message = try #require(
+                await DestructiveStatementRunner.drop(selected, on: session, presenter: RecordingPrompter())
+            )
+
+            #expect(message.contains("no such table"))
+            #expect(try await names(on: session) == ["a"])
+        }
+    }
+
+    /// A session on a recorded MySQL connection, which commits the open
+    /// transaction at each schema change.
+    private func mysqlSession(_ replies: [RecordedConnection.Reply]) -> (Session, RecordedConnection) {
+        let connection = RecordedConnection(matching: .contains, replies: replies)
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: true,
+            config: ConnectionConfig(driver: .mysql, name: "Shop", database: "shop"),
+            connection: connection, capabilities: Capabilities(transactions: true),
+            dialect: TestSQLDialect(transactions: .mysql), driverDisplayName: "MySQL", tunnel: nil, recordHistory: false
+        )
+        return (session, connection)
+    }
+
+    @MainActor
+    @Test func aDropThatWouldCommitTheOpenTransactionIsRefused() async throws {
+        let (session, connection) = mysqlSession([])
+        let transaction = TransactionController(session: session)
+        #expect(await transaction.begin(session: session))
+
+        let message = await DestructiveStatementRunner.run(["DROP TABLE a"], on: session, presenter: RecordingPrompter())
+
+        #expect(message == writeFailureMessage(OpenTransactionRefusal.schemaChange))
+        #expect(!connection.statements.contains("DROP TABLE a"))
+        #expect(transaction.isActive)
+        SessionStateTracker.shared.forget(sessionID: session.id)
+    }
+
+    /// Stopping the run is no error, unless tables are already gone: the
+    /// user then has to know which.
+    @Test func aCancelledRunReportsOnlyWhatStaysDropped() async throws {
+        let (session, _) = mysqlSession([.noTransactionIsOpen(.mysql), .fails("DROP TABLE b", with: DriverError.cancelled)])
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let alone = await DestructiveStatementRunner.run(["DROP TABLE b"], on: session, presenter: RecordingPrompter())
+        #expect(alone == nil)
+
+        let message = try #require(await DestructiveStatementRunner.run(
+            ["DROP TABLE a", "DROP TABLE b", "DROP TABLE c"], on: session, presenter: RecordingPrompter()
+        ))
+        #expect(message.contains("DROP TABLE a"))
+        #expect(message.contains(DriverError.cancelled.localizedDescription))
+        #expect(!message.contains("DROP TABLE c"))
     }
 }
 

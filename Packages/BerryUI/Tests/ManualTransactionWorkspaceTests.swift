@@ -80,4 +80,24 @@ struct ManualTransactionWorkspaceTests {
             #expect(grid.displayValue(row: 0, column: 1) == .text("three"))
         }
     }
+
+    /// The table is back in the database, so the sidebar lists it again.
+    @Test func rollbackBringsADroppedTableBackToTheSidebar() async throws {
+        try await withGrid { workspace, session, _ in
+            @MainActor func waitUntilListed(_ isListed: Bool) async throws {
+                for _ in 0..<1000 where workspace.objects.contains(where: { $0.name == "t" }) != isListed {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                try #require(workspace.objects.contains { $0.name == "t" } == isListed)
+            }
+            #expect(await workspace.transaction.begin(session: session))
+            workspace.dropObjects(workspace.objects.filter { $0.name == "t" }, presenter: nil)
+            try await waitUntilListed(false)
+            #expect(workspace.transaction.isActive)
+
+            #expect(await workspace.transaction.rollback(session: session))
+
+            try await waitUntilListed(true)
+        }
+    }
 }

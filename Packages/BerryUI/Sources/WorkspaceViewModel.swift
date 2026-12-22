@@ -1789,6 +1789,7 @@ public final class WorkspaceViewModel {
     /// workspace changed the schema.
     public func refreshObjects(harvestReason: HarvestReason = .userAction) async throws {
         guard let catalog else { return }
+        if harvestReason == .ownDDL, transaction.isActive { schemaAwaitsCommit = true }
         objects = try await catalog.objects(forceRefresh: true)
         // Never blocks or fails the refresh.
         Task { await harvestGraphNow(reason: harvestReason) }
@@ -2483,14 +2484,23 @@ public final class WorkspaceViewModel {
         return Array(Set(objects.compactMap(\.database))).sorted()
     }
 
+    /// This workspace changed the schema inside a transaction that was still
+    /// open then.
+    @ObservationIgnored private var schemaAwaitsCommit = false
+
     /// The controller of `session`'s transaction. Its rollback also undoes
-    /// edits that open grids show as applied, so those read their table again.
+    /// edits that open grids show as applied, so those read their table
+    /// again, and schema changes the sidebar already shows.
     private func transactionController(for session: Session) -> TransactionController {
         let controller = TransactionController(session: session)
         controller.onRollback = { [weak self] in
             // A disconnect rolls back too, after its tabs are gone.
             guard let self, self.session?.id == session.id else { return }
             for case .table(let state) in tabs { state.transactionRolledBack(session: session) }
+            if schemaAwaitsCommit {
+                schemaAwaitsCommit = false
+                refreshSchema(harvestReason: .ownDDL)
+            }
         }
         return controller
     }
@@ -2680,18 +2690,25 @@ public final class WorkspaceViewModel {
         return session.dialect
     }
 
- /// Drops a user/role. Returns an error message on failure, nil on
-    /// success — including the DB's own error when the user still owns
- /// objects (no automatic REASSIGN/DROP OWNED).
-    public func dropUser(username: String, host: String?) async -> String? {
+    /// Drops a user or role. Returns an error message, also when the
+    /// confirmation was declined, and nil on success. A user that still owns
+    /// objects is reported in the server's words: nothing is reassigned or
+    /// dropped along with it.
+    public func dropUser(
+        username: String, host: String?, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
         guard let session, let sql = session.dialect.dropUserSQL(username: username, host: host) else {
             return L("Cannot drop this user")
         }
+        guard let authorization = await QueryService.authorize([sql], on: session, presenter: presenter) else {
+            return DriverError.cancelled.localizedDescription
+        }
+        defer { authorization.finish() }
         do {
-            for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
+            try await TransactionScope.runDrops([sql], on: session, authorization: authorization)
             return nil
         } catch {
-            return error.localizedDescription
+            return writeFailureMessage(error)
         }
     }
 
@@ -4403,10 +4420,10 @@ public final class WorkspaceViewModel {
     /// Drops `objects` with the session's dialect after one approval for all
     /// of them. What could not be dropped, and why, goes to
     /// `quickActionError`.
-    public func dropObjects(_ objects: [SchemaObject]) {
+    public func dropObjects(_ objects: [SchemaObject], presenter: (any WritePrompter)? = QueryService.writePrompter) {
         guard let session, !objects.isEmpty else { return }
         Task {
-            if let message = await DestructiveStatementRunner.drop(objects, on: session) {
+            if let message = await DestructiveStatementRunner.drop(objects, on: session, presenter: presenter) {
                 quickActionError = message
             }
             refreshSchema(harvestReason: .ownDDL)
@@ -4443,7 +4460,7 @@ enum DestructiveStatementRunner {
     /// user has to know: the error that stopped the run, the objects left
     /// alone because no statement names exactly them, or both. Nil when
     /// every object was dropped, and when the approval was declined or the
-    /// run was cancelled.
+    /// run was cancelled before anything stayed dropped.
     static func drop(
         _ objects: [SchemaObject], on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter
     ) async -> String? {
@@ -4474,16 +4491,16 @@ enum DestructiveStatementRunner {
             return .cancelled
         }
         defer { authorization.finish() }
-        for statement in statements {
-            do {
-                for try await _ in QueryService.execute(statement, on: session, authorization: authorization) {}
-            } catch DriverError.cancelled {
-                return .cancelled
-            } catch {
-                return .failed(error.localizedDescription)
-            }
+        do {
+            try await TransactionScope.runDrops(statements, on: session, authorization: authorization)
+            return .succeeded
+        } catch DriverError.cancelled {
+            return .cancelled
+        } catch is CancellationError {
+            return .cancelled
+        } catch {
+            return .failed(writeFailureMessage(error))
         }
-        return .succeeded
     }
 }
 

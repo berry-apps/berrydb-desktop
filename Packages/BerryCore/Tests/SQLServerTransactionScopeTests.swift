@@ -133,4 +133,78 @@ struct SQLServerTransactionScopeTests {
             #expect(try await fixture.savedIDs() == [])
         }
     }
+
+    /// A login is dropped inside the user's transaction and comes back with
+    /// its rollback; without one the drop runs alone.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aLoginDropJoinsTheTransaction(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let login = fixture.table
+            let drop = try #require(fixture.session.dialect.dropUserSQL(username: login, host: nil))
+            let id = "SELECT CASE WHEN SUSER_ID('\(login)') IS NULL THEN 0 ELSE 1 END"
+            try await fixture.rows("CREATE LOGIN [\(login)] WITH PASSWORD = 'Berry-\(UUID().uuidString)'", on: fixture.session)
+            var failure: (any Error)?
+            do {
+                try await fixture.rows("BEGIN TRANSACTION", on: fixture.session)
+                try await TransactionScope.runApprovedDrops([drop], on: fixture.session)
+                #expect(try await fixture.transactionCount() == 1)
+                try await fixture.rows("ROLLBACK TRANSACTION", on: fixture.session)
+                #expect(try await fixture.rows(id, on: fixture.session) == [[.int(1)]])
+
+                try await TransactionScope.runApprovedDrops([drop], on: fixture.session)
+                #expect(try await fixture.rows(id, on: fixture.session) == [[.int(0)]])
+            } catch {
+                failure = error
+            }
+            _ = try? await fixture.rows("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION", on: fixture.session)
+            _ = try? await fixture.rows("IF SUSER_ID('\(login)') IS NOT NULL DROP LOGIN [\(login)]", on: fixture.session)
+            if let failure { throw failure }
+        }
+    }
+
+    /// SQL Server drops a memory-optimized table and a natively compiled
+    /// procedure in no user transaction
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/in-memory-oltp/transact-sql-constructs-not-supported-by-in-memory-oltp),
+    /// so a selection that holds one is dropped statement by statement.
+    /// Both need a database with a filegroup of their own.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func memoryOptimizedObjectsAreDropped(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let database = fixture.table + "_mem"
+            var failure: (any Error)?
+            do {
+                for sql in [
+                    "CREATE DATABASE \(database)",
+                    "ALTER DATABASE \(database) ADD FILEGROUP mem CONTAINS MEMORY_OPTIMIZED_DATA",
+                    "ALTER DATABASE \(database) ADD FILE (NAME = 'mem', FILENAME = '/var/opt/mssql/data/\(database)') TO FILEGROUP mem",
+                    "USE \(database)",
+                    "CREATE TABLE dbo.plain (id INT)",
+                    "CREATE TABLE dbo.fast (id INT NOT NULL PRIMARY KEY NONCLUSTERED) WITH (MEMORY_OPTIMIZED = ON)",
+                    """
+                    CREATE PROCEDURE dbo.native WITH NATIVE_COMPILATION, SCHEMABINDING AS
+                    BEGIN ATOMIC WITH (TRANSACTION ISOLATION LEVEL = SNAPSHOT, LANGUAGE = N'us_english') SELECT 1 END
+                    """,
+                ] {
+                    try await fixture.rows(sql, on: fixture.session)
+                }
+
+                try await TransactionScope.runApprovedDrops(
+                    ["DROP PROCEDURE dbo.native;", "DROP TABLE dbo.plain;", "DROP TABLE dbo.fast;"], on: fixture.session
+                )
+
+                let left = try await fixture.rows("SELECT name FROM sys.objects WHERE is_ms_shipped = 0", on: fixture.session)
+                #expect(left == [])
+                #expect(try await fixture.transactionCount() == 0)
+            } catch {
+                failure = error
+            }
+            for sql in [
+                "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION", "USE \(server.database ?? "master")",
+                "ALTER DATABASE \(database) SET SINGLE_USER WITH ROLLBACK IMMEDIATE", "DROP DATABASE \(database)",
+            ] {
+                _ = try? await fixture.rows(sql, on: fixture.session)
+            }
+            if let failure { throw failure }
+        }
+    }
 }
