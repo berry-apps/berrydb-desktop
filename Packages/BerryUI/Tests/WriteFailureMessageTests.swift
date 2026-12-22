@@ -144,6 +144,11 @@ struct WriteFailureMessageTests {
         #expect(writeFailureMessage(refused) == refused.localizedDescription)
     }
 
+    /// Foundation describes a `CancellationError` by its Swift type name.
+    @Test func aCancelledTaskReadsAsACancelledStatement() {
+        #expect(writeFailureMessage(CancellationError()) == DriverError.cancelled.localizedDescription)
+    }
+
     @Test func importMessageCountsTheRowsThatStay() throws {
         let bundle = try vietnamese()
         let failure = CSVImporter.Failure(line: 102, lastLine: 201, message: "refused")
