@@ -23,6 +23,7 @@ public struct AlertWritePrompter: WritePrompter {
         case .confirm(let reason), .typedConfirm(_, let reason): message = Self.message(for: reason)
         }
         var lines = [location(of: prompt)]
+        if let session = prompt.session { lines += ProcessListText.details(of: session) }
         if let summary = effectSummary(prompt.operations) { lines.append(summary) }
         if let name = prompt.scriptName {
             let size = prompt.byteCount.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }

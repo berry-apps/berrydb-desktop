@@ -344,10 +344,20 @@ public struct RestoreDumpSheet: View {
                 }
             } catch {
                 await MainActor.run {
-                    statusMessage = error.localizedDescription
+                    statusMessage = Self.failureMessage(error)
                     isRestoring = false
                 }
             }
         }
+    }
+
+    /// What the sheet shows for a restore that threw. A password that
+    /// cannot be handed to pg_restore is described in the app's language;
+    /// BerryCore's own text is English only.
+    nonisolated static func failureMessage(_ error: any Error, bundle: Bundle = berryModuleBundle) -> String {
+        if let error = error as? ClientPasswordFileError {
+            return ImportSQLSheet.passwordFileFailureMessage(error, bundle: bundle)
+        }
+        return error.localizedDescription
     }
 }

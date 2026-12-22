@@ -14,11 +14,10 @@ public struct QueryReplaySnapshotRecord: Codable, Sendable, Equatable, Fetchable
     public var sql: String
     public var ts: Date
     public var durationMS: Double
-    /// EXPLAIN ANALYZE plan tree as JSON (`PlanNode.jsonString(of:)` shape),
- /// Nil when the dialect has no EXPLAIN
-    /// (`Capabilities.explain == false`), the run failed, or the plan shape
-    /// wasn't recognized — a snapshot without a plan still records duration,
-    /// same as before this field existed.
+    /// A plan tree as JSON, in the shape of `PlanNode.jsonString(of:)`. Nil
+    /// in every snapshot saved now: a save sends the database nothing, so it
+    /// has no plan to store. Older snapshots may hold the `EXPLAIN ANALYZE`
+    /// plan that a save used to capture by running the statement again.
     public var planJSON: String?
 
     public static let databaseTableName = "query_replay"

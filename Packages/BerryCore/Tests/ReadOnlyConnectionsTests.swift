@@ -31,6 +31,22 @@ struct ReadOnlyConnectionsTests {
         }
     }
 
+    /// The pool registers the connection it opens for the session, so a
+    /// list of the server's sessions marks it as the app's own.
+    @Test func anOpenedConnectionIsRegisteredAsTheAppsOwnSession() async throws {
+        let script = ROScript()
+        let session = await Self.session(script: script)
+        try await Self.withPool { pool in
+            let lease = try await pool.lease(for: session)
+
+            #expect(
+                await OwnServerSessions.shared.roles(sessionID: session.id, profileID: nil)
+                    == [ROScriptedConnection.sessionID: .aiReadOnly]
+            )
+            await lease.finish(failed: false)
+        }
+    }
+
     @Test func aFailedPrepareClosesTheConnectionAndNeverHandsItOut() async throws {
         let script = ROScript(prepareFailure: "BEGIN READ ONLY refused")
         let session = await Self.session(script: script)
@@ -850,8 +866,13 @@ struct ROScriptedDriver: DatabaseDriver {
     }
 }
 
-actor ROScriptedConnection: ReadOnlyExecuting {
+actor ROScriptedConnection: ReadOnlyExecuting, ServerSessionIdentifying {
+    /// The session id every scripted connection reports; the registry of
+    /// the app's sessions is read per session, so one value serves all.
+    static let sessionID = ServerSessionID(4101)
+
     nonisolated let id = UUID()
+    nonisolated var serverSessionID: ServerSessionID? { Self.sessionID }
     private let script: ROScript
     private var hangingPings: [CheckedContinuation<Void, Never>] = []
     private var isClosed = false

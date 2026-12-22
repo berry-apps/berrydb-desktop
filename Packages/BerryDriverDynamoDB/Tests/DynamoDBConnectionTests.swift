@@ -4,7 +4,7 @@ import Testing
 
 @testable import BerryDriverDynamoDB
 
-@Suite("DynamoDBConnection — statement routing, pagination, transaction no-ops")
+@Suite("DynamoDBConnection — statement routing, pagination, transaction statements")
 struct DynamoDBConnectionTests {
  /// `init` calls `client.ping()` (fail-fast) which hits ListTables
     /// every stub handler below must answer that target too.
@@ -39,9 +39,15 @@ struct DynamoDBConnectionTests {
         request.value(forHTTPHeaderField: "X-Amz-Target") ?? ""
     }
 
- // MARK: Transaction control — client-side no-op
+    // MARK: Transaction statements
 
-    @Test func beginCommitRollbackCompleteWithoutAnyNetworkCall() async throws {
+    /// Accepting one without an effect would tell the user that a ROLLBACK
+    /// undid writes DynamoDB has already saved.
+    @Test(arguments: [
+        "BEGIN", "BEGIN TRANSACTION", "START TRANSACTION", "commit", "COMMIT;", "ROLLBACK", " ROLLBACK ;",
+        "SAVEPOINT a", "RELEASE SAVEPOINT a",
+    ])
+    func transactionStatementIsRefusedWithoutARequest(sql: String) async throws {
         let host = "dynamo-\(UUID().uuidString)".lowercased()
         let executeStatementCalls = Box(0)
         let connection = try await makeConnection(host: host) { request, _ in
@@ -50,11 +56,15 @@ struct DynamoDBConnectionTests {
             }
             return (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON(["TableNames": []]))
         }
-        for sql in ["BEGIN", "COMMIT", "ROLLBACK"] {
-            let result = try await drain(connection.execute(sql))
-            #expect(result.rows.isEmpty)
-            #expect(result.stats != nil)
+
+        let error = try await #require(throws: DriverError.self) { try await drain(connection.execute(sql)) }
+
+        guard case .unsupported(let detail) = error else {
+            Issue.record("unexpected error: \(error)")
+            return
         }
+        #expect(detail.contains("DynamoDB"))
+        #expect(detail.contains("ROLLBACK"))
         #expect(executeStatementCalls.wrappedValue == 0)
     }
 
@@ -715,7 +725,9 @@ extension DynamoDBConnectionTests {
             (200, ["Items": [], "ConsumedCapacity": ["TableName": "Music", "CapacityUnits": 1]])
         }
         let result = try await drain(connection.executePage(Self.update, rowBudget: 1000, resume: nil))
-        _ = try await drain(connection.executePage("COMMIT", rowBudget: 1000, resume: nil))
+        await #expect(throws: DriverError.self) {
+            try await drain(connection.executePage("COMMIT", rowBudget: 1000, resume: nil))
+        }
         #expect(Self.targets(calls) == ["ExecuteStatement"])
         #expect(calls.wrappedValue.first?.body["Limit"] == nil)
         #expect(result.stats?.resume == nil)

@@ -14,9 +14,21 @@ final class MySQLCancelBox: @unchecked Sendable {
     private var _connectionID: UInt64?
     private var running: StatementTurn?
     private var _cancelsSent = 0
+    private var closed = false
     let config: ConnectionConfig
 
     init(config: ConnectionConfig) { self.config = config }
+
+    /// The connection id of this connection's session, or nil once the
+    /// connection closed and the id names no session of its own. A cancel
+    /// still reads `connectionID`.
+    var sessionConnectionID: UInt64? {
+        lock.withLock { closed ? nil : _connectionID }
+    }
+
+    func markClosed() {
+        lock.withLock { closed = true }
+    }
 
     var connectionID: UInt64? {
         get { lock.withLock { _connectionID } }
@@ -60,7 +72,7 @@ final class MySQLCancelBox: @unchecked Sendable {
     func countCancel() { lock.withLock { _cancelsSent += 1 } }
 }
 
-public actor MySQLDriverConnection: StatementBoundingConnection {
+public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionIdentifying {
     public nonisolated let id = UUID()
 
     private var connection: MySQLConnection
@@ -385,6 +397,13 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
     }
 
     nonisolated var cancelsSent: Int { cancelBox.cancelsSent }
+
+    /// The `CONNECTION_ID()` read at connect, which is the `ID` the process
+    /// list shows for this connection
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-functions.html#function_connection-id).
+    public nonisolated var serverSessionID: ServerSessionID? {
+        cancelBox.sessionConnectionID.flatMap { Int64(exactly: $0) }.map { ServerSessionID($0) }
+    }
 
     private func refreshConnectionID() async {
         do {
@@ -819,6 +838,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
     public func close() async {
         guard !isClosed else { return }
         isClosed = true
+        cancelBox.markClosed()
         try? await connection.close().get()
     }
 

@@ -8,6 +8,7 @@
 "Not connected" = "Chưa kết nối";
 "Read-only mode unavailable: %@" = "Không bật được chế độ chỉ đọc: %@";
 "Unsupported: %@" = "Không hỗ trợ: %@";
+"%@ has no BEGIN, COMMIT or ROLLBACK. Each statement is saved as it runs and cannot be rolled back." = "%@ không có BEGIN, COMMIT hay ROLLBACK. Mỗi câu lệnh được lưu ngay khi chạy và không rollback được.";
 
 "The SSH host key for %@:%lld has changed. This could be a man-in-the-middle attack. The connection was refused." = "Khóa host SSH của %1$@:%2$lld đã thay đổi. Đây có thể là tấn công xen giữa (man-in-the-middle). Kết nối đã bị từ chối.";
 "The SSH server %@:%@ only offers an outdated algorithm (%@), which is used only after you allow it for this server." = "Server SSH %1$@:%2$@ chỉ hỗ trợ thuật toán đã lỗi thời (%3$@). Thuật toán này chỉ được dùng sau khi bạn cho phép với riêng server này.";
