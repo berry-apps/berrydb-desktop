@@ -73,9 +73,22 @@ struct TransactionScopeDropsTests {
                 try await TransactionScope.runApprovedDrops(["DROP TABLE a", "DROP TABLE b", "DROP TABLE c"], on: session)
             }
         }
-        #expect(connection.statementsWithoutProbe.filter { $0 != transactions.stateQuery } == [
+        let questions = [transactions.stateQuery, transactions.objectsDroppedOnlyAloneQuery]
+        #expect(connection.statementsWithoutProbe.filter { !questions.contains($0) } == [
             transactions.begin, "DROP TABLE a", "DROP TABLE b", transactions.rollback,
         ])
+    }
+
+    /// Inside a transaction of their own the server would refuse one of them.
+    @Test func sqlServerDropsMemoryOptimizedObjectsOneByOne() async throws {
+        let query = try #require(TransactionDialect.transactSQL.objectsDroppedOnlyAloneQuery)
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .noTransactionIsOpen(.transactSQL), .rows("is_memory_optimized", columns: [""], rows: [[.int(1)]]),
+        ])
+        try await withSession(.sqlserver, SQLServerDialect(), on: connection) { session in
+            try await TransactionScope.runApprovedDrops(["DROP TABLE a", "DROP TABLE b"], on: session)
+        }
+        #expect(connection.statementsWithoutProbe == [query, "DROP TABLE a", "DROP TABLE b"])
     }
 
     /// Each drop is saved by itself, so the ones before the failure stay and

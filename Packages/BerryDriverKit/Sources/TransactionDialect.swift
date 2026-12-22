@@ -124,6 +124,19 @@ public struct TransactionDialect: Sendable, Equatable {
         autocommitQuery: nil, grammar: .transactSQL
     )
 
+    /// Answers 1 when the current database holds objects the engine refuses
+    /// to drop inside a transaction, and 0 when it holds none. Nil where every
+    /// object can be dropped in one. On SQL Server these are memory-optimized
+    /// tables and natively compiled modules
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/in-memory-oltp/transact-sql-constructs-not-supported-by-in-memory-oltp).
+    public var objectsDroppedOnlyAloneQuery: String? {
+        guard grammar == .transactSQL else { return nil }
+        return """
+            SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.tables WHERE is_memory_optimized = 1) \
+            OR EXISTS (SELECT 1 FROM sys.sql_modules WHERE uses_native_compilation = 1) THEN 1 ELSE 0 END
+            """
+    }
+
     /// Sets the savepoint `name`, a plain identifier of at most 32
     /// characters, the limit of T-SQL.
     public func savepoint(_ name: String) -> String? {

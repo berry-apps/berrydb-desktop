@@ -162,11 +162,35 @@ struct SQLServerTransactionScopeTests {
         }
     }
 
+    /// The second table is gone already, so the first one stays too, and the
+    /// user's own row is kept.
+    @Test(arguments: TestServer.sqlServerFamily, [true, false])
+    func aFailedDropUndoesTheOnesBeforeIt(server: TestServer, isOpen: Bool) async throws {
+        try await withTable(on: server) { fixture in
+            let other = fixture.table + "_two"
+            try await fixture.rows("CREATE TABLE \(other) (id INT)", on: fixture.session)
+            if isOpen { try await fixture.rows("BEGIN TRANSACTION", on: fixture.session) }
+            try await fixture.insert(1)
+
+            await #expect(throws: DriverError.self) {
+                try await TransactionScope.runApprovedDrops(
+                    ["DROP TABLE [dbo].[\(other)];", "DROP TABLE [dbo].[\(fixture.table)_missing];"], on: fixture.session
+                )
+            }
+
+            #expect(try await fixture.transactionCount() == (isOpen ? 1 : 0))
+            if isOpen { try await fixture.rows("COMMIT TRANSACTION", on: fixture.session) }
+            #expect(try await fixture.savedIDs() == [[.int(1)]])
+            // Fails when the first drop was kept.
+            try await fixture.rows("DROP TABLE \(other)", on: fixture.session)
+        }
+    }
+
     /// SQL Server drops a memory-optimized table and a natively compiled
     /// procedure in no user transaction
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/in-memory-oltp/transact-sql-constructs-not-supported-by-in-memory-oltp),
-    /// so a selection that holds one is dropped statement by statement.
-    /// Both need a database with a filegroup of their own.
+    /// so in a database that holds one the statements run one by one. Both
+    /// need a database with a filegroup of their own.
     @Test(arguments: TestServer.sqlServerFamily)
     func memoryOptimizedObjectsAreDropped(server: TestServer) async throws {
         try await withTable(on: server) { fixture in
@@ -178,6 +202,7 @@ struct SQLServerTransactionScopeTests {
                     "ALTER DATABASE \(database) ADD FILEGROUP mem CONTAINS MEMORY_OPTIMIZED_DATA",
                     "ALTER DATABASE \(database) ADD FILE (NAME = 'mem', FILENAME = '/var/opt/mssql/data/\(database)') TO FILEGROUP mem",
                     "USE \(database)",
+                    "SET ANSI_PADDING, ANSI_NULLS, ANSI_WARNINGS, QUOTED_IDENTIFIER ON",
                     "CREATE TABLE dbo.plain (id INT)",
                     "CREATE TABLE dbo.fast (id INT NOT NULL PRIMARY KEY NONCLUSTERED) WITH (MEMORY_OPTIMIZED = ON)",
                     """

@@ -9,15 +9,35 @@ extension TransactionScope {
     /// then a `PartialApplyError`.
     ///
     /// A single statement gets no transaction of its own: it gains nothing
-    /// from one.
+    /// from one, and SQL Server drops some objects in none. In a database
+    /// that holds such objects several statements get none either.
     public static func runDrops(
         _ statements: [String], on session: Session, authorization: WriteAuthorization
     ) async throws {
         // SQLite empties a table with DELETE, which changes no schema.
         let changesSchema = statements.contains(where: session.dialect.transactions.mayCommitImplicitly)
+        var joinsOnly = statements.count == 1
+        if !joinsOnly { joinsOnly = await holdsObjectsDroppedOnlyAlone(session) }
         try await run(
-            statements, on: session, changesSchema: changesSchema, joinsOnly: statements.count == 1,
-            authorization: authorization
+            statements, on: session, changesSchema: changesSchema, joinsOnly: joinsOnly, authorization: authorization
         )
+    }
+
+    /// Not asked inside an open transaction, which the statements join
+    /// whatever the answer. A server without these objects, such as SQL
+    /// Server 2012, refuses the question, which reads as no.
+    private static func holdsObjectsDroppedOnlyAlone(_ session: Session) async -> Bool {
+        guard let query = session.dialect.transactions.objectsDroppedOnlyAloneQuery,
+              await session.serverTransactionState() != .open
+        else { return false }
+        var answer: BerryValue?
+        do {
+            for try await event in QueryService.execute(query, on: session, autoLimit: nil, recordHistory: false) {
+                if case .rows(let rows) = event { answer = rows.first?.first }
+            }
+        } catch {
+            return false
+        }
+        return answer == .int(1)
     }
 }
