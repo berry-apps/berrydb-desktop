@@ -164,9 +164,13 @@ final class ExportRun {
         }
     }
 
-    /// Stops the export. Ending the stream makes the driver cancel this
-    /// statement on the server; the connection's own cancel would stop
-    /// whichever statement runs on it, which need not be this one.
+    /// Stops the export by ending its stream, which is how a driver learns
+    /// that the reader is gone. The PostgreSQL, MySQL and SQLite drivers
+    /// then cancel the statement on the server, and the DynamoDB driver
+    /// asks for no further page. The SQL Server driver has no cancel
+    /// (`SQLServerConnection.cancelCurrentQuery`): it reads the rest of the
+    /// result, and the connection takes no other statement until the server
+    /// has sent it all.
     func cancel() { task?.cancel() }
 
     func waitUntilFinished() async { await task?.value }
