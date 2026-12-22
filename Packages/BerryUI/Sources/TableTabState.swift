@@ -36,6 +36,11 @@ public final class TableTabState: @preconcurrency Identifiable {
     public private(set) var sortColumn: String?
     public private(set) var sortAscending = true
     public var filterClause: String = ""
+    /// The filter and the sort `buffer` was loaded with. `filterClause`
+    /// follows the text field, which can hold text not submitted yet, and an
+    /// export must cover the rows the grid shows.
+    private(set) var loadedFilter: String?
+    private(set) var loadedSort: (column: String, ascending: Bool)?
 
     public var id: String { object.id }
  /// Editing EXISTING rows requires a discovered primary key (06 safety).
@@ -104,11 +109,13 @@ public final class TableTabState: @preconcurrency Identifiable {
 
     public func reload(session: Session) {
         discard()
+        loadedFilter = filterClause.isEmpty ? nil : filterClause
+        loadedSort = sortColumn.map { ($0, sortAscending) }
         buffer.consume(QueryService.selectAll(
             table: TableRef(database: object.database, name: object.name),
             on: session,
-            whereClause: filterClause.isEmpty ? nil : filterClause,
-            orderBy: sortColumn.map { ($0, sortAscending) }
+            whereClause: loadedFilter,
+            orderBy: loadedSort
         ))
     }
 
@@ -365,7 +372,7 @@ public final class TableTabState: @preconcurrency Identifiable {
             // Declined in the confirmation dialog: the staged edits stay, and
             // there is no error to show.
         } catch {
-            applyError = error.localizedDescription
+            applyError = writeFailureMessage(error)
         }
         isApplying = false
     }

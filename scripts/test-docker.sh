@@ -130,6 +130,7 @@ MySQL read-only connection
 MySQL rows read by position
 MySQL statements bounded one by one
 MySQL timestamps in a non-UTC session
+MySQL transaction scope
 pg_restore of lz4 and zstd archives
 Plan harvester on SQL Server
 Postgres aborted transaction reproduction
@@ -141,7 +142,7 @@ Postgres database switch
 Postgres driver conformance
 Postgres family smoke
 Postgres read-only connection
-Postgres Save for Replay reproduction
+Postgres Save for Replay
 Postgres temporal literals in a non-UTC session
 Qdrant driver conformance
 Qdrant family smoke
@@ -150,13 +151,16 @@ RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
 SQL Server app transactions
 SQL Server bulk introspection
+SQL Server change set and transaction scope
 SQL Server connection turn
 SQL Server driver conformance
 SQL Server family smoke
 SQL Server grid filter
 SQL Server session smoke
+SQL Server session state
 SQL Server statement reproduction
 SQL Server Unicode through FreeTDS
+SQL Server whole table export
 SSH server with only an ECDSA host key
 SSH server with only an RSA host key
 SSH sign-in matrix in process
@@ -176,6 +180,7 @@ System SSH engine on the RSA-only bastion
 System SSH engine on an sshd older than OpenSSH 7.2
 System SSH engine on the three-key bastion
 TLS through an SSH tunnel
+Whole table export
 Workspace Mongo data source
 Workspace Qdrant data source
 Workspace Redis key-value"
@@ -186,6 +191,8 @@ REQUIRED_TESTS="aPostgresSessionGetsANamedReadOnlyConnection()
 failedProbeDoesNotAbortUserTransaction()
 mysqlMetadataStatementsLeaveTheSessionUnbounded()
 pgDumpInsertsOutputImports()
+postgresCommitAfterFailedStatementIsReported()
+postgresContinueOnErrorReportsEveryFailureAndRollsBack()
 postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn()
 routinesTriggersAndRawBinaryValuesImport()
 tunnelEndOnTheDataSourceConnectPath()
@@ -489,6 +496,24 @@ log_versions() {
     done
 }
 
+# Whether the log shows that a suite or test ran: its start line, or the line
+# with its result. `swift test` forwards the output of the test process in
+# reads of at most 4096 bytes and drops a read that is not valid UTF-8 on its
+# own, so a read that ends inside one of the multi-byte characters Swift
+# Testing prints takes up to 8 KB of lines with it, without a message
+# (https://github.com/swiftlang/swift-package-manager/issues/10636). Observed
+# with Swift 6.4.4: two of six full runs lost lines, 81 start lines in one
+# and 72 result lines in the other, and every test passed in both. The fix,
+# pull request 10647 of that repository, is not in that toolchain; in a
+# toolchain that has it the start line alone is enough again. A failed
+# result counts as run as well: the exit status of `swift test` is what
+# fails the run then.
+# $1 is `Suite "<name>"` or `Test <name>`. A name ends in a quote or a
+# parenthesis, so a longer name that starts the same way does not match.
+ran_in_log() {
+    grep -qF -e "$1 started" -e "$1 passed after " -e "$1 failed after " "$LOG"
+}
+
 # Full run only: the log is the only evidence that a suite or test ran.
 check_full_log() {
     local failures="" name variable count suite line variables expected
@@ -496,7 +521,7 @@ check_full_log() {
         if grep -qF "Suite \"$name\" skipped" "$LOG"; then
             failures="$failures
   skipped: $name"
-        elif ! grep -qF "Suite \"$name\" started" "$LOG"; then
+        elif ! ran_in_log "Suite \"$name\""; then
             failures="$failures
   did not run: $name"
         fi
@@ -507,7 +532,7 @@ EOF
         if grep -qF "Test $name skipped" "$LOG"; then
             failures="$failures
   skipped: $name"
-        elif ! grep -qF "Test $name started" "$LOG"; then
+        elif ! ran_in_log "Test $name"; then
             failures="$failures
   did not run: $name"
         fi
@@ -589,6 +614,11 @@ if [ -n "$SERVICES" ]; then
     # shellcheck disable=SC2086
     run_logged compose up -d --wait --build $SERVICES || { say "compose up failed"; exit 1; }
 else
+    # Started together with every other server on a busy machine,
+    # Elasticsearch missed its health check and SQL Server (emulated amd64)
+    # exited, so these start first, alone.
+    run_logged compose up -d --wait mssql mssql2025 elasticsearch elasticsearch96 ||
+        { say "compose up failed"; exit 1; }
     run_logged compose up -d --wait --build || { say "compose up failed"; exit 1; }
 fi
 check_tmpfs

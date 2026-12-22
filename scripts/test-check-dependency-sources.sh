@@ -674,7 +674,7 @@ grep -qxF 'git ls-remote https://github.com/actions/checkout refs/tags/v7.0.1 re
 # An annotated tag: the tag ref names the tag object, ^{} the commit.
 D="$(make_sandbox)"
 write_refs "$TMP/refs"
-sed -i '' "s#^https://github.com/actions/checkout .*#https://github.com/actions/checkout $TAG_OBJECT_SHA refs/tags/v7.0.1#" "$TMP/refs"
+sed -i.bak "s#^https://github.com/actions/checkout .*#https://github.com/actions/checkout $TAG_OBJECT_SHA refs/tags/v7.0.1#" "$TMP/refs"
 echo "https://github.com/actions/checkout $CHECKOUT_SHA refs/tags/v7.0.1^{}" >> "$TMP/refs"
 run_remote "$D" "$TMP/refs"
 [ "$CODE" -eq 0 ] && pass "--verify-remote passes when the SHA is an annotated tag's commit" \
@@ -682,7 +682,7 @@ run_remote "$D" "$TMP/refs"
 
 D="$(make_sandbox)"
 write_refs "$TMP/refs"
-sed -i '' "s#^https://github.com/actions/checkout .*#https://github.com/actions/checkout $OTHER_SHA refs/tags/v7.0.1#" "$TMP/refs"
+sed -i.bak "s#^https://github.com/actions/checkout .*#https://github.com/actions/checkout $OTHER_SHA refs/tags/v7.0.1#" "$TMP/refs"
 run_remote "$D" "$TMP/refs"
 expect_fail_out() { # expect_fail_out <name> <text>
     if [ "$CODE" -eq 0 ]; then fail "$1" "exit=0 out: $OUT"
@@ -700,7 +700,7 @@ expect_fail_out "--verify-remote compares with the peeled commit of an annotated
 
 D="$(make_sandbox)"
 write_refs "$TMP/refs"
-sed -i '' '/actions\/checkout/d' "$TMP/refs"
+sed -i.bak '/actions\/checkout/d' "$TMP/refs"
 run_remote "$D" "$TMP/refs"
 expect_fail_out "--verify-remote fails when the upstream has no such tag" "no tag v7.0.1"
 
@@ -770,7 +770,7 @@ open(path, "w").write(text)
 expect_fail "a locked package without a hash fails" "$D" "urllib3"
 
 D="$(make_sandbox)"
-sed -i '' 's/^urllib3==/urllib3>=/' "$D/deploy/requirements.txt"
+sed -i.bak 's/^urllib3==/urllib3>=/' "$D/deploy/requirements.txt"
 expect_fail "a locked package without an exact version fails" "$D" "urllib3"
 
 D="$(make_sandbox)"
@@ -778,7 +778,7 @@ printf '%s\n' '--index-url https://pypi.example.org/simple' >> "$D/deploy/requir
 expect_fail "a package index option in the lock fails" "$D" "index-url"
 
 D="$(make_sandbox)"
-sed -i '' 's/^\(urllib3==.*\)$/\1\
+sed -i.bak 's/^\(urllib3==.*\)$/\1\
     --config-settings=x=y \\/' "$D/deploy/requirements.txt"
 expect_fail "an option other than --hash on a locked package's continuation line fails" "$D" "--config-settings=x=y"
 
@@ -831,7 +831,7 @@ printf '\n' >> "$D/Packages/BerryTunnel/Sources/CBcryptPBKDF/blowfish.c"
 expect_fail "a vendored file that differs from the digest its README records fails" "$D" "blowfish.c has SHA-256"
 
 D="$(make_sandbox)"
-sed -i '' -E 's/^sha256 [0-9a-f]{64}$/sha256 '"$(printf '0%.0s' $(seq 64))"'/' "$D/$MERMAID_RECORD"
+sed -i.bak -E 's/^sha256 [0-9a-f]{64}$/sha256 '"$(printf '0%.0s' $(seq 64))"'/' "$D/$MERMAID_RECORD"
 expect_fail "a changed sha256 line in mermaid-version.txt fails" "$D" "but $MERMAID_RECORD records"
 
 D="$(make_sandbox)"

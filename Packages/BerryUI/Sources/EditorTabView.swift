@@ -22,10 +22,10 @@ struct EditorTabView: View {
     var onRefreshSchema: (() -> Void)?
     var availableProfiles: [ConnectionProfile] = []
     var onAttachProfile: ((ConnectionProfile) -> Void)?
-    /// Saves a Query Replay snapshot for this result's SQL + measured
- /// duration; returns how it compares to the
-    /// previous saved snapshot of the same query, if any.
-    var onSaveQueryReplay: ((String, Double) async -> QueryReplayComparator.Comparison?)?
+    /// Saves a Query Replay snapshot from a result's statement, the time its
+    /// run took in milliseconds and where its rows came from, and reports
+    /// whether a snapshot was stored.
+    var onSaveQueryReplay: ((String, Double, EditorResult.Origin) async -> ReplaySaveOutcome)?
 
  /// Label mode for the exec cluster — shared app-wide setting.
     @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
@@ -42,15 +42,17 @@ struct EditorTabView: View {
     @State private var resultSubTab: ResultSubTab = .data
     /// Whether the results pane is collapsed (only tab bar visible).
     @State private var resultsCollapsed = false
-    /// Set right after "Save for Replay" when a previous snapshot of the same
-    /// query exists, so its tooltip has something to show.
-    @State private var replayComparison: QueryReplayComparator.Comparison?
-    /// Brief checkmark confirmation after "Save for Replay" (matches
-    /// `CopyButton`'s pattern elsewhere in this file's family of views).
+    /// The last "Save for Replay" and the result it was pressed on. Every
+    /// result tab draws the same button, so the feedback is shown only on
+    /// the result it belongs to.
+    @State private var replayAttempt: ReplayAttempt?
+    /// Brief check mark after "Save for Replay" stored a snapshot, as
+    /// `CopyButton` confirms a copy.
     @State private var justSavedReplay = false
  /// Visualize Result — chart sheet for the currently
     /// displayed result.
     @State private var showVisualize = false
+    @State private var showExport = false
     /// Set synchronously in `run(_:)`'s manual-transaction branch, before its
     /// `Task` — `document.isRunning` (which normally gives instant Run
     /// feedback) doesn't flip until `transaction.beginIfNeeded` resolves in
@@ -241,12 +243,12 @@ struct EditorTabView: View {
         .help(L("Automatic row limit"))
     }
 
- /// Manual transaction controls — only when the driver supports
+    /// Manual transaction controls — only when the session supports
     /// transactions. Auto-commit toggle plus Commit/Rollback while a
     /// transaction is open.
     @ViewBuilder
     private var transactionControls: some View {
-        if let transaction, session?.capabilities.transactions == true {
+        if let transaction, session?.supportsTransactions == true {
             HStack(spacing: 6) {
                 if transaction.isActive {
                     Label(L("In transaction"), systemImage: "circle.fill")
@@ -256,11 +258,11 @@ struct EditorTabView: View {
                     Button(L("Commit")) {
                         if let session { Task { await transaction.commit(session: session) } }
                     }
-                    .help(Text(verbatim: "COMMIT"))
+                    .help(Text(verbatim: session?.dialect.transactions.commit ?? ""))
                     Button(L("Rollback")) {
                         if let session { Task { await transaction.rollback(session: session) } }
                     }
-                    .help(Text(verbatim: "ROLLBACK"))
+                    .help(Text(verbatim: session?.dialect.transactions.rollback ?? ""))
                 }
                 if let failure = transaction.lastError {
                     // A refused COMMIT can find the transaction already
@@ -428,11 +430,14 @@ struct EditorTabView: View {
                     .buttonStyle(.iconAction)
                     .help(showPlanGrid ? L("Show Plan Tree") : L("Show Grid"))
                 }
-                Button { Task { _ = await ExportPanel.present(buffer: result.buffer) } } label: {
+                Button { showExport = true } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
                 .buttonStyle(.iconAction).help(L("Export…"))
                 .disabled(result.buffer.rowCount == 0)
+                .sheet(isPresented: $showExport) {
+                    ExportSheet(source: result.exportSource(session: session))
+                }
  // Visualize Result — only a quick,
                 // first-row check for "has a numeric column" (not a full
                 // table scan every render; the sheet itself handles "no
@@ -449,21 +454,36 @@ struct EditorTabView: View {
                         onClose: { showVisualize = false }
                     )
                 }
-                if let onSaveQueryReplay, let stats = result.buffer.stats {
+                if let onSaveQueryReplay, result.offersSaveForReplay, let stats = result.buffer.stats {
+                    let feedback = replayFeedback(for: result)
+                    if let message = feedback?.message {
+                        Label(message, systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: 280, alignment: .trailing)
+                            .help(message)
+                    }
                     Button {
                         Task {
-                            replayComparison = await onSaveQueryReplay(result.sql, Self.milliseconds(stats.duration))
-                            justSavedReplay = true
+                            let outcome = await onSaveQueryReplay(
+                                result.sql, Self.milliseconds(stats.duration), result.origin
+                            )
+                            let latest = ReplaySaveFeedback(outcome)
+                            replayAttempt = ReplayAttempt(resultID: result.id, feedback: latest)
+                            justSavedReplay = latest.showsCheckmark
                             // nanoseconds, not Task.sleep(for:) — see
                             // schedulePersist above.
                             try? await Task.sleep(nanoseconds: 2_000_000_000)
                             justSavedReplay = false
                         }
                     } label: {
-                        Image(systemName: justSavedReplay ? "checkmark" : "clock.badge.checkmark")
+                        Image(systemName: justSavedReplay && feedback?.showsCheckmark == true
+                            ? "checkmark" : "clock.badge.checkmark")
                     }
                     .buttonStyle(.iconAction)
-                    .help(replayComparisonHelp)
+                    .help(replayHelp(feedback))
                     .accessibilityLabel(L("Save for Replay"))
                 }
             }
@@ -475,11 +495,21 @@ struct EditorTabView: View {
             + Double(duration.components.attoseconds) / 1e15
     }
 
- /// Tooltip text for the "Save for Replay" button
- /// — the comparison against the previous saved snapshot when one
-    /// exists, otherwise a plain explanation of what the button does.
-    private var replayComparisonHelp: String {
-        guard let replayComparison else {
+    private struct ReplayAttempt {
+        let resultID: EditorResult.ID
+        let feedback: ReplaySaveFeedback
+    }
+
+    private func replayFeedback(for result: EditorResult) -> ReplaySaveFeedback? {
+        replayAttempt?.resultID == result.id ? replayAttempt?.feedback : nil
+    }
+
+    /// Tooltip of the "Save for Replay" button: why the last attempt on this
+    /// result stored nothing, or how the stored run compares with the
+    /// previous snapshot of the same query, or else what the button does.
+    private func replayHelp(_ feedback: ReplaySaveFeedback?) -> String {
+        if let message = feedback?.message { return message }
+        guard let replayComparison = feedback?.comparison else {
             return L("Save this run for later comparison")
         }
         let laterMS = Int(replayComparison.later.durationMS.rounded())
@@ -697,13 +727,14 @@ struct EditorTabView: View {
 
 
  /// Apply staged edits directly. On success re-run the SELECT for
-    /// fresh rows; on failure `editing.applyError` shows inline under the grid.
+    /// fresh rows, with the row limit it first ran with; on failure
+    /// `editing.applyError` shows inline under the grid.
     private func applyResultEdits(_ result: EditorResult) {
         guard let session else { return }
         Task {
             if await result.editing.apply(session: session) {
                 result.buffer.consume(QueryService.execute(
-                    result.sql, on: session, autoLimit: document.autoLimit
+                    result.sql, on: session, autoLimit: result.rowLimit
                 ))
             }
         }

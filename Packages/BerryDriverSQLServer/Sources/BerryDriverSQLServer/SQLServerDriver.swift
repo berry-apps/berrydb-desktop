@@ -74,12 +74,7 @@ public struct SQLServerDialect: SQLDialect {
 
     public func requiresOrderByForLimit() -> Bool { true }
 
-    /// T-SQL opens a transaction with `BEGIN { TRAN | TRANSACTION }`
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/begin-transaction-transact-sql).
-    /// A plain `BEGIN` starts a `BEGIN...END` block instead and fails with
-    /// "Incorrect syntax near 'BEGIN'" (verified against the SQL Server of
-    /// `Tests/docker/compose.yml`).
-    public func beginTransactionSQL() -> String { "BEGIN TRANSACTION" }
+    public var transactions: TransactionDialect { .transactSQL }
 
     /// `%`, `_` and `[` each wrapped in brackets, with no escape character.
     /// The T-SQL `LIKE` reference

@@ -7,8 +7,9 @@ import Observation
 /// State is connection-scoped: the workspace shares one physical connection,
 /// so a transaction opened here spans every editor tab on that session. When
 /// `autoCommit` is off, the editor calls `beginIfNeeded` before running, and
-/// the user ends the transaction with Commit or Rollback. BEGIN/COMMIT/ROLLBACK
-/// go through the single SQL path, so history still records them.
+/// the user ends the transaction with Commit or Rollback. The statements are
+/// the session dialect's and go through the single SQL path, so history still
+/// records them. On an engine without transactions nothing is opened.
 ///
 /// Scope note: the grid's inline-edit apply wraps its own transaction and
 /// is meant to be used with autoCommit on; nesting is not attempted here.
@@ -29,7 +30,9 @@ public final class TransactionController {
     /// Returns true when it is safe to proceed with the run.
     @discardableResult
     public func beginIfNeeded(session: Session) async -> Bool {
-        guard !autoCommit else { return true }
+        // Without transactions each statement stands on its own whatever the
+        // mode, so there is nothing to open before the run.
+        guard !autoCommit, session.supportsTransactions else { return true }
         if isActive {
             // An earlier run can have ended the transaction on the server,
             // through an error or a COMMIT typed in the editor; without a
@@ -39,15 +42,17 @@ public final class TransactionController {
             // transaction that is still open, which MySQL answers by
             // committing it
             // (https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html).
-            guard await serverTransactionState(of: session) == .none else { return true }
+            guard await session.serverTransactionState() == .none else { return true }
             isActive = false
         }
-        return await run(session.dialect.beginTransactionSQL(), session: session, activeAfter: true)
+        return await begin(session: session)
     }
 
+    /// Returns false when no transaction was opened, with the reason in
+    /// `lastError`.
     @discardableResult
     public func begin(session: Session) async -> Bool {
-        await run(session.dialect.beginTransactionSQL(), session: session, activeAfter: true)
+        await run(\.begin, session: session, activeAfter: true)
     }
 
     /// Returns false when COMMIT failed. `lastError` keeps the failure even
@@ -56,12 +61,12 @@ public final class TransactionController {
     @discardableResult
     public func commit(session: Session) async -> Bool {
         guard isActive else { return true }
-        guard await run("COMMIT", session: session, activeAfter: false) else {
+        guard await run(\.commit, session: session, activeAfter: false) else {
             // Without a report the transaction stays: a COMMIT can fail and
             // leave it open to be retried, as SQLite's does with SQLITE_BUSY
             // (https://www.sqlite.org/lang_transaction.html). Rollback then
             // ends one the server dropped.
-            if await serverTransactionState(of: session) == .none { isActive = false }
+            if await session.serverTransactionState() == .none { isActive = false }
             return false
         }
         return true
@@ -72,20 +77,21 @@ public final class TransactionController {
     @discardableResult
     public func rollback(session: Session) async -> Bool {
         guard isActive else { return true }
-        guard await run("ROLLBACK", session: session, activeAfter: false) else {
-            switch await serverTransactionState(of: session) {
+        guard await run(\.rollback, session: session, activeAfter: false) else {
+            switch await session.serverTransactionState() {
             case .open:
                 break
             case .none:
+                // SQL Server reaches this once an error aborted the
+                // transaction on its own: it then refuses ROLLBACK with
+                // error 3903
+                // (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-xact-abort-transact-sql,
+                // https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-3000-to-3999).
                 isActive = false
             case .unknown:
                 // Taken as ended: a transaction that ROLLBACK cannot end
                 // cannot be ended at all, so keeping it would leave Commit
-                // and Rollback failing with no way out. SQL Server reaches
-                // this once an error aborted the transaction on its own: it
-                // then refuses ROLLBACK with error 3903
-                // (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-xact-abort-transact-sql,
-                // https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-3000-to-3999).
+                // and Rollback failing with no way out.
                 // The tracker still has the open transaction its BEGIN
                 // recorded, so it is cleared too, or a read on another
                 // connection would stay held back for it.
@@ -109,7 +115,13 @@ public final class TransactionController {
         }
     }
 
-    private func run(_ sql: String, session: Session, activeAfter: Bool) async -> Bool {
+    private func run(
+        _ statement: KeyPath<TransactionDialect, String?>, session: Session, activeAfter: Bool
+    ) async -> Bool {
+        guard session.supportsTransactions, let sql = session.dialect.transactions[keyPath: statement] else {
+            lastError = DriverError.unsupported("\(session.driverDisplayName) has no transactions").localizedDescription
+            return false
+        }
         let buffer = ResultBuffer()
         buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil))
         await buffer.waitUntilFinished()
@@ -120,12 +132,5 @@ public final class TransactionController {
         lastError = nil
         isActive = activeAfter
         return true
-    }
-
-    /// Asked after a failed COMMIT or ROLLBACK and before a run inside an
-    /// open transaction, because a server can end a transaction on its own.
-    private func serverTransactionState(of session: Session) async -> ServerTransactionState {
-        guard let reporter = session.connection as? any TransactionStateReporting else { return .unknown }
-        return await reporter.serverTransactionState()
     }
 }
