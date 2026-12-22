@@ -1,0 +1,174 @@
+@testable import BerryCore
+import BerryDriverKit
+import BerryDriverPostgres
+import BerryDriverTestKit
+import BerryStore
+import Foundation
+import Testing
+
+@testable import BerryUI
+
+/// A CSV import started from the workspace: the one line it leaves in the
+/// action log, which the assistant can read, and what its confirmation says.
+@MainActor
+@Suite("Workspace CSV import", .serialized)
+struct WorkspaceCSVImportTests {
+    /// Stands for a value of the file, and for the server's message that
+    /// quotes it.
+    private static let value = "lan.nguyen@example.com"
+    private static let duplicate = DriverError.queryFailed(
+        message: "duplicate key value: Key (email)=(\(value)) already exists.", code: nil
+    )
+
+    private func workspace(
+        _ replies: [RecordedConnection.Reply], isProduction: Bool = true
+    ) throws -> (WorkspaceViewModel, Session) {
+        let vm = try WorkspaceViewModel(storePath: NSTemporaryDirectory() + "berry-csv-\(UUID().uuidString).sqlite")
+        let session = Session(
+            id: UUID(), profileID: UUID(), isProduction: isProduction,
+            config: ConnectionConfig(driver: .postgres, name: "Shop", database: "shop"),
+            connection: RecordedConnection(matching: .contains, replies: replies),
+            capabilities: Capabilities(transactions: true), dialect: PostgresDialect(),
+            driverDisplayName: "PostgreSQL", tunnel: nil, recordHistory: true
+        )
+        vm.session = session
+        return (vm, session)
+    }
+
+    private func importTwoRows(_ vm: WorkspaceViewModel, presenter: (any WritePrompter)?) async -> String {
+        await vm.runImport(
+            records: [
+                CSVParser.Record(line: 2, fields: ["an@example.com"]), CSVParser.Record(line: 3, fields: [Self.value]),
+            ],
+            from: CSVImporter.SourceFile(name: "people.csv", byteCount: 64),
+            into: SchemaObject(kind: .table, name: "people", database: "public"),
+            mapping: [.init(csvIndex: 0, tableColumn: "email")], batchSize: 100, presenter: presenter
+        )
+    }
+
+    private func logged(_ vm: WorkspaceViewModel) throws -> [String] {
+        try #require(vm.store).recentWorkspaceActions(profileID: vm.activeProfileID)
+            .filter { $0.kind == "csv_import" }.map(\.description)
+    }
+
+    @Test func aFinishedImportIsLoggedWithoutItsValues() async throws {
+        let (vm, session) = try workspace([.noTransactionIsOpen(.postgres)])
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let recorded = try await HistoryRecorder.statements(of: session, control: "SELECT 1") {
+            _ = await importTwoRows(vm, presenter: RecordingToolPrompter(.approved(typed: nil)))
+        }
+
+        #expect(try logged(vm).allSatisfy {
+            $0 == #"CSV import of 2 rows from "people.csv" into "public.people": rows imported: 2"#
+        })
+        #expect(try !logged(vm).isEmpty)
+        #expect(recorded == ["SELECT 1", "SELECT 1"])
+    }
+
+    /// The sheet shows the server's message; the log names the line only.
+    @Test func aFailedImportIsLoggedByItsLine() async throws {
+        let (vm, session) = try workspace([.noTransactionIsOpen(.postgres), .fails(Self.value, with: Self.duplicate)])
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let message = await importTwoRows(vm, presenter: RecordingToolPrompter(.approved(typed: nil)))
+
+        #expect(message.contains(Self.value))
+        #expect(try logged(vm) == [
+            #"CSV import of 2 rows from "people.csv" into "public.people": failed at line 3, rows imported: 0"#,
+        ])
+    }
+
+    @Test func aDeclinedImportInsertsNothingAndIsLogged() async throws {
+        let (vm, session) = try workspace([.noTransactionIsOpen(.postgres)])
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let message = await importTwoRows(vm, presenter: RecordingToolPrompter(.declined))
+
+        #expect(message == DriverError.cancelled.localizedDescription)
+        #expect(try logged(vm) == [
+            #"CSV import of 2 rows from "people.csv" into "public.people": cancelled, rows imported: 0"#,
+        ])
+        let sent = try #require(session.connection as? RecordedConnection).statements
+        #expect(!sent.contains { $0.hasPrefix("INSERT") })
+    }
+
+    /// The rows wait for the user's COMMIT, and the log must not call them
+    /// saved.
+    @Test func anImportInAnOpenTransactionIsLoggedAsNotCommitted() async throws {
+        let (vm, session) = try workspace([])
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        #expect(await vm.transaction.begin(session: session))
+
+        _ = await importTwoRows(vm, presenter: RecordingToolPrompter(.approved(typed: nil)))
+
+        #expect(try logged(vm) == [
+            #"CSV import of 2 rows from "people.csv" into "public.people": rows imported: 2 (not committed yet)"#,
+        ])
+        #expect(vm.transaction.isActive)
+    }
+
+    @Test func logEntryTellsWhatStaysInTheTable() {
+        func entry(_ outcome: Result<CSVImporter.Result, any Error>, isUncommitted: Bool = false) -> String {
+            let text = WorkspaceViewModel.importLogEntry(
+                file: .init(name: "people.csv"), table: TableRef(name: "people"), rowCount: 300, outcome: outcome,
+                isUncommitted: isUncommitted
+            )
+            let prefix = #"CSV import of 300 rows from "people.csv" into "people": "#
+            #expect(text.hasPrefix(prefix))
+            #expect(!text.contains(Self.value))
+            return String(text.dropFirst(prefix.count))
+        }
+        let batch = CSVImporter.Failure(line: 102, lastLine: 201, message: Self.duplicate.localizedDescription)
+
+        #expect(entry(.success(.init(insertedRows: 300, failure: nil)), isUncommitted: true)
+            == "rows imported: 300 (not committed yet)")
+        #expect(entry(.success(.init(insertedRows: 100, failure: batch)))
+            == "failed between lines 102 and 201, rows imported: 100")
+        #expect(entry(.failure(Self.duplicate), isUncommitted: true) == "failed, rows imported: 0")
+        #expect(entry(.failure(CancellationError())) == "cancelled, rows imported: 0")
+        #expect(entry(.failure(DriverError.connectionLost(Self.value))) == "connection lost, rows imported: unknown")
+        // libSQL reports a COMMIT that got no answer this way.
+        #expect(entry(.failure(DriverError.connectionFailed(Self.value))) == "connection lost, rows imported: unknown")
+    }
+
+    // MARK: The confirmation
+
+    private func prompt(tableHoldsRows: Bool) async throws -> WritePrompt {
+        let row = RecordedConnection.Reply.rows("SELECT *", columns: ["email"], rows: [[.text("a@example.com")]])
+        let (vm, session) = try workspace([.noTransactionIsOpen(.postgres)] + (tableHoldsRows ? [row] : []))
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let prompter = RecordingToolPrompter(.declined)
+        _ = await importTwoRows(vm, presenter: prompter)
+        #expect(prompter.prompts.count == 1)
+        return try #require(prompter.prompts.first)
+    }
+
+    @Test func theConfirmationNamesTheTableAndTheRowCount() async throws {
+        let holdsRows = try await prompt(tableHoldsRows: true)
+        let empty = try await prompt(tableHoldsRows: false)
+        let path = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj"))
+        let vietnamese = try #require(Bundle(path: path))
+
+        #expect(holdsRows.level == .typedConfirm(objectName: "shop", reason: .importOnProduction(table: "public.people")))
+        #expect(holdsRows.scriptName == "people.csv")
+        #expect(try WriteEstimateText.lines(for: holdsRows, bundle: ExternalToolFixture.english()) == [
+            "2 row(s) into table “public.people”", "The table already holds rows.",
+        ])
+        #expect(WriteEstimateText.lines(for: holdsRows, bundle: vietnamese).last == "Bảng đã có dữ liệu.")
+        #expect(empty.level == .confirm(.importOnProduction(table: "public.people")))
+        #expect(try WriteEstimateText.lines(for: empty, bundle: ExternalToolFixture.english()) == [
+            "2 row(s) into table “public.people”", "The table is empty.",
+        ])
+        #expect(WriteEstimateText.lines(for: empty, bundle: vietnamese) == [
+            "2 dòng vào bảng “public.people”", "Bảng đang trống.",
+        ])
+
+        var unreadable = empty
+        unreadable.estimate = .rowImport(RowImportEstimate(table: "people", rowCount: 2, tableContents: .unknown))
+        #expect(try WriteEstimateText.lines(for: unreadable, bundle: ExternalToolFixture.english()).last
+            == "The table could not be read, so it may already hold rows.")
+        #expect(WriteEstimateText.lines(for: unreadable, bundle: vietnamese).last
+            == "Không đọc được bảng nên có thể bảng đã có dữ liệu.")
+    }
+}

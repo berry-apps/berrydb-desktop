@@ -64,6 +64,18 @@ struct MySQLCancelTargetTests {
         try await Task.sleep(nanoseconds: 200_000_000)
     }
 
+    /// The session id is the connection id read at connect. A closed
+    /// connection reports none, because the server may give the id to
+    /// another client from then on.
+    @Test func aClosedConnectionReportsNoSessionID() async throws {
+        let opened = try await open(holding: [])
+        #expect(opened.connection.serverSessionID == ServerSessionID(7))
+
+        await close(opened)
+
+        #expect(opened.connection.serverSessionID == nil)
+    }
+
     @Test func plainExecuteTakesTheConnectionTurn() async throws {
         let opened = try await open(holding: ["SELECT 1"])
         let first = run("SELECT 1", on: opened.connection)

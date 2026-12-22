@@ -93,7 +93,7 @@ public actor ReadOnlyConnections {
     /// What the server lists the connection as (`pg_stat_activity` on
     /// Postgres), so a database administrator can tell it from the session's
     /// own connection.
-    public static let applicationName = "BerryDB AI (read-only)"
+    public static let applicationName = SideConnectionPurpose.aiReadOnly.applicationName
     /// How long a connection has to answer `ping()` after a statement on it
     /// failed. A wedged socket, the case a statement's timeout exists for,
     /// never answers, and an unbounded ping would keep the dead connection.
@@ -495,6 +495,12 @@ public actor ReadOnlyConnections {
         } catch {
             await readOnly.close()
             throw error
+        }
+        if let identifying = connection as? any ServerSessionIdentifying {
+            await OwnServerSessions.shared.register(
+                identifying, role: SideConnectionPurpose.aiReadOnly.ownRole,
+                sessionID: session.id, profileID: session.profileID
+            )
         }
         return PooledReadOnlyConnection(readOnly)
     }

@@ -1,0 +1,207 @@
+import BerryDriverKit
+import BerryDriverPostgres
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryCore
+
+/// What the app applies while the user's transaction is open, on every server
+/// of `TestServer.postgresFamily`. The connection does not report whether a
+/// transaction is open, so the savepoint has to find out. Rows are read on a
+/// second session, which sees committed rows only.
+@Suite("Postgres transaction scope", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty))
+struct PostgresTransactionScopeTests {
+    private struct Fixture: Sendable {
+        let session: Session
+        let observer: Session
+        let table: String
+
+        @discardableResult
+        func rows(_ sql: String, on session: Session) async throws -> [[BerryValue]] {
+            var rows: [[BerryValue]] = []
+            for try await event in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {
+                if case .rows(let batch) = event { rows += batch }
+            }
+            return rows
+        }
+
+        func savedIDs() async throws -> [[BerryValue]] {
+            try await rows("SELECT id FROM \(table) ORDER BY id", on: observer)
+        }
+
+        func insert(_ ids: Int64...) async throws {
+            var changes = ChangeSet(table: TableRef(name: table), pkColumns: ["id"])
+            for id in ids { changes.stageInsert(values: ["id": .int(id)]) }
+            try await changes.apply(on: session)
+        }
+    }
+
+    /// Runs `body` with a table `(id INT PRIMARY KEY)` of its own.
+    private func withTable(
+        on server: TestServer, isolation: isolated (any Actor)? = #isolation,
+        _ body: (Fixture) async throws -> Void
+    ) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let config = ConnectionConfig(
+            driver: .postgres, name: server.label, host: server.host, port: server.port,
+            username: server.username, password: server.password, database: server.database
+        )
+        let manager = ConnectionManager()
+        let session = try await manager.open(config)
+        let observer: Session
+        do {
+            observer = try await manager.open(config)
+        } catch {
+            await manager.close(session.id)
+            throw error
+        }
+        let table = "berry_tx_\(UUID().uuidString.prefix(8).lowercased())"
+        let fixture = Fixture(session: session, observer: observer, table: table)
+        // Held until the table is dropped.
+        var failure: (any Error)?
+        do {
+            try await fixture.rows("CREATE TABLE \(table) (id INT PRIMARY KEY)", on: session)
+            try await body(fixture)
+        } catch {
+            failure = error
+        }
+        _ = try? await fixture.rows("ROLLBACK", on: session)
+        _ = try? await fixture.rows("DROP TABLE IF EXISTS \(table)", on: session)
+        await manager.close(observer.id)
+        await manager.close(session.id)
+        if let failure { throw failure }
+    }
+
+    /// The scope reads a refused savepoint as "no transaction is open".
+    @Test(arguments: TestServer.postgresFamily)
+    func aSavepointOutsideATransactionIsRefused(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let error = try await #require(throws: DriverError.self) {
+                try await fixture.rows("SAVEPOINT berry_probe", on: fixture.session)
+            }
+            guard case .queryFailed(let message, _) = error else {
+                Issue.record("\(server.label) refused the savepoint with \(error)")
+                return
+            }
+            #expect(message.contains("transaction block"))
+            // The refusal leaves nothing behind.
+            #expect(try await fixture.rows("SELECT 1", on: fixture.session) == [[.int(1)]])
+        }
+    }
+
+    @MainActor
+    @Test(arguments: TestServer.postgresFamily, [true, false])
+    func gridApplyDoesNotCommitManualTransaction(server: TestServer, commits: Bool) async throws {
+        try await withTable(on: server) { fixture in
+            let transaction = TransactionController(session: fixture.session)
+            #expect(await transaction.begin(session: fixture.session))
+            try await fixture.rows("INSERT INTO \(fixture.table) VALUES (1)", on: fixture.session)
+
+            try await fixture.insert(2)
+            #expect(try await fixture.savedIDs() == [])
+            // The second insert repeats a key, so both are undone, and the
+            // rows before them are not.
+            await #expect(throws: DriverError.self) { try await fixture.insert(3, 1) }
+            #expect(transaction.isActive)
+
+            if commits {
+                #expect(await transaction.commit(session: fixture.session))
+                #expect(try await fixture.savedIDs() == [[.int(1)], [.int(2)]])
+            } else {
+                #expect(await transaction.rollback(session: fixture.session))
+                #expect(try await fixture.savedIDs() == [])
+            }
+        }
+    }
+
+    /// A designer's schema change joins too, since PostgreSQL undoes it.
+    @Test(arguments: TestServer.postgresFamily)
+    func aDesignerJoinsATransactionTypedInTheEditor(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            try await fixture.rows("BEGIN", on: fixture.session)
+            let design = TableDesign(name: fixture.table + "_two", columns: [
+                ColumnDesign(name: "id", type: "INT", isNullable: false, isPrimaryKey: true),
+            ])
+            try await design.apply(on: fixture.session)
+            let exists = "SELECT to_regclass('\(design.name)') IS NOT NULL"
+            #expect(try await fixture.rows(exists, on: fixture.session) == [[.bool(true)]])
+
+            try await fixture.rows("ROLLBACK", on: fixture.session)
+            #expect(try await fixture.rows(exists, on: fixture.session) == [[.bool(false)]])
+        }
+    }
+
+    /// Without the savepoint the refused EXPLAIN makes the COMMIT a rollback.
+    @Test(arguments: TestServer.postgresFamily)
+    func aRefusedExplainKeepsTheTransaction(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            for sql in ["BEGIN", "INSERT INTO \(fixture.table) VALUES (1)"] {
+                try await fixture.rows(sql, on: fixture.session)
+            }
+
+            let (events, run) = TransactionScope.stream("EXPLAIN SELECT * FROM berry_missing", on: fixture.session)
+            await #expect(throws: DriverError.self) { for try await _ in events {} }
+            await run.value
+
+            try await fixture.rows("COMMIT", on: fixture.session)
+            #expect(try await fixture.savedIDs() == [[.int(1)]])
+        }
+    }
+
+    /// A production import reads one row of the table first. A role that may
+    /// not read it gets an error there, which must not cost the user the
+    /// transaction the import joins.
+    @Test(arguments: TestServer.postgresFamily, [true, false])
+    func aProductionCSVImportJoinsTheTransaction(server: TestServer, canRead: Bool) async throws {
+        try await withTable(on: server) { fixture in
+            let table = fixture.table
+            let role = table + "_role"
+            try await fixture.rows("CREATE ROLE \(role)", on: fixture.observer)
+            var failure: (any Error)?
+            do {
+                try await fixture.rows(
+                    "GRANT INSERT\(canRead ? ", SELECT" : "") ON \(table) TO \(role)", on: fixture.observer
+                )
+                let empty = try await ProductionCSVImport.prompt(importing: [1], into: table, on: fixture.session)
+                #expect(empty.estimate == ProductionCSVImport.estimate(1, into: table, .empty))
+
+                for sql in ["BEGIN", "SET LOCAL ROLE \(role)", "INSERT INTO \(table) VALUES (2)"] {
+                    try await fixture.rows(sql, on: fixture.session)
+                }
+                let prompt = try await ProductionCSVImport.prompt(importing: [3, 4], into: table, on: fixture.session)
+                #expect(prompt.estimate == ProductionCSVImport.estimate(2, into: table, canRead ? .holdsRows : .unknown))
+                #expect(prompt.expectedTypedName == server.database)
+                #expect(try await fixture.savedIDs() == [[.int(1)]])
+
+                try await fixture.rows("COMMIT", on: fixture.session)
+                #expect(try await fixture.savedIDs() == [[.int(1)], [.int(2)], [.int(3)], [.int(4)]])
+            } catch {
+                failure = error
+            }
+            _ = try? await fixture.rows("ROLLBACK", on: fixture.session)
+            _ = try? await fixture.rows("DROP OWNED BY \(role)", on: fixture.observer)
+            _ = try? await fixture.rows("DROP ROLE \(role)", on: fixture.observer)
+            if let failure { throw failure }
+        }
+    }
+
+    /// A failed transaction refuses the savepoint like no transaction does.
+    /// The BEGIN sent next is refused as well, so nothing is applied outside
+    /// the transaction and the user reads why.
+    @Test(arguments: TestServer.postgresFamily)
+    func aFailedTransactionRefusesTheEdits(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            try await fixture.rows("BEGIN", on: fixture.session)
+            await #expect(throws: DriverError.self) {
+                try await fixture.rows("SELECT * FROM berry_missing", on: fixture.session)
+            }
+
+            let error = try await #require(throws: DriverError.self) { try await fixture.insert(1) }
+
+            #expect(error.localizedDescription.contains("current transaction is aborted"))
+            try await fixture.rows("ROLLBACK", on: fixture.session)
+            #expect(try await fixture.savedIDs() == [])
+        }
+    }
+}

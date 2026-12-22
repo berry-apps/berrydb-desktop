@@ -103,14 +103,66 @@ public enum QueryService {
         presenter: (any WritePrompter)? = writePrompter
     ) async -> WriteAuthorization? {
         let policy = policy(for: session)
-        var estimate: ScriptEstimate?
+        var estimate: WriteEstimate?
         if let file, policy.isProduction {
-            estimate = await SQLScriptPrescan.estimate(of: file, driver: session.config.driver)
+            estimate = .script(await SQLScriptPrescan.estimate(of: file, driver: session.config.driver))
         }
         return await ProtectionGate.authorize(
             .sqlStream(name: name, byteCount: byteCount, estimate: estimate, target: WriteTarget(session: session)),
             policy: policy, presenter: presenter
         )
+    }
+
+    /// One approval for the inserts that bring `rowCount` rows of a data
+    /// file into `table`, however many statements they take. The caller calls
+    /// `finish()` on it once the import ends. The table is looked at only
+    /// when the session's policy asks before such an import. Throws when that
+    /// shows the import cannot run, as a lost connection does.
+    static func authorizeRowImport(
+        from file: CSVImporter.SourceFile?, rowCount: Int, into table: TableRef, on session: Session,
+        presenter: (any WritePrompter)?
+    ) async throws -> WriteAuthorization? {
+        let policy = policy(for: session)
+        let tableName = [table.database, table.name].compactMap { $0 }.joined(separator: ".")
+        var estimate: WriteEstimate?
+        if policy.isProduction {
+            estimate = .rowImport(RowImportEstimate(
+                table: tableName, rowCount: rowCount, tableContents: try await contents(of: table, on: session)
+            ))
+        }
+        return await ProtectionGate.authorize(
+            .sqlStream(
+                name: file?.name ?? tableName, byteCount: file?.byteCount, estimate: estimate,
+                target: WriteTarget(session: session)
+            ),
+            policy: policy, presenter: presenter
+        )
+    }
+
+    /// Whether `table` holds a row, from a read of at most one. The read runs
+    /// on the session's own connection, which sees what its open transaction
+    /// wrote, and behind a savepoint there: on PostgreSQL a refused read
+    /// would otherwise end that transaction (checked on a server by
+    /// `PostgresTransactionScopeTests`).
+    static func contents(of table: TableRef, on session: Session) async throws -> RowImportEstimate.TableContents {
+        let sql = session.dialect.selectAll(from: table, limit: nil)
+        // A table name can keep the limit from being added, and the read
+        // would then return the whole table.
+        guard applyAutoLimitIfNeeded(sql, dialect: session.dialect, limit: 1) != sql else { return .unknown }
+        var options = TransactionScope.Options(recordHistory: false)
+        options.joinsOnly = true
+        do {
+            let holdsRows = try await TransactionScope.run(on: session, options: options) { _ -> (Bool, TransactionScope.End) in
+                var found = false
+                for try await event in execute(sql, on: session, autoLimit: 1, recordHistory: false) {
+                    if case .rows(let rows) = event, !rows.isEmpty { found = true }
+                }
+                return (found, .commit)
+            }.value
+            return holdsRows ? .holdsRows : .empty
+        } catch DriverError.queryFailed {
+            return .unknown
+        }
     }
 
  /// SELECT an entire table for the grid with optional filter/sort
@@ -163,7 +215,8 @@ public enum QueryService {
 
     /// Pass-through stream that (1) asks the write gate before a statement
     /// that needs it and (2) reports the outcome to the history sink. One
-    /// hook covers every SQL path in the app. The inner stream is built
+    /// hook covers every SQL path in the app. The sink gets the statement and
+    /// its error with the passwords masked. The inner stream is built
     /// lazily, so drivers start no work before the statement is approved.
     /// `approvalSQL` is the text as written, before auto-LIMIT, which is
     /// what an approval names and what a prompt shows.
@@ -204,12 +257,12 @@ public enum QueryService {
                     guard shouldRecord else { return }
                     historySink?.record(ExecutedStatement(
                         profileID: profileID,
-                        sql: sql,
+                        sql: SQLSecretRedactor.redact(sql, driver: driver),
                         startedAt: startedAt,
                         duration: clock.now - began,
                         status: status,
                         rowCount: sawRows ? rowCount : nil,
-                        errorMessage: error
+                        errorMessage: error.map { SQLSecretRedactor.redact(message: $0, of: [sql], driver: driver) }
                     ))
                 }
 
@@ -217,6 +270,13 @@ public enum QueryService {
                     guard let stateReporter else { return }
                     let serverState = await stateReporter.serverTransactionState()
                     SessionStateTracker.shared.recordServerTransactionState(serverState, sessionID: sessionID)
+                }
+
+                // A statement copied from history holds the mask instead of
+                // its password, and the server would set the mask.
+                if SQLSecretRedactor.setsMask(approvalSQL, driver: driver) {
+                    continuation.finish(throwing: DriverError.passwordMasked)
+                    return
                 }
 
                 guard await isApproved(approvalSQL, on: session, authorization: authorization) else {

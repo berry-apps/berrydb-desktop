@@ -213,13 +213,17 @@ public enum WriteRequest: Sendable {
     case sqlStatements([String], target: WriteTarget)
     /// A script read and run statement by statement, such as an import or a
     /// restore, whose statements are not known when it is approved.
-    /// `estimate` is what reading ahead in the file found, for the dialog.
-    case sqlStream(name: String, byteCount: Int64?, estimate: ScriptEstimate? = nil, target: WriteTarget)
+    /// `estimate` is what reading ahead in the file found, for the dialog. A
+    /// `rowImport` estimate marks the inserts the app writes for a data file.
+    case sqlStream(name: String, byteCount: Int64?, estimate: WriteEstimate? = nil, target: WriteTarget)
     /// A file handed to a client tool such as psql, mysql, sqlite3 or
     /// pg_restore, which sends its statements itself.
     case externalTool(ExternalToolRun, target: WriteTarget)
     /// Operations a non-SQL classifier produced.
     case classified([ClassifiedOperation], target: WriteTarget)
+    /// Ending one server session with `terminationSQL`. The session is the
+    /// one the user picked from the server's list, so the dialog can name it.
+    case serverSession(SessionSnapshot, terminationSQL: String, target: WriteTarget)
 }
 
 /// One dialog for a whole request.
@@ -229,6 +233,8 @@ public struct WritePrompt: Sendable {
     /// Every operation of the request, so the dialog can list them and
     /// count them by effect. Empty for a script.
     public let operations: [ClassifiedOperation]
+    /// The server session the request ends, for a request that ends one.
+    public internal(set) var session: SessionSnapshot?
     /// The script's file name and size, for a script request.
     public let scriptName: String?
     public let byteCount: Int64?
@@ -369,17 +375,17 @@ extension ProtectionGate {
             allowance = .init(statements: statements)
         case .sqlStream(let name, let size, let found, let requestTarget):
             target = requestTarget
-            // A script is approved as a whole on production by typing the
-            // database name. Off production nothing is asked up front; its
-            // statements meet the per-statement rules as they run.
+            // Approved as a whole on production. Off production nothing is
+            // asked up front; its statements meet the per-statement rules as
+            // they run.
             level = policy.isProduction
-                ? .typedConfirm(objectName: requestTarget.confirmationName, reason: .scriptOnProduction(name: name))
+                ? productionLevel(forStreamNamed: name, estimate: found, target: requestTarget)
                 : .safe
             operations = []
             allowance = .init(stream: ())
             scriptName = name
             byteCount = size
-            estimate = found.map(WriteEstimate.script)
+            estimate = found
         case .externalTool(let run, let requestTarget):
             target = requestTarget
             level = self.level(for: run, policy: policy, target: requestTarget)
@@ -396,6 +402,10 @@ extension ProtectionGate {
             level = self.level(for: classified.map { [$0] }, policy: policy, target: requestTarget)
             operations = classified
             allowance = .init(statements: classified.map(\.display))
+        case .serverSession(let session, let terminationSQL, let requestTarget):
+            return await authorize(
+                terminating: session, sql: terminationSQL, policy: policy, target: requestTarget, presenter: presenter
+            )
         }
         var prompt = WritePrompt(
             level: level, operations: operations, scriptName: scriptName, byteCount: byteCount,
@@ -409,6 +419,20 @@ extension ProtectionGate {
         )
     }
 
+    /// A script is approved by typing the database name. Rows going into a
+    /// table known to be empty overwrite and mix with nothing, and emptying
+    /// it again undoes them, so there a click is enough.
+    private static func productionLevel(
+        forStreamNamed name: String, estimate: WriteEstimate?, target: WriteTarget
+    ) -> DangerLevel {
+        guard case .rowImport(let rows)? = estimate else {
+            return .typedConfirm(objectName: target.confirmationName, reason: .scriptOnProduction(name: name))
+        }
+        let reason = DangerReason.importOnProduction(table: rows.table)
+        return rows.tableContents == .empty
+            ? .confirm(reason) : .typedConfirm(objectName: target.confirmationName, reason: reason)
+    }
+
     static func approves(_ prompt: WritePrompt, policy: ProtectionPolicy, presenter: (any WritePrompter)?) async -> Bool {
         if prompt.level == .safe { return true }
         if let name = prompt.expectedTypedName, name.isEmpty { return false }
@@ -420,5 +444,28 @@ extension ProtectionGate {
             guard let expected = prompt.expectedTypedName else { return true }
             return typed == expected
         }
+    }
+}
+
+extension ProtectionGate {
+    /// Approval to end `session` by running `sql` once. Built apart from
+    /// the classifier: the request says what it does, so it asks whatever
+    /// the engine's statement looks like, and it names the session's own
+    /// identifier as the text to type on production. Without a presenter it
+    /// is refused on every connection, since ending a session is never work
+    /// the app does unasked.
+    static func authorize(
+        terminating session: SessionSnapshot, sql: String, policy: ProtectionPolicy, target: WriteTarget,
+        presenter: (any WritePrompter)?
+    ) async -> WriteAuthorization? {
+        let operation = ClassifiedOperation(effect: .sessionControl, display: sql, typedName: session.key.id.text)
+        guard let presenter, let ask = ask(for: operation, policy: policy) else { return nil }
+        var prompt = WritePrompt(
+            level: ask.level(target: target), operations: [operation], scriptName: nil, byteCount: nil,
+            target: target, isProduction: policy.isProduction
+        )
+        prompt.session = session
+        guard await approves(prompt, policy: policy, presenter: presenter) else { return nil }
+        return WriteAuthorization(sessionID: target.sessionID, policy: policy, allowance: .init(statements: [sql]))
     }
 }

@@ -13,9 +13,22 @@ final class PostgresCancelBox: @unchecked Sendable {
     private var _backendPID: Int32?
     private var _transactionPID: Int32?
     private var running: [UUID: String] = [:]
+    private var closed = false
     let config: ConnectionConfig
 
     init(config: ConnectionConfig) { self.config = config }
+
+    /// The backend this connection's session runs on, or nil once the
+    /// connection closed: the server may give the pid to another session
+    /// from then on. A cancel still reads `backendPID`, because a statement
+    /// can outlive the close of its connection on the server.
+    var sessionPID: Int32? {
+        lock.withLock { closed ? nil : _backendPID }
+    }
+
+    func markClosed() {
+        lock.withLock { closed = true }
+    }
 
     /// The backend read once after connect.
     var backendPID: Int32? {
@@ -71,7 +84,7 @@ struct UntypedText: PostgresDynamicTypeEncodable {
     }
 }
 
-public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadScoping {
+public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadScoping, ServerSessionIdentifying {
     public nonisolated let id = UUID()
 
     private var connection: PostgresConnection
@@ -227,6 +240,14 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
 
  /// Test hook: exposes whether the cancel precondition holds.
     public nonisolated var debugBackendPID: Int32? { cancelBox.backendPID }
+
+    /// The backend read at connect, and again after a reconnect. Behind a
+    /// pooler in transaction mode the statements of this connection can
+    /// run on other backends (https://www.pgbouncer.org/features.html), so
+    /// there the value names only the backend that answered the read.
+    public nonisolated var serverSessionID: ServerSessionID? {
+        cancelBox.sessionPID.map { ServerSessionID(Int64($0)) }
+    }
 
     /// Test hook: makes the backend read at connect another session's, as a
     /// pooler in transaction mode does once it hands that backend on.
@@ -573,6 +594,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     public func close() async {
         guard !isClosed else { return }
         isClosed = true
+        cancelBox.markClosed()
         try? await connection.close()
     }
 

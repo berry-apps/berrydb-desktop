@@ -11,6 +11,7 @@ import SwiftUI
 /// calling convention so the caller wires this the same way.
 struct UserDesignerSheet: View {
     let driver: DriverID
+    /// The statements as shown, the password masked.
     let preview: (UserDesign) -> [String]
     /// The dialect's reason it cannot create the design, such as a MySQL
     /// password with a backslash while the session's `sql_mode` is unknown.

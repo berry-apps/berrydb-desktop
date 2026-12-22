@@ -30,6 +30,9 @@ enum WriteEstimateText {
                     bundle: bundle
                 ))
             }
+        case .rowImport(let rows)?:
+            lines.append(String(localized: "\(rows.rowCount) row(s) into table “\(rows.table)”", bundle: bundle))
+            lines.append(contents(of: rows.tableContents, bundle: bundle))
         case nil:
             // Only a client tool run always has something to say here: a
             // script approved without its file was never read ahead.
@@ -38,6 +41,14 @@ enum WriteEstimateText {
             }
         }
         return lines
+    }
+
+    private static func contents(of table: RowImportEstimate.TableContents, bundle: Bundle) -> String {
+        switch table {
+        case .empty: String(localized: "The table is empty.", bundle: bundle)
+        case .holdsRows: String(localized: "The table already holds rows.", bundle: bundle)
+        case .unknown: String(localized: "The table could not be read, so it may already hold rows.", bundle: bundle)
+        }
     }
 
     /// What was found in the part of a script that was read, and how much
