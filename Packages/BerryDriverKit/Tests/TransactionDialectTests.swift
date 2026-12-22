@@ -95,4 +95,20 @@ struct TransactionDialectTests {
         let error = DriverError.transactionStatementUnsupported(by: "DynamoDB")
         #expect(error.localizedDescription.contains("DynamoDB"))
     }
+
+    /// The one sign that a COMMIT undid the work, so both languages have it.
+    /// The text read back is in the language the tests run in.
+    @Test func theCommitThatSavedNothingIsTranslated() throws {
+        let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Resources")
+        let key = "Nothing was saved. A statement in this transaction had failed, so the server rolled the transaction back instead of committing it."
+        let texts = try ["en", "vi"].map { language in
+            let file = resources.appendingPathComponent("\(language).lproj/Localizable.strings")
+            let strings = try #require(NSDictionary(contentsOf: file) as? [String: String])
+            return try #require(strings[key])
+        }
+        #expect(texts[0] == key)
+        #expect(texts[1] != key)
+        #expect(texts.contains(DriverError.commitRolledBack.localizedDescription))
+    }
 }

@@ -56,8 +56,8 @@ struct PostgresScriptImportTests {
     }
 
     /// PostgreSQL answers COMMIT with a rollback and no error once a
-    /// statement has failed, so a caller that only looks for an error takes
-    /// the work for saved. The scope reports it.
+    /// statement has failed. The driver makes an error of that answer, and
+    /// the scope, which knows of the failure, does not send the COMMIT.
     @Test(.enabled(if: TestServer.postgres != nil))
     func postgresCommitAfterFailedStatementIsReported() async throws {
         try await Self.withSchemaName { schema, session in
@@ -68,7 +68,8 @@ struct PostgresScriptImportTests {
             await #expect(throws: DriverError.self) {
                 try await Self.rows("INSERT INTO \(schema).missing VALUES (1)", on: session)
             }
-            _ = try await Self.rows("COMMIT", on: session)
+            let error = try await #require(throws: DriverError.self) { try await Self.rows("COMMIT", on: session) }
+            #expect(error.localizedDescription == DriverError.commitRolledBack.localizedDescription)
             #expect(try await Self.rows("SELECT id FROM \(schema).t", on: session) == [])
 
             await #expect(throws: TransactionRolledBackOnCommit.self) {

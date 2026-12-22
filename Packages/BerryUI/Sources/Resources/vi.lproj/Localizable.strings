@@ -449,6 +449,8 @@
 "Running %@…" = "Đang chạy %@…";
 "The assistant reached its tool-step limit. Try a more specific request." = "Trợ lý đã đạt giới hạn bước dùng công cụ. Hãy thử một yêu cầu cụ thể hơn.";
 "The assistant wants to run this SQL" = "Trợ lý muốn chạy câu SQL này";
+"The assistant wants the query plan of this SQL" = "Trợ lý muốn lấy kế hoạch truy vấn của câu SQL này";
+"Only gets the plan. The statement is not run." = "Chỉ lấy kế hoạch, không chạy câu lệnh.";
 "Deny" = "Từ chối";
 "Run" = "Chạy";
 "Run anyway" = "Vẫn chạy";
