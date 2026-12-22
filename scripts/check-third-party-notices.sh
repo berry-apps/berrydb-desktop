@@ -30,11 +30,13 @@
 #   deploy/third-party-notices
 #                        every text there is named in THIRD-PARTY-NOTICES.md,
 #                        and every text named there exists.
-#   Packages, App, MCP   every script, stylesheet and font outside Tests is a
+#   Packages, App, MCP   every C-family source, script, stylesheet, font,
+#                        image and prebuilt library outside Tests is a
 #                        vendored file deploy/upstreams.json records, and so
 #                        has a section, or is listed below as written for
 #                        BerryDB. Those are the kinds of file that are
-#                        usually copied from another project.
+#                        usually copied from another project: sqlite-vec and
+#                        the OpenSSH files are C sources, Mermaid a script.
 #
 # With --checkouts DIRECTORY (.build/checkouts after SwiftPM has resolved the
 # packages) it also compares the texts with the pinned sources: each
@@ -107,13 +109,29 @@ allow_missing = set(sys.argv[4].split())
 NOTICES = "THIRD-PARTY-NOTICES.md"
 TEXTS = "deploy/third-party-notices"
 PACKAGE_TEXTS = TEXTS + "/NOTICE-SwiftPackages.txt"
-# Scripts under Packages, App and MCP that are written for BerryDB. Anything
-# else of these kinds has to be a vendored file deploy/upstreams.json records.
+# Files of the kinds below under Packages, App and MCP that are written for
+# BerryDB. Anything else of these kinds has to be a vendored file
+# deploy/upstreams.json records.
 FIRST_PARTY = {
     # The page script that calls the vendored Mermaid bundle.
     "Packages/BerryUI/Sources/Resources/mermaid-renderer.js",
+    # The module header that includes the FreeTDS headers of the installed
+    # library; it carries no FreeTDS code.
+    "Packages/BerryDriverSQLServer/Sources/CFreeTDS/shim.h",
+    # The build environment and public interface of the vendored OpenSSH
+    # files. Each says in its header that it is not part of OpenSSH.
+    "Packages/BerryTunnel/Sources/CBcryptPBKDF/crypto_api.h",
+    "Packages/BerryTunnel/Sources/CBcryptPBKDF/includes.h",
+    "Packages/BerryTunnel/Sources/CBcryptPBKDF/include/CBcryptPBKDF.h",
 }
-ASSET_SUFFIXES = (".js", ".mjs", ".css", ".wasm", ".ttf", ".otf", ".ttc", ".woff", ".woff2")
+ASSET_SUFFIXES = (
+    # Scripts, stylesheets and fonts.
+    ".js", ".mjs", ".css", ".wasm", ".ttf", ".otf", ".ttc", ".woff", ".woff2",
+    # C-family sources and prebuilt libraries.
+    ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".m", ".mm", ".s", ".asm", ".a", ".o", ".dylib", ".so",
+    # Images.
+    ".png", ".jpg", ".jpeg", ".gif", ".svg", ".pdf", ".icns", ".webp", ".heic", ".tiff",
+)
 failures = []
 
 
@@ -307,7 +325,7 @@ for named in sorted({match.rstrip(".") for match in re.findall(re.escape(TEXTS) 
     if not os.path.isfile(os.path.join(root, named)):
         fail(f"{NOTICES} names {named}, which does not exist")
 
-# --- Scripts and fonts --------------------------------------------------------
+# --- Sources and assets usually copied from another project -------------------
 
 recorded_files = {item.get("path") for entry in native for item in entry.get("files") or []}
 for top in ("Packages", "App", "MCP"):
@@ -317,9 +335,10 @@ for top in ("Packages", "App", "MCP"):
             relative = os.path.relpath(os.path.join(directory, name), root).replace(os.sep, "/")
             if name.lower().endswith(ASSET_SUFFIXES) and relative not in recorded_files | FIRST_PARTY:
                 fail(
-                    f"{relative}: a script, stylesheet or font that deploy/upstreams.json does not record as a "
-                    f"vendored file. Record its upstream there and give it a section in {NOTICES}; if it is "
-                    f"written for BerryDB, add it to FIRST_PARTY in scripts/check-third-party-notices.sh"
+                    f"{relative}: a C-family source, script, stylesheet, font, image or prebuilt library that "
+                    f"deploy/upstreams.json does not record as a vendored file. Record its upstream there and give "
+                    f"it a section in {NOTICES}; if it is written for BerryDB, add it to FIRST_PARTY in "
+                    f"scripts/check-third-party-notices.sh"
                 )
 
 # --- Texts against the pinned sources -----------------------------------------

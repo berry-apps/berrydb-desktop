@@ -46,8 +46,8 @@ expect_fail() { # expect_fail <name> <text the failure must contain> <script arg
 }
 
 # A copy of every file the check reads: the pins, the notices, the licence
-# texts, the pin files deploy/upstreams.json names and the scripts and fonts
-# under Packages. Prints the copy's root.
+# texts, the pin files deploy/upstreams.json names and the C sources, scripts,
+# fonts, images and prebuilt libraries under Packages. Prints the copy's root.
 make_sandbox() {
     local dir="$TMP/repo" path
     rm -rf "$dir"
@@ -67,7 +67,10 @@ for entry in json.load(open(sys.argv[1]))["native"]:
 ' "$ROOT/deploy/upstreams.json"
         cd "$ROOT" && find Packages App MCP -type f \
             \( -name '*.js' -o -name '*.mjs' -o -name '*.css' -o -name '*.wasm' -o -name '*.ttf' \
-               -o -name '*.otf' -o -name '*.ttc' -o -name '*.woff' -o -name '*.woff2' \) -not -path '*/Tests/*'
+               -o -name '*.otf' -o -name '*.ttc' -o -name '*.woff' -o -name '*.woff2' \
+               -o -name '*.c' -o -name '*.h' -o -name '*.cc' -o -name '*.cpp' -o -name '*.m' -o -name '*.mm' \
+               -o -name '*.a' -o -name '*.dylib' -o -name '*.png' -o -name '*.jpg' -o -name '*.svg' \
+               -o -name '*.pdf' -o -name '*.icns' \) -not -path '*/Tests/*' -not -path '*/.build/*'
     )
     echo "$dir"
 }
@@ -246,7 +249,7 @@ rm "$D/deploy/third-party-notices/LICENSE-zstd.txt"
 expect_fail "a licence text the notices name but the repository lacks fails" \
     "THIRD-PARTY-NOTICES.md names deploy/third-party-notices/LICENSE-zstd.txt, which does not exist" "$D"
 
-# --- Scripts and fonts --------------------------------------------------------
+# --- Sources and assets usually copied from another project -------------------
 
 D="$(make_sandbox)"
 mkdir -p "$D/Packages/BerryUI/Sources/Resources/Fonts"
@@ -263,6 +266,39 @@ D="$(make_sandbox)"
 mkdir -p "$D/Packages/BerryUI/Tests/Fixtures"
 : > "$D/Packages/BerryUI/Tests/Fixtures/fixture.js"
 expect_pass "a script under Tests, which no bundle carries, passes" "$D"
+
+# C sources are how sqlite-vec and the OpenSSH files came into the app, so a
+# new C target is held to the same rule as a script.
+D="$(make_sandbox)"
+mkdir -p "$D/Packages/BerryStore/Sources/CExample/include"
+: > "$D/Packages/BerryStore/Sources/CExample/example.c"
+expect_fail "a C source nothing records fails" \
+    "Packages/BerryStore/Sources/CExample/example.c" "$D"
+
+D="$(make_sandbox)"
+mkdir -p "$D/Packages/BerryStore/Sources/CExample/include"
+: > "$D/Packages/BerryStore/Sources/CExample/include/example.h"
+expect_fail "a C header nothing records fails" \
+    "Packages/BerryStore/Sources/CExample/include/example.h" "$D"
+
+D="$(make_sandbox)"
+json_edit "$D/deploy/upstreams.json" '
+for entry in data["native"]:
+    entry["files"] = [item for item in entry.get("files", []) if not item["path"].endswith("/sqlite-vec.c")]
+'
+expect_fail "a vendored C source passes only while deploy/upstreams.json records it" \
+    "Packages/BerryStore/Sources/CSQLiteVec/sqlite-vec.c" "$D"
+
+D="$(make_sandbox)"
+: > "$D/Packages/BerryUI/Sources/Resources/icon-set.png"
+expect_fail "an image nothing records fails" \
+    "Packages/BerryUI/Sources/Resources/icon-set.png" "$D"
+
+D="$(make_sandbox)"
+mkdir -p "$D/Packages/BerryStore/Sources/CExample"
+: > "$D/Packages/BerryStore/Sources/CExample/libexample.a"
+expect_fail "a prebuilt library nothing records fails" \
+    "Packages/BerryStore/Sources/CExample/libexample.a" "$D"
 
 # --- Usage --------------------------------------------------------------------
 
