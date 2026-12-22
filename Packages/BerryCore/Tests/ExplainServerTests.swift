@@ -18,8 +18,8 @@ private struct ExplainCase {
         /// The server refuses the text. Production is asked, because the
         /// classifier does not know the server's answer.
         case refused
-        /// This server changes nothing, but others of its family do, so
-        /// production is asked.
+        /// Nothing changes here, but on another server of the family, or
+        /// with a partitioned table, it does, so production is asked.
         case runsElsewhere
     }
 
@@ -210,26 +210,41 @@ struct MySQLExplainServerTests {
                 .plans("EXPLAIN FORMAT='json' \(update)"), .plans("EXPLAIN \(lock)"), .plans("DESC \(table)"),
                 .plans("DESCRIBE \(table) 'h%'"),
                 // A plain EXPLAIN calls what the plan depends on.
-                .plans("EXPLAIN INSERT INTO \(table) VALUES (GET_LOCK('\(table)', 0) + 1, 0)"),
+                .runsElsewhere("EXPLAIN INSERT INTO \(table) VALUES (GET_LOCK('\(table)', 0) + 1, 0)"),
                 .plans("EXPLAIN UPDATE \(table) SET hits = GET_LOCK('\(table)', 0) WHERE id = 1"),
                 .runs("EXPLAIN SELECT * FROM (SELECT GET_LOCK('\(table)', 0)) AS d"),
                 .runs("EXPLAIN SELECT * FROM \(table) JOIN (SELECT GET_LOCK('\(table)', 0) AS n) AS d ON d.n = id"),
+                .plans("EXPLAIN SELECT 1 UNION SELECT GET_LOCK('\(table)', 0)"),
+                .plans("EXPLAIN SELECT 1 ORDER BY GET_LOCK('\(table)', 0)"),
+                .plans("EXPLAIN SELECT MAX(GET_LOCK('\(table)', 0)), id FROM \(table) WHERE id = 1 GROUP BY id"),
+                .plans("EXPLAIN SELECT /*!40001 SQL_NO_CACHE */ hits FROM \(table)"),
+                // A server older than the version runs what follows.
+                .runs("/*!999999 EXPLAIN */ \(update)"), .runs("/*!999999 DESC */ \(update)"),
+                .runs("/*!999999 EXPLAIN */ \(lock)"),
             ]
-            let filtered = "EXPLAIN UPDATE \(table) SET hits = 1 WHERE id = GET_LOCK('\(table)', 0)"
+            // Only MySQL calls the function for these.
+            let calledByMySQL = [
+                "EXPLAIN UPDATE \(table) SET hits = 1 WHERE id = GET_LOCK('\(table)', 0)",
+                "EXPLAIN UPDATE \(table) JOIN \(table)_p AS u ON u.id = GET_LOCK('\(table)', 0) SET hits = 1",
+                "EXPLAIN SELECT 1 HAVING GET_LOCK('\(table)', 0)",
+                "EXPLAIN INSERT INTO \(table)_p VALUES (GET_LOCK('\(table)', 0) + 1)",
+            ]
             if isMariaDB {
+                cases += calledByMySQL.map { .runsElsewhere($0) }
                 cases += [
-                    .runsElsewhere(filtered),
-                    .plans("EXPLAIN INSERT INTO \(table) VALUES (NEXTVAL(\(table)_seq), 0)"),
+                    .runsElsewhere("EXPLAIN INSERT INTO \(table) VALUES (NEXTVAL(\(table)_seq), 0)"),
                     .plans("EXPLAIN UPDATE \(table) SET hits = NEXTVAL(\(table)_seq) WHERE id = 1"),
                     .runs("EXPLAIN SELECT * FROM (SELECT NEXTVAL(\(table)_seq)) AS d"),
                     .plans("EXPLAIN EXTENDED \(update)"), .plans("EXPLAIN PARTITIONS \(update)"),
                     .runs("ANALYZE \(update)"), .runs("ANALYZE FORMAT=JSON \(update)"),
                     .runs("ANALYZE FORMAT='JSON' \(lock)"), .runs("ANALYZE FORMAT=TRADITIONAL \(lock)"),
                     .runs("ANALYZE \(lock)"),
+                    .plans("EXPLAIN VALUES (GET_LOCK('\(table)', 0))"),
+                    .runs("/*!80000 EXPLAIN */ \(lock)"),
                 ]
             } else {
+                cases += calledByMySQL.map { .runs($0) }
                 cases += [
-                    .runs(filtered),
                     .plans("EXPLAIN FORMAT=TREE \(update)"),
                     .plans("EXPLAIN FOR SCHEMA \(database) \(update)"),
                     .plans("EXPLAIN FORMAT=JSON INTO @berry_plan \(update)"),
@@ -237,11 +252,15 @@ struct MySQLExplainServerTests {
                     .runs("EXPLAIN ANALYZE \(lock)"), .runs("DESCRIBE ANALYZE \(lock)"),
                     .runs("DESC ANALYZE FORMAT=TREE \(lock)"), .runs("EXPLAIN /*!80018 ANALYZE */ \(lock)"),
                     .runs("EXPLAIN /*!999999 SELECT 1 */ ANALYZE \(lock)"),
+                    .runs("EXPLAIN /*!999999 FOR SCHEMA */ ANALYZE \(lock)"),
+                    .runs("EXPLAIN /*!999999 FORMAT= */ ANALYZE \(lock)"),
+                    .plans("EXPLAIN VALUES ROW(GET_LOCK('\(table)', 0))"),
                 ]
             }
             // Not cached, so that every advance shows in the sequence's row.
             let next = isMariaDB ? "(SELECT next_not_cached_value FROM \(table)_seq)" : "0"
             if isMariaDB { try await fixture.rows("CREATE SEQUENCE \(table)_seq NOCACHE") }
+            try await fixture.rows("CREATE TABLE \(table)_p (id INT PRIMARY KEY) PARTITION BY HASH (id) PARTITIONS 4")
             var failure: (any Error)?
             do {
                 try await fixture.check(cases, state: {
@@ -252,6 +271,7 @@ struct MySQLExplainServerTests {
             } catch {
                 failure = error
             }
+            _ = try? await fixture.rows("DROP TABLE IF EXISTS \(table)_p")
             if isMariaDB { _ = try? await fixture.rows("DROP SEQUENCE IF EXISTS \(table)_seq") }
             if let failure { throw failure }
         }

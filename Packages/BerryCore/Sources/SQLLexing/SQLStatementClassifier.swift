@@ -28,8 +28,12 @@ struct SQLStatementClassifier {
         let depth: Int
         /// The uppercased text of a word, nil for every other kind.
         let word: String?
+        /// An executable comment that some servers skip opens right before
+        /// this token.
+        let followsSkippableComment: Bool
 
-        init(_ token: SQLToken, in source: String) {
+        init(_ token: SQLToken, in source: String, followsSkippableComment: Bool = false) {
+            self.followsSkippableComment = followsSkippableComment
             kind = token.kind
             range = token.range
             depth = token.depth
@@ -69,18 +73,33 @@ struct SQLStatementClassifier {
         let boundaries = Set(statement.transactSQLBoundaries)
         var pieces: [[Token]] = []
         var current: [Token] = []
+        var skippable = false
         for (index, token) in statement.tokens.enumerated() {
             steps += 1
             if boundaries.contains(index), !current.isEmpty, !isPasswordReplaceClause(statement.tokens, at: index) {
                 pieces.append(current)
                 current = []
             }
-            if case .executableComment = token.kind { continue }
+            if case .executableComment(let version) = token.kind {
+                skippable = skippable || isSkippable(token, version: version)
+                continue
+            }
             if token.kind == .punctuation(";"), token.depth == 0 { continue }
-            current.append(Token(token, in: source))
+            current.append(Token(token, in: source, followsSkippableComment: skippable))
+            skippable = false
         }
         if !current.isEmpty { pieces.append(current) }
         return pieces
+    }
+
+    /// True when a server may skip the executable comment `token` opens:
+    /// MySQL skips one for a version above its own
+    /// (https://dev.mysql.com/doc/refman/8.4/en/comments.html) and every
+    /// `/*M!`, and MariaDB skips `/*!50700` to `/*!99999`
+    /// (https://mariadb.com/kb/en/comment-syntax/). MySQL 5.7 and later and
+    /// MariaDB all read a lower version.
+    private func isSkippable(_ token: SQLToken, version: Int?) -> Bool {
+        token.text(in: source).hasPrefix("/*M") || (version ?? 0) >= 50700
     }
 
     /// MySQL's `IDENTIFIED BY 'new' REPLACE 'current'` names the password
@@ -351,7 +370,10 @@ struct SQLStatementClassifier {
     /// and MySQL's ANALYZE runs it
     /// (https://www.postgresql.org/docs/current/sql-explain.html,
     /// https://dev.mysql.com/doc/refman/8.4/en/explain.html#explain-analyze),
-    /// and an option or a statement not known here may.
+    /// and an option or a statement not known here may. A server that skips
+    /// an executable comment reads another text, so an EXPLAIN with such a
+    /// comment is not known to plan either; when the EXPLAIN itself stands
+    /// in one, that server runs whatever comes after the comment.
     private mutating func explain(
         _ tokens: [Token], leadIndex: Int, display: String,
         operation: (WriteEffect, String?) -> ClassifiedOperation
@@ -361,7 +383,9 @@ struct SQLStatementClassifier {
         steps += prefix.steps
         let variable = prefix.setsVariable ? [operation(.sessionState, nil)] : []
         let analyzesLater = analyzeFollowsStatement(tokens, prefix: prefix)
-        if !analyzesLater, isOnlyPlanned(tokens, prefix: prefix) {
+        steps += tokens.count
+        let variesByServer = tokens.contains(where: \.followsSkippableComment)
+        if !variesByServer, !analyzesLater, isOnlyPlanned(tokens, prefix: prefix) {
             let carried = callsWhilePlanning(tokens, prefix: prefix, operation: operation) + variable
             return carried.isEmpty ? [operation(.read, nil)] : carried
         }
@@ -371,7 +395,8 @@ struct SQLStatementClassifier {
             return [operation(.unknown, nil)]
         }
         let behind = classifyStatement(Array(tokens[target...]), display: display)
-        return behind + variable + (analyzesLater ? [operation(.unknown, nil)] : [])
+        let isUnproven = analyzesLater || tokens[leadIndex].followsSkippableComment
+        return behind + variable + (isUnproven ? [operation(.unknown, nil)] : [])
     }
 
     private func isOnlyPlanned(_ tokens: [Token], prefix: SQLExplainPrefix) -> Bool {
@@ -391,10 +416,13 @@ struct SQLStatementClassifier {
     /// `tokens`. MySQL documents it for a derived table
     /// (https://dev.mysql.com/doc/refman/8.4/en/derived-tables.html).
     /// Observed with a plain EXPLAIN: MySQL 8.4.13 and 9.7.4 took a
-    /// `GET_LOCK` in a derived table, a subquery and a WHERE, and MariaDB
-    /// 11.8.10 took it in a derived table and advanced a sequence there. A
-    /// call in the select list, a SET or a VALUES list before any of these
-    /// was left alone, so it does not count.
+    /// `GET_LOCK` in a derived table, a subquery, a WHERE, a HAVING, the ON
+    /// of a joined UPDATE, and the VALUES of an INSERT into a partitioned
+    /// table, and MariaDB 11.8.10 took it in a derived table and advanced a
+    /// sequence there. The text does not show whether a table is
+    /// partitioned, so a call anywhere in an INSERT or REPLACE counts. A
+    /// call in the select list of a SELECT or the SET of an UPDATE, before
+    /// any of these, was left alone, so it does not count.
     private mutating func callsWhilePlanning(
         _ tokens: [Token], prefix: SQLExplainPrefix, operation: (WriteEffect, String?) -> ClassifiedOperation
     ) -> [ClassifiedOperation] {
@@ -402,7 +430,8 @@ struct SQLStatementClassifier {
         let start = tokens.indices.dropFirst(target).first { index in
             steps += 1
             switch tokens[index].word {
-            case "FROM", "WHERE": return true
+            case "FROM", "WHERE", "ON", "HAVING": return true
+            case "INSERT", "REPLACE": return index == target
             case "SELECT", "WITH", "VALUES", "TABLE": return index > target && tokens[index - 1].kind == .punctuation("(")
             default: return false
             }
@@ -457,7 +486,8 @@ struct SQLStatementClassifier {
         }
         guard index < tokens.count else { return [operation(.statistics, nil)] }
         let wraps: Bool = if let word = tokens[index].word {
-            Self.analyzeTargets.contains(word)
+            // VALUES can name a table on PostgreSQL.
+            Self.analyzeTargets.contains(word) || (word == "VALUES" && (driver == .mysql || driver == nil))
         } else {
             (driver == .mysql || driver == nil) && SQLExplain.opensParenthesizedQuery(tokens[index...])
         }
@@ -714,7 +744,7 @@ struct SQLStatementClassifier {
 
     private static let explainVerbs: Set<String> = ["EXPLAIN", "DESCRIBE", "DESC", "ANALYZE", "ANALYSE"]
 
-    private static let analyzeTargets: Set<String> = ["SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "WITH", "VALUES"]
+    private static let analyzeTargets: Set<String> = ["SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "WITH"]
 
     private static let serverScopes: Set<String> = ["GLOBAL", "PERSIST", "PERSIST_ONLY"]
 

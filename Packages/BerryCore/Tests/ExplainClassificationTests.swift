@@ -138,11 +138,15 @@ struct ExplainClassificationTests {
             "SELECT (SELECT get_lock('a', 1))", "WITH c AS (SELECT nextval(s)) SELECT * FROM c",
             "UPDATE t SET a = 1 WHERE id = (SELECT nextval(s))", "DELETE FROM t WHERE id = sleep(9)",
             "INSERT INTO t SELECT * FROM (SELECT get_lock('a', 1)) AS d", "SELECT * FROM (SELECT `get_lock`('a', 1)) AS d",
+            "UPDATE t JOIN u ON u.id = get_lock('a', 1) SET t.a = 1", "SELECT 1 HAVING get_lock('a', 1)",
+            // A partitioned table is pruned by the values.
+            "INSERT INTO t VALUES (get_lock('a', 1))", "INSERT INTO t SET id = get_lock('a', 1)",
+            "REPLACE INTO t VALUE (get_lock('a', 1))",
         ] {
             #expect(effects("EXPLAIN \(statement)", .mysql) == [.serverSideEffect], "\(statement)")
         }
         for statement in [
-            "SELECT get_lock('a', 1), id FROM t WHERE id = 1", "INSERT INTO t VALUES (nextval(s), 1)",
+            "SELECT get_lock('a', 1), id FROM t WHERE id = 1", "INSERT INTO t VALUES (1, 'a')",
             "UPDATE t SET a = nextval(s) WHERE id = 1", "WITH c AS (SELECT 1) UPDATE t, c SET t.a = 1",
             "SELECT * FROM t WHERE a = replace(b, 'x', 'y') FOR UPDATE", "INSERT INTO t SELECT * FROM u",
             "DELETE FROM t WHERE id IN (SELECT id FROM u)",
@@ -188,10 +192,35 @@ struct ExplainClassificationTests {
         #expect(level("EXPLAIN /*!99999 SELECT 1 */ ANALYZE DELETE FROM t", .mysql) != .safe)
     }
 
+    /// A server that skips the comment runs the statement behind it, or
+    /// reads an option where the others read the value of one before it.
+    /// MySQL skips a comment for a newer version and every `/*M!`; MariaDB
+    /// also skips `/*!50700` to `/*!99999`
+    /// (https://mariadb.com/kb/en/comment-syntax/).
+    @Test(arguments: [
+        "/*!999999 EXPLAIN */", "/*!80000 EXPLAIN */", "/*M!100100 EXPLAIN */", "/*!999999 DESC */", "/*!50700 DESCRIBE */",
+        "/*!999999 EXPLAIN FORMAT=JSON */", "EXPLAIN /*!999999 FOR SCHEMA */ ANALYZE", "EXPLAIN /*!999999 FORMAT= */ ANALYZE",
+        "DESC /*!999999 FOR DATABASE */ ANALYZE",
+    ])
+    func mysqlExplainOnlySomeServersSee(prefix: String) {
+        #expect(effects("\(prefix) DELETE FROM t", .mysql).contains(.dataWrite(.delete, hasTopLevelWhere: false)))
+        #expect(effects("\(prefix) SELECT get_lock('a', 1)", .mysql).contains(.serverSideEffect))
+    }
+
+    @Test func mysqlStatementOnlySomeServersSeeWhole() {
+        #expect(effects("EXPLAIN SELECT (/*!999999 1 + */ SELECT get_lock('a', 1))", .mysql) == [.serverSideEffect])
+        #expect(effects("EXPLAIN SELECT /*!999999 a, */ b FROM t", .mysql) == [.read])
+        // Nothing after the comment need belong to the statement in it.
+        #expect(level("/*!999999 EXPLAIN SELECT */ FLUSH TABLES", .mysql) != .safe)
+        // Every server reads these.
+        #expect(effects("/*!40101 EXPLAIN */ \(Self.update)", .mysql) == [.read])
+        #expect(effects("EXPLAIN SELECT /*! STRAIGHT_JOIN */ * FROM t FOR UPDATE", .mysql) == [.read])
+    }
+
     @Test func gatheringStatisticsIsNotAWrappedStatement() {
         for (sql, driver) in [
             ("ANALYZE TABLE t", DriverID.mysql), ("ANALYZE LOCAL TABLE t", .mysql),
-            ("ANALYZE t", .postgres), ("ANALYZE (VERBOSE) t (a)", .postgres), ("ANALYZE", .sqlite), ("ANALYZE t", .sqlite),
+            ("ANALYZE t", .postgres), ("ANALYZE values (a)", .postgres), ("ANALYZE (VERBOSE) t (a)", .postgres), ("ANALYZE", .sqlite), ("ANALYZE t", .sqlite),
         ] {
             #expect(effects(sql, driver) == [.statistics], "\(sql)")
         }
