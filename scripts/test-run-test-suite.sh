@@ -47,11 +47,12 @@ STUB
 # Runs the script with the watchdog cut to seconds, and gives up on it
 # after 60 s, so a regression fails here instead of hanging the CI job.
 # Arguments go to the script after the log file. WAIT sets the crash report
-# wait; ELAPSED is how long the run took, in seconds.
+# wait and RUN_PATH the script's PATH; ELAPSED is how long the run took, in
+# seconds.
 run() {
     local start=$SECONDS
     rm -f "$TMP/sleeper" "$TMP/swift.calls"
-    (cd "$TMP" && SWIFT="$TMP/swift" TEST_WATCHDOG_QUIET_SECONDS=2 TEST_WATCHDOG_POLL_SECONDS=1 \
+    (cd "$TMP" && PATH="${RUN_PATH:-$PATH}" SWIFT="$TMP/swift" TEST_WATCHDOG_QUIET_SECONDS=2 TEST_WATCHDOG_POLL_SECONDS=1 \
         TEST_WATCHDOG_CRASH_REPORTS="$TMP/reports" TEST_WATCHDOG_LOG="$TMP/log" \
         TEST_CRASH_REPORT_WAIT_SECONDS="${WAIT:-5}" exec "$SCRIPT" "$TMP/test-output.log" "$@" > "$TMP/stdout" 2>&1) &
     local script=$! waited=0
@@ -183,8 +184,23 @@ else
     kill "$sleeper" 2> /dev/null
 fi
 
+# ps reports each process's elapsed time in whole seconds of its own clock
+# reading, so the watchdog has to read the run's elapsed time after ps, not
+# before: a reading in an earlier second than ps's gives the orphan, started
+# in the run's first second, one second more than the run has lasted. This
+# stand-in ps answers 2 s late, which puts the two readings in different
+# seconds on every run. Without the delay the orphan went unnamed in 3 of 100
+# runs of this case.
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/ps" <<'PS'
+#!/bin/sh
+[ "$1" = -axo ] && /bin/sleep 2
+exec /bin/ps "$@"
+PS
+chmod +x "$TMP/bin/ps"
+
 stand_in orphan
-run; status=$?
+RUN_PATH="$TMP/bin:$PATH" run; status=$?
 sleeper=$(cat "$TMP/sleeper" 2> /dev/null)
 if [ "$status" -eq 1 ] && [ -n "$sleeper" ] && grep -q "Other processes holding their pipes: .*\b$sleeper\b" "$TMP/stdout"; then
     pass "a hang names a process outside the run that holds its pipe"
