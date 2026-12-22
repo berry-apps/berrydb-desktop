@@ -40,6 +40,9 @@ public protocol AIApprovalGate {
     func approveOnSessionConnection(
         sql: String, danger: DangerLevel, reason: ReadOnlyUnavailableReason, timeoutSeconds: TimeInterval
     ) async -> Bool
+    /// The card for a statement whose plan is fetched without running it,
+    /// saying so. `danger` is what running it would ask for.
+    func approvePlanOnly(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval) async -> Bool
     /// The card for a statement the write gate confirms only once a name is
     /// typed, which `danger` carries. Returns the text typed, or nil when
     /// the card was denied or timed out. The gate compares the text with
@@ -57,6 +60,10 @@ public extension AIApprovalGate {
     func approveOnSessionConnection(
         sql: String, danger: DangerLevel, reason: ReadOnlyUnavailableReason, timeoutSeconds: TimeInterval
     ) async -> Bool {
+        await approve(sql: sql, danger: danger, autoApprovable: false, timeoutSeconds: timeoutSeconds)
+    }
+
+    func approvePlanOnly(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval) async -> Bool {
         await approve(sql: sql, danger: danger, autoApprovable: false, timeoutSeconds: timeoutSeconds)
     }
 
@@ -871,9 +878,13 @@ public final class QueryToolExecutor: AIToolExecutor {
         return .ok(Self.json(outcome))
     }
 
- /// EXPLAIN the statement under the cursor as a PlanNode tree. Always
-    /// asks (EXPLAIN ANALYZE actually runs the statement); classifies the original
-    /// SQL so the danger level is real. Keeps raw columns/rows for the tree parser.
+    /// EXPLAIN the statement under the cursor as a PlanNode tree, and only
+    /// that: `ExplainRequest` lets no write run, whatever `analyze` asks for,
+    /// and the answer then says why the plan is an estimate. Always asks,
+    /// since even an estimate is work on the user's connection. The card
+    /// shows the level of the statement itself, so it names what is being
+    /// explained; the write gate has nothing to ask about a text that
+    /// `ExplainRequest` allows. Keeps raw columns/rows for the tree parser.
     private func explainQuery(analyze: Bool, lease: AIExecutionLease) async -> ToolOutcome {
         guard let session, session.capabilities.explain else {
             return .failed("EXPLAIN is not available for this connection")
@@ -882,13 +893,17 @@ public final class QueryToolExecutor: AIToolExecutor {
         guard let sql = statements.first, !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .failed("No statement under the cursor to explain")
         }
-        let explainSQL = "\(session.dialect.explainPrefix(analyze: analyze)) \(sql)"
-        let danger = Self.explainCardLevel(
-            statement: DangerGuard.classify(sql, on: session), wrapped: DangerGuard.classify(explainSQL, on: session)
-        )
+        let danger = DangerGuard.classify(sql, on: session)
         // Denied for the reason `approve(_:)` gives: typing a name to
         // confirm a destructive SQL statement stays a manual action.
         if case .typedConfirm = danger { return .denied }
+        guard var request = ExplainRequest(statement: sql, analyze: analyze, on: session) else {
+            return .failed(
+                "Only one statement that has a query plan, such as SELECT, INSERT, UPDATE or DELETE, can be explained. "
+                    + "Explain options before it, EXECUTE parameters other than literals, and a backslash before a quote "
+                    + "are not accepted."
+            )
+        }
 
         let startTime = now()
         let maxDuration = executionDeadlineSeconds
@@ -897,9 +912,20 @@ public final class QueryToolExecutor: AIToolExecutor {
             return .failed("Execution stopped: tool deadline (\(durationLabel)) exceeded")
         }
 
-        let remainingForApproval = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
-        guard await gate.approve(sql: sql, danger: danger, autoApprovable: false, timeoutSeconds: remainingForApproval ?? 110) else { return .denied }
+        let remainingForApproval = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) } ?? 110
+        let approved = if request.runsStatement {
+            await gate.approve(sql: sql, danger: danger, autoApprovable: false, timeoutSeconds: remainingForApproval)
+        } else {
+            await gate.approvePlanOnly(sql: sql, danger: danger, timeoutSeconds: remainingForApproval)
+        }
+        guard approved else { return .denied }
         guard lease.isValid else { return .denied }
+        // The user can open a transaction while the card waits. Only a card
+        // that said the statement runs is asked again, so one that promised
+        // a plan alone never leads to a run.
+        if request.runsStatement, let current = ExplainRequest(statement: sql, analyze: analyze, on: session) {
+            request = current
+        }
 
         let remainingForQuery = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
         if let remaining = remainingForQuery, remaining <= 0 {
@@ -907,10 +933,10 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
 
         do {
-            let result = try await drainExplain(
-                explainSQL, session: session, lease: lease, timeoutOverrideSeconds: remainingForQuery,
-                card: AIApprovalCardPrompter(shown: danger, typed: nil)
+            var result = try await drainExplain(
+                request.sql, session: session, lease: lease, timeoutOverrideSeconds: remainingForQuery
             )
+            if let refusal = request.analyzeRefusal { result["analyze_refused"] = refusal.message }
             return .ok(Self.json(result))
         } catch is CancellationError {
             return .denied
@@ -918,19 +944,6 @@ public final class QueryToolExecutor: AIToolExecutor {
             guard lease.isValid else { return .denied }
             return .failed(error.localizedDescription)
         }
-    }
-
-    /// What the card of an explain shows. The write gate is asked about
-    /// the wrapped text, the statement that runs, so its level is the one
-    /// to show whenever the gate asks: an EXPLAIN that analyzes runs its
-    /// statement, and one the classifier cannot prove a read is confirmed on
-    /// production even when the statement alone is a read. When the gate
-    /// asks nothing, as for an EXPLAIN that only plans a write, the card
-    /// keeps the statement's own level, so it still names what is being
-    /// explained. A typed level of either wins, and the explain is denied.
-    static func explainCardLevel(statement: DangerLevel, wrapped: DangerLevel) -> DangerLevel {
-        if case .typedConfirm = statement { return statement }
-        return wrapped == .safe ? statement : wrapped
     }
 
     final class ResultBox: @unchecked Sendable {
@@ -1062,8 +1075,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         _ explainSQL: String,
         session: Session,
         lease: AIExecutionLease,
-        timeoutOverrideSeconds: TimeInterval? = nil,
-        card: AIApprovalCardPrompter
+        timeoutOverrideSeconds: TimeInterval? = nil
     ) async throws -> [String: Any] {
         guard lease.isValid else { throw CancellationError() }
         let effectiveTimeout: TimeInterval
@@ -1083,22 +1095,33 @@ public final class QueryToolExecutor: AIToolExecutor {
             guard lease.isValid else { throw CancellationError() }
             var columnMetas: [ColumnMeta] = []
             var rawRows: [[BerryValue]] = []
-            // The write gate is asked about the wrapped statement, the text
-            // that runs; `explainCardLevel` made the card show what the
-            // gate asks for it, so the card answers.
-            let authorization = try await Self.authorizeAfterCard(explainSQL, on: session, card: card)
-            for try await event in QueryService.execute(
-                explainSQL, on: session, autoLimit: nil, authorization: authorization
-            ) {
-                try Task.checkCancellation()
-                guard lease.isValid else { throw CancellationError() }
-                switch event {
-                case let .columns(metas): columnMetas = metas
-                case let .rows(batch): rawRows.append(contentsOf: batch)
-                case .complete: break
+            // The gate is asked about the text that is sent, and has nothing
+            // to ask about a read. The card answers for no more than that, so
+            // anything else is declined.
+            let authorization = try await Self.authorizeAfterCard(explainSQL, on: session, card: .noCard)
+            // Behind a savepoint when the user has a transaction open, so a
+            // statement that cannot be planned does not cost a PostgreSQL
+            // user the work before it.
+            let (events, run) = TransactionScope.stream(explainSQL, on: session, authorization: authorization)
+            do {
+                for try await event in events {
+                    try Task.checkCancellation()
+                    guard lease.isValid else { throw CancellationError() }
+                    switch event {
+                    case let .columns(metas): columnMetas = metas
+                    case let .rows(batch): rawRows.append(contentsOf: batch)
+                    case .complete: break
+                    }
                 }
+                try Task.checkCancellation()
+            } catch {
+                // The next statement must not come before the savepoint is
+                // undone.
+                run.cancel()
+                await run.value
+                throw error
             }
-            try Task.checkCancellation()
+            await run.value
             guard lease.isValid else { throw CancellationError() }
             if let plan = ExplainTreeParser.parse(columns: columnMetas, rows: rawRows) {
                 return ResultBox(["plan": Self.planJSON(plan)])

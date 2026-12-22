@@ -16,12 +16,12 @@ struct MongoWireClientTests {
 
     // MARK: - Handshake without auth
 
-    @Test func connectWithoutUsernameOnlySendsHello() async throws {
+    @Test func connectWithoutUsernameOnlySendsTheHandshake() async throws {
         let transport = MongoStubTransport(handlers: [helloHandler])
         let client = try MongoWireClient(config: makeConfig(), transport: transport)
         try await client.connect()
         #expect(transport.sentCommands.count == 1)
-        #expect(transport.sentCommands[0]["hello"] == .int(1))
+        #expect(transport.sentCommands[0]["isMaster"] == .int(1))
     }
 
     @Test func everyCommandCarriesDollarDB() async throws {
@@ -62,7 +62,7 @@ struct MongoWireClientTests {
         let username = "berry"
         let password = "s3cret"
         let salt = Data([1, 2, 3, 4, 5, 6, 7, 8])
-        let iterations = 10
+        let iterations = 4096
         final class Captured: @unchecked Sendable {
             var clientFirst: SCRAM.ClientFirst?
             var serverFirst: SCRAM.ServerFirst?
@@ -70,7 +70,7 @@ struct MongoWireClientTests {
         let captured = Captured()
 
         let transport = MongoStubTransport(handlers: [
-            helloHandler,
+            scramSHA256HelloHandler,
             { [self] request in
                 guard case .binary(let payloadBytes)? = request["payload"] else {
                     Issue.record("expected binary payload on saslStart")
@@ -93,7 +93,9 @@ struct MongoWireClientTests {
                     return okReply()
                 }
                 #expect(request["conversationId"] == .int(1))
-                let expected = try! SCRAM.clientFinal(password: password, clientFirst: clientFirst, serverFirst: serverFirst)
+                let expected = try! SCRAM.clientFinal(
+                    password: password, clientFirst: clientFirst, serverFirst: serverFirst, mechanism: .scramSHA256
+                )
                 let serverFinalMessage = "v=\(expected.serverSignatureExpected.base64EncodedString())"
                 return okReply([
                     ("conversationId", .int(1)),
@@ -113,12 +115,11 @@ struct MongoWireClientTests {
 
     @Test func connectThrowsWhenServerSignatureIsWrong() async throws {
         let transport = MongoStubTransport(handlers: [
-            helloHandler,
+            scramSHA256HelloHandler,
             { _ in
-                let serverFirstMessage = "r=whatever-nonceSUFFIX,s=AQIDBA==,i=10"
-                return okReply([
+                okReply([
                     ("conversationId", .int(1)),
-                    ("payload", .binary(Data(serverFirstMessage.utf8))),
+                    ("payload", .binary(Data("r=nonceSUFFIX,s=AQIDBA==,i=4096".utf8))),
                     ("done", .bool(false)),
                 ])
             },
@@ -126,16 +127,21 @@ struct MongoWireClientTests {
                 // Bogus server signature — does not match what the client independently computed.
                 okReply([
                     ("conversationId", .int(1)),
-                    ("payload", .binary(Data("v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".utf8))),
+                    ("payload", .binary(Data("v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".utf8))),
                     ("done", .bool(true)),
                 ])
             },
         ])
         let client = try MongoWireClient(
-            config: makeConfig(username: "u", password: "p", database: "db"), transport: transport
+            config: makeConfig(username: "u", password: "p", database: "db"), transport: transport,
+            makeNonce: { "nonce" }
         )
-        await #expect(throws: (any Error).self) {
+        let error = await #expect(throws: SCRAM.SCRAMError.self) {
             try await client.connect()
+        }
+        guard case .serverSignatureMismatch? = error else {
+            Issue.record("expected a signature mismatch, got \(String(describing: error))")
+            return
         }
     }
 

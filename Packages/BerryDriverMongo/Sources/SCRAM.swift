@@ -1,18 +1,18 @@
+import BerryDriverKit
 import CryptoKit
 import Foundation
 
-/// Pure SCRAM-SHA-256 client-side conversation (RFC 5802 algorithm, RFC 7677
-/// hash choice) — MongoDB's default auth mechanism since 4.0. No networking:
-/// `MongoWireClient` drives the two `saslStart`/`saslContinue` round trips and
-/// feeds server responses in here. Verified byte-for-byte against RFC 7677
-/// The spec's own worked example (`SCRAMTests`) — the same "verify against a real
-/// vector, don't derive by hand" discipline `SigV4Signer` used for AWS SigV4
-///
+/// The client side of a SCRAM conversation (RFC 5802) with the two hashes
+/// MongoDB offers, SHA-256 (RFC 7677) and SHA-1. No networking:
+/// `MongoWireClient` drives the `saslStart`/`saslContinue` round trips and
+/// feeds the server's messages in here. `SCRAMTests` checks both hashes
+/// against published conversations.
 enum SCRAM {
     enum SCRAMError: Error, LocalizedError {
         case malformedServerMessage(String)
         case nonceMismatch
         case serverSignatureMismatch
+        case iterationCountTooLow(Int)
 
         var errorDescription: String? {
             switch self {
@@ -22,9 +22,16 @@ enum SCRAM {
                 return "SCRAM server nonce did not extend the client nonce"
             case .serverSignatureMismatch:
                 return "SCRAM server signature verification failed"
+            case .iterationCountTooLow(let count):
+                return "The server asked for \(count) SCRAM iterations, fewer than the minimum of \(minimumIterations)"
             }
         }
     }
+
+    /// The least a client may accept, which keeps a server in the middle
+    /// from asking for a proof that is cheap to attack offline:
+    /// https://github.com/mongodb/specifications/blob/master/source/auth/auth.md#scram-sha-256.
+    static let minimumIterations = 4096
 
     static func generateNonce(byteCount: Int = 24) -> String {
         var bytes = [UInt8](repeating: 0, count: byteCount)
@@ -43,7 +50,7 @@ enum SCRAM {
     }
 
     static func clientFirst(username: String, nonce: String) -> ClientFirst {
- // RFC 5802 "saslname" escaping — '=' and ',' would otherwise
+        // RFC 5802 "saslname" escaping: '=' and ',' would otherwise
         // collide with the message's own field/value delimiters.
         let escaped = username
             .replacingOccurrences(of: "=", with: "=3D")
@@ -56,8 +63,8 @@ enum SCRAM {
         let nonce: String
         let salt: Data
         let iterations: Int
-        /// The raw server-first-message text — folded into the auth message
- /// hash verbatim (RFC 5802), not reconstructed from the parsed
+        /// The raw server-first-message text, folded into the auth message
+        /// hash verbatim (RFC 5802), not reconstructed from the parsed
         /// fields.
         let raw: String
     }
@@ -71,7 +78,26 @@ enum SCRAM {
         guard let iterString = fields["i"], let iterations = Int(iterString) else {
             throw SCRAMError.malformedServerMessage("missing/invalid i=")
         }
+        guard iterations >= minimumIterations else { throw SCRAMError.iterationCountTooLow(iterations) }
         return ServerFirst(nonce: nonce, salt: salt, iterations: iterations, raw: message)
+    }
+
+    /// The password as `mechanism` derives its key from it.
+    static func preparedPassword(
+        _ password: String, username: String, mechanism: MongoAuthMechanism
+    ) throws -> String {
+        switch mechanism {
+        case .scramSHA256:
+            return try SASLprep.prepare(password)
+        case .scramSHA1:
+            // The protocol fixes this MD5 digest, a leftover of the
+            // mechanism before SCRAM: the server stores its key derived
+            // from it and accepts nothing else. Neither the user name nor
+            // the password goes through SASLprep here:
+            // https://github.com/mongodb/specifications/blob/master/source/auth/auth.md#scram-sha-1.
+            let digest = Insecure.MD5.hash(data: Data("\(username):mongo:\(password)".utf8))
+            return digest.map { String(format: "%02x", $0) }.joined()
+        }
     }
 
     struct ClientFinal {
@@ -80,31 +106,49 @@ enum SCRAM {
     }
 
     /// Computes the client-final-message and the server signature this
- /// client independently expects back — RFC 5802's algorithm, SHA-256
-    /// throughout (RFC 7677). For SCRAM-SHA-256 (unlike Mongo's legacy
-    /// SCRAM-SHA-1/MONGODB-CR path) the password feeds PBKDF2 directly, no
-    /// `MD5(user:mongo:pwd)` pre-digest.
-    static func clientFinal(password: String, clientFirst: ClientFirst, serverFirst: ServerFirst) throws -> ClientFinal {
-        guard serverFirst.nonce.hasPrefix(clientFirst.nonce) else { throw SCRAMError.nonceMismatch }
+    /// client independently expects back. `password` is already prepared
+    /// for the mechanism (`preparedPassword`).
+    static func clientFinal(
+        password: String, clientFirst: ClientFirst, serverFirst: ServerFirst, mechanism: MongoAuthMechanism
+    ) throws -> ClientFinal {
+        switch mechanism {
+        case .scramSHA256:
+            return try clientFinal(password: password, clientFirst: clientFirst, serverFirst: serverFirst, hash: SHA256.self)
+        case .scramSHA1:
+            // SHA-1 is the hash the mechanism is defined with. It is used
+            // only for a user that has no SCRAM-SHA-256 credential, or when
+            // the connection names SCRAM-SHA-1.
+            return try clientFinal(
+                password: password, clientFirst: clientFirst, serverFirst: serverFirst, hash: Insecure.SHA1.self
+            )
+        }
+    }
 
-        let saltedPassword = pbkdf2HMACSHA256(
-            password: Array(password.utf8), salt: [UInt8](serverFirst.salt), iterations: serverFirst.iterations
+    private static func clientFinal<Hash: HashFunction>(
+        password: String, clientFirst: ClientFirst, serverFirst: ServerFirst, hash: Hash.Type
+    ) throws -> ClientFinal {
+        // Compared as bytes: `String.hasPrefix` compares characters, which
+        // a combining mark after the client's part would change.
+        guard serverFirst.nonce.utf8.starts(with: clientFirst.nonce.utf8) else { throw SCRAMError.nonceMismatch }
+
+        let saltedPassword = pbkdf2(
+            password: Data(password.utf8), salt: serverFirst.salt, iterations: serverFirst.iterations, hash: hash
         )
-        let clientKey = hmac(key: saltedPassword, data: Array("Client Key".utf8))
-        let storedKey = sha256(clientKey)
+        let clientKey = hmac(key: saltedPassword, data: Data("Client Key".utf8), hash: hash)
+        let storedKey = Data(Hash.hash(data: clientKey))
 
         let channelBindingB64 = "biws" // base64("n,,") — no channel binding
         let finalWithoutProof = "c=\(channelBindingB64),r=\(serverFirst.nonce)"
-        let authMessage = "\(clientFirst.messageBare),\(serverFirst.raw),\(finalWithoutProof)"
+        let authMessage = Data("\(clientFirst.messageBare),\(serverFirst.raw),\(finalWithoutProof)".utf8)
 
-        let clientSignature = hmac(key: storedKey, data: Array(authMessage.utf8))
-        let clientProof = zip(clientKey, clientSignature).map { $0 ^ $1 }
+        let clientSignature = hmac(key: storedKey, data: authMessage, hash: hash)
+        let clientProof = Data(zip(clientKey, clientSignature).map { $0 ^ $1 })
 
-        let serverKey = hmac(key: saltedPassword, data: Array("Server Key".utf8))
-        let serverSignature = hmac(key: serverKey, data: Array(authMessage.utf8))
-
-        let message = "\(finalWithoutProof),p=\(Data(clientProof).base64EncodedString())"
-        return ClientFinal(message: message, serverSignatureExpected: Data(serverSignature))
+        let serverKey = hmac(key: saltedPassword, data: Data("Server Key".utf8), hash: hash)
+        return ClientFinal(
+            message: "\(finalWithoutProof),p=\(clientProof.base64EncodedString())",
+            serverSignatureExpected: hmac(key: serverKey, data: authMessage, hash: hash)
+        )
     }
 
     static func verifyServerFinal(_ message: String, expected: Data) throws {
@@ -128,36 +172,23 @@ enum SCRAM {
 
     // MARK: - Crypto primitives (CryptoKit — Apple platform framework, no vendored dependency)
 
-    private static func sha256(_ bytes: [UInt8]) -> [UInt8] {
-        Array(SHA256.hash(data: Data(bytes)))
+    private static func hmac<Hash: HashFunction>(key: Data, data: Data, hash: Hash.Type) -> Data {
+        Data(HMAC<Hash>.authenticationCode(for: data, using: SymmetricKey(data: key)))
     }
 
-    private static func hmac(key: [UInt8], data: [UInt8]) -> [UInt8] {
-        Array(HMAC<SHA256>.authenticationCode(for: Data(data), using: SymmetricKey(data: Data(key))))
-    }
-
-    /// PBKDF2-HMAC-SHA256 (RFC 2898) — CryptoKit has no PBKDF2 primitive, so
-    /// this is built from `HMAC<SHA256>` directly (same zero-dependency
-    /// reasoning `SigV4Signer` used for its own HMAC chain,
- /// Verified against RFC 7677's test vector,
-    /// not hand-derived.
-    private static func pbkdf2HMACSHA256(password: [UInt8], salt: [UInt8], iterations: Int, keyLength: Int = 32) -> [UInt8] {
-        var result: [UInt8] = []
-        var blockIndex: UInt32 = 1
-        while result.count < keyLength {
-            var saltBlock = salt
-            saltBlock.append(contentsOf: withUnsafeBytes(of: blockIndex.bigEndian) { Array($0) })
-            var u = hmac(key: password, data: saltBlock)
-            var t = u
-            if iterations > 1 {
-                for _ in 1..<iterations {
-                    u = hmac(key: password, data: u)
-                    for i in 0..<t.count { t[i] ^= u[i] }
-                }
-            }
-            result.append(contentsOf: t)
-            blockIndex += 1
+    /// PBKDF2 with HMAC (RFC 2898), which CryptoKit does not have. SCRAM
+    /// asks for a key as long as the hash (`Hi` in RFC 5802 section 2.2),
+    /// so the first block is all of it.
+    private static func pbkdf2<Hash: HashFunction>(
+        password: Data, salt: Data, iterations: Int, hash: Hash.Type
+    ) -> Data {
+        let key = SymmetricKey(data: password)
+        var u = Data(HMAC<Hash>.authenticationCode(for: salt + Data([0, 0, 0, 1]), using: key))
+        var result = [UInt8](u)
+        for _ in 1..<iterations {
+            u = Data(HMAC<Hash>.authenticationCode(for: u, using: key))
+            for (index, byte) in u.enumerated() { result[index] ^= byte }
         }
-        return Array(result.prefix(keyLength))
+        return Data(result)
     }
 }

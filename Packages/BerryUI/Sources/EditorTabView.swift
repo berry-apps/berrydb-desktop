@@ -272,11 +272,19 @@ struct EditorTabView: View {
                 if let failure = transaction.lastError {
                     // A refused COMMIT can find the transaction already
                     // ended on the server, which removes the badge above as
-                    // a commit would; the failure stays in view here.
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                        .help(Text(verbatim: failure))
-                        .accessibilityLabel(Text(verbatim: failure))
+                    // a commit would. The failure stays in view here, in
+                    // words: the icon alone would leave a COMMIT that saved
+                    // nothing looking like one that worked.
+                    Label {
+                        Text(verbatim: failure)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                    }
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 280, alignment: .leading)
+                    .help(Text(verbatim: failure))
                 }
                 Toggle(L("Auto-commit"), isOn: Binding(
                     get: { transaction.autoCommit },

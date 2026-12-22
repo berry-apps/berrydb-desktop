@@ -283,10 +283,12 @@ public enum QueryService {
                     ))
                 }
 
-                func recordServerTransactionState() async {
+                func recordServerTransactionState(afterFailure: Bool) async {
                     guard let stateReporter else { return }
                     let serverState = await stateReporter.serverTransactionState()
-                    SessionStateTracker.shared.recordServerTransactionState(serverState, sessionID: sessionID)
+                    SessionStateTracker.shared.recordServerTransactionState(
+                        serverState, sessionID: sessionID, afterFailure: afterFailure
+                    )
                 }
 
                 // A statement copied from history holds the mask instead of
@@ -313,7 +315,7 @@ public enum QueryService {
                     report(.success)
                     if tracksSessionState,
                        SessionStateTracker.shared.recordSucceeded(sql, sessionID: sessionID, driver: driver) {
-                        await recordServerTransactionState()
+                        await recordServerTransactionState(afterFailure: false)
                     }
                     continuation.finish()
                 } catch let error as DriverError {
@@ -322,12 +324,15 @@ public enum QueryService {
                     } else {
                         report(.failed, error: error.localizedDescription)
                     }
-                    await recordServerTransactionState()
+                    if tracksSessionState, case .commitRolledBack = error {
+                        SessionStateTracker.shared.recordRolledBackCommit(sql, sessionID: sessionID)
+                    }
+                    await recordServerTransactionState(afterFailure: true)
                     if case .databaseChanged = error { session.onDatabaseChanged?() }
                     continuation.finish(throwing: error)
                 } catch {
                     report(.failed, error: error.localizedDescription)
-                    await recordServerTransactionState()
+                    await recordServerTransactionState(afterFailure: true)
                     continuation.finish(throwing: error)
                 }
             }

@@ -10,6 +10,13 @@ import WebKit
 @MainActor
 @Suite("Mermaid chat block and tab", .serialized)
 struct MermaidViewTests {
+    /// The views draw through the shared renderer, whose limit for one
+    /// drawing is the app's 10 seconds. A loaded CI runner needed longer, so
+    /// the tests give it the limit the other suites use.
+    init() {
+        MermaidRenderer.shared.renderer.timeout = MermaidRendererTests.jobLimit
+    }
+
     /// A unique source per test, so the shared renderer's cache does not
     /// answer for a diagram another test drew.
     private static func sample() -> String {
@@ -53,7 +60,7 @@ struct MermaidViewTests {
     }
 
     private func drawn(_ source: String) async throws -> MermaidRendering {
-        try await waitUntil(seconds: 60) { MermaidRenderer.shared.cachedResult(source: source, isDark: false) != nil }
+        try await waitUntil(seconds: 90) { MermaidRenderer.shared.cachedResult(source: source, isDark: false) != nil }
         return try #require(try MermaidRenderer.shared.cachedResult(source: source, isDark: false)?.get())
     }
 

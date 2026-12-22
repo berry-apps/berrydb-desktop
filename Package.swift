@@ -812,9 +812,13 @@ let package = Package(
             // BerryDriverSQLite: the tool executor runs SQL against a real
             // in-process database through QueryService. BerryStore/BerryGraph:
             // the graph_query tool reads a persisted DSG.
+            // BerryDriverPostgres, BerryDriverMySQL, BerryDriverTestKit: only
+            // these engines run the statement an EXPLAIN analyzes, so the
+            // explain tool is checked with their dialects and servers.
             dependencies: [
                 "TestBrokenPipeGuard",
                 "BerryAI", "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
+                "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverTestKit",
                 "BerryStore", "BerryGraph",
             ],
             path: "Packages/BerryAI/Tests"

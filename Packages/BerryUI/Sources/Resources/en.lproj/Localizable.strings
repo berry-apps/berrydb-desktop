@@ -76,6 +76,13 @@
 "Database" = "Database";
 "Additional hosts (comma-separated host:port, optional)" = "Additional hosts (comma-separated host:port, optional)";
 "Replica Set name (optional)" = "Replica Set name (optional)";
+"Authentication mechanism" = "Authentication mechanism";
+"Automatic" = "Automatic";
+"Application name (optional)" = "Application name (optional)";
+"The username and password must be percent-encoded: a character such as @, : or / has to be escaped." = "The username and password must be percent-encoded: a character such as @, : or / has to be escaped.";
+"Could not read the hosts in this URI. A port is a number from 1 to 65535, and the username and password must be percent-encoded." = "Could not read the hosts in this URI. A port is a number from 1 to 65535, and the username and password must be percent-encoded.";
+"The authentication mechanism %@ isn't supported. Use SCRAM-SHA-256 or SCRAM-SHA-1." = "The authentication mechanism %@ isn't supported. Use SCRAM-SHA-256 or SCRAM-SHA-1.";
+"This URI names an unknown authentication mechanism. Use SCRAM-SHA-256 or SCRAM-SHA-1." = "This URI names an unknown authentication mechanism. Use SCRAM-SHA-256 or SCRAM-SHA-1.";
 "Test Connection" = "Test Connection";
 "SSH tunnel" = "SSH tunnel";
 "Ping" = "Ping";
@@ -443,6 +450,8 @@
 "Running %@…" = "Running %@…";
 "The assistant reached its tool-step limit. Try a more specific request." = "The assistant reached its tool-step limit. Try a more specific request.";
 "The assistant wants to run this SQL" = "The assistant wants to run this SQL";
+"The assistant wants the query plan of this SQL" = "The assistant wants the query plan of this SQL";
+"Only gets the plan. The statement is not run." = "Only gets the plan. The statement is not run.";
 "Deny" = "Deny";
 "Run" = "Run";
 "Run anyway" = "Run anyway";

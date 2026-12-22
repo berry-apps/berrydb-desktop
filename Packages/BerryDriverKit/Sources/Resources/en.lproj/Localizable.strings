@@ -9,6 +9,7 @@
 "Read-only mode unavailable: %@" = "Read-only mode unavailable: %@";
 "This is for the database \"%@\", but the connection is now in \"%@\", so it was not run. Open the object again from the list, or switch back with USE." = "This is for the database \"%1$@\", but the connection is now in \"%2$@\", so it was not run. Open the object again from the list, or switch back with USE.";
 "This is for the database \"%@\", but the connection has no current database now, so it was not run. Switch back with USE." = "This is for the database \"%@\", but the connection has no current database now, so it was not run. Switch back with USE.";
+"Nothing was saved. A statement in this transaction had failed, so the server rolled the transaction back instead of committing it." = "Nothing was saved. A statement in this transaction had failed, so the server rolled the transaction back instead of committing it.";
 "Unsupported: %@" = "Unsupported: %@";
 "%@ has no BEGIN, COMMIT or ROLLBACK. Each statement is saved as it runs and cannot be rolled back." = "%@ has no BEGIN, COMMIT or ROLLBACK. Each statement is saved as it runs and cannot be rolled back.";
 "The password in this statement was hidden when it was saved. Type the password, then run the statement again." = "The password in this statement was hidden when it was saved. Type the password, then run the statement again.";

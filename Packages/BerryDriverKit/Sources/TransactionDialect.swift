@@ -236,6 +236,22 @@ public struct TransactionDialect: Sendable, Equatable {
         }
     }
 
+    /// Whether the server can answer `statement`, which asks to commit, with
+    /// a rollback and no error, so that only the command tag of the answer
+    /// says what happened. PostgreSQL does so for a transaction in which a
+    /// statement failed (https://www.postgresql.org/docs/current/sql-commit.html);
+    /// COMMIT, END and PREPARE TRANSACTION were checked on its servers by
+    /// `PostgresTransactionScopeTests`. Always false on the other engines.
+    public func mayRollBackInsteadOfCommitting(_ statement: String) -> Bool {
+        guard grammar == .postgres else { return false }
+        let words = leadingTokens(of: statement, limit: 2)
+        return switch words.first {
+        case "COMMIT", "END": true
+        case "PREPARE": words.last == "TRANSACTION"
+        default: false
+        }
+    }
+
     /// Whether a MySQL SET statement assigns the session's `autocommit`:
     /// turned on, it commits the open transaction, and turned off, it leaves
     /// the session in a transaction of its own after the next COMMIT.
