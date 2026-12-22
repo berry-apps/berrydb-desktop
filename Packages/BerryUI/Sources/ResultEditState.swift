@@ -21,6 +21,9 @@ final class ResultEditState {
     var applyError: String?
     /// Same meaning as `TableTabState.editError`.
     private(set) var editError: String?
+    /// Some edits were saved and the rows could not be read again, so the
+    /// buffer still holds the values from before the save.
+    private(set) var showsOldRows = false
     /// One-shot resolution guard — a result's editability never changes.
     private var resolved = false
     private weak var buffer: ResultBuffer?
@@ -226,8 +229,18 @@ final class ResultEditState {
         pendingDisplay = [:]
         deletedRowIndexes = []
         insertedRows = []
+        showsOldRows = false
         applyError = nil
         editError = nil
+    }
+
+    /// Discards the edits. The saved ones are drawn over old rows when the
+    /// read after a partial save failed; without them the grid would look as
+    /// if they had been undone, so `reread` then runs the SELECT again.
+    func discard(reread: () -> AsyncThrowingStream<ResultEvent, Error>) {
+        let isStale = showsOldRows
+        discard()
+        if isStale { buffer?.consume(reread()) }
     }
 
     /// ChangeSet + staged inserts — exactly what the preview shows and apply
@@ -275,10 +288,10 @@ final class ResultEditState {
             // Declined in the confirmation dialog: the staged edits stay, and
             // there is no error to show.
         } catch let partial as PartialApplyError {
-            applyError = writeFailureMessage(partial, namingTheRest: true)
+            applyError = gridWriteFailureMessage(partial, on: session)
             await keepUnapplied(partial, reread: reread)
         } catch {
-            applyError = writeFailureMessage(error)
+            applyError = gridWriteFailureMessage(error, on: session)
         }
         applyProgress = nil
         isApplying = false
@@ -296,10 +309,12 @@ final class ResultEditState {
         guard var remaining = changeSet, let buffer else { return }
         StagedEdits.remove(applied: partial.applied.count, changeSet: &remaining, insertedRows: &insertedRows)
         changeSet = remaining
+        showsOldRows = true
         let shown = buffer.columns
         buffer.refresh(
             reread(buffer.rowCount), keeping: StagedEdits.columns(of: remaining, insertedRows: insertedRows, in: shown)
         ) { [self] in
+            showsOldRows = false
             guard let changeSet else { return }
             insertedRows = StagedEdits.align(insertedRows, from: shown, to: buffer.columns)
             (pendingDisplay, deletedRowIndexes) = StagedEdits.overlay(of: changeSet, in: buffer)

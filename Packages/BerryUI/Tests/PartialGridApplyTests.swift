@@ -165,6 +165,45 @@ struct PartialGridApplyTests {
         }
     }
 
+    /// The connection drops after the first edit is saved, so the rows cannot
+    /// be read again. Discarding must not show the old value of that edit as
+    /// if it had been undone.
+    @Test func discardAfterAFailedReadShowsWhatWasSaved() async throws {
+        try await withTable { session in
+            let sql = #"SELECT * FROM "t""#
+            let buffer = ResultBuffer()
+            buffer.consume(QueryService.execute(sql, on: session))
+            let editing = ResultEditState()
+            await editing.resolve(
+                sql: sql, buffer: buffer, objects: [SchemaObject(kind: .table, name: "t")],
+                catalog: SchemaCatalog(session: session)
+            )
+            editing.stageEdit(row: 0, column: 1, text: "new")
+            editing.stageEdit(row: 1, column: 1, text: "bad")
+
+            _ = await editing.apply(session: session, reread: { _ in
+                AsyncThrowingStream { $0.finish(throwing: DriverError.connectionFailed("offline")) }
+            })
+
+            #expect(editing.pendingCount == 1)
+            #expect(buffer.rows.first == [.text("a"), .text("old")])
+            #expect(editing.displayValue(row: 0, column: 1) == .text("new"))
+
+            editing.discard(reread: { QueryService.execute(sql, on: session) })
+            await buffer.waitUntilFinished()
+            #expect(editing.pendingCount == 0)
+            #expect(buffer.rows.first == [.text("a"), .text("new")])
+
+            // Rows that are up to date are not read again.
+            editing.stageEdit(row: 1, column: 1, text: "later")
+            editing.discard(reread: {
+                Issue.record("read again")
+                return QueryService.execute(sql, on: session)
+            })
+            #expect(editing.pendingCount == 0)
+        }
+    }
+
     // MARK: While the edits are saved
 
     /// The second statement is held, so the first one is saved and the rest
@@ -203,6 +242,9 @@ struct PartialGridApplyTests {
         state.stageDeleteRows([1])
         state.addInsertRow()
         state.pasteRows("c\tpasted")
+        // Reloading would drop the edit that is not saved yet.
+        state.reload(session: session)
+        #expect(state.buffer.state == .complete)
         #expect(state.pendingCount == 2)
         #expect(state.insertedRows.isEmpty)
         #expect(state.pendingDisplay == [0: [1: .text("first")], 1: [1: .text("second")]])

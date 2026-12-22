@@ -187,17 +187,27 @@ struct ChangeSetTests {
         #expect(!outcome.isAtomic)
     }
 
-    /// Without an answer the server may have carried out the statement.
+    /// Without an answer the server may have carried out the statement, and
+    /// DynamoDB says the same of a write it answers with HTTP 500.
     @Test(arguments: [
         (DriverError.connectionFailed("timed out"), true), (.connectionLost("reset"), true), (.cancelled, true),
+        (.queryFailed(message: "InternalServerError: ", code: 500), true),
         (.notConnected, false), (.queryFailed(message: "refused", code: 400), false),
     ])
-    func aLostAnswerLeavesTheFailedEditOpen(error: DriverError, mayBeApplied: Bool) {
-        let partial = PartialApplyError(
-            applied: ["a"], failedStatement: "b", notRun: [], total: 2,
-            failedAt: StatementFailure(index: 1, line: nil, error: error)
+    func aLostAnswerLeavesTheFailedEditOpen(failure: DriverError, mayBeApplied: Bool) async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.fails("'b'", with: failure)])
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .dynamodb, name: "recorded"),
+            connection: connection, capabilities: DynamoDBDriver.capabilities, dialect: DynamoDBDriver.dialect,
+            driverDisplayName: DynamoDBDriver.displayName, tunnel: nil, recordHistory: false
         )
-        #expect(partial.failedMayBeApplied == mayBeApplied)
+        var changeSet = ChangeSet(table: table, pkColumns: ["id"])
+        changeSet.stageUpdate(pk: ["id": .int(1)], column: "name", value: .text("a"))
+        changeSet.stageUpdate(pk: ["id": .int(2)], column: "name", value: .text("b"))
+
+        let error = try await #require(throws: PartialApplyError.self) { try await changeSet.apply(on: session) }
+
+        #expect(error.failedMayBeApplied == mayBeApplied)
     }
 
     /// In a transaction nothing is saved before the COMMIT, so no count is

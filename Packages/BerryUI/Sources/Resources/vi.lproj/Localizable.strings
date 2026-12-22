@@ -336,7 +336,7 @@
 "Import failed at line %lld: %@" = "Nhập thất bại tại dòng %lld: %@";
 "%lld of %lld statements were applied and stay in the database. The next one failed: %@\nApplied:\n%@" = "%1$lld trên %2$lld câu lệnh đã được áp dụng và vẫn còn trong database. Câu lệnh tiếp theo thất bại: %3$@\nĐã áp dụng:\n%4$@";
 "Failed:" = "Lỗi:";
-"No answer to it arrived, so it may have been applied. Check the row before you apply it again." = "Không nhận được phản hồi cho câu lệnh này nên nó có thể đã được áp dụng. Hãy kiểm tra dòng đó trước khi áp dụng lại.";
+"The server did not confirm the result, so it may have been applied. Check the row before you apply it again." = "Server không xác nhận kết quả của câu lệnh này nên nó có thể đã được áp dụng. Hãy kiểm tra dòng đó trước khi áp dụng lại.";
 "Not run:" = "Chưa chạy:";
 "Saved one by one" = "Lưu từng thay đổi";
 "These changes are not saved in one transaction. Each one is saved as it runs. If one fails, the ones before it stay saved and cannot be rolled back." = "Các thay đổi này không được lưu trong cùng một transaction. Mỗi thay đổi được lưu ngay khi chạy. Nếu một thay đổi lỗi, các thay đổi trước đó vẫn được giữ và không hoàn tác được.";

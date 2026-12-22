@@ -109,7 +109,10 @@ public final class TableTabState: @preconcurrency Identifiable {
         }
     }
 
+    /// Ignored while edits are applied: it would drop those not saved yet, and
+    /// `finishApply` reads the rows again itself.
     public func reload(session: Session) {
+        guard !isApplying else { return }
         discard()
         loadedFilter = filterClause.isEmpty ? nil : filterClause
         loadedSort = sortColumn.map { ($0, sortAscending) }
@@ -375,15 +378,16 @@ public final class TableTabState: @preconcurrency Identifiable {
             try await edits.apply(on: session, onSaved: { [weak self] count in
                 await self?.recordSaved(count, of: edits.count)
             })
+            isApplying = false
             reload(session: session)
         } catch DriverError.cancelled {
             // Declined in the confirmation dialog: the staged edits stay, and
             // there is no error to show.
         } catch let partial as PartialApplyError {
-            applyError = writeFailureMessage(partial, namingTheRest: true)
+            applyError = gridWriteFailureMessage(partial, on: session)
             await keepUnapplied(partial, session: session)
         } catch {
-            applyError = writeFailureMessage(error)
+            applyError = gridWriteFailureMessage(error, on: session)
         }
         applyProgress = nil
         isApplying = false

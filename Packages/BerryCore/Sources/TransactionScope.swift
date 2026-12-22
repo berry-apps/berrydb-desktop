@@ -138,7 +138,8 @@ public enum TransactionScope {
         }
         throw PartialApplyError(
             applied: statements.prefix(outcome.kept).map(masked), failedStatement: masked(statements[failure.index]),
-            notRun: statements.dropFirst(failure.index + 1).map(masked), total: statements.count, failedAt: failure
+            notRun: statements.dropFirst(failure.index + 1).map(masked), total: statements.count, failedAt: failure,
+            failedMayBeApplied: session.mayHaveApplied(failure.error)
         )
     }
 }

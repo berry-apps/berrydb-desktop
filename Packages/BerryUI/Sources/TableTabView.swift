@@ -90,7 +90,7 @@ struct TableTabView: View {
             .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
             .keyboardShortcut("r", modifiers: .command)
-            .disabled(session == nil)
+            .disabled(session == nil || state.isApplying)
             .help(Text(L("Reload")) + Text(verbatim: "  ⌘R"))
 
             Button {

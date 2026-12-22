@@ -44,16 +44,30 @@ func writeFailureMessage(
     }
 }
 
+/// The message for grid edits that failed on `session`: what stays saved and
+/// what does not, as far as that is known. An edit that failed first is
+/// thrown as it came, and without a transaction to undo it, it can be saved
+/// all the same.
+func gridWriteFailureMessage(_ error: any Error, on session: Session, bundle: Bundle = berryModuleBundle) -> String {
+    let message = writeFailureMessage(error, namingTheRest: true, bundle: bundle)
+    guard !(error is PartialApplyError), !session.supportsTransactions, session.mayHaveApplied(error) else { return message }
+    return message + "\n" + outcomeUnknownNote(bundle: bundle)
+}
+
+private func outcomeUnknownNote(bundle: Bundle) -> String {
+    String(
+        localized: "The server did not confirm the result, so it may have been applied. Check the row before you apply it again.",
+        bundle: bundle
+    )
+}
+
 /// The statement that failed and those after it, which were not sent.
 private func notApplied(_ partial: PartialApplyError, bundle: Bundle) -> String {
     var lines = [
         String(localized: "Failed:", bundle: bundle), statementList([partial.failedStatement], bundle: bundle),
     ]
     if partial.failedMayBeApplied {
-        lines.append(String(
-            localized: "No answer to it arrived, so it may have been applied. Check the row before you apply it again.",
-            bundle: bundle
-        ))
+        lines.append(outcomeUnknownNote(bundle: bundle))
     }
     if !partial.notRun.isEmpty {
         lines += [String(localized: "Not run:", bundle: bundle), statementList(partial.notRun, bundle: bundle)]

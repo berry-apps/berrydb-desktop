@@ -17,11 +17,12 @@ struct WriteFailureMessageTests {
     }
 
     private func partial(
-        applied: [String], total: Int, notRun: [String] = [], error: DriverError? = nil
+        applied: [String], total: Int, notRun: [String] = [], error: DriverError? = nil, mayBeApplied: Bool = false
     ) -> PartialApplyError {
         PartialApplyError(
             applied: applied, failedStatement: "FAILED STATEMENT", notRun: notRun, total: total,
-            failedAt: StatementFailure(index: applied.count, line: nil, error: error ?? refused)
+            failedAt: StatementFailure(index: applied.count, line: nil, error: error ?? refused),
+            failedMayBeApplied: mayBeApplied
         )
     }
 
@@ -85,10 +86,29 @@ struct WriteFailureMessageTests {
         let bundle = try #require(Bundle(path: path))
         let note = language == "vi" ? "có thể đã được áp dụng" : "may have been applied"
 
-        let lost = partial(applied: ["UPDATE 1"], total: 2, error: .connectionFailed("timed out"))
+        let lost = partial(applied: ["UPDATE 1"], total: 2, error: .connectionFailed("timed out"), mayBeApplied: true)
         #expect(writeFailureMessage(lost, namingTheRest: true, bundle: bundle).contains(note))
         let refused = partial(applied: ["UPDATE 1"], total: 2)
         #expect(!writeFailureMessage(refused, namingTheRest: true, bundle: bundle).contains(note))
+    }
+
+    /// The first edit of a save fails with its own error, since none stays
+    /// applied for certain. A transaction that lost its connection is undone.
+    @Test(arguments: ["en", "vi"])
+    func saysThatTheFirstEditMayHaveBeenApplied(language: String) throws {
+        let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+        let bundle = try #require(Bundle(path: path))
+        let note = language == "vi" ? "có thể đã được áp dụng" : "may have been applied"
+        let lost = DriverError.connectionFailed("timed out")
+        let dynamoDB = ExternalToolFixture.session(driver: .dynamodb, isProduction: false, transactions: false)
+
+        let message = gridWriteFailureMessage(lost, on: dynamoDB, bundle: bundle)
+
+        #expect(message.hasPrefix(lost.localizedDescription))
+        #expect(message.contains(note))
+        #expect(gridWriteFailureMessage(refused, on: dynamoDB, bundle: bundle) == refused.localizedDescription)
+        let sqlite = ExternalToolFixture.session(driver: .sqlite, isProduction: false)
+        #expect(gridWriteFailureMessage(lost, on: sqlite, bundle: bundle) == lost.localizedDescription)
     }
 
     @Test func translatesTheTransactionErrors() throws {

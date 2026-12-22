@@ -563,7 +563,12 @@ struct EditorTabView: View {
                     applyError: result.editing.editError ?? result.editing.applyError,
                     readOnlyReason: result.editing.readOnlyReason,
                     canEdit: result.editing.canEdit,
-                    onDiscard: { result.editing.discard() },
+                    onDiscard: {
+                        guard let session else { return result.editing.discard() }
+                        result.editing.discard(reread: {
+                            QueryService.execute(result.sql, on: session, autoLimit: document.autoLimit)
+                        })
+                    },
                     onApply: { applyResultEdits(result) },
                     rowInspectorOpen: $isRowInspectorOpen,
                     onLoadMore: session.map { session in { result.loadMore(on: session) } },
