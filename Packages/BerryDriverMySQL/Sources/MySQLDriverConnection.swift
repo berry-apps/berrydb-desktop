@@ -651,22 +651,52 @@ public actor MySQLDriverConnection: StatementBoundingConnection {
     /// fails with "near '1317'", and a literal 'interrupted' reaches the
     /// message the same way.
     ///
-    /// `MySQLError.closed` is a lost connection. MySQLNIO 1.9.1 raises it for
-    /// a statement sent on a connection whose channel is no longer active,
-    /// and for each statement still queued when the channel goes
-    /// (`MySQLConnection.send`, `MySQLConnectionHandler.channelInactive`).
-    /// Verified against MySQL 8.4.11 and MariaDB 11.8.9: after `KILL` of the
-    /// connection from another session, every later statement, a read-only
-    /// one and the read-only setup included, failed with it.
+    /// An error of `lostConnection(_:)` is a lost connection; every other one
+    /// is a failed statement.
     static func mapError(_ error: Error) -> DriverError {
         if let driverError = error as? DriverError { return driverError }
         if case MySQLError.server(let packet) = error, cancelErrorCodes.contains(packet.errorCode) {
             return .cancelled
         }
-        if case MySQLError.closed = error {
-            return .connectionLost("MySQL connection closed")
-        }
+        if let detail = lostConnection(error) { return .connectionLost(detail) }
         return .queryFailed(message: describe(error), code: nil)
+    }
+
+    /// What to say of the lost connection a statement failed with; nil when
+    /// `error` does not mean the connection is gone.
+    ///
+    /// `MySQLError.closed`: MySQLNIO 1.9.1 raises it for a statement sent on
+    /// a connection whose channel is no longer active, and for each
+    /// statement still queued when the channel goes
+    /// (`MySQLConnection.send`, `MySQLConnectionHandler.channelInactive`).
+    /// Verified against MySQL 8.4.11 and MariaDB 11.8.9: after `KILL` of the
+    /// connection from another session, every later statement, a read-only
+    /// one and the read-only setup included, failed with it.
+    ///
+    /// The other errors come from the layers below. MySQLNIO 1.10.0 fails
+    /// the running statement with whatever error reaches
+    /// `MySQLConnectionHandler.errorCaught`, before it sees the channel
+    /// close. Listed are the ones swift-nio 2.101.3 and swift-nio-ssl 2.37.2
+    /// raise only together with closing the channel:
+    /// - `uncleanShutdown`, for a TLS connection that ends without a
+    ///   close_notify alert (`NIOSSLHandler.channelInactive`), which is how
+    ///   MySQL 8.4.13 and MariaDB 11.8.10 end a session on `KILL`;
+    /// - `shutdownFailed`, `readInInvalidTLSState` and `BoringSSLError`, for
+    ///   a TLS session that can no longer be read or shut down
+    ///   (`NIOSSLHandler.doShutdownStep`, `channelRead`, `doDecodeData`);
+    /// - `IOError`, for a socket read that failed, such as on a reset, with
+    ///   or without TLS (`BaseSocketChannel.readable0`);
+    /// - `ioOnClosedChannel`, for a statement written just after the channel
+    ///   closed (`BaseSocketChannel.write0`).
+    private static func lostConnection(_ error: Error) -> String? {
+        switch error {
+        case MySQLError.closed, NIOSSLError.uncleanShutdown, ChannelError.ioOnClosedChannel:
+            "MySQL connection closed"
+        case NIOSSLError.shutdownFailed, NIOSSLError.readInInvalidTLSState, is BoringSSLError, is IOError:
+            "MySQL connection closed: \(String(describing: error))"
+        default:
+            nil
+        }
     }
 
     private static func describe(_ error: Error) -> String {

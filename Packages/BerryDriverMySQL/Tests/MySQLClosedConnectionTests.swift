@@ -1,22 +1,176 @@
 import BerryDriverKit
+import BerryDriverTestKit
+import Foundation
 import MySQLNIO
+import NIOCore
+import NIOSSL
 import Testing
 
 @testable import BerryDriverMySQL
 
 /// Runs without a server, so the mapping is checked on every run; the live
-/// suite that kills a connection runs only where a server is configured.
+/// suites that end a connection run only where a server is configured.
 @Suite("MySQL closed connection")
 struct MySQLClosedConnectionTests {
-    /// MySQLNIO raises `MySQLError.closed` for a statement on a connection
-    /// whose channel is gone. A query error here would read as a statement
-    /// the server refused, and the read-only path would report the server
-    /// as unable to run read-only.
-    @Test func aClosedChannelIsALostConnection() {
-        let mapped = MySQLDriverConnection.mapError(MySQLError.closed)
-        guard case .connectionLost = mapped else {
+    /// A statement fails with one of these only when its connection is gone;
+    /// `MySQLDriverConnection.lostConnection(_:)` says where each comes from.
+    /// A query error here would read as a statement the server refused, and
+    /// the read-only path would report the server as unable to run
+    /// read-only.
+    @Test func anErrorOfAClosedConnectionIsALostConnection() {
+        let errors: [any Error] = [
+            MySQLError.closed,
+            ChannelError.ioOnClosedChannel,
+            NIOSSLError.uncleanShutdown,
+            NIOSSLError.shutdownFailed(.syscallError),
+            NIOSSLError.readInInvalidTLSState,
+            BoringSSLError.syscallError,
+            IOError(errnoCode: ECONNRESET, reason: "read(descriptor:pointer:size:)"),
+        ]
+        for error in errors {
+            let mapped = MySQLDriverConnection.mapError(error)
+            guard case .connectionLost = mapped else {
+                Issue.record("\(error): expected a lost connection, got \(mapped)")
+                continue
+            }
+        }
+    }
+
+    /// The server ends a session the same way with and without TLS, so both
+    /// read the same.
+    @Test func aConnectionLostOverTLSReadsLikeOneLostWithoutIt() {
+        let overTLS = MySQLDriverConnection.mapError(NIOSSLError.uncleanShutdown)
+        let plain = MySQLDriverConnection.mapError(MySQLError.closed)
+        #expect(overTLS.localizedDescription == plain.localizedDescription)
+    }
+
+    /// The socket's own reason tells a reset from a timeout.
+    @Test func aSocketErrorKeepsItsReason() {
+        let mapped = MySQLDriverConnection.mapError(IOError(errnoCode: ETIMEDOUT, reason: "read"))
+        guard case .connectionLost(let detail) = mapped else {
             Issue.record("expected a lost connection, got \(mapped)")
             return
         }
+        #expect(detail.contains("errno: \(ETIMEDOUT)"), "\(detail)")
+    }
+
+    @Test func anErrorOfAnOpenConnectionIsAFailedStatement() {
+        let errors: [any Error] = [
+            MySQLError.invalidSyntax("near 'uncleanShutdown'"), MySQLError.duplicateEntry("closed"), MySQLError.protocolError,
+            NIOSSLError.unableToValidateCertificate,
+        ]
+        for error in errors {
+            let mapped = MySQLDriverConnection.mapError(error)
+            guard case .queryFailed = mapped else {
+                Issue.record("\(error): expected a failed statement, got \(mapped)")
+                continue
+            }
+        }
+    }
+}
+
+/// A connection that ends while a statement runs, on every server of
+/// `TestServer.mysqlFamily`; skipped when none is set. The statements go
+/// through `queryAll`, the text protocol: when a connection ends during a
+/// prepared statement, a debug build of MySQLNIO 1.10.0 stops the process
+/// with "Statement not closed" (`MySQLQueryCommand`).
+@Suite("MySQL connection lost during a statement", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
+struct MySQLLostConnectionLiveTests {
+    /// How a connection is set up and how the relay then ends it.
+    enum Cut: CaseIterable {
+        case tlsClose, tlsReset, plainClose, plainReset
+
+        var tlsMode: TLSMode {
+            switch self {
+            case .tlsClose, .tlsReset: .require
+            case .plainClose, .plainReset: .disable
+            }
+        }
+
+        var drop: RelayDrop {
+            switch self {
+            case .tlsClose, .plainClose: .close
+            case .tlsReset, .plainReset: .reset
+            }
+        }
+    }
+
+    private func open(_ server: TestServer, tlsMode: TLSMode, port: Int? = nil) async throws -> MySQLDriverConnection {
+        try await MySQLDriverConnection(config: ConnectionConfig(
+            driver: .mysql, name: "lost-connection", host: port == nil ? server.host : "127.0.0.1",
+            port: port ?? server.port, username: server.username, password: server.password,
+            database: server.database, tlsMode: tlsMode
+        ))
+    }
+
+    /// The sessions whose running statement holds `marker`, `admin`'s own
+    /// left out.
+    private func sessions(running marker: String, on admin: MySQLDriverConnection) async throws -> [Int64] {
+        try await admin.queryAll(
+            "SELECT ID FROM information_schema.processlist WHERE ID <> CONNECTION_ID() AND INFO LIKE '%\(marker)%'"
+        ).compactMap { if case .int(let id)? = $0.first { id } else { nil } }
+    }
+
+    /// Runs a statement on `connection`, calls `end` with its session's ID
+    /// once the server runs it, and returns what the statement failed with.
+    /// The statement sleeps for a minute, so it is still running then, and
+    /// a session the server has not ended by itself is ended here.
+    private func failure(
+        of connection: MySQLDriverConnection, admin: MySQLDriverConnection, endedBy end: (Int64) async throws -> Void
+    ) async throws -> DriverError? {
+        let marker = "berry-lost-probe-" + UUID().uuidString.prefix(8).lowercased()
+        let running = Task { try await connection.queryAll("SELECT SLEEP(60), '\(marker)'") }
+        let deadline = ContinuousClock.now + .seconds(30)
+        var ids = try await sessions(running: marker, on: admin)
+        while ids.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+            ids = try await sessions(running: marker, on: admin)
+        }
+        try await end(try #require(ids.first, "the statement never ran"))
+        let error = await #expect(throws: DriverError.self) {
+            try await within(.seconds(30)) { _ = try await running.value }
+        }
+        for id in try await sessions(running: marker, on: admin) {
+            _ = try? await admin.queryAll("KILL \(id)")
+        }
+        return error
+    }
+
+    private func expectLost(_ error: DriverError?) {
+        guard case .connectionLost? = error else {
+            Issue.record("not a lost connection: \(String(describing: error))")
+            return
+        }
+    }
+
+    /// KILL without QUERY ends the session and its statement
+    /// (https://dev.mysql.com/doc/refman/8.4/en/kill.html,
+    /// https://mariadb.com/kb/en/kill/).
+    @Test(arguments: TestServer.mysqlFamily, [TLSMode.require, .disable])
+    func aSessionTheServerEndsIsALostConnection(server: TestServer, tlsMode: TLSMode) async throws {
+        let connection = try await open(server, tlsMode: tlsMode)
+        let admin = try await open(server, tlsMode: tlsMode)
+        defer { Task { await connection.close(); await admin.close() } }
+
+        let error = try await failure(of: connection, admin: admin) { id in
+            _ = try await admin.queryAll("KILL \(id)")
+        }
+
+        expectLost(error)
+    }
+
+    /// The network, not the server, ends the connection.
+    @Test(arguments: TestServer.mysqlFamily, Cut.allCases)
+    func aConnectionTheNetworkEndsIsALostConnection(server: TestServer, cut: Cut) async throws {
+        let relay = try DroppingRelay(host: server.host, port: server.port)
+        let port = try await relay.start()
+        defer { relay.stop() }
+        let connection = try await open(server, tlsMode: cut.tlsMode, port: port)
+        let admin = try await open(server, tlsMode: cut.tlsMode)
+        defer { Task { await connection.close(); await admin.close() } }
+
+        let error = try await failure(of: connection, admin: admin) { _ in relay.drop(cut.drop) }
+
+        expectLost(error)
     }
 }
