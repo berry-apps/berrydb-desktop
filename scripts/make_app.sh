@@ -193,10 +193,12 @@ rm -f "$EMBED_LEDGER"
 # none). Deliberately NOT Homebrew's own freetds COPYING.txt — that file is
 # GPLv2, which covers FreeTDS's bundled command-line tools (tsql, bsqldb,
 # ...), not the libsybdb/DB-Library we actually link. The library itself is
-# LGPL 2.1 (confirmed against FreeTDS's own project docs,
-#) — vendored verbatim from gnu.org in deploy/third-party-notices/ so
-# packaging doesn't depend on Homebrew shipping the right file, or on
-# network access at build time.
+# under the GNU Library General Public License, version 2 or any later
+# version (the headers of its sources and COPYING_LIB.txt in the FreeTDS
+# 1.6.5 tarball), and ships here under version 2.1, whose text is vendored
+# verbatim from gnu.org in deploy/third-party-notices/ so packaging doesn't
+# depend on Homebrew shipping the right file, or on network access at build
+# time.
 if [ "$EMBEDDED_FREETDS" = 1 ]; then
     cp deploy/third-party-notices/NOTICE-FreeTDS.txt "$APP/Contents/Resources/NOTICE-FreeTDS.txt"
     cp deploy/third-party-notices/LGPL-2.1.txt "$APP/Contents/Resources/LGPL-2.1.txt"

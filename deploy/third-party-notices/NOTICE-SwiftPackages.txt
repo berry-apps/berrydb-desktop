@@ -165,6 +165,13 @@ Parts of the Swift standard library (Apache-2.0 WITH Swift-exception)
     in grdb.swift 7.11.1, in GRDB/Core/Cursor.swift
     https://github.com/swiftlang/swift
     Copyright (c) 2014 - 2018 Apple Inc. and the Swift project authors
+Snake case key conversion of swift-corelibs-foundation 8d6398d76eaf886a214e0bb2bd7549d968f7b40e (Apache-2.0 WITH Swift-exception)
+    in grdb.swift 7.11.1, in GRDB/Record/EncodableRecord.swift
+    and GRDB/Record/FetchableRecord.swift
+    https://github.com/apple/swift-corelibs-foundation
+    Copyright (c) 2014 - 2020 Apple Inc. and the Swift project authors
+    License text: the one of swift-algorithms below; the functions' headers
+    name https://swift.org/LICENSE.txt, which has the same wording
 crc16 by Georges Menie, in the Redis coding style (BSD-3-Clause)
     in valkey-swift 1.4.0, in Sources/Valkey/Cluster/HashSlot.swift
     https://redis.io/docs/reference/cluster-spec/#appendix-a-crc16-reference-implementation-in-ansi-c
@@ -197,6 +204,27 @@ NIOLock.swift and NIOLockedValueBox.swift from SwiftNIO (Apache-2.0)
     https://github.com/apple/swift-nio
     Copyright (c) 2017-2022 Apple Inc. and the SwiftNIO project authors
     License text and NOTICE: those of swift-nio below
+Lock implementation derived from SwiftNIO (Apache-2.0)
+    in swift-distributed-tracing 1.4.1 as Sources/Instrumentation/Locks.swift
+    https://github.com/apple/swift-nio
+    Copyright (c) 2017-2026 Apple Inc. and the SwiftNIO project authors
+    License text and NOTICE: those of swift-nio below
+_TinyArray.swift derived from SwiftCertificates (Apache-2.0)
+    in swift-async-algorithms 1.1.5 as
+    Sources/AsyncAlgorithms/Internal/_TinyArray.swift
+    https://github.com/apple/swift-certificates
+    Copyright (c) 2023 Apple Inc. and the SwiftCertificates project authors
+    License text: the Apache License 2.0 below, under the heading that
+    names swift-nio, which carries the same file and names it in its NOTICE
+Combine-latest sequence derived from Swift Async Algorithms (Apache-2.0 WITH Swift-exception)
+    in swift-configuration 1.2.0 as Sources/Configuration/Utilities/AsyncAlgos
+    https://github.com/apple/swift-async-algorithms
+    Copyright (c) 2025 Apple Inc. and the Swift project authors
+    License text: the one of swift-async-algorithms below
+
+swift-nio, swift-nio-ssl, swift-crypto, swift-log, swift-metrics and
+swift-service-lifecycle carry further files derived from Apache-2.0 projects.
+Each names them in its NOTICE, reproduced below.
 
 
 NOTICE files
