@@ -52,6 +52,31 @@ public struct PostgresDialect: SQLDialect {
         "'\\x" + data.map { String(format: "%02x", $0) }.joined() + "'"
     }
 
+    /// `'…'` with `'` doubled. With `standard_conforming_strings` on, the
+    /// default since PostgreSQL 9.1, a backslash in `'…'` is an ordinary
+    /// character
+    /// (https://www.postgresql.org/docs/current/runtime-config-compatible.html#GUC-STANDARD-CONFORMING-STRINGS).
+    public func stringLiteral(_ s: String) -> String {
+        SQLQuoting.quoted(s, open: "'", close: "'")
+    }
+
+    /// The same form as `stringLiteral`, which is already a plain quoted
+    /// string; a role's password takes it.
+    public func plainQuotedString(_ s: String) -> String {
+        stringLiteral(s)
+    }
+
+    /// A `timestamptz` value is an instant, and a literal without an offset
+    /// is read in the session's `TimeZone`
+    /// (https://www.postgresql.org/docs/current/datatype-datetime.html#DATATYPE-TIMEZONES),
+    /// so it is written with `+00:00` and lands on the same instant in a
+    /// session in any zone. A `timestamp` without time zone is decoded as its
+    /// wall-clock time in UTC and written back as that wall-clock time, with
+    /// no offset, which the type would ignore anyway.
+    public func timestampLiteral(_ date: Date, hasTimezone: Bool) -> String {
+        stringLiteral(SQLTimestampText.utc(date, fractionDigits: 6) + (hasTimezone ? "+00:00" : ""))
+    }
+
     public func processListSQL() -> String? {
  // Normalized columns: pid, user, db, state, query, seconds.
         // Excludes our own backend so the user never kills the viewing session.
@@ -83,11 +108,11 @@ public struct PostgresDialect: SQLDialect {
     }
 
     public func createUserSQL(username: String, password: String, host: String?) -> String? {
-        "CREATE ROLE \(quoteIdentifier(username)) WITH LOGIN PASSWORD \(stringLiteral(password))"
+        "CREATE ROLE \(quoteIdentifier(username)) WITH LOGIN PASSWORD \(plainQuotedString(password))"
     }
 
     public func alterUserPasswordSQL(username: String, password: String, host: String?) -> String? {
-        "ALTER ROLE \(quoteIdentifier(username)) WITH PASSWORD \(stringLiteral(password))"
+        "ALTER ROLE \(quoteIdentifier(username)) WITH PASSWORD \(plainQuotedString(password))"
     }
 
     public func dropUserSQL(username: String, host: String?) -> String? {

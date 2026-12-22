@@ -1,5 +1,6 @@
 import BerryDriverKit
 import BerryDriverMySQL
+import BerryDriverSQLite
 import BerryDriverTestKit
 import Foundation
 import Testing
@@ -74,6 +75,46 @@ struct UserDesignTests {
         ])
     }
 
+    /// Once the session's `sql_mode` is read, a password with a backslash
+    /// is escaped for that mode and the design is accepted.
+    @Test func backslashPasswordFollowsTheSessionMode() {
+        let design = UserDesign(username: "app", password: #"a\b"#)
+        let defaultMode = MySQLDriver.dialect.adjustedForQuotingSettings(.text("STRICT_TRANS_TABLES"))
+        #expect(design.rejection(dialect: defaultMode) == nil)
+        #expect(design.statements(dialect: defaultMode) == [#"CREATE USER `app`@`%` IDENTIFIED BY 'a\\b'"#])
+        let noEscapes = MySQLDriver.dialect.adjustedForQuotingSettings(.text("NO_BACKSLASH_ESCAPES"))
+        #expect(design.statements(dialect: noEscapes) == [#"CREATE USER `app`@`%` IDENTIFIED BY 'a\b'"#])
+    }
+
+    /// A dialect whose quoting depends on no session setting reads nothing
+    /// and keeps the session's dialect.
+    @Test func sessionWithoutQuotingSettingsKeepsItsDialect() async throws {
+        let (session, path) = try await sqliteSession()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let dialect = await UserDesign.dialect(for: session)
+        #expect(dialect.quotingSettingsSQL() == nil)
+        #expect(dialect.plainQuotedString("it's") == "'it''s'")
+    }
+
+    /// The statements shown are the ones that run: when the statements
+    /// built at apply time differ from the preview, nothing runs.
+    @Test func applyRefusesStatementsThatDifferFromThePreview() async throws {
+        let (session, path) = try await sqliteSession()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let design = UserDesign(username: "alice", password: "s3cret")
+        await #expect(throws: DriverError.self) {
+            try await design.apply(on: session, previewed: ["CREATE USER alice"])
+        }
+        #expect(try await design.apply(on: session, previewed: []) == 0)
+    }
+
+    private func sqliteSession() async throws -> (Session, String) {
+        DriverRegistry.register(SQLiteDriver.self)
+        let path = NSTemporaryDirectory() + "berrydb-userdesign-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        return (try await ConnectionManager().open(.sqlite(path: path)), path)
+    }
+
     @Test func validityRequiresUsernamePasswordAndCompleteGrants() {
         #expect(!UserDesign(username: "", password: "pw").isValid)
         #expect(!UserDesign(username: "alice", password: "").isValid)
@@ -92,7 +133,13 @@ struct UserDesignTests {
         let design = UserDesign(username: "alice", password: "s3cret-pw", host: "%")
         let dialect = MySQLDialect()
         let statements = design.statements(dialect: dialect)
-        let connection = RecordedConnection(replies: statements.map { .completes($0) })
+        // `apply` reads the session's sql_mode before it builds the
+        // statements; the read needs no approval, the writes do.
+        let modeRead = try #require(dialect.quotingSettingsSQL())
+        let connection = RecordedConnection(
+            replies: [.rows(modeRead, columns: ["@@SESSION.sql_mode"], rows: [[.text("STRICT_TRANS_TABLES")]])]
+                + statements.map { .completes($0) }
+        )
         let session = Session(
             id: UUID(), profileID: nil, isProduction: true,
             config: ConnectionConfig(driver: .mysql, name: "Shop", database: "shop"),
@@ -103,12 +150,12 @@ struct UserDesignTests {
         await #expect(throws: DriverError.self) {
             try await design.apply(on: session)
         }
-        #expect(connection.statements.isEmpty)
+        #expect(connection.statements == [modeRead])
 
         let prompter = RecordingPrompter(.typeExpectedName)
         let authorization = try #require(await QueryService.authorize(statements, on: session, presenter: prompter))
         #expect(try await design.apply(on: session, authorization: authorization) == statements.count)
-        #expect(connection.statements == statements)
+        #expect(connection.statements == [modeRead, modeRead] + statements)
         // The dialog never shows the new password.
         let shown = prompter.prompts.flatMap(\.operations).map(\.display)
         #expect(!shown.isEmpty)

@@ -12,9 +12,10 @@ import SwiftUI
 struct UserDesignerSheet: View {
     let driver: DriverID
     let preview: (UserDesign) -> [String]
-    /// The dialect's reason it cannot create the design, such as a password
-    /// MySQL cannot set. The preview is empty then, so the reason is shown
-    /// in the footer and Create stays disabled.
+    /// The dialect's reason it cannot create the design, such as a MySQL
+    /// password with a backslash while the session's `sql_mode` is unknown.
+    /// The preview is empty then, so the reason is shown in the footer and
+    /// Create stays disabled.
     let rejection: (UserDesign) -> String?
     let onApply: (UserDesign) async -> String?
     let onClose: () -> Void

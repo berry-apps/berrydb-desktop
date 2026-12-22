@@ -78,24 +78,24 @@ struct ConnectionTurnTests {
     }
 }
 
-@Suite("Read-only statement turn")
-struct ReadOnlyTurnTests {
+@Suite("Statement turn")
+struct StatementTurnTests {
     @Test func aStatementCancelledWhileItWaitsNeverRunsAndSendsNoCancel() {
-        let turn = ReadOnlyTurn()
+        let turn = StatementTurn()
 
         #expect(turn.cancel() == false)
         #expect(turn.begin() == false)
     }
 
     @Test func aCancelReachesTheStatementHoldingTheTurn() {
-        let turn = ReadOnlyTurn()
+        let turn = StatementTurn()
 
         #expect(turn.begin())
         #expect(turn.cancel())
     }
 
     @Test func aCancelAfterTheStatementEndedSendsNothing() {
-        let turn = ReadOnlyTurn()
+        let turn = StatementTurn()
 
         #expect(turn.begin())
         turn.end()

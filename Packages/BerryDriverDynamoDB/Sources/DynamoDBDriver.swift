@@ -70,6 +70,17 @@ public struct PartiQLDialect: SQLDialect {
     /// `autoLimit: nil` expecting every row).
     public func limitClause(_ limit: Int) -> String { "" }
 
+    /// `'…'` with `'` doubled. DynamoDB's PartiQL escapes a quote with two
+    /// consecutive single quotes, and a backslash does not escape, the rule
+    /// `PartiQLDialectTests` records.
+    public func stringLiteral(_ s: String) -> String {
+        SQLQuoting.quoted(s, open: "'", close: "'")
+    }
+
+    public func plainQuotedString(_ s: String) -> String {
+        stringLiteral(s)
+    }
+
     /// PartiQL for DynamoDB has NO literal syntax for Binary — AWS's own data
     /// types reference lists it as "N/A — only supported via code" (i.e. the
     /// parameterized `?` + `Parameters` channel). `SQLDialect.literal(_:)` is
