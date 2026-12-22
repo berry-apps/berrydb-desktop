@@ -175,6 +175,8 @@
 "Format:" = "Định dạng:";
 "Encoding:" = "Bảng mã:";
 "Include header row" = "Kèm dòng tiêu đề";
+"Protect when opened in a spreadsheet" = "Bảo vệ khi mở bằng bảng tính";
+"CSV and TSV: text starting with =, +, - or @ gets a leading apostrophe so a spreadsheet shows it as text instead of running it as a formula." = "CSV và TSV: văn bản bắt đầu bằng =, +, - hoặc @ được thêm dấu nháy đơn ở đầu để bảng tính hiện nó như văn bản thay vì chạy thành công thức.";
 "CSV (comma)" = "CSV (dấu phẩy)";
 "TSV (tab)" = "TSV (tab)";
 "JSON array" = "Mảng JSON";
