@@ -60,3 +60,47 @@ public struct TransactionEndedByServer: LocalizedError, Sendable {
         "The error ended the transaction, so nothing of this run was saved: \(cause.localizedDescription)"
     }
 }
+
+/// The session already holds a transaction, and what was asked for cannot
+/// run inside it without ending it or guessing whose it is. Nothing of it
+/// was sent.
+public enum OpenTransactionRefusal: LocalizedError, Sendable, Equatable {
+    /// Something other than the app's manual transaction opened it, on an
+    /// engine whose connection does not report the transaction's state.
+    case openedElsewhere
+    /// The engine commits the open transaction at each schema change.
+    case schemaChange
+    /// As `schemaChange`, with autocommit off, so another transaction is open
+    /// as soon as one ends.
+    case schemaChangeWithoutAutocommit
+    /// A statement of a script can commit the open transaction.
+    case statementMayCommit(line: Int?)
+    /// As `statementMayCommit`, with autocommit off.
+    case statementMayCommitWithoutAutocommit(line: Int?)
+
+    public var errorDescription: String? {
+        switch self {
+        case .openedElsewhere:
+            "A transaction opened in the editor is still open. Commit or roll back first."
+        case .schemaChange:
+            "A transaction is open, and this database commits it at each schema change. Commit or roll back first."
+        case .schemaChangeWithoutAutocommit:
+            "Autocommit is off, so a transaction is always open, and this database commits it at each schema change. Commit or roll back, then run SET autocommit = 1."
+        case .statementMayCommit:
+            "The statement can commit the transaction that was already open, so it was not run. Commit or roll back first."
+        case .statementMayCommitWithoutAutocommit:
+            "The statement can commit the transaction that is always open while autocommit is off, so it was not run. Commit or roll back, then run SET autocommit = 1."
+        }
+    }
+}
+
+/// An error ended the transaction that was open before the run, so the work
+/// done in it earlier is undone with the run.
+public struct OpenTransactionLost: LocalizedError, Sendable {
+    /// What the statement that ended it reported.
+    public let cause: any Error
+
+    public var errorDescription: String? {
+        "The error also ended the transaction that was open, so everything done in it was undone: \(cause.localizedDescription)"
+    }
+}

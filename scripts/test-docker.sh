@@ -141,6 +141,7 @@ Postgres family smoke
 Postgres read-only connection
 Postgres Save for Replay reproduction
 Postgres temporal literals in a non-UTC session
+Postgres transaction scope
 Qdrant driver conformance
 Qdrant family smoke
 Redis driver conformance
@@ -156,6 +157,7 @@ SQL Server grid filter
 SQL Server session smoke
 SQL Server session state
 SQL Server statement reproduction
+SQL Server transaction scope
 SQL Server Unicode through FreeTDS
 SQL Server whole table export
 SSH server with only an ECDSA host key

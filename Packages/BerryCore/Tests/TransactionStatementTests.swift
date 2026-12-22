@@ -34,7 +34,7 @@ struct TransactionStatementTests {
     }
 
     @Test func changeSetApply() async throws {
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.transactSQL)])
         let session = session(on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
         var changes = ChangeSet(table: TableRef(name: "t"), pkColumns: ["id"])
@@ -42,11 +42,11 @@ struct TransactionStatementTests {
 
         try await changes.apply(on: session)
 
-        expectWrapped(connection.statements)
+        expectWrapped(connection.statementsWithoutProbe)
     }
 
     @Test func tableAlterationApply() async throws {
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.transactSQL)])
         let session = session(on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
         let original = TableDesign(name: "t", columns: [
@@ -57,11 +57,11 @@ struct TransactionStatementTests {
 
         try await TableAlteration(original: original, edited: edited, driver: .sqlserver).apply(on: session)
 
-        expectWrapped(connection.statements)
+        expectWrapped(connection.statementsWithoutProbe)
     }
 
     @Test func tableDesignApply() async throws {
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.transactSQL)])
         let session = session(on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
@@ -69,21 +69,21 @@ struct TransactionStatementTests {
             ColumnDesign(name: "id", type: "INT", isNullable: false, isPrimaryKey: true),
         ]).apply(on: session)
 
-        expectWrapped(connection.statements)
+        expectWrapped(connection.statementsWithoutProbe)
     }
 
     @Test func userDesignApply() async throws {
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.transactSQL)])
         let session = session(on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
         try await UserDesign(username: "someone", password: "Berry-1").apply(on: session)
 
-        expectWrapped(connection.statements)
+        expectWrapped(connection.statementsWithoutProbe)
     }
 
     @Test func csvImport() async throws {
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.transactSQL)])
         let session = session(on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
@@ -95,13 +95,14 @@ struct TransactionStatementTests {
         )
 
         #expect(result.failure == nil)
-        expectWrapped(connection.statements)
+        expectWrapped(connection.statementsWithoutProbe)
     }
 
     /// The batch fails, so the importer replays it one record at a time in a
     /// second transaction that it always rolls back.
     @Test func csvImportReplayOfAFailedBatch() async throws {
         let connection = RecordedConnection(matching: .contains, replies: [
+            .noTransactionIsOpen(.transactSQL),
             .fails("INSERT", with: DriverError.queryFailed(message: "duplicate key", code: nil)),
         ])
         let session = session(on: connection)
@@ -115,7 +116,7 @@ struct TransactionStatementTests {
         )
 
         #expect(result.failure?.line == 2)
-        let statements = connection.statements
+        let statements = connection.statementsWithoutProbe
         #expect(statements.filter { $0 == Self.begin }.count == 2)
         #expect(statements.filter { $0 == "ROLLBACK TRANSACTION" }.count == 2)
         #expect(!statements.contains("BEGIN"))
@@ -123,7 +124,7 @@ struct TransactionStatementTests {
 
     @MainActor
     @Test func transactionControllerBegin() async throws {
-        let connection = RecordedConnection(matching: .contains)
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.transactSQL)])
         let session = session(on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
         let controller = TransactionController()
@@ -133,6 +134,6 @@ struct TransactionStatementTests {
         #expect(await controller.commit(session: session))
         #expect(await controller.begin(session: session))
 
-        #expect(connection.statements == [Self.begin, "COMMIT TRANSACTION", Self.begin])
+        #expect(connection.statementsWithoutProbe == [Self.begin, "COMMIT TRANSACTION", Self.begin])
     }
 }
