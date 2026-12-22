@@ -46,15 +46,28 @@
 #   last line cut off was killed by a signal, and memorystatus (jetsam)
 #   logs each process it kills for memory.
 #
-# Each ps, pgrep, lsof and sample call of the watchdog ends after
-# TEST_WATCHDOG_PROBE_SECONDS (default 60), and all of them together after
-# TEST_WATCHDOG_PROBES_SECONDS (default 300): ps was seen to take more than
-# 120 s on a loaded machine, and a watchdog waiting for it would leave the run
-# to the job timeout with nothing printed. In two hangs on the macos-15 runner
-# the calls that find the processes took 0.2 s together and each sample at
-# most 6 s. A call that ran out of time is named in the log, and only processes
-# known to belong to the run are killed: its process group, and what the
-# calls that did answer found.
+# The watchdog's own calls have time limits: on an overloaded machine ps did
+# not answer for over 120 s, and a watchdog waiting for such a call would
+# leave the run to the job timeout with nothing printed. A call that ran out
+# of time is named in the log, and only processes known to belong to the run
+# are killed: its process group, and what the calls that did answer found.
+#
+# - TEST_WATCHDOG_PROBE_SECONDS (default 60) for each ps, pgrep, lsof and
+#   sample call. In two hangs on the macos-15 runner the calls that find the
+#   processes took under 0.2 s together and each sample 5 to 6 s, so 60 s is
+#   ten times the slowest answer seen there. The limit tells a slow call from
+#   a stalled one; it is not meant to outlast the stall.
+# - TEST_WATCHDOG_PROBES_SECONDS (default 300) for all of those calls
+#   together. That is room for the samples of 50 processes at 6 s each, where
+#   those hangs had 2 and 6, and it is what five calls in a row that do not
+#   answer cost.
+# - TEST_WATCHDOG_LOG_SECONDS (default 120) for log show, which can take
+#   minutes on a busy runner.
+#
+# With the 180 s of silence and one poll of 20 s before them, a hung run ends
+# within 11 minutes of its last output, plus the time to read the crash
+# reports. The CI job, the shortest of the jobs that run this script, is
+# cancelled after 45 minutes, and its test step ends 17 to 21 minutes in.
 #
 # Usage: scripts/run-test-suite.sh [log file [swift test options...]]
 #   The log file defaults to test-output.log. The options go to both
@@ -73,6 +86,7 @@ log_command="${TEST_WATCHDOG_LOG:-log}"
 crash_report_wait="${TEST_CRASH_REPORT_WAIT_SECONDS:-90}"
 probe_limit="${TEST_WATCHDOG_PROBE_SECONDS:-60}"
 probes_limit="${TEST_WATCHDOG_PROBES_SECONDS:-300}"
+log_limit="${TEST_WATCHDOG_LOG_SECONDS:-120}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 status_file="$work/status"
@@ -209,19 +223,41 @@ stop_run() {
 # Ctrl-C and a closed terminal signal this script's group, not the run's.
 trap 'stop_run TERM; exit 130' INT HUP TERM
 
-# Runs a command for at most $1 seconds. Fails when the command ran out of
-# time (SIGALRM, status 142) or could not be started, and notes that in the
-# file unanswered, since most callers run in a subshell. The command's own
-# status is not passed on: lsof exits 1 when one of several processes is gone.
+# Runs a command for at most $1 seconds and passes its output on. Fails when
+# the command ran out of time, could not be started or was ended by a signal,
+# and notes that in the file unanswered, since most callers run in a
+# subshell. The command's own status is not passed on: lsof exits 1 when one
+# of several processes is gone, and pgrep when a process has no children.
+#
+# The timer runs in a parent of the command, which ends it with SIGKILL. A
+# timer set in the command's own process before the exec is lost when the
+# command calls alarm() itself, as lsof does: started by `perl -e 'alarm 3;
+# exec @ARGV'` and writing to a pipe nobody read, the lsof of macOS 27.3 was
+# still there after 10 s, where ps ended after 3 s. The parent reads the
+# output through a pipe of its own and does not wait for a command it has
+# killed, so a command that SIGKILL does not end, or a process that command
+# started, cannot keep the caller's end of the pipe open. Such a command still
+# holds what it writes its errors to, so no caller reads that through a pipe.
 bounded() {
-    local limit="$1"
+    local limit="$1" status
     shift
-    perl -e 'alarm shift; exec(@ARGV) or exit 127' "$limit" "$@"
-    case $? in
-        142) echo "$* timed out after $limit s" >> "$work/unanswered"; return 1 ;;
-        127) echo "$* could not be started" >> "$work/unanswered"; return 1 ;;
-    esac
-    return 0
+    perl -MPOSIX=_exit -e '
+        my $limit = shift;
+        my $child = open(my $output, "-|") // _exit(127);
+        $child or exec { $ARGV[0] } @ARGV or _exit(127);
+        $SIG{ALRM} = sub { kill "KILL", $child; _exit(142) };
+        alarm $limit;
+        while (sysread($output, my $text, 65536)) { syswrite(STDOUT, $text) }
+        waitpid($child, 0);
+        _exit($? & 127 ? 128 + ($? & 127) : $? >> 8 == 127 ? 127 : 0)' "$limit" "$@"
+    status=$?
+    case $status in
+        0) return 0 ;;
+        142) echo "$* timed out after $limit s" ;;
+        127) echo "$* could not be started" ;;
+        *) echo "$* ended with status $status" ;;
+    esac >> "$work/unanswered"
+    return 1
 }
 
 # Runs a command that looks at processes, within the limit of one call and
@@ -299,9 +335,11 @@ while [ ! -f "$status_file" ]; do
     if [ "$quiet" -ge "$quiet_limit" ]; then
         echo "::error::No test output for $quiet_limit seconds; sampling every test process."
         probes_end=$(($(date +%s) + probes_limit))
-        below="" outside=""
+        below="" candidates="" outside=""
         pids=$(descendants "$runner") || below="(incomplete: pgrep did not answer)"
-        if ! candidates=$(orphans_since_start); then
+        # With no process below the run known, there is no pipe to look for
+        # a holder of, so ps is not asked.
+        if [ -n "$pids" ] && ! candidates=$(orphans_since_start); then
             holders="" outside="unknown: ps did not answer"
         elif ! holders=$(pipe_holders "$pids" "$candidates"); then
             holders="" outside="unknown: lsof did not answer"
@@ -321,12 +359,14 @@ while [ ! -f "$status_file" ]; do
             [ -f "sample-$pid.txt" ] && cat "sample-$pid.txt"
         done
         print_crash_reports 0
-        # log show can take minutes on a busy runner, so it is given two.
+        # Through a file: tail would wait for a log that did not end to
+        # close the pipe its errors go to.
         echo "== kernel log of killed processes since the run started"
-        bounded 120 "$log_command" show --style compact \
+        bounded "$log_limit" "$log_command" show --style compact \
             --start "$(date -r "$started_at" '+%Y-%m-%d %H:%M:%S')" \
             --predicate 'process == "kernel" AND eventMessage CONTAINS[c] "kill"' \
-            2>&1 | tail -n 60
+            > "$work/kernel-log" 2>&1
+        tail -n 60 "$work/kernel-log"
         while read -r line; do echo "::error::The watchdog could not see everything: $line."; done < "$work/unanswered"
         # The group first: with only its swift test killed, the run would go
         # on to start the second one.

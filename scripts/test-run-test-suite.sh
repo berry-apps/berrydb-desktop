@@ -52,13 +52,15 @@ STUB
 # after 60 s, so a regression fails here instead of hanging the CI job.
 # Arguments go to the script after the log file. WAIT sets the crash report
 # wait, RUN_PATH the script's PATH, PROBE and PROBES the time limits of one
-# probe and of all of them; ELAPSED is how long the run took, in seconds.
+# probe and of all of them, LOG the stand-in for log(1) and LOG_LIMIT its time
+# limit; ELAPSED is how long the run took, in seconds.
 run() {
     local start=$SECONDS
     rm -f "$TMP/sleeper" "$TMP/bystander" "$TMP/swift.calls" "$TMP/probes"
     (cd "$TMP" && PATH="${RUN_PATH:-$PATH}" SWIFT="$TMP/swift" TEST_WATCHDOG_QUIET_SECONDS=2 TEST_WATCHDOG_POLL_SECONDS=1 \
-        TEST_WATCHDOG_CRASH_REPORTS="$TMP/reports" TEST_WATCHDOG_LOG="$TMP/log" \
+        TEST_WATCHDOG_CRASH_REPORTS="$TMP/reports" TEST_WATCHDOG_LOG="${LOG:-$TMP/log}" \
         TEST_WATCHDOG_PROBE_SECONDS="${PROBE:-60}" TEST_WATCHDOG_PROBES_SECONDS="${PROBES:-300}" \
+        TEST_WATCHDOG_LOG_SECONDS="${LOG_LIMIT:-120}" \
         TEST_CRASH_REPORT_WAIT_SECONDS="${WAIT:-5}" exec "$SCRIPT" "$TMP/test-output.log" "$@" > "$TMP/stdout" 2>&1) &
     local script=$! waited=0
     while kill -0 "$script" 2> /dev/null && [ "$waited" -lt 60 ]; do sleep 1; waited=$((waited + 1)); done
@@ -84,7 +86,8 @@ end_sleepers() {
 }
 
 # A directory $1 for the script's PATH in which each command $2... never
-# answers. The PIDs of the calls go to the file probes.
+# answers. The PIDs of the calls go to the file probes. Like the real lsof,
+# they cancel an alarm that was set before they started.
 hanging() {
     local dir="$TMP/$1" command
     shift
@@ -93,7 +96,7 @@ hanging() {
         cat > "$dir/$command" <<PROBE
 #!/bin/sh
 echo \$\$ >> "$TMP/probes"
-exec /bin/sleep 600
+exec perl -e 'alarm 0; exec @ARGV' /bin/sleep 600
 PROBE
         chmod +x "$dir/$command"
     done
@@ -283,8 +286,10 @@ else
 fi
 
 # Each command the watchdog looks for processes with, never answering. The
-# limit of 3 s leaves the commands that do answer room on a loaded machine.
-# The bound on the whole run is far below the 600 s a stand-in sleeps.
+# bound on the whole run is far below the 600 s a stand-in sleeps. Where
+# other commands have to answer, the limit is 5 s: a real ps took more than
+# 3 s in a run during which the load average of a 10-core machine went from
+# 36 to over 400.
 hanging no-pgrep pgrep
 stand_in hang
 PROBE=3 RUN_PATH="$TMP/no-pgrep:$PATH" run; status=$?
@@ -307,17 +312,34 @@ end_sleepers "$sleeper"
 # With ps or lsof silent, the orphan that holds the pipe cannot be told from
 # any other process launchd adopted, so neither it nor the bystander may be
 # killed.
-hanging no-ps ps
+# This ps and this log leave a process that keeps their output and their
+# errors open. A command stuck in the kernel, which not even SIGKILL ends,
+# would do the same. The table of processes, a second ps call, is answered.
+mkdir -p "$TMP/no-ps"
+cat > "$TMP/no-ps/ps" <<PS
+#!/bin/sh
+[ "\$1" = -axo ] || exec /bin/ps "\$@"
+/bin/sleep 600 &
+echo \$! >> "$TMP/probes"
+wait
+PS
+cat > "$TMP/no-ps/log" <<LOG
+#!/bin/sh
+/bin/sleep 600 &
+echo \$! >> "$TMP/probes"
+wait
+LOG
+chmod +x "$TMP/no-ps/ps" "$TMP/no-ps/log"
 cat > "$TMP/no-ps/sample" <<'SAMPLE'
 #!/bin/sh
 echo "sampled $1" > "$4"
 SAMPLE
 chmod +x "$TMP/no-ps/sample"
 stand_in orphan
-PROBE=3 RUN_PATH="$TMP/no-ps:$PATH" run; status=$?
+PROBE=5 LOG="$TMP/no-ps/log" LOG_LIMIT=3 RUN_PATH="$TMP/no-ps:$PATH" run; status=$?
 sleeper=$(cat "$TMP/sleeper" 2> /dev/null)
 bystander=$(cat "$TMP/bystander" 2> /dev/null)
-if [ "$status" -eq 1 ] && [ "$ELAPSED" -lt 45 ] && grep -q "^::error::.*ps -axo [^ ]* timed out after 3 s" "$TMP/stdout" \
+if [ "$status" -eq 1 ] && [ "$ELAPSED" -lt 45 ] && grep -q "^::error::.*ps -axo [^ ]* timed out after 5 s" "$TMP/stdout" \
     && grep -q "^Other processes holding their pipes: unknown" "$TMP/stdout" && grep -q "^sampled [0-9]" "$TMP/stdout"; then
     pass "a ps that never answers is named and does not hold up the watchdog"
 else
@@ -328,18 +350,23 @@ if sleeping "$sleeper" && sleeping "$bystander"; then
 else
     fail "no process outside the run is killed when ps never answered" "sleeper $sleeper, bystander $bystander"
 fi
-check_probes_ended "no ps call is left running"
-end_sleepers "$sleeper" "$bystander"
+if [ "$ELAPSED" -lt 45 ] && grep -q "^::error::.*/log show .* timed out after 3 s" "$TMP/stdout"; then
+    pass "a log show that never answers is named and does not hold up the watchdog"
+else
+    fail "a log show that never answers is named and does not hold up the watchdog" "took ${ELAPSED} s, output: $(grep -v '^ ' "$TMP/stdout" | tail -8)"
+fi
+# shellcheck disable=SC2046
+end_sleepers "$sleeper" "$bystander" $(cat "$TMP/probes")
 
 # sample is silent as well, for each of the three or more processes below
-# the run, so the limits of the single calls add up to more than the 8 s all
+# the run, so the limits of the single calls add up to more than the 12 s all
 # of them get.
 hanging no-lsof lsof sample
 stand_in orphan
-PROBE=3 PROBES=8 RUN_PATH="$TMP/no-lsof:$PATH" run; status=$?
+PROBE=5 PROBES=12 RUN_PATH="$TMP/no-lsof:$PATH" run; status=$?
 sleeper=$(cat "$TMP/sleeper" 2> /dev/null)
 bystander=$(cat "$TMP/bystander" 2> /dev/null)
-if [ "$status" -eq 1 ] && [ "$ELAPSED" -lt 45 ] && grep -q "^::error::.*lsof -n -P -p [0-9,]* timed out after [1-3] s" "$TMP/stdout" \
+if [ "$status" -eq 1 ] && [ "$ELAPSED" -lt 45 ] && grep -q "^::error::.*lsof -n -P -p [0-9,]* timed out after [1-5] s" "$TMP/stdout" \
     && grep -q "^Other processes holding their pipes: unknown" "$TMP/stdout"; then
     pass "an lsof that never answers is named and does not hold up the watchdog"
 else
@@ -350,7 +377,7 @@ if sleeping "$sleeper" && sleeping "$bystander"; then
 else
     fail "no process outside the run is killed when lsof never answered" "sleeper $sleeper, bystander $bystander"
 fi
-if grep -q "^::error::.*sample [0-9]* 5 .* timed out after [1-3] s" "$TMP/stdout" \
+if grep -q "^::error::.*sample [0-9]* 5 .* timed out after [1-5] s" "$TMP/stdout" \
     && grep -q "^::error::.*sample [0-9]* 5 .* was not run" "$TMP/stdout" \
     && grep -q "memorystatus: killing_specific_process pid 4242" "$TMP/stdout"; then
     pass "all probes together end at their common limit, and the kernel's log is still printed"
