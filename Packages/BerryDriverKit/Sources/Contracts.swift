@@ -121,8 +121,10 @@ public enum ServerTransactionState: Sendable, Equatable {
 /// failed script left open. Found with `as? any TransactionStateReporting`,
 /// like `StatementBoundingConnection`.
 public protocol TransactionStateReporting: DriverConnection {
-    /// The state after the last statement this connection finished. Asking
-    /// must not wait for a statement that is still running.
+    /// The state after the last statement this connection finished. A
+    /// connection that keeps the state itself, as libSQL's does, answers at
+    /// once. One that has to ask its server, as SQL Server's does, waits
+    /// behind the statements already running or queued on it.
     func serverTransactionState() async -> ServerTransactionState
 }
 
