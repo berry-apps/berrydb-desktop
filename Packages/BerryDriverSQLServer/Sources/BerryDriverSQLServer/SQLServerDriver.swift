@@ -194,9 +194,12 @@ public struct SQLServerDialect: SQLDialect {
     /// seconds since 1970 overflow in 2038, and `DATEDIFF_BIG` needs SQL
     /// Server 2016
     /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/datediff-big-transact-sql).
+    /// The alias `user` is delimited: `USER` is a reserved keyword, which
+    /// Transact-SQL takes as an identifier only between delimiters
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/reserved-keywords-transact-sql).
     public func processListSQL() -> String? {
         """
-        SELECT r.session_id AS pid, s.login_name AS user, DB_NAME(r.database_id) AS db,
+        SELECT r.session_id AS pid, s.login_name AS [user], DB_NAME(r.database_id) AS db,
                r.status AS state, t.text AS query,
                DATEDIFF(SECOND, r.start_time, GETDATE()) AS seconds,
                s.program_name AS application, s.host_name AS client,

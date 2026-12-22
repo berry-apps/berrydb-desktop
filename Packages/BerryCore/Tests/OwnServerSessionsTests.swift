@@ -1,6 +1,7 @@
 import BerryDriverKit
 import BerryDriverMySQL
 import BerryDriverPostgres
+import BerryDriverSQLServer
 import Foundation
 import Testing
 
@@ -212,6 +213,14 @@ struct OwnServerSessionsTests {
         #expect(postgres.contains("host(client_addr) AS client"))
         for column in ["statement_start", "client"] {
             #expect(mysql.contains("AS \(column)"), "\(column)")
+        }
+        let sqlServer = try #require(SQLServerDialect().processListSQL())
+        #expect(sqlServer.contains("r.session_id <> @@SPID"))
+        // `USER` is a reserved keyword of Transact-SQL, so the alias the
+        // reader looks up as "user" is written between delimiters.
+        #expect(sqlServer.contains("AS [user],"))
+        for column in ["session_start", "statement_start", "application", "client"] {
+            #expect(sqlServer.contains("AS \(column)"), "\(column)")
         }
     }
 }
