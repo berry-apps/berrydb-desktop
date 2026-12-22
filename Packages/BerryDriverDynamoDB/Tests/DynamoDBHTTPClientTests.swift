@@ -274,10 +274,34 @@ struct DynamoDBHTTPClientTests {
         #expect((second.items.first?["Artist"] as? [String: Any])?["S"] as? String == "Band2")
         let sent = bodies.wrappedValue
         #expect(sent.count == 2)
-        #expect(NSDictionary(dictionary: sent[0]).isEqual(to: ["TableName": "Music", "Limit": 1000]))
-        #expect(NSDictionary(dictionary: sent[1]).isEqual(to: [
-            "TableName": "Music", "Limit": 1000, "ExclusiveStartKey": ["Artist": ["S": "Band1"]],
+        #expect(NSDictionary(dictionary: sent[0]).isEqual(to: [
+            "TableName": "Music", "Limit": 1000, "ReturnConsumedCapacity": "TOTAL",
         ]))
+        #expect(NSDictionary(dictionary: sent[1]).isEqual(to: [
+            "TableName": "Music", "Limit": 1000, "ReturnConsumedCapacity": "TOTAL",
+            "ExclusiveStartKey": ["Artist": ["S": "Band1"]],
+        ]))
+    }
+
+    /// The service reports the units a request consumed only when asked:
+    /// https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_ExecuteStatement.html
+    @Test func requestsTotalConsumedCapacity() async throws {
+        let host = "dynamo-\(UUID().uuidString)".lowercased()
+        let requested = Box<[String]>([])
+        let units = Box<Any>(12.5)
+        let client = try makeClient(host: host) { request, body in
+            requested.mutate { $0.append(dynamoStubBody(body)["ReturnConsumedCapacity"] as? String ?? "") }
+            return (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON([
+                "Items": [], "ConsumedCapacity": ["TableName": "T", "CapacityUnits": units.wrappedValue],
+            ]))
+        }
+        let statement = try await client.executeStatement("SELECT * FROM \"T\"", nextToken: nil, limit: 10)
+        // A whole number arrives in the JSON without a fraction.
+        units.mutate { $0 = 3 }
+        let scan = try await client.scan(table: "T", limit: 10, after: nil)
+        #expect(requested.wrappedValue == ["TOTAL", "TOTAL"])
+        #expect(statement.consumedCapacity == 12.5)
+        #expect(scan.consumedCapacity == 3)
     }
 
     @Test func nativeWriteSendsTheOperationTargetAndBody() async throws {

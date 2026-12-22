@@ -264,7 +264,7 @@ public struct ImportSQLSheet: View {
 
         let byteCount = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
         guard let authorization = await QueryService.authorizeScript(
-            named: fileURL.lastPathComponent, byteCount: byteCount, on: session, presenter: presenter
+            named: fileURL.lastPathComponent, byteCount: byteCount, file: fileURL, on: session, presenter: presenter
         ) else {
             result.errorMessage = DriverError.cancelled.localizedDescription
             return result
@@ -330,29 +330,28 @@ public struct ImportSQLSheet: View {
     }
 
     /// Runs `client`, a command-line client or `pg_restore` that reads the
-    /// file at `fileURL` itself, once the file is approved as a script. The
-    /// tool sends its statements without `QueryService`, so this approval
-    /// is the only one they get. On production the database name is typed
-    /// first, as for a direct import. Off production nothing is asked, and
-    /// nothing checks the statements the tool sends. Throws
-    /// `DriverError.cancelled` without calling `client` when refused.
-    /// `client` runs off the main actor, so its result must be `Sendable`
-    /// to come back to it.
-    @MainActor
-    static func runApprovedClient<T: Sendable>(
-        reading fileURL: URL,
+    /// file of its plan itself, once the gate for client tools approves the
+    /// run. The tool sends its statements without `QueryService`, so this
+    /// approval is the only one they get. On production the database name
+    /// is typed first, in a dialog that names the tool, its flags and what
+    /// reading ahead found in the file. Throws `DriverError.cancelled`
+    /// without starting the tool when refused. `invocation` builds the
+    /// arguments and environment for the session, given which client a
+    /// `mysql` binary is; it is called only for an approved run, since it
+    /// can export the keychain's roots to a file. `launcher` starts the
+    /// tool; nil is the app's own.
+    nonisolated static func runApprovedClient(
+        _ client: ExternalToolPlan,
         on session: Session,
         presenter: (any WritePrompter)? = QueryService.writePrompter,
-        _ client: () async throws -> T
-    ) async throws -> T {
-        let byteCount = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
-        guard let authorization = await QueryService.authorizeScript(
-            named: fileURL.lastPathComponent, byteCount: byteCount, on: session, presenter: presenter
-        ) else {
-            throw DriverError.cancelled
-        }
-        defer { authorization.finish() }
-        return try await client()
+        launcher: (any ExternalToolLauncher)? = nil,
+        invocation: @Sendable (MySQLClientFlavor?) throws -> CLIInvocation
+    ) async throws -> ExternalToolOutput {
+        let approved = try await ExternalToolGate.approve(client, on: session, presenter: presenter, launcher: launcher)
+        defer { approved.finish() }
+        let built = try invocation(try await approved.mysqlClient())
+        defer { built.removeTemporaryFiles() }
+        return try await approved.launch(built)
     }
 
     /// The client run that imports `fileURL` into `session`, and the
@@ -377,75 +376,47 @@ public struct ImportSQLSheet: View {
         return (invocation, scriptOptions)
     }
 
-    private func runCLIImport(fileURL: URL, executable: CLIExecutable, exeURL: URL, options: ImportSQLOptions) async throws {
-        let session = session
-        try await Task.detached {
-            // Off the main actor: exporting the keychain's roots reads every
-            // trusted certificate, and identifying the mysql client runs it.
-            let mysqlClient = executable == .mysql ? try MySQLClientFlavor.detect(executable: exeURL) : nil
-            let (invocation, scriptOptions) = try Self.cliImport(
+    /// Imports the script at `fileURL` into `session` with the command-line
+    /// client at `exeURL`, and throws what the client reported when the
+    /// script failed. `options` are the sheet's as resolved for the
+    /// session, so the flags the approval shows are the ones the client
+    /// gets.
+    nonisolated static func runCLIImport(
+        fileURL: URL,
+        into session: Session,
+        executable: CLIExecutable,
+        exeURL: URL,
+        options: ImportSQLOptions,
+        presenter: (any WritePrompter)? = QueryService.writePrompter,
+        launcher: (any ExternalToolLauncher)? = nil
+    ) async throws {
+        let scriptOptions = options.cliScriptOptions
+        let plan = ExternalToolPlan(
+            executable: executable, executableURL: exeURL, fileURL: fileURL, scriptOptions: scriptOptions
+        )
+        let output = try await runApprovedClient(plan, on: session, presenter: presenter, launcher: launcher) { mysqlClient in
+            try cliImport(
                 of: fileURL,
                 into: session,
                 executable: executable,
                 mysqlClient: mysqlClient,
                 options: options,
                 inheritedEnvironment: ProcessInfo.processInfo.environment
+            ).invocation
+        }
+        if let failure = SQLCLIImporter.scriptFailure(
+            for: executable,
+            scriptOptions: scriptOptions,
+            terminationStatus: output.terminationStatus,
+            standardOutput: String(decoding: output.standardOutput, as: UTF8.self),
+            standardError: String(decoding: output.standardError, as: UTF8.self)
+        ) {
+            throw NSError(
+                domain: "SQLCLIImporter",
+                code: Int(output.terminationStatus),
+                userInfo: [NSLocalizedDescriptionKey: failure]
             )
-            defer { invocation.removeTemporaryFiles() }
-            let process = Process()
-            process.executableURL = exeURL
-            process.arguments = invocation.arguments
-            process.environment = invocation.environment
-
-            // Only a psql run that continues past errors prints the line
-            // scriptFailure reads, and its query results go to /dev/null.
-            // Every other run prints query results the import does not
-            // read, which can be as large as the script.
-            let readsOutput = executable == .psql && !scriptOptions.psqlStopsOnError
-            let outputPipe = Pipe()
-            process.standardOutput = readsOutput ? outputPipe : FileHandle.nullDevice
-
-            let errorPipe = Pipe()
-            process.standardError = errorPipe
-
-            var stdinFileHandle: FileHandle?
-            if executable == .mysql || executable == .sqlite3 {
-                let handle = try FileHandle(forReadingFrom: fileURL)
-                stdinFileHandle = handle
-                process.standardInput = handle
-            } else {
-                process.standardInput = FileHandle.nullDevice
-            }
-            defer { try? stdinFileHandle?.close() }
-
-            // Concurrently drain both pipes to prevent pipe buffer deadlock (>64KB output)
-            let errorReadTask = Task.detached {
-                errorPipe.fileHandleForReading.readDataToEndOfFile()
-            }
-            let outputReadTask = Task.detached {
-                readsOutput ? outputPipe.fileHandleForReading.readDataToEndOfFile() : Data()
-            }
-
-            try process.run()
-            process.waitUntilExit()
-
-            let errorData = await errorReadTask.value
-            let outputData = await outputReadTask.value
-
-            if let failure = SQLCLIImporter.scriptFailure(
-                for: executable,
-                scriptOptions: scriptOptions,
-                terminationStatus: process.terminationStatus,
-                standardOutput: String(decoding: outputData, as: UTF8.self),
-                standardError: String(decoding: errorData, as: UTF8.self)
-            ) {
-                throw NSError(
-                    domain: "SQLCLIImporter",
-                    code: Int(process.terminationStatus),
-                    userInfo: [NSLocalizedDescriptionKey: failure]
-                )
-            }
-        }.value
+        }
     }
 
     private func startImport() {
@@ -473,9 +444,9 @@ public struct ImportSQLSheet: View {
                     progressMessage = String(format: L("Importing via %@…"), cliExe.binaryName)
                 }
                 do {
-                    try await Self.runApprovedClient(reading: fileURL, on: session) {
-                        try await runCLIImport(fileURL: fileURL, executable: cliExe, exeURL: exeURL, options: importOptions)
-                    }
+                    try await Self.runCLIImport(
+                        fileURL: fileURL, into: session, executable: cliExe, exeURL: exeURL, options: importOptions
+                    )
                     await MainActor.run {
                         executedCount = 1
                         progressMessage = nil

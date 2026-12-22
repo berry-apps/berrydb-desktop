@@ -93,7 +93,10 @@ public final class TableTabState: @preconcurrency Identifiable {
                     ColumnMeta(name: $0.name, declaredType: $0.declaredType)
                 })
             }
-            if self.canInsert, self.buffer.rowCount == 0, self.insertedRows.isEmpty {
+            // A read that found nothing before it stopped says nothing about
+            // the table being empty, and the blank row would hold back
+            // loading more.
+            if self.canInsert, self.buffer.rowCount == 0, self.insertedRows.isEmpty, self.buffer.stats?.resume == nil {
                 self.addInsertRow()
             }
         }
@@ -107,6 +110,20 @@ public final class TableTabState: @preconcurrency Identifiable {
             whereClause: filterClause.isEmpty ? nil : filterClause,
             orderBy: sortColumn.map { ($0, sortAscending) }
         ))
+    }
+
+    /// True when the read stopped at its row limit and nothing is staged.
+    /// New rows sit below the loaded ones and are addressed by row number,
+    /// so rows arriving in between would shift them under an open edit.
+    public var canLoadMore: Bool {
+        buffer.canLoadMore && pendingCount == 0 && insertedRows.isEmpty
+    }
+
+    /// Adds the next rows below the loaded ones, for the filter and sort
+    /// that produced those.
+    public func loadMore(session: Session) {
+        guard canLoadMore else { return }
+        buffer.loadMore(on: session)
     }
 
  /// Column-header sort. Ignored while edits are pending — a reload
@@ -183,7 +200,7 @@ public final class TableTabState: @preconcurrency Identifiable {
  /// Appends a staged new row — all NULL until edited, so column
  /// DEFAULTs apply for anything the user leaves untouched.
     public func addInsertRow() {
-        guard canInsert, !buffer.columns.isEmpty else { return }
+        guard canInsert, !buffer.columns.isEmpty, !buffer.isAppending else { return }
         insertedRows.append(Array(repeating: .null, count: buffer.columns.count))
     }
 
@@ -200,7 +217,7 @@ public final class TableTabState: @preconcurrency Identifiable {
     /// `CSVFormulaProtection` (`GridCopy.pasteText`): each field loses the
     /// apostrophe the protection added, so a copied value pastes as stored.
     public func pasteRows(_ text: String, removingFormulaProtection: Bool = false) {
-        guard !buffer.columns.isEmpty else { return }
+        guard !buffer.columns.isEmpty, !buffer.isAppending else { return }
         insertedRows.append(contentsOf: Self.pastedRows(
             text, columnCount: buffer.columns.count, removingFormulaProtection: removingFormulaProtection
         ))

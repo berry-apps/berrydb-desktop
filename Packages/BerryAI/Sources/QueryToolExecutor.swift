@@ -1614,6 +1614,9 @@ public final class QueryToolExecutor: AIToolExecutor {
                 }
             case let .complete(stats):
                 rowsAffected = stats.rowsAffected
+                // The read can stop before its end with few rows or none,
+                // which is not the same as nothing else matching.
+                if stats.resume != nil { truncated = true }
             }
         }
         try Task.checkCancellation()

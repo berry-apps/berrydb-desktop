@@ -1,0 +1,32 @@
+;
+; Archive created at 2026-12-22 06:14:38 UTC
+;     dbname: shop
+;     TOC Entries: 21
+;     Compression: gzip
+;     Dump Version: 1.15-0
+;     Format: CUSTOM
+;     Integer: 4 bytes
+;     Offset: 8 bytes
+;     Dumped from database version: 16.16
+;     Dumped by pg_dump version: 16.16
+;
+;
+; Selected TOC Entries:
+;
+221; 1255 16419 FUNCTION public order_count(integer) postgres
+220; 1255 16418 FUNCTION public purge_audit() postgres
+218; 1259 16405 TABLE public audit_log postgres
+217; 1259 16404 SEQUENCE public audit_log_id_seq postgres
+215; 1259 16385 TABLE public customers postgres
+216; 1259 16392 TABLE public orders postgres
+219; 1259 16414 VIEW public order_names postgres
+3471; 0 16405 TABLE DATA public audit_log postgres
+3468; 0 16385 TABLE DATA public customers postgres
+3469; 0 16392 TABLE DATA public orders postgres
+3478; 0 0 SEQUENCE SET public audit_log_id_seq postgres
+3322; 2606 16411 CONSTRAINT public audit_log audit_log_pkey postgres
+3317; 2606 16391 CONSTRAINT public customers customers_pkey postgres
+3320; 2606 16398 CONSTRAINT public orders orders_pkey postgres
+3315; 1259 16413 INDEX public customers_name_idx postgres
+3318; 1259 16412 INDEX public orders_customer_idx postgres
+3323; 2606 16399 FK CONSTRAINT public orders orders_customer_id_fkey postgres

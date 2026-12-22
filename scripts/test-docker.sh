@@ -106,6 +106,7 @@ Elasticsearch family smoke
 Harvest on Postgres
 KnownHosts over a real SSH connection
 libSQL driver conformance
+Load more rows from DynamoDB
 MCP live reads on MySQL and MariaDB
 MCP live reads on PostgreSQL
 MCP partition queries on dynamodb-local
