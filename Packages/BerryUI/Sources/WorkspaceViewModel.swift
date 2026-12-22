@@ -2539,6 +2539,26 @@ public final class WorkspaceViewModel {
     public func loadUsers(into buffer: ResultBuffer) {
         guard let session, let sql = session.dialect.listUsersSQL() else { return }
         buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil))
+        refreshUserDesignDialect(session)
+    }
+
+    /// The session's dialect fitted to how the session reads a quoted
+    /// string, from `UserDesign.dialect(for:)`, so the user designer
+    /// previews the statements `applyUserDesign` runs. Read when the Users
+    /// tab loads and after each create; nil until then.
+    private var userDesignDialect: (sessionID: UUID, dialect: any SQLDialect)?
+
+    private func refreshUserDesignDialect(_ session: Session) {
+        Task { [weak self] in
+            let dialect = await UserDesign.dialect(for: session)
+            guard let self, self.session?.id == session.id else { return }
+            self.userDesignDialect = (session.id, dialect)
+        }
+    }
+
+    private func userDesignDialect(for session: Session) -> any SQLDialect {
+        if let cached = userDesignDialect, cached.sessionID == session.id { return cached.dialect }
+        return session.dialect
     }
 
  /// Drops a user/role. Returns an error message on failure, nil on
@@ -2558,18 +2578,19 @@ public final class WorkspaceViewModel {
 
     public func userDesignPreview(_ design: UserDesign) -> [String] {
         guard let session else { return [] }
-        return design.statements(dialect: session.dialect)
+        return design.statements(dialect: userDesignDialect(for: session))
     }
 
     public func userDesignRejection(_ design: UserDesign) -> String? {
         guard let session else { return nil }
-        return design.rejection(dialect: session.dialect)
+        return design.rejection(dialect: userDesignDialect(for: session))
     }
 
     public func applyUserDesign(_ design: UserDesign) async -> String? {
         guard let session else { return L("No connection") }
+        defer { refreshUserDesignDialect(session) }
         do {
-            try await design.apply(on: session)
+            try await design.apply(on: session, previewed: userDesignPreview(design))
             return nil
         } catch {
             return error.localizedDescription

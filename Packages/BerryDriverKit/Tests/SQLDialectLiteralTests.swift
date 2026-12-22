@@ -58,6 +58,54 @@ struct SQLDialectLiteralTests {
         #expect(Array(dialect.literal(.text(value.text)).utf8) == Array(value.expected.utf8))
     }
 
+    /// A timestamp keeps its microseconds: the six-digit fraction a
+    /// PostgreSQL `timestamp(6)` or a MySQL `DATETIME(6)` holds, so a cell
+    /// written back or a key compared in a `WHERE` clause keeps its value.
+    @Test func timestampLiteralKeepsNonZeroMicroseconds() {
+        let date = Date(timeIntervalSince1970: 1_700_000_000.123456)
+        #expect(dialect.literal(.timestamp(date, hasTimezone: false)) == "'2023-11-14 22:13:20.123456'")
+        #expect(dialect.timestampLiteral(date, hasTimezone: false) == "'2023-11-14 22:13:20.123456'")
+        // The default writes no offset; only PostgreSQL adds one.
+        #expect(dialect.literal(.timestamp(date, hasTimezone: true)) == "'2023-11-14 22:13:20.123456'")
+    }
+
+    /// The fraction is rounded once, from the whole instant, so a fraction
+    /// that rounds up carries into the second instead of printing seven
+    /// digits, and an instant before 1970 keeps a fraction counted forward
+    /// from its whole second.
+    @Test(arguments: [
+        (1_700_000_000.9999996, "'2023-11-14 22:13:21.000000'"),
+        (1_700_000_000.0000004, "'2023-11-14 22:13:20.000000'"),
+        (1_700_000_000.000001, "'2023-11-14 22:13:20.000001'"),
+        (-0.25, "'1969-12-31 23:59:59.750000'"),
+        (-86_400.000001, "'1969-12-30 23:59:59.999999'"),
+        (0, "'1970-01-01 00:00:00.000000'"),
+    ])
+    func timestampFractionIsRoundedFromTheWholeInstant(_ value: (seconds: Double, expected: String)) {
+        let date = Date(timeIntervalSince1970: value.seconds)
+        #expect(dialect.literal(.timestamp(date, hasTimezone: false)) == value.expected)
+    }
+
+    @Test func dateLiteralIsISODate() {
+        #expect(dialect.literal(.date(DateComponents(year: 2024, month: 2, day: 29))) == "'2024-02-29'")
+        #expect(dialect.dateLiteral(DateComponents(year: 7, month: 1, day: 2)) == "'0007-01-02'")
+    }
+
+    /// Each literal is a protocol requirement, so a dialect's own spelling
+    /// is reached through `any SQLDialect`, the type ChangeSet, CSV import,
+    /// the SQL export and the clipboard hold. A method only declared in an
+    /// extension of the protocol would be dispatched statically to the
+    /// extension's body.
+    @Test func literalsDispatchThroughTheProtocol() {
+        let dialect: any SQLDialect = SpelledDialect()
+        #expect(dialect.literal(.int(1)) == "spelled")
+        #expect(StampedDialect().literal(.timestamp(Date(timeIntervalSince1970: 0), hasTimezone: true)) == "stamp(true)")
+        let stamped: any SQLDialect = StampedDialect()
+        #expect(stamped.literal(.timestamp(Date(timeIntervalSince1970: 0), hasTimezone: false)) == "stamp(false)")
+        #expect(stamped.literal(.date(DateComponents(year: 2024, month: 1, day: 2))) == "day(2024-1-2)")
+        #expect(stamped.plainQuotedString("x") == "plain(x)")
+    }
+
     /// The same holds for a double quote inside a SQLite or libSQL
     /// identifier.
     @Test func sqliteIdentifierQuoteBeforeACombiningMarkIsDoubled() {
@@ -74,5 +122,27 @@ struct SQLDialectLiteralTests {
         #expect(Array(SQLQuoting.quoted("a]\u{0301}[b", open: "[", close: "]").utf8) == Array("[a]]\u{0301}[b]".utf8))
         #expect(SQLQuoting.quoted("", open: "'", close: "'") == "''")
         #expect(SQLQuoting.quoted("O'Brien", open: "'", close: "'") == "'O''Brien'")
+    }
+}
+
+/// Overrides `literal(_:)` itself.
+private struct SpelledDialect: SQLDialect {
+    func quoteIdentifier(_ identifier: String) -> String { identifier }
+    func limitClause(_ limit: Int) -> String { "" }
+    func stringLiteral(_ s: String) -> String { "'\(s)'" }
+    func plainQuotedString(_ s: String) -> String { "'\(s)'" }
+    func literal(_ value: BerryValue) -> String { "spelled" }
+}
+
+/// Keeps the default `literal(_:)` and overrides the typed literals it
+/// calls.
+private struct StampedDialect: SQLDialect {
+    func quoteIdentifier(_ identifier: String) -> String { identifier }
+    func limitClause(_ limit: Int) -> String { "" }
+    func stringLiteral(_ s: String) -> String { "'\(s)'" }
+    func plainQuotedString(_ s: String) -> String { "plain(\(s))" }
+    func timestampLiteral(_ date: Date, hasTimezone: Bool) -> String { "stamp(\(hasTimezone))" }
+    func dateLiteral(_ components: DateComponents) -> String {
+        "day(\(components.year ?? 0)-\(components.month ?? 0)-\(components.day ?? 0))"
     }
 }
