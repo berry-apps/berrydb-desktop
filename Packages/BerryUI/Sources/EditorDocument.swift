@@ -7,12 +7,27 @@ import Observation
 /// statement).
 @MainActor
 public struct EditorResult: Identifiable {
+    /// Where the rows of a result came from.
+    public enum Origin: Sendable {
+        /// A statement run in this tab on the session's connection.
+        case run
+        /// Rows stored with an artifact and shown again. Nothing ran, so the
+        /// result has no measured time and its statement was never approved
+        /// for this connection.
+        case snapshot
+    }
+
     public let id = UUID()
     public let sql: String
     public let buffer: ResultBuffer
+    public let origin: Origin
     /// In-place editing over this result when it maps to a single table
  /// (D4a); stays read-only otherwise.
     let editing = ResultEditState()
+
+    /// Whether Save for Replay is offered for this result: only a statement
+    /// that ran here and finished has a measured time to keep.
+    var offersSaveForReplay: Bool { origin == .run && buffer.stats != nil }
 
     /// Short label for the result tab.
     public var label: String {
@@ -146,7 +161,7 @@ public final class EditorDocument: Identifiable {
 
             for statement in statements {
                 let buffer = ResultBuffer()
-                let result = EditorResult(sql: statement, buffer: buffer)
+                let result = EditorResult(sql: statement, buffer: buffer, origin: .run)
                 self.results.append(result)
                 if self.selectedResultID == nil {
                     self.selectedResultID = result.id
@@ -189,7 +204,7 @@ public final class EditorDocument: Identifiable {
                 continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
                 continuation.finish()
             })
-            return EditorResult(sql: snapshot.sql, buffer: buffer)
+            return EditorResult(sql: snapshot.sql, buffer: buffer, origin: .snapshot)
         }
         results = newResults
         selectedResultID = newResults.last?.id

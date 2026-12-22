@@ -172,6 +172,11 @@
 "was" = "was";
 "faster" = "faster";
 "slower" = "slower";
+"Not saved: %@" = "Not saved: %@";
+"Not saved: this license does not include Intelligence." = "Not saved: this license does not include Intelligence.";
+"Not saved: Replay needs a saved connection." = "Not saved: Replay needs a saved connection.";
+"Not saved: BerryDB could not open its data store." = "Not saved: BerryDB could not open its data store.";
+"Not saved: this result was not run in this tab." = "Not saved: this result was not run in this tab.";
 "Format:" = "Format:";
 "Encoding:" = "Encoding:";
 "Include header row" = "Include header row";

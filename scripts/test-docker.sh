@@ -137,7 +137,7 @@ Postgres database switch
 Postgres driver conformance
 Postgres family smoke
 Postgres read-only connection
-Postgres Save for Replay reproduction
+Postgres Save for Replay
 Postgres temporal literals in a non-UTC session
 Qdrant driver conformance
 Qdrant family smoke

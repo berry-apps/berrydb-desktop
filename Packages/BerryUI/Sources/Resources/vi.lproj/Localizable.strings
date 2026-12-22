@@ -172,6 +172,11 @@
 "was" = "trước là";
 "faster" = "nhanh hơn";
 "slower" = "chậm hơn";
+"Not saved: %@" = "Chưa lưu: %@";
+"Not saved: this license does not include Intelligence." = "Chưa lưu: giấy phép này không gồm Intelligence.";
+"Not saved: Replay needs a saved connection." = "Chưa lưu: cần một kết nối đã lưu để so sánh các lần chạy.";
+"Not saved: BerryDB could not open its data store." = "Chưa lưu: BerryDB không thể mở kho dữ liệu cục bộ.";
+"Not saved: this result was not run in this tab." = "Chưa lưu: kết quả này không được chạy trong tab này.";
 "Format:" = "Định dạng:";
 "Encoding:" = "Bảng mã:";
 "Include header row" = "Kèm dòng tiêu đề";

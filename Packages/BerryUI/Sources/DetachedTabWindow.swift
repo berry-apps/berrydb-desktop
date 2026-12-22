@@ -54,7 +54,9 @@ public struct DetachedTabWindow: View {
                 onPersist: { viewModel.persistEditor(document) },
                 availableProfiles: viewModel.profiles,
                 onAttachProfile: { profile in Task { await viewModel.connect(profile: profile) } },
-                onSaveQueryReplay: { sql, durationMS in await viewModel.saveQueryReplay(sql: sql, durationMS: durationMS) }
+                onSaveQueryReplay: { sql, durationMS, origin in
+                    await viewModel.saveQueryReplay(sql: sql, durationMS: durationMS, origin: origin)
+                }
             )
         case .table(let state):
             TableTabView(

@@ -2140,55 +2140,51 @@ public final class WorkspaceViewModel {
         }.value
     }
 
-    /// Saves the just-completed run of `sql` as a Query Replay snapshot.
-    /// User-initiated only ("Save for Replay"), distinct from the automatic
-    /// `query_history` log. Reuses the duration already measured by the run
-    /// that just finished, but also captures a fresh EXPLAIN ANALYZE plan:
-    /// unlike `PlanHarvester`'s probe (plain EXPLAIN, never executes),
-    /// EXPLAIN ANALYZE genuinely runs `sql` again, so it goes through the
-    /// normal `QueryService`/DangerGuard path like any other statement —
-    /// a mutating query re-prompts for confirmation exactly as it would if
-    /// the user ran it by hand a second time. Returns how it compares to the
-    /// previous saved snapshot of the same query, if any — nil on the first
-    /// save, or when the feature is unavailable (license tier gate / no active
-    /// profile).
-    @discardableResult
-    public func saveQueryReplay(sql: String, durationMS: Double) async -> QueryReplayComparator.Comparison? {
-        guard intelligenceEntitled, let profileID = activeProfileID, let store else { return nil }
-        let hash = QueryReplayRecord.hash(of: sql)
-        let previous = (try? store.queryReplaySnapshots(profileID: profileID, queryHash: hash))?.first
-        let planJSON = await Self.explainAnalyzePlanJSON(sql: sql, session: session)
-        let snapshot = QueryReplaySnapshotRecord(
-            profileID: profileID, queryHash: hash, sql: sql, ts: Date(), durationMS: durationMS, planJSON: planJSON
+    /// Saves the finished run of `sql` as a Query Replay snapshot, on the
+    /// user's request ("Save for Replay"); the automatic `query_history` log
+    /// is separate. The snapshot holds the time that run measured. Nothing
+    /// is sent to the database: a plan with measured timings comes from
+    /// running the statement, and PostgreSQL's `EXPLAIN ANALYZE` carries out
+    /// an `INSERT`, `UPDATE` or `DELETE` it is given
+    /// (https://www.postgresql.org/docs/current/sql-explain.html), so
+    /// capturing one here wrote a saved write statement's rows a second
+    /// time. The snapshot is therefore stored without a plan.
+    public func saveQueryReplay(
+        sql: String, durationMS: Double, origin: EditorResult.Origin
+    ) async -> ReplaySaveOutcome {
+        Self.saveQueryReplay(
+            sql: sql, durationMS: durationMS, origin: origin,
+            entitled: intelligenceEntitled, profileID: activeProfileID, store: store
         )
-        try? store.saveQueryReplaySnapshot(snapshot)
-        return previous.map { QueryReplayComparator.compare(earlier: $0, later: snapshot) }
     }
 
-    /// Runs `EXPLAIN ANALYZE sql` through the real SQL path and parses it into
- /// a plan tree. Nil on anything short of a recognized plan — no
-    /// session, a dialect without EXPLAIN (`Capabilities.explain == false`),
-    /// a declined/failed run, or an unrecognized result shape — since a
-    /// replay snapshot without a plan is still useful (matches pre-existing
-    /// behavior before this field existed).
-    static func explainAnalyzePlanJSON(sql: String, session: Session?) async -> String? {
-        guard let session, session.capabilities.explain else { return nil }
-        let explainSQL = "\(session.dialect.explainPrefix(analyze: true)) \(sql)"
-        var columns: [ColumnMeta] = []
-        var rows: [[BerryValue]] = []
+    /// The save itself, given the workspace state it depends on. It takes no
+    /// session, so it has no connection to send a statement on.
+    static func saveQueryReplay(
+        sql: String, durationMS: Double, origin: EditorResult.Origin,
+        entitled: Bool, profileID: UUID?, store: BerryStore?
+    ) -> ReplaySaveOutcome {
+        guard origin == .run else { return .notSaved(.snapshotResult) }
+        guard entitled else { return .notSaved(.featureUnavailable) }
+        guard let profileID else { return .notSaved(.noProfile) }
+        guard let store else { return .notSaved(.noStore) }
+        let hash = QueryReplayRecord.hash(of: sql)
+        let snapshot = QueryReplaySnapshotRecord(
+            profileID: profileID, queryHash: hash, sql: sql, ts: Date(), durationMS: durationMS
+        )
         do {
-            for try await event in QueryService.execute(explainSQL, on: session, autoLimit: nil) {
-                switch event {
-                case let .columns(metas): columns = metas
-                case let .rows(batch): rows.append(contentsOf: batch)
-                case .complete: break
-                }
-            }
+            // Read before the insert, so the newest stored snapshot is the
+            // previous one. A failed read stops the save: reporting a save
+            // with nothing to compare would claim a first save.
+            let previous = try store.queryReplaySnapshots(profileID: profileID, queryHash: hash).first
+            try store.saveQueryReplaySnapshot(snapshot)
+            return .saved(
+                comparison: previous.map { QueryReplayComparator.compare(earlier: $0, later: snapshot) },
+                plan: .unavailable("plan capture arrives in a later update")
+            )
         } catch {
-            return nil
+            return .failed(message: error.localizedDescription)
         }
-        guard let plan = ExplainTreeParser.parse(columns: columns, rows: rows) else { return nil }
-        return PlanNode.jsonString(of: plan)
     }
 
     /// The active profile's current graph, or nil when nothing is harvested.
