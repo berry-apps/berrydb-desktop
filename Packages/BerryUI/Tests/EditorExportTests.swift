@@ -75,6 +75,28 @@ struct EditorExportTests {
         #expect(fixture.connection.statements == [sql])
     }
 
+    /// The classifier behind write prompts reads this statement as a read on
+    /// MySQL, where a backslash before `%` changes nothing. It is still not
+    /// proven: a backslash in a string is read differently from one engine
+    /// and one `sql_mode` to the next. A table tab's filter passes on the
+    /// classifier alone; an editor statement must not.
+    @Test func readOnlyTheClassifierAcceptsExportsLoadedRowsOnly() async throws {
+        let sql = #"SELECT * FROM people WHERE name LIKE '50\%'"#
+        let classified = DangerGuard.classify(sql, driver: .mysql)
+        #expect(!classified.isEmpty)
+        #expect(classified.allSatisfy { $0.effect == .read })
+        let fixture = RowExportFixture(driver: .mysql, replies: [Self.rows])
+        defer { fixture.removeFile() }
+        let document = try await run(sql, on: fixture, autoLimit: nil)
+
+        let source = document.results[0].exportSource(session: fixture.session)
+
+        #expect(source.query == nil)
+        #expect(source.loadedRowsOnlyReason != nil)
+        #expect(await fixture.export(source, everyRow: true) == .finished(rowCount: 3))
+        #expect(fixture.connection.statements == [sql])
+    }
+
     /// Fewer rows than the limit means the grid already has all of them, so
     /// running the statement again is offered but not picked.
     @Test func resultBelowTheLimitOffersTheLoadedRowsFirst() async throws {
