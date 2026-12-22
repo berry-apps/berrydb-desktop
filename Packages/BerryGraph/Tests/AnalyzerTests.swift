@@ -73,21 +73,23 @@ struct SchemaAnalyzerTests {
     /// every edge per `_id` column, O(tables × edges), where every sibling
     /// rule goes through `SchemaGraph`'s adjacency maps. The test compares
     /// the cost of a graph 16 times larger against a small one. The work
-    /// grows as n log n, from sorting the tables by name; in a debug build
-    /// the indexed version measured 17 to 19.5×, and the edge scan,
-    /// restored for comparison, 195 to 215×. The bound of 64 sits about
-    /// 3.3× from each.
+    /// grows as n log n, from sorting the tables by name. In debug builds on
+    /// an M1 Pro, with and without other load, the indexed version measured
+    /// 16 to 20× and the edge scan, restored for comparison, 194 to 208×.
+    /// Cheaper scans per `_id` column, over the edge kinds or the table
+    /// names, measured 125 to 175×. The bound of 64 is about 3× above the
+    /// indexed version and 2× below the cheapest of these scans.
     ///
     /// The cost is the CPU time of the test's own thread, not elapsed time.
     /// Elapsed time also counts the time the thread waits for a core: with
-    /// more runnable threads than cores, the 4,000-table run is
-    /// interrupted more often than the 250-table one, and the elapsed ratio
-    /// of the same code reached 84 to 93×. A fixed elapsed-time bound failed
-    /// for the same reason (8.6 s against a 2 s limit, where the test took
-    /// 0.12 s alone). The test function is synchronous, so each analysis
-    /// runs on the thread whose clock is read. The sizes alternate over
-    /// five rounds and the cheapest run of each counts, which absorbs the
-    /// remaining cache and memory-bandwidth noise from other processes.
+    /// other processes competing for the cores, the elapsed ratio of the
+    /// indexed version reached 65×, while its CPU time ratio stayed below
+    /// 20×. A fixed elapsed-time bound failed under parallel test load too
+    /// (8.6 s against a 2 s limit, where the test took 0.12 s alone). The
+    /// test function is synchronous, so each analysis runs on the thread
+    /// whose clock is read. The sizes alternate over five rounds and the
+    /// cheapest run of each counts, so a burst of cache or memory pressure
+    /// has to last through all five runs of one size to move the ratio.
     @Test func hiddenForeignKeysScalesLinearlyWithTheGraph() {
         let small = graph(ofTables: 250)
         let large = graph(ofTables: 4000)
@@ -101,7 +103,8 @@ struct SchemaAnalyzerTests {
     }
 
     /// A graph of `n` tables, each with one unconstrained `_id` column and
-    /// one unrelated reference, so the edge count grows with the table count.
+    /// one unrelated reference to a table of its own (2n tables in all), so
+    /// the edge count grows with the table count.
     private func graph(ofTables n: Int) -> SchemaGraph {
         var g = SchemaGraph()
         for i in 0..<n {
