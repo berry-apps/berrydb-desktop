@@ -141,7 +141,9 @@ final class ResultEditState {
     func isRowDeleted(_ row: Int) -> Bool { deletedRowIndexes.contains(row) }
 
     func addInsertRow() {
-        guard canInsert, let buffer, !buffer.columns.isEmpty else { return }
+        // Rows being loaded would land above a new one, see
+        // `TableTabState.canLoadMore`.
+        guard canInsert, let buffer, !buffer.columns.isEmpty, !buffer.isAppending else { return }
         insertedRows.append(Array(repeating: .null, count: buffer.columns.count))
     }
 
@@ -150,7 +152,7 @@ final class ResultEditState {
     /// having columns (not `canInsert`) since the view layer already gates
     /// whether the Paste menu item is offered at all (isEditable).
     func pasteRows(_ text: String, removingFormulaProtection: Bool = false) {
-        guard let buffer, !buffer.columns.isEmpty else { return }
+        guard let buffer, !buffer.columns.isEmpty, !buffer.isAppending else { return }
         insertedRows.append(contentsOf: TableTabState.pastedRows(
             text, columnCount: buffer.columns.count, removingFormulaProtection: removingFormulaProtection
         ))

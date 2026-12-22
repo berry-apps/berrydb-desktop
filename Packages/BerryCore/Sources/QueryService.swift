@@ -46,6 +46,10 @@ public enum QueryService {
     /// A statement that needs a prompt runs without one only when
     /// `authorization` covers it, compared on the text before auto-LIMIT;
     /// any other statement is classified and asked about on its own.
+    ///
+    /// Without a runner, `autoLimit` also bounds a SELECT on an engine whose
+    /// dialect has no LIMIT clause; `boundedRead` says how. An `autoLimit` of
+    /// nil reads every row.
     public static func execute(
         _ sql: String,
         on session: Session,
@@ -59,7 +63,7 @@ public enum QueryService {
             sql: effectiveSQL, approvalSQL: sql, session: session, recordHistory: recordHistory,
             authorization: authorization, tracksSessionState: runner == nil
         ) {
-            runner?(effectiveSQL) ?? session.connection.execute(effectiveSQL)
+            runner?(effectiveSQL) ?? boundedRead(effectiveSQL, on: session, limit: autoLimit)
         }
     }
 
@@ -122,7 +126,36 @@ public enum QueryService {
             from: table, whereClause: whereClause, orderBy: orderBy, limit: limit
         )
         return instrumented(sql: sql, approvalSQL: sql, session: session) {
-            session.connection.execute(sql)
+            boundedRead(sql, on: session, limit: limit)
+        }
+    }
+
+    /// Runs `sql`, whose text already carries `limit` when the dialect has a
+    /// LIMIT clause. DynamoDB's has none, so there the connection is asked to
+    /// stop reading instead; left to `execute`, a SELECT would read, and
+    /// bill, the whole table.
+    private static func boundedRead(
+        _ sql: String, on session: Session, limit: Int?
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        guard let limit, session.dialect.limitClause(limit).isEmpty,
+              let paged = session.connection as? any PagedReading
+        else { return session.connection.execute(sql) }
+        return paged.executePage(sql, rowBudget: limit, resume: nil)
+    }
+
+    /// Reads up to `limit` more rows of a statement that stopped at its row
+    /// limit. Not recorded in history: it continues a statement that already
+    /// has its entry there.
+    public static func loadMore(
+        _ cursor: PageCursor, on session: Session, limit: Int = defaultAutoLimit
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        instrumented(sql: cursor.sql, approvalSQL: cursor.sql, session: session, recordHistory: false) {
+            guard let paged = session.connection as? any PagedReading else {
+                return AsyncThrowingStream {
+                    $0.finish(throwing: DriverError.unsupported("This connection cannot continue a read"))
+                }
+            }
+            return paged.executePage(cursor.sql, rowBudget: limit, resume: cursor)
         }
     }
 

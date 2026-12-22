@@ -419,6 +419,7 @@ struct EditorTabView: View {
                         Image(systemName: "plus.rectangle.on.rectangle")
                     }
                     .buttonStyle(.iconAction).help(L("Add Row"))
+                    .disabled(result.buffer.isAppending)
                 }
                 if planTree(for: result) != nil {
                     Button { showPlanGrid.toggle() } label: {
@@ -564,7 +565,9 @@ struct EditorTabView: View {
                     canEdit: result.editing.canEdit,
                     onDiscard: { result.editing.discard() },
                     onApply: { applyResultEdits(result) },
-                    rowInspectorOpen: $isRowInspectorOpen
+                    rowInspectorOpen: $isRowInspectorOpen,
+                    onLoadMore: session.map { session in { result.loadMore(on: session) } },
+                    canLoadMore: result.canLoadMore
                 )
             }
         }
@@ -636,6 +639,9 @@ struct EditorTabView: View {
                 summaryRow(L("Rows"), "\(result.buffer.rowCount)")
                 if let stats = result.buffer.stats {
                     summaryRow(L("Duration"), BufferStatusBar.format(stats.duration))
+                    if let units = stats.consumedCapacity {
+                        summaryRow(L("Consumed capacity"), BufferStatusBar.format(readCapacity: units))
+                    }
                     if let affected = stats.rowsAffected {
                         summaryRow(L("Affected"), "\(Int(affected))")
                     }

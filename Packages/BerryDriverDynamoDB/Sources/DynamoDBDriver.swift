@@ -59,15 +59,11 @@ public struct PartiQLDialect: SQLDialect {
     /// No-op — verified empirically: `SELECT * FROM "T" LIMIT 10` fails on
     /// dynamodb-local with `ValidationException: Unsupported clause: LIMIT`.
     /// PartiQL SELECT's grammar has no LIMIT clause at all (pagination is via
-    /// `NextToken`/the request-level `Limit` field, not statement text) — so
- /// auto-LIMIT has no home in the SQL-text channel QueryService
-    /// uses. Deliberate deviation, not a bug: DynamoDB SELECTs always run
-    /// fully paginated (`DynamoDBConnection` follows every `NextToken`)
-    /// unless the user's own WHERE narrows the result — see
- /// for the full writeup
-    /// (including why a hidden client-side row cap was rejected: it would
-    /// silently truncate CSV export, which calls `execute` with
-    /// `autoLimit: nil` expecting every row).
+    /// `NextToken`/the request-level `Limit` field, not statement text), so
+    /// the statement cannot carry the editor's row limit. `QueryService`
+    /// passes the limit to `DynamoDBConnection.executePage` instead, which
+    /// stops requesting pages. `execute` has no limit of its own: an export
+    /// runs through it and must get every row.
     public func limitClause(_ limit: Int) -> String { "" }
 
     /// `'…'` with `'` doubled. DynamoDB's PartiQL escapes a quote with two
