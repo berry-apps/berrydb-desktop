@@ -226,15 +226,25 @@ struct DynamoDBConformanceTests {
         #expect(ddl.contains("SORT KEY"))
     }
 
- // MARK: Transaction-control no-op
+    // MARK: Transaction statements
 
-    @Test func beginCommitRollbackAreAcceptedAsNoOpsByARealConnection() async throws {
+    /// A write before a refused ROLLBACK stays, which is what the refusal
+    /// tells the user.
+    @Test func transactionStatementsAreRefusedAndUndoNothing() async throws {
+        let table = "berry_conf_\(UUID().uuidString.prefix(8))"
+        try await createTable(name: table, partitionKey: "Artist")
+        defer { Task { await deleteTable(name: table) } }
         let connection = try await makeConnection()
         defer { Task { await connection.close() } }
-        for sql in ["BEGIN", "COMMIT", "ROLLBACK"] {
-            let result = try await drain(connection.execute(sql))
-            #expect(result.stats != nil)
+
+        await #expect(throws: DriverError.self) { try await drain(connection.execute("BEGIN")) }
+        _ = try await drain(connection.execute("INSERT INTO \"\(table)\" (\"Artist\") VALUES ('Acme Band')"))
+        for sql in ["ROLLBACK", "COMMIT"] {
+            await #expect(throws: DriverError.self) { try await drain(connection.execute(sql)) }
         }
+
+        let rows = try await drain(connection.execute("SELECT * FROM \"\(table)\"")).rows
+        #expect(rows == [[.text("Acme Band")]])
     }
 
     // MARK: ping/close
