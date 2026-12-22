@@ -275,6 +275,10 @@ public struct ImportSQLSheet: View {
             opensTransaction: options.wrapInTransaction, continueOnError: !options.stopOnError,
             recordHistory: false, authorization: authorization
         )
+        // Whether the script ran to its end with everything still in the
+        // scope's transaction. A scope that throws after that has rolled the
+        // transaction back.
+        var endedInTransaction = false
         do {
             let outcome = try await TransactionScope.run(on: session, options: scope) { runner -> (Void, TransactionScope.End) in
                 do {
@@ -302,13 +306,25 @@ public struct ImportSQLSheet: View {
                     result.errorMessage = error.localizedDescription
                 }
                 report(result)
+                endedInTransaction = await runner.isAtomic
                 return ((), result.succeeded ? .commit : .rollback)
             }
             if options.wrapInTransaction, let message = result.errorMessage {
                 result.errorMessage = message + "\n" + wrappedFailureNote(isAtomic: outcome.isAtomic, kept: outcome.kept)
             }
         } catch {
-            result.errorMessage = writeFailureMessage(error)
+            var message = writeFailureMessage(error)
+            switch error {
+            case DriverError.connectionLost, DriverError.notConnected:
+                // The server may have saved the script before the connection
+                // went, so nothing is said about what stays.
+                break
+            default:
+                // A refused COMMIT is rolled back, while the counts of the
+                // sheet still show every statement as run.
+                if endedInTransaction { message += "\n" + wrappedFailureNote(isAtomic: true, kept: 0) }
+            }
+            result.errorMessage = message
         }
         return result
     }

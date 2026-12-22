@@ -131,6 +131,58 @@ struct ImportSQLSheetTests {
         #expect(result.errorMessage?.hasSuffix("\n" + note) == true)
     }
 
+    @Test("A wrapped import whose COMMIT is refused says that nothing was imported")
+    @MainActor
+    func wrappedImportReportsARefusedCommit() async throws {
+        let script = try ImportScriptFile("INSERT INTO t VALUES (1);\nINSERT INTO t VALUES (2);")
+        defer { script.remove() }
+        let (session, connection) = recordedSession(transactions: true, replies: [.fails("COMMIT")])
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let options = ImportSQLOptions(wrapInTransaction: true)
+        let result = await ImportSQLSheet.importDirectly(from: script.url, on: session, options: options, report: { _ in })
+
+        #expect(connection.statements.suffix(2) == ["COMMIT", "ROLLBACK"])
+        #expect(!result.succeeded)
+        // Both statements ran, so the count alone reads as if they were saved.
+        #expect(result.executed == 2)
+        let note = ImportSQLSheet.wrappedFailureNote(isAtomic: true, kept: 0)
+        #expect(result.errorMessage?.hasSuffix("\n" + note) == true)
+    }
+
+    /// Whether the server saved the script before the connection went is not
+    /// known, so the message must not say that it did not.
+    @Test("A wrapped import that loses the connection at COMMIT does not say what was saved")
+    @MainActor
+    func wrappedImportDoesNotGuessAfterALostCommit() async throws {
+        let script = try ImportScriptFile("INSERT INTO t VALUES (1);")
+        defer { script.remove() }
+        let (session, _) = recordedSession(
+            transactions: true, replies: [.fails("COMMIT", with: DriverError.connectionLost("closed"))]
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let options = ImportSQLOptions(wrapInTransaction: true)
+        let result = await ImportSQLSheet.importDirectly(from: script.url, on: session, options: options, report: { _ in })
+
+        #expect(result.errorMessage == DriverError.connectionLost("closed").localizedDescription)
+    }
+
+    @Test("A wrapped import whose BEGIN is refused reports that error alone")
+    @MainActor
+    func wrappedImportReportsARefusedBegin() async throws {
+        let script = try ImportScriptFile("INSERT INTO t VALUES (1);")
+        defer { script.remove() }
+        let refused = DriverError.queryFailed(message: "refused", code: nil)
+        let (session, connection) = recordedSession(transactions: true, replies: [.fails("BEGIN", with: refused)])
+
+        let options = ImportSQLOptions(wrapInTransaction: true)
+        let result = await ImportSQLSheet.importDirectly(from: script.url, on: session, options: options, report: { _ in })
+
+        #expect(connection.statements == ["BEGIN"])
+        #expect(result.errorMessage == refused.localizedDescription)
+    }
+
     @Test("A transaction statement in a wrapped script is refused with its line")
     @MainActor
     func wrappedImportRefusesTransactionControl() async throws {
