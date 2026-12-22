@@ -84,6 +84,17 @@ public enum QueryService {
         )
     }
 
+    /// One approval for creating an account with its grants. See
+    /// `WriteRequest.accountCreation`.
+    static func authorizeAccountCreation(
+        _ statements: [String], highPrivileges: [String], on session: Session, presenter: (any WritePrompter)?
+    ) async -> WriteAuthorization? {
+        await ProtectionGate.authorize(
+            .accountCreation(statements, highPrivileges: highPrivileges, target: WriteTarget(session: session)),
+            policy: policy(for: session), presenter: presenter
+        )
+    }
+
     /// `given` when the caller already holds one, otherwise one asked for
     /// now. Throws `DriverError.cancelled` when refused.
     public static func authorization(

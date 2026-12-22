@@ -197,17 +197,35 @@ struct SQLServerAppTransactionTests {
             #expect(try await loginCount(named: created, fixture) == 1)
 
             // The server role does not exist, so the design fails after its
-            // CREATE LOGIN ran.
+            // CREATE LOGIN ran. The dialect offers it as a choice, because a
+            // design with any other role is refused before a statement runs.
+            let server = SQLServerDialect()
+            let offering = TestSQLDialect(
+                transactions: server.transactions,
+                createUser: { server.createUserSQL(username: $0, password: $1, host: $2) },
+                grant: { server.grantSQL(privilege: $0, on: $1, to: $2, host: $3) },
+                grantOptions: [GrantOption("berry_no_such_role", scope: .serverRole)]
+            )
+            let session = fixture.session
+            let offeringSession = Session(
+                id: session.id, profileID: session.profileID, isProduction: session.isProduction, config: session.config,
+                connection: session.connection, capabilities: session.capabilities, dialect: offering,
+                driverDisplayName: session.driverDisplayName, tunnel: nil, recordHistory: false
+            )
             var failingError: (any Error)?
             do {
                 try await UserDesign(
-                    username: failing, password: password,
-                    grants: [UserGrantDesign(privilege: "berry_no_such_role", database: "master")]
-                ).apply(on: fixture.session)
+                    username: failing, password: password, grants: [UserGrantDesign(privilege: "berry_no_such_role")]
+                ).apply(on: offeringSession)
             } catch {
                 failingError = error
             }
-            #expect(failingError != nil)
+            #expect(failingError?.localizedDescription.contains("berry_no_such_role") == true, "\(String(describing: failingError))")
+            // The designer's own refusal names the role too, and leaves no
+            // login either because nothing ran.
+            if case .unsupported? = failingError as? DriverError {
+                Issue.record("the design was refused before the server saw it")
+            }
             try await requireNoOpenTransaction(fixture)
             #expect(try await loginCount(named: failing, fixture) == 0)
         } catch {

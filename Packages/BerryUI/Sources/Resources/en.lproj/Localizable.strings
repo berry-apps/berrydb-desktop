@@ -1216,6 +1216,16 @@
 "Diagram: %@" = "Diagram: %@";
 "Render Again" = "Render Again";
 
+/* Grants of a new database user */
+"Privilege" = "Privilege";
+"Server role" = "Server role";
+"Privileges on a database (optional)" = "Privileges on a database (optional)";
+"Server roles (optional)" = "Server roles (optional)";
+"Add grant" = "Add grant";
+"High privilege: %@. It reaches the whole server, not only one database." = "High privilege: %@. It reaches the whole server, not only one database.";
+"Grant %@ on a PRODUCTION connection? It reaches the whole server, not only one database." = "Grant %@ on a PRODUCTION connection? It reaches the whole server, not only one database.";
+"Grants %@ on a production server" = "Grants %@ on a production server";
+
 /* Drop from the sidebar */
 "Not dropped:" = "Not dropped:";
 "%@ and %lld more" = "%@ and %lld more";

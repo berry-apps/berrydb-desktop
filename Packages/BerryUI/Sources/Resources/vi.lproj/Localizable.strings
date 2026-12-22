@@ -1216,6 +1216,16 @@
 "Diagram: %@" = "Sơ đồ: %@";
 "Render Again" = "Vẽ lại";
 
+/* Grants of a new database user */
+"Privilege" = "Quyền";
+"Server role" = "Server role";
+"Privileges on a database (optional)" = "Quyền trên database (không bắt buộc)";
+"Server roles (optional)" = "Server role (không bắt buộc)";
+"Add grant" = "Thêm quyền";
+"High privilege: %@. It reaches the whole server, not only one database." = "Quyền cao: %@. Quyền này tác động cả server, không chỉ một database.";
+"Grant %@ on a PRODUCTION connection? It reaches the whole server, not only one database." = "Cấp %@ trên kết nối PRODUCTION? Quyền này tác động cả server, không chỉ một database.";
+"Grants %@ on a production server" = "Cấp %@ trên server production";
+
 /* Drop from the sidebar */
 "Not dropped:" = "Không xóa:";
 "%@ and %lld more" = "%@ và %lld đối tượng khác";
