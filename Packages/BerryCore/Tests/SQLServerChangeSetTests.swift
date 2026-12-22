@@ -17,7 +17,11 @@ import Testing
 @Suite("SQL Server change set and transaction scope", .serialized, .enabled(if: TestServer.sqlServer != nil))
 struct SQLServerChangeSetTests {
     /// Runs `body` with a session and a table
-    /// `(id INT PRIMARY KEY, v NVARCHAR(50))` of its own.
+    /// `(id INT PRIMARY KEY, v NVARCHAR(50) NULL)` of its own. `NULL` is
+    /// spelled out because a DB-Library session leaves `ANSI_NULL_DFLT_ON` off
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-ansi-null-dflt-on-transact-sql):
+    /// on the SQL Server of `Tests/docker/compose.yml` the column refused
+    /// NULL without it, and every INSERT of `id` alone failed.
     private func withTable(_ body: (Session, String) async throws -> Void) async throws {
         DriverRegistry.register(SQLServerDriver.self)
         let server = try #require(TestServer.sqlServer)
@@ -30,7 +34,7 @@ struct SQLServerChangeSetTests {
         // Held until the table is dropped.
         var failure: (any Error)?
         do {
-            _ = try await rows("CREATE TABLE \(table) (id INT PRIMARY KEY, v NVARCHAR(50))", on: session)
+            _ = try await rows("CREATE TABLE \(table) (id INT PRIMARY KEY, v NVARCHAR(50) NULL)", on: session)
             try await body(session, table)
         } catch {
             failure = error
@@ -91,13 +95,16 @@ struct SQLServerChangeSetTests {
             _ = try await rows("SET XACT_ABORT ON", on: session)
             let options = TransactionScope.Options(continueOnError: true, recordHistory: false)
 
-            await #expect(throws: TransactionEndedByServer.self) {
+            let ended = await #expect(throws: TransactionEndedByServer.self) {
                 try await TransactionScope.run(on: session, options: options) { runner in
                     for id in [1, 1, 2] { try await runner.run("INSERT INTO \(table) (id) VALUES (\(id))") }
                     return (0, .commit)
                 }
             }
 
+            // Any error ends the transaction here, so the test holds only
+            // when the first INSERT ran and the second one is what failed.
+            #expect(ended?.cause.localizedDescription.contains("duplicate key") == true)
             #expect(try await rows("SELECT id FROM \(table)", on: session) == [])
             #expect(try await rows("SELECT @@TRANCOUNT", on: session) == [[.int(0)]])
             #expect(!SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
