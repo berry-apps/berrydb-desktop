@@ -32,6 +32,7 @@ struct CurrentDatabaseEditingTests {
 
     /// With the list of `a` shown, a bare name means its table only where the
     /// statement ran in `a`, and a name with a database only in `a` itself.
+    /// A name with four parts is a table of a linked server.
     @Test(arguments: [
         (sql: "SELECT * FROM t", ranIn: "a", isEditable: true),
         ("SELECT * FROM dbo.t", "a", true),
@@ -41,6 +42,8 @@ struct CurrentDatabaseEditingTests {
         ("SELECT * FROM a..t", "a", true),
         ("SELECT * FROM b.dbo.t", "a", false),
         ("SELECT * FROM b..t", "a", false),
+        ("SELECT * FROM linked.a.dbo.t", "a", false),
+        ("SELECT * FROM linked.a..t", "a", false),
     ])
     func onlyRowsOfTheListedDatabaseAreEditable(sql: String, ranIn database: String, isEditable: Bool) async throws {
         let (session, connection) = makeSession()
@@ -97,6 +100,29 @@ struct CurrentDatabaseEditingTests {
         #expect(editing.canEdit)
         #expect(editing.readOnlyReason == nil)
         #expect(editing.resolvedTable == TableRef(database: "dbo", name: table, catalog: "b"))
+    }
+
+    /// `SELECT * FROM t; USE b` moves the connection before the table's
+    /// columns are read. A row could then be added but not saved.
+    @Test func aMoveBeforeTheColumnsAreReadLeavesTheResultReadOnly() async throws {
+        let (session, connection) = makeSession()
+        let catalog = SchemaCatalog(session: session)
+        let objects = try await catalog.objects()
+        let sql = "SELECT * FROM t"
+        let buffer = read(sql, on: session)
+        await buffer.waitUntilFinished()
+        await connection.use("b")
+
+        let editing = ResultEditState()
+        await editing.resolve(sql: sql, buffer: buffer, objects: objects, catalog: catalog)
+        #expect(!editing.canInsert)
+        #expect(editing.readOnlyReason != nil)
+
+        await connection.use("a")
+        await editing.resolve(sql: sql, buffer: buffer, objects: objects, catalog: catalog)
+        #expect(editing.canEdit)
+        #expect(editing.readOnlyReason == nil)
+        #expect(editing.requiredDatabase == "a")
     }
 
     @Test func tablesOfTwoDatabasesHaveTheirOwnTabs() {

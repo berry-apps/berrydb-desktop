@@ -85,23 +85,39 @@ final class ResultEditState {
         }
         // The list can be older than a USE, and a name can carry a database
         // of its own. The rows are then another table's than the one found.
+        // A name with four parts starts with a linked server, whose table no
+        // list holds.
         let named = object.catalog == nil ? schema : (parts.count > 2 ? parts[parts.count - 3] : nil)
-        let isReachable = await catalog.isReachable(object, from: named ?? buffer.stats?.database)
+        let isReachable = parts.count > 3
+            ? false : await catalog.isReachable(object, from: named ?? buffer.stats?.database)
         guard !resolved, call == resolveCall else { return }
         guard isReachable else {
             readOnlyReason = L("Read-only: the rows are not from the database the sidebar lists")
             return
         }
-        resolved = true
-        readOnlyReason = nil
-        requiredDatabase = named == nil ? buffer.stats?.database : nil
 
         let ref = object.ref
-        resolvedTable = ref
-        guard let detail = try? await catalog.tableDetail(ref) else {
+        let read: Result<TableDetail, any Error>
+        do {
+            read = .success(try await catalog.tableDetail(ref))
+        } catch {
+            read = .failure(error)
+        }
+        guard !resolved, call == resolveCall else { return }
+        if case .failure(DriverError.databaseChanged) = read {
+            // The connection left the table's database after the rows were
+            // read. The next list may be of that database again.
+            readOnlyReason = L("Read-only: the rows are not from the database the sidebar lists")
+            return
+        }
+        resolved = true
+        guard case .success(let detail) = read else {
             readOnlyReason = "Read-only: couldn't read \(object.name)'s columns"
             return
         }
+        readOnlyReason = nil
+        requiredDatabase = named == nil ? buffer.stats?.database : nil
+        resolvedTable = ref
 
         // Empty (0-row) result: network drivers ship no columns. For a
         // `SELECT *` we know the shape from the catalog — seed it so an empty

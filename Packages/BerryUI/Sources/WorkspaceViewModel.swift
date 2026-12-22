@@ -1822,7 +1822,10 @@ public final class WorkspaceViewModel {
         guard self.catalog === catalog else { return }
         if database != listedDatabase {
             // Columns kept for completion belong to the other database.
-            for case .editor(let document) in tabs { document.tableDetails = [:] }
+            for case .editor(let document) in tabs {
+                document.tableDetails = [:]
+                document.columnsByTable = [:]
+            }
         }
         objects = listed
         listedDatabase = database
