@@ -163,6 +163,9 @@ public struct ImportSQLSheet: View {
     /// sheet shows them, which are translated, unlike BerryCore's text.
     /// `bundle` holds the translations; tests pass a single language's.
     nonisolated static func cliFailureMessage(_ error: any Error, bundle: Bundle = berryModuleBundle) -> String {
+        if let error = error as? ClientPasswordFileError {
+            return passwordFileFailureMessage(error, bundle: bundle)
+        }
         if case CLIScriptOptionError.singleTransactionUnsupported(let executable) = error {
             let name = executable.binaryName
             let wrap = String(localized: "Wrap in single transaction", bundle: bundle)
@@ -173,6 +176,32 @@ public struct ImportSQLSheet: View {
             )
         }
         return cappedCLIError(error.localizedDescription, bundle: bundle)
+    }
+
+    /// Why a client tool could not be handed the connection's password, in
+    /// the app's language. The text never holds the password.
+    nonisolated static func passwordFileFailureMessage(
+        _ error: ClientPasswordFileError, bundle: Bundle = berryModuleBundle
+    ) -> String {
+        switch error {
+        case .unsupportedCharacter(let executable):
+            let name = executable.binaryName
+            return String(
+                localized: "\(name) was not started: the connection's password, user name or host contains a line break or a null character, which the file it reads the password from cannot hold.",
+                bundle: bundle
+            )
+        case .passwordTooLong(let executable):
+            let name = executable.binaryName
+            return String(
+                localized: "\(name) was not started: the connection's password is too long for the file it reads the password from.",
+                bundle: bundle
+            )
+        case .directoryNotPrivate:
+            return String(
+                localized: "The command-line client was not started: the folder for password files in the temporary directory does not belong to this user alone.",
+                bundle: bundle
+            )
+        }
     }
 
     /// `output` with the lines between its first `cliErrorHeadLines` and

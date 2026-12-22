@@ -21,6 +21,8 @@
 # A full run also needs the pg_restore the app ships, which the suite
 # "pg_restore of lz4 and zstd archives" runs: the build of
 # scripts/build-pg-tools.sh, or a copy named by BERRYDB_TEST_PG_RESTORE.
+# The suite "Client tools sign in with a password read from a file" runs
+# the psql and the mysql client found on the machine, as the app would.
 #
 # The run takes several GB of memory and the fixed host ports of the compose
 # files, so only one may run on a machine at a time; the project name is
@@ -99,7 +101,8 @@ Elasticsearch family smoke|ElasticsearchFamilySmokeTests GET /|BERRYDB_TEST_ELAS
 # without failing, so a green run says nothing about it otherwise. Names are
 # the display names Swift Testing prints; renaming a suite means renaming it
 # here, and the run fails until that is done.
-REQUIRED_SUITES="DynamoDB driver conformance
+REQUIRED_SUITES="Client tools sign in with a password read from a file
+DynamoDB driver conformance
 DynamoDB partition query conformance
 Elasticsearch driver conformance
 Elasticsearch family smoke

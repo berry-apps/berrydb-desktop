@@ -127,6 +127,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // for them to exit, so it runs off the main thread.
         Task.detached(priority: .utility) {
             SSHProcessCleanup.endProcessesLeftByEarlierRuns()
+            // A run that was killed while a command-line client worked
+            // could not remove the file the client read the connection's
+            // password from.
+            ClientPasswordFile.removeFilesLeftByEarlierRuns()
         }
 
         // Binding the socket blocks, so it runs off the main thread. A
