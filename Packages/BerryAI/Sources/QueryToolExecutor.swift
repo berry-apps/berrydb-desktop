@@ -295,6 +295,39 @@ public final class QueryToolExecutor: AIToolExecutor {
         self.now = now
     }
 
+    /// What the model may put in a Mermaid diagram. The app draws diagrams
+    /// with the Mermaid 11.17.2 it vendors (BerryUI's `mermaid-version.txt`),
+    /// in strict mode, under a content security policy that refuses every
+    /// remote load, with the theme, layout and label mode locked against
+    /// directives. Each listed type is drawn by `MermaidCorpusTests`. The
+    /// same sentence goes to the model in the gateway's system prompt and
+    /// `open_mermaid_tab` description, so a model reached through either path
+    /// gets one rule; change both together when the vendored Mermaid moves.
+    static let mermaidGuidance = "Mermaid diagrams are drawn by Mermaid 11. "
+        + "Use only these diagram types: `erDiagram`, `flowchart`, `sequenceDiagram`, `classDiagram`, "
+        + "`stateDiagram-v2`, `gantt`, `pie`. "
+        + "Do not use `$$` math, `%%{init}%%` directives or frontmatter `config:`, `layout: elk` or "
+        + "`flowchart-elk`, `click … call`, hyperlinks (`click … href`), raw HTML in labels, `fa:` icons, "
+        + "or images in labels."
+
+    static let openMermaidTabDescription = "Open a Mermaid diagram in its own dedicated tab with zoom/pan controls — "
+        + "use for a diagram too large or dense to read well inline, or when the user asks to view a diagram in "
+        + "its own tab. This only opens the tab; it does not also render the diagram inline in your reply, so still "
+        + "include it as a ```mermaid fenced block in your reply if you want that too. " + mermaidGuidance
+
+    static let openMermaidTabParameters: String = {
+        let schema: [String: Any] = [
+            "type": "object",
+            "properties": [
+                "diagram": ["type": "string", "description": "Mermaid diagram source. " + mermaidGuidance],
+                "title": ["type": "string"],
+            ],
+            "required": ["diagram"],
+        ]
+        let data = (try? JSONSerialization.data(withJSONObject: schema, options: [.sortedKeys])) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }()
+
  /// The tools this executor advertises to the gateway.
     public var toolSpecs: [AIToolSpec] {
         if session == nil {
@@ -331,8 +364,8 @@ public final class QueryToolExecutor: AIToolExecutor {
                 ),
                 AIToolSpec(
                     name: "open_mermaid_tab",
-                    description: "Open a Mermaid diagram in its own dedicated tab with zoom/pan controls — use for a diagram too large or dense to read well inline, or when the user asks to view a diagram in its own tab. This only opens the tab; it does not also render the diagram inline in your reply, so still include it as a ```mermaid fenced block in your reply if you want that too.",
-                    parametersJSON: #"{"type":"object","properties":{"diagram":{"type":"string","description":"Valid Mermaid diagram source."},"title":{"type":"string"}},"required":["diagram"]}"#
+                    description: Self.openMermaidTabDescription,
+                    parametersJSON: Self.openMermaidTabParameters
                 ),
                 AIToolSpec(
                     name: "get_artifact",
@@ -361,7 +394,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             AIToolSpec(name: "run_tab_statements", description: "Run the statements in the open SQL tab (all, the selection, or the one under the cursor), each through the approval gate.", parametersJSON: #"{"type":"object","properties":{"which":{"type":"string","enum":["all","selection","cursor"],"description":"Which statements to run."}},"required":["which"]}"#),
             AIToolSpec(name: "explain_query", description: "EXPLAIN the statement under the cursor and return the query plan tree.", parametersJSON: #"{"type":"object","properties":{"analyze":{"type":"boolean","description":"Use EXPLAIN ANALYZE (actually runs the statement)."}}}"#),
             AIToolSpec(name: "create_debug_tab", description: "Open a new SQL editor tab containing the given SQL.", parametersJSON: #"{"type":"object","properties":{"sql":{"type":"string"},"title":{"type":"string"}},"required":["sql"]}"#),
-            AIToolSpec(name: "open_mermaid_tab", description: "Open a Mermaid diagram in its own dedicated tab with zoom/pan controls — use for a diagram too large or dense to read well inline, or when the user asks to view a diagram in its own tab. This only opens the tab; it does not also render the diagram inline in your reply, so still include it as a ```mermaid fenced block in your reply if you want that too.", parametersJSON: #"{"type":"object","properties":{"diagram":{"type":"string","description":"Valid Mermaid diagram source."},"title":{"type":"string"}},"required":["diagram"]}"#),
+            AIToolSpec(name: "open_mermaid_tab", description: Self.openMermaidTabDescription, parametersJSON: Self.openMermaidTabParameters),
             AIToolSpec(name: "get_artifact", description: "Look up a durable artifact (a query/tab this agent previously created or ran) by id — its title, kind, and the payload/result of its latest run, or a specific version if requested.", parametersJSON: #"{"type":"object","properties":{"artifact_id":{"type":"string"},"version_number":{"type":"integer"}},"required":["artifact_id"]}"#),
             AIToolSpec(name: "get_artifact_overview", description: "Cheap first look at a large artifact before reading it: payload size and how many chunks read_artifact_chunk needs to cover it, without the content itself. Call this first if get_artifact might return too much (e.g. a run_tab_statements artifact with many statements).", parametersJSON: #"{"type":"object","properties":{"artifact_id":{"type":"string"},"version_number":{"type":"integer"}},"required":["artifact_id"]}"#),
             AIToolSpec(name: "read_artifact_chunk", description: "Read one bounded chunk of a large artifact's result (one chunk per statement for a multi-statement run) — loop chunk_index from 0 to total_chunks-1 to read all of it without truncation.", parametersJSON: #"{"type":"object","properties":{"artifact_id":{"type":"string"},"version_number":{"type":"integer"},"chunk_index":{"type":"integer"}},"required":["artifact_id","chunk_index"]}"#),
@@ -780,11 +813,11 @@ public final class QueryToolExecutor: AIToolExecutor {
         guard let sql = statements.first, !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .failed("No statement under the cursor to explain")
         }
-        let danger = DangerGuard.classify(sql, isProduction: session.isProduction)
+        let danger = DangerGuard.classify(sql, on: session)
         // Same reasoning as `approve(_:)` above: a `.typedConfirm`
         // can't be satisfied by the chat's Deny/Run-only card, and letting
-        // it through to QueryService's `dangerPreconfirmed: true` call below
-        // would surface a second, invisible, blocking NSAlert instead.
+        // it through to the write gate below would surface a second,
+        // invisible, blocking NSAlert instead.
         if case .typedConfirm = danger { return .denied }
 
         let startTime = now()
@@ -966,9 +999,12 @@ public final class QueryToolExecutor: AIToolExecutor {
             var rawRows: [[BerryValue]] = []
             // Same double-gate as drainSample below: `gate.approve` above
             // already classified and confirmed the raw `sql` via the chat
-            // card, so QueryService must not re-confirm the wrapped
+            // card, so the write gate must not re-confirm the wrapped
             // EXPLAIN statement through its own blocking native alert.
-            for try await event in QueryService.execute(explainSQL, on: session, autoLimit: nil, dangerPreconfirmed: true) {
+            let authorization = try await Self.authorizeAfterCard(explainSQL, on: session)
+            for try await event in QueryService.execute(
+                explainSQL, on: session, autoLimit: nil, authorization: authorization
+            ) {
                 try Task.checkCancellation()
                 guard lease.isValid else { throw CancellationError() }
                 switch event {
@@ -1266,10 +1302,9 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// outright rather than routed through the chat's approval card: that
     /// card only has Deny/Run buttons, no field to type the object name, so
  /// it cannot actually satisfy. If "Run anyway" were wired through
-    /// to `QueryService.execute(dangerPreconfirmed: true)` regardless, the
-    /// production-rules-never-downgrade rule there (correctly) leaves the
-    /// statement classified `.typedConfirm`, so `QueryService` falls through
-    /// to `dangerConfirmer.confirm()` a SECOND time — surfacing a blocking
+    /// to the write gate regardless, the gate (correctly) still needs the
+    /// typed name, so `ApprovalCardAlreadyShown` passes the prompt to the
+    /// installed `WritePrompter` — a SECOND confirmation, surfacing a blocking
     /// native `NSAlert` invisible to the chat UI. Nothing in the chat ever
     /// tells the user an alert is waiting, so it sits until the user
     /// stumbles onto it (or never does), pinning the MainActor and every
@@ -1280,8 +1315,13 @@ public final class QueryToolExecutor: AIToolExecutor {
  /// correct outcome for: typing the object name to confirm a
     /// destructive production DDL is deliberately a manual-only action.
     private func approve(_ sql: String, timeoutSeconds: TimeInterval? = nil) async -> AIApprovalDecision {
-        let isProduction = session?.isProduction ?? false
-        let danger = DangerGuard.classify(sql, isProduction: isProduction)
+        // With no session yet the statement cannot run; the card still shows
+        // what it would do anywhere, with no engine rules.
+        let danger = session.map { DangerGuard.classify(sql, on: $0) }
+            ?? DangerGuard.classify(
+                sql, isProduction: false, driver: nil,
+                target: WriteTarget(sessionID: UUID(), connectionName: "", databaseName: nil, driver: nil)
+            )
         if case .typedConfirm = danger { return .denied }
         let autoApprovable = danger == .safe && isReadOnlyThroughout(sql)
         if autoApprovable, options.autoApproveSelects || gate.trustsWithoutCard(sql: sql, danger: danger) {
@@ -1343,7 +1383,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         // With nothing left of the deadline the card would expire as it
         // showed, and the model would read a denial nobody made.
         if let left = remaining(), left <= 0 { throw DeadlineExceeded(seconds: maxDuration ?? 110) }
-        let danger = DangerGuard.classify(sql, isProduction: session.isProduction)
+        let danger = DangerGuard.classify(sql, on: session)
         guard await gate.approveOnSessionConnection(
             sql: sql, danger: danger, reason: reason, timeoutSeconds: remaining() ?? 110
         ) else { return nil }
@@ -1522,18 +1562,26 @@ public final class QueryToolExecutor: AIToolExecutor {
         return box.payload
     }
 
+    /// The write gate's approval for a statement the chat's card already
+    /// approved. Throws `DriverError.cancelled` when refused.
+    private static func authorizeAfterCard(_ sql: String, on session: Session) async throws -> WriteAuthorization {
+        let presenter = ApprovalCardAlreadyShown(forwardingTo: QueryService.writePrompter)
+        guard let authorization = await QueryService.authorize([sql], on: session, presenter: presenter) else {
+            throw DriverError.cancelled
+        }
+        return authorization
+    }
+
     /// `approve(_:)` already gated this exact statement through the chat's
-    /// own card using the same `DangerGuard.classify` QueryService
-    /// recomputes internally — without `dangerPreconfirmed`, a soft
-    /// data-destroying statement (DELETE/DROP/TRUNCATE, non-production)
-    /// hit a SECOND, separate confirmation: QueryService's own
-    /// `dangerConfirmer`, a blocking native NSAlert invisible to the chat
-    /// UI. If the user never noticed it, the whole tool call (and every
-    /// later one queued behind the same MainActor) stalled until the
-    /// gateway's pending-tool timeout gave up. Production/no-WHERE
-    /// guardrails are untouched — `dangerPreconfirmed` only downgrades the
-    /// soft-delete reasons ("production rules
-    /// never downgrade").
+    /// own card using the same classification the write gate applies.
+    /// Without `ApprovalCardAlreadyShown`, a soft data-destroying statement
+    /// (DELETE/DROP/TRUNCATE, non-production) hit a SECOND, separate
+    /// confirmation: the installed `WritePrompter`, a blocking native
+    /// NSAlert invisible to the chat UI. If the user never noticed it, the
+    /// whole tool call (and every later one queued behind the same
+    /// MainActor) stalled until the gateway's pending-tool timeout gave up.
+    /// Production and no-WHERE guardrails are untouched: the card stands in
+    /// only for the soft deletion confirms off production.
     @MainActor
     private func runDatabaseQuery(
         _ sql: String, session: Session, lease: AIExecutionLease, readOnly: ReadOnlyLease?, timeoutSeconds: TimeInterval
@@ -1549,7 +1597,8 @@ public final class QueryToolExecutor: AIToolExecutor {
             let bound = Duration.seconds(timeoutSeconds)
             runner = { connection.executeReadOnly($0, timeout: bound) }
         }
-        for try await event in QueryService.execute(sql, on: session, dangerPreconfirmed: true, via: runner) {
+        let authorization = try await Self.authorizeAfterCard(sql, on: session)
+        for try await event in QueryService.execute(sql, on: session, authorization: authorization, via: runner) {
             try Task.checkCancellation()
             guard lease.isValid else { throw CancellationError() }
             switch event {
@@ -1597,5 +1646,22 @@ public final class QueryToolExecutor: AIToolExecutor {
         guard let data = try? JSONSerialization.data(withJSONObject: object),
               let string = String(data: data, encoding: .utf8) else { return "{}" }
         return string
+    }
+}
+
+/// Answers the write gate for a statement the chat's approval card already
+/// showed. The card stands in only for the soft deletion confirms off
+/// production; anything else, such as a production write or an UPDATE
+/// without WHERE, still goes to the installed prompter, so the card never
+/// lowers a rule the gate would apply to a statement typed in the editor.
+private struct ApprovalCardAlreadyShown: WritePrompter {
+    let forwardingTo: (any WritePrompter)?
+
+    func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+        if !prompt.isProduction, case .confirm(let reason) = prompt.level, reason.isSoftDataDeletion {
+            return .approved(typed: nil)
+        }
+        guard let forwardingTo else { return prompt.isProduction ? .declined : .approved(typed: nil) }
+        return await forwardingTo.present(prompt)
     }
 }

@@ -145,25 +145,15 @@ final class ResultEditState {
         insertedRows.append(Array(repeating: .null, count: buffer.columns.count))
     }
 
-    /// Paste-into-grid — mirrors `TableTabState.pasteRows` exactly (same
-    /// CSVParser reuse, same empty→null/truncate/pad rules); only guards on
+    /// Paste-into-grid — the rows `TableTabState.pastedRows` builds, so both
+    /// grids follow the same empty→null/truncate/pad rules; only guards on
     /// having columns (not `canInsert`) since the view layer already gates
     /// whether the Paste menu item is offered at all (isEditable).
-    func pasteRows(_ text: String) {
+    func pasteRows(_ text: String, removingFormulaProtection: Bool = false) {
         guard let buffer, !buffer.columns.isEmpty else { return }
-        let delimiter: Character = text.contains("\t") ? "\t" : ","
-        let columnCount = buffer.columns.count
-        for record in CSVParser.parse(text, delimiter: delimiter) {
-            var row = record.fields.map { field in
-                field.isEmpty ? BerryValue.null : BerryValue.text(field)
-            }
-            if row.count > columnCount {
-                row = Array(row.prefix(columnCount))
-            } else if row.count < columnCount {
-                row.append(contentsOf: Array(repeating: .null, count: columnCount - row.count))
-            }
-            insertedRows.append(row)
-        }
+        insertedRows.append(contentsOf: TableTabState.pastedRows(
+            text, columnCount: buffer.columns.count, removingFormulaProtection: removingFormulaProtection
+        ))
     }
 
     func stageEdit(row: Int, column: Int, text: String) {
@@ -268,6 +258,9 @@ final class ResultEditState {
             try await combined.apply(on: session)
             discard()
             succeeded = true
+        } catch DriverError.cancelled {
+            // Declined in the confirmation dialog: the staged edits stay, and
+            // there is no error to show.
         } catch {
             applyError = error.localizedDescription
         }

@@ -90,4 +90,13 @@ struct PartiQLDialectTests {
         #expect(dialect.processListSQL() == nil)
         #expect(dialect.killSessionSQL(id: "1") == nil)
     }
+
+    /// The backslash is an ordinary character in a PartiQL string; only the
+    /// quote is doubled.
+    @Test func stringLiteralDoublesQuotesOnly() {
+        let dialect: any SQLDialect = PartiQLDialect()
+        #expect(dialect.stringLiteral("it's") == "'it''s'")
+        #expect(dialect.stringLiteral(#"C:\new"#) == #"'C:\new'"#)
+        #expect(dialect.plainQuotedString("it's") == "'it''s'")
+    }
 }

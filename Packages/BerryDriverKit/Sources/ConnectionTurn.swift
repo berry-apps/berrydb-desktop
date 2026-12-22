@@ -43,9 +43,9 @@ public final class ConnectionTurn: @unchecked Sendable {
     }
 }
 
-/// Whether a read-only statement holds its connection's turn, shared with
-/// its stream's termination handler, which runs outside the connection's
-/// actor. A server cancels by connection, whatever statement runs there
+/// Whether a statement holds its connection's turn, shared with its
+/// stream's termination handler, which runs outside the connection's actor.
+/// A server cancels by connection, whatever statement runs there
 /// (https://www.postgresql.org/docs/current/functions-admin.html#FUNCTIONS-ADMIN-SIGNAL,
 /// https://dev.mysql.com/doc/refman/8.4/en/kill.html), so a statement whose
 /// stream is cancelled while it waits for the turn sends no cancel, which
@@ -53,7 +53,7 @@ public final class ConnectionTurn: @unchecked Sendable {
 /// running once the turn reaches it. Deciding both sides under one lock
 /// means a cancel landing at the hand-off either stops the statement or is
 /// sent for it, never neither.
-public final class ReadOnlyTurn: @unchecked Sendable {
+public final class StatementTurn: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
     private var held = false
@@ -82,3 +82,6 @@ public final class ReadOnlyTurn: @unchecked Sendable {
         }
     }
 }
+
+/// The name the read-only paths use for `StatementTurn`.
+public typealias ReadOnlyTurn = StatementTurn

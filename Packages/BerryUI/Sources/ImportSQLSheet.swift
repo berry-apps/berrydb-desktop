@@ -228,17 +228,28 @@ public struct ImportSQLSheet: View {
     /// connection, inside a transaction only when the options resolved for
     /// the session's driver ask for one. `report` gets the result so far,
     /// for the sheet's progress: every 50 statements, after each failure,
-    /// and once the script has run, before the COMMIT or ROLLBACK.
+    /// and once the script has run, before the COMMIT or ROLLBACK. The file
+    /// is approved once as a script before anything runs.
     @MainActor
     static func importDirectly(
         from fileURL: URL,
         on session: Session,
         options requested: ImportSQLOptions,
+        presenter: (any WritePrompter)? = QueryService.writePrompter,
         report: (DirectImportResult) -> Void
     ) async -> DirectImportResult {
         let options = requested.resolved(for: session.capabilities)
         var result = DirectImportResult()
         var transactionStarted = false
+
+        let byteCount = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+        guard let authorization = await QueryService.authorizeScript(
+            named: fileURL.lastPathComponent, byteCount: byteCount, on: session, presenter: presenter
+        ) else {
+            result.errorMessage = DriverError.cancelled.localizedDescription
+            return result
+        }
+        defer { authorization.finish() }
 
         do {
             if options.wrapInTransaction {
@@ -248,7 +259,7 @@ public struct ImportSQLSheet: View {
 
             for try await stmt in SQLStreamReader.statements(from: fileURL, syntax: .init(driver: session.config.driver)) {
                 do {
-                    try await execute(stmt.sql, on: session)
+                    try await execute(stmt.sql, on: session, authorization: authorization)
                     result.executed += 1
                     if result.executed % 50 == 0 { report(result) }
                 } catch {
@@ -282,8 +293,34 @@ public struct ImportSQLSheet: View {
     }
 
     @MainActor
-    private static func execute(_ sql: String, on session: Session) async throws {
-        for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false, dangerPreconfirmed: true) {}
+    private static func execute(_ sql: String, on session: Session, authorization: WriteAuthorization? = nil) async throws {
+        for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false, authorization: authorization) {}
+    }
+
+    /// Runs `client`, a command-line client or `pg_restore` that reads the
+    /// file at `fileURL` itself, once the file is approved as a script. The
+    /// tool sends its statements without `QueryService`, so this approval
+    /// is the only one they get. On production the database name is typed
+    /// first, as for a direct import. Off production nothing is asked, and
+    /// nothing checks the statements the tool sends. Throws
+    /// `DriverError.cancelled` without calling `client` when refused.
+    /// `client` runs off the main actor, so its result must be `Sendable`
+    /// to come back to it.
+    @MainActor
+    static func runApprovedClient<T: Sendable>(
+        reading fileURL: URL,
+        on session: Session,
+        presenter: (any WritePrompter)? = QueryService.writePrompter,
+        _ client: () async throws -> T
+    ) async throws -> T {
+        let byteCount = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+        guard let authorization = await QueryService.authorizeScript(
+            named: fileURL.lastPathComponent, byteCount: byteCount, on: session, presenter: presenter
+        ) else {
+            throw DriverError.cancelled
+        }
+        defer { authorization.finish() }
+        return try await client()
     }
 
     /// The client run that imports `fileURL` into `session`, and the
@@ -404,7 +441,9 @@ public struct ImportSQLSheet: View {
                     progressMessage = String(format: L("Importing via %@…"), cliExe.binaryName)
                 }
                 do {
-                    try await runCLIImport(fileURL: fileURL, executable: cliExe, exeURL: exeURL, options: importOptions)
+                    try await Self.runApprovedClient(reading: fileURL, on: session) {
+                        try await runCLIImport(fileURL: fileURL, executable: cliExe, exeURL: exeURL, options: importOptions)
+                    }
                     await MainActor.run {
                         executedCount = 1
                         progressMessage = nil

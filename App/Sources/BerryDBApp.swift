@@ -24,7 +24,7 @@ struct BerryDBApp: App {
     init() {
         DataDirectoryLaunch.migrate()
         BerryDBAppComposition.registerDrivers()
-        BerryDBAppComposition.installDangerConfirmer()
+        BerryDBAppComposition.installWritePrompter()
     }
 
     var body: some Scene {
@@ -84,17 +84,18 @@ enum BerryDBAppComposition {
         BerryDriverBootstrap.registerAll(using: registrar)
     }
 
-    /// Installs the NSAlert-based gate that every dangerous SQL statement
-    /// passes through. It is process-wide state, so it is installed once per
-    /// launch here rather than by `WorkspaceViewModel`'s initializer: test
-    /// suites construct view models while other suites run `DELETE FROM t`
-    /// with their own confirmer installed, and an initializer that overwrote
-    /// it put a real modal alert on the main thread of a test run with nobody
-    /// to dismiss it.
-    static func installDangerConfirmer(
-        install: (any DangerConfirmer) -> Void = { QueryService.dangerConfirmer = $0 }
+    /// Installs the NSAlert-based prompter every SQL write that needs a
+    /// confirmation passes through. Without it the write gate refuses those
+    /// writes on production and lets them run elsewhere. It is process-wide
+    /// state, so it is installed once per launch here rather than by
+    /// `WorkspaceViewModel`'s initializer: test suites construct view models
+    /// while other suites run `DELETE FROM t` with their own prompter
+    /// installed, and an initializer that overwrote it put a real modal alert
+    /// on the main thread of a test run with nobody to dismiss it.
+    static func installWritePrompter(
+        install: (any WritePrompter) -> Void = { QueryService.writePrompter = $0 }
     ) {
-        install(AlertDangerConfirmer())
+        install(AlertWritePrompter())
     }
 }
 

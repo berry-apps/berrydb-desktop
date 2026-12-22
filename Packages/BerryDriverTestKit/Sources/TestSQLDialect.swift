@@ -5,10 +5,11 @@ import BerryDriverKit
 /// `quoteIdentifier` wraps a name in double quotes as it is, without doubling
 /// a quote inside it, so the SQL a test expects reads exactly as written.
 /// Escaping belongs to each real dialect. `limitClause` renders `LIMIT n`.
-/// `createUserSQL` and `grantSQL` can be set through `init`; every other
-/// requirement keeps the protocol's default, so a requirement added to
-/// `SQLDialect` is added here once instead of in every suite that needs a
-/// dialect.
+/// `stringLiteral` and `plainQuotedString` write the standard `'…'` with
+/// `'` doubled. `createUserSQL` and `grantSQL` can be set through `init`;
+/// every other requirement keeps the protocol's default, so a requirement
+/// added to `SQLDialect` is added here once instead of in every suite that
+/// needs a dialect.
 public struct TestSQLDialect: SQLDialect {
     public typealias CreateUser = @Sendable (
         _ username: String, _ password: String, _ host: String?
@@ -31,6 +32,11 @@ public struct TestSQLDialect: SQLDialect {
     public func quoteIdentifier(_ identifier: String) -> String { "\"\(identifier)\"" }
 
     public func limitClause(_ limit: Int) -> String { "LIMIT \(limit)" }
+
+    /// `'…'` with `'` doubled, the standard SQL string literal.
+    public func stringLiteral(_ s: String) -> String { SQLQuoting.quoted(s, open: "'", close: "'") }
+
+    public func plainQuotedString(_ s: String) -> String { stringLiteral(s) }
 
     public func createUserSQL(username: String, password: String, host: String?) -> String? {
         createUser?(username, password, host)

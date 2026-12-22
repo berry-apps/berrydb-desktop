@@ -119,7 +119,7 @@ struct CollectionTabView: View {
                     // id per `.delete` (no batch delete), so a multi-row delete
                     // shows one confirm per row (only for the dangerous
                     // empty-filter case; ordinary by-id deletes are `.safe` and
-                    // skip the alert, see `AlertDataSourceWriteConfirmer`).
+                    // skip the alert, see `AlertWritePrompter`).
                     Task {
                         for row in rows.sorted(by: >) where row < state.buffer.items.count {
                             let doc = state.buffer.items[row]

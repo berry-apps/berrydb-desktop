@@ -445,26 +445,34 @@ struct QueryToolExecutorTests {
         #expect(gate.asked.first?.autoApprovable == false)
     }
 
-    private struct DenyAllConfirmer: DangerConfirmer {
-        func confirm(_ level: DangerLevel, sql: String) async -> Bool { false }
+    /// Declines every prompt for one session. The prompter slot is
+    /// process-wide, so for any other session it answers as if no prompter
+    /// were installed, and suites running at the same time are unaffected.
+    private struct DeclinesPromptsFor: WritePrompter {
+        let sessionID: UUID
+
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+            guard prompt.target.sessionID == sessionID else {
+                return prompt.isProduction ? .declined : .approved(typed: prompt.expectedTypedName)
+            }
+            return .declined
+        }
     }
 
-    /// Regression: without `dangerPreconfirmed: true` on QueryToolExecutor's
-    /// QueryService.execute calls, a soft-delete statement (DELETE with a
-    /// WHERE, non-production) already approved through the chat's own
-    /// `gate` hit a SECOND confirmation inside QueryService itself — a
-    /// blocking native alert invisible to the chat UI, which read as the
-    /// whole tool call hanging. Installing a confirmer that denies
-    /// everything proves QueryService's own gate is never consulted for
-    /// this statement: it must still succeed.
+    /// Regression: a soft-delete statement (DELETE with a WHERE,
+    /// non-production) already approved through the chat's own `gate` hit
+    /// a SECOND confirmation inside QueryService itself — a blocking native
+    /// alert invisible to the chat UI, which read as the whole tool call
+    /// hanging. Installing a prompter that declines everything proves the
+    /// write gate never shows it for this statement: it must still succeed.
     @Test func runSQLDoesNotDoubleConfirmASoftDeleteAlreadyApprovedByTheChatGate() async throws {
         let session = try await makeSession()
         let gate = ScriptedGate(true)
         let executor = makeExecutor(session: session, gate: gate)
 
-        let previousConfirmer = QueryService.dangerConfirmer
-        QueryService.dangerConfirmer = DenyAllConfirmer()
-        defer { QueryService.dangerConfirmer = previousConfirmer }
+        let previousPrompter = QueryService.writePrompter
+        QueryService.writePrompter = DeclinesPromptsFor(sessionID: session.id)
+        defer { QueryService.writePrompter = previousPrompter }
 
         let outcome = await executor.execute(
             AIToolCall(id: "c", name: "run_sql", args: ["sql": "DELETE FROM t WHERE id = 1"])
@@ -474,7 +482,7 @@ struct QueryToolExecutorTests {
         #expect(gate.asked.count == 1)
         #expect(gate.asked.first?.danger == .confirm(.deleteData))
 
-        QueryService.dangerConfirmer = previousConfirmer
+        QueryService.writePrompter = previousPrompter
         var rowCount = 0
         for try await event in session.connection.execute("SELECT id FROM t") {
             if case let .rows(batch) = event { rowCount += batch.count }
@@ -1253,6 +1261,30 @@ struct QueryToolExecutorTests {
         // run_tab_statements exposes the which enum so the model picks a mode.
         let rts = executor.toolSpecs.first { $0.name == "run_tab_statements" }
         #expect(rts?.parametersJSON.contains("cursor") == true)
+    }
+
+    /// Both the SQL and the document tool lists describe `open_mermaid_tab`
+    /// and its `diagram` parameter with the gateway's Mermaid rule: the
+    /// version the app draws with and the seven diagram types it is told to
+    /// use, so a model that reads only the tool list writes diagrams the app
+    /// draws.
+    @Test func openMermaidTabCarriesTheMermaidGuidance() async throws {
+        let session = try await makeSession()
+        let sql = makeExecutor(session: session, gate: ScriptedGate(false))
+        let document = QueryToolExecutor(gate: ScriptedGate(false), onPropose: { _, _ in })
+        let guidance = QueryToolExecutor.mermaidGuidance
+        #expect(guidance.contains("Mermaid 11."))
+        #expect(guidance.contains("`erDiagram`, `flowchart`, `sequenceDiagram`, `classDiagram`, `stateDiagram-v2`, `gantt`, `pie`."))
+        for executor in [sql, document] {
+            let spec = try #require(executor.toolSpecs.first { $0.name == "open_mermaid_tab" })
+            #expect(spec.description.hasSuffix(guidance))
+            let schema = try #require(
+                try JSONSerialization.jsonObject(with: Data(spec.parametersJSON.utf8)) as? [String: Any]
+            )
+            let properties = try #require(schema["properties"] as? [String: [String: Any]])
+            #expect((properties["diagram"]?["description"] as? String)?.hasSuffix(guidance) == true)
+            #expect(schema["required"] as? [String] == ["diagram"])
+        }
     }
 
     /// Reported live: the model had no tool that opened a `.mermaidDiagram`
