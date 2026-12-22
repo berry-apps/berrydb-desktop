@@ -261,7 +261,8 @@ struct SQLServerAppTransactionTests {
     @Test func productionCSVImportJoinsTheTransaction() async throws {
         let fixture = try await fixture()
         let table = fixture.table
-        // The connection creates `name` as a column that takes no NULL.
+        // SQL Server 2022 refused a row without `name` in the table this
+        // connection (FreeTDS 1.6) creates: the column takes no NULL.
         let columns = ["id", "name"]
         var thrown: (any Error)?
         do {

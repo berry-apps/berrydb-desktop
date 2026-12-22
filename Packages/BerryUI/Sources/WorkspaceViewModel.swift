@@ -2545,9 +2545,9 @@ public final class WorkspaceViewModel {
 
     /// The action log's line about an import: the file, the table, the row
     /// count and the result. The assistant can read the log, so a failure is
-    /// told by its lines alone: the server's message can quote a value of the
-    /// file, as PostgreSQL's does for a repeated key. `isUncommitted` when the
-    /// import joined a transaction that the user has not ended.
+    /// told by its lines alone: a server may quote a value of the file in its
+    /// message. `isUncommitted` when the import joined a transaction that the
+    /// user has not ended.
     nonisolated static func importLogEntry(
         file: CSVImporter.SourceFile, table: TableRef, rowCount: Int,
         outcome: Result<CSVImporter.Result, any Error>, isUncommitted: Bool

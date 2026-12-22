@@ -36,7 +36,11 @@ public struct RowImportEstimate: Equatable, Sendable {
     public let rowCount: Int
     public let tableContents: TableContents
 
-    public init(table: String, rowCount: Int, tableContents: TableContents) {
+    /// Internal to this module, as `WriteAuthorization`'s is: `.empty` lowers
+    /// the question to a click, and the approval it gives covers every
+    /// statement until it ends. Only `QueryService`, which looked at the
+    /// table, says so.
+    init(table: String, rowCount: Int, tableContents: TableContents) {
         self.table = table
         self.rowCount = rowCount
         self.tableContents = tableContents

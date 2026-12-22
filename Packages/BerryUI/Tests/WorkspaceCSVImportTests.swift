@@ -138,6 +138,7 @@ struct WorkspaceCSVImportTests {
         #expect(try WriteEstimateText.lines(for: holdsRows, bundle: ExternalToolFixture.english()) == [
             "2 row(s) into table “public.people”", "The table already holds rows.",
         ])
+        #expect(WriteEstimateText.lines(for: holdsRows, bundle: vietnamese).last == "Bảng đã có dữ liệu.")
         #expect(empty.level == .confirm(.importOnProduction(table: "public.people")))
         #expect(try WriteEstimateText.lines(for: empty, bundle: ExternalToolFixture.english()) == [
             "2 row(s) into table “public.people”", "The table is empty.",
