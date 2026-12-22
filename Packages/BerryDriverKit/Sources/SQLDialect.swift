@@ -381,7 +381,14 @@ extension SQLDialect {
         if let orderBy {
             sql += " ORDER BY \(quoteIdentifier(orderBy.column)) \(orderBy.ascending ? "ASC" : "DESC")"
         }
-        if let limit { sql += " \(limitClause(limit))" }
+        if let limit {
+            // A filter may bring its own ORDER BY, and a second one is a
+            // syntax error.
+            if orderBy == nil, requiresOrderByForLimit(), whereClause?.lowercased().contains("order by") != true {
+                sql += " ORDER BY (SELECT NULL)"
+            }
+            sql += " \(limitClause(limit))"
+        }
         return sql
     }
 
