@@ -186,6 +186,17 @@ jobs:
         # has no path filter.
         run: scripts/check-dependency-sources.sh
 
+      - name: Install the release upload's Python lock
+        # The release installs deploy/requirements.txt only when it publishes,
+        # after building and notarizing, so a lock that pip refuses (a missing
+        # hash, a package with no wheel, a version conflict) would otherwise
+        # first fail in a real release. This installs it the same way, on the
+        # runner image the release uses.
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary=:all: -r deploy/requirements.txt
+          "$RUNNER_TEMP/venv/bin/python" -c "import boto3; print('boto3', boto3.__version__)"
+
       - name: Comment hygiene (lines added by this pull request)
         if: github.event_name == 'pull_request'
         run: |
