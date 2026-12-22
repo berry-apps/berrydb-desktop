@@ -99,7 +99,9 @@ struct SQLStatementClassifier {
     /// (https://mariadb.com/kb/en/comment-syntax/). MySQL 5.7 and later and
     /// MariaDB all read a lower version.
     private func isSkippable(_ token: SQLToken, version: Int?) -> Bool {
-        token.text(in: source).hasPrefix("/*M") || (version ?? 0) >= 50700
+        if token.text(in: source).hasPrefix("/*M") { return true }
+        guard let version else { return false }
+        return version >= 50700
     }
 
     /// MySQL's `IDENTIFIED BY 'new' REPLACE 'current'` names the password
@@ -453,7 +455,8 @@ struct SQLStatementClassifier {
             index += 1
         }
         guard index > tokens.startIndex else { return false }
-        return index == tokens.endIndex || (index + 1 == tokens.endIndex && namePart(tokens[index]) != nil)
+        guard index < tokens.endIndex else { return true }
+        return index + 1 == tokens.endIndex && namePart(tokens[index]) != nil
     }
 
     /// True when a bare ANALYZE follows the statement of a MySQL EXPLAIN.
@@ -485,14 +488,17 @@ struct SQLStatementClassifier {
             index += 3
         }
         guard index < tokens.count else { return [operation(.statistics, nil)] }
-        let wraps: Bool = if let word = tokens[index].word {
-            // VALUES can name a table on PostgreSQL.
-            Self.analyzeTargets.contains(word) || (word == "VALUES" && (driver == .mysql || driver == nil))
-        } else {
-            (driver == .mysql || driver == nil) && SQLExplain.opensParenthesizedQuery(tokens[index...])
-        }
-        guard wraps else { return [operation(.statistics, nil)] }
+        guard analyzeWraps(tokens[index...]) else { return [operation(.statistics, nil)] }
         return classifyStatement(Array(tokens[index...]), display: display)
+    }
+
+    private func analyzeWraps(_ tokens: ArraySlice<Token>) -> Bool {
+        guard let first = tokens.first else { return false }
+        // VALUES can name a table on PostgreSQL, and `(` opens options.
+        let canBeMariaDB = driver == .mysql || driver == nil
+        guard let word = first.word else { return canBeMariaDB && SQLExplain.opensParenthesizedQuery(tokens) }
+        if word == "VALUES" { return canBeMariaDB }
+        return Self.analyzeTargets.contains(word)
     }
 
     /// A PostgreSQL DO block is lexed again so a DELETE, DROP or TRUNCATE

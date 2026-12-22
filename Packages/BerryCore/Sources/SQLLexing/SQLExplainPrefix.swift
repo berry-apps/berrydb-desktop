@@ -142,7 +142,8 @@ struct SQLExplainPrefix {
             let token = tokens[index]
             index += 1
             let closes = token.kind == .punctuation(")") && token.depth == depth
-            guard closes || (token.kind == .punctuation(",") && token.depth == depth + 1) else {
+            let separates = token.kind == .punctuation(",") && token.depth == depth + 1
+            guard closes || separates else {
                 option.append(token)
                 continue
             }
