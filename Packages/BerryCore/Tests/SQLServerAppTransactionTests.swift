@@ -221,6 +221,11 @@ struct SQLServerAppTransactionTests {
                 failingError = error
             }
             #expect(failingError?.localizedDescription.contains("berry_no_such_role") == true, "\(String(describing: failingError))")
+            // The designer's own refusal names the role too, and leaves no
+            // login either because nothing ran.
+            if case .unsupported? = failingError as? DriverError {
+                Issue.record("the design was refused before the server saw it")
+            }
             try await requireNoOpenTransaction(fixture)
             #expect(try await loginCount(named: failing, fixture) == 0)
         } catch {
