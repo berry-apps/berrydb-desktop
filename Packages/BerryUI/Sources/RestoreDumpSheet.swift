@@ -322,7 +322,16 @@ public struct RestoreDumpSheet: View {
                     }
                     let result = try await DataSourceBackupService.restore(session: ds, from: url)
                     await MainActor.run {
-                        statusMessage = String(format: L("Restore completed successfully: %d document(s) across %d collection(s)."), result.documents, result.collections)
+                        if result.failed == 0 {
+                            statusMessage = String(format: L("Restore completed successfully: %d document(s) across %d collection(s)."), result.documents, result.collections)
+                        } else {
+                            // Shown as the pg_restore path shows statements
+                            // it skipped: a warning, with the reasons in the
+                            // log below it.
+                            statusMessage = DataSourceBackupService.headline(of: result)
+                            restoreLog = result.failures.joined(separator: "\n")
+                            finishedWithWarnings = true
+                        }
                         isRestoring = false
                         isFinished = true
                         onSuccess?()

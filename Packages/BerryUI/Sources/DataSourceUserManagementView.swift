@@ -9,7 +9,7 @@ import SwiftUI
 struct DataSourceUserManagementView: View {
     let onLoad: () async throws -> [DataSourceUserInfo]
     let onDrop: (_ username: String) async -> String?
-    let preview: (_ username: String, _ password: String, _ roles: [String]) -> String
+    let preview: (_ username: String, _ roles: [String]) -> String
     let onCreate: (_ username: String, _ password: String, _ roles: [String]) async -> String?
     let onClose: () -> Void
 

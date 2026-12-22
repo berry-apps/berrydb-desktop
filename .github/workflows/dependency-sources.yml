@@ -2,7 +2,8 @@ name: Dependency Sources
 
 # Checks that every third-party input comes from the source
 # deploy/upstreams.json allows: Swift packages and binary targets, actions,
-# the release upload's Python lock and vendored files. It has no path filter,
+# the release upload's Python lock and vendored files, and that
+# THIRD-PARTY-NOTICES.md lists each one the app ships. It has no path filter,
 # unlike ci.yml, so a pull request that changes only a workflow is checked
 # too, and it takes about a minute. It needs nothing from macOS and runs on
 # Linux, so it does not wait for a macOS runner, which can take most of an hour
@@ -38,6 +39,15 @@ jobs:
         run: |
           scripts/test-check-dependency-sources.sh
           scripts/check-dependency-sources.sh --verify-remote
+
+      - name: Check the third-party notices list every dependency
+        # THIRD-PARTY-NOTICES.md is written by hand and ships in the app, so
+        # a package, library or vendored file added or moved to another
+        # version without its entry fails here. This reads committed files
+        # only; ci.yml compares the license texts with the resolved packages.
+        run: |
+          scripts/test-check-third-party-notices.sh
+          scripts/check-third-party-notices.sh
 
       - name: Test the Mermaid vendoring script
         # Runs scripts/vendor-mermaid.py against a registry written to a

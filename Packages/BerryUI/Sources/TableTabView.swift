@@ -15,7 +15,7 @@ struct TableTabView: View {
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = true
     @State private var showSQLExport = false
     @State private var showFilterBuilder = false
-    @State private var exportMessage: String?
+    @State private var showExport = false
     @State private var viewerTarget: CellTarget?
     @State private var isRowInspectorOpen = false
 
@@ -56,18 +56,21 @@ struct TableTabView: View {
                 }
             )
         }
+        .sheet(isPresented: $showExport) {
+            ExportSheet(source: state.exportSource(session: session))
+        }
         .sheet(isPresented: $showSQLExport) {
             SQLExportSheet(
+                source: state.exportSource(session: session),
                 canIncludeDDL: state.detail != nil,
-                onExport: { batchSize, includeDDL in
+                chooseDestination: { batchSize, includeDDL in
                     guard let session else { return nil }
                     let ddlHeader: String? = includeDDL ? state.detail.map { detail in
                         TableDesign(detail: detail)
                             .statements(dialect: session.dialect)
                             .joined(separator: ";\n") + ";"
                     } : nil
-                    return await ExportPanel.presentSQL(
-                        buffer: state.buffer,
+                    return ExportPanel.chooseSQLDestination(
                         table: TableRef(database: state.object.database, name: state.object.name),
                         dialect: session.dialect,
                         batchSize: batchSize,
@@ -102,9 +105,7 @@ struct TableTabView: View {
             .help(L("Add Row"))
 
             Button {
-                Task {
-                    exportMessage = await ExportPanel.present(buffer: state.buffer)
-                }
+                showExport = true
             } label: {
                 Label(L("Export…"), systemImage: "square.and.arrow.up")
             }
@@ -122,12 +123,6 @@ struct TableTabView: View {
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
             .disabled(state.buffer.rowCount == 0 || session == nil)
             .help(L("Export SQL…"))
-
-            if let exportMessage {
-                Text(exportMessage)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
 
             Spacer()
 
