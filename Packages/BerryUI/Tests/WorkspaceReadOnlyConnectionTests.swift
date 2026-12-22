@@ -90,16 +90,14 @@ struct WorkspaceReadOnlyConnectionTests {
         await lease.finish(failed: false)
     }
 
-    /// The route reads the editor's transaction from the workspace, not only
-    /// from the statements the tracker saw: the tracker's record of the
-    /// BEGIN is dropped here, so only the transaction controller can still
-    /// send automatic runs to the card.
+    /// Automatic runs would not see the rows of the toolbar's transaction on
+    /// another connection, so they go to the card until it ends.
     @Test func anOpenEditorTransactionSendsAutomaticRunsToTheCard() async throws {
         defer { store.remove() }
         let (viewModel, session) = try await openWorkspace()
 
         #expect(await viewModel.transaction.begin(session: session))
-        SessionStateTracker.shared.forget(sessionID: session.id)
+        #expect(viewModel.transaction.isActive)
         guard case .unavailable(.sessionState) = await viewModel.readOnlyRoute(for: session) else {
             Issue.record("expected the card while the transaction is open")
             return
@@ -114,19 +112,21 @@ struct WorkspaceReadOnlyConnectionTests {
 
     /// Every connect gives the workspace a new transaction controller, and
     /// the route reads the current one: a transaction the old session left
-    /// open does not hold the new session's runs back. The old session is
-    /// routed once first, so a route that kept the controller it first saw
-    /// would keep the old one.
+    /// open does not hold the new session's runs back. It ended with the old
+    /// connection, so the old controller reports none either.
     @Test func aTransactionLeftOnTheOldSessionDoesNotHoldTheNewOne() async throws {
         defer { store.remove() }
         let (viewModel, first) = try await openWorkspace()
         if case .readOnly(let lease) = await viewModel.readOnlyRoute(for: first) { await lease.finish(failed: false) }
         let old = viewModel.transaction
         #expect(await old.begin(session: first))
+        #expect(old.isActive)
 
         await viewModel.openSQLiteFile(at: tempDatabase())
+        await viewModel.closingGraphWork?.value
 
-        #expect(old.isActive)
+        #expect(viewModel.transaction !== old)
+        #expect(!old.isActive)
         let second = try #require(viewModel.session)
         guard case .readOnly(let lease) = await viewModel.readOnlyRoute(for: second) else {
             Issue.record("expected the new session's read-only connection")
@@ -203,12 +203,17 @@ struct WorkspaceReadOnlyConnectionTests {
         let transaction = viewModel.transaction
         #expect(await transaction.begin(session: session))
         #expect(SessionStateTracker.shared.isTracking(sessionID: session.id))
+        // Closing the connection would undo the work too, so the ROLLBACK
+        // itself is what shows that the workspace sent one.
+        var rolledBack = false
+        transaction.onRollback = { rolledBack = true }
 
         viewModel.disconnect()
 
         await waitUntil("the rollback, then forgetting the session") {
             !transaction.isActive && !SessionStateTracker.shared.isTracking(sessionID: session.id)
         }
+        #expect(rolledBack)
     }
 
     @Test func closingTheWindowForgetsWhatTheSessionHeld() async throws {

@@ -141,16 +141,19 @@ public final class EditorDocument: Identifiable {
     /// EXPLAIN for the statement at the cursor; plan rows land in a normal
     /// result tab. Does nothing on a session whose driver has no EXPLAIN,
     /// whatever the caller checked: the dialect's prefix there is not a plan
-    /// request the server understands.
+    /// request the server understands. Inside an open transaction it runs
+    /// behind a savepoint, so a statement that cannot be explained does not
+    /// cost a PostgreSQL user the work before it.
     public func explain(on session: Session, analyze: Bool = false) {
         guard session.capabilities.explain,
               let statement = statements(for: .current(selection: nil)).first else { return }
         let prefix = session.dialect.explainPrefix(analyze: analyze)
-        runStatements(["\(prefix) \(statement)"], on: session, autoLimit: nil)
+        runStatements(["\(prefix) \(statement)"], on: session, autoLimit: nil, keepsOpenTransaction: true)
     }
 
     private func runStatements(
         _ statements: [String], on session: Session, autoLimit: Int? = QueryService.defaultAutoLimit,
+        keepsOpenTransaction: Bool = false,
         presenter: (any WritePrompter)? = QueryService.writePrompter, onCompleted: (() -> Void)? = nil
     ) {
         guard !isRunning, !statements.isEmpty else { return }
@@ -184,11 +187,19 @@ public final class EditorDocument: Identifiable {
                 if self.selectedResultID == nil {
                     self.selectedResultID = result.id
                 }
-                buffer.consume(QueryService.execute(
-                    statement, on: session, autoLimit: autoLimit,
-                    authorization: authorization
-                ))
-                await buffer.waitUntilFinished()
+                if keepsOpenTransaction {
+                    let (events, run) = TransactionScope.stream(statement, on: session, authorization: authorization)
+                    buffer.consume(events)
+                    await buffer.waitUntilFinished()
+                    // A cancelled result ends before the savepoint is undone.
+                    await run.value
+                } else {
+                    buffer.consume(QueryService.execute(
+                        statement, on: session, autoLimit: autoLimit,
+                        authorization: authorization
+                    ))
+                    await buffer.waitUntilFinished()
+                }
                 self.selectedResultID = result.id
                 if case .failed = buffer.state { break }
                 if buffer.state == .cancelled { break }

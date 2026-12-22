@@ -367,7 +367,15 @@
 "Each statement is saved as it runs. If one fails, the ones before it stay applied and cannot be rolled back." = "Each statement is saved as it runs. If one fails, the ones before it stay applied and cannot be rolled back.";
 "The statement opens or ends a transaction, so it cannot run inside the one that wraps the import. Turn off \"%@\" to import this script." = "The statement opens or ends a transaction, so it cannot run inside the one that wraps the import. Turn off \"%@\" to import this script.";
 "The error ended the transaction, so the rest was not run: %@" = "The error ended the transaction, so the rest was not run: %@";
-"The transaction was rolled back, so nothing was imported." = "The transaction was rolled back, so nothing was imported.";
+"A transaction is open. Changes applied here become permanent only when you commit." = "A transaction is open. Changes applied here become permanent only when you commit.";
+"A transaction is open, and this database commits it at each schema change. Commit or roll back before you apply." = "A transaction is open, and this database commits it at each schema change. Commit or roll back before you apply.";
+"A transaction opened in the editor is still open. Commit or roll back first." = "A transaction opened in the editor is still open. Commit or roll back first.";
+"A transaction is open, and this database commits it at each schema change. Commit or roll back first." = "A transaction is open, and this database commits it at each schema change. Commit or roll back first.";
+"Autocommit is off, so a transaction is always open, and this database commits it at each schema change. Commit or roll back, then run SET autocommit = 1." = "Autocommit is off, so a transaction is always open, and this database commits it at each schema change. Commit or roll back, then run SET autocommit = 1.";
+"The statement can commit the transaction that was already open, so it was not run. Commit or roll back first." = "The statement can commit the transaction that was already open, so it was not run. Commit or roll back first.";
+"The statement can commit the transaction that is always open while autocommit is off, so it was not run. Commit or roll back, then run SET autocommit = 1." = "The statement can commit the transaction that is always open while autocommit is off, so it was not run. Commit or roll back, then run SET autocommit = 1.";
+"The error also ended the transaction that was open, so everything done in it was undone: %@" = "The error also ended the transaction that was open, so everything done in it was undone: %@";
+"The import was rolled back, so nothing was imported." = "The import was rolled back, so nothing was imported.";
 "A statement in the script committed the transaction, so it could not be rolled back. Statements that stay applied: %lld" = "A statement in the script committed the transaction, so it could not be rolled back. Statements that stay applied: %lld";
 "MySQL and MariaDB save the import so far at each CREATE, ALTER or DROP, so a rollback cannot undo it." = "MySQL and MariaDB save the import so far at each CREATE, ALTER or DROP, so a rollback cannot undo it.";
 "Import failed between lines %lld and %lld: %@" = "Import failed between lines %lld and %lld: %@";

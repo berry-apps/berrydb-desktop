@@ -145,6 +145,7 @@ Postgres family smoke
 Postgres read-only connection
 Postgres Save for Replay
 Postgres temporal literals in a non-UTC session
+Postgres transaction scope
 Process monitor on MySQL
 Process monitor on Postgres
 Process monitor on SQL Server
@@ -163,6 +164,7 @@ SQL Server grid filter
 SQL Server session smoke
 SQL Server session state
 SQL Server statement reproduction
+SQL Server transaction scope
 SQL Server Unicode through FreeTDS
 SQL Server whole table export
 SSH server with only an ECDSA host key

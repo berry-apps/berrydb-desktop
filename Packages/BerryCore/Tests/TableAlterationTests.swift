@@ -126,7 +126,7 @@ struct TableAlterationTests {
     /// MySQL keeps the first ALTER whatever happens to the second, so the
     /// error names it instead of reading as if nothing changed.
     @Test func mysqlFailureReportsTheAlterThatStays() async throws {
-        let connection = RecordedConnection(matching: .contains, replies: [.fails("second")])
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.mysql), .fails("second")])
 
         let error = try await #require(throws: PartialApplyError.self) {
             try await self.applyTwoColumns(driver: .mysql, dialect: MySQLDialect(), connection: connection)
@@ -135,18 +135,18 @@ struct TableAlterationTests {
         #expect(error.applied.count == 1)
         #expect(error.applied.first?.contains("`first`") == true)
         #expect(error.failedAt.index == 1)
-        #expect(connection.statements.allSatisfy { $0.hasPrefix("ALTER TABLE") })
+        #expect(connection.statementsWithoutProbe.allSatisfy { $0.hasPrefix("ALTER TABLE") })
     }
 
     /// PostgreSQL undoes both, so the server's own error is enough.
     @Test func postgresFailureRollsBackTheWholeAlteration() async throws {
-        let connection = RecordedConnection(matching: .contains, replies: [.fails("second")])
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres), .fails("second")])
 
         await #expect(throws: DriverError.self) {
             try await self.applyTwoColumns(driver: .postgres, dialect: PostgresDialect(), connection: connection)
         }
 
-        #expect(connection.statements.first == "BEGIN")
-        #expect(connection.statements.last == "ROLLBACK")
+        #expect(connection.statementsWithoutProbe.first == "BEGIN")
+        #expect(connection.statementsWithoutProbe.last == "ROLLBACK")
     }
 }

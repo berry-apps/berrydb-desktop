@@ -584,12 +584,13 @@ public final class WorkspaceViewModel {
     /// its passes, statistics refresh and embedding drains stop, its catalog
     /// and read-only connections close, and the full graph it cached is
     /// dropped whatever the graph views reported. The session itself is left
-    /// open; what the tracker recorded of its connection is forgotten, since
-    /// the tracker only decides whether a statement may go to a read-only
-    /// connection, and once closed the pool opens none again, for any
-    /// session, so a turn still running gets the card. Nothing else stops
-    /// them, because the view model is not released with its window (see
-    /// `WindowCloseObserver`).
+    /// open; what the tracker recorded of its connection is forgotten. No
+    /// statement can reach a read-only connection by that, since once closed
+    /// the pool opens none again, for any session, so a turn still running
+    /// gets the card. An open transaction is not rolled back, and the
+    /// transaction controller reports none until a later statement or apply
+    /// records it again. Nothing else stops them, because the view model is
+    /// not released with its window (see `WindowCloseObserver`).
     public func closeWorkspace() {
         guard !isClosed else { return }
         isClosed = true
@@ -1283,7 +1284,7 @@ public final class WorkspaceViewModel {
         do {
             if let old = session {
                 stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-                await connectionManager.close(old.id)
+                await closeConnection(of: old.id)
             }
             // One active connection per workspace, SQL XOR NoSQL XOR key-value
  //
@@ -1309,7 +1310,7 @@ public final class WorkspaceViewModel {
             if let profileID { leftGraphProfiles.remove(profileID) }
             activeProfileID = profileID
             catalog = SchemaCatalog(session: newSession, snapshotSink: snapshotSink)
-            transaction = TransactionController()
+            transaction = transactionController(for: newSession)
             tabs = []
             groups = []
             layoutRows = []
@@ -1334,7 +1335,7 @@ public final class WorkspaceViewModel {
             // cleared, so an end its tunnel reports meanwhile is dropped.
             if let opened {
                 stopGraphWork(sessionID: opened.id, profileID: profileID)
-                await connectionManager.close(opened.id)
+                await closeConnection(of: opened.id)
             }
  // A changed SSH host key is recoverable: offer to trust the
             // new key and reconnect. Only saved profiles use SSH, so profileID
@@ -1730,10 +1731,7 @@ public final class WorkspaceViewModel {
             let tx = transaction
             Task {
                 if tx.isActive { _ = await tx.rollback(session: old) }
-                await connectionManager.close(old.id)
-                // The rollback runs through QueryService, which records the
-                // session again after `stopGraphWork` forgot it.
-                SessionStateTracker.shared.forget(sessionID: old.id)
+                await closeConnection(of: old.id)
                 withExtendedLifetime(tokens) {}
             }
         }
@@ -1928,9 +1926,18 @@ public final class WorkspaceViewModel {
         await harvestGraphNow()
     }
 
+    /// Closes a session's own connection, then drops what the tracker recorded
+    /// of it. Not earlier: the transaction controller reads there whether a
+    /// transaction is left to roll back, and that rollback runs through
+    /// `QueryService`, which would record the session again.
+    private func closeConnection(of sessionID: UUID) async {
+        await connectionManager.close(sessionID)
+        SessionStateTracker.shared.forget(sessionID: sessionID)
+    }
+
     /// Stops the work tied to a session that is closing: its graph passes,
-    /// statistics refresh and embedding drain, its metadata and read-only
-    /// connections, and what the tracker recorded of its own connection.
+    /// statistics refresh and embedding drain, and its metadata and read-only
+    /// connections.
     /// The closes run detached because closing waits for a connection that
     /// may still be opening, which must not hold the main actor.
     private func stopGraphWork(sessionID: UUID, profileID: UUID?) {
@@ -1941,7 +1948,6 @@ public final class WorkspaceViewModel {
         graphLoad = nil
         graphChangedAt = nil
         if let profileID { embeddingDrains.cancel(profileID: profileID, ownedBy: workspaceID) }
-        SessionStateTracker.shared.forget(sessionID: sessionID)
         let coordinator = harvestCoordinator
         let connections = metadataConnections
         let monitor = monitorConnections
@@ -2453,6 +2459,18 @@ public final class WorkspaceViewModel {
     public var availableSchemas: [String] {
         guard session?.capabilities.schemas == true else { return [] }
         return Array(Set(objects.compactMap(\.database))).sorted()
+    }
+
+    /// The controller of `session`'s transaction. Its rollback also undoes
+    /// edits that open grids show as applied, so those read their table again.
+    private func transactionController(for session: Session) -> TransactionController {
+        let controller = TransactionController(session: session)
+        controller.onRollback = { [weak self] in
+            // A disconnect rolls back too, after its tabs are gone.
+            guard let self, self.session?.id == session.id else { return }
+            for case .table(let state) in tabs { state.transactionRolledBack(session: session) }
+        }
+        return controller
     }
 
     /// Runs a CSV import through the importer and formats a user-facing result
@@ -3830,7 +3848,7 @@ public final class WorkspaceViewModel {
 
         if let old = session {
             stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-            await connectionManager.close(old.id)
+            await closeConnection(of: old.id)
         }
         if let old = dataSourceSession {
             await old.connection.close()
@@ -3938,7 +3956,7 @@ public final class WorkspaceViewModel {
 
         if let old = session {
             stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-            await connectionManager.close(old.id)
+            await closeConnection(of: old.id)
         }
         if let old = dataSourceSession {
             await old.connection.close()
