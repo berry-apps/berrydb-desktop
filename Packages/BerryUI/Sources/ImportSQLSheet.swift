@@ -304,8 +304,10 @@ public struct ImportSQLSheet: View {
     /// first, as for a direct import. Off production nothing is asked, and
     /// nothing checks the statements the tool sends. Throws
     /// `DriverError.cancelled` without calling `client` when refused.
+    /// `client` runs off the main actor, so its result must be `Sendable`
+    /// to come back to it.
     @MainActor
-    static func runApprovedClient<T>(
+    static func runApprovedClient<T: Sendable>(
         reading fileURL: URL,
         on session: Session,
         presenter: (any WritePrompter)? = QueryService.writePrompter,
