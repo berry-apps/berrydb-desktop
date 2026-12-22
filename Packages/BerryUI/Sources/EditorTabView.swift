@@ -51,6 +51,7 @@ struct EditorTabView: View {
  /// Visualize Result — chart sheet for the currently
     /// displayed result.
     @State private var showVisualize = false
+    @State private var showExport = false
     /// Set synchronously in `run(_:)`'s manual-transaction branch, before its
     /// `Task` — `document.isRunning` (which normally gives instant Run
     /// feedback) doesn't flip until `transaction.beginIfNeeded` resolves in
@@ -427,11 +428,14 @@ struct EditorTabView: View {
                     .buttonStyle(.iconAction)
                     .help(showPlanGrid ? L("Show Plan Tree") : L("Show Grid"))
                 }
-                Button { Task { _ = await ExportPanel.present(buffer: result.buffer) } } label: {
+                Button { showExport = true } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
                 .buttonStyle(.iconAction).help(L("Export…"))
                 .disabled(result.buffer.rowCount == 0)
+                .sheet(isPresented: $showExport) {
+                    ExportSheet(source: result.exportSource(session: session))
+                }
  // Visualize Result — only a quick,
                 // first-row check for "has a numeric column" (not a full
                 // table scan every render; the sheet itself handles "no
@@ -691,13 +695,14 @@ struct EditorTabView: View {
 
 
  /// Apply staged edits directly. On success re-run the SELECT for
-    /// fresh rows; on failure `editing.applyError` shows inline under the grid.
+    /// fresh rows, with the row limit it first ran with; on failure
+    /// `editing.applyError` shows inline under the grid.
     private func applyResultEdits(_ result: EditorResult) {
         guard let session else { return }
         Task {
             if await result.editing.apply(session: session) {
                 result.buffer.consume(QueryService.execute(
-                    result.sql, on: session, autoLimit: document.autoLimit
+                    result.sql, on: session, autoLimit: result.rowLimit
                 ))
             }
         }

@@ -269,6 +269,24 @@
 "Include CREATE TABLE" = "Include CREATE TABLE";
 "Schema not available" = "Schema not available";
 
+/* Export dialog */
+"Export Rows" = "Export Rows";
+"Rows to export:" = "Rows to export:";
+"Whole table" = "Whole table";
+"Every row that matches the filter" = "Every row that matches the filter";
+"Every row (runs the query again)" = "Every row (runs the query again)";
+"%lld rows shown" = "%lld rows shown";
+"%lld loaded rows" = "%lld loaded rows";
+"%lld rows written" = "%lld rows written";
+"Export cancelled. No unfinished file was kept." = "Export cancelled. No unfinished file was kept.";
+"This tab has no open connection, so only the rows shown can be exported." = "This tab has no open connection, so only the rows shown can be exported.";
+"The filter may do more than read, so it is not run again. Only the rows shown can be exported." = "The filter may do more than read, so it is not run again. Only the rows shown can be exported.";
+"This statement is not proven to only read, so it is not run again. Only the loaded rows can be exported." = "This statement is not proven to only read, so it is not run again. Only the loaded rows can be exported.";
+"This result did not come from the current connection, so only the loaded rows can be exported." = "This result did not come from the current connection, so only the loaded rows can be exported.";
+"Read the whole table on production?" = "Read the whole table on production?";
+"This export reads every item the query covers on “%@” and uses its read capacity, which DynamoDB bills. On a table with provisioned capacity it can also slow down your application." = "This export reads every item the query covers on “%@” and uses its read capacity, which DynamoDB bills. On a table with provisioned capacity it can also slow down your application.";
+"Read and Export" = "Read and Export";
+
 /* License & commercialization (M5) */
 "License" = "License";
 "BerryDB License" = "BerryDB License";
