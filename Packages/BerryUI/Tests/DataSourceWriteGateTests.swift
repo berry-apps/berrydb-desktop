@@ -155,6 +155,42 @@ struct DataSourceWriteGateTests {
         #expect(await connection.writes.isEmpty)
     }
 
+    /// An aggregation that writes is sent as a query, and is approved like
+    /// a write before it is sent.
+    @Test func aggregationThatWritesOnProductionAsksFirst() async throws {
+        let connection = GateTestDataSourceConnection()
+        let session = GateTestSessions.dataSource(connection, isProduction: true)
+        let pipeline: [BerryDocument] = [.object([("$match", .object([]))]), .object([("$out", .string("copy"))])]
+        let query = DataSourceQuery.mongoAggregate(collection: "users", pipeline: pipeline)
+
+        let declined = GateTestPrompter(.decline)
+        #expect(await DataSourceWriteGate.stream(query, on: session, presenter: declined) == nil)
+        #expect(declined.levels == [.typedConfirm(objectName: "copy", reason: .dropOnProduction)])
+        #expect(declined.prompts.first?.operations.map(\.display) == [
+            DataSourceCommandPreview.renderAggregate(collection: "users", pipeline: pipeline),
+        ])
+        #expect(await DataSourceWriteGate.stream(query, on: session, presenter: nil) == nil)
+        #expect(connection.queries == 0)
+
+        let stream = try #require(await DataSourceWriteGate.stream(query, on: session, presenter: GateTestPrompter(.approve)))
+        for try await _ in stream {}
+        #expect(connection.queries == 1)
+    }
+
+    /// A read is sent without asking, on production too.
+    @Test func readOnProductionAsksNothing() async throws {
+        let connection = GateTestDataSourceConnection()
+        let session = GateTestSessions.dataSource(connection, isProduction: true)
+        let prompter = GateTestPrompter(.decline)
+        let read = DataSourceQuery.mongoAggregate(collection: "users", pipeline: [.object([("$match", .object([]))])])
+
+        let stream = try #require(await DataSourceWriteGate.stream(read, on: session, presenter: prompter))
+        for try await _ in stream {}
+
+        #expect(prompter.prompts.isEmpty)
+        #expect(connection.queries == 1)
+    }
+
     @Test func creatingACollectionOnProductionAsksFirst() async {
         let connection = GateTestDataSourceConnection()
         let session = GateTestSessions.dataSource(connection, isProduction: true)

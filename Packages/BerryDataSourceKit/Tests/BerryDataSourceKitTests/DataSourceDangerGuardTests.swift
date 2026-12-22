@@ -106,6 +106,51 @@ struct DataSourceDangerGuardTests {
         }
     }
 
+    /// An aggregation whose pipeline has a `$out` or `$merge` stage writes
+    /// to a collection although it is sent as a query.
+    @Test func aggregationWithOutOrMergeIsAWrite() {
+        func level(_ stage: BerryDocument, isProduction: Bool) -> DangerLevel {
+            let query = DataSourceQuery.mongoAggregate(
+                collection: "users", pipeline: [.object([("$match", .object([]))]), stage]
+            )
+            return ProtectionGate.level(
+                for: [DataSourceDangerGuard.classify(query, display: "db.users.aggregate([...])")],
+                policy: ProtectionPolicy(isProduction: isProduction, softDeletionConfirms: true),
+                target: WriteTarget(sessionID: UUID(), connectionName: "orders", databaseName: nil, driver: nil)
+            )
+        }
+        let out = BerryDocument.object([("$out", .string("copy"))])
+        let outWithDatabase = BerryDocument.object([
+            ("$out", .object([("db", .string("reports")), ("coll", .string("copy"))])),
+        ])
+        let merge = BerryDocument.object([("$merge", .object([("into", .string("copy"))]))])
+
+        #expect(level(out, isProduction: true) == .typedConfirm(objectName: "copy", reason: .dropOnProduction))
+        #expect(level(outWithDatabase, isProduction: true)
+            == .typedConfirm(objectName: "copy", reason: .dropOnProduction))
+        #expect(level(out, isProduction: false) == .confirm(.dropObject))
+        #expect(level(merge, isProduction: true) == .confirm(.updateWithoutWhere))
+        #expect(level(merge, isProduction: false) == .confirm(.updateWithoutWhere))
+    }
+
+    /// Guard for the test above: reads carry no write, whatever their
+    /// documents mention.
+    @Test func readsCarryNoWrite() {
+        let queries: [DataSourceQuery] = [
+            .mongoFind(collection: "users", filter: .object([("note", .string("$out"))]), projection: nil, limit: nil),
+            .mongoAggregate(collection: "users", pipeline: [
+                .object([("$match", .object([("stage", .string("$merge"))]))]),
+                .object([("$count", .string("n"))]),
+            ]),
+            .mongoListIndexes(collection: "users"),
+            .qdrantScroll(collection: "points", filter: nil, pageToken: nil),
+            .esScroll(index: "logs", query: .null, pageToken: nil),
+        ]
+        for query in queries {
+            #expect(DataSourceDangerGuard.classify(query, display: "").isEmpty)
+        }
+    }
+
     @Test func userAdministrationIsClassifiedWithoutAChangeSet() {
         let create = DataSourceDangerGuard.classifyCreateUser(display: "create")
         #expect(create.map(\.effect) == [.privilege])

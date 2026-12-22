@@ -34,9 +34,9 @@ struct DataSourceUserAdminTests {
         let shown = prompter.prompts.flatMap(\.operations).map(\.display)
         #expect(shown == [DataSourceUserCommandPreview.render(username: "ann", roles: ["readWrite"])])
         #expect(shown.allSatisfy { !$0.contains(password) })
-        let created = await connection.createdUsers
-        #expect(created.map(\.username) == ["ann"])
-        #expect(created.map(\.password) == [password])
+        #expect(await connection.createdUsers == [
+            .init(username: "ann", password: password, roles: ["readWrite"]),
+        ])
     }
 
     @Test func declinedCreateUserOnProductionCreatesNothing() async {

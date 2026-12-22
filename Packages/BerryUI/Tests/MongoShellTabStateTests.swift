@@ -110,6 +110,37 @@ struct MongoShellTabStateTests {
         #expect(state.results[0].buffer.itemCount == 1) // synthetic ack row
     }
 
+    /// An aggregation with a `$out` stage writes, so on a production
+    /// connection it is confirmed before it is sent; declined, it is
+    /// reported as cancelled and never reaches the connection.
+    @Test func aggregationThatWritesIsConfirmedOnProductionBeforeItIsSent() async {
+        let connection = RecordingConnection()
+        let session = DataSourceSession(
+            profileID: nil, isProduction: true, connection: connection, kind: .document,
+            capabilities: DataSourceCapabilities(write: true), driverDisplayName: "MongoDB", displayName: "test"
+        )
+        let state = MongoShellTabState(title: "Untitled")
+        state.text = #"db.users.aggregate([{ $match: {} }, { $out: "copy" }]);"#
+        let noWrites: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome = {
+            DataSourceBatchOutcome(succeeded: $0.count, outcome: .succeeded)
+        }
+
+        let declined = GateTestPrompter(.decline)
+        state.run(session: session, presenter: declined, applyWrites: noWrites)
+        while state.isRunning { await Task.yield() }
+        #expect(declined.levels == [.typedConfirm(objectName: "copy", reason: .dropOnProduction)])
+        #expect(await connection.lastQuery == nil)
+        guard case .object(let fields)? = state.results.last?.buffer.items.first else {
+            Issue.record("expected a synthetic result row")
+            return
+        }
+        #expect(fields.contains { $0.0 == "cancelled" && $0.1 == .bool(true) })
+
+        state.run(session: session, presenter: GateTestPrompter(.approve), applyWrites: noWrites)
+        while state.isRunning { await Task.yield() }
+        #expect(await connection.lastQuery != nil)
+    }
+
     @Test func writeErrorFailsThatStatementsResult() async {
         let connection = RecordingConnection()
         let state = MongoShellTabState(title: "Untitled")

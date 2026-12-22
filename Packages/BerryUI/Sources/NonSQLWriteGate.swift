@@ -34,6 +34,15 @@ enum DataSourceWriteGate {
         DataSourceDangerGuard.classify(change, display: DataSourceCommandPreview.render(change, kind: kind))
     }
 
+    /// The writes `query` carries; empty for a read, which needs no
+    /// approval.
+    static func operations(for query: DataSourceQuery) -> [ClassifiedOperation] {
+        guard case .mongoAggregate(let collection, let pipeline) = query else { return [] }
+        return DataSourceDangerGuard.classify(
+            query, display: DataSourceCommandPreview.renderAggregate(collection: collection, pipeline: pipeline)
+        )
+    }
+
     static func createCollectionOperations(
         _ ref: CollectionRef, options: BerryDocument, kind: DataSourceKind
     ) -> [ClassifiedOperation] {
@@ -61,8 +70,14 @@ enum DataSourceWriteGate {
     /// approval card. The soft deletion switch is not applied, so the card
     /// still names the risk.
     static func level(for changes: [DataSourceChangeSet], on session: DataSourceSession) -> DangerLevel {
+        level(for: changes.flatMap { operations(for: $0, kind: session.kind) }, on: session)
+    }
+
+    /// The same for classified operations, each asked about on its own, as
+    /// `authorize` asks about them.
+    static func level(for operations: [ClassifiedOperation], on session: DataSourceSession) -> DangerLevel {
         ProtectionGate.level(
-            for: changes.map { operations(for: $0, kind: session.kind) },
+            for: operations.map { [$0] },
             policy: ProtectionPolicy(isProduction: session.isProduction, softDeletionConfirms: true),
             target: target(for: session)
         )
@@ -105,6 +120,33 @@ enum DataSourceWriteGate {
     ) async throws -> DataSourceWriteResult {
         try spend(authorization, on: operations(for: change, kind: session.kind), session: session)
         return try await session.connection.write(change)
+    }
+
+    /// Inserts one document of a bundle that `authorizeBundle` approved as a
+    /// whole. Such an approval is matched on what the operation does, not
+    /// on its text, so the command is not rendered for each document of a
+    /// restore; an approval of any other kind does not cover the insert.
+    static func insertBundleDocument(
+        _ document: BerryDocument, into collection: String,
+        on session: DataSourceSession, authorization: WriteAuthorization
+    ) async throws {
+        let change = DataSourceChangeSet.insert(collection: collection, document: document)
+        try spend(authorization, on: DataSourceDangerGuard.classify(change, display: ""), session: session)
+        _ = try await session.connection.write(change)
+    }
+
+    /// The result stream of `query`. A read is returned as it is. A query
+    /// that writes, an aggregation with a `$out` or `$merge` stage, is
+    /// approved first like any other write; nil when that is refused.
+    static func stream(
+        _ query: DataSourceQuery, on session: DataSourceSession, presenter: (any WritePrompter)?
+    ) async -> AsyncThrowingStream<DataSourceEvent, Error>? {
+        let operations = operations(for: query)
+        guard !operations.isEmpty else { return session.connection.query(query) }
+        guard let authorization = await authorize(operations, on: session, presenter: presenter) else { return nil }
+        defer { authorization.finish() }
+        guard (try? spend(authorization, on: operations, session: session)) != nil else { return nil }
+        return session.connection.query(query)
     }
 
     static func createCollection(

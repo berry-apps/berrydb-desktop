@@ -42,10 +42,17 @@ enum AIDataSourceStatement {
 
     /// The level the write gate asks for `sql` on `session`, which the
     /// assistant's card shows: `.safe` for a read and for text that does
-    /// not parse, since neither reaches the gate.
+    /// not parse, since neither reaches the gate. An aggregation that
+    /// writes is a query to the connection and a write to the gate.
     static func danger(of sql: String, on session: DataSourceSession) -> DangerLevel {
-        guard case .write(let changes, _, _)? = try? resolve(sql, kind: session.kind) else { return .safe }
-        return DataSourceWriteGate.level(for: changes, on: session)
+        switch try? resolve(sql, kind: session.kind) {
+        case .write(let changes, _, _)?:
+            DataSourceWriteGate.level(for: changes, on: session)
+        case .read(let query)?:
+            DataSourceWriteGate.level(for: DataSourceWriteGate.operations(for: query), on: session)
+        case .empty?, nil:
+            .safe
+        }
     }
 
     /// Runs `sql`. `card` is the answer of the approval card the statement
@@ -71,7 +78,7 @@ enum AIDataSourceStatement {
             case .empty:
                 return noStatement
             case .read(let query):
-                return try await read(query, on: session, lease: lease)
+                return try await read(query, on: session, lease: lease, card: card)
             case .write(let changes, let collection, let reportsAsBatch):
                 return try await write(
                     changes, collection: collection, reportsAsBatch: reportsAsBatch,
@@ -114,12 +121,15 @@ enum AIDataSourceStatement {
     /// Streams the result and keeps the first ten documents as the sample.
     @MainActor
     private static func read(
-        _ query: DataSourceQuery, on session: DataSourceSession, lease: AIExecutionLease
+        _ query: DataSourceQuery, on session: DataSourceSession, lease: AIExecutionLease, card: AIApprovalCardPrompter
     ) async throws -> AIDirectStatementResult {
         guard lease.isValid else { return .denied }
+        guard let stream = await DataSourceWriteGate.stream(query, on: session, presenter: card) else {
+            return .failed(notApprovedMessage)
+        }
         var count = 0
         var docs: [[String: String]] = []
-        for try await doc in session.connection.query(query) {
+        for try await doc in stream {
             guard lease.isValid else { return .denied }
             if count < 10 { docs.append(["document": "\(doc)"]) }
             count += 1

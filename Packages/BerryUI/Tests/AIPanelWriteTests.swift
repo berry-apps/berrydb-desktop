@@ -181,6 +181,29 @@ struct AIPanelWriteTests {
         #expect(await connection.commands == ["db.users.drop()"])
     }
 
+    /// An aggregation that ends in `$out` is sent as a query but replaces a
+    /// collection, so on production its card asks for the target's name and
+    /// nothing is sent until the gate has it.
+    @Test func aggregationThatWritesOnProductionAsksForTheTargetOnTheCard() async throws {
+        let connection = GateTestDataSourceConnection()
+        let session = GateTestSessions.dataSource(connection, isProduction: true)
+        let controller = try makeController(session)
+        let statement = #"db.users.aggregate([{$match: {}}, {$out: "copy"}])"#
+
+        let refused = try await start(statement, on: makeExecutor(controller), controller: controller)
+        let card = try #require(controller.pendingApproval)
+        #expect(card.danger == .typedConfirm(objectName: "copy", reason: .dropOnProduction))
+        controller.resolveApproval(true, typed: "users")
+        #expect(try await outcome(of: refused, controller: controller) == .failed("Write was not approved"))
+        #expect(connection.queries == 0)
+
+        let approved = try await start(statement, on: makeExecutor(controller), controller: controller)
+        #expect(controller.pendingApproval != nil)
+        controller.resolveApproval(true, typed: "copy")
+        #expect(try await outcome(of: approved, controller: controller).status == "ok")
+        #expect(connection.queries == 1)
+    }
+
     /// A read on production runs with no card and no prompt.
     @Test func readOnProductionShowsNoCard() async throws {
         let connection = GateTestDataSourceConnection()
@@ -192,6 +215,7 @@ struct AIPanelWriteTests {
 
         #expect(controller.pendingApproval == nil)
         #expect(try await outcome(of: started, controller: controller).status == "ok")
+        #expect(connection.queries == 1)
         #expect(await connection.writes.isEmpty)
     }
 

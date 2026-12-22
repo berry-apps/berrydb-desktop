@@ -1187,6 +1187,60 @@ struct QueryToolExecutorTests {
         #expect(gate.asked.isEmpty)
     }
 
+    /// On production the explain's card is its one confirmation too: the
+    /// plan of a write runs after the card, and the installed prompter is
+    /// never asked.
+    @Test func explainQueryOnProductionIsConfirmedOnTheCardAlone() async throws {
+        let session = try await makeSession(isProduction: true)
+        let gate = ScriptedGate(true)
+        let executor = QueryToolExecutor(
+            session: session, catalog: SchemaCatalog(session: session), gate: gate,
+            onPropose: { _, _ in },
+            activeTabStatements: { _ in ["DELETE FROM t WHERE id = 1"] }
+        )
+        let installed = CountsPromptsFor(sessionID: session.id)
+        let previousPrompter = QueryService.writePrompter
+        QueryService.writePrompter = installed
+        defer { QueryService.writePrompter = previousPrompter }
+
+        let outcome = await executor.execute(AIToolCall(id: "c", name: "explain_query", args: ["analyze": "true"]))
+
+        #expect(outcome.status == "ok")
+        #expect(gate.asked.map(\.danger) == [.confirm(.writeOnProduction)])
+        #expect(installed.count == 0)
+    }
+
+    /// The explain's card shows what the gate asks about the wrapped text,
+    /// so an approved card is never followed by a refusal: PostgreSQL's
+    /// `EXPLAIN ANALYZE` of a statement its grammar does not list is not
+    /// proven a read, although the statement alone is one.
+    @Test func explainCardShowsWhatTheGateAsksAboutTheWrappedStatement() async {
+        let target = WriteTarget(sessionID: UUID(), connectionName: "orders", databaseName: "shop", driver: .postgres)
+        func level(_ sql: String) -> DangerLevel {
+            DangerGuard.classify(sql, isProduction: true, driver: .postgres, target: target)
+        }
+        let statement = "SHOW search_path"
+        let wrapped = "EXPLAIN (ANALYZE, BUFFERS) " + statement
+        #expect(level(statement) == .safe)
+        #expect(level(wrapped) == .confirm(.unrecognizedOnProduction))
+
+        let shown = QueryToolExecutor.explainCardLevel(statement: level(statement), wrapped: level(wrapped))
+        #expect(shown == .confirm(.unrecognizedOnProduction))
+        let authorization = await ProtectionGate.authorize(
+            .classified(DangerGuard.classify(wrapped, driver: .postgres), target: target),
+            policy: ProtectionPolicy(isProduction: true, softDeletionConfirms: true),
+            presenter: AIApprovalCardPrompter(shown: shown, typed: nil)
+        )
+        #expect(authorization != nil)
+
+        // An EXPLAIN that only plans a write asks nothing, and the card
+        // still names the write; a typed level is kept, which denies.
+        #expect(QueryToolExecutor.explainCardLevel(statement: .confirm(.writeOnProduction), wrapped: .safe)
+            == .confirm(.writeOnProduction))
+        let drop = DangerLevel.typedConfirm(objectName: "t", reason: .dropOnProduction)
+        #expect(QueryToolExecutor.explainCardLevel(statement: drop, wrapped: .safe) == drop)
+    }
+
     @Test func drainSampleTimesOutPromptlyEvenWhenQueryIgnoresCancellation() async throws {
         final class HungContinuationHolder: @unchecked Sendable {
             var cont: CheckedContinuation<Void, Never>?

@@ -34,6 +34,47 @@ public enum DataSourceDangerGuard {
         return [ClassifiedOperation(effect: effect, display: display, typedName: typedName)]
     }
 
+    /// The writes `query` carries, with `display` as the command shown for
+    /// it; empty for a read. Only an aggregation pipeline can write: a
+    /// `$out` stage replaces its target collection with the pipeline's
+    /// result
+    /// (https://www.mongodb.com/docs/manual/reference/operator/aggregation/out/),
+    /// so it is a drop that names the target, and a `$merge` stage writes
+    /// the result into its target, updating every document it matches
+    /// (https://www.mongodb.com/docs/manual/reference/operator/aggregation/merge/),
+    /// so it is an update with no filter. Both are stages of the pipeline
+    /// itself; the server refuses them inside `$facet` or `$lookup`.
+    public static func classify(_ query: DataSourceQuery, display: String) -> [ClassifiedOperation] {
+        guard case .mongoAggregate(_, let pipeline) = query else { return [] }
+        var operations: [ClassifiedOperation] = []
+        for stage in pipeline {
+            guard case .object(let fields) = stage else { continue }
+            for (name, argument) in fields {
+                switch name {
+                case "$out":
+                    operations.append(ClassifiedOperation(
+                        effect: .schemaDrop(.drop), display: display, typedName: targetCollection(argument, key: "coll")
+                    ))
+                case "$merge":
+                    operations.append(ClassifiedOperation(
+                        effect: .dataWrite(.update, hasTopLevelWhere: false), display: display
+                    ))
+                default:
+                    break
+                }
+            }
+        }
+        return operations
+    }
+
+    /// The collection a `$out` argument names: the string itself, or the
+    /// `coll` field of its `{db, coll}` form.
+    private static func targetCollection(_ argument: BerryDocument, key: String) -> String? {
+        if case .string(let name) = argument { return name }
+        if case .object = argument, case .string(let name)? = argument[key] { return name }
+        return nil
+    }
+
     /// Creating a user, with `display` as the command shown for it. The
     /// caller passes text that has the password masked.
     public static func classifyCreateUser(display: String) -> [ClassifiedOperation] {

@@ -57,13 +57,16 @@ public final class MongoShellTabState: Identifiable {
 
     /// Parses `text` and runs every statement in order against `session`,
     /// stopping at the first failure (mirrors `EditorDocument.runStatements`).
-    /// Reads go straight through `session.connection.query(_:)`. Writes go
-    /// through the caller-supplied `applyWrites`
+    /// Reads go to `session.connection.query(_:)`. Writes go through the
+    /// caller-supplied `applyWrites`
     /// (`WorkspaceViewModel.applyDataSourceWrites`), which approves the
     /// changes of one statement together, so `insertMany` asks once and no
-    /// write bypasses the protection gate.
+    /// write bypasses the protection gate. An aggregation that writes, one
+    /// with a `$out` or `$merge` stage, is approved through `presenter`
+    /// before it runs.
     public func run(
         session: DataSourceSession,
+        presenter: (any WritePrompter)? = QueryService.writePrompter,
         applyWrites: @escaping ([DataSourceChangeSet]) async -> DataSourceBatchOutcome,
         onComplete: (() -> Void)? = nil
     ) {
@@ -96,7 +99,11 @@ public final class MongoShellTabState: Identifiable {
                     let action = try MongoShellResolver.resolve(statement)
                     switch action {
                     case .query(let query):
-                        buffer.consume(session.connection.query(query))
+                        if let stream = await DataSourceWriteGate.stream(query, on: session, presenter: presenter) {
+                            buffer.consume(stream)
+                        } else {
+                            buffer.consume(Self.cancelledStream(succeeded: 0, total: 1))
+                        }
                         await buffer.waitUntilFinished()
                     case .write(let change):
                         await Self.report(await applyWrites([change]), total: 1, into: buffer)

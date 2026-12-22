@@ -209,7 +209,8 @@ struct WorkspaceKeyValueTests {
         )
         await vm.connectKeyValue(profile: profile)
         #expect(vm.errorMessage == nil)
-        #expect(try #require(vm.keyValueSession).isProduction)
+        let session = try #require(vm.keyValueSession)
+        #expect(session.isProduction)
 
         let key = "berry_ui_gate_\(UUID().uuidString.prefix(8))"
         let set = KeyValueChangeSet.set(key: key, value: "hello", ttl: nil)

@@ -157,8 +157,8 @@ enum DataSourceBackupService {
                     continue
                 }
                 do {
-                    try await DataSourceWriteGate.write(
-                        .insert(collection: entry.name, document: BerryDocument(jsonObject: json)),
+                    try await DataSourceWriteGate.insertBundleDocument(
+                        BerryDocument(jsonObject: json), into: entry.name,
                         on: session, authorization: authorization
                     )
                     result.documents += 1

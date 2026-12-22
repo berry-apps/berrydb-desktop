@@ -28,6 +28,12 @@ public enum DataSourceCommandPreview {
         }
     }
 
+    /// An aggregation as the mongosh command it maps to, shown in the
+    /// confirmation of a pipeline that writes.
+    public static func renderAggregate(collection: String, pipeline: [BerryDocument]) -> String {
+        "db.\(collection).aggregate(\(json(.array(pipeline))))"
+    }
+
     private static func mongo(_ change: DataSourceChangeSet) -> String {
         switch change {
         case .insert(let collection, let document):

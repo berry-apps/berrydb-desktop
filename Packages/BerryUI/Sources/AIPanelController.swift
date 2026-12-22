@@ -1734,12 +1734,11 @@ public final class AIPanelController {
     /// typed. Returns what was typed into the card, or nil when it was
     /// denied, timed out or abandoned by a change of connection.
     func requestTypedApproval(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval = 110) async -> String? {
-        switch await requestCardAnswer(
+        let answer = await requestCardAnswer(
             sql: sql, danger: danger, readOnly: false, timeoutSeconds: timeoutSeconds, notAutoRunReason: nil
-        ) {
-        case .declined: nil
-        case .approved(let typed): typed ?? ""
-        }
+        )
+        guard case .approved(let typed) = answer else { return nil }
+        return typed ?? ""
     }
 
     private func requestCardAnswer(

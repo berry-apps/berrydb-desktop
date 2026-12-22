@@ -878,7 +878,10 @@ public final class QueryToolExecutor: AIToolExecutor {
         guard let sql = statements.first, !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .failed("No statement under the cursor to explain")
         }
-        let danger = DangerGuard.classify(sql, on: session)
+        let explainSQL = "\(session.dialect.explainPrefix(analyze: analyze)) \(sql)"
+        let danger = Self.explainCardLevel(
+            statement: DangerGuard.classify(sql, on: session), wrapped: DangerGuard.classify(explainSQL, on: session)
+        )
         // Denied for the reason `approve(_:)` gives: typing a name to
         // confirm a destructive SQL statement stays a manual action.
         if case .typedConfirm = danger { return .denied }
@@ -899,7 +902,6 @@ public final class QueryToolExecutor: AIToolExecutor {
             return .failed("Execution stopped: tool deadline (\(durationLabel)) exceeded")
         }
 
-        let explainSQL = "\(session.dialect.explainPrefix(analyze: analyze)) \(sql)"
         do {
             let result = try await drainExplain(
                 explainSQL, session: session, lease: lease, timeoutOverrideSeconds: remainingForQuery,
@@ -912,6 +914,19 @@ public final class QueryToolExecutor: AIToolExecutor {
             guard lease.isValid else { return .denied }
             return .failed(error.localizedDescription)
         }
+    }
+
+    /// What the card of an explain shows. The write gate is asked about
+    /// the wrapped text, the statement that runs, so its level is the one
+    /// to show whenever the gate asks: an EXPLAIN that analyzes runs its
+    /// statement, and one the classifier cannot prove a read is confirmed on
+    /// production even when the statement alone is a read. When the gate
+    /// asks nothing, as for an EXPLAIN that only plans a write, the card
+    /// keeps the statement's own level, so it still names what is being
+    /// explained. A typed level of either wins, and the explain is denied.
+    static func explainCardLevel(statement: DangerLevel, wrapped: DangerLevel) -> DangerLevel {
+        if case .typedConfirm = statement { return statement }
+        return wrapped == .safe ? statement : wrapped
     }
 
     final class ResultBox: @unchecked Sendable {
@@ -1064,10 +1079,9 @@ public final class QueryToolExecutor: AIToolExecutor {
             guard lease.isValid else { throw CancellationError() }
             var columnMetas: [ColumnMeta] = []
             var rawRows: [[BerryValue]] = []
-            // The card showed the level of the raw `sql`. The write gate is
-            // asked about the wrapped statement, the text that runs, and
-            // classifies an EXPLAIN that executes its statement like the
-            // statement itself, so the card answers it.
+            // The write gate is asked about the wrapped statement, the text
+            // that runs; `explainCardLevel` made the card show what the
+            // gate asks for it, so the card answers.
             let authorization = try await Self.authorizeAfterCard(explainSQL, on: session, card: card)
             for try await event in QueryService.execute(
                 explainSQL, on: session, autoLimit: nil, authorization: authorization

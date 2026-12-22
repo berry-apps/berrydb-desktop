@@ -45,10 +45,27 @@ actor GateTestDataSourceConnection: DataSourceConnection {
         var errorDescription: String? { "rejected by the server" }
     }
 
+    /// `query` is nonisolated, so what it records sits behind a lock.
+    private final class QueryLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var value: Int { lock.withLock { count } }
+        func record() { lock.withLock { count += 1 } }
+    }
+
     nonisolated let id = UUID()
+    private nonisolated let queryLog = QueryLog()
+    /// How many queries reached the connection.
+    nonisolated var queries: Int { queryLog.value }
     private(set) var writes: [DataSourceChangeSet] = []
     private(set) var createdCollections: [String] = []
-    private(set) var createdUsers: [(username: String, password: String, roles: [String])] = []
+    struct CreatedUser: Sendable, Equatable {
+        let username: String
+        let password: String
+        let roles: [String]
+    }
+
+    private(set) var createdUsers: [CreatedUser] = []
     private(set) var droppedUsers: [String] = []
 
     /// The writes as the commands a confirmation shows for them; a change
@@ -62,7 +79,8 @@ actor GateTestDataSourceConnection: DataSourceConnection {
     }
 
     nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
-        AsyncThrowingStream { continuation in
+        queryLog.record()
+        return AsyncThrowingStream { continuation in
             continuation.yield(.items([.object([("name", .string("ann"))])]))
             continuation.yield(.complete(DataSourceStats(itemsReturned: 1, duration: .zero)))
             continuation.finish()
@@ -76,7 +94,7 @@ actor GateTestDataSourceConnection: DataSourceConnection {
     }
 
     func createUser(username: String, password: String, roles: [String]) async throws {
-        createdUsers.append((username, password, roles))
+        createdUsers.append(CreatedUser(username: username, password: password, roles: roles))
     }
 
     func dropUser(username: String) async throws {
