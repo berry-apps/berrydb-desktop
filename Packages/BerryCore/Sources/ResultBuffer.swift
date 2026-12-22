@@ -20,6 +20,13 @@ public final class ResultBuffer {
     public private(set) var stats: QueryStats?
     public private(set) var state: State = .running
 
+    /// True while `append` reads. `state` stays `.complete` meanwhile: what
+    /// is shown is a finished result, and the grid, the edits staged on it
+    /// and the row inspector go on working.
+    public private(set) var isAppending = false
+    /// Why the last `append` added nothing; cleared by the next one.
+    public private(set) var appendError: String?
+
     private var task: Task<Void, Never>?
 
     public init() {}
@@ -43,6 +50,8 @@ public final class ResultBuffer {
         columns = []
         rows = []
         stats = nil
+        isAppending = false
+        appendError = nil
         state = .running
 
         task = Task { [weak self] in
@@ -71,21 +80,102 @@ public final class ResultBuffer {
                         self.stats = stats
                     }
                 }
+                // The stream of a cancelled task ends without an error, as a
+                // finished one does. `cancel` or the `consume` that replaced
+                // this read has already set the state; writing one here would
+                // show a stopped read as finished, or end the read that
+                // replaced it.
+                guard !Task.isCancelled else { return }
                 self?.state = .complete
             } catch let error as DriverError where isCancellation(error) {
+                guard !Task.isCancelled else { return }
                 self?.state = .cancelled
             } catch {
+                guard !Task.isCancelled else { return }
                 self?.state = .failed(error.localizedDescription)
             }
         }
     }
 
+    /// True when the read stopped at its row limit and nothing is loading.
+    public var canLoadMore: Bool {
+        state == .complete && !isAppending && stats?.resume != nil
+    }
+
+    /// Reads up to `limit` rows from where the result stopped. Does nothing
+    /// while an earlier call is still reading: both would start at the same
+    /// position and add the same rows.
+    public func loadMore(on session: Session, limit: Int = QueryService.defaultAutoLimit) {
+        guard canLoadMore, let cursor = stats?.resume else { return }
+        append(QueryService.loadMore(cursor, on: session, limit: limit))
+    }
+
+    /// Adds the rows of `stream` below those already here, where `consume`
+    /// replaces them. The rows arrive together, once the stream completes:
+    /// its cursor comes last, so rows kept from a read that failed or was
+    /// cancelled would be added again by the next try. Such a read changes
+    /// neither the rows nor the cursor.
+    public func append(_ stream: AsyncThrowingStream<ResultEvent, Error>) {
+        guard state == .complete, !isAppending else { return }
+        isAppending = true
+        appendError = nil
+
+        task = Task { [weak self] in
+            do {
+                var newColumns: [ColumnMeta]?
+                var newRows: [[BerryValue]] = []
+                var newStats: QueryStats?
+                for try await event in stream {
+                    switch event {
+                    case .columns(let metas): newColumns = metas
+                    case .rows(let batch): newRows.append(contentsOf: batch)
+                    case .complete(let stats): newStats = stats
+                    }
+                }
+                // A cancelled read was stopped by `cancel` or `consume`, which
+                // have already set the state this result is in now.
+                guard let self, !Task.isCancelled else { return }
+                try self.add(newRows, columns: newColumns, stats: newStats)
+                self.isAppending = false
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.isAppending = false
+                if let error = error as? DriverError, isCancellation(error) { return }
+                self.appendError = error.localizedDescription
+            }
+        }
+    }
+
+    private func add(_ newRows: [[BerryValue]], columns newColumns: [ColumnMeta]?, stats newStats: QueryStats?) throws {
+        if let newColumns, newColumns != columns {
+            // Columns without rows were seeded from the schema catalog. Rows
+            // of another width than `columns` would crash the grid, which
+            // indexes them by column.
+            guard rows.isEmpty else {
+                throw DriverError.queryFailed(message: "The next rows have other columns than the rows shown", code: nil)
+            }
+            columns = newColumns
+        }
+        rows.append(contentsOf: newRows)
+        // Totals of every row shown, since the status line describes those.
+        let capacities = [stats?.consumedCapacity, newStats?.consumedCapacity].compactMap { $0 }
+        stats = QueryStats(
+            rowsAffected: stats?.rowsAffected,
+            duration: (stats?.duration ?? .zero) + (newStats?.duration ?? .zero),
+            resume: newStats?.resume,
+            consumedCapacity: capacities.isEmpty ? nil : capacities.reduce(0, +)
+        )
+    }
+
+    /// Stops the read in progress. Rows received by `consume` stay; an
+    /// `append` leaves the result as it was before it.
     public func cancel() {
         task?.cancel()
+        isAppending = false
         if state == .running { state = .cancelled }
     }
 
-    /// Awaits stream completion — the editor runs statements sequentially
+    /// Awaits stream completion, of `append` too — the editor runs statements sequentially
  /// and needs to know when one finished before starting the next.
     public func waitUntilFinished() async {
         await task?.value

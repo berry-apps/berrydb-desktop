@@ -42,6 +42,12 @@
 "Loading…" = "Đang tải…";
 "%lld rows" = "%lld dòng";
 "Cancelled — kept %lld received rows" = "Đã hủy — giữ %lld dòng đã nhận";
+"Load %lld more" = "Tải thêm %lld";
+"The read stopped before the end. Continue from there." = "Lần đọc dừng trước khi hết dữ liệu. Đọc tiếp từ vị trí đó.";
+"Apply or discard the pending changes first" = "Áp dụng hoặc bỏ các thay đổi đang chờ trước";
+"%@ RCU" = "%@ RCU";
+"Read capacity units consumed" = "Số đơn vị đọc (RCU) đã tiêu";
+"Consumed capacity" = "Dung lượng đọc đã tiêu";
 "Connection successful" = "Kết nối thành công";
 
 /* Connection sheet */

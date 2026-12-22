@@ -167,6 +167,43 @@ struct DynamoDBConformanceTests {
         #expect(pages >= 3) // 5 items at 2/page -> at least 3 pages
     }
 
+    /// Every page boundary of a paged read goes through a token the server
+    /// made, with and without items filtered out of the pages, and the pages
+    /// add up to what `execute` reads in one go.
+    @Test(arguments: ["", #" WHERE "n" < 2000"#])
+    func pagedReadsOfALargeTableAddUpToTheWholeResult(filter: String) async throws {
+        let table = "berry_conf_\(UUID().uuidString.prefix(8))"
+        try await createTable(name: table, partitionKey: "ID")
+        defer { Task { await deleteTable(name: table) } }
+        try await fixtures.putNumberedItems(table: table, partitionKey: "ID", count: 5000)
+        let connection = try await makeConnection()
+        defer { Task { await connection.close() } }
+        let sql = "SELECT * FROM \"\(table)\"\(filter)"
+
+        let whole = try await drain(connection.execute(sql))
+        #expect(whole.rows.count == (filter.isEmpty ? 5000 : 2000))
+        #expect(whole.stats?.resume == nil)
+
+        // 700 is no divisor of the page size, so a read also starts in the
+        // middle of a page.
+        var paged: [[BerryValue]] = []
+        var resume: PageCursor?
+        var reads = 0
+        repeat {
+            let page = try await drain(connection.executePage(sql, rowBudget: 700, resume: resume))
+            if reads == 0 {
+                #expect(page.rows.count == 700)
+                #expect(page.stats?.resume != nil)
+            }
+            #expect(page.rows.count <= 700)
+            paged += page.rows
+            resume = page.stats?.resume
+            reads += 1
+        } while resume != nil && reads < 20
+        #expect(resume == nil)
+        #expect(paged == whole.rows)
+    }
+
     // MARK: Introspection against a real DescribeTable/ListTables
 
     @Test func introspectorReportsRealKeySchemaAndIndexes() async throws {
