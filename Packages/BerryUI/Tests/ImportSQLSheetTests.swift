@@ -150,6 +150,37 @@ struct ImportSQLSheetTests {
         #expect(result.errorMessage?.hasSuffix("\n" + note) == true)
     }
 
+    /// The sheet keeps the first failure, and a rolled back COMMIT always
+    /// follows one, so without a line of its own the loss of the statements
+    /// between them would not be said. One such line is enough: a script can
+    /// hold any number of transactions.
+    @Test("A script whose own COMMIT saved nothing says so after the failure that caused it")
+    @MainActor
+    func unwrappedImportReportsARolledBackCommit() async throws {
+        let script = try ImportScriptFile("""
+        BEGIN;
+        INSERT INTO t VALUES (1);
+        INSERT INTO missing VALUES (2);
+        COMMIT;
+        BEGIN;
+        COMMIT;
+        """)
+        defer { script.remove() }
+        let (session, _) = recordedSession(transactions: true, replies: [
+            .fails("missing"), .fails("COMMIT", with: DriverError.commitRolledBack),
+        ])
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let options = ImportSQLOptions(stopOnError: false)
+        let result = await ImportSQLSheet.importDirectly(from: script.url, on: session, options: options, report: { _ in })
+
+        #expect(result.failed == 3)
+        let lines = try #require(result.errorMessage).split(separator: "\n").map(String.init)
+        #expect(lines.count == 2)
+        #expect(lines.first?.hasPrefix(ImportSQLSheet.failureMessage("", line: 3)) == true)
+        #expect(lines.last == ImportSQLSheet.failureMessage(DriverError.commitRolledBack.localizedDescription, line: 4))
+    }
+
     /// Whether the server saved the script before the connection went is not
     /// known, so the message must not say that it did not.
     @Test("A wrapped import that loses the connection at COMMIT does not say what was saved")
@@ -360,7 +391,7 @@ struct ImportSQLSheetTests {
             "Import with %@",
             "Import failed at line %lld: %@",
             "[%lld more lines not shown]",
-            "The transaction was rolled back, so nothing was imported.",
+            "The import was rolled back, so nothing was imported.",
             "A statement in the script committed the transaction, so it could not be rolled back. Statements that stay applied: %lld",
             "MySQL and MariaDB save the import so far at each CREATE, ALTER or DROP, so a rollback cannot undo it.",
             "%@ cannot run the import inside a single transaction. Turn off \"%@\", or turn off \"%@\" to import without the command-line client.",

@@ -267,11 +267,19 @@ struct EditorTabView: View {
                 if let failure = transaction.lastError {
                     // A refused COMMIT can find the transaction already
                     // ended on the server, which removes the badge above as
-                    // a commit would; the failure stays in view here.
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                        .help(Text(verbatim: failure))
-                        .accessibilityLabel(Text(verbatim: failure))
+                    // a commit would. The failure stays in view here, in
+                    // words: the icon alone would leave a COMMIT that saved
+                    // nothing looking like one that worked.
+                    Label {
+                        Text(verbatim: failure)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                    }
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 280, alignment: .leading)
+                    .help(Text(verbatim: failure))
                 }
                 Toggle(L("Auto-commit"), isOn: Binding(
                     get: { transaction.autoCommit },
@@ -287,7 +295,7 @@ struct EditorTabView: View {
                 .toggleStyle(.checkbox)
                 .font(.caption)
             }
-            .disabled(document.isRunning)
+            .disabled(document.isRunning || transaction.isInUse)
         }
     }
 
@@ -593,11 +601,18 @@ struct EditorTabView: View {
                     applyError: result.editing.editError ?? result.editing.applyError,
                     readOnlyReason: result.editing.readOnlyReason,
                     canEdit: result.editing.canEdit,
-                    onDiscard: { result.editing.discard() },
+                    onDiscard: {
+                        guard let session else { return result.editing.discard() }
+                        result.editing.discard(reread: {
+                            QueryService.execute(result.sql, on: session, autoLimit: document.autoLimit)
+                        })
+                    },
                     onApply: { applyResultEdits(result) },
                     rowInspectorOpen: $isRowInspectorOpen,
                     onLoadMore: session.map { session in { result.loadMore(on: session) } },
-                    canLoadMore: result.canLoadMore
+                    canLoadMore: result.canLoadMore,
+                    savesOneByOne: session?.supportsTransactions == false,
+                    applyProgress: result.editing.applyProgress
                 )
             }
         }
@@ -732,7 +747,9 @@ struct EditorTabView: View {
     private func applyResultEdits(_ result: EditorResult) {
         guard let session else { return }
         Task {
-            if await result.editing.apply(session: session) {
+            if await result.editing.apply(session: session, reread: { shown in
+                QueryService.execute(result.sql, on: session, autoLimit: document.autoLimit.map { max($0, shown) })
+            }) {
                 result.buffer.consume(QueryService.execute(
                     result.sql, on: session, autoLimit: result.rowLimit
                 ))

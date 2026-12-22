@@ -2,28 +2,30 @@ import BerryCore
 import BerryDriverKit
 import SwiftUI
 
-/// Server process/activity list: the running sessions on the server,
-/// with a per-row Kill action. Columns are normalized by the dialect to
-/// pid/user/db/state/query/seconds. Read-only otherwise; every statement still
-/// goes through the single SQL path.
+/// The server's sessions, with an action that ends one. The list and the
+/// statement that ends a session run on the session's monitor connection;
+/// ending one asks first, and the app's own sessions cannot be ended here.
 struct ProcessListView: View {
-    let buffer: ResultBuffer
-    let onReload: () -> Void
-    let onKill: (String) async -> String?
+    @State private var model: ProcessListModel
+    @State private var showsHelp = false
+    private let onClose: () -> Void
 
- /// Close this tool tab.
-    let onClose: () -> Void
-    @State private var killError: String?
-    @State private var killingPID: String?
+    init(
+        load: @escaping ProcessListModel.Load, terminate: @escaping ProcessListModel.Terminate,
+        onClose: @escaping () -> Void
+    ) {
+        _model = State(initialValue: ProcessListModel(load: load, terminate: terminate))
+        self.onClose = onClose
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
             content
-            if let killError {
+            if let error = model.terminationError {
                 Divider()
-                Label(killError, systemImage: "xmark.octagon.fill")
+                Label(error, systemImage: "xmark.octagon.fill")
                     .font(.caption).foregroundStyle(.red)
                     .padding(8)
             }
@@ -31,41 +33,76 @@ struct ProcessListView: View {
             footer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear(perform: onReload)
+        .onAppear { model.reload() }
     }
 
     private var header: some View {
         HStack {
             Image(systemName: "cpu")
             Text(L("Processes")).font(.headline)
-            Spacer()
             Button {
-                killError = nil
-                onReload()
+                showsHelp = true
+            } label: {
+                Image(systemName: "questionmark.circle")
+            }
+            .buttonStyle(.borderless)
+            .help(L("About this list"))
+            .popover(isPresented: $showsHelp, arrowEdge: .bottom) {
+                Text(L("BerryDB's own sessions are marked and cannot be ended here. Behind a connection pooler in transaction mode a session's process ID can change between statements, so one of BerryDB's own sessions may appear unmarked. Ending any session asks for confirmation first."))
+                    .font(.callout)
+                    .frame(width: 320, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(12)
+            }
+            Spacer()
+            if model.state == .loading {
+                ProgressView().controlSize(.small)
+            }
+            Button {
+                model.reloadOnRequest()
             } label: {
                 Label(L("Reload"), systemImage: "arrow.clockwise")
             }
             .keyboardShortcut("r", modifiers: .command)
+            .disabled(model.state == .loading)
         }
         .padding(10)
     }
 
     @ViewBuilder
     private var content: some View {
-        if buffer.rowCount == 0 {
+        switch model.state {
+        case .failed(let message):
+            ContentUnavailableView {
+                Label(L("Could not load the server's sessions"), systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(message)
+            } actions: {
+                Button(L("Try Again")) { model.reloadOnRequest() }
+            }
+            .frame(maxHeight: .infinity)
+        case .loading where model.sessions.isEmpty:
+            ProgressView(L("Loading…"))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .loaded where model.sessions.isEmpty:
             ContentUnavailableView(
-                L("No active processes"),
+                L("No other sessions"),
                 systemImage: "cpu",
-                description: Text(L("Running server sessions appear here"))
+                description: Text(L("Sessions of other connections to this server appear here"))
             )
             .frame(maxHeight: .infinity)
-        } else {
+        case .loading, .loaded:
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     columnHeader
                     Divider()
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                        processRow(row)
+                    // Keyed by position: SQL Server lists one row per
+                    // request, and a session can run several at once, each
+                    // with its own `request_id`
+                    // (https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-requests-transact-sql),
+                    // so a session id can appear on more than one row.
+                    ForEach(Array(model.sessions.enumerated()), id: \.offset) { _, session in
+                        row(session)
                         Divider()
                     }
                 }
@@ -89,28 +126,30 @@ struct ProcessListView: View {
         .padding(.vertical, 5)
     }
 
-    private func processRow(_ row: ProcessRow) -> some View {
+    private func row(_ session: SessionSnapshot) -> some View {
         HStack(spacing: 8) {
-            cell(row.pid, width: 70).font(.system(.caption, design: .monospaced))
-            cell(row.user, width: 90)
-            cell(row.db, width: 90)
-            cell(row.state, width: 90)
-            Text(row.query)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .help(row.query)
-            cell(row.seconds, width: 44).font(.system(.caption, design: .monospaced))
-            Button(role: .destructive) {
-                guard killingPID == nil else { return }
-                killingPID = row.pid
-                Task {
-                    killError = await onKill(row.pid)
-                    killingPID = nil
-                    if killError == nil { onReload() }
+            cell(session.id.text, width: 70).font(.system(.caption, design: .monospaced))
+            cell(session.user, width: 90)
+            cell(session.database, width: 90)
+            cell(session.rawState, width: 90)
+            VStack(alignment: .leading, spacing: 1) {
+                if let role = session.ownRole {
+                    Text(ProcessListText.label(for: role))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
+                Text(ProcessListText.statement(of: session))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help(ProcessListText.details(of: session).joined(separator: "\n"))
+            cell(session.statementAge.map { String($0.components.seconds) } ?? "", width: 44)
+                .font(.system(.caption, design: .monospaced))
+            Button(role: .destructive) {
+                Task { await model.end(session) }
             } label: {
-                if killingPID == row.pid {
+                if model.terminating == session.id {
                     ProgressView().controlSize(.mini)
                 } else {
                     Text(L("Kill"))
@@ -119,7 +158,7 @@ struct ProcessListView: View {
             .buttonStyle(.borderless)
             .foregroundStyle(.red)
             .frame(width: 52)
-            .disabled(!PIDValidator.isValid(row.pid) || killingPID != nil)
+            .disabled(!ProcessListText.canEnd(session) || model.terminating != nil || model.state == .loading)
         }
         .font(.callout)
         .padding(.vertical, 3)
@@ -131,51 +170,73 @@ struct ProcessListView: View {
 
     private var footer: some View {
         HStack {
-            Text(L("\(buffer.rowCount) processes")).font(.caption).foregroundStyle(.secondary)
+            Text(L("\(model.sessions.count) processes")).font(.caption).foregroundStyle(.secondary)
             Spacer()
             Button(L("Close")) { onClose() }
                 .keyboardShortcut(.cancelAction)
         }
         .padding(10)
     }
-
-    // MARK: - Row extraction
-
-    private struct ProcessRow {
-        var pid = ""
-        var user = ""
-        var db = ""
-        var state = ""
-        var query = ""
-        var seconds = ""
-    }
-
-    private var rows: [ProcessRow] {
-        let index = columnIndexes
-        return buffer.rows.map { values in
-            func value(_ i: Int?) -> String {
-                guard let i, i < values.count else { return "" }
-                return values[i].displayString ?? ""
-            }
-            return ProcessRow(
-                pid: value(index.pid), user: value(index.user), db: value(index.db),
-                state: value(index.state), query: value(index.query), seconds: value(index.seconds)
-            )
-        }
-    }
-
-    private var columnIndexes: (pid: Int?, user: Int?, db: Int?, state: Int?, query: Int?, seconds: Int?) {
-        func find(_ name: String) -> Int? {
-            buffer.columns.firstIndex { $0.name.caseInsensitiveCompare(name) == .orderedSame }
-        }
-        return (find("pid"), find("user"), find("db"), find("state"), find("query"), find("seconds"))
-    }
 }
 
-/// Local numeric-id guard mirroring `SQLDialect.isValidSessionID` so the view
-/// can disable Kill for non-numeric pids without importing a concrete driver.
-private enum PIDValidator {
-    static func isValid(_ id: String) -> Bool {
-        !id.isEmpty && id.allSatisfy(\.isNumber)
+/// The words the Processes view and the confirmation that ends a session
+/// use for one session.
+enum ProcessListText {
+    /// False for a session a connection of this process holds. A session
+    /// known only by its application name can be ended: the name is sent by
+    /// the client, and it may belong to a copy of the app on another
+    /// machine.
+    static func canEnd(_ session: SessionSnapshot) -> Bool {
+        session.ownRole?.isHeldByThisProcess != true
+    }
+
+    static func label(for role: OwnSessionRole) -> String {
+        switch role {
+        case .main: L("BerryDB (main connection)")
+        case .metadata: L("BerryDB (metadata)")
+        case .monitor: L("BerryDB (monitor)")
+        case .plan: L("BerryDB (query plans)")
+        case .aiReadOnly: L("BerryDB (AI, read-only)")
+        case .mcpRelay: L("BerryDB (MCP)")
+        case .mcpHelper: L("BerryDB MCP helper, by application name")
+        }
+    }
+
+    /// One line per fact the server reported about `session`: who it is,
+    /// where it connects from, and what it runs or ran last.
+    static func details(of session: SessionSnapshot) -> [String] {
+        var lines = [L("Session \(session.id.text): user “\(session.user)”, database “\(session.database)”")]
+        if let role = session.ownRole { lines.append(label(for: role)) }
+        if let client = session.clientAddress, !client.isEmpty { lines.append(L("Client: \(client)")) }
+        if let application = session.application, !application.isEmpty {
+            lines.append(L("Application: \(application)"))
+        }
+        if let age = session.transactionAge {
+            lines.append(L("Transaction open for \(Int(age.components.seconds)) s"))
+        }
+        let statement = shortened(Self.statement(of: session))
+        if session.state == .idle || session.state == .idleInTransaction {
+            lines.append(statement.isEmpty ? L("Idle") : L("Idle. Last statement: \(statement)"))
+        } else if !statement.isEmpty {
+            if let age = session.statementAge {
+                lines.append(L("Running for \(Int(age.components.seconds)) s: \(statement)"))
+            } else {
+                lines.append(L("Statement: \(statement)"))
+            }
+        }
+        return lines
+    }
+
+    /// What `session` runs or ran last, as shown: a server lists a statement
+    /// that set a password as it was typed.
+    static func statement(of session: SessionSnapshot) -> String {
+        SQLSecretRedactor.redact(session.query, driver: nil)
+    }
+
+    /// One line of at most 200 characters, like the statements of the
+    /// confirmation dialog.
+    private static func shortened(_ statement: String) -> String {
+        let line = statement.split(whereSeparator: \.isNewline).joined(separator: " ")
+        return line.count > 200 ? String(line.prefix(200)) + "…" : line
     }
 }

@@ -1,5 +1,6 @@
 import BerryDriverKit
 import BerryDriverTestKit
+import Foundation
 import Testing
 
 /// Tests of the engine-neutral part of `TransactionDialect` and of the
@@ -79,5 +80,35 @@ struct TransactionDialectTests {
     @Test func testDialectTakesAnotherEnginesStatements() {
         #expect(TestSQLDialect().transactions == .sqlite)
         #expect(TestSQLDialect(transactions: .transactSQL).transactions.begin == "BEGIN TRANSACTION")
+    }
+
+    /// Shown for a BEGIN, COMMIT or ROLLBACK typed on an engine without
+    /// transactions, so both languages have to say that nothing is undone.
+    @Test(arguments: ["en", "vi"])
+    func theRefusalOfATransactionStatementIsTranslated(language: String) throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Resources/\(language).lproj/Localizable.strings")
+        let strings = try #require(NSDictionary(contentsOf: file) as? [String: String])
+        let key = "%@ has no BEGIN, COMMIT or ROLLBACK. Each statement is saved as it runs and cannot be rolled back."
+        #expect(strings[key]?.contains("%@") == true)
+
+        let error = DriverError.transactionStatementUnsupported(by: "DynamoDB")
+        #expect(error.localizedDescription.contains("DynamoDB"))
+    }
+
+    /// The one sign that a COMMIT undid the work, so both languages have it.
+    /// The text read back is in the language the tests run in.
+    @Test func theCommitThatSavedNothingIsTranslated() throws {
+        let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Resources")
+        let key = "Nothing was saved. A statement in this transaction had failed, so the server rolled the transaction back instead of committing it."
+        let texts = try ["en", "vi"].map { language in
+            let file = resources.appendingPathComponent("\(language).lproj/Localizable.strings")
+            let strings = try #require(NSDictionary(contentsOf: file) as? [String: String])
+            return try #require(strings[key])
+        }
+        #expect(texts[0] == key)
+        #expect(texts[1] != key)
+        #expect(texts.contains(DriverError.commitRolledBack.localizedDescription))
     }
 }

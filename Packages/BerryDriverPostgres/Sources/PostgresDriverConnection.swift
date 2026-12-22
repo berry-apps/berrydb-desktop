@@ -13,9 +13,22 @@ final class PostgresCancelBox: @unchecked Sendable {
     private var _backendPID: Int32?
     private var _transactionPID: Int32?
     private var running: [UUID: String] = [:]
+    private var closed = false
     let config: ConnectionConfig
 
     init(config: ConnectionConfig) { self.config = config }
+
+    /// The backend this connection's session runs on, or nil once the
+    /// connection closed: the server may give the pid to another session
+    /// from then on. A cancel still reads `backendPID`, because a statement
+    /// can outlive the close of its connection on the server.
+    var sessionPID: Int32? {
+        lock.withLock { closed ? nil : _backendPID }
+    }
+
+    func markClosed() {
+        lock.withLock { closed = true }
+    }
 
     /// The backend read once after connect.
     var backendPID: Int32? {
@@ -71,7 +84,7 @@ struct UntypedText: PostgresDynamicTypeEncodable {
     }
 }
 
-public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadScoping {
+public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadScoping, ServerSessionIdentifying {
     public nonisolated let id = UUID()
 
     private var connection: PostgresConnection
@@ -228,6 +241,14 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
  /// Test hook: exposes whether the cancel precondition holds.
     public nonisolated var debugBackendPID: Int32? { cancelBox.backendPID }
 
+    /// The backend read at connect, and again after a reconnect. Behind a
+    /// pooler in transaction mode the statements of this connection can
+    /// run on other backends (https://www.pgbouncer.org/features.html), so
+    /// there the value names only the backend that answered the read.
+    public nonisolated var serverSessionID: ServerSessionID? {
+        cancelBox.sessionPID.map { ServerSessionID(Int64($0)) }
+    }
+
     /// Test hook: makes the backend read at connect another session's, as a
     /// pooler in transaction mode does once it hands that backend on.
     nonisolated func pointCancelForTesting(at pid: Int32) {
@@ -262,11 +283,16 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let clock = ContinuousClock()
         let started = clock.now
         do {
-            try await inTurn { try await streamRows(sql, into: continuation) }
-            continuation.yield(.complete(QueryStats(
- rowsAffected: nil, // PostgresNIO does not expose the command tag yet — note
-                duration: clock.now - started
-            )))
+            try await inTurn {
+                if TransactionDialect.postgres.mayRollBackInsteadOfCommitting(sql) {
+                    try await commit(sql)
+                } else {
+                    try await streamRows(sql, into: continuation)
+                }
+            }
+            // The row sequence `streamRows` reads does not hand on the
+            // command tag, which has the number of affected rows.
+            continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: clock.now - started)))
             continuation.finish()
         } catch {
             continuation.finish(throwing: Self.mapError(error))
@@ -302,6 +328,27 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             }
         }
         if !batch.isEmpty { continuation.yield(.rows(batch)) }
+    }
+
+    /// Runs a statement that asks to commit, and throws `commitRolledBack`
+    /// when the server rolled the transaction back instead. The command tag
+    /// tells: for a failed transaction the effect of COMMIT is "identical to
+    /// that of ROLLBACK, including the command tag output"
+    /// (https://www.postgresql.org/docs/current/sql-commit.html). A savepoint
+    /// sent first would not do: it is refused outside a transaction too, and
+    /// costs every COMMIT a round trip.
+    ///
+    /// PostgresNIO 1.33.0 gives the tag only through its future-based
+    /// `query`, whose rows come without back-pressure; these statements
+    /// return none.
+    private func commit(_ sql: String) async throws {
+        try requireOpenConnection()
+        let running = cancelBox.started(sql)
+        defer { cancelBox.ended(running) }
+        let tag = try await connection.query(PostgresQuery(unsafeSQL: sql), logger: Self.logger) { _ in }
+            .map { $0.command }
+            .get()
+        if tag == "ROLLBACK" { throw DriverError.commitRolledBack }
     }
 
     /// Every value is sent as text with no type (OID 0), and the server
@@ -573,6 +620,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     public func close() async {
         guard !isClosed else { return }
         isClosed = true
+        cancelBox.markClosed()
         try? await connection.close()
     }
 
@@ -679,8 +727,13 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         return try await body()
     }
 
-    /// Sends `query` on the connection, or fails with `.connectionLost` once
-    /// PostgresNIO has seen the connection close. PostgresNIO 1.33.0's
+    private func send(_ query: PostgresQuery) async throws -> PostgresRowSequence {
+        try requireOpenConnection()
+        return try await connection.query(query, logger: Self.logger)
+    }
+
+    /// Fails with `.connectionLost` once PostgresNIO has seen the connection
+    /// close, before a statement is sent on it. PostgresNIO 1.33.0's
     /// `PostgresConnection.query` writes the query to the channel without a
     /// promise of its own; on a closed channel NIO drops that write and the
     /// query's promise is never completed, so the statement would wait
@@ -688,9 +741,8 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     /// `pg_terminate_backend` of the connection's backend, every later
     /// statement and `ping()` waited. A close that lands between this check
     /// and the write is not covered: that statement still waits.
-    private func send(_ query: PostgresQuery) async throws -> PostgresRowSequence {
+    private func requireOpenConnection() throws {
         guard !connection.isClosed else { throw DriverError.connectionLost("PostgreSQL connection closed") }
-        return try await connection.query(query, logger: Self.logger)
     }
 
     private func command(_ sql: String) async throws {

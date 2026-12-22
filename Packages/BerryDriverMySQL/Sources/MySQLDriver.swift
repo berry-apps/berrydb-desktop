@@ -123,12 +123,19 @@ public struct MySQLDialect: SQLDialect {
         return MySQLDialect(noBackslashEscapes: names.contains("NO_BACKSLASH_ESCAPES"))
     }
 
+    /// A sleeping connection has an empty `State`, so its `Command`
+    /// ("Sleep") is shown instead. `Time` counts whole seconds in the
+    /// current state, which makes `statement_start` exact to a second. The
+    /// columns are those of
+    /// https://dev.mysql.com/doc/refman/8.4/en/information-schema-processlist-table.html
+    /// and https://mariadb.com/kb/en/information-schema-processlist-table/.
     public func processListSQL() -> String? {
- // Normalized columns: pid, user, db, state, query, seconds.
         """
-        SELECT Id AS pid, User AS user, db AS db, State AS state,
-               Info AS query, Time AS seconds
+        SELECT Id AS pid, User AS user, db AS db, COALESCE(NULLIF(State, ''), Command) AS state,
+               Info AS query, Time AS seconds, Host AS client,
+               UNIX_TIMESTAMP() - Time AS statement_start
         FROM information_schema.PROCESSLIST
+        WHERE Id <> CONNECTION_ID()
         ORDER BY Time DESC
         """
     }

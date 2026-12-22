@@ -1,0 +1,183 @@
+import BerryDriverKit
+import Foundation
+
+/// The changes an edit asks for, in the order they run, and the edits that
+/// cannot be expressed as one. A plan with a blocked edit must not be
+/// applied: running the rest would leave the table different from the design
+/// on screen.
+public struct SchemaChangePlan: Sendable, Equatable {
+    public var changes: [SchemaChange]
+    public var blocked: [BlockedEdit]
+    /// The indexes that `changes` drops and creates again with another
+    /// definition, by the name they had.
+    public var rebuiltIndexes: Set<String>
+
+    public init(changes: [SchemaChange] = [], blocked: [BlockedEdit] = [], rebuiltIndexes: Set<String> = []) {
+        self.changes = changes
+        self.blocked = blocked
+        self.rebuiltIndexes = rebuiltIndexes
+    }
+
+    /// The risks of one change of this plan by itself.
+    func risks(of change: SchemaChange) -> Set<ChangeRisk> {
+        switch change {
+        case .dropColumn(_, let column): [.dataLoss(column: column.name)]
+        case .dropIndex(_, let index) where rebuiltIndexes.contains(index.name): [.indexRebuild]
+        default: []
+        }
+    }
+}
+
+/// An edit of an existing table that the designer cannot apply. It names the
+/// element and the reason as values, because the text shown for it is
+/// translated in the UI.
+public struct BlockedEdit: Sendable, Equatable, Identifiable {
+    /// The element of the design, by the id it keeps while it is edited.
+    public enum Subject: Sendable, Hashable {
+        case table
+        case column(UUID)
+        case index(UUID)
+        case foreignKey(UUID)
+    }
+
+    public enum Reason: Sendable, Hashable {
+        /// The engine has no statements for changing a table.
+        case unsupportedEngine
+        /// The table's name or schema differs.
+        case tableMoved
+        /// A name or another required field is empty.
+        case incomplete
+        case typeChanged
+        case nullabilityChanged
+        case defaultChanged
+        case primaryKeyChanged
+        /// Columns or indexes that take each other's names, listed by the
+        /// names they had.
+        case renameCycle([String])
+        /// The engine cannot rename an index.
+        case indexRenamed
+        /// The index or foreign key uses a column that the edit removes.
+        case usesRemovedColumn(String)
+        /// The engine cannot add a foreign key to an existing table.
+        case foreignKeyAdded
+        /// Changing or removing a foreign key takes its constraint name,
+        /// which introspection does not read.
+        case foreignKeyChanged
+        case foreignKeyRemoved
+    }
+
+    public let subject: Subject
+    /// What the element is called on screen; empty for one without a name.
+    public let name: String
+    public let reason: Reason
+
+    public init(subject: Subject, name: String, reason: Reason) {
+        self.subject = subject
+        self.name = name
+        self.reason = reason
+    }
+
+    public var id: Self { self }
+}
+
+extension BlockedEdit: Hashable {}
+
+// MARK: - Undoing one blocked edit
+
+extension BlockedEdit {
+    /// `edited` with this edit taken back to what `original` holds and every
+    /// other edit kept.
+    public func reverted(in edited: TableDesign, original: TableDesign) -> TableDesign {
+        var design = edited
+        switch (subject, reason) {
+        case (_, .unsupportedEngine):
+            design = original
+        case (.table, _):
+            design.name = original.name
+            design.database = original.database
+        case (.column, .renameCycle(let names)):
+            for column in original.columns where names.contains(column.name) {
+                Self.update(column.id, in: &design.columns) { $0.name = column.name }
+            }
+        case (.index, .renameCycle(let names)):
+            for index in original.indexes where names.contains(index.name) {
+                Self.update(index.id, in: &design.indexes) { $0.name = index.name }
+            }
+        case (_, .usesRemovedColumn(let name)):
+            if let column = original.columns.first(where: { $0.name == name }) {
+                Self.restore(column.id, in: &design.columns, from: original.columns)
+            }
+        case (.column(let id), _):
+            revertColumn(id, in: &design, original: original)
+        case (.index(let id), _):
+            Self.restore(id, in: &design.indexes, from: original.indexes)
+        case (.foreignKey(let id), _):
+            Self.restore(id, in: &design.foreignKeys, from: original.foreignKeys)
+        }
+        return design
+    }
+
+    private func revertColumn(_ id: UUID, in design: inout TableDesign, original: TableDesign) {
+        guard let before = original.columns.first(where: { $0.id == id }) else {
+            if reason == .primaryKeyChanged {
+                Self.update(id, in: &design.columns) { $0.isPrimaryKey = false }
+            } else {
+                design.columns.removeAll { $0.id == id }
+            }
+            return
+        }
+        Self.update(id, in: &design.columns) { column in
+            switch reason {
+            case .typeChanged: column.type = before.type
+            case .nullabilityChanged: column.isNullable = before.isNullable
+            case .defaultChanged: column.defaultValue = before.defaultValue
+            case .primaryKeyChanged: column.isPrimaryKey = before.isPrimaryKey
+            default: column.name = before.name
+            }
+        }
+    }
+
+    private static func update<Element: Identifiable>(
+        _ id: Element.ID, in elements: inout [Element], _ change: (inout Element) -> Void
+    ) {
+        guard let index = elements.firstIndex(where: { $0.id == id }) else { return }
+        change(&elements[index])
+    }
+
+    /// Puts the original element back, or removes the element when the
+    /// original has none with this id.
+    private static func restore<Element: Identifiable>(
+        _ id: Element.ID, in elements: inout [Element], from original: [Element]
+    ) {
+        guard let position = original.firstIndex(where: { $0.id == id }) else {
+            elements.removeAll { $0.id == id }
+            return
+        }
+        if let index = elements.firstIndex(where: { $0.id == id }) {
+            elements[index] = original[position]
+        } else {
+            elements.insert(original[position], at: min(position, elements.count))
+        }
+    }
+}
+
+// MARK: - Refusals
+
+/// The design holds edits that cannot be applied, so nothing was sent.
+public struct BlockedEditsError: LocalizedError, Sendable {
+    public let edits: [BlockedEdit]
+
+    public var errorDescription: String? {
+        "The design has \(edits.count) edits that can't be applied, so nothing was changed."
+    }
+}
+
+/// The table no longer matches the design the edits were made from, so
+/// nothing was sent.
+public struct TableChangedError: LocalizedError, Sendable {
+    public let table: TableRef
+
+    public var errorDescription: String? {
+        "The table \"\(table.name)\" has changed since it was opened, so nothing was applied."
+    }
+}
