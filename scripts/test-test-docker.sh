@@ -50,6 +50,7 @@ if [ "$1" = compose ]; then
         config)
             for f in "${files[@]}"; do services_of "$f"; done ;;
         up)
+            [ -z "${FAKE_SLOW_UP_FAILS:-}" ] || [[ " $* " != *" mssql2025 "* ]] || exit 1
             names=()
             for a in "$@"; do case "$a" in -*) ;; *) names+=("$a") ;; esac; done
             if [ "${#names[@]}" -eq 0 ]; then
@@ -294,6 +295,10 @@ check "tmpfs is checked after up" "$([ "$tmpfs" -gt "$up" ]; echo $?)" "image in
 check "the full run starts every service, both files loaded" \
     "$(grep 'ARGS=compose .* up ' "$STATE/docker.calls" | grep -q 'tls-tunnel/compose.yml up -d --wait --build$'; echo $?)" \
     "$(grep ' up ' "$STATE/docker.calls")"
+check "a full run starts the slow servers before the others" \
+    "$([ "$(grep 'ARGS=compose .* up ' "$STATE/docker.calls" | sed 's/.* up /up /' | tr '\n' '|')" = \
+        'up -d --wait mssql mssql2025 elasticsearch elasticsearch96|up -d --wait --build|' ]; echo $?)" \
+    "$(grep ' up ' "$STATE/docker.calls")"
 check "exactly one final down after up" "$([ "$(downs_after_up)" -eq 1 ]; echo $?)" "$(downs_after_up) downs"
 check "the SQL Server step runs without parallelism" \
     "$(grep -qx 'ARGS=test --filter SQLServer --no-parallel' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
@@ -477,6 +482,12 @@ check "an image VOLUME without a tmpfs fails the run and names the service" \
     "$([ "$STATUS" -ne 0 ] && grep -qF 'without a tmpfs in the compose file: mariadb118:/data' "$OUT" &&
         [ ! -s "$STATE/swift.calls" ]; echo $?)" "exit $STATUS"
 check "the missing tmpfs still stops the project" "$([ "$(downs_after_up)" -eq 1 ]; echo $?)" "$(downs_after_up) downs"
+
+setup
+FAKE_SLOW_UP_FAILS=1 FAKE_SWIFT_LOG="$GOOD_LOG" run
+check "a slow server that does not start fails the run before any test" \
+    "$([ "$STATUS" -ne 0 ] && grep -q 'compose up failed' "$OUT" && [ ! -s "$STATE/swift.calls" ]; echo $?)" "exit $STATUS"
+check "a slow server that does not start still stops the project" "$([ "$(downs_after_up)" -eq 1 ]; echo $?)" "$(downs_after_up) downs"
 
 setup
 FAKE_STATS="$(printf 'other-db 10.5GiB / 15.6GiB\nother-cache 512MiB / 15.6GiB')" FAKE_SWIFT_LOG="$GOOD_LOG" run

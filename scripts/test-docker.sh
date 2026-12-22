@@ -604,6 +604,11 @@ if [ -n "$SERVICES" ]; then
     # shellcheck disable=SC2086
     run_logged compose up -d --wait --build $SERVICES || { say "compose up failed"; exit 1; }
 else
+    # SQL Server (emulated amd64) and Elasticsearch need the most processor
+    # time to start. Started with every other server on a busy machine, they
+    # missed their health checks or exited, so they start first, alone.
+    run_logged compose up -d --wait mssql mssql2025 elasticsearch elasticsearch96 ||
+        { say "compose up failed"; exit 1; }
     run_logged compose up -d --wait --build || { say "compose up failed"; exit 1; }
 fi
 check_tmpfs
