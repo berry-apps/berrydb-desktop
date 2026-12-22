@@ -3,12 +3,14 @@ import Foundation
 
 /// CSV → table import. Maps source columns
 /// to table columns, generates batched multi-row INSERTs through the single
-/// SQL path, and runs the whole import in one transaction: any error rolls
-/// everything back and is reported against the offending source line.
+/// SQL path, and runs the whole import in one `TransactionScope`: any error
+/// rolls everything back and is reported against the offending source line.
 ///
 /// The happy path is batched for speed; on a batch error the importer replays
-/// that batch row-by-row in a throwaway transaction to pinpoint the exact
-/// failing line before returning.
+/// that batch row-by-row in a transaction it always rolls back, to pinpoint
+/// the exact failing line before returning. An engine without transactions
+/// keeps the batches that succeeded, and would keep the replayed rows too, so
+/// there the failure names the lines of the whole batch instead.
 public enum CSVImporter {
     public struct ColumnMapping: Sendable, Equatable {
         public let csvIndex: Int
@@ -20,11 +22,25 @@ public enum CSVImporter {
     }
 
     public struct Failure: Sendable, Equatable {
+        /// The line the failed row starts on, or the first line of the batch
+        /// that failed when the row is not known.
         public let line: Int
+        /// The line the last row of that batch starts on; equal to `line`
+        /// when the row is known.
+        public let lastLine: Int
         public let message: String
+
+        public init(line: Int, lastLine: Int? = nil, message: String) {
+            self.line = line
+            self.lastLine = lastLine ?? line
+            self.message = message
+        }
     }
 
     public struct Result: Sendable, Equatable {
+        /// The rows now in the table. With a `failure` it is more than 0
+        /// only on an engine without transactions, which kept the batches
+        /// before the failed one.
         public let insertedRows: Int
         public let failure: Failure?
     }
@@ -50,7 +66,10 @@ public enum CSVImporter {
             + tuples.joined(separator: ",\n  ")
     }
 
-    /// Imports data records (header already stripped by the caller).
+    /// Imports data records (header already stripped by the caller). Rows the
+    /// server refuses are in the result. An error that no line caused, such
+    /// as a refused COMMIT, is thrown, and so is a cancelled import that left
+    /// nothing behind.
     public static func `import`(
         records: [CSVParser.Record],
         into table: TableRef,
@@ -62,64 +81,68 @@ public enum CSVImporter {
         guard !records.isEmpty, !mapping.isEmpty else {
             return Result(insertedRows: 0, failure: nil)
         }
-        let dialect = session.dialect
-        let useTransaction = session.capabilities.transactions
 
-        func insertSQL(_ batch: ArraySlice<CSVParser.Record>) -> String {
-            Self.insertSQL(batch, into: table, mapping: mapping, treatEmptyAsNull: treatEmptyAsNull, dialect: dialect)
-        }
-
-        func run(_ sql: String) async throws {
-            for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
+        @Sendable func insertSQL(_ batch: ArraySlice<CSVParser.Record>) -> String {
+            Self.insertSQL(
+                batch, into: table, mapping: mapping, treatEmptyAsNull: treatEmptyAsNull, dialect: session.dialect
+            )
         }
 
         let size = max(1, batchSize)
-        let begin = dialect.beginTransactionSQL()
-        if useTransaction { try await run(begin) }
-        var index = 0
-        do {
+        let outcome = try await TransactionScope.run(on: session) { runner -> (FailedBatch?, TransactionScope.End) in
+            var index = 0
             while index < records.count {
                 let batch = records[index..<min(index + size, records.count)]
-                try await run(insertSQL(batch))
+                do {
+                    try await runner.run(insertSQL(batch))
+                } catch {
+                    return (FailedBatch(records: batch, error: error), .rollback)
+                }
                 index += batch.count
             }
-            if useTransaction { try await run("COMMIT") }
-            return Result(insertedRows: records.count, failure: nil)
-        } catch {
-            if useTransaction { try? await run("ROLLBACK") }
-            let failedBatch = records[index..<min(index + size, records.count)]
-            let failure = await pinpoint(
-                failedBatch, insertSQL: insertSQL, run: run,
-                useTransaction: useTransaction, begin: begin, fallback: error
-            )
-            return Result(insertedRows: 0, failure: failure)
+            return (nil, .commit)
         }
+        guard let failed = outcome.value else { return Result(insertedRows: records.count, failure: nil) }
+        guard outcome.isAtomic else {
+            return Result(insertedRows: failed.records.startIndex, failure: Failure(failed.records, failed.error))
+        }
+        if failed.error.isCancellation { throw failed.error }
+        let failure = await pinpoint(failed, insertSQL: insertSQL, on: session)
+        return Result(insertedRows: 0, failure: failure)
+    }
+
+    /// The batch an import stopped at, and why.
+    private struct FailedBatch: Sendable {
+        let records: ArraySlice<CSVParser.Record>
+        let error: any Error
     }
 
     /// Replays a failed batch one record at a time to find the exact source
-    /// line that errors; the throwaway transaction is always rolled back.
-    /// `begin` is the dialect's statement that opens that transaction.
+    /// line that errors; the transaction it runs in is always rolled back.
     private static func pinpoint(
-        _ batch: ArraySlice<CSVParser.Record>,
-        insertSQL: (ArraySlice<CSVParser.Record>) -> String,
-        run: (String) async throws -> Void,
-        useTransaction: Bool,
-        begin: String,
-        fallback: Error
+        _ batch: FailedBatch, insertSQL: @Sendable (ArraySlice<CSVParser.Record>) -> String, on session: Session
     ) async -> Failure {
-        if useTransaction { try? await run(begin) }
-        var found: Failure?
-        for record in batch {
-            do {
-                try await run(insertSQL(ArraySlice([record])))
-            } catch {
-                found = Failure(line: record.line, message: error.localizedDescription)
-                break
+        let outcome = try? await TransactionScope.run(on: session) { runner -> (Failure?, TransactionScope.End) in
+            for record in batch.records {
+                do {
+                    try await runner.run(insertSQL([record]))
+                } catch {
+                    return (Failure(line: record.line, message: error.localizedDescription), .rollback)
+                }
             }
+            return (nil, .rollback)
         }
-        if useTransaction { try? await run("ROLLBACK") }
-        // Could not reproduce per-row (e.g. a constraint only the batch trips):
-        // report the batch's first line with the original error.
-        return found ?? Failure(line: batch.first?.line ?? 0, message: fallback.localizedDescription)
+        // No single row fails when only the batch trips a constraint; the
+        // batch's own error and lines then say what is known.
+        return outcome?.value ?? Failure(batch.records, batch.error)
+    }
+}
+
+extension CSVImporter.Failure {
+    /// The failure of `records` as a whole.
+    fileprivate init(_ records: ArraySlice<CSVParser.Record>, _ error: any Error) {
+        self.init(
+            line: records.first?.line ?? 0, lastLine: records.last?.line, message: error.localizedDescription
+        )
     }
 }

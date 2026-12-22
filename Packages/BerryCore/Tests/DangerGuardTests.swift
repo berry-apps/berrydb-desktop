@@ -596,17 +596,31 @@ struct DangerGuardTests {
             .postgres: [
                 "BEGIN", "BEGIN ISOLATION LEVEL SERIALIZABLE", "START TRANSACTION", "COMMIT", "END",
                 "ROLLBACK", "ABORT", "SAVEPOINT a", "RELEASE SAVEPOINT a", "ROLLBACK TO SAVEPOINT a",
-                PostgresDialect().beginTransactionSQL(),
             ],
-            .mysql: ["BEGIN", "BEGIN WORK", "START TRANSACTION", "COMMIT", "ROLLBACK", MySQLDialect().beginTransactionSQL()],
-            .sqlite: ["BEGIN", "BEGIN IMMEDIATE", "COMMIT", "END", "ROLLBACK", SQLiteDialect().beginTransactionSQL()],
-            .sqlserver: [
-                "BEGIN TRAN", "COMMIT TRANSACTION", "ROLLBACK TRAN", "SAVE TRANSACTION a",
-                SQLServerDialect().beginTransactionSQL(),
-            ],
+            .mysql: ["BEGIN", "BEGIN WORK", "START TRANSACTION", "COMMIT", "ROLLBACK"],
+            .sqlite: ["BEGIN", "BEGIN IMMEDIATE", "COMMIT", "END", "ROLLBACK"],
+            .sqlserver: ["BEGIN TRAN", "COMMIT TRANSACTION", "ROLLBACK TRAN", "SAVE TRANSACTION a"],
         ]
         for (driver, statements) in byDriver {
             for sql in statements {
+                #expect(classify(sql, isProduction: true, driver: driver) == .safe, "\(driver): \(sql)")
+            }
+        }
+    }
+
+    /// The statements a transaction of the app sends are approved with the
+    /// writes in it, so none may ask on its own.
+    @Test func theAppsTransactionStatementsNeverPromptOnProduction() {
+        let dialects: [DriverID: any SQLDialect] = [
+            .postgres: PostgresDialect(), .mysql: MySQLDialect(), .sqlite: SQLiteDialect(), .sqlserver: SQLServerDialect(),
+        ]
+        for (driver, dialect) in dialects {
+            let transactions = dialect.transactions
+            let statements: [String?] = [
+                transactions.begin, transactions.commit, transactions.rollback, transactions.savepoint("s"),
+                transactions.rollbackToSavepoint("s"), transactions.releaseSavepoint("s"), transactions.stateQuery,
+            ]
+            for sql in statements.compactMap({ $0 }) {
                 #expect(classify(sql, isProduction: true, driver: driver) == .safe, "\(driver): \(sql)")
             }
         }

@@ -138,8 +138,8 @@ struct SQLServerReproductionTests {
     }
 
     /// How the server answers the fixed sequence `BEGIN`, `INSERT`, `COMMIT`,
-    /// which grid edits sent before `SQLServerDialect` overrode
-    /// `beginTransactionSQL()`. Each statement runs whatever the one before
+    /// which grid edits sent before `SQLServerDialect` had transaction
+    /// statements of its own. Each statement runs whatever the one before
     /// it returned, so the log tells "fails at the start" apart from "the
     /// write committed on its own and then COMMIT failed".
     /// Expected, from the two tests above: `BEGIN` fails, the `INSERT` runs
