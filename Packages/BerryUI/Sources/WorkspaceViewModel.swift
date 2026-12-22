@@ -578,12 +578,13 @@ public final class WorkspaceViewModel {
     /// its passes, statistics refresh and embedding drains stop, its catalog
     /// and read-only connections close, and the full graph it cached is
     /// dropped whatever the graph views reported. The session itself is left
-    /// open; what the tracker recorded of its connection is forgotten, since
-    /// the tracker only decides whether a statement may go to a read-only
-    /// connection, and once closed the pool opens none again, for any
-    /// session, so a turn still running gets the card. Nothing else stops
-    /// them, because the view model is not released with its window (see
-    /// `WindowCloseObserver`).
+    /// open; what the tracker recorded of its connection is forgotten. No
+    /// statement can reach a read-only connection by that, since once closed
+    /// the pool opens none again, for any session, so a turn still running
+    /// gets the card. An open transaction is not rolled back, and the
+    /// transaction controller reports none until a later statement or apply
+    /// records it again. Nothing else stops them, because the view model is
+    /// not released with its window (see `WindowCloseObserver`).
     public func closeWorkspace() {
         guard !isClosed else { return }
         isClosed = true
