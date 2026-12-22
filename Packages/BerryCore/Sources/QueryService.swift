@@ -96,12 +96,20 @@ public enum QueryService {
 
     /// One approval for a script run statement by statement, such as an
     /// import. The caller calls `finish()` on it once the script ends.
+    /// `file` is the script itself: its start is read ahead for the dialog,
+    /// and only when the session's policy asks before a script.
     public static func authorizeScript(
-        named name: String, byteCount: Int64?, on session: Session, presenter: (any WritePrompter)? = writePrompter
+        named name: String, byteCount: Int64?, file: URL? = nil, on session: Session,
+        presenter: (any WritePrompter)? = writePrompter
     ) async -> WriteAuthorization? {
-        await ProtectionGate.authorize(
-            .sqlStream(name: name, byteCount: byteCount, target: WriteTarget(session: session)),
-            policy: policy(for: session), presenter: presenter
+        let policy = policy(for: session)
+        var estimate: ScriptEstimate?
+        if let file, policy.isProduction {
+            estimate = await SQLScriptPrescan.estimate(of: file, driver: session.config.driver)
+        }
+        return await ProtectionGate.authorize(
+            .sqlStream(name: name, byteCount: byteCount, estimate: estimate, target: WriteTarget(session: session)),
+            policy: policy, presenter: presenter
         )
     }
 
