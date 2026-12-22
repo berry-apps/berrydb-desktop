@@ -44,8 +44,10 @@ public final class TransactionController {
         return sessionID.map(tracker.isTransactionJoined(for:)) ?? false
     }
 
-    /// Called after `rollback` undid what the transaction had changed, for
-    /// what still shows it.
+    /// Called once what the user's transaction had changed is undone, for what
+    /// still shows it: after `rollback`, and after the server undid it on its
+    /// own, whichever statement it answered that way. It can be called more
+    /// than once for one transaction.
     @ObservationIgnored public var onRollback: (() -> Void)?
 
     private var sessionID: UUID?
@@ -62,8 +64,13 @@ public final class TransactionController {
     private func follow(_ session: Session) {
         guard sessionID != session.id else { return }
         sessionID = session.id
-        observation = tracker.observe(sessionID: session.id) { [weak self] in
-            Task { @MainActor in self?.changes += 1 }
+        observation = tracker.observe(sessionID: session.id) { [weak self] change in
+            Task { @MainActor in
+                switch change {
+                case .transaction: self?.changes += 1
+                case .undone: self?.onRollback?()
+                }
+            }
         }
     }
 
@@ -100,9 +107,10 @@ public final class TransactionController {
         return true
     }
 
-    /// Returns false when COMMIT failed. `lastError` keeps the failure even
-    /// when the server reports that the transaction already ended, since its
-    /// work may have been rolled back rather than committed.
+    /// Returns false when COMMIT failed or the server rolled the transaction
+    /// back instead (`DriverError.commitRolledBack`). `lastError` keeps the
+    /// failure even when the server reports that the transaction already
+    /// ended, since its work may have been rolled back rather than committed.
     @discardableResult
     public func commit(session: Session) async -> Bool {
         follow(session)
