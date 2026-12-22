@@ -82,6 +82,13 @@ public struct PartiQLDialect: SQLDialect {
         stringLiteral(s)
     }
 
+    /// Nil: PartiQL for DynamoDB has no `LIKE`. Its operator reference does
+    /// not list it and says that operators it does not list are not
+    /// supported
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-operators.html).
+    /// The grid filter calls `contains` and `begins_with` instead.
+    public func likePattern(_ value: String, match: LikeMatch) -> String? { nil }
+
     /// PartiQL for DynamoDB has NO literal syntax for Binary — AWS's own data
     /// types reference lists it as "N/A — only supported via code" (i.e. the
     /// parameterized `?` + `Parameters` channel). `SQLDialect.literal(_:)` is

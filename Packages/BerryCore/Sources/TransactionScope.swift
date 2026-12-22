@@ -128,13 +128,20 @@ public enum TransactionScope {
     /// `onSaved` gets the number of statements saved so far after each one
     /// that stands on its own. Inside a transaction it is not called: there
     /// nothing is saved before the COMMIT.
+    ///
+    /// `check` runs before the first statement and stops the run by throwing.
+    /// It runs inside the scope because it may read from the same connection:
+    /// on PostgreSQL a read that fails leaves an open transaction only able
+    /// to roll back, unless a savepoint is there to return to.
     @discardableResult
     public static func run(
         _ statements: [String], on session: Session, changesSchema: Bool = false,
-        authorization: WriteAuthorization? = nil, onSaved: (@Sendable (Int) async -> Void)? = nil
+        authorization: WriteAuthorization? = nil, check: (@Sendable () async throws -> Void)? = nil,
+        onSaved: (@Sendable (Int) async -> Void)? = nil
     ) async throws -> Int {
         let options = Options(changesSchema: changesSchema, authorization: authorization)
         let outcome = try await run(on: session, options: options) { runner -> ((any Error)?, End) in
+            try await check?()
             for (index, sql) in statements.enumerated() {
                 do {
                     try await runner.run(sql)

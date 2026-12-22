@@ -107,6 +107,10 @@ DynamoDB partition query conformance
 Elasticsearch driver conformance
 Elasticsearch family smoke
 Harvest on Postgres
+Grid filter on DynamoDB
+Grid filter on libSQL
+Grid filter on MySQL
+Grid filter on Postgres
 KnownHosts over a real SSH connection
 libSQL driver conformance
 Load more rows from DynamoDB
@@ -190,6 +194,7 @@ Table alteration on MySQL
 Table alteration on Postgres
 Table alteration on SQL Server
 TLS through an SSH tunnel
+User grants on real servers
 User passwords in history on real servers
 Whole table export
 Workspace Mongo data source

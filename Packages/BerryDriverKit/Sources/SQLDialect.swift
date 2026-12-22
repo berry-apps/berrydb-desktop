@@ -1,5 +1,20 @@
 import Foundation
 
+/// Where `SQLDialect.likePattern` looks for the value in a column's text.
+public enum LikeMatch: Sendable {
+    case contains
+    case prefix
+
+    /// `escaped`, a value whose own wildcards are escaped, with the `%` this
+    /// match needs around it.
+    public func pattern(around escaped: String) -> String {
+        switch self {
+        case .contains: "%" + escaped + "%"
+        case .prefix: escaped + "%"
+        }
+    }
+}
+
 /// SQL dialect of each DBMS — identifier quoting, LIMIT syntax, and SQL
 /// generation for ChangeSet/table designer.
 public protocol SQLDialect: Sendable {
@@ -58,12 +73,13 @@ public protocol SQLDialect: Sendable {
     /// `quotingSettingsSQL` returned `value`, or nil `value` when it could not
     /// be read.
     func adjustedForQuotingSettings(_ value: BerryValue?) -> any SQLDialect
-    /// A `LIKE` pattern that matches `text` character for character, and
-    /// the escape character its `ESCAPE` clause must name, or nil when the
-    /// pattern needs no `ESCAPE` clause. A requirement so that callers
-    /// holding `any SQLDialect` reach SQL Server's form, which writes no
-    /// clause.
-    func likePattern(matching text: String) -> (pattern: String, escape: Unicode.Scalar?)
+    /// The right-hand side of a `LIKE` that finds `value` as typed, none of
+    /// its characters acting as a wildcard: the pattern as a string literal,
+    /// then an `ESCAPE` clause when the pattern needs one. Nil on an engine
+    /// without `LIKE`. No default: which characters are wildcards and how
+    /// they are escaped differ by engine, and a dialect that inherited
+    /// another's answer would match other rows or fail on the server.
+    func likePattern(_ value: String, match: LikeMatch) -> String?
  /// EXPLAIN prefix — "EXPLAIN QUERY PLAN" on SQLite,
     /// "EXPLAIN [ANALYZE]" elsewhere.
     func explainPrefix(analyze: Bool) -> String
@@ -98,11 +114,16 @@ public protocol SQLDialect: Sendable {
     /// still owns objects; that error is surfaced as-is (no automatic
     /// REASSIGN/DROP OWNED).
     func dropUserSQL(username: String, host: String?) -> String?
-    /// Grants a named privilege on `target` (a database name, or a
-    /// dialect-native "everything" spelling) to a user — nil when
-    /// unsupported. `privilege` is a dialect-native keyword from a curated
-    /// picker (e.g. "CONNECT", "ALL PRIVILEGES"), not free text typed by the
-    /// end user.
+    /// What the user designer can grant with `grantSQL`, in the order the
+    /// picker shows it; empty when the engine has no such grants. Each engine
+    /// lists only what its own statement accepts: a choice the server refuses
+    /// fails after the account was created, which MySQL then keeps.
+    func grantOptions() -> [GrantOption]
+    /// Grants a named privilege on `target`, a database name, to a user —
+    /// nil when unsupported. On SQL Server `privilege` names a server role
+    /// and `target` is ignored. `privilege` is written into the statement as
+    /// a keyword on the other engines, so it must be the `id` of one of
+    /// `grantOptions()`, never text typed by the user.
     func grantSQL(privilege: String, on target: String, to username: String, host: String?) -> String?
     /// Revokes a named privilege — same shape as `grantSQL`, nil when
     /// unsupported.
@@ -135,28 +156,29 @@ extension SQLDialect {
 
     public func requiresOrderByForLimit() -> Bool { false }
 
-    /// `%`, `_` and `!` each preceded by `!`, with `!` named in the
-    /// `ESCAPE` clause. PostgreSQL
+    /// `likePattern` for an engine whose only wildcards are `%` and `_`:
+    /// they and `!` each preceded by `!`, with `!` named in the `ESCAPE`
+    /// clause. PostgreSQL
     /// (https://www.postgresql.org/docs/current/functions-matching.html#FUNCTIONS-LIKE),
     /// SQLite (https://www.sqlite.org/lang_expr.html#like) and MySQL
     /// (https://dev.mysql.com/doc/refman/8.4/en/string-comparison-functions.html#operator_like)
-    /// define only the wildcards `%` and `_`. The clause is always written
-    /// because without it MySQL's escape character is `\` under the default
-    /// `sql_mode` and there is none under `NO_BACKSLASH_ESCAPES`, and SQLite
-    /// has none at all, so no escaped pattern would mean the same on every
-    /// engine. `!` holds no backslash and no quote, so its literal reads as
-    /// itself in every dialect and `sql_mode`, and none of the engines
-    /// treats it as a wildcard. Built on Unicode scalars, so a `%` followed
-    /// by a combining mark, which `Character` comparison sees as a
-    /// different character, is still escaped.
-    public func likePattern(matching text: String) -> (pattern: String, escape: Unicode.Scalar?) {
+    /// define only those two. The clause is always written because without
+    /// it MySQL's escape character is `\` under the default `sql_mode` and
+    /// there is none under `NO_BACKSLASH_ESCAPES`, and SQLite has none at
+    /// all, so no escaped pattern would mean the same on every engine. `!`
+    /// holds no backslash and no quote, so its literal reads as itself in
+    /// every dialect and `sql_mode`, and none of the engines treats it as a
+    /// wildcard. Built on Unicode scalars, so a `%` followed by a combining
+    /// mark, which `Character` comparison sees as a different character, is
+    /// still escaped.
+    public func likePatternWithEscapeClause(_ value: String, match: LikeMatch) -> String {
         let escape: Unicode.Scalar = "!"
-        var pattern = String.UnicodeScalarView()
-        for scalar in text.unicodeScalars {
-            if scalar == escape || scalar == "%" || scalar == "_" { pattern.append(escape) }
-            pattern.append(scalar)
+        var escaped = String.UnicodeScalarView()
+        for scalar in value.unicodeScalars {
+            if scalar == escape || scalar == "%" || scalar == "_" { escaped.append(escape) }
+            escaped.append(scalar)
         }
-        return (String(pattern), escape)
+        return "\(stringLiteral(match.pattern(around: String(escaped)))) ESCAPE '!'"
     }
 
     public func processListSQL() -> String? { nil }
@@ -168,6 +190,7 @@ extension SQLDialect {
     public func alterUserPasswordSQL(username: String, password: String, host: String?) -> String? { nil }
     public func passwordRejection(_ password: String) -> String? { nil }
     public func dropUserSQL(username: String, host: String?) -> String? { nil }
+    public func grantOptions() -> [GrantOption] { [] }
     public func grantSQL(privilege: String, on target: String, to username: String, host: String?) -> String? { nil }
     public func revokeSQL(privilege: String, on target: String, from username: String, host: String?) -> String? { nil }
     public func listGrantsSQL(for username: String, host: String?) -> String? { nil }
@@ -377,6 +400,10 @@ public struct SQLiteDialect: SQLDialect {
 
     public func plainQuotedString(_ s: String) -> String {
         stringLiteral(s)
+    }
+
+    public func likePattern(_ value: String, match: LikeMatch) -> String? {
+        likePatternWithEscapeClause(value, match: match)
     }
 
     /// SQLite's readable plan variant; plain EXPLAIN dumps VM opcodes.

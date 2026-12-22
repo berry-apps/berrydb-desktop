@@ -68,6 +68,10 @@ public struct PostgresDialect: SQLDialect {
         stringLiteral(s)
     }
 
+    public func likePattern(_ value: String, match: LikeMatch) -> String? {
+        likePatternWithEscapeClause(value, match: match)
+    }
+
     /// A `timestamptz` value is an instant, and a literal without an offset
     /// is read in the session's `TimeZone`
     /// (https://www.postgresql.org/docs/current/datatype-datetime.html#DATATYPE-TIMEZONES),
@@ -129,6 +133,13 @@ public struct PostgresDialect: SQLDialect {
 
     public func dropUserSQL(username: String, host: String?) -> String? {
         "DROP ROLE \(quoteIdentifier(username))"
+    }
+
+    /// The privileges `GRANT ... ON DATABASE` accepts
+    /// (https://www.postgresql.org/docs/current/sql-grant.html). SELECT,
+    /// INSERT, UPDATE and DELETE belong to tables and are refused there.
+    public func grantOptions() -> [GrantOption] {
+        ["CONNECT", "CREATE", "TEMPORARY", "ALL PRIVILEGES"].map { GrantOption($0, scope: .database) }
     }
 
     public func grantSQL(privilege: String, on target: String, to username: String, host: String?) -> String? {

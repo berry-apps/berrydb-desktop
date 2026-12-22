@@ -2757,6 +2757,7 @@ public struct WorkspaceView: View {
                 UserManagementView(
                     buffer: usersBuffer,
                     driver: viewModel.session?.config.driver ?? .sqlite,
+                    grantOptions: viewModel.userGrantOptions,
                     onReload: { viewModel.loadUsers(into: usersBuffer) },
                     onDrop: { username, host in await viewModel.dropUser(username: username, host: host) },
                     designPreview: { design in viewModel.userDesignPreview(design) },

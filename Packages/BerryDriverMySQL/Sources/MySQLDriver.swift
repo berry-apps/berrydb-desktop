@@ -63,6 +63,10 @@ public struct MySQLDialect: SQLDialect {
         MySQLStringLiteral.render(s)
     }
 
+    public func likePattern(_ value: String, match: LikeMatch) -> String? {
+        likePatternWithEscapeClause(value, match: match)
+    }
+
     /// `'…'` for a position whose grammar takes only a quoted string, such
     /// as the password of `IDENTIFIED BY`
     /// (https://dev.mysql.com/doc/refman/8.4/en/create-user.html), where
@@ -185,6 +189,14 @@ public struct MySQLDialect: SQLDialect {
 
     public func dropUserSQL(username: String, host: String?) -> String? {
         "DROP USER \(quotedUserAt(username, host))"
+    }
+
+    /// Privileges both servers of this dialect accept in `GRANT ... ON db.*`:
+    /// MySQL (https://dev.mysql.com/doc/refman/8.4/en/grant.html#grant-privileges)
+    /// and MariaDB (https://mariadb.com/kb/en/grant/). Neither has CONNECT.
+    public func grantOptions() -> [GrantOption] {
+        ["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER", "INDEX", "ALL PRIVILEGES"]
+            .map { GrantOption($0, scope: .database) }
     }
 
     public func grantSQL(privilege: String, on target: String, to username: String, host: String?) -> String? {
