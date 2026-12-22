@@ -165,7 +165,7 @@ struct SQLServerChangeSetTests {
     /// stores its nearest letter or "?": no literal can keep them, and what
     /// the driver reads back is what the server holds.
     @Test(arguments: [
-        ("Latin1_General_100_CI_AS_SC_UTF8", sample, Data(sample.utf8)),
+        ("Latin1_General_100_CI_AS_SC_UTF8", SQLServerChangeSetTests.sample, Data(SQLServerChangeSetTests.sample.utf8)),
         ("SQL_Latin1_General_CP1_CI_AS", "Nguy?n Van ?n", Data("Nguy?n Van ?n".utf8)),
     ])
     func changeSetStoresWhatAVarcharColumnCanHold(collation: String, readBack: String, stored: Data) async throws {
@@ -192,7 +192,7 @@ struct SQLServerChangeSetTests {
     /// database's.
     @Test(arguments: [
         ("SQL_Latin1_General_CP1_CI_AS", "Strasse", "Straße"),
-        ("Latin1_General_100_CI_AS_SC_UTF8", "Nguy?n Van ?n", sample),
+        ("Latin1_General_100_CI_AS_SC_UTF8", "Nguy?n Van ?n", SQLServerChangeSetTests.sample),
     ])
     func editByAVarcharKeyTouchesOneRow(collation: String, other: String, key: String) async throws {
         try await withTable(columns: "k VARCHAR(100) COLLATE \(collation) PRIMARY KEY, n INT NULL") { session, table in
