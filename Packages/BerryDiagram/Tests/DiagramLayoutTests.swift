@@ -216,6 +216,21 @@ struct DiagramLayoutTests {
         #expect(result == (try DiagramSample.chain.arranged()))
     }
 
+    /// Two cards of one layer have no line between them until one of them
+    /// gets a key to the other.
+    @Test func aNewKeyWithinALayerGetsANewOrder() throws {
+        let key = SampleTable.Key(columns: ["hub_id"], parent: "hub", parentColumns: ["id"])
+        func sample(_ more: [SampleTable.Key]) -> DiagramSample {
+            DiagramSample("hub", [
+                SampleTable("hub", ["id*"]), SampleTable("a", ["id*", "hub_id"], keys: [key]),
+                SampleTable("b", ["id*", "hub_id", "a_id"], keys: [key] + more),
+            ])
+        }
+        let order = try sample([]).arranged().order
+        let grown = sample([.init(columns: ["a_id"], parent: "a", parentColumns: ["id"])])
+        #expect(try grown.arranged(keeping: order) == grown.arranged())
+    }
+
     // MARK: Time
 
     /// Moves on by a second whenever it is read.

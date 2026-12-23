@@ -44,7 +44,9 @@ public struct DiagramOrder: Sendable, Equatable {
     func applied(to graph: LayoutGraph) -> LayeredGraph? {
         let places = graph.ids.compactMap { cards[$0] }
         guard places.count == graph.ids.count, graph.edges.allSatisfy({ edge in
-            passedLayers(edge, in: graph) == lines[edge.id]?.count
+            // Neither is known for a new key between two cards of one layer.
+            guard let passed = passedLayers(edge, in: graph) else { return false }
+            return passed == lines[edge.id]?.count
         }) else { return nil }
 
         var layered = LayeredGraph(graph, ranks: places.map(\.layer))
