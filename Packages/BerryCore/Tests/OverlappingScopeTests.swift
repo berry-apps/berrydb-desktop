@@ -275,6 +275,84 @@ struct OverlappingScopeTests {
         }
     }
 
+    /// Completion reads columns as the user types. Nobody waits for them, so
+    /// Cancel must not take them for an action to give up.
+    @Test func aReadForCompletionWaitsQuietly() async throws {
+        let ref = TableRef(name: "t")
+        let held = HeldStatement("INSERT 1")
+        let connection = RecordedConnection(
+            matching: .contains, replies: [.noTransactionIsOpen(.postgres)], hold: held.hold,
+            tableDetail: TableDetail(ref: ref, columns: [], indexes: [], foreignKeys: [])
+        )
+        try await withSession(on: connection) { session in
+            let scope = Task { try await TransactionScope.run(["INSERT 1"], on: session) }
+            try await until { connection.statements.contains("INSERT 1") }
+            let read = Task { try await SchemaCatalog(session: session).tableDetail(ref, quietly: true) }
+            try await session.gate.untilQueued(1)
+            #expect(session.gate.waiting == nil)
+            held.release()
+            _ = try await scope.value
+            #expect(try await read.value.ref == ref)
+        }
+    }
+
+    // MARK: Dumping and restoring
+
+    private func withFile(_ text: String, _ body: (URL) async throws -> Void) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("berry-overlap-\(UUID().uuidString).sql")
+        try Data(text.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await body(url)
+    }
+
+    /// A read of an object that is gone would abort the scope's transaction
+    /// on PostgreSQL.
+    @Test func aDumpReadsTheSchemaOutsideAScopesTransaction() async throws {
+        let held = HeldStatement("INSERT 1")
+        let connection = RecordedConnection(
+            matching: .contains, replies: [.noTransactionIsOpen(.postgres)], hold: held.hold
+        )
+        try await withSession(on: connection) { session in
+            try await withFile("") { url in
+                let scope = Task { try await TransactionScope.run(["INSERT 1"], on: session) }
+                try await until { connection.statements.contains("INSERT 1") }
+                let dump = Task {
+                    try await BackupService.backupSQL(
+                        session: session, objects: [SchemaObject(kind: .table, name: "t")], to: url
+                    )
+                }
+                try await session.gate.untilQueued(1, within: .seconds(5))
+                held.release()
+                _ = try await scope.value
+                // The recorded connection has no DDL to give.
+                await #expect(throws: DriverError.self) { try await dump.value }
+            }
+        }
+    }
+
+    /// Going on would leave a hole in what is restored.
+    @Test func aRestoreWhoseWaitIsStoppedEnds() async throws {
+        let held = HeldStatement("INSERT 1")
+        let connection = RecordedConnection(
+            matching: .contains, replies: [.noTransactionIsOpen(.postgres)], hold: held.hold
+        )
+        try await withSession(on: connection) { session in
+            try await withFile("CREATE TABLE r (id INT);\nINSERT INTO r VALUES (1);\n") { url in
+                let scope = Task { try await TransactionScope.run(["INSERT 1"], on: session) }
+                try await until { connection.statements.contains("INSERT 1") }
+                let restore = Task { try await BackupService.restoreSQL(session: session, from: url) }
+                try await session.gate.untilQueued(1)
+                session.gate.stopWaiting()
+                held.release()
+                _ = try await scope.value
+                let result = try await restore.value
+                #expect(result.executed == 0)
+                #expect(result.failures.map(\.statement) == ["CREATE TABLE r (id INT)"])
+            }
+        }
+        #expect(!connection.statements.contains { $0.contains("INTO r") })
+    }
+
     /// It runs on another connection, so it neither waits nor holds others up.
     @Test func aStatementOnAnotherConnectionDoesNotWait() async throws {
         let held = HeldStatement("INSERT 1")
