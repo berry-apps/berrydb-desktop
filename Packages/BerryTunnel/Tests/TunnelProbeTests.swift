@@ -72,8 +72,8 @@ struct TunnelToTheBastionTests {
     /// SwiftNIO 2), so tasks that other tests keep queueing there can run
     /// the keepalive's checks while OpenSSH's replies wait unread. With 20 ms
     /// tasks queued one after another on every shared loop for 2.5 s, the
-    /// engine closed this connection after two unanswered keepalives in 3 of
-    /// 3 runs; one 2.5 s task on every loop left it up in 3 of 3.
+    /// engine closed this connection in 3 of 3 runs while `maxMissed` was 2;
+    /// one 2.5 s task on every loop left it up in 3 of 3.
     @Test func greetingArrivesThroughThePortAndTheSocketAfterKeepalives() async throws {
         let server = TestServer.ssh!
         let config = SSHConfig(host: server.host, port: server.port, username: server.username, password: server.password)

@@ -14,12 +14,16 @@ public final class PendingCleanup: @unchecked Sendable {
         lock.withLock { tasks.append(task) }
     }
 
-    /// Returns once everything tracked so far has ended.
-    public func finish() async {
+    /// Returns once everything tracked so far has ended. Throws when that
+    /// takes longer than `hangLimit`, so a DROP that is never answered fails
+    /// the next test instead of stalling the run.
+    public func finish() async throws {
         let pending = lock.withLock {
             defer { tasks = [] }
             return tasks
         }
-        for task in pending { await task.value }
+        try await within {
+            for task in pending { await task.value }
+        }
     }
 }

@@ -37,7 +37,7 @@ struct SQLServerBulkIntrospectionTests {
     /// Opens a connection and drops what an earlier, interrupted run may have
     /// left behind, so every test starts from the same catalog.
     private func openConnection(dropping statements: [String]) async throws -> SQLServerConnection {
-        await Self.cleanup.finish()
+        try await Self.cleanup.finish()
         let connection = try await openConnection()
         do {
             for sql in statements { try await exec(sql, on: connection) }
