@@ -190,8 +190,11 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
             return
         }
         let startedIn = Self.announcedDatabase(dbproc)
-        let cutsValues = mayCutValues || textSize.isLowered(by: sql)
-        if SQLServerTextSize.isNamed(in: sql) { mayCutValues = true }
+        var cutsValues = mayCutValues
+        if SQLServerTextSize.isNamed(in: sql) {
+            cutsValues = cutsValues || textSize.isLowered(by: sql)
+            mayCutValues = true
+        }
 
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
         dbcmd(dbproc, sql)
@@ -533,10 +536,11 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     // MARK: - Long values
 
     /// Asks for whole values and reads the size back. A login through
-    /// DB-Library starts at 4096 bytes, and the login record has no field for
-    /// another size. `dbsetopt` with `DBTEXTSIZE` sends the same `SET`, but
-    /// drops what the server answers (`dbsqlsend` in FreeTDS 1.6.5
-    /// `src/dblib/dblib.c`), and `DBTEXTLIMIT` does nothing there.
+    /// DB-Library starts at 4096 bytes. FreeTDS takes another size for it
+    /// only from its configuration file (`src/tds/config.c` in FreeTDS
+    /// 1.6.5). `dbsetopt` with `DBTEXTSIZE` sends the same `SET`, but drops
+    /// what the server answers (`dbsqlsend` in `src/dblib/dblib.c`), and
+    /// `DBTEXTLIMIT` does nothing there.
     ///
     /// False when the size is not in force: a session with SHOWPLAN, NOEXEC
     /// or PARSEONLY on runs no `SET`, and one with FMTONLY on answers without

@@ -96,7 +96,7 @@ extension DriverError {
     /// over the real ones.
     public static var valuesMayBeCut: DriverError {
         .queryFailed(message: String(
-            localized: "SQL Server may cut the long values of this result without saying so, because of its TEXTSIZE setting, so they are not shown. Run the statement without SET TEXTSIZE, and use LEFT or SUBSTRING to read a part of a value.",
+            localized: "SQL Server may cut the long values of this result without saying so, because of its TEXTSIZE setting, so they are not shown. Changes made by the same statements were not undone. Run only the query again, without SET TEXTSIZE, and use LEFT or SUBSTRING to read a part of a value.",
             bundle: driverKitModuleBundle
         ), code: nil)
     }

@@ -1,3 +1,4 @@
+import BerryDriverKit
 import CFreeTDS
 import Testing
 
@@ -26,6 +27,22 @@ struct SQLServerTextSizeTests {
     ])
     func otherTextIsNot(sql: String) {
         #expect(!SQLServerTextSize.whole.isLowered(by: sql))
+    }
+
+    @Test func theOptionIsFoundInAnyCaseAndPlace() {
+        for sql in ["textsize", "SET TextSize 10", "SELECT N'Ấn 👩'; SET TEXTSIZE 10", "TTEXTSIZE"] {
+            #expect(SQLServerTextSize.isNamed(in: sql), "\(sql)")
+        }
+        for sql in ["", "TEXTSIZ", "TEXT SIZE", "SELECT N'textsiấe'"] {
+            #expect(!SQLServerTextSize.isNamed(in: sql), "\(sql)")
+        }
+    }
+
+    /// The batch ran before its result was refused, so running it again would
+    /// repeat its changes.
+    @Test func theErrorSaysThatChangesStand() throws {
+        let message = try #require(DriverError.valuesMayBeCut.errorDescription)
+        #expect(message.contains("Changes made by the same statements were not undone."))
     }
 
     /// DB-Library counts bytes after the conversion to UTF-8, up to three for
