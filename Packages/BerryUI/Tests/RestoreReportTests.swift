@@ -56,7 +56,8 @@ struct RestoreReportTests {
             $0.stoppedBy = SQLScriptRunner.Failure(line: 77, error: DriverError.queryFailed(message: "disk full", code: nil))
         }, bundle: try ExternalToolFixture.english()))
         let lines = log.components(separatedBy: "\n")
-        #expect(lines.count == 3 && lines[1] == "[3 more lines not shown]")
+        try #require(lines.count == 3)
+        #expect(lines[1] == "[3 more lines not shown]")
         #expect(lines[2].hasPrefix("Line 77: ") && lines[2].contains("disk full"))
     }
 

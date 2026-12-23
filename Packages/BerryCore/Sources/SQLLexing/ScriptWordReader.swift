@@ -31,6 +31,12 @@ struct ScriptWordReader {
         return isTooLong ? "" : String(decoding: bytes, as: UTF8.self)
     }
 
+    /// A byte that can come between the `.` in a name and the end of the
+    /// word after it.
+    fileprivate static func canStandInName(_ byte: UInt8) -> Bool {
+        byte == UInt8(ascii: " ") || (0x09...0x0D).contains(byte) || isPartOfWord(byte)
+    }
+
     /// `@` and `#` are part of a T-SQL name
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/databases/database-identifiers).
     private static func isPartOfWord(_ byte: UInt8) -> Bool {
@@ -86,7 +92,8 @@ struct RoutineBodyWords {
         if byte == UInt8(ascii: ".") {
             // In `1.` it is part of the number.
             isAfterDot = word?.first?.isNumber != true
-        } else if word != nil {
+        } else if word != nil || !ScriptWordReader.canStandInName(byte) {
+            // Also at the `*` of `NEW.*`, which no word follows.
             isAfterDot = false
         }
         if byte == UInt8(ascii: "(") {
