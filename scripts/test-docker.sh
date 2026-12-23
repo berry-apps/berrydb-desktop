@@ -122,6 +122,7 @@ Grid filter on Postgres
 KnownHosts over a real SSH connection
 libSQL driver conformance
 Load more rows from DynamoDB
+Manual transaction on libSQL
 MCP live reads on MySQL and MariaDB
 MCP live reads on PostgreSQL
 MCP partition queries on dynamodb-local

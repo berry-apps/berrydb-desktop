@@ -15,6 +15,14 @@ extension Session {
         guard let reporter = connection as? any TransactionStateReporting else { return .unknown }
         return await reporter.serverTransactionState()
     }
+
+    /// The same, asked with statements on a connection that has no other way
+    /// (`TransactionStateProbing`), so only where the answer is in doubt. In
+    /// a task of its own: a caller that was cancelled needs the answer too.
+    func probedTransactionState() async -> ServerTransactionState {
+        guard let prober = connection as? any TransactionStateProbing else { return .unknown }
+        return await Task { await prober.probeTransactionState() }.value
+    }
 }
 
 /// Runs statements as one transaction and is the only place that sends the

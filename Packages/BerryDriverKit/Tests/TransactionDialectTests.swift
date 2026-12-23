@@ -49,6 +49,7 @@ struct TransactionDialectTests {
         #expect(transactions.releaseSavepoint("s") == nil)
         #expect(!transactions.isTransactionControl("COMMIT"))
         #expect(!transactions.mayCommitImplicitly("CREATE TABLE t (id INT)"))
+        #expect(!transactions.mayEndTransactionUnannounced("COMMIT", failed: true))
     }
 
     @Test(arguments: [

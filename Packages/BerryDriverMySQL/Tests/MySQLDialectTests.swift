@@ -52,6 +52,21 @@ struct MySQLDialectTests {
         #expect(dialect.transactions.mayCommitImplicitly(statement))
     }
 
+    /// Any failure can be a deadlock. A statement that succeeded ends the
+    /// transaction unannounced only by committing it, and one that opens or
+    /// ends it says so.
+    @Test(arguments: [
+        ("CREATE TABLE t (id INT)", true), ("ALTER TABLE t ADD a INT", true), ("TRUNCATE t", true), ("CALL p()", true),
+        ("CREATE TEMPORARY TABLE t (id INT)", false), ("INSERT INTO t VALUES (1)", false), ("SELECT 1", false),
+        ("START TRANSACTION", false), ("BEGIN", false), ("COMMIT", false), ("ROLLBACK", false), ("SAVEPOINT a", false),
+        ("SET autocommit = 0", false),
+    ])
+    func statementsThatMayEndTheTransactionUnannounced(statement: String, whenItSucceeds: Bool) {
+        let transactions = MySQLDialect().transactions
+        #expect(transactions.mayEndTransactionUnannounced(statement, failed: true))
+        #expect(transactions.mayEndTransactionUnannounced(statement, failed: false) == whenItSucceeds)
+    }
+
     /// Temporary tables are the documented exception of the same page.
     @Test(arguments: [
         "INSERT INTO t VALUES (1)", "REPLACE INTO t VALUES (1)", "UPDATE t SET a = 1", "DELETE FROM t", "SELECT 1",

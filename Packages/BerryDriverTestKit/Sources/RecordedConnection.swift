@@ -18,8 +18,9 @@ import Foundation
 /// scripts them, so by default they answer what a server without them does.
 /// The server transaction state is `.unknown` until a test reports another,
 /// so by default it changes nothing a caller has read from the statements.
+/// The same holds for what a probe for that state finds.
 public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting, CatalogReadScoping,
-    TransactionStateReporting {
+    TransactionStateReporting, TransactionStateProbing {
     /// How a statement is matched against a reply's text.
     public enum Matching: Sendable {
         /// The statement equals the reply's text once runs of whitespace are
@@ -138,6 +139,8 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         private var ended: [EndedScope] = []
         private var transactionState = ServerTransactionState.unknown
         private var transactionStateReads = 0
+        private var probedState = ServerTransactionState.unknown
+        private var probes = 0
 
         var statementBound: Duration? {
             get { lock.withLock { bound } }
@@ -158,6 +161,20 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
             lock.withLock {
                 transactionStateReads += 1
                 return transactionState
+            }
+        }
+
+        var probedTransactionState: ServerTransactionState {
+            get { lock.withLock { probedState } }
+            set { lock.withLock { probedState = newValue } }
+        }
+
+        var transactionStateProbes: Int { lock.withLock { probes } }
+
+        func probeTransactionState() -> ServerTransactionState {
+            lock.withLock {
+                probes += 1
+                return probedState
             }
         }
 
@@ -224,6 +241,10 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
     /// from `calls`, since asking runs no statement.
     public nonisolated var serverTransactionStateReads: Int { state.serverTransactionStateReads }
 
+    /// How many times `probeTransactionState()` was asked. A real connection
+    /// sends statements for each.
+    public nonisolated var transactionStateProbes: Int { state.transactionStateProbes }
+
     // MARK: DriverConnection
 
     public nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
@@ -289,6 +310,17 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
 
     public func serverTransactionState() async -> ServerTransactionState {
         state.readServerTransactionState()
+    }
+
+    // MARK: TransactionStateProbing
+
+    /// Sets what `probeTransactionState()` answers from now on.
+    public func reportProbedTransactionState(_ probedState: ServerTransactionState) {
+        state.probedTransactionState = probedState
+    }
+
+    public func probeTransactionState() async -> ServerTransactionState {
+        state.probeTransactionState()
     }
 
     // MARK: Running a statement

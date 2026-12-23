@@ -128,6 +128,24 @@ public protocol TransactionStateReporting: DriverConnection {
     func serverTransactionState() async -> ServerTransactionState
 }
 
+/// A connection that finds out whether a transaction is open only by sending
+/// statements for it. PostgreSQL and MySQL send the state with every answer
+/// (https://www.postgresql.org/docs/current/protocol-message-formats.html#PROTOCOL-MESSAGE-FORMATS-READYFORQUERY,
+/// https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_basic_ok_packet.html),
+/// but PostgresNIO 1.33.0 and MySQLNIO 1.10.0 keep it to themselves; once
+/// they hand it on, these connections can be `TransactionStateReporting`.
+///
+/// Kept apart from that contract, whose callers ask before or after ordinary
+/// statements, because each question here costs one or two round trips.
+/// `TransactionDialect.mayEndTransactionUnannounced(_:failed:)` says when it
+/// is worth them.
+public protocol TransactionStateProbing: DriverConnection {
+    /// Whether a transaction is open once the statements sent before are
+    /// done. It leaves an open transaction as it was. `.unknown` when the
+    /// answer does not tell.
+    func probeTransactionState() async -> ServerTransactionState
+}
+
 /// The catalog reads of one harvest pass or statistics refresh, which a
 /// connection can run together, in one transaction.
 public struct CatalogReadScope: Hashable, Sendable {

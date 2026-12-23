@@ -72,7 +72,7 @@ final class MySQLCancelBox: @unchecked Sendable {
     func countCancel() { lock.withLock { _cancelsSent += 1 } }
 }
 
-public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionIdentifying {
+public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionIdentifying, TransactionStateProbing {
     public nonisolated let id = UUID()
 
     private var connection: MySQLConnection
@@ -870,6 +870,37 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             return rows.map(Self.berryValues(from:))
         } catch {
             throw Self.mapError(error)
+        }
+    }
+
+    // MARK: - Asking for the transaction state
+
+    /// Releases a savepoint it has just set, which fails outside a
+    /// transaction, where the server forgets a savepoint at once (checked on
+    /// servers by `MySQLTransactionScopeTests`). MariaDB's `@@in_transaction`
+    /// (https://mariadb.com/kb/en/server-system-variables/#in_transaction)
+    /// would answer in one statement, but MySQL has no such variable.
+    ///
+    /// It takes the connection's turn, so no other statement of `execute(_:)`
+    /// runs between the two. Like any statement that is not a diagnostic
+    /// one, it clears what `SHOW WARNINGS` lists for the one before it
+    /// (https://dev.mysql.com/doc/refman/8.4/en/show-warnings.html).
+    public func probeTransactionState() async -> ServerTransactionState {
+        guard !isClosed else { return .unknown }
+        await turn.take()
+        defer { turn.give() }
+        do {
+            _ = try await connection.simpleQuery("SAVEPOINT berrydb_state").get()
+        } catch {
+            return .unknown
+        }
+        do {
+            _ = try await connection.simpleQuery("RELEASE SAVEPOINT berrydb_state").get()
+            return .open
+        } catch MySQLError.server(let packet) where packet.errorCode == .SP_DOES_NOT_EXIST {
+            return .none
+        } catch {
+            return .unknown
         }
     }
 

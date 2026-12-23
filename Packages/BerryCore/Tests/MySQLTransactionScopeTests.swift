@@ -367,6 +367,113 @@ struct MySQLTransactionScopeTests {
         }
     }
 
+    // MARK: A transaction the server ends without a COMMIT or ROLLBACK
+
+    /// The next run opens a transaction again, so its row waits for a COMMIT.
+    @MainActor
+    private func expectTheNextRunToBeUndecided(
+        _ transaction: TransactionController, _ fixture: Fixture, saved: [[BerryValue]]
+    ) async throws {
+        #expect(!transaction.isActive)
+        #expect(await transaction.beginIfNeeded(session: fixture.session))
+        _ = try await fixture.rows("INSERT INTO `\(fixture.table)` VALUES (900)", on: fixture.session)
+        #expect(try await fixture.savedIDs() == saved)
+        #expect(await transaction.rollback(session: fixture.session))
+        #expect(try await fixture.savedIDs() == saved)
+    }
+
+    /// Two transactions wait for each other's row, and InnoDB rolls back the
+    /// one that changed fewer rows as a whole
+    /// (https://dev.mysql.com/doc/refman/8.4/en/innodb-deadlock-detection.html).
+    @MainActor
+    @Test(.timeLimit(.minutes(1)), arguments: TestServer.mysqlFamily)
+    func aDeadlockEndsTheManualTransaction(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let table = fixture.table
+            _ = try await fixture.rows("INSERT INTO `\(table)` VALUES (1), (2)", on: fixture.observer)
+            let (undone, continuation) = AsyncStream<Void>.makeStream()
+            let transaction = TransactionController(session: fixture.session)
+            transaction.onRollback = { continuation.yield() }
+            transaction.autoCommit = false
+            #expect(await transaction.beginIfNeeded(session: fixture.session))
+            _ = try await fixture.rows("UPDATE `\(table)` SET id = 11 WHERE id = 1", on: fixture.session)
+            let many = (100..<200).map { "(\($0))" }.joined(separator: ", ")
+            for sql in ["START TRANSACTION", "INSERT INTO `\(table)` VALUES \(many)", "DELETE FROM `\(table)` WHERE id = 2"] {
+                _ = try await fixture.rows(sql, on: fixture.observer)
+            }
+
+            async let other = fixture.rows("DELETE FROM `\(table)` WHERE id = 1", on: fixture.observer)
+            let error = try await #require(throws: DriverError.self) {
+                try await fixture.rows("DELETE FROM `\(table)` WHERE id = 2", on: fixture.session)
+            }
+            _ = try await other
+            _ = try await fixture.rows("ROLLBACK", on: fixture.observer)
+
+            #expect(error.localizedDescription.contains("Deadlock"))
+            var iterator = undone.makeAsyncIterator()
+            await iterator.next()
+            try await expectTheNextRunToBeUndecided(transaction, fixture, saved: [[.int(1)], [.int(2)]])
+        }
+    }
+
+    /// A schema change typed in the editor saves the transaction.
+    @MainActor
+    @Test(arguments: TestServer.mysqlFamily)
+    func aTypedSchemaChangeEndsTheManualTransaction(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let transaction = TransactionController(session: fixture.session)
+            transaction.autoCommit = false
+            #expect(await transaction.beginIfNeeded(session: fixture.session))
+            _ = try await fixture.rows("INSERT INTO `\(fixture.table)` VALUES (1)", on: fixture.session)
+
+            _ = try await fixture.rows("CREATE TABLE `\(fixture.table)_two` (id INT)", on: fixture.session)
+
+            try await expectTheNextRunToBeUndecided(transaction, fixture, saved: [[.int(1)]])
+        }
+    }
+
+    /// InnoDB undoes only the statement here, so the transaction goes on.
+    @MainActor
+    @Test(arguments: TestServer.mysqlFamily)
+    func aRefusedStatementKeepsTheManualTransaction(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let transaction = TransactionController(session: fixture.session)
+            #expect(await transaction.begin(session: fixture.session))
+            _ = try await fixture.rows("INSERT INTO `\(fixture.table)` VALUES (1)", on: fixture.session)
+
+            for sql in ["INSERT INTO `\(fixture.table)` VALUES (1)", "SELECT nonsense FROM"] {
+                await #expect(throws: DriverError.self) { try await fixture.rows(sql, on: fixture.session) }
+                #expect(transaction.isActive)
+            }
+
+            #expect(try await fixture.savedIDs() == [])
+            #expect(await transaction.commit(session: fixture.session))
+            #expect(try await fixture.savedIDs() == [[.int(1)]])
+        }
+    }
+
+    @MainActor
+    @Test(.timeLimit(.minutes(1)), arguments: TestServer.mysqlFamily, [true, false])
+    func aTypedRollbackTellsTheGrids(server: TestServer, toSavepoint: Bool) async throws {
+        try await withTable(on: server) { fixture in
+            let (undone, continuation) = AsyncStream<Void>.makeStream()
+            let transaction = TransactionController(session: fixture.session)
+            transaction.onRollback = { continuation.yield() }
+            #expect(await transaction.begin(session: fixture.session))
+            try await insert(1, into: fixture)
+            _ = try await fixture.rows("SAVEPOINT berry_user", on: fixture.session)
+            try await insert(2, into: fixture)
+
+            _ = try await fixture.rows(toSavepoint ? "ROLLBACK TO berry_user" : "ROLLBACK", on: fixture.session)
+
+            var iterator = undone.makeAsyncIterator()
+            await iterator.next()
+            #expect(transaction.isActive == toSavepoint)
+            #expect(await transaction.commit(session: fixture.session))
+            #expect(try await fixture.savedIDs() == (toSavepoint ? [[.int(1)]] : []))
+        }
+    }
+
     @Test(arguments: TestServer.mysqlFamily)
     func gridApplyIsRefusedInATransactionTypedInTheEditor(server: TestServer) async throws {
         try await withTable(on: server) { fixture in

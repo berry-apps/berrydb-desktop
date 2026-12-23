@@ -56,6 +56,20 @@ struct PostgresDialectTests {
         #expect(!TransactionDialect.mysql.mayRollBackInsteadOfCommitting(statement))
     }
 
+    /// Only these can take the open transaction with them when they fail, and
+    /// a connection is asked about nothing else.
+    @Test(arguments: [
+        ("COMMIT", true), ("commit work;", true), ("END", true), ("ROLLBACK", true), ("abort", true),
+        ("/* a /* b */ c */ COMMIT AND CHAIN", true), ("PREPARE TRANSACTION 'x'", true),
+        ("PREPARE p AS SELECT 1", false), ("BEGIN", false), ("SAVEPOINT a", false), ("RELEASE a", false),
+        ("INSERT INTO t VALUES (1)", false), ("CREATE TABLE t (id int)", false), ("SELECT 'COMMIT'", false), ("", false),
+    ])
+    func statementsThatMayEndTheTransactionByFailing(statement: String, expected: Bool) {
+        let transactions = PostgresDialect().transactions
+        #expect(transactions.mayEndTransactionUnannounced(statement, failed: true) == expected)
+        #expect(!transactions.mayEndTransactionUnannounced(statement, failed: false))
+    }
+
     /// A quote followed by a combining mark is one `Character`, which does
     /// not equal the quote; the quote is still doubled in an identifier and
     /// in a string literal, which the catalog queries build schema and
