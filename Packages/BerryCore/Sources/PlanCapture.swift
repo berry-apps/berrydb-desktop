@@ -1,8 +1,9 @@
 import BerryDriverKit
 import Foundation
 
-/// The one way to ask a server for a query plan. The editor, the assistant
-/// and the background analyzer all come through here.
+/// The one way to ask a server for a query plan. The editor comes through
+/// here by way of `PlanRouter`, which chooses the connection; the assistant
+/// and the background analyzer call `capturePlan` themselves.
 extension QueryService {
     /// The batches that ask for the plan of `statement`, checked as
     /// `capturePlan` checks them, so that a caller can refuse before it asks
@@ -63,6 +64,41 @@ extension QueryService {
         }
     }
 
+    /// `capturePlan` on a connection that `PlanConnections` opened for
+    /// `session`, in `database` when one is given. That connection holds
+    /// nothing of the user's, so the session's state is not looked at here
+    /// and its turn not taken; `PlanRouter` has decided that the plan is the
+    /// same there.
+    ///
+    /// Throws `PlanConnectionUnavailable`, before anything of the request is
+    /// sent, when the connection cannot be brought to `database`, as after a
+    /// rename.
+    static func capturePlan(
+        _ steps: PlanSteps, of session: Session, onSide connection: any DriverConnection, database: String?,
+        authorization: WriteAuthorization?
+    ) async throws -> RawPlan {
+        guard steps.switchesSession else {
+            return try await capturePlan(
+                steps, on: session, via: { connection.execute($0) }, authorization: authorization
+            )
+        }
+        guard session.capabilities.explain, steps.kind == .estimated, let capturing = connection as? any PlanCapturing
+        else { throw PlanRequestRefused.unsupported(steps.kind) }
+        try PlanText.check(steps, driver: session.config.driver)
+        do {
+            if let database, (connection as? any CurrentDatabaseAnnouncing)?.announcedDatabase != database {
+                try await connection.setDatabase(database)
+            }
+        } catch {
+            throw PlanConnectionUnavailable(reason: error)
+        }
+        do {
+            return try await capturing.capturePlan(steps, in: database)
+        } catch DriverError.databaseChanged(let expected, let current) {
+            throw PlanConnectionUnavailable(reason: DriverError.databaseChanged(expected: expected, current: current))
+        }
+    }
+
     /// For an engine that answers `steps.plan` on its own.
     private static func plan(
         _ steps: PlanSteps, on session: Session, via runner: StatementRunner?, authorization: WriteAuthorization?,
@@ -110,10 +146,15 @@ extension QueryService {
     private static func refuseStateLostWithTheConnection(of session: Session) async throws {
         let tracker = SessionStateTracker.shared
         tracker.recordServerTransactionState(await session.serverTransactionState(), sessionID: session.id)
-        let state = tracker.state(for: session.id)
+        try refuseStateHeld(in: tracker, sessionID: session.id)
+    }
+
+    /// The same from what is recorded of the session alone.
+    static func refuseStateHeld(in tracker: SessionStateTracker, sessionID: UUID) throws {
+        let state = tracker.state(for: sessionID)
         if state.hasOpenTransaction { throw PlanRefusedOnSessionState.openTransaction }
         if state.isAutocommitOff { throw PlanRefusedOnSessionState.implicitTransactions }
-        if tracker.holdsMoreThanItsDatabase(sessionID: session.id) { throw PlanRefusedOnSessionState.sessionLocalState }
+        if tracker.holdsMoreThanItsDatabase(sessionID: sessionID) { throw PlanRefusedOnSessionState.sessionLocalState }
     }
 }
 

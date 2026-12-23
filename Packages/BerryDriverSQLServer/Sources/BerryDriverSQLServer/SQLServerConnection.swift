@@ -12,23 +12,27 @@ final class SQLServerHandle: @unchecked Sendable {
     init(dbproc: OpaquePointer) { self.dbproc = dbproc }
 }
 
-/// The session id the server gave a connection, readable from outside the
-/// actor while it runs a command.
+/// What the server said of a connection, readable from outside the actor
+/// while it runs a command.
 private final class SQLServerSessionBox: @unchecked Sendable {
     private let lock = NSLock()
     private var spid: Int32?
+    private var currentDatabase: String?
 
-    func set(_ value: Int32?) {
-        lock.withLock { spid = value }
+    /// The session id the server gave the connection.
+    var id: Int32? {
+        get { lock.withLock { spid } }
+        set { lock.withLock { spid = newValue } }
     }
 
-    var value: Int32? {
-        lock.withLock { spid }
+    var database: String? {
+        get { lock.withLock { currentDatabase } }
+        set { lock.withLock { currentDatabase = newValue } }
     }
 }
 
 public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdentifying, DatabaseSwitching,
-    AffectedRowCounting, PlanCapturing {
+    AffectedRowCounting, PlanCapturing, CurrentDatabaseAnnouncing {
     public nonisolated let id = UUID()
     nonisolated let handle: SQLServerHandle
     private nonisolated let sessionBox = SQLServerSessionBox()
@@ -99,8 +103,9 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
             if let database = config.database, !database.isEmpty {
                 try Self.runCommand(dbproc, "USE \(SQLServerDialect().quoteIdentifier(database))")
             }
-            sessionBox.set(try Self.readSessionID(dbproc))
+            sessionBox.id = try Self.readSessionID(dbproc)
             mayCutValues = try !Self.askForWholeValues(dbproc, textSize)
+            sessionBox.database = Self.announcedDatabase(dbproc).flatMap { Self.isWhole($0) ? $0 : nil }
         } catch {
             dbclose(dbproc)
             throw (error as? UnreadResults)?.reported ?? error
@@ -124,7 +129,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     }
 
     public nonisolated var serverSessionID: ServerSessionID? {
-        sessionBox.value.map { ServerSessionID(Int64($0)) }
+        sessionBox.id.map { ServerSessionID(Int64($0)) }
     }
 
  // MARK: - Execute
@@ -174,7 +179,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async {
         await turn.take()
-        defer { turn.give() }
+        defer { endTurn() }
         guard !isClosed, !isBroken else {
             continuation.finish(throwing: DriverError.notConnected)
             return
@@ -631,6 +636,10 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     ///    pattern) would not actually interrupt the in-flight blocking call —
     ///    it would just stop delivering results after the call eventually
     ///    returns on its own, which is not a real cancel.
+    ///
+    /// Opening a second connection while the first is blocked does not hang
+    /// by itself with FreeTDS 1.6 (`SQLServerSecondConnectionTests`). `KILL`
+    /// was not tried again.
     public nonisolated func cancelCurrentQuery() {}
 
     /// SQL Server can switch databases on the same connection via `USE`,
@@ -669,6 +678,8 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         )
         return rows?.first?.first == .int(1)
     }
+
+    public nonisolated var announcedDatabase: String? { sessionBox.database }
 
     /// The current database as the server last announced it. It announces
     /// every change
@@ -733,10 +744,18 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     public func close() async {
         isClosed = true
         // The server may give the session id to another session from now on.
-        sessionBox.set(nil)
+        sessionBox.id = nil
         await turn.take()
-        defer { turn.give() }
+        defer { endTurn() }
         releaseHandle()
+    }
+
+    /// Publishes the database the command left the connection in, and gives
+    /// the turn back.
+    private func endTurn() {
+        let announced = isClosed || isBroken || isHandleReleased ? nil : Self.announcedDatabase(handle.dbproc)
+        sessionBox.database = announced.flatMap { Self.isWhole($0) ? $0 : nil }
+        turn.give()
     }
 
     private func releaseHandle() {
@@ -749,7 +768,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// connection whose earlier results were all read.
     private func inTurn<T: Sendable>(_ body: (OpaquePointer) throws -> T) async throws -> T {
         await turn.take()
-        defer { turn.give() }
+        defer { endTurn() }
         guard !isClosed, !isBroken else { throw DriverError.notConnected }
         do {
             try restoreTextSize(handle.dbproc)
@@ -791,11 +810,11 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// or the connection broken.
     public func capturePlan(_ steps: PlanSteps, in database: String?) async throws -> RawPlan {
         await turn.take()
-        defer { turn.give() }
+        defer { endTurn() }
         guard !isClosed, !isBroken else { throw DriverError.notConnected }
         guard !Task.isCancelled else { throw DriverError.cancelled }
         let dbproc = handle.dbproc
-        _ = SQLServerErrorBox.shared.takeDatabasePermissionDenied(dbproc: dbproc)
+        SQLServerErrorBox.shared.clearNotes(dbproc: dbproc)
         let clock = ContinuousClock()
         let began = clock.now
         var leavesResults = false
@@ -808,9 +827,13 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
             return plan
         } catch {
             if leavesResults || error is PlanCleanupFailed { isBroken = true }
-            let isDenied = SQLServerErrorBox.shared.takeDatabasePermissionDenied(dbproc: dbproc)
-            if isDenied, !(error is PlanCleanupFailed) { throw PlanPermissionMissing() }
-            throw reported(error)
+            let isDenied = SQLServerErrorBox.shared.takeNote(.databasePermissionDenied, dbproc: dbproc)
+            let isBlocked = SQLServerErrorBox.shared.takeNote(.lockTimeout, dbproc: dbproc)
+            let failure = reported(error)
+            if error is PlanCleanupFailed { throw failure }
+            if isDenied { throw PlanPermissionMissing() }
+            if isBlocked { throw PlanBlockedByLock() }
+            throw failure
         }
     }
 

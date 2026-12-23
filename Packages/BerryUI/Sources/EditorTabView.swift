@@ -14,6 +14,8 @@ struct EditorTabView: View {
     var catalog: SchemaCatalog?
  /// Manual transaction control — shared across the session's tabs.
     var transaction: TransactionController?
+    /// Chooses the connection an EXPLAIN runs on.
+    var planRouter: PlanRouter?
     /// Fires when this editor takes focus, so the workspace activates its split
  /// pane.
     var onFocus: (() -> Void)?
@@ -150,7 +152,7 @@ struct EditorTabView: View {
                 leading: {
                     if session?.capabilities.explain == true {
                         Button {
-                            if let session { document.explain(on: session) }
+                            if let session { document.explain(on: session, through: planRouter) }
                         } label: {
                             Label(L("Explain"), systemImage: "chart.bar.doc.horizontal")
                         }

@@ -277,6 +277,12 @@ extension PlanIncomplete: LocalizedError {
     }
 }
 
+extension PlanBlockedByLock: LocalizedError {
+    public var errorDescription: String? {
+        String(localized: "Plan is blocked by a lock; try again", bundle: driverKitModuleBundle)
+    }
+}
+
 extension PlanPermissionMissing: LocalizedError {
     public var errorDescription: String? {
         String(

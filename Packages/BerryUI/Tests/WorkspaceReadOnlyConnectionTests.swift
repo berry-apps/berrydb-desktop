@@ -167,6 +167,45 @@ struct WorkspaceReadOnlyConnectionTests {
         #expect(await viewModel.readOnlyConnections.cachedSessionCount == 0)
     }
 
+    // MARK: Plans
+
+    /// The connection for plans opens with the first plan, and closes with
+    /// the session, with another session taking its place, and with the
+    /// window.
+    @Test func thePlanConnectionClosesWithItsSession() async throws {
+        defer { store.remove() }
+        let (viewModel, first) = try await openWorkspace()
+        let pool = viewModel.planRouter.readOnly
+        #expect(await pool.cachedSessionCount == 0)
+        func explain(on session: Session) async throws {
+            let document = EditorDocument(title: "Plan", text: "SELECT * FROM sqlite_master")
+            document.explain(on: session, through: viewModel.planRouter, presenter: nil)
+            await waitUntil("the plan") { !document.isRunning }
+            #expect(document.results.first?.buffer.state == .complete)
+        }
+
+        try await explain(on: first)
+        #expect(await pool.cachedSessionCount == 1)
+        #expect(await viewModel.readOnlyConnections.cachedSessionCount == 0)
+
+        await viewModel.openSQLiteFile(at: tempDatabase())
+        await viewModel.closingGraphWork?.value
+        #expect(await pool.cachedSessionCount == 0)
+
+        try await explain(on: try #require(viewModel.session))
+        #expect(await pool.cachedSessionCount == 1)
+        viewModel.disconnect()
+        await viewModel.closingGraphWork?.value
+        #expect(await pool.cachedSessionCount == 0)
+
+        await viewModel.openSQLiteFile(at: tempDatabase())
+        try await explain(on: try #require(viewModel.session))
+        #expect(await pool.cachedSessionCount == 1)
+        viewModel.closeWorkspace()
+        await viewModel.closingGraphWork?.value
+        #expect(await pool.cachedSessionCount == 0)
+    }
+
     // MARK: What the session's own connection held
 
     @Test func disconnectingForgetsWhatTheSessionHeld() async throws {
