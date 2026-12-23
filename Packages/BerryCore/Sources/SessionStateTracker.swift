@@ -494,8 +494,12 @@ public final class SessionStateTracker: @unchecked Sendable {
     /// One pass over the text per statement it holds; a text without a
     /// semicolon is one statement and is not split. T-SQL is read by
     /// `TransactSQLSessionReader` instead.
+    ///
+    /// The server took the text, so one that cannot be cut is a routine
+    /// without a `DELIMITER` line, and what its body holds has not run.
     static func effects(of sql: String, driver: DriverID? = nil) -> [Effect] {
-        let statements = sql.contains(";") ? StatementSplitter.split(sql).map(\.sql) : [sql]
+        let split = sql.contains(";") ? try? StatementSplitter.split(sql, driver: driver).map(\.sql) : nil
+        let statements = split ?? [sql]
         return statements.flatMap { effects(ofStatement: $0, driver: driver) }
     }
 

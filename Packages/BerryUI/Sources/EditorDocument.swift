@@ -158,7 +158,12 @@ public final class EditorDocument: Identifiable {
         _ mode: RunMode, on session: Session,
         presenter: (any WritePrompter)? = QueryService.writePrompter, onCompleted: (() -> Void)? = nil
     ) {
-        runStatements(statements(for: mode), on: session, autoLimit: autoLimit, presenter: presenter, onCompleted: onCompleted)
+        do {
+            let statements = try statements(for: mode, driver: session.config.driver)
+            runStatements(statements, on: session, autoLimit: autoLimit, presenter: presenter, onCompleted: onCompleted)
+        } catch {
+            show(error, on: session, origin: .run)
+        }
     }
 
     /// The plan the server estimates for the statement at the cursor; its
@@ -173,8 +178,15 @@ public final class EditorDocument: Identifiable {
         on session: Session, through router: PlanRouter? = nil,
         presenter: (any WritePrompter)? = QueryService.writePrompter
     ) {
-        guard !isRunning, session.capabilities.explain,
-              let statement = statements(for: .current(selection: nil)).first else { return }
+        guard !isRunning, session.capabilities.explain else { return }
+        let statement: String
+        do {
+            guard let atCaret = try statements(for: .current(selection: nil), driver: session.config.driver).first else { return }
+            statement = atCaret
+        } catch {
+            show(error, on: session, origin: .plan)
+            return
+        }
         startRun()
         isExplaining = true
 
@@ -230,6 +242,21 @@ public final class EditorDocument: Identifiable {
         selectedResultID = result.id
         buffer.consume(events)
         await buffer.waitUntilFinished()
+    }
+
+    /// Shows why nothing was sent, where the result would be. The result
+    /// names the start of the text, since no statement of it is known.
+    private func show(_ refusal: any Error, on session: Session, origin: EditorResult.Origin) {
+        guard !isRunning else { return }
+        startRun()
+        let buffer = ResultBuffer()
+        let result = EditorResult(
+            sql: String(text.prefix(200)), buffer: buffer, origin: origin, sessionID: session.id, rowLimit: nil
+        )
+        results.append(result)
+        selectedResultID = result.id
+        buffer.consume(AsyncThrowingStream { $0.finish(throwing: refusal) })
+        isRunning = false
     }
 
     /// A plan as the events of a result, so that a tab shows it running and
@@ -353,19 +380,21 @@ public final class EditorDocument: Identifiable {
 
     /// Internal (not private) so WorkspaceViewModel can reuse this exact
  /// selection/cursor logic for the AI run_tab_statements tool.
-    func statements(for mode: RunMode) -> [String] {
-        switch mode {
-        case .all:
-            return StatementSplitter.split(text).map(\.sql)
-        case .current(let selection):
-            if let selection, selection.length > 0 {
-                let selected = (text as NSString).substring(with: selection)
-                return StatementSplitter.split(selected).map(\.sql)
+    /// The text is read by the rules of `driver`. Throws a `ScriptRefusal`
+    /// when these cannot tell where a statement ends.
+    func statements(for mode: RunMode, driver: DriverID?) throws -> [String] {
+        do {
+            switch mode {
+            case .all:
+                return try StatementSplitter.split(text, driver: driver).map(\.sql)
+            case .current(let selection):
+                if let selection, selection.length > 0 {
+                    return try StatementSplitter.split(selection: selection, of: text, driver: driver).map(\.sql)
+                }
+                return try StatementSplitter.statement(at: cursorLocation, in: text, driver: driver).map { [$0.sql] } ?? []
             }
-            if let statement = StatementSplitter.statement(at: cursorLocation, in: text) {
-                return [statement.sql]
-            }
-            return []
+        } catch let reason as SQLStreamError {
+            throw ScriptRefusal(reason: reason, driver: driver)
         }
     }
 }
