@@ -50,6 +50,20 @@ struct SQLEditorFormatTests {
         #expect((editor.text as NSString).substring(with: editor.textView.selectedRange()) == "SELECT a\nFROM t")
     }
 
+    /// Run executes the statement the caret is in, so a caret that kept its
+    /// offset while the text before it grew would run another one.
+    @Test func keepsTheCaretInItsStatement() {
+        let sql = "delete from t where a=1 and b=2;\nselect  a,b from u"
+        for (part, expected) in [("select", "SELECT a"), ("b from u", "b\nFROM u"), (" from u", "\nFROM u")] {
+            let editor = Editor(sql, driver: .postgres)
+            editor.textView.setSelectedRange(NSRange(location: (sql as NSString).range(of: part).location, length: 0))
+            editor.format()
+            let caret = editor.textView.selectedRange()
+            #expect(caret.length == 0)
+            #expect((editor.text as NSString).substring(from: caret.location).hasPrefix(expected))
+        }
+    }
+
     @Test func leavesTheTextAloneWhenItCannotBeFormatted() {
         let sql = "select  'a from t"
         let editor = Editor(sql, driver: .postgres)
