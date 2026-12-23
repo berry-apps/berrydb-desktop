@@ -228,16 +228,22 @@ struct CrossingReductionTests {
         }
     }
 
+    /// However early the time runs out, the first sweep is complete, and a
+    /// later one that was cut short does not make the result worse.
     @Test func theFirstSweepRunsEvenWithoutTimeLeft() {
         let graph = LayoutGraph(DiagramSample.shop.model, measuring: FixedWidthText())
         let start = LayeredGraph(graph, ranks: Ranking.ranks(of: graph))
-        var sweeps = 0
-        let stopped = CrossingReduction.reduce(start) {
-            sweeps += 1
-            return true
+        let first = CrossingReduction.reduce(start) { true }
+        #expect(first.crossings < CrossingReduction.crossings(in: start))
+        for limit in 0..<100 {
+            var questions = 0
+            let stopped = CrossingReduction.reduce(start) {
+                questions += 1
+                return questions > limit
+            }
+            #expect(stopped.crossings <= first.crossings)
+            #expect(stopped.graph.layers.map { $0.sorted() } == start.layers.map { $0.sorted() })
         }
-        #expect(sweeps == 1)
-        #expect(stopped.crossings < CrossingReduction.crossings(in: start))
     }
 
     @Test func aCancelledTaskStopsTheSweeps() {
@@ -246,6 +252,16 @@ struct CrossingReductionTests {
         #expect(throws: CancellationError.self) {
             try CrossingReduction.reduce(start) { throw CancellationError() }
         }
+        // In the middle of a sweep too.
+        var questions = 0
+        #expect(throws: CancellationError.self) {
+            try CrossingReduction.reduce(start) {
+                questions += 1
+                if questions == start.layers.count + 1 { throw CancellationError() }
+                return false
+            }
+        }
+        #expect(questions == start.layers.count + 1)
     }
 }
 

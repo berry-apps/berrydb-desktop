@@ -18,8 +18,8 @@ struct CrossingReduction {
 
     /// The graph with the best order found, and how many crossings it has.
     /// The first sweep and the step that shortens lines always run.
-    /// `shouldStop` is asked after each sweep, and may throw to abandon the
-    /// work.
+    /// `shouldStop` is asked at every layer, since a sweep of a thousand
+    /// tables takes long, and may throw to abandon the work.
     static func reduce(
         _ graph: LayeredGraph, shouldStop: () throws -> Bool
     ) rethrows -> (graph: LayeredGraph, crossings: Int) {
@@ -28,18 +28,20 @@ struct CrossingReduction {
         var bestScore = reduction.score()
         var sweepsWithoutGain = 0
         for sweep in 0..<sweepLimit {
-            reduction.sweep(toRight: sweep.isMultiple(of: 2), reversingTies: sweep % 4 >= 2)
+            let hasToStop = try reduction.sweep(
+                toRight: sweep.isMultiple(of: 2), reversingTies: sweep % 4 >= 2, isFirst: sweep == 0, shouldStop: shouldStop
+            )
             let score = reduction.score()
             if (score.crossings, score.length) < (bestScore.crossings, bestScore.length) {
                 (best, bestScore, sweepsWithoutGain) = (reduction.graph, score, 0)
             } else {
                 sweepsWithoutGain += 1
             }
-            if try shouldStop() || sweepsWithoutGain == patience { break }
+            if hasToStop || sweepsWithoutGain == patience { break }
         }
         reduction.graph = best
         reduction.tops = best.stackedTops()
-        reduction.shortenLines()
+        try reduction.shortenLines(shouldStop: shouldStop)
         let score = reduction.score()
         if (score.crossings, score.length) < (bestScore.crossings, bestScore.length) {
             (best, bestScore) = (reduction.graph, score)
@@ -121,17 +123,32 @@ struct CrossingReduction {
 
     /// Orders every layer but the first by its neighbours in the layer
     /// before it, going to the right or to the left, and then exchanges
-    /// neighbouring nodes wherever that removes a crossing.
-    private mutating func sweep(toRight: Bool, reversingTies: Bool) {
+    /// neighbouring nodes wherever that removes a crossing. Returns whether
+    /// it was asked to stop, which it does at once unless this is the first
+    /// sweep.
+    private mutating func sweep(
+        toRight: Bool, reversingTies: Bool, isFirst: Bool, shouldStop: () throws -> Bool
+    ) rethrows -> Bool {
+        var hasToStop = false
         let ranks = Array(graph.layers.indices.dropFirst(toRight ? 1 : 0).dropLast(toRight ? 0 : 1))
         for rank in toRight ? ranks : ranks.reversed() {
             sortByMedian(rank, towardsLeft: toRight, reversingTies: reversingTies)
         }
-        var hasGained = true
-        while hasGained {
-            hasGained = false
-            for rank in graph.layers.indices where exchangeNeighbours(in: rank) { hasGained = true }
+        // An exchange can only make another one worth it in the same layer
+        // and in the two next to it.
+        var isOpen = graph.layers.map { _ in true }
+        while isOpen.contains(true) {
+            for rank in graph.layers.indices where isOpen[rank] {
+                if try shouldStop() {
+                    hasToStop = true
+                    if !isFirst { return true }
+                }
+                isOpen[rank] = false
+                guard exchangeNeighbours(in: rank) else { continue }
+                for near in max(rank - 1, 0)...min(rank + 1, graph.layers.count - 1) { isOpen[near] = true }
+            }
         }
+        return hasToStop
     }
 
     /// A node without a line on that side keeps its place.
@@ -201,10 +218,12 @@ struct CrossingReduction {
     /// trunk has the same median as the trunk's children, so it stays where
     /// it started, and the line to the next layer goes around all of them
     /// instead of between them.
-    private mutating func shortenLines() {
+    private mutating func shortenLines(shouldStop: () throws -> Bool) rethrows {
         for _ in 0..<Self.patience {
             var hasExchanged = false
             for rank in graph.layers.indices {
+                // Out of time or not, this runs to the end. It may be cancelled.
+                _ = try shouldStop()
                 let places = Array(graph.layers[rank].indices.dropFirst())
                 // Both ways, so a node can cross the whole layer in one round.
                 for place in places + places.reversed() where shortensLines(exchanging: place, in: rank) {
