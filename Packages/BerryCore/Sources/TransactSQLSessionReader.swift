@@ -165,6 +165,8 @@ struct TransactSQLSessionReader {
         guard let option = word(at: index + 1), !option.hasPrefix("@"),
               !Self.planNeutralOptions.contains(option)
         else { return false }
+        // A foreign key's ON DELETE SET NULL.
+        if option == "NULL" || option == "DEFAULT" { return false }
         guard tokens.indices.contains(index + 2) else { return false }
         return switch tokens[index + 2].kind {
         case .punctuation(let mark): mark == "," || mark == "-"

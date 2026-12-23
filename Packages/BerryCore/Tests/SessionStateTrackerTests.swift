@@ -74,6 +74,7 @@ struct SessionStateTrackerTests {
         (.sqlserver, "UPDATE t SET a = 1, t.b = 2"), (.sqlserver, "DECLARE @id INT SET @id = 5"),
         (.sqlserver, "UPDATE t SET [a] = 1"), (.sqlserver, "UPDATE t SET t.a += 1"), (.sqlserver, "SET NOCOUNT ON"),
         (.sqlserver, "SET IDENTITY_INSERT dbo.t ON"), (.sqlserver, "EXEC dbo.report"),
+        (.sqlserver, "ALTER TABLE t ADD FOREIGN KEY (a) REFERENCES u ON DELETE SET NULL ON UPDATE SET DEFAULT"),
         (.sqlserver, "CREATE PROCEDURE p WITH EXECUTE AS OWNER AS SET FORCEPLAN ON"),
     ])
     func whatChangesNoSettingIsNotRemembered(driver: DriverID, sql: String) {
