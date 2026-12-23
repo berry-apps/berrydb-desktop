@@ -1,0 +1,59 @@
+import AppKit
+import BerryCore
+import BerryDriverKit
+import SwiftUI
+import Testing
+
+@testable import BerryUI
+
+@MainActor
+@Suite("Format in the SQL editor")
+struct SQLEditorFormatTests {
+    /// An editor holding `text`, without a window.
+    @MainActor
+    private final class Editor {
+        var text: String
+        let textView = NSTextView()
+        private var coordinator: SQLEditorTextView.Coordinator?
+
+        init(_ text: String, driver: DriverID?) {
+            self.text = text
+            textView.isRichText = false
+            textView.string = text
+            let view = SQLEditorTextView(
+                text: Binding(get: { self.text }, set: { self.text = $0 }),
+                onCursorMove: { _ in }, onRunCurrent: { _ in }, onRunAll: {},
+                driver: driver
+            )
+            coordinator = view.makeCoordinator()
+            coordinator?.textView = textView
+        }
+
+        func format(selecting part: String? = nil) {
+            if let part { textView.setSelectedRange((textView.string as NSString).range(of: part)) }
+            coordinator?.performFormat()
+        }
+    }
+
+    @Test func formatsByTheRulesOfTheConnectedEngine() {
+        let editor = Editor("select [Order  Details] from t -- note\nwhere a = 1", driver: .sqlserver)
+        editor.format()
+        #expect(editor.text == "SELECT [Order  Details]\nFROM t -- note\nWHERE a = 1")
+        #expect(editor.textView.string == editor.text)
+    }
+
+    @Test func formatsTheSelectionAndKeepsItSelected() {
+        let editor = Editor("select  1;\nselect a  from t;\nselect  2", driver: .postgres)
+        editor.format(selecting: "select a  from t")
+        #expect(editor.text == "select  1;\nSELECT a\nFROM t;\nselect  2")
+        #expect((editor.text as NSString).substring(with: editor.textView.selectedRange()) == "SELECT a\nFROM t")
+    }
+
+    @Test func leavesTheTextAloneWhenItCannotBeFormatted() {
+        let sql = "select  'a from t"
+        let editor = Editor(sql, driver: .postgres)
+        editor.format()
+        #expect(editor.text == sql)
+        #expect(editor.textView.string == sql)
+    }
+}

@@ -205,6 +205,7 @@ struct EditorTabView: View {
                 onRunCurrent: { selection in runSmart(selection: selection) },
                 onRunAll: { runAll() },
                 formatRequestID: document.formatRequestID,
+                driver: session?.config.driver,
                 commentToggleRequestID: document.commentToggleRequestID,
                 completionItems: { script, cursor in
                     let dialect = session?.dialect

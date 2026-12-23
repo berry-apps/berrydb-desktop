@@ -1,5 +1,6 @@
 import AppKit
 import BerryCore
+import BerryDriverKit
 import SwiftUI
 
 /// SQL editor text view — M2 slice: NSTextView with a lightweight
@@ -16,6 +17,9 @@ struct SQLEditorTextView: NSViewRepresentable {
  /// One-shot format trigger: when this value changes, pretty-print in
     /// place, preserving the caret/selection.
     var formatRequestID: Int = 0
+    /// The engine whose rules Format reads the text by; nil while no
+    /// connection is open.
+    var driver: DriverID?
  /// One-shot ⌘/ trigger — toggles line comments on the selection.
     var commentToggleRequestID: Int = 0
  /// Completion source: (script, utf16Cursor) → popup rows, already
@@ -149,35 +153,28 @@ struct SQLEditorTextView: NSViewRepresentable {
             self.parent = parent
         }
 
- /// Pretty-print in place: the selection when one exists, else the
-        /// whole document. Runs through `insertText` so it's a single undo step
-        /// and the caret/selection stays put instead of jumping to the top.
+        /// Formats in place: the selection when one exists, else the whole
+        /// document. Goes through the text view so that it is one undo step
+        /// and the caret or selection stays instead of jumping to the top.
         func performFormat() {
             guard let textView else { return }
             let selection = textView.selectedRange()
-            if selection.length > 0 {
-                let original = (textView.string as NSString).substring(with: selection)
-                let formatted = SQLFormatter.format(original)
-                if textView.shouldChangeText(in: selection, replacementString: formatted) {
-                    textView.replaceCharacters(in: selection, with: formatted)
-                    textView.didChangeText()
-                }
-                let newRange = NSRange(location: selection.location, length: (formatted as NSString).length)
-                textView.setSelectedRange(newRange)
-                textView.scrollRangeToVisible(newRange)
-            } else {
-                let caret = selection.location
-                let whole = NSRange(location: 0, length: (textView.string as NSString).length)
-                let formatted = SQLFormatter.format(textView.string)
-                if textView.shouldChangeText(in: whole, replacementString: formatted) {
-                    textView.replaceCharacters(in: whole, with: formatted)
-                    textView.didChangeText()
-                }
-                let location = min(caret, (formatted as NSString).length)
-                let caretRange = NSRange(location: location, length: 0)
-                textView.setSelectedRange(caretRange)
-                textView.scrollRangeToVisible(caretRange)
+            let hasSelection = selection.length > 0
+            let outcome = SQLFormatter.format(
+                textView.string, driver: parent.driver, selection: hasSelection ? selection : nil
+            )
+            guard case .formatted(let formatted) = outcome else { return }
+            let target = hasSelection ? selection : NSRange(location: 0, length: (textView.string as NSString).length)
+            let length = (formatted as NSString).length
+            if textView.shouldChangeText(in: target, replacementString: formatted) {
+                textView.replaceCharacters(in: target, with: formatted)
+                textView.didChangeText()
             }
+            let newSelection = hasSelection
+                ? NSRange(location: selection.location, length: length)
+                : NSRange(location: min(selection.location, length), length: 0)
+            textView.setSelectedRange(newSelection)
+            textView.scrollRangeToVisible(newSelection)
             parent.text = textView.string
             highlight(textView)
         }
