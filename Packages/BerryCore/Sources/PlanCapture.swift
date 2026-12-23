@@ -1,9 +1,9 @@
 import BerryDriverKit
 import Foundation
 
-/// The one way to ask a server for a query plan. The editor comes through
-/// here by way of `PlanRouter`, which chooses the connection; the assistant
-/// and the background analyzer call `capturePlan` themselves.
+/// The one way to ask a server for a query plan. The editor and the
+/// background analyzer come through here by way of `PlanRouter`, which
+/// chooses the connection; the assistant calls `capturePlan` itself.
 extension QueryService {
     /// The batches that ask for the plan of `statement`, checked as
     /// `capturePlan` checks them, so that a caller can refuse before it asks
@@ -75,11 +75,12 @@ extension QueryService {
     /// rename.
     static func capturePlan(
         _ steps: PlanSteps, of session: Session, onSide connection: any DriverConnection, database: String?,
-        authorization: WriteAuthorization?
+        authorization: WriteAuthorization?, isBackground: Bool = false
     ) async throws -> RawPlan {
         guard steps.switchesSession else {
             return try await capturePlan(
-                steps, on: session, via: { connection.execute($0) }, authorization: authorization
+                steps, on: session, via: { connection.execute($0) }, authorization: authorization,
+                isBackground: isBackground
             )
         }
         guard session.capabilities.explain, steps.kind == .estimated, let capturing = connection as? any PlanCapturing
