@@ -71,7 +71,7 @@ struct CSVFileTests {
         #expect(read.records.map(\.fields) == [["a;b"], ["1;2"]])
     }
 
-    /// Excel reads this line and shows no row for it.
+    /// The line is for the reader of the file and holds no values.
     @Test(arguments: ["\n", "\r\n", "\r"])
     func theLineThatNamesTheDelimiterIsNoRecord(ending: String) throws {
         let read = try file(["\u{FEFF}sep=;", "a;b", "1;2"].joined(separator: ending))

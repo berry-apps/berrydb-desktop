@@ -10,7 +10,7 @@ public struct ColumnText: Sendable {
         /// Decimal and floating point.
         case number
         /// DynamoDB's number. It converts no string to one, and refuses a
-        /// string for a key of this type.
+        /// string for a key of this type (checked on dynamodb-local 3.3.2).
         case unconvertedNumber
         /// Any other named type. The server reads the text itself, as a date,
         /// a UUID, a user-defined type and so on.

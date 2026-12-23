@@ -8,10 +8,9 @@ public struct CSVFile: Sendable {
     /// each of the older ones, so those are for the person to choose.
     public enum Encoding: Sendable, CaseIterable {
         case utf8
-        /// "CSV (Comma delimited)" of Excel on a Windows PC with a Western
-        /// European language.
+        /// The older encoding of Western European languages on Windows.
         case windows1252
-        /// "CSV (Macintosh)" of Excel.
+        /// The older encoding of the same languages on a Mac.
         case macRoman
     }
 
@@ -48,8 +47,9 @@ public struct CSVFile: Sendable {
     public var columnCount: Int { records.first?.fields.count ?? 0 }
 
     /// Reads `url`. Without a `delimiter` the file's own is found: Excel
-    /// writes semicolons where the decimal separator is a comma. A byte order
-    /// mark wins over `encoding`. Throws `UndecodableText`, or the error of
+    /// writes semicolons where the decimal separator is a comma
+    /// (https://support.microsoft.com/en-us/office/import-or-export-text-txt-or-csv-files-5250ac4c-663c-47ce-937b-339e391393ba).
+    /// A byte order mark wins over `encoding`. Throws `UndecodableText`, or the error of
     /// reading the file.
     public init(contentsOf url: URL, encoding: Encoding = .utf8, delimiter: Character? = nil) throws {
         try self.init(Data(contentsOf: url), encoding: encoding, delimiter: delimiter)
@@ -124,8 +124,8 @@ public struct CSVFile: Sendable {
     /// The delimiters a file is searched for, the usual one first.
     public static let delimiters: [Character] = [",", ";", "\t"]
 
-    /// A first line such as `sep=;` names the delimiter to Excel and is no
-    /// record. `end` is where the next line starts.
+    /// A first line such as `sep=;`, which some tools write for spreadsheets,
+    /// names the delimiter and is no record. `end` is where the next line starts.
     private static func delimiterHint(_ slice: Slice<UnsafeBufferPointer<UInt8>>) -> (delimiter: Character, end: Int)? {
         let bytes = slice.base
         let named = slice.startIndex + 4
