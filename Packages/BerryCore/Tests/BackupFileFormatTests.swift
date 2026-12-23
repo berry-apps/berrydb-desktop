@@ -180,6 +180,12 @@ struct LegacyBackupReaderTests {
             await #expect(throws: SQLStreamError.damagedBackup(lineNumber: line)) {
                 try await readScript("\(Self.head)\nSELECT 1;\n-- PROCEDURE: p\n\(blocks)", syntax: syntax)
             }
+            var splitter = SQLScriptSplitter(syntax: syntax, isFormat1Backup: true), handedOut: [SQLStreamStatement] = []
+            #expect(throws: SQLStreamError.self) {
+                try splitter.feed(Data("\(Self.head)\nSELECT 1;\n-- PROCEDURE: p\n\(blocks)".utf8), into: &handedOut)
+                try splitter.finish(into: &handedOut)
+            }
+            #expect(handedOut.map(\.sql) == ["SELECT 1"])
         }
     }
 }

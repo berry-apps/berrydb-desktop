@@ -61,15 +61,27 @@ struct RoutineBodyWords {
     private var isDefinedByCreate = false
     private var opensBlock = false
     private var caseDepth = 0
+    /// Words within parentheses open nothing: there they are parameters, which
+    /// PostgreSQL lets be named `begin`, or part of an expression.
+    private var parenDepth = 0
     /// `REPEAT` was read last: with a `(` it is the string function of MySQL.
     private var endsInRepeat = false
     private var previous = ""
     private var isAtomic = false
     private var calls = false
 
+    @inline(__always)
     mutating func read(_ byte: UInt8) {
-        guard kind != .none else { return }
+        if kind != .none { readCode(byte) }
+    }
+
+    private mutating func readCode(_ byte: UInt8) {
         if let word = words.read(byte) { read(word: word) }
+        if byte == UInt8(ascii: "(") {
+            parenDepth += 1
+        } else if byte == UInt8(ascii: ")"), parenDepth > 0 {
+            parenDepth -= 1
+        }
         if endsInRepeat, byte != UInt8(ascii: " "), !(0x09...0x0D).contains(byte) {
             if byte != UInt8(ascii: "(") { opensBlock = true }
             endsInRepeat = false
@@ -108,6 +120,7 @@ struct RoutineBodyWords {
         // The version of an executable comment, `/*!50003` or `/*M!100000`,
         // stands before the first word.
         if word.first?.isNumber == true || (count == 0 && word == "m") { return }
+        guard parenDepth == 0 else { return }
         defer { previous = word }
         count += 1
         if kind == .undecided { decide(word) }

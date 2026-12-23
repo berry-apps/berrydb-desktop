@@ -643,12 +643,12 @@ struct SQLScriptSplitter {
                 if syntax == .sqlite { sqliteStatement.read(byte) }
                 if syntax == .postgres { postgresWords.read(byte) }
                 if syntax == .sqlserver {
-                    if state == .normal { batch.words.read(byte) }
+                    batch.words.read(byte)
                     if !Byte.isWhitespace(byte) {
                         batch.beginPiece(at: statement.count, byteOffset: pendingOffset + index)
                         batch.readCode(line: lineNumber)
                     }
-                } else if state == .normal {
+                } else {
                     routine.read(byte)
                 }
                 append(byte)
@@ -758,11 +758,12 @@ struct SQLScriptSplitter {
         }
     }
 
+    @inline(__always)
     private mutating func append(_ byte: UInt8) {
         if byte == Byte.newline {
             lineNumber += 1
             lineHasText = false
-        } else if !Byte.isWhitespace(byte) {
+        } else if syntax == .sqlserver, !lineHasText, !Byte.isWhitespace(byte) {
             lineHasText = true
         }
         statement.append(byte)

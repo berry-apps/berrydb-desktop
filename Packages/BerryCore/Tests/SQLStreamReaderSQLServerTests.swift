@@ -163,6 +163,7 @@ struct UnmarkedBodyTests {
         "CREATE FUNCTION f () RETURNS INT DETERMINISTIC RETURN CASE WHEN 1 THEN 1 ELSE 2 END",
         "CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO DELETE FROM b",
         "CREATE PROCEDURE p () DELETE FROM b",
+        "CREATE PROCEDURE p (begin INT) DELETE FROM b WHERE a = (SELECT CASE WHEN 1 THEN 2 END)",
         "CREATE TABLE begin_loop (`begin` INT, b INT) -- trigger begin",
         "CREATE OR REPLACE VIEW v AS SELECT 'begin' AS `trigger`",
         "BEGIN", "BEGIN WORK", "START TRANSACTION", "REPLACE INTO a VALUES (1)", "DO SLEEP(0)",
@@ -183,6 +184,7 @@ struct UnmarkedBodyTests {
             }
         }
         let own = [
+            "CREATE FUNCTION f(begin date, repeat integer) RETURNS int LANGUAGE sql AS 'SELECT 1'",
             "CREATE TRIGGER t AFTER INSERT ON a FOR EACH ROW EXECUTE FUNCTION f()",
             "CREATE CONSTRAINT TRIGGER t AFTER INSERT ON a FOR EACH ROW EXECUTE PROCEDURE f()",
             "CREATE FUNCTION f() RETURNS int BEGIN ATOMIC SELECT 1; SELECT 2; END",
