@@ -39,6 +39,11 @@ public enum SQLStreamError: Error, LocalizedError, Sendable, Equatable {
     /// `GO` with a count other than 1, which runs the batch that often
     /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/sql-server-utilities-statements-go).
     case batchCount(String, lineNumber: Int)
+    /// Something other than a count and a comment follows `GO` on its line.
+    /// Taken for a part of the statement, `GO` can be the alias of a column,
+    /// and the next batch then becomes part of the procedure before it
+    /// without an error.
+    case batchSeparatorLine(lineNumber: Int)
     /// A batch too long to hold, whose first statements have been sent on
     /// their own, goes on with a statement that has to share a batch with
     /// them, or to start one.
@@ -67,6 +72,8 @@ public enum SQLStreamError: Error, LocalizedError, Sendable, Equatable {
                 + "A file of another database engine cannot be used here."
         case .batchCount(let count, let lineNumber):
             return "Line \(lineNumber): GO \(count) runs a batch \(count) times, which this app does not do. Repeat the batch in the file, or run it with sqlcmd."
+        case .batchSeparatorLine(let lineNumber):
+            return "Line \(lineNumber): GO ends a batch only on a line of its own, with nothing after it but a count or a comment."
         case .batchTooLong(let lineNumber):
             return "Line \(lineNumber): this statement needs a batch of its own. Put GO on a line before it."
         case .damagedBackup(let lineNumber):
@@ -465,6 +472,8 @@ struct SQLScriptSplitter {
                 switch Self.batchSeparator(in: bytes, at: index, isFinal: isFinal) {
                 case .undecided:
                     break scanning
+                case .refused where !skipsClientInput:
+                    throw SQLStreamError.batchSeparatorLine(lineNumber: lineNumber)
                 case .separator(let batchCount, let lineEnd):
                     if let batchCount, !skipsClientInput {
                         throw SQLStreamError.batchCount(batchCount, lineNumber: lineNumber)
@@ -472,7 +481,7 @@ struct SQLScriptSplitter {
                     try endBatch(into: &output)
                     index = lineEnd
                     continue
-                case .notASeparator:
+                case .refused, .notASeparator:
                     break
                 }
             }
@@ -804,6 +813,8 @@ struct SQLScriptSplitter {
     private enum BatchSeparator {
         case notASeparator
         case undecided
+        /// `GO` with something after it that no client takes there.
+        case refused
         /// `count` as written, unless it is 1.
         case separator(count: String?, lineEnd: Int)
     }
@@ -814,12 +825,24 @@ struct SQLScriptSplitter {
         guard index + 1 < bytes.count else { return isFinal ? .notASeparator : .undecided }
         guard bytes[index + 1] | 0x20 == UInt8(ascii: "o") else { return .notASeparator }
         guard index + 2 < bytes.count else { return isFinal ? .separator(count: nil, lineEnd: bytes.count) : .undecided }
-        guard Byte.isWhitespace(bytes[index + 2]) || bytes[index + 2] == Byte.dash else { return .notASeparator }
+        let follower = bytes[index + 2]
+        guard Byte.isWhitespace(follower) || [Byte.dash, Byte.slash, Byte.semicolon].contains(follower) else { return .notASeparator }
         guard let lineEnd = bytes[index...].firstIndex(of: Byte.newline) ?? (isFinal ? bytes.count : nil) else { return .undecided }
         var rest = bytes[(index + 2)..<lineEnd].drop(while: Byte.isWhitespace)
         let digits = rest.prefix(while: { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) })
         rest = rest.dropFirst(digits.count).drop(while: Byte.isWhitespace)
-        guard rest.isEmpty || rest.starts(with: [Byte.dash, Byte.dash]) else { return .notASeparator }
+        var hasComment = false
+        while rest.starts(with: [Byte.slash, Byte.star]) {
+            hasComment = true
+            var end = rest.startIndex + 2
+            while end + 1 < lineEnd, bytes[end] != Byte.star || bytes[end + 1] != Byte.slash { end += 1 }
+            // It goes on to the next line.
+            guard end + 1 < lineEnd else { return .refused }
+            rest = bytes[(end + 2)..<lineEnd].drop(while: Byte.isWhitespace)
+        }
+        guard rest.isEmpty || rest.starts(with: [Byte.dash, Byte.dash]) else {
+            return hasComment || rest.first == Byte.semicolon ? .refused : .notASeparator
+        }
         let count = String(decoding: digits, as: UTF8.self)
         return .separator(count: count.isEmpty || Int(count) == 1 ? nil : count, lineEnd: lineEnd)
     }

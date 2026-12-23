@@ -99,6 +99,8 @@ public enum SQLScriptRunner {
             named: url.lastPathComponent, byteCount: byteCount, file: url, on: session, presenter: presenter
         ) else { throw DriverError.cancelled }
         defer { authorization.finish() }
+        // The question can have been open for long.
+        if options.refusesOpenTransaction, await hasOpenTransaction(session) { throw OpenTransactionRefusal.openedElsewhere }
 
         let isWrapped = options.wrapInTransaction && session.supportsTransactions
         let scope = TransactionScope.Options(
@@ -166,8 +168,11 @@ public enum SQLScriptRunner {
         let headLength = 65536
         guard let file = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? file.close() }
+        let header = try? BackupFileHeader.read(from: file)
         guard let head = try? file.read(upToCount: headLength) else { return false }
-        var splitter = SQLScriptSplitter(syntax: .init(driver: session.config.driver), skipsClientInput: true)
+        var splitter = SQLScriptSplitter(
+            syntax: .init(driver: session.config.driver), skipsClientInput: true, isFormat1Backup: header == .format1
+        )
         var statements: [SQLStreamStatement] = []
         do {
             try splitter.feed(head, into: &statements)

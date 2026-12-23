@@ -185,6 +185,7 @@ public struct ImportSQLSheet: View {
         if let error = error as? ClientPasswordFileError {
             return passwordFileFailureMessage(error, bundle: bundle)
         }
+        if error is BackupFileError { return scriptFailureMessage(error, bundle: bundle) }
         if case CLIScriptOptionError.singleTransactionUnsupported(let executable) = error {
             let name = executable.binaryName
             let wrap = String(localized: "Wrap in single transaction", bundle: bundle)
@@ -286,7 +287,7 @@ public struct ImportSQLSheet: View {
                 failureMessage(writeFailureMessage(failure.error), line: failure.line)
             }
             if let error = report.transactionError { return writeFailureMessage(error) }
-            if let error = report.readError { return error.localizedDescription }
+            if let error = report.readError { return scriptFailureMessage(error) }
             if let failure = report.stoppedBy { return text(failure) }
             let shown = [report.failures.first, report.refusedCommit].compactMap(\.self).map(text)
             return shown.isEmpty ? nil : shown.joined(separator: "\n")
@@ -352,6 +353,7 @@ public struct ImportSQLSheet: View {
     /// Why a script did not run, or did not run to its end, in the app's
     /// language where BerryCore's own text is English only.
     nonisolated static func scriptFailureMessage(_ error: any Error, bundle: Bundle = berryModuleBundle) -> String {
+        if let error = error as? SQLStreamError { return readFailureMessage(error, bundle: bundle) }
         guard let refusal = error as? BackupFileError else { return writeFailureMessage(error, bundle: bundle) }
         return switch refusal {
         case .unknownFormat:
@@ -366,6 +368,37 @@ public struct ImportSQLSheet: View {
                 localized: "This backup is not complete: its last line is missing. It may have been cut off. Nothing was run.",
                 bundle: bundle
             )
+        }
+    }
+
+    private nonisolated static func readFailureMessage(_ error: SQLStreamError, bundle: Bundle) -> String {
+        switch error {
+        case .unfinishedStatement(let line):
+            String(localized: "Line \(line): the file ends in the middle of this statement. It may have been cut off.", bundle: bundle)
+        case .unmarkedBody(let line):
+            String(
+                localized: "Line \(line): the file does not mark where the body of this routine ends, so part of it could run as statements of its own. In a MySQL or MariaDB file, put DELIMITER ;; before it and ;; after it. A file of another database engine cannot be used here.",
+                bundle: bundle
+            )
+        case .batchCount(let count, let line):
+            String(
+                localized: "Line \(line): GO \(count) runs a batch \(count) times, which this app does not do. Repeat the batch in the file, or run it with sqlcmd.",
+                bundle: bundle
+            )
+        case .batchSeparatorLine(let line):
+            String(
+                localized: "Line \(line): GO ends a batch only on a line of its own, with nothing after it but a count or a comment.",
+                bundle: bundle
+            )
+        case .batchTooLong(let line):
+            String(localized: "Line \(line): this statement needs a batch of its own. Put GO on a line before it.", bundle: bundle)
+        case .damagedBackup(let line):
+            String(
+                localized: "Line \(line): the backup is damaged or was changed: the object named here does not follow, or is not complete.",
+                bundle: bundle
+            )
+        case .invalidEncoding, .copyFromStandardInput, .psqlCommand, .delimiterWithoutString, .delimiterWithBackslash:
+            error.localizedDescription
         }
     }
 
@@ -430,6 +463,14 @@ public struct ImportSQLSheet: View {
         presenter: (any WritePrompter)? = QueryService.writePrompter,
         launcher: (any ExternalToolLauncher)? = nil
     ) async throws {
+        do {
+            try BackupFileHeader.check(fileURL, for: session.config.driver)
+        } catch let refusal as BackupFileError {
+            throw refusal
+        } catch {
+            // The question says that the file cannot be read, and the client
+            // reports why.
+        }
         let scriptOptions = options.cliScriptOptions
         let plan = ExternalToolPlan(
             executable: executable, executableURL: exeURL, fileURL: fileURL, scriptOptions: scriptOptions
@@ -479,7 +520,8 @@ public struct ImportSQLSheet: View {
                 return
             }
 
-            if importOptions.useCLIIfAvailable, let (cliExe, exeURL) = cliClient {
+            if importOptions.useCLIIfAvailable, let (cliExe, exeURL) = cliClient,
+               !BackupFileHeader.isUnsafeForClient(fileURL, of: session.config.driver) {
                 await MainActor.run {
                     progressMessage = String(format: L("Importing via %@…"), cliExe.binaryName)
                 }

@@ -67,6 +67,9 @@ struct RoutineBodyWords {
     /// `REPEAT` was read last: with a `(` it is the string function of MySQL.
     private var endsInRepeat = false
     private var previous = ""
+    /// A `.` came before the word being read, so it is part of a name:
+    /// PostgreSQL has functions such as `app.loop`.
+    private var isAfterDot = false
     private var isAtomic = false
     private var calls = false
 
@@ -76,7 +79,14 @@ struct RoutineBodyWords {
     }
 
     private mutating func readCode(_ byte: UInt8) {
-        if let word = words.read(byte) { read(word: word) }
+        let word = words.read(byte)
+        if let word { read(word: word) }
+        if byte == UInt8(ascii: ".") {
+            // In `1.` it is part of the number.
+            isAfterDot = word?.first?.isNumber != true
+        } else if word != nil {
+            isAfterDot = false
+        }
         if byte == UInt8(ascii: "(") {
             parenDepth += 1
         } else if byte == UInt8(ascii: ")"), parenDepth > 0 {
@@ -89,8 +99,9 @@ struct RoutineBodyWords {
     }
 
     mutating func endWord() {
-        guard kind != .none, let word = words.end() else { return }
-        read(word: word)
+        guard kind != .none else { return }
+        if let word = words.end() { read(word: word) }
+        isAfterDot = false
     }
 
     /// Whether the statement so far is a body cut at a `;`, for a script that
@@ -120,7 +131,7 @@ struct RoutineBodyWords {
         // The version of an executable comment, `/*!50003` or `/*M!100000`,
         // stands before the first word.
         if word.first?.isNumber == true || (count == 0 && word == "m") { return }
-        guard parenDepth == 0 else { return }
+        guard parenDepth == 0, !isAfterDot else { return }
         defer { previous = word }
         count += 1
         if kind == .undecided { decide(word) }
@@ -169,7 +180,7 @@ struct RoutineBodyWords {
              "domain", "policy", "rule":
             // Here it is the kind of object; later it can be part of an
             // account's name.
-            if count == 2 || ["replace", "temp", "temporary"].contains(previous) { kind = .none }
+            if count == 2 || ["replace", "temp", "temporary", "unlogged", "foreign"].contains(previous) { kind = .none }
         default: break
         }
     }

@@ -47,6 +47,32 @@ struct RestoreReportTests {
         #expect(lines[2].hasPrefix("Line 90: "))
     }
 
+    /// The list is cut at a number of failures, the one that ended the run
+    /// is what the user has to look at.
+    @Test func theLogNamesTheFailureThatEndedALongRun() throws {
+        let log = try #require(RestoreDumpSheet.log(of: report {
+            $0.failed = 5
+            $0.failures = [failure]
+            $0.stoppedBy = SQLScriptRunner.Failure(line: 77, error: DriverError.queryFailed(message: "disk full", code: nil))
+        }, bundle: try ExternalToolFixture.english()))
+        let lines = log.components(separatedBy: "\n")
+        #expect(lines.count == 3 && lines[1] == "[3 more lines not shown]")
+        #expect(lines[2].hasPrefix("Line 77: ") && lines[2].contains("disk full"))
+    }
+
+    @Test func whyAFileCannotBeReadIsTranslated() throws {
+        let path = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj"))
+        let vietnamese = try #require(Bundle(path: path)), english = try ExternalToolFixture.english()
+        for error in [
+            SQLStreamError.unfinishedStatement(lineNumber: 90), .unmarkedBody(lineNumber: 90), .batchCount("5", lineNumber: 90),
+            .batchSeparatorLine(lineNumber: 90), .batchTooLong(lineNumber: 90), .damagedBackup(lineNumber: 90),
+        ] {
+            #expect(ImportSQLSheet.scriptFailureMessage(error, bundle: english) == error.localizedDescription)
+            let text = ImportSQLSheet.scriptFailureMessage(error, bundle: vietnamese)
+            #expect(text.hasPrefix("Dòng 90: "), "\(text)")
+        }
+    }
+
     @Test func aRefusedBackupSaysThatNothingRan() throws {
         let english = try ExternalToolFixture.english()
         for error in [BackupFileError.incomplete, .unknownFormat, .otherEngine(.mysql)] {

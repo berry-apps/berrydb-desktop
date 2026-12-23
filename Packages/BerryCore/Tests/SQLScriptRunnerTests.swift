@@ -22,14 +22,14 @@ struct SQLScriptRunnerTests {
         }
     }
 
-    private func withSession(_ body: (Session, URL) async throws -> Void) async throws {
+    private func withSession(isProduction: Bool = false, _ body: (Session, URL) async throws -> Void) async throws {
         DriverRegistry.register(SQLiteDriver.self)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("berry-run-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let database = folder.appendingPathComponent("db.sqlite")
         FileManager.default.createFile(atPath: database.path, contents: nil)
-        let session = try await ConnectionManager().open(.sqlite(path: database.path))
+        let session = try await ConnectionManager().open(.sqlite(path: database.path), isProduction: isProduction)
         try await body(session, folder.appendingPathComponent("script.sql"))
     }
 
@@ -104,6 +104,27 @@ struct SQLScriptRunnerTests {
         }
     }
 
+    /// The question can stay open for long, and the session is in use
+    /// elsewhere meanwhile.
+    @Test func aTransactionOpenedDuringTheApprovalIsNotJoined() async throws {
+        struct OpensOne: WritePrompter {
+            let connection: any DriverConnection
+            func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+                do { for try await _ in connection.execute("BEGIN") {} } catch {}
+                return .approved(typed: prompt.expectedTypedName)
+            }
+        }
+        try await withSession(isProduction: true) { session, file in
+            try Data("CREATE TABLE a (id int);".utf8).write(to: file)
+            await #expect(throws: OpenTransactionRefusal.openedElsewhere) {
+                try await SQLScriptRunner.run(
+                    file, on: session, options: .restore(on: session), presenter: OpensOne(connection: session.connection)
+                )
+            }
+            #expect(try await rows("SELECT name FROM sqlite_master", on: session).isEmpty)
+        }
+    }
+
     @Test func progressFollowsTheFile() async throws {
         try await withSession { session, file in
             let script = "CREATE TABLE a (id int);\n" + (1...199).map { "INSERT INTO a VALUES (\($0));\n" }.joined()
@@ -126,6 +147,11 @@ struct SQLScriptRunnerTests {
                 ("BEGIN TRAN\nINSERT INTO a VALUES (1)\nCOMMIT\nGO", .sqlserver, true),
                 ("INSERT INTO a VALUES ('BEGIN;');", .sqlserver, false),
                 ("CREATE PROCEDURE p AS BEGIN TRAN; DELETE FROM a; COMMIT;", .sqlserver, false),
+                (
+                    "-- BerryDB backup — my\n\n-- TABLE: a\nCREATE TABLE a (id int);\n\n-- PROCEDURE: p\n"
+                        + "CREATE PROCEDURE p AS BEGIN TRAN; DELETE FROM a; COMMIT;\n",
+                    .sqlserver, false
+                ),
             ] {
                 try Data(script.utf8).write(to: file)
                 let dialect: any SQLDialect = switch driver {

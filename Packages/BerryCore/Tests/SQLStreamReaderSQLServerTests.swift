@@ -41,6 +41,21 @@ struct SQLStreamReaderSQLServerTests {
         await #expect(throws: SQLStreamError.batchCount("5", lineNumber: 2)) { try await read("INSERT INTO t VALUES (1)\nGO 5\n") }
     }
 
+    /// `GO` is a valid alias, so a line that is not taken for a separator
+    /// would put the next batch into the procedure without an error.
+    @Test func aCommentCanFollowGo() async throws {
+        let procedure = "CREATE PROCEDURE p AS SELECT 1"
+        for line in ["GO /* next; one */", "go/**/", "GO 1 /* a */ /* b */ -- c", "GO\t--c"] {
+            #expect(try await read("\(procedure)\n\(line)\nDELETE FROM a\nGO") == [procedure, "DELETE FROM a"], "\(line)")
+        }
+        for line in ["GO;", "GO ;", "GO /* a", "GO /* a */ SELECT 2", "GO 1;"] {
+            await #expect(throws: SQLStreamError.batchSeparatorLine(lineNumber: 2), "\(line)") {
+                try await read("\(procedure)\n\(line)\nDELETE FROM a\nGO")
+            }
+        }
+        #expect(try await read("SELECT 4\ngo / 2 AS x") == ["SELECT 4\ngo / 2 AS x"])
+    }
+
     @Test func goInsideStringIsNotSeparator() async throws {
         let batches = [
             "DECLARE @a nvarchar(9) = N'\nGO\n'; SELECT @a",
@@ -149,6 +164,9 @@ struct UnmarkedBodyTests {
         "CREATE PROCEDURE p () CASE 1 WHEN 1 THEN DELETE FROM b; END CASE",
         "CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO BEGIN DELETE FROM b; END",
         "BEGIN NOT ATOMIC DELETE FROM b; END",
+        "CREATE PROCEDURE p () IF 1 > 0. THEN DELETE FROM b; END IF",
+        "CREATE PROCEDURE app.p () BEGIN DELETE FROM b; END",
+        "CREATE TRIGGER app.`t` AFTER INSERT ON app.`a` FOR EACH ROW BEGIN DELETE FROM b; END",
         "IF 1 THEN DELETE FROM b; END IF",
         "FOR i IN 1..2 DO DELETE FROM b; END FOR",
     ])
@@ -189,6 +207,12 @@ struct UnmarkedBodyTests {
             "CREATE CONSTRAINT TRIGGER t AFTER INSERT ON a FOR EACH ROW EXECUTE PROCEDURE f()",
             "CREATE FUNCTION f() RETURNS int BEGIN ATOMIC SELECT 1; SELECT 2; END",
             "CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN DELETE FROM b; RETURN NEW; END'",
+            // Names that are words of a body in MySQL.
+            "CREATE FUNCTION app.loop() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+            "CREATE OR REPLACE PROCEDURE app . while() LANGUAGE sql AS 'SELECT 1'",
+            "CREATE UNLOGGED TABLE event (id int)",
+            "CREATE UNLOGGED TABLE public.trigger (id int)",
+            "CREATE FOREIGN TABLE event (id int) SERVER s",
             // Its actions stand in parentheses, each a statement of its own.
             "CREATE RULE r AS ON DELETE TO a DO ALSO (DELETE FROM b; DELETE FROM c)",
         ]

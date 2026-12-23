@@ -156,6 +156,26 @@ struct LegacyBackupReaderTests {
         #expect(read.suffix(2) == [procedure, trigger])
     }
 
+    @Test func format1SQLServerModuleCanStartWithANestedComment() async throws {
+        let procedure = "/* was: /* old; */ gone */\nCREATE PROCEDURE p AS\nDELETE FROM a;\nDELETE FROM b;"
+        let read = try await readScript("\(Self.head)\n-- PROCEDURE: p\n\(procedure)\n", syntax: .sqlserver)
+        #expect(read.map(\.sql) == [procedure])
+    }
+
+    /// The mysql client knows nothing of the headings.
+    @Test func format1IsNotForTheMySQLClient() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("client-\(UUID().uuidString).sql")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let format2 = "-- BerryDB backup; format=2; engine=mysql; server=8; consistency=none\n"
+        for (text, driver, isUnsafe) in [
+            (Self.head, DriverID.mysql, true), (Self.head, .postgres, false), (Self.head, .sqlite, false),
+            (format2, .mysql, false), ("-- MySQL dump 10.13\n", .mysql, false),
+        ] {
+            try Data(text.utf8).write(to: url)
+            #expect(BackupFileHeader.isUnsafeForClient(url, of: driver) == isUnsafe, "\(text) \(driver)")
+        }
+    }
+
     @Test func format1PostgresTriggerStaysSplit() async throws {
         let function = "CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN DELETE FROM b; RETURN NEW; END $$"
         let trigger = "CREATE TRIGGER t AFTER INSERT ON a FOR EACH ROW EXECUTE FUNCTION f()"

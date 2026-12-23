@@ -98,6 +98,15 @@ public enum BackupFileHeader: Equatable, Sendable {
         }
     }
 
+    /// Whether a client of `driver` would cut the file at `url` in a way this
+    /// app does not: a backup in format 1 marks no end of a body, and the
+    /// mysql client ends a statement at the first `;` in it.
+    public static func isUnsafeForClient(_ url: URL, of driver: DriverID) -> Bool {
+        guard driver == .mysql, let file = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? file.close() }
+        return (try? read(from: file)) == .format1
+    }
+
     /// Engines that read each other's files.
     private static func family(_ driver: DriverID) -> DriverID {
         driver == .libsql ? .sqlite : driver
@@ -252,6 +261,24 @@ struct Format1BackupModules {
             return position + end.count
         }
 
+        /// Block comments nest in SQL Server only.
+        func skipBlockComment(from start: Int) -> Int {
+            var position = start, depth = 1
+            while position < bytes.count {
+                if bytes[position...].starts(with: "*/".utf8) {
+                    position += 2
+                    depth -= 1
+                    if depth == 0 { break }
+                } else if syntax == .sqlserver, bytes[position...].starts(with: "/*".utf8) {
+                    position += 2
+                    depth += 1
+                } else {
+                    position += 1
+                }
+            }
+            return position
+        }
+
         while index < bytes.count, found.count < 40 {
             let byte = bytes[index]
             var word: String?
@@ -260,7 +287,7 @@ struct Format1BackupModules {
                 word = words.end()
                 switch SQLScriptSplitter.commentOpening(in: bytes, at: index, syntax: syntax, isFinal: true) {
                 case .line: index = skip(to: [Self.newline], from: index)
-                case .block: index = skip(to: Array("*/".utf8), from: index + 2)
+                case .block: index = skipBlockComment(from: index + 2)
                 case .none, .undecided: index += 1
                 }
             case UInt8(ascii: "`"), UInt8(ascii: "'"), UInt8(ascii: "\""):

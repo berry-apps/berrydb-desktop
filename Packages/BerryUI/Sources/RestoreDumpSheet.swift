@@ -432,8 +432,11 @@ public struct RestoreDumpSheet: View {
             String(localized: "Line \(failure.line): \(writeFailureMessage(failure.error, bundle: bundle))", bundle: bundle)
         }
         var lines = report.failures.map(text)
-        let omitted = report.failed - lines.count
+        // The list holds the first failures only.
+        let last = report.failed > lines.count ? report.stoppedBy : nil
+        let omitted = report.failed - lines.count - (last == nil ? 0 : 1)
         if omitted > 0 { lines.append(String(localized: "[\(omitted) more lines not shown]", bundle: bundle)) }
+        if let last { lines.append(text(last)) }
         if let error = report.readError { lines.append(ImportSQLSheet.scriptFailureMessage(error, bundle: bundle)) }
         if let error = report.transactionError { lines.append(writeFailureMessage(error, bundle: bundle)) }
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
