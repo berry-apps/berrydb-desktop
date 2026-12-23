@@ -344,7 +344,8 @@ public struct TransactionDialect: Sendable, Equatable {
 
     /// Whether `test` holds for the tokens some MySQL or MariaDB server
     /// reads. Skipping one comment can bring another among the first words,
-    /// so each reading may add more to try. True when there are too many.
+    /// so each reading may add more to try. True when there are too many, or
+    /// when it is not certain where a skipped comment ends.
     private func inAnyReading(
         of read: ((ExecutableComment) -> Bool) -> LeadingTokens, _ test: ([String]) -> Bool
     ) -> Bool {
@@ -354,7 +355,7 @@ public struct TransactionDialect: Sendable, Equatable {
         while let skipped = next {
             tried.append(skipped)
             let reading = read(skipped.contains)
-            if test(reading.tokens) { return true }
+            if reading.skipsNestedComment || test(reading.tokens) { return true }
             comments.formUnion(reading.comments)
             let (sets, isComplete) = ExecutableComment.skippedSets(of: comments)
             guard isComplete else { return true }
@@ -374,6 +375,10 @@ private struct LeadingTokens {
     let tokens: [String]
     /// The executable comments among the tokens, skipped ones included.
     let comments: Set<ExecutableComment>
+    /// Whether a skipped comment holds a `/*`, inside a string too. The
+    /// server then ends the comment after the first `*/`, where the tokens
+    /// go on (checked on servers by `MySQLTransactionScopeTests`).
+    let skipsNestedComment: Bool
 
     init(
         of statement: String, mysql: Bool, nestedComments: Bool, limit: Int,
@@ -382,7 +387,7 @@ private struct LeadingTokens {
         // The UTF-8 view of a native string is contiguous, so this reads the
         // start of a long INSERT without copying it.
         var statement = statement
-        (tokens, comments) = statement.withUTF8 {
+        (tokens, comments, skipsNestedComment) = statement.withUTF8 {
             Self.scan($0, mysql: mysql, nestedComments: nestedComments, limit: limit, skipping: isSkipped)
         }
     }
@@ -390,9 +395,10 @@ private struct LeadingTokens {
     private static func scan(
         _ bytes: UnsafeBufferPointer<UInt8>, mysql: Bool, nestedComments: Bool, limit: Int,
         skipping isSkipped: (ExecutableComment) -> Bool
-    ) -> ([String], Set<ExecutableComment>) {
+    ) -> ([String], Set<ExecutableComment>, Bool) {
         var tokens: [String] = []
         var comments: Set<ExecutableComment> = []
+        var skipsNestedComment = false
         var index = 0
         func at(_ position: Int) -> UInt8? { position < bytes.count ? bytes[position] : nil }
 
@@ -405,7 +411,13 @@ private struct LeadingTokens {
             } else if byte == UInt8(ascii: "/"), at(index + 1) == UInt8(ascii: "*") {
                 if mysql, let (comment, code) = executableComment(bytes, at: index) {
                     comments.insert(comment)
-                    index = isSkipped(comment) ? endOfComment(bytes, from: index, nested: false) : code
+                    if isSkipped(comment) {
+                        let end = endOfComment(bytes, from: index, nested: false)
+                        skipsNestedComment = skipsNestedComment || opensComment(bytes[(index + 2)..<end])
+                        index = end
+                    } else {
+                        index = code
+                    }
                 } else {
                     index = endOfComment(bytes, from: index, nested: nestedComments)
                 }
@@ -423,7 +435,11 @@ private struct LeadingTokens {
                 index += 1
             }
         }
-        return (tokens, comments)
+        return (tokens, comments, skipsNestedComment)
+    }
+
+    private static func opensComment(_ bytes: Slice<UnsafeBufferPointer<UInt8>>) -> Bool {
+        zip(bytes, bytes.dropFirst()).contains { $0 == UInt8(ascii: "/") && $1 == UInt8(ascii: "*") }
     }
 
     /// The executable comment that opens at `start` and the index after its

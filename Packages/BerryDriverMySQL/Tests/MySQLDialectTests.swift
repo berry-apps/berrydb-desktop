@@ -100,6 +100,8 @@ struct MySQLDialectTests {
         "/*!999999 COMMIT */ SELECT 1", "/*!999999 SELECT a b c */ /*!80000 COMMIT */",
         "/*!80000 SELECT a b c */ /*!999999 SELECT a b c */ COMMIT", "SET /*!999999 @ */ autocommit = 0",
         "BEGIN /*!999999 NOT ATOMIC SELECT 1 */", "/*!999999 SELECT ' */ COMMIT -- ' */",
+        // A server that skips the comment skips the one inside it too.
+        "/*!999999 SHOW /* a */ SELECT */ COMMIT", "/*!999999 SHOW '/*' */ SELECT ' */ COMMIT -- '",
     ])
     func transactionControlInEitherReading(statement: String) {
         #expect(dialect.transactions.isTransactionControl(statement))
@@ -118,6 +120,7 @@ struct MySQLDialectTests {
     @Test(arguments: [
         "/*!50100 SELECT 1 */ COMMIT", "INSERT /*!80000 IGNORE */ INTO t VALUES (1)", "SELECT /*!80000 a, */ b FROM t",
         "/*!80000 SET @berry = 1 */", "/*M!100616 SET NOTE_VERBOSITY=@OLD_NOTE_VERBOSITY */",
+        "/*!50100 /* a */ SELECT 1 */",
     ])
     func oneAnswerInEveryReading(statement: String) {
         #expect(!dialect.transactions.isTransactionControl(statement))

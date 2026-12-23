@@ -262,10 +262,9 @@ struct MySQLTransactionScopeTests {
 
     /// The server skips the comment for a newer version and commits, so a
     /// script must not get such a text through.
-    @Test(arguments: TestServer.mysqlFamily)
-    func aCommitBehindASkippedCommentIsRefused(server: TestServer) async throws {
+    @Test(arguments: TestServer.mysqlFamily, ["/*!999999 SELECT 1 */ COMMIT", "/*!999999 SHOW /* a */ SELECT */ COMMIT"])
+    func aCommitBehindASkippedCommentIsRefused(server: TestServer, commit: String) async throws {
         try await withTable(on: server) { fixture in
-            let commit = "/*!999999 SELECT 1 */ COMMIT"
             await #expect(throws: TransactionControlRefused.self) {
                 try await TransactionScope.run(on: fixture.session) { runner in
                     try await runner.run("INSERT INTO `\(fixture.table)` VALUES (1)")
@@ -279,6 +278,21 @@ struct MySQLTransactionScopeTests {
             _ = try await fixture.rows("INSERT INTO `\(fixture.table)` VALUES (2)", on: fixture.session)
             _ = try await fixture.rows(commit, on: fixture.session)
             #expect(try await fixture.savedIDs() == [[.int(2)]])
+        }
+    }
+
+    /// The words of the statement show no COMMIT, so the server is asked.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aCommitInsideACommentEndsTheUsersTransaction(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            func isOpen() -> Bool { SessionStateTracker.shared.state(for: fixture.session.id).hasOpenTransaction }
+            _ = try await fixture.rows("START TRANSACTION", on: fixture.session)
+            _ = try await fixture.rows("INSERT INTO `\(fixture.table)` VALUES (1)", on: fixture.session)
+            #expect(isOpen())
+
+            _ = try await fixture.rows("/*!50100 COMMIT */", on: fixture.session)
+            #expect(!isOpen())
+            #expect(try await fixture.savedIDs() == [[.int(1)]])
         }
     }
 
