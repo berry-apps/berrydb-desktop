@@ -49,8 +49,15 @@ public enum EditableSelect {
         /// Words a parenthesis can follow without calling anything.
         private static let wordsBeforeParenthesis: Set<String> = [
             "WHERE", "AND", "OR", "NOT", "IN", "EXISTS", "ANY", "SOME", "ALL", "BETWEEN", "LIKE", "ILIKE", "IS",
-            "CASE", "WHEN", "THEN", "ELSE", "BY", "SELECT", "DISTINCT", "FROM", "ON", "USING", "HAVING",
-            "UNION", "EXCEPT", "INTERSECT", "LIMIT", "OFFSET", "NEXT", "FIRST", "ESCAPE",
+            "CASE", "WHEN", "THEN", "ELSE", "SELECT", "DISTINCT", "FROM", "ON", "USING", "HAVING",
+            "UNION", "EXCEPT", "INTERSECT", "LIMIT",
+        ]
+
+        /// Words that are the same only after one of these. Elsewhere they can
+        /// name a user-defined function, since PostgreSQL does not reserve
+        /// them (https://www.postgresql.org/docs/current/sql-keywords-appendix.html).
+        private static let wordsBeforeParenthesisAfter: [String: Set<String>] = [
+            "BY": ["ORDER", "GROUP", "PARTITION"], "NEXT": ["FETCH"], "FIRST": ["FETCH"],
         ]
 
         private func word(at index: Int) -> String? {
@@ -147,7 +154,11 @@ public enum EditableSelect {
             if index > 1, tokens[index - 2].kind == .punctuation(".") { return true }
             switch tokens[index - 1].kind {
             case .word:
-                return !Self.wordsBeforeParenthesis.contains(word(at: index - 1) ?? "")
+                let name = word(at: index - 1) ?? ""
+                if let before = Self.wordsBeforeParenthesisAfter[name] {
+                    return index < 2 || !before.contains(word(at: index - 2) ?? "")
+                }
+                return !Self.wordsBeforeParenthesis.contains(name)
             case .quotedIdentifier:
                 return true
             default:

@@ -37,6 +37,11 @@ struct EditableSelectTests {
         "SELECT * FROM t ORDER BY my_function(id)",
         "SELECT * FROM t WHERE id IN (SELECT my_function(id) FROM u)",
         "SELECT * FROM t WHERE id = NEXT VALUE FOR s",
+        "SELECT * FROM t WHERE id = next('s')",
+        "SELECT * FROM t WHERE id > 1 AND first(id)",
+        "SELECT * FROM t WHERE id = by(1)",
+        "SELECT * FROM t WHERE id = escape(1)",
+        "SELECT * FROM t WHERE id = offset(1)",
     ])
     func sideEffectInWhereIsNotEditable(sql: String) {
         #expect(EditableSelect.editableTable(for: sql) == nil)
@@ -70,6 +75,9 @@ struct EditableSelectTests {
         ("SELECT id, \"from\", \"a, b\" FROM t", "t"),
         ("SELECT t.id, t.name FROM app.t AS t WHERE t.name LIKE 'x%'", "app.t"),
         ("SELECT * FROM t -- FOR UPDATE", "t"),
+        ("SELECT * FROM t WHERE id IN (SELECT id FROM u GROUP BY (id)) ORDER BY (id)", "t"),
+        ("SELECT * FROM t ORDER BY id OFFSET 5 ROWS FETCH NEXT (5) ROWS ONLY", "t"),
+        ("SELECT id, \"comment\" FROM t", "t"),
         ("SELECT * FROM a..t", "a..t"),
         ("SELECT * FROM \"public\".\"orders\";", "public.orders"),
     ])
