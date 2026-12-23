@@ -83,6 +83,19 @@ struct PlanHarvesterTests {
         #expect(result.skipped == .sessionHoldsHiddenState)
     }
 
+    /// A probe is sent without anyone asking for it, so a text whose EXPLAIN
+    /// would do more than plan, such as one with a second statement, is
+    /// left out.
+    @Test func sendsNoProbeThatWouldRunAWrite() async throws {
+        let (session, connection) = recordedSession(explain: true)
+
+        _ = await PlanHarvester.analyze(
+            statements: ["SELECT 1; UPDATE a SET x = 1", "SELECT 1 DELETE FROM a", "SELECT * FROM b"], session: session
+        ) { .run }
+
+        #expect(connection.statements == ["EXPLAIN SELECT * FROM b"])
+    }
+
     @Test func skipsSessionWithoutExplainCapability() async throws {
         let (session, connection) = recordedSession(explain: false)
 

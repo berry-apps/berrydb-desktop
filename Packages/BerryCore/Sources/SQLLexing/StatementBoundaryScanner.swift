@@ -141,6 +141,10 @@ struct StatementBoundaryScanner {
         "ANALYZE", "ANALYSE", "VERBOSE", "QUERY", "PLAN", "EXTENDED", "PARTITIONS", "FORMAT",
     ]
 
+    /// The further words of MySQL's `INTO @variable` and `FOR SCHEMA name`,
+    /// and of MariaDB's `EXTENDED ALL` (https://mariadb.com/kb/en/explain/).
+    private static let mySQLExplainOptions: Set<String> = ["INTO", "FOR", "SCHEMA", "DATABASE", "ALL"]
+
     /// Statements an `EXPLAIN` can wrap.
     private static let explainableWords: Set<String> = withMainStatementWords.union([
         "REPLACE", "WITH", "EXECUTE", "DECLARE", "CREATE",
@@ -267,7 +271,7 @@ struct StatementBoundaryScanner {
                 continue
             }
             if open.explainTargetPending {
-                if Self.explainOptions.contains(word) || punctuation(position - 1) == "=" { continue }
+                if isExplainOption(word, at: position) { continue }
                 open.explainTargetPending = false
                 if Self.explainableWords.contains(word) {
                     open = openStatement(at: position)
@@ -292,6 +296,14 @@ struct StatementBoundaryScanner {
             }
         }
         return marks
+    }
+
+    private func isExplainOption(_ word: String, at position: Int) -> Bool {
+        if Self.explainOptions.contains(word) || punctuation(position - 1) == "=" { return true }
+        guard driver == .mysql else { return false }
+        if Self.mySQLExplainOptions.contains(word) || word.hasPrefix("@") { return true }
+        let previous = self.word(position - 1)
+        return previous == "SCHEMA" || previous == "DATABASE"
     }
 
     /// Words that change what may continue the open statement without
@@ -486,6 +498,10 @@ struct StatementBoundaryScanner {
             open.withMainStatementPending = true
         case "EXPLAIN":
             open.explainTargetPending = driver != .sqlserver
+        case "DESCRIBE", "DESC":
+            // MySQL's synonyms of EXPLAIN
+            // (https://dev.mysql.com/doc/refman/8.4/en/explain.html).
+            open.explainTargetPending = driver == .mysql
         case "UPDATE":
             open.updateStatistics = word(position + 1) == "STATISTICS"
         case "CREATE":
