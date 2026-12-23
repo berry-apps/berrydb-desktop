@@ -294,6 +294,22 @@ struct ResultBufferTests {
         #expect(buffer.canLoadMore)
     }
 
+    /// A batch of statements shows its last result set. That one is whole,
+    /// even with no row to say so.
+    @Test func aCutShortResultDoesNotMarkTheNextOne() async {
+        let buffer = ResultBuffer(byteLimit: 25)
+        buffer.consume(AsyncThrowingStream { continuation in
+            continuation.yield(.columns(Self.columns))
+            continuation.yield(.rows(Self.tenByteRows))
+            continuation.yield(.columns([ColumnMeta(name: "other", declaredType: "text")]))
+            continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .milliseconds(10))))
+            continuation.finish()
+        })
+        await buffer.waitUntilFinished()
+        #expect(buffer.rows.isEmpty)
+        #expect(!buffer.isCutShort)
+    }
+
     @Test func aValueLargerThanTheByteLimitIsKeptWhole() async {
         let long = BerryValue.bytes(Data(repeating: 1, count: 100))
         let buffer = ResultBuffer(byteLimit: 25)

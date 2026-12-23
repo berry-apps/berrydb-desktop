@@ -96,6 +96,7 @@ public final class ResultBuffer {
                         if !self.rows.isEmpty, self.columns != metas {
                             self.rows = []
                             intake = RowIntake(byteLimit: byteLimit)
+                            self.isCutShort = false
                         }
                         self.columns = metas
                     case .rows(let batch):
