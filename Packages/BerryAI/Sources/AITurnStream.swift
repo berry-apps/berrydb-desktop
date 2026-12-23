@@ -40,9 +40,10 @@ final class AITurnStream: @unchecked Sendable {
         lock.withLock { accepted = (turnID, authorization) }
     }
 
-    /// After any of these the server has ended the turn by itself: the
-    /// answer is complete, it waits for the user's reply in a new request, or
-    /// it failed.
+    /// After any of these the server has ended the turn: the answer is
+    /// complete, it waits for the user's reply in a new request, or it was
+    /// stopped. An `error` event is not one of them, because the root agent
+    /// can go on after a sub-agent's.
     func note(_ event: AIStreamEvent) {
         guard event.threadID == nil || event.threadID == threadID else { return }
         switch event.event {

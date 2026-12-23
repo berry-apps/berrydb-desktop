@@ -1923,8 +1923,9 @@ public final class AIPanelController {
         refreshBalance(afterStop: turn)
     }
 
-    /// The server charges what a stopped turn used until then, and books it
-    /// after the stream is closed, without telling the price.
+    /// The server charges what a stopped turn used until then and books it
+    /// after the stream is closed. The app closes the stream without waiting
+    /// for the event that tells the price.
     private func refreshBalance(afterStop turn: AIStoppedTurn) {
         guard let streamClosed = turn.streamClosed else { return }
         completedTurnRefresh?.cancel()
