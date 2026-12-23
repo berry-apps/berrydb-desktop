@@ -336,6 +336,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // AppUpdater.swift's RelaunchWatchdog doc comment.
         updater.cancelPendingRelaunchWatchdog()
 
+        // Asked before anything is taken down, so that Cancel leaves the app
+        // as it was.
+        guard WorkspaceViewModel.mayQuit() else { return .terminateCancel }
+
         // Stopping the relay removes the socket file, so the next launch
         // binds without probing a leftover, and ends the helpers' sessions,
         // cancelling their live reads, within the same bound as the rest.

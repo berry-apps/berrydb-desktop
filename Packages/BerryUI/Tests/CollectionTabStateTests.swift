@@ -169,7 +169,12 @@ struct CollectionTabStateTests {
             Issue.record("expected an insert")
             return
         }
-        #expect(inserted == .object([("at", .date(milliseconds: 1_769_851_800_000))]))
+        guard case .object(let fields) = inserted, case .objectID? = inserted["_id"] else {
+            Issue.record("expected a document with an _id")
+            return
+        }
+        #expect(fields.map(\.0) == ["_id", "at"])
+        #expect(inserted["at"] == .date(milliseconds: 1_769_851_800_000))
     }
 
     /// Qdrant and Elasticsearch hold plain JSON, where `$date` is a name.

@@ -40,6 +40,8 @@ struct KeyValueBrowserView: View {
     /// `currentDatabase` back to `oldValue` is itself a state change and
     /// would otherwise fire `onChange` again.
     @State private var isRevertingDatabase = false
+    /// The list still shows the keys of the database that is being left.
+    @State private var isSwitchingDatabase = false
 
     init(
         capabilities: KeyValueCapabilities,
@@ -73,10 +75,12 @@ struct KeyValueBrowserView: View {
                     .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .disabled(isSwitchingDatabase)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .task { await runScan(reset: true) }
         .onChange(of: currentDatabase) { oldValue, newValue in
+            isSwitchingDatabase = !isRevertingDatabase
             Task { await switchDatabase(from: oldValue, to: newValue) }
         }
         .sheet(isPresented: $showNewKeySheet) {
@@ -111,8 +115,8 @@ struct KeyValueBrowserView: View {
     private var header: some View {
         KeyValueToolbarLayout {
             databasePicker
-            scanControls
-            newKeyButton
+            scanControls.disabled(isSwitchingDatabase)
+            newKeyButton.disabled(isSwitchingDatabase)
         }
         .padding(10)
     }
@@ -161,8 +165,23 @@ struct KeyValueBrowserView: View {
         }
     }
 
-    @ViewBuilder
     private var keyList: some View {
+        VStack(spacing: 0) {
+            // With keys in the list, a refused delete or switch would
+            // otherwise look like nothing happened.
+            if let loadError, !entries.isEmpty {
+                Text(loadError)
+                    .font(.caption).foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                Divider()
+            }
+            keys
+        }
+    }
+
+    @ViewBuilder
+    private var keys: some View {
         if isLoading && entries.isEmpty {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let loadError, entries.isEmpty {
@@ -243,6 +262,7 @@ struct KeyValueBrowserView: View {
             return
         }
         isLoading = true
+        defer { isSwitchingDatabase = false }
         let error = await onSelectDatabase(newValue)
         isLoading = false
         if let error {
@@ -260,6 +280,7 @@ struct KeyValueBrowserView: View {
         selectedKey = nil
         entries = []
         nextCursor = nil
+        isSwitchingDatabase = false
         await runScan(reset: true)
     }
 }
@@ -351,6 +372,8 @@ private struct KeyValueDetailView: View {
 
     private func apply(_ change: KeyValueChangeSet) async {
         writeError = await onWrite(change)
+        // An item is refused when the list is not as shown any more.
+        if case .listRemove = change { return await load() }
         if writeError == nil { await load() }
     }
 }
@@ -363,6 +386,8 @@ private struct AddRow: View {
     let placeholder2: String?
     let previewText: String?
     let isAddable: Bool
+    /// Whether the value shown for the same name is replaced.
+    var replaces = false
     @Binding var field1: String
     @Binding var field2: String
     let onAdd: () async -> Void
@@ -374,7 +399,7 @@ private struct AddRow: View {
                 if let placeholder2 {
                     TextField(placeholder2, text: $field2).textFieldStyle(.roundedBorder)
                 }
-                Button(L("Add")) { Task { await onAdd() } }
+                Button(replaces ? L("Replace") : L("Add")) { Task { await onAdd() } }
                     .disabled(!isAddable)
             }
             if let previewText {
@@ -386,7 +411,7 @@ private struct AddRow: View {
 
 private struct HashEditor: View {
     let key: String
-    let fields: [String: String]
+    let fields: [KeyValueField]
     let canWrite: Bool
     let preview: (KeyValueChangeSet) -> String
     let apply: (KeyValueChangeSet) async -> Void
@@ -397,13 +422,13 @@ private struct HashEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Grid(alignment: .leading) {
-                ForEach(fields.keys.sorted(), id: \.self) { field in
+                ForEach(Array(fields.sorted { $0.name < $1.name }.enumerated()), id: \.offset) { _, field in
                     GridRow {
-                        Text(field).fontWeight(.semibold)
-                        Text(fields[field] ?? "")
+                        Text(field.name).fontWeight(.semibold)
+                        Text(field.value)
                         if canWrite {
                             Button(role: .destructive) {
-                                Task { await apply(.hashFieldDelete(key: key, field: field)) }
+                                Task { await apply(.hashFieldDelete(key: key, field: field.name)) }
                             } label: { Image(systemName: "trash") }
                             .buttonStyle(.borderless)
                         }
@@ -417,7 +442,8 @@ private struct HashEditor: View {
                 AddRow(
                     placeholder1: L("Field"), placeholder2: L("Value"),
                     previewText: canAdd ? preview(.hashFieldSet(key: key, field: newField, value: newValue)) : nil,
-                    isAddable: canAdd, field1: $newField, field2: $newValue
+                    isAddable: canAdd, replaces: fields.contains { $0.name == newField },
+                    field1: $newField, field2: $newValue
                 ) {
                     await apply(.hashFieldSet(key: key, field: newField, value: newValue))
                     newField = ""; newValue = ""
@@ -448,7 +474,7 @@ private struct ListEditor: View {
                         if canWrite {
                             Spacer()
                             Button(role: .destructive) {
-                                Task { await apply(.listRemove(key: key, value: item)) }
+                                Task { await apply(.listRemove(key: key, index: index, value: item)) }
                             } label: { Image(systemName: "trash") }
                             .buttonStyle(.borderless)
                         }
@@ -547,7 +573,8 @@ private struct SortedSetEditor: View {
                 AddRow(
                     placeholder1: L("Member"), placeholder2: L("Score"),
                     previewText: canAdd ? preview(.sortedSetAdd(key: key, member: newMember, score: Double(newScore) ?? 0)) : nil,
-                    isAddable: canAdd, field1: $newMember, field2: $newScore
+                    isAddable: canAdd, replaces: members.contains { $0.member == newMember },
+                    field1: $newMember, field2: $newScore
                 ) {
                     guard let score = Double(newScore) else { return }
                     await apply(.sortedSetAdd(key: key, member: newMember, score: score))
@@ -578,8 +605,8 @@ private struct StreamEditor: View {
                 ForEach(messages, id: \.id) { message in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(message.id).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
-                        ForEach(message.fields.keys.sorted(), id: \.self) { field in
-                            Text("\(field): \(message.fields[field] ?? "")")
+                        ForEach(Array(message.fields.enumerated()), id: \.offset) { _, field in
+                            Text("\(field.name): \(field.value)")
                                 .font(.system(.body, design: .monospaced))
                         }
                     }

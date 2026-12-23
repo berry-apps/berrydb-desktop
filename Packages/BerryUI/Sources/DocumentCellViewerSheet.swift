@@ -1,3 +1,4 @@
+import AppKit
 import BerryDataSourceKit
 import Foundation
 import SwiftUI
@@ -9,6 +10,10 @@ struct DocumentCellViewerSheet: View {
     let title: String
     let document: BerryDocument
     let kind: DataSourceKind
+    /// The tab the document belongs to, which counts the text as unsaved
+    /// work.
+    let collection: CollectionTabState
+    let ask: UnsavedWork.Asker
     /// Writes the edited document, asking first where the protection policy
     /// says so. Nil when it was saved; otherwise what went wrong, which the
     /// sheet shows while it keeps the text.
@@ -16,18 +21,24 @@ struct DocumentCellViewerSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
+    @State private var openedText: String
     @State private var problem: String?
     @State private var isSaving = false
 
     init(
-        title: String, document: BerryDocument, kind: DataSourceKind,
+        title: String, document: BerryDocument, kind: DataSourceKind, collection: CollectionTabState,
+        ask: @escaping UnsavedWork.Asker = UnsavedWorkAlert.ask,
         onSave: ((BerryDocument) async -> String?)? = nil
     ) {
         self.title = title
         self.document = document
         self.kind = kind
+        self.collection = collection
+        self.ask = ask
         self.onSave = onSave
-        _text = State(initialValue: Self.text(of: document, kind: kind))
+        let shown = Self.text(of: document, kind: kind)
+        _text = State(initialValue: shown)
+        _openedText = State(initialValue: shown)
     }
 
     var body: some View {
@@ -57,6 +68,24 @@ struct DocumentCellViewerSheet: View {
             footer.padding(10)
         }
         .frame(width: 680, height: 480)
+        .onChange(of: text) { collection.isEditingDocument = text != openedText }
+        .onDisappear { collection.documentSheetClosed() }
+    }
+
+    private func close() {
+        guard text != openedText else {
+            dismiss()
+            return
+        }
+        var work = UnsavedWork(step: .closingTabs, items: [.document(in: collection.ref.name)])
+        if onSave != nil { work.save = { save() } }
+        ask(work, NSApp?.keyWindow) { answer in
+            switch answer {
+            case .save: save()
+            case .discard: dismiss()
+            case .cancel: break
+            }
+        }
     }
 
     private var footer: some View {
@@ -76,7 +105,7 @@ struct DocumentCellViewerSheet: View {
                         .textSelection(.enabled)
                 }
                 Spacer()
-                Button(L("Close")) { dismiss() }
+                Button(L("Close"), action: close)
                     .keyboardShortcut(.cancelAction)
                 if onSave != nil {
                     Button(L("Save"), action: save)

@@ -213,6 +213,21 @@ struct DataSourceBackupServiceTests {
         #expect(await target.inserted.isEmpty)
     }
 
+    /// Refused before anything is asked or created.
+    @Test func aBundleOfAnotherEngineIsRefused() async throws {
+        let bundle = try makeBundle(lines: [#"{"a": 1}"#])
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let target = BundleTestConnection()
+        let prompter = GateTestPrompter(.approve)
+        await #expect(throws: DataSourceBackupService.BundleError.otherEngine(backup: "MongoDB", connection: "Test")) {
+            try await DataSourceBackupService.restore(
+                session: target.session(kind: .search), from: bundle, presenter: prompter
+            )
+        }
+        #expect(prompter.prompts.isEmpty)
+        #expect(await target.inserted.isEmpty)
+    }
+
     /// A backup that fails leaves the bundle of the same name as it was, and
     /// one that succeeds replaces all of it.
     @Test func aBackupReplacesABundleOnlyWhenItIsComplete() async throws {

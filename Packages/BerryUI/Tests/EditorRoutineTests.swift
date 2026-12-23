@@ -179,6 +179,27 @@ struct EditorRoutineTests {
         #expect(connection.statements.last == "SELECT 1")
     }
 
+    /// Declining a run sends nothing, so it must leave no transaction open
+    /// either: its locks would stay for a run that did not happen.
+    @Test func aDeclinedRunOpensNoTransaction() async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = Self.session(.postgres, on: connection, isProduction: true)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let transaction = TransactionController(session: session)
+        transaction.autoCommit = false
+        let document = EditorDocument(title: "Script", text: "DELETE FROM t")
+        await document.run(.all, on: session, within: transaction, presenter: GateTestPrompter(.decline))
+        try await until { await !document.isRunning }
+        #expect(connection.statements.isEmpty)
+        #expect(!transaction.isActive)
+
+        await document.run(.all, on: session, within: transaction, presenter: Approving())
+        try await until { await !document.isRunning }
+        #expect(connection.statements.count == 2)
+        #expect(connection.statements.last == "DELETE FROM t")
+        #expect(transaction.isActive)
+    }
+
     /// The Run command of the menu bar goes the same way.
     @Test func aRefusedRunFromTheMenuOpensNoTransaction() async throws {
         let store = TemporaryStoreFile()

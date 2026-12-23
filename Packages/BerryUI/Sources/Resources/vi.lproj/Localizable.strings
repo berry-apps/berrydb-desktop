@@ -1220,11 +1220,25 @@
 "The SSH server or the network closed the connection; reconnect to continue." = "Máy chủ SSH hoặc mạng đã đóng kết nối; hãy kết nối lại để tiếp tục.";
 
 /* Asking before a reconnect or a tab close drops unsaved changes */
-"Unsaved Changes" = "Thay đổi chưa lưu";
-"Close Anyway" = "Vẫn đóng";
-"There are %lld tab(s) with unsaved changes. Are you sure you want to close them?" = "Có %lld tab có thay đổi chưa lưu. Đóng các tab này?";
-"Reconnect Anyway" = "Vẫn kết nối lại";
-"There are %lld tab(s) with unsaved changes. Reconnecting closes them and discards the changes." = "Có %lld tab có thay đổi chưa lưu. Kết nối lại sẽ đóng các tab này và bỏ các thay đổi.";
+"Close without saving?" = "Đóng mà không lưu?";
+"Close the window without saving?" = "Đóng cửa sổ mà không lưu?";
+"Disconnect without saving?" = "Ngắt kết nối mà không lưu?";
+"Connect without saving?" = "Kết nối mà không lưu?";
+"Reconnect without saving?" = "Kết nối lại mà không lưu?";
+"Delete the connection “%@”?" = "Xóa kết nối “%@”?";
+"Its settings, saved passwords and saved queries go with it. The database itself is not changed." = "Cài đặt, mật khẩu đã lưu và truy vấn đã lưu của kết nối sẽ mất theo. Database không bị thay đổi.";
+"Quit BerryDB without saving?" = "Thoát BerryDB mà không lưu?";
+"Discard Changes" = "Bỏ thay đổi";
+"This would be lost:" = "Những phần sau sẽ mất:";
+"And %lld more" = "Và %lld mục khác";
+"Row changes in “%@”: %lld" = "Thay đổi dòng dữ liệu trong “%@”: %lld";
+"Text of “%@”" = "Nội dung của “%@”";
+"Edited structure of “%@”" = "Cấu trúc đang sửa của “%@”";
+"New table, not created yet" = "Bảng mới, chưa được tạo";
+"Edited document in “%@”" = "Tài liệu đang sửa trong “%@”";
+"Text being typed in a cell" = "Nội dung đang gõ trong một ô";
+"Open transaction, to be rolled back" = "Giao dịch đang mở, sẽ bị hoàn tác";
+"An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it." = "Một lần lưu trước đã lưu tài liệu này, nên không chèn thêm gì. Đóng cửa sổ này và tải lại collection để xem.";
 "Type “%@” to confirm." = "Gõ “%@” để xác nhận.";
 "This drops a column or constraint and the data in it." = "Lệnh này xóa một cột hoặc ràng buộc cùng dữ liệu trong đó.";
 "This ends another database session." = "Lệnh này kết thúc một phiên database khác.";
@@ -1403,3 +1417,11 @@
 "Not formatted: a backslash outside quotes belongs to a psql command or to COPY data, where line breaks matter. Remove it first." = "Chưa định dạng: dấu gạch chéo ngược ngoài dấu nháy thuộc về lệnh psql hoặc dữ liệu COPY, nơi vị trí xuống dòng có ý nghĩa. Hãy xoá phần đó trước.";
 "Not formatted: the new layout could change what this text does, so it was left as it is." = "Chưa định dạng: bố cục mới có thể làm thay đổi kết quả khi chạy, nên văn bản được giữ nguyên.";
 "Not formatted: database engines read this text in different ways. Connect to a database first." = "Chưa định dạng: các hệ cơ sở dữ liệu đọc văn bản này theo cách khác nhau. Hãy kết nối tới cơ sở dữ liệu trước.";
+"“%@” already exists. Replace it?" = "“%@” đã tồn tại. Thay thế?";
+"The earlier backup stays until the new one is complete, and is then gone." = "Bản backup cũ được giữ cho đến khi bản mới hoàn tất, sau đó sẽ mất.";
+"Replace" = "Thay thế";
+"This backup was made from %@ and cannot be restored into %@." = "Bản backup này được tạo từ %@ nên không khôi phục được vào %@.";
+"A key named “%@” already exists. Choose another name." = "Đã có key tên “%@”. Hãy chọn tên khác.";
+"The list had changed, so nothing was removed. This is how it is now." = "Danh sách đã thay đổi nên chưa xóa gì. Đây là nội dung hiện tại.";
+"Another backup is being written under this name. Choose another name." = "Một bản backup khác đang được ghi với tên này. Hãy chọn tên khác.";
+"Another database was chosen meanwhile, so nothing was changed." = "Database khác vừa được chọn nên chưa thay đổi gì.";

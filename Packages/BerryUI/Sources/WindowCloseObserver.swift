@@ -9,23 +9,80 @@ import SwiftUI
 /// A window's workspace cannot rely on being deallocated instead: its view
 /// model and the AI panel controller hold closures that capture each other,
 /// so neither is released when the window goes away.
+///
+/// When the user closes the window, `mayClose` comes first. It lets the
+/// window close by calling the closure it is given, at once or after a
+/// question.
 struct WindowCloseObserver: NSViewRepresentable {
-    let onClose: @MainActor () -> Void
+    typealias Permission = @MainActor (_ window: NSWindow, _ close: @escaping @MainActor () -> Void) -> Void
+
+    var mayClose: Permission = { _, close in close() }
+    var onClose: @MainActor () -> Void = {}
 
     func makeNSView(context: Context) -> ObserverView {
-        ObserverView(onClose: onClose)
+        ObserverView(mayClose: mayClose, onClose: onClose)
     }
 
     func updateNSView(_ view: ObserverView, context: Context) {
+        view.gate.mayClose = mayClose
         view.onClose = onClose
+    }
+
+    /// Stands before the window's own delegate, which is SwiftUI's, and
+    /// passes everything on to it except whether the window may close.
+    final class CloseGate: NSObject, NSWindowDelegate {
+        var mayClose: Permission
+        private weak var next: (any NSWindowDelegate)?
+
+        init(mayClose: @escaping Permission) {
+            self.mayClose = mayClose
+        }
+
+        @MainActor func stand(before window: NSWindow) {
+            guard window.delegate !== self else { return }
+            next = window.delegate
+            window.delegate = self
+        }
+
+        @MainActor func leave(_ window: NSWindow) {
+            if window.delegate === self { window.delegate = next }
+        }
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            guard next?.windowShouldClose?(sender) ?? true else { return false }
+            let decision = Decision()
+            mayClose(sender) {
+                // `close()` does not ask the delegate again
+                // (https://developer.apple.com/documentation/appkit/nswindow/close()).
+                if decision.isPending { decision.closesNow = true } else { sender.close() }
+            }
+            decision.isPending = false
+            return decision.closesNow
+        }
+
+        @MainActor private final class Decision {
+            var isPending = true
+            var closesNow = false
+        }
+
+        override func responds(to selector: Selector!) -> Bool {
+            super.responds(to: selector) || next?.responds(to: selector) == true
+        }
+
+        override func forwardingTarget(for selector: Selector!) -> Any? {
+            next?.responds(to: selector) == true ? next : super.forwardingTarget(for: selector)
+        }
     }
 
     final class ObserverView: NSView {
         var onClose: @MainActor () -> Void
+        /// Held here because a window does not retain its delegate.
+        let gate: CloseGate
         private weak var observedWindow: NSWindow?
 
-        init(onClose: @escaping @MainActor () -> Void) {
+        init(mayClose: @escaping Permission, onClose: @escaping @MainActor () -> Void) {
             self.onClose = onClose
+            gate = CloseGate(mayClose: mayClose)
             super.init(frame: .zero)
         }
 
@@ -43,9 +100,13 @@ struct WindowCloseObserver: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             let center = NotificationCenter.default
-            if let observedWindow { center.removeObserver(self, name: NSWindow.willCloseNotification, object: observedWindow) }
+            if let observedWindow {
+                center.removeObserver(self, name: NSWindow.willCloseNotification, object: observedWindow)
+                gate.leave(observedWindow)
+            }
             observedWindow = window
             guard let window else { return }
+            gate.stand(before: window)
             center.addObserver(self, selector: #selector(windowWillClose(_:)), name: NSWindow.willCloseNotification, object: window)
         }
 

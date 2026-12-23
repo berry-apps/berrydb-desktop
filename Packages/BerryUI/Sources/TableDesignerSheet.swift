@@ -3,9 +3,9 @@ import BerryDriverKit
 import BerryGraph
 import SwiftUI
 
-/// Table designer — a form that edits a `TableDesign`. Its statements are
-/// shown and run in `ReviewChangesSheet`. Creates a new table, or changes the
-/// existing one given as `editingExisting`.
+/// Table designer — a form that edits the `TableDesign` of a draft its tab
+/// keeps. Its statements are shown and run in `ReviewChangesSheet`. Creates a
+/// new table, or changes the existing one the draft was made from.
 struct TableDesignerSheet: View {
     /// The review of a design's statements, or nil when there is nothing to
     /// run or no connection. The closure is called once they have run.
@@ -13,11 +13,13 @@ struct TableDesignerSheet: View {
     /// Whether the design has statements to run (ALTER mode).
     let hasStatements: (TableDesign) -> Bool
 
- /// Close this tool tab.
+    /// Closes the tab, once the statements have run.
     let onClose: () -> Void
- /// Non-nil when EDITING an existing table (ALTER mode): the
+    /// Closes the tab for Cancel, which may ask about the edits first.
+    let onCancel: () -> Void
+    /// Non-nil when EDITING an existing table (ALTER mode): the
     /// name is fixed and the caller's closures diff against it.
-    let editingExisting: TableDesign?
+    private var editingExisting: TableDesign? { draft.createsTable ? nil : draft.original }
     /// Edits that cannot be applied and, in ALTER mode, columns that would be
     /// dropped. Both hold back the review, so the parameter has no default: a
     /// caller that left it out would offer it without either check.
@@ -33,11 +35,13 @@ struct TableDesignerSheet: View {
     let driver: DriverID
     let availableSchemas: [String]
 
-    @State private var design: TableDesign
+    @Bindable var draft: TableDesignDraft
+    private var design: TableDesign {
+        get { draft.design }
+        nonmutating set { draft.design = newValue }
+    }
     @State private var reviewing: ReviewChangesSheetModel?
     @State private var reviewError: String?
-    /// Columns whose deletion was ticked, by the name they have in the table.
-    @State private var acknowledgedDrops: Set<String> = []
  /// Fetched columns per referenced table, for FK column suggestions.
     @State private var refColumnCache: [TableRef: [String]] = [:]
     /// Debounced AI Schema Review results (see `schedulePreviewRefresh`) — the
@@ -47,34 +51,29 @@ struct TableDesignerSheet: View {
     @State private var previewTask: Task<Void, Never>?
 
     init(
+        draft: TableDesignDraft,
         review: @escaping (TableDesign, @escaping @MainActor () -> Void) -> ReviewChangesSheetModel?,
         hasStatements: @escaping (TableDesign) -> Bool = { _ in true },
         onClose: @escaping () -> Void,
-        editingExisting: TableDesign? = nil,
+        onCancel: @escaping () -> Void,
         alterReview: @escaping (TableDesign) -> AlterationReview,
         migrationPreview: @escaping (TableDesign) async -> [Insight] = { _ in [] },
         referenceableTables: [TableRef],
         columnsProvider: @escaping (TableRef) async -> [String] = { _ in [] },
         driver: DriverID = .sqlite,
-        availableSchemas: [String] = [],
-        listedDatabase: String? = nil
+        availableSchemas: [String] = []
     ) {
+        self.draft = draft
         self.review = review
         self.hasStatements = hasStatements
         self.onClose = onClose
-        self.editingExisting = editingExisting
+        self.onCancel = onCancel
         self.alterReview = alterReview
         self.migrationPreview = migrationPreview
         self.referenceableTables = referenceableTables
         self.columnsProvider = columnsProvider
         self.driver = driver
         self.availableSchemas = availableSchemas
-        let defaultSchema = editingExisting?.database ?? availableSchemas.first
-        _design = State(initialValue: editingExisting ?? TableDesign(
-            database: defaultSchema,
-            columns: [ColumnDesign(name: "id", type: "INTEGER", isNullable: false, isPrimaryKey: true)],
-            catalog: listedDatabase
-        ))
     }
 
     var body: some View {
@@ -100,7 +99,7 @@ struct TableDesignerSheet: View {
         .onChange(of: design) {
             schedulePreviewRefresh()
             // A column put back and removed again is asked for again.
-            acknowledgedDrops.formIntersection(alteration.droppedColumns)
+            draft.acknowledgedDrops.formIntersection(alteration.droppedColumns)
         }
         .onDisappear { previewTask?.cancel() }
     }
@@ -148,7 +147,7 @@ struct TableDesignerSheet: View {
             HStack(spacing: 4) {
                 Text(verbatim: editingExisting == nil ? "CREATE TABLE" : "ALTER TABLE")
                     .font(.caption).foregroundStyle(.secondary)
-                TextField(L("table_name"), text: $design.name)
+                TextField(L("table_name"), text: $draft.design.name)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                     .frame(width: 220)
@@ -178,7 +177,7 @@ struct TableDesignerSheet: View {
             sectionHeader(L("Columns"), systemImage: "list.bullet") {
                 design.columns.append(ColumnDesign())
             }
-            ForEach($design.columns) { $column in
+            ForEach($draft.design.columns) { $column in
                 columnRow($column)
             }
         }
@@ -246,7 +245,7 @@ struct TableDesignerSheet: View {
             if design.indexes.isEmpty {
                 Text(L("No indexes")).font(.caption).foregroundStyle(.secondary)
             }
-            ForEach($design.indexes) { $index in
+            ForEach($draft.design.indexes) { $index in
                 HStack(spacing: 6) {
                     TextField(L("index_name"), text: $index.name)
                         .textFieldStyle(.roundedBorder)
@@ -281,7 +280,7 @@ struct TableDesignerSheet: View {
             if design.foreignKeys.isEmpty {
                 Text(L("No foreign keys")).font(.caption).foregroundStyle(.secondary)
             }
-            ForEach($design.foreignKeys) { $fk in
+            ForEach($draft.design.foreignKeys) { $fk in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         // FK column is one of THIS table's columns.
@@ -424,9 +423,13 @@ struct TableDesignerSheet: View {
                     }
                     ForEach(alteration.droppedColumns, id: \.self) { column in
                         Toggle(isOn: Binding(
-                            get: { acknowledgedDrops.contains(column) },
+                            get: { draft.acknowledgedDrops.contains(column) },
                             set: { isOn in
-                                if isOn { acknowledgedDrops.insert(column) } else { acknowledgedDrops.remove(column) }
+                                if isOn {
+                                    draft.acknowledgedDrops.insert(column)
+                                } else {
+                                    draft.acknowledgedDrops.remove(column)
+                                }
                             }
                         )) {
                             Text(L("Delete column \"\(column)\" and its data")).foregroundStyle(.red)
@@ -491,7 +494,7 @@ struct TableDesignerSheet: View {
                     .foregroundStyle(.red)
             }
             Spacer()
-            Button(L("Cancel")) { onClose() }
+            Button(L("Cancel")) { onCancel() }
                 .keyboardShortcut(.cancelAction)
             Button(L("Review Changes…")) {
                 let opened = review(design) {
@@ -526,7 +529,7 @@ struct TableDesignerSheet: View {
     private var canReview: Bool {
         guard design.isValid else { return false }
         if editingExisting != nil, !hasStatements(design) { return false }
-        return alteration.allowsApply(acknowledging: acknowledgedDrops)
+        return alteration.allowsApply(acknowledging: draft.acknowledgedDrops)
     }
 
     private func splitList(_ text: String) -> [String] {

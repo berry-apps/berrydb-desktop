@@ -134,6 +134,41 @@ struct WorkspaceMongoDataSourceTests {
         vm.disconnect()
     }
 
+    /// A connection lost on the first attempt leaves it open whether the
+    /// document arrived, so the person saves again.
+    @Test func aNewDocumentSavedTwiceIsInsertedOnce() async throws {
+        DataSourceRegistry.register(MongoDriver.self)
+        let vm = try WorkspaceViewModel(storePath: tempStorePath())
+        let profile = ConnectionProfile(
+            driverID: "mongodb", name: "test-mongo", host: server.host, port: server.port,
+            username: server.username, database: server.database, tlsMode: TLSMode.disable.rawValue
+        )
+        KeychainService.savePassword(server.password, kind: .database, profileID: profile.id)
+        defer { KeychainService.deleteSecrets(profileID: profile.id) }
+        await vm.connectDataSource(profile: profile)
+        let session = try #require(vm.dataSourceSession)
+
+        let name = "berry_ui_twice_\(UUID().uuidString.prefix(8))"
+        let state = CollectionTabState(
+            ref: CollectionRef(name: name), kind: .document, connection: session.connection
+        )
+        func save() async -> String? {
+            await state.save(.object([("name", .string("ann"))]), opened: nil) {
+                await vm.applyCollectionWrites($0, presenter: nil)
+            }
+        }
+        #expect(await save() == nil)
+        #expect(await save()?.contains("has already saved this document") == true)
+        state.run()
+        await state.buffer.waitUntilFinished()
+        #expect(state.buffer.itemCount == 1)
+        state.documentSheetClosed()
+        #expect(await save() == nil)
+
+        #expect(await vm.applyDataSourceWrite(.dropCollection(collection: name), presenter: nil) == nil)
+        vm.disconnect()
+    }
+
     /// The gap this covers: a fresh Mongo connection can start with zero
     /// collections and — unlike SQL's "New Table…" — there was previously no
     /// explicit UI action to create one (Mongo's implicit

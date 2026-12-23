@@ -308,16 +308,27 @@ enum KeyValueWriteGate {
     /// Approves `change`, then writes it. Nil on success; otherwise the
     /// error, which for a declined confirmation is `WriteNotApprovedError`'s
     /// description.
+    ///
+    /// `isStillShown` says whether the database that `change` was made for is
+    /// still the chosen one once the approval is there.
     static func apply(
-        _ change: KeyValueChangeSet, on session: KeyValueSession, presenter: (any WritePrompter)?
+        _ change: KeyValueChangeSet, on session: KeyValueSession, presenter: (any WritePrompter)?,
+        isStillShown: @MainActor () -> Bool = { true }
     ) async -> String? {
         guard let authorization = await authorize([change], on: session, presenter: presenter) else {
             return WriteNotApprovedError().localizedDescription
         }
         defer { authorization.finish() }
+        guard await isStillShown() else {
+            return L("Another database was chosen meanwhile, so nothing was changed.")
+        }
         do {
             try await write(change, on: session, authorization: authorization)
             return nil
+        } catch KeyValueWriteError.keyExists(let key) {
+            return L("A key named “\(key)” already exists. Choose another name.")
+        } catch KeyValueWriteError.listChanged {
+            return L("The list had changed, so nothing was removed. This is how it is now.")
         } catch {
             return error.localizedDescription
         }

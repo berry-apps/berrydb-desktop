@@ -170,7 +170,7 @@ struct WorkspaceKeyValueTests {
         #expect(session.driverDisplayName == "Redis")
 
         let key = "berry_ui_conf_\(UUID().uuidString.prefix(8))"
-        let writeError = await vm.writeKeyValue(.set(key: key, value: "hello", ttl: nil))
+        let writeError = await vm.writeKeyValue(.create(key: key, value: "hello", ttl: nil))
         #expect(writeError == nil)
 
         var found = false
@@ -213,7 +213,7 @@ struct WorkspaceKeyValueTests {
         #expect(session.isProduction)
 
         let key = "berry_ui_gate_\(UUID().uuidString.prefix(8))"
-        let set = KeyValueChangeSet.set(key: key, value: "hello", ttl: nil)
+        let set = KeyValueChangeSet.create(key: key, value: "hello", ttl: nil)
 
         let declinedSet = GateTestPrompter(.decline)
         #expect(await vm.writeKeyValue(set, presenter: declinedSet) != nil)
@@ -257,7 +257,7 @@ struct WorkspaceKeyValueTests {
         #expect(session.database == 3)
 
         let key = "berry_ui_db_switch_\(UUID().uuidString.prefix(8))"
-        let writeError = await vm.writeKeyValue(.set(key: key, value: "on-db-3", ttl: nil))
+        let writeError = await vm.writeKeyValue(.create(key: key, value: "on-db-3", ttl: nil))
         #expect(writeError == nil)
 
         let switchError = await vm.selectKeyValueDatabase(4)
@@ -272,6 +272,46 @@ struct WorkspaceKeyValueTests {
 
         let deleteError = await vm.writeKeyValue(.delete(key: key), presenter: nil)
         #expect(deleteError == nil)
+        vm.disconnect()
+    }
+
+    /// Chooses another database while a write waits for its answer, and then
+    /// approves the write.
+    private struct SwitchingPrompter: WritePrompter {
+        let choose: @MainActor @Sendable () async -> Void
+
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+            await choose()
+            return .approved(typed: prompt.expectedTypedName)
+        }
+    }
+
+    /// The write was meant for the key shown, which the other database can
+    /// hold under the same name.
+    @Test func aWriteDoesNotFollowToAnotherDatabase() async throws {
+        guard #available(macOS 15, *) else { return }
+        KeyValueRegistry.register(RedisDriver.self)
+
+        let vm = try WorkspaceViewModel(storePath: tempStorePath())
+        await vm.connectKeyValue(profile: ConnectionProfile(
+            driverID: "redis", name: "test-redis-switch-production", envColor: "production",
+            host: server.host, port: server.port, tlsMode: TLSMode.disable.rawValue
+        ))
+        #expect(vm.errorMessage == nil)
+        let key = "berry_ui_switch_\(UUID().uuidString.prefix(8))"
+        for database in [3, 4] {
+            #expect(await vm.selectKeyValueDatabase(database) == nil)
+            #expect(await vm.writeKeyValue(.create(key: key, value: "kept", ttl: 300), presenter: GateTestPrompter(.approve)) == nil)
+        }
+        #expect(await vm.selectKeyValueDatabase(3) == nil)
+
+        let switching = SwitchingPrompter { _ = await vm.selectKeyValueDatabase(4) }
+        #expect(await vm.writeKeyValue(.delete(key: key), presenter: switching) != nil)
+        for database in [4, 3] {
+            #expect(await vm.selectKeyValueDatabase(database) == nil)
+            #expect(try await vm.getKeyValue(key) == .string("kept"))
+            #expect(await vm.writeKeyValue(.delete(key: key), presenter: GateTestPrompter(.approve)) == nil)
+        }
         vm.disconnect()
     }
 

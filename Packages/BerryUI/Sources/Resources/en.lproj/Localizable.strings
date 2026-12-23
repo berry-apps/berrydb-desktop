@@ -1220,11 +1220,25 @@
 "The SSH server or the network closed the connection; reconnect to continue." = "The SSH server or the network closed the connection; reconnect to continue.";
 
 /* Asking before a reconnect or a tab close drops unsaved changes */
-"Unsaved Changes" = "Unsaved Changes";
-"Close Anyway" = "Close Anyway";
-"There are %lld tab(s) with unsaved changes. Are you sure you want to close them?" = "There are %lld tab(s) with unsaved changes. Are you sure you want to close them?";
-"Reconnect Anyway" = "Reconnect Anyway";
-"There are %lld tab(s) with unsaved changes. Reconnecting closes them and discards the changes." = "There are %lld tab(s) with unsaved changes. Reconnecting closes them and discards the changes.";
+"Close without saving?" = "Close without saving?";
+"Close the window without saving?" = "Close the window without saving?";
+"Disconnect without saving?" = "Disconnect without saving?";
+"Connect without saving?" = "Connect without saving?";
+"Reconnect without saving?" = "Reconnect without saving?";
+"Delete the connection “%@”?" = "Delete the connection “%@”?";
+"Its settings, saved passwords and saved queries go with it. The database itself is not changed." = "Its settings, saved passwords and saved queries go with it. The database itself is not changed.";
+"Quit BerryDB without saving?" = "Quit BerryDB without saving?";
+"Discard Changes" = "Discard Changes";
+"This would be lost:" = "This would be lost:";
+"And %lld more" = "And %lld more";
+"Row changes in “%@”: %lld" = "Row changes in “%@”: %lld";
+"Text of “%@”" = "Text of “%@”";
+"Edited structure of “%@”" = "Edited structure of “%@”";
+"New table, not created yet" = "New table, not created yet";
+"Edited document in “%@”" = "Edited document in “%@”";
+"Text being typed in a cell" = "Text being typed in a cell";
+"Open transaction, to be rolled back" = "Open transaction, to be rolled back";
+"An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it." = "An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it.";
 "Type “%@” to confirm." = "Type “%@” to confirm.";
 "This drops a column or constraint and the data in it." = "This drops a column or constraint and the data in it.";
 "This ends another database session." = "This ends another database session.";
@@ -1403,3 +1417,11 @@
 "Not formatted: a backslash outside quotes belongs to a psql command or to COPY data, where line breaks matter. Remove it first." = "Not formatted: a backslash outside quotes belongs to a psql command or to COPY data, where line breaks matter. Remove it first.";
 "Not formatted: the new layout could change what this text does, so it was left as it is." = "Not formatted: the new layout could change what this text does, so it was left as it is.";
 "Not formatted: database engines read this text in different ways. Connect to a database first." = "Not formatted: database engines read this text in different ways. Connect to a database first.";
+"“%@” already exists. Replace it?" = "“%@” already exists. Replace it?";
+"The earlier backup stays until the new one is complete, and is then gone." = "The earlier backup stays until the new one is complete, and is then gone.";
+"Replace" = "Replace";
+"This backup was made from %@ and cannot be restored into %@." = "This backup was made from %@ and cannot be restored into %@.";
+"A key named “%@” already exists. Choose another name." = "A key named “%@” already exists. Choose another name.";
+"The list had changed, so nothing was removed. This is how it is now." = "The list had changed, so nothing was removed. This is how it is now.";
+"Another backup is being written under this name. Choose another name." = "Another backup is being written under this name. Choose another name.";
+"Another database was chosen meanwhile, so nothing was changed." = "Another database was chosen meanwhile, so nothing was changed.";

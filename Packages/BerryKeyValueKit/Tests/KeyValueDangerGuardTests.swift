@@ -28,7 +28,7 @@ struct KeyValueDangerGuardTests {
 
     @Test(arguments: [
         KeyValueChangeSet.hashFieldDelete(key: "h", field: "f"),
-        .listRemove(key: "l", value: "v"),
+        .listRemove(key: "l", index: 0, value: "v"),
         .setRemove(key: "s", member: "m"),
         .sortedSetRemove(key: "z", member: "m"),
     ])
@@ -40,8 +40,8 @@ struct KeyValueDangerGuardTests {
     }
 
     @Test(arguments: [
-        KeyValueChangeSet.set(key: "k", value: "v", ttl: nil),
-        .set(key: "k", value: "v", ttl: 30),
+        KeyValueChangeSet.create(key: "k", value: "v", ttl: nil),
+        .create(key: "k", value: "v", ttl: 30),
         .hashFieldSet(key: "h", field: "f", value: "v"),
         .listPush(key: "l", value: "v", end: .tail),
         .setAdd(key: "s", member: "m"),
