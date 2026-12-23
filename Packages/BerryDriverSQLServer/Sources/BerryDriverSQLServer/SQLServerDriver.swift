@@ -195,14 +195,27 @@ public struct SQLServerDialect: SQLDialect {
         case .bool: type == "bit"
         case .decimal: ["decimal", "numeric"].contains(type)
         case .timestamp(let date, _): ["datetime", "smalldatetime"].contains(type) && ReadValueExactness.isExact(date)
-        case .text(let text):
-            ["char", "varchar", "nchar", "nvarchar", "sysname"].contains(type) && ReadValueExactness.isExact(text)
+        case .text(let text): Self.isWhole(text, type: type) && ReadValueExactness.isExact(text)
         default: false
         }
         guard isComparable else { return nil }
         let equals = "\(name) = \(literal(value))"
         if case .text = value { return equals + " COLLATE Latin1_General_100_BIN2" }
         return equals
+    }
+
+    /// Whether `text` is all the server holds in a column of one of the
+    /// compared text types. The server cuts a `(max)` value at `@@TEXTSIZE`
+    /// bytes, 4096 on a DB-Library session (measured on SQL Server 2022), and
+    /// the catalog's type name does not tell `(max)` from a length. A
+    /// `varchar` character takes no more bytes in its code page than in
+    /// UTF-8, and an `nvarchar` one takes two for each UTF-16 unit.
+    private static func isWhole(_ text: String, type: String) -> Bool {
+        switch type {
+        case "char", "varchar": text.utf8.count < 4096
+        case "nchar", "nvarchar", "sysname": text.utf16.count < 2048
+        default: false
+        }
     }
 
     /// T-SQL has no `TRUE` and `FALSE` constants: `bit` takes 1 and 0

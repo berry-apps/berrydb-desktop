@@ -117,6 +117,20 @@ struct SQLServerConformanceTests {
         await connection.close()
     }
 
+    /// A `(max)` value is sent only up to `@@TEXTSIZE` bytes, so a longer one
+    /// cannot be told from one that ends there.
+    @Test func longTextIsCutAtTextSize() async throws {
+        let connection = try await harness.makeConnection()
+        let read = try await run(connection.execute("""
+            SELECT @@TEXTSIZE, REPLICATE(CAST('a' AS VARCHAR(MAX)), 100000), REPLICATE(CAST(N'a' AS NVARCHAR(MAX)), 100000)
+            """))
+        let row = try #require(read.rows.first)
+        #expect(row[0] == .int(4096))
+        #expect(row[1].displayString?.count == 4096)
+        #expect(row[2].displayString?.count == 2048)
+        await connection.close()
+    }
+
     @Test func typeRoundTrip() async throws {
         try await harness.checkRoundTrip(
             setup: [

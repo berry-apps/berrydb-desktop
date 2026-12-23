@@ -246,16 +246,14 @@ extension GridOnServer {
         #expect(grid.pendingCount == 0)
     }
 
-    /// The transaction read the row before it was changed, so under MySQL's
-    /// REPEATABLE READ a plain read in it still finds the old value. The
-    /// conflict undoes the save alone.
+    /// The conflict undoes the save alone, not what the user did before it.
     func aConflictLeavesTheUsersTransactionOpen() async throws {
+        let grid = try await open(texts)
+        try await behindTheGrid("UPDATE \(texts) SET name = 'theirs' WHERE code = 'a'")
         let transaction = TransactionController(session: session)
         #expect(await transaction.begin(session: session))
-        let grid = try await open(texts)
-        for try await _ in QueryService.execute("UPDATE \(texts) SET name = 'earlier' WHERE code = 'c'", on: session) {}
+        try await run("UPDATE \(texts) SET name = 'earlier' WHERE code = 'c'")
         grid.stageEdit(row: try row(.text("a"), in: grid), column: 1, text: "mine")
-        try await behindTheGrid("UPDATE \(texts) SET name = 'theirs' WHERE code = 'a'")
 
         await grid.save(on: session)
 
@@ -264,6 +262,41 @@ extension GridOnServer {
         #expect(await transaction.commit(session: session))
         #expect(Set(try await behindTheGrid("SELECT code, name FROM \(texts)")) == [
             [.text("a"), .text("theirs")], [.text("b"), .text("two")], [.text("c"), .text("earlier")],
+        ])
+    }
+
+    private func run(_ sql: String) async throws {
+        for try await _ in QueryService.execute(sql, on: session) {}
+    }
+
+    /// The transaction read the row before it was changed, so under MySQL's
+    /// REPEATABLE READ a plain read in it still finds the old value, which
+    /// would look as if nobody had changed it.
+    ///
+    /// MariaDB refuses the UPDATE itself there, with error 1020, and rolls
+    /// the whole transaction back: `innodb_snapshot_isolation` is on by
+    /// default since 11.6.2
+    /// (https://mariadb.com/kb/en/innodb-system-variables/#innodb_snapshot_isolation).
+    /// The app cannot keep that transaction, only say that it is gone.
+    func aRowReadInTheTransactionIsNotOverwritten() async throws {
+        let transaction = TransactionController(session: session)
+        #expect(await transaction.begin(session: session))
+        let grid = try await open(texts)
+        try await run("UPDATE \(texts) SET name = 'earlier' WHERE code = 'c'")
+        grid.stageEdit(row: try row(.text("a"), in: grid), column: 1, text: "mine")
+        try await behindTheGrid("UPDATE \(texts) SET name = 'theirs' WHERE code = 'a'")
+
+        await grid.save(on: session)
+
+        let endsTransaction = (try? await behindTheGrid("SELECT @@innodb_snapshot_isolation")) == [[.int(1)]]
+        let message = try #require(grid.applyError)
+        #expect(message.contains(endsTransaction ? "Record has changed since last read" : "theirs"), "\(message)")
+        #expect(grid.pendingCount == 1)
+        #expect(SessionStateTracker.shared.state(for: session.id).hasOpenTransaction == !endsTransaction)
+        if !endsTransaction { #expect(await transaction.commit(session: session)) }
+        #expect(Set(try await behindTheGrid("SELECT code, name FROM \(texts)")) == [
+            [.text("a"), .text("theirs")], [.text("b"), .text("two")],
+            [.text("c"), .text(endsTransaction ? "three" : "earlier")],
         ])
     }
 
@@ -286,10 +319,11 @@ extension GridOnServer {
         /// The stored value, as SQL.
         let stored: String
         let typed: String
-        /// Whether the WHERE compares it with what was read.
-        let isCompared: Bool
+        /// Whether the WHERE compares it with what was read; nil when the
+        /// servers of the family differ.
+        let isCompared: Bool?
 
-        init(_ type: String, _ stored: String, _ typed: String, compared: Bool = true) {
+        init(_ type: String, _ stored: String, _ typed: String, compared: Bool? = true) {
             self.type = type
             self.stored = stored
             self.typed = typed
@@ -309,13 +343,13 @@ extension GridOnServer {
             let grid = try await open(table)
             for (index, column) in columns.enumerated() {
                 for pass in 1...2 {
-                    let shown = grid.buffer.rows[0][index + 1]
+                    let shown = (grid.buffer.rows[0][index + 1].displayString ?? "NULL").prefix(60)
                     if pass == 1 { grid.stageEdit(row: 0, column: index + 1, text: column.typed) }
                     if pass == 2 { grid.stageNull(row: 0, column: index + 1) }
                     #expect(grid.pendingCount == 1, "\(column.type): \(grid.editError ?? "")")
-                    if pass == 1 {
+                    if pass == 1, let isCompared = column.isCompared {
                         let uncompared = grid.staging.combinedChangeSet()?.uncomparedColumns(dialect: session.dialect)
-                        #expect(uncompared == (column.isCompared ? [:] : [0: ["c\(index)"]]), "\(column.type): \(shown)")
+                        #expect(uncompared == (isCompared ? [:] : [0: ["c\(index)"]]), "\(column.type): \(shown)")
                     }
                     await grid.save(on: session)
                     #expect(grid.applyError == nil, "\(column.type), pass \(pass): \(shown)")
@@ -383,6 +417,11 @@ struct GridSavePostgresTests {
     @Test(arguments: TestServer.postgresFamily)
     func aConflictLeavesTheUsersTransactionOpen(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.aConflictLeavesTheUsersTransactionOpen() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aRowReadInTheTransactionIsNotOverwritten(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowReadInTheTransactionIsNotOverwritten() }
     }
 
     @Test(arguments: TestServer.postgresFamily)
@@ -469,6 +508,11 @@ struct GridSaveMySQLTests {
     }
 
     @Test(arguments: TestServer.mysqlFamily)
+    func aRowReadInTheTransactionIsNotOverwritten(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowReadInTheTransactionIsNotOverwritten() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
     func theKeyChangesTogetherWithAnotherColumn(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.theKeyChangesTogetherWithAnotherColumn() }
     }
@@ -489,7 +533,8 @@ struct GridSaveMySQLTests {
             .init("DATETIME(6)", "'2024-03-10 23:30:00.123457'", "2024-03-01"),
             .init("DATETIME(6)", "'9999-12-31 23:59:59.999999'", "2024-03-01", compared: false),
             .init("TIMESTAMP(6)", "'2024-03-10 23:30:00.123457'", "2024-03-01"),
-            .init("JSON", #"'{"b": 1, "a":  2}'"#, "{}", compared: false), .init("BLOB", "X'00FF'", "x", compared: false),
+            // MariaDB's catalog calls it `longtext`, which it is there.
+            .init("JSON", #"'{"b": 1, "a":  2}'"#, "{}", compared: nil), .init("BLOB", "X'00FF'", "x", compared: false),
             .init("YEAR", "2024", "2025", compared: false), .init("TIME(3)", "'10:00:00.5'", "11:00", compared: false),
         ]
         try await GridOnServer.with(spelling, server) { try await $0.noTypeGivesAFalseConflict(columns) }
@@ -551,6 +596,11 @@ struct GridSaveSQLServerTests {
     }
 
     @Test(arguments: TestServer.sqlServerFamily)
+    func aRowReadInTheTransactionIsNotOverwritten(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowReadInTheTransactionIsNotOverwritten() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
     func theKeyChangesTogetherWithAnotherColumn(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.theKeyChangesTogetherWithAnotherColumn() }
     }
@@ -566,8 +616,10 @@ struct GridSaveSQLServerTests {
             .init("VARCHAR(20)", "'Abc'", "x"), .init("VARCHAR(20)", "'a  '", "x"), .init("VARCHAR(20)", "''", "x"),
             .init("VARCHAR(20)", "'é'", "x"), .init("NVARCHAR(20)", "N'Ấn'", "x"), .init("NVARCHAR(20)", "N''", "x"),
             .init("NVARCHAR(MAX)", "N''", "x"), .init("CHAR(5)", "'ab'", "cd"), .init("NCHAR(5)", "N'ab'", "cd"),
-            .init("VARCHAR(MAX)", "REPLICATE(CAST('a' AS VARCHAR(MAX)), 100000)", "x"),
-            .init("NVARCHAR(MAX)", "REPLICATE(CAST(N'ệ' AS NVARCHAR(MAX)), 100000)", "x"),
+            .init("VARCHAR(MAX)", "REPLICATE('a', 4095)", "x"), .init("NVARCHAR(MAX)", "REPLICATE(N'ệ', 2047)", "x"),
+            .init("VARCHAR(MAX)", "REPLICATE(CAST('a' AS VARCHAR(MAX)), 100000)", "x", compared: false),
+            .init("VARCHAR(MAX)", "REPLICATE(CAST('é' AS VARCHAR(MAX)), 100000)", "x", compared: false),
+            .init("NVARCHAR(MAX)", "REPLICATE(CAST(N'ệ' AS NVARCHAR(MAX)), 100000)", "x", compared: false),
             .init("TEXT", "'long'", "x", compared: false),
             .init("DATETIME", "'2024-03-04T05:06:07.997'", "2024-03-01T00:00:00"),
             .init("SMALLDATETIME", "'2024-03-04T05:06:00'", "2024-03-01T00:00:00"),

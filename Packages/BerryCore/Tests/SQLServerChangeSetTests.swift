@@ -153,6 +153,8 @@ struct SQLServerChangeSetTests {
 
             var delete = ChangeSet(table: ref, pkColumns: ["v"])
             delete.stageDelete(pk: ["v": .text(Self.sample)])
+            // Both rows hold the text, and a key is to find one row.
+            _ = try await rows("DELETE FROM \(table) WHERE id = 2", on: session)
             try await delete.apply(on: session)
             #expect(try await rows("SELECT id FROM \(table)", on: session) == [])
         }
