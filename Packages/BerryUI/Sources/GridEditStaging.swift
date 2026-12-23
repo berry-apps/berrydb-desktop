@@ -13,7 +13,7 @@ protocol EditableGrid: AnyObject {
 }
 
 extension EditableGrid {
-    var insertedRows: [[BerryValue]] { staging.insertedRows }
+    var insertedRows: [[NewCell]] { staging.insertedRows }
     var pendingDisplay: [Int: [Int: BerryValue]] { staging.pendingDisplay }
     var deletedRowIndexes: Set<Int> { staging.deletedRowIndexes }
     var isApplying: Bool { staging.isApplying }
@@ -22,6 +22,7 @@ extension EditableGrid {
     var editError: String? { staging.editError }
 
     func displayValue(row: Int, column: Int) -> BerryValue? { staging.displayValue(row: row, column: column) }
+    func isUnset(row: Int, column: Int) -> Bool { staging.isUnset(row: row, column: column) }
     func isRowDeleted(_ row: Int) -> Bool { staging.isRowDeleted(row) }
 
     func addInsertRow() {
@@ -41,6 +42,11 @@ extension EditableGrid {
     func stageNull(row: Int, column: Int) {
         guard canInsert else { return }
         staging.stageNull(row: row, column: column)
+    }
+
+    func useDefault(row: Int, column: Int) {
+        guard canInsert else { return }
+        staging.useDefault(row: row, column: column)
     }
 
     func stageDeleteRows(_ rows: [Int]) {
@@ -79,9 +85,9 @@ final class GridEditStaging {
     /// Display overlay for staged edits: row → column index → new value.
     private(set) var pendingDisplay: [Int: [Int: BerryValue]] = [:]
     private(set) var deletedRowIndexes: Set<Int> = []
-    /// New rows, shown below the rows of the buffer; values are keyed by
-    /// column index, NULL until edited.
-    private(set) var insertedRows: [[BerryValue]] = []
+    /// New rows, shown below the rows of the buffer; cells are in the order
+    /// of its columns.
+    private(set) var insertedRows: [[NewCell]] = []
     private(set) var isApplying = false
     /// Counts the saved edits while they are applied without a transaction.
     private(set) var applyProgress: ApplyProgress?
@@ -103,7 +109,7 @@ final class GridEditStaging {
     }
 
     var pendingCount: Int {
-        (changeSet?.count ?? 0) + insertedRows.filter { row in row.contains { !$0.isNull } }.count
+        (changeSet?.count ?? 0) + insertedRows.filter(StagedEdits.isFilled).count
     }
 
     // MARK: - Rows
@@ -118,9 +124,16 @@ final class GridEditStaging {
             guard insertIndex < insertedRows.count, column < insertedRows[insertIndex].count else {
                 return .null
             }
-            return insertedRows[insertIndex][column]
+            return insertedRows[insertIndex][column].sent ?? .null
         }
         return pendingDisplay[row]?[column]
+    }
+
+    /// A cell of a new row that is left to the column's default.
+    func isUnset(row: Int, column: Int) -> Bool {
+        let insertIndex = row - bufferRowCount
+        guard insertedRows.indices.contains(insertIndex), column < insertedRows[insertIndex].count else { return false }
+        return insertedRows[insertIndex][column] == .unset
     }
 
     func isRowDeleted(_ row: Int) -> Bool { deletedRowIndexes.contains(row) }
@@ -150,12 +163,12 @@ final class GridEditStaging {
 
     // MARK: - Staging
 
-    /// Appends a staged new row — all NULL until edited, so column DEFAULTs
-    /// apply for anything the user leaves untouched. Not while rows are being
+    /// Appends a staged new row with nothing set, so column DEFAULTs apply
+    /// for anything the user leaves untouched. Not while rows are being
     /// loaded: they would land above it and shift it.
     func addInsertRow() {
         guard !isApplying, let buffer, !buffer.columns.isEmpty, !buffer.isAppending else { return }
-        insertedRows.append(Array(repeating: .null, count: buffer.columns.count))
+        insertedRows.append(Array(repeating: .unset, count: buffer.columns.count))
     }
 
     /// Paste-into-grid: parse clipboard text as TSV (Excel/Numbers/Sheets copy
@@ -179,18 +192,18 @@ final class GridEditStaging {
 
     private static func pastedRows(
         _ text: String, columnCount: Int, removingFormulaProtection: Bool
-    ) -> [[BerryValue]] {
+    ) -> [[NewCell]] {
         let delimiter: Character = text.contains("\t") ? "\t" : ","
         return CSVParser.parse(text, delimiter: delimiter).map { record in
             var row = record.fields.map { field in
                 field.isEmpty
-                    ? BerryValue.null
-                    : BerryValue.text(removingFormulaProtection ? CSVFormulaProtection.unprotect(field) : field)
+                    ? NewCell.unset
+                    : .value(.text(removingFormulaProtection ? CSVFormulaProtection.unprotect(field) : field))
             }
             if row.count > columnCount {
                 row = Array(row.prefix(columnCount))
             } else if row.count < columnCount {
-                row.append(contentsOf: Array(repeating: .null, count: columnCount - row.count))
+                row.append(contentsOf: Array(repeating: .unset, count: columnCount - row.count))
             }
             return row
         }
@@ -210,17 +223,16 @@ final class GridEditStaging {
                 return
             }
             editError = nil
-            insertedRows[insertIndex][column] = value
+            insertedRows[insertIndex][column] = .value(value)
             return
         }
         guard let pk = pkValues(forRow: row), row < buffer.rowCount else { return }
         let original = buffer.rows[row][column]
         guard let newValue = Self.parse(text: text, like: original) else {
-            // Leaving a cell without typing re-submits the text it shows,
-            // which can be a stored value parse refuses, such as a NaN float
-            // shown as `nan`, or a staged NULL, which the grid draws as
-            // `NULL`; that is not an edit and gets no message.
-            let shown = (displayValue(row: row, column: column) ?? original).displayString ?? "NULL"
+            // Saving the cell viewer without typing submits the text it opened
+            // with, which can be a stored value parse refuses, such as a NaN
+            // float shown as `nan`; that is not an edit and gets no message.
+            let shown = (displayValue(row: row, column: column) ?? original).displayString ?? ""
             if text != shown { editError = Self.rejectedEditMessage(text) }
             return
         }
@@ -230,19 +242,30 @@ final class GridEditStaging {
         pendingDisplay[row, default: [:]][column] = newValue
     }
 
-    /// Explicit NULL — distinct from an empty string.
+    /// Explicit NULL — distinct from an empty string, and in a new row from a
+    /// cell left to the column's default.
     func stageNull(row: Int, column: Int) {
         guard !isApplying, let buffer, column < buffer.columns.count else { return }
         editError = nil
         if isInsertedRow(row) {
             let insertIndex = row - buffer.rowCount
             guard insertIndex < insertedRows.count else { return }
-            insertedRows[insertIndex][column] = .null
+            insertedRows[insertIndex][column] = .explicitNull
             return
         }
         guard let pk = pkValues(forRow: row) else { return }
         changeSet?.stageUpdate(pk: pk, column: buffer.columns[column].name, value: .null)
         pendingDisplay[row, default: [:]][column] = .null
+    }
+
+    /// Leaves a cell of a new row to the column's default again. A stored row
+    /// has no such state: its cells hold values.
+    func useDefault(row: Int, column: Int) {
+        let insertIndex = row - bufferRowCount
+        guard !isApplying, insertedRows.indices.contains(insertIndex), column < insertedRows[insertIndex].count
+        else { return }
+        editError = nil
+        insertedRows[insertIndex][column] = .unset
     }
 
     func stageDeleteRows(_ rows: [Int]) {
@@ -276,14 +299,14 @@ final class GridEditStaging {
     // MARK: - Statements
 
     /// ChangeSet + staged inserts combined — the exact statements previewed
-    /// and applied. NULL cells are omitted from INSERTs so column DEFAULTs
-    /// take effect.
+    /// and applied. Cells nobody touched are left out of INSERTs so column
+    /// DEFAULTs take effect; a NULL the user chose is written.
     func combinedChangeSet() -> ChangeSet? {
         guard var combined = changeSet, let buffer else { return nil }
         for rowValues in insertedRows {
             var values: ChangeSet.RowKey = [:]
-            for (index, value) in rowValues.enumerated() where !value.isNull {
-                guard index < buffer.columns.count else { continue }
+            for (index, cell) in rowValues.enumerated() {
+                guard let value = cell.sent, index < buffer.columns.count else { continue }
                 values[buffer.columns[index].name] = value
             }
             if !values.isEmpty {
@@ -315,6 +338,9 @@ final class GridEditStaging {
         editError = nil
         review = ReviewChangesSheetModel(
             statements: edits.statements(dialect: session.dialect).map { PlannedStatement(sql: $0) },
+            notes: StagedEdits.notes(
+                on: edits, columns: buffer?.columns.map(\.name) ?? [], driver: session.config.driver
+            ),
             summary: StagedEdits.summary(of: edits),
             session: session.requiring(database: edits.table.catalog),
             progress: { [weak self] in self?.applyProgress }

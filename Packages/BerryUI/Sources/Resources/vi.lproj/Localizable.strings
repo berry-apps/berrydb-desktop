@@ -1275,3 +1275,9 @@
 "Saved rows shown as they were sent, not re-read from the server: %lld." = "Số dòng đã lưu hiển thị theo giá trị đã gửi, chưa đọc lại từ máy chủ: %lld.";
 "Saved rows not found when they were read again: %lld. Reload to see the table's rows." = "Số dòng đã lưu nhưng không tìm thấy khi đọc lại: %lld. Hãy tải lại để xem các dòng của bảng.";
 "Discard pending changes" = "Bỏ các thay đổi đang chờ";
+"not set" = "chưa đặt";
+"Leave Out" = "Bỏ qua thuộc tính này";
+"Use DEFAULT" = "Dùng DEFAULT";
+"NULL: %@" = "NULL: %@";
+"DEFAULT: %@" = "DEFAULT: %@";
+"Not set: %@" = "Chưa đặt: %@";

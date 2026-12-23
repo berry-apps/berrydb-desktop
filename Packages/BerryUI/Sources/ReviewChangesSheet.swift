@@ -52,7 +52,8 @@ struct ReviewChangesSheet: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(model.statements.indices, id: \.self) { index in
                     ReviewedStatementRow(
-                        number: index + 1, total: model.statements.count, sql: model.statements[index].sql
+                        number: index + 1, total: model.statements.count, sql: model.statements[index].sql,
+                        note: model.notes[index]
                     )
                     Divider()
                 }
@@ -125,6 +126,7 @@ private struct ReviewedStatementRow: View {
     let number: Int
     let total: Int
     let sql: String
+    let note: String?
     @State private var showsAll = false
 
     var body: some View {
@@ -142,6 +144,9 @@ private struct ReviewedStatementRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel(L("Statement \(number) of \(total)"))
                     .accessibilityValue(shown.text)
+                if let note {
+                    Text(verbatim: note).font(.caption).foregroundStyle(.secondary)
+                }
                 if shown.isShortened {
                     Button(L("Show the whole statement")) { showsAll = true }
                         .buttonStyle(.link)

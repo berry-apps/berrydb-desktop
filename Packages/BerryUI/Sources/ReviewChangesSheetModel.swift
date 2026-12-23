@@ -18,6 +18,8 @@ final class ReviewChangesSheetModel: Identifiable {
 
     /// Exactly what runs, in this order.
     let statements: [PlannedStatement]
+    /// What a statement does not say plainly, by its position.
+    let notes: [Int: String]
     /// How many rows are changed, added and deleted; nil for a schema change.
     let summary: String?
     /// What the statements cost beyond what they say.
@@ -37,10 +39,12 @@ final class ReviewChangesSheetModel: Identifiable {
     @ObservationIgnored private let run: Run
 
     init(
-        statements: [PlannedStatement], summary: String? = nil, changesSchema: Bool = false, session: Session,
+        statements: [PlannedStatement], notes: [Int: String] = [:], summary: String? = nil, changesSchema: Bool = false,
+        session: Session,
         progress: @escaping @MainActor () -> ApplyProgress? = { nil }, run: @escaping Run
     ) {
         self.statements = statements
+        self.notes = notes
         self.summary = summary
         self.session = session
         target = WriteTarget(session: session)

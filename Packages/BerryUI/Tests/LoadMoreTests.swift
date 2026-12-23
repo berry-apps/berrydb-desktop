@@ -309,7 +309,7 @@ struct DynamoDBLoadMoreLiveTests {
             .text("item-0"): .text("old"), .text("item-1"): .text("new"), .text("item-3"): .text("old"),
             .text("item-4"): .text("old"), .text("fresh"): .text("first"),
         ])
-        #expect(tab.insertedRows == [[.text("item-3"), .text("repeated")], [.text("later"), .text("last")]])
+        #expect(tab.insertedRows == [[.value(.text("item-3")), .value(.text("repeated"))], [.value(.text("later")), .value(.text("last"))]])
         #expect(tab.pendingCount == 2)
         let message = try #require(tab.applyError)
         #expect(message.contains("Duplicate primary key"))

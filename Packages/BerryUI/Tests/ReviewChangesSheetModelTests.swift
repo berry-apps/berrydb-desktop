@@ -175,6 +175,7 @@ struct ReviewChangesSheetModelTests {
             "Review Changes", "Review Changes…", "Copy SQL", "Commit", "Cancel", "Statement %lld of %lld",
             "Rows changed: %lld", "Rows added: %lld", "Rows deleted: %lld",
             "Saved rows shown as they were sent, not re-read from the server: %lld.",
+            "NULL: %@", "DEFAULT: %@", "Not set: %@", "not set", "Use DEFAULT", "Leave Out",
         ] {
             #expect(strings[key] != nil, "\(key)")
         }

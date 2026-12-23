@@ -57,6 +57,8 @@ struct PartialGridApplyTests {
         return rows
     }
 
+    private func newRows(_ rows: [[String]]) -> [[NewCell]] { rows.map { $0.map { .value(.text($0)) } } }
+
     private func texts(_ rows: [[String]]) -> [[BerryValue]] { rows.map { $0.map(BerryValue.text) } }
 
     @Test func tableTabShowsWhatWasSavedAndKeepsTheRest() async throws {
@@ -76,7 +78,7 @@ struct PartialGridApplyTests {
             #expect(state.buffer.rows == texts([["a", "new"], ["c", "old"], ["d", "old"]]))
             #expect(state.pendingDisplay == [1: [1: .text("bad")], 2: [1: .text("later")]])
             #expect(state.deletedRowIndexes.isEmpty)
-            #expect(state.insertedRows == texts([["e", "added"]]))
+            #expect(state.insertedRows == newRows([["e", "added"]]))
             #expect(state.pendingCount == 3)
             let message = try #require(state.applyError)
             #expect(message.contains("2 of 5") || message.contains("2 trên 5"))
@@ -104,7 +106,7 @@ struct PartialGridApplyTests {
             await state.save(on: session)
 
             #expect(state.buffer.rowCount == 5)
-            #expect(state.insertedRows == [[.null, .null]] + texts([["a", "repeated"], ["f", "last"]]))
+            #expect(state.insertedRows == [[.unset, .unset]] + newRows([["a", "repeated"], ["f", "last"]]))
             #expect(state.pendingCount == 2)
             let rows = try await stored(in: session)
             #expect(rows.count == 5)
@@ -157,7 +159,7 @@ struct PartialGridApplyTests {
             #expect(buffer.rows == texts([["b", "old"], ["c", "old"], ["d", "old"]]))
             #expect(editing.pendingDisplay == [0: [1: .text("bad")]])
             #expect(editing.deletedRowIndexes == [2])
-            #expect(editing.insertedRows == texts([["e", "added"]]))
+            #expect(editing.insertedRows == newRows([["e", "added"]]))
             #expect(editing.pendingCount == 3)
             #expect(editing.applyError?.contains("CHECK") == true)
         }

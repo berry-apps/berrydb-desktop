@@ -578,7 +578,13 @@ struct EditorTabView: View {
                     onEdit: { row, column, text in
                         result.editing.stageEdit(row: row, column: column, text: text)
                     },
+                    unsetText: { row, column in
+                        result.editing.isUnset(row: row, column: column) ? NewCell.unsetText(on: session?.config.driver) : nil
+                    },
                     onSetNull: { row, column in result.editing.stageNull(row: row, column: column) },
+                    useDefault: (NewCell.unsetAction(on: session?.config.driver), { row, column in
+                        result.editing.useDefault(row: row, column: column)
+                    }),
                     onDeleteRows: { rows in result.editing.stageDeleteRows(rows) },
                     onPasteRows: {
                         guard let paste = GridCopy.pasteText() else { return }

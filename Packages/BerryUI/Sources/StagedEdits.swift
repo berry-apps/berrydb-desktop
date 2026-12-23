@@ -12,14 +12,16 @@ struct ApplyProgress: Equatable, Sendable {
 /// part-way, where it belongs once the saved edits are rows of the grid, and
 /// what is said about both.
 enum StagedEdits {
+    /// A new row that sends a statement. One with nothing set sends none.
+    static func isFilled(_ row: [NewCell]) -> Bool { row.contains { $0 != .unset } }
+
     /// Removes the first `count` edits that were sent: the change set's, then
-    /// the new rows. A new row without a value sends no statement, so it is
-    /// not among them and stays.
-    static func remove(applied count: Int, changeSet: inout ChangeSet, insertedRows: inout [[BerryValue]]) {
+    /// the new rows. A new row with nothing set was not sent and stays.
+    static func remove(applied count: Int, changeSet: inout ChangeSet, insertedRows: inout [[NewCell]]) {
         var insertsLeft = max(0, count - changeSet.count)
         changeSet.removeFirst(count)
         insertedRows.removeAll { row in
-            guard insertsLeft > 0, row.contains(where: { !$0.isNull }) else { return false }
+            guard insertsLeft > 0, isFilled(row) else { return false }
             insertsLeft -= 1
             return true
         }
@@ -82,6 +84,42 @@ enum StagedEdits {
             String(localized: "Rows added: \(added)", bundle: bundle),
             String(localized: "Rows deleted: \(deleted)", bundle: bundle),
         ].joined(separator: " · ")
+    }
+
+    /// What each statement leaves to the server or sets to NULL, by its
+    /// position. An INSERT does not name the columns it leaves out, and a
+    /// NULL is easily missed among other values.
+    static func notes(
+        on edits: ChangeSet, columns: [String], driver: DriverID?, bundle: Bundle = berryModuleBundle
+    ) -> [Int: String] {
+        let shown = Set(columns.map { $0.lowercased() })
+        let all = columns + edits.catalogTypes.keys.filter { !shown.contains($0.lowercased()) }.sorted()
+        var notes: [Int: String] = [:]
+        for (index, change) in edits.changes.enumerated() {
+            var nulls: [String] = []
+            var unset: [String] = []
+            switch change {
+            case .update(_, let column, let value):
+                if value.isNull { nulls = [column] }
+            case .insert(let values):
+                nulls = all.filter { values[$0]?.isNull == true }
+                unset = all.filter { values[$0] == nil }
+            case .delete:
+                break
+            }
+            var parts: [String] = []
+            if !nulls.isEmpty {
+                parts.append(String(localized: "NULL: \(nulls.joined(separator: ", "))", bundle: bundle))
+            }
+            if !unset.isEmpty {
+                let names = unset.joined(separator: ", ")
+                parts.append(driver == .dynamodb
+                    ? String(localized: "Not set: \(names)", bundle: bundle)
+                    : String(localized: "DEFAULT: \(names)", bundle: bundle))
+            }
+            if !parts.isEmpty { notes[index] = parts.joined(separator: " · ") }
+        }
+        return notes
     }
 
     static func note(notRead: Int, notFound: Int, bundle: Bundle = berryModuleBundle) -> String? {

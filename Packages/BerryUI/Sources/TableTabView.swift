@@ -184,7 +184,13 @@ struct TableTabView: View {
             overlay: { row, column in state.displayValue(row: row, column: column) },
             isRowDeleted: { row in state.isRowDeleted(row) },
             onEdit: { row, column, text in state.stageEdit(row: row, column: column, text: text) },
+            unsetText: { row, column in
+                state.isUnset(row: row, column: column) ? NewCell.unsetText(on: session?.config.driver) : nil
+            },
             onSetNull: { row, column in state.stageNull(row: row, column: column) },
+            useDefault: (NewCell.unsetAction(on: session?.config.driver), { row, column in
+                state.useDefault(row: row, column: column)
+            }),
             onDeleteRows: { rows in state.stageDeleteRows(rows) },
             onPasteRows: {
                 guard let paste = GridCopy.pasteText() else { return }

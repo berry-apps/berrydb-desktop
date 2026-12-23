@@ -112,4 +112,70 @@ struct GridEditStagingTests {
         #expect(!result.isRowDeleted(1))
         withExtendedLifetime(buffer) {}
     }
+
+    /// `NULL` chosen for a cell of a new row is written, so it wins over the
+    /// column's default; a cell nobody touched leaves its column out.
+    @Test func setNullAndUseDefaultAreDistinct() async throws {
+        let session = session()
+        let table = await openTable(on: session)
+        table.addInsertRow()
+        #expect(table.pendingCount == 0)
+        #expect(table.isUnset(row: 2, column: 1))
+        table.stageEdit(row: 2, column: 0, text: "3")
+        #expect(table.previewStatements(session: session) == [#"INSERT INTO "t" ("id") VALUES (3)"#])
+
+        table.stageNull(row: 2, column: 1)
+        #expect(!table.isUnset(row: 2, column: 1))
+        #expect(table.displayValue(row: 2, column: 1) == .null)
+        #expect(table.previewStatements(session: session) == [#"INSERT INTO "t" ("id", "name") VALUES (3, NULL)"#])
+        table.openReview(session: session)
+        #expect(try #require(table.staging.review).notes == [0: L("NULL: \("name")")])
+        table.staging.review = nil
+
+        table.useDefault(row: 2, column: 1)
+        #expect(table.isUnset(row: 2, column: 1))
+        #expect(table.previewStatements(session: session) == [#"INSERT INTO "t" ("id") VALUES (3)"#])
+        table.openReview(session: session)
+        #expect(try #require(table.staging.review).notes == [0: L("DEFAULT: \("name")")])
+    }
+
+    /// A row whose only choice is NULL is still a row to save.
+    @Test func aNewRowOfNullsIsSaved() async {
+        let session = session()
+        let table = await openTable(on: session)
+        table.addInsertRow()
+        table.stageNull(row: 2, column: 1)
+        #expect(table.pendingCount == 1)
+        #expect(table.previewStatements(session: session) == [#"INSERT INTO "t" ("name") VALUES (NULL)"#])
+    }
+
+    /// A stored cell holds a value, so there is no default to go back to.
+    @Test func useDefaultChangesNoStoredRow() async {
+        let session = session()
+        let table = await openTable(on: session)
+        table.stageEdit(row: 0, column: 1, text: "edited")
+        table.useDefault(row: 0, column: 1)
+        #expect(!table.isUnset(row: 0, column: 1))
+        #expect(table.displayValue(row: 0, column: 1) == .text("edited"))
+        #expect(table.pendingCount == 1)
+    }
+
+    /// The notes name every column of the table, also those the grid does
+    /// not show, and say `Not set` where the engine has no defaults.
+    @Test func notesNameTheColumnsTheStatementLeavesOut() {
+        var edits = ChangeSet(
+            table: TableRef(name: "t"), pkColumns: ["id"], catalogTypes: ["id": "", "a": "", "hidden": ""]
+        )
+        edits.stageUpdate(pk: ["id": .int(1)], column: "a", value: .null)
+        edits.stageUpdate(pk: ["id": .int(2)], column: "a", value: .text("x"))
+        edits.stageDelete(pk: ["id": .int(3)])
+        edits.stageInsert(values: ["id": .int(4), "a": .null])
+        #expect(StagedEdits.notes(on: edits, columns: ["id", "a"], driver: .postgres) == [
+            0: L("NULL: \("a")"), 3: L("NULL: \("a")") + " · " + L("DEFAULT: \("hidden")"),
+        ])
+        #expect(StagedEdits.notes(on: edits, columns: ["id", "a"], driver: .dynamodb)[3]
+            == L("NULL: \("a")") + " · " + L("Not set: \("hidden")"))
+        #expect(StagedEdits.summary(of: edits)
+            == [L("Rows changed: \(2)"), L("Rows added: \(1)"), L("Rows deleted: \(1)")].joined(separator: " · "))
+    }
 }
