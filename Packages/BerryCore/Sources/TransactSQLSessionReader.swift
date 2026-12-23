@@ -84,6 +84,7 @@ struct TransactSQLSessionReader {
                 if let name = transactionName(after: index) { effects.append(.setsSavepoint(name)) }
             case "SET":
                 readOptions(after: index)
+                if setsOption(at: index) { effects.append(.changesSettings) }
             case "USE" where tokens[index].depth == 0:
                 // Inside parentheses it opens a query hint, OPTION (USE HINT ...).
                 effects.append(.changesDatabase)
@@ -94,6 +95,8 @@ struct TransactSQLSessionReader {
                 if self.word(at: index + 1)?.hasPrefix("@") != true { effects.append(.sessionLocal) }
             case "EXEC", "EXECUTE":
                 mayChangeTransaction = true
+                // EXECUTE AS: the session acts as someone else until REVERT.
+                if self.word(at: index + 1) == "AS" { effects.append(.changesSettings) }
             default:
                 // Unquoted, `#` starts only the names of temporary objects.
                 // A batch that succeeded with one had it on its session, so
@@ -117,6 +120,12 @@ struct TransactSQLSessionReader {
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-statements-transact-sql).
     private static let resultChangingOptions: Set<String> = [
         "SHOWPLAN_XML", "SHOWPLAN_ALL", "SHOWPLAN_TEXT", "NOEXEC", "PARSEONLY", "FMTONLY",
+    ]
+
+    /// Common options that no plan depends on. An import sets
+    /// IDENTITY_INSERT.
+    private static let planNeutralOptions: Set<String> = [
+        "NOCOUNT", "IDENTITY_INSERT", "XACT_ABORT", "LOCK_TIMEOUT", "DEADLOCK_PRIORITY",
     ]
 
     /// `SET <option> [, <option>...] { ON | OFF }`. Any other SET, a variable
@@ -146,6 +155,20 @@ struct TransactSQLSessionReader {
         let addsPlans = options.contains("STATISTICS") && (options.contains("XML") || options.contains("PROFILE"))
         if isOn, addsPlans || !options.isDisjoint(with: Self.resultChangingOptions) {
             effects.append(.sessionLocal)
+        }
+    }
+
+    /// Whether the SET at `index` sets an option of the session, as in
+    /// `SET FORCEPLAN ON` or `SET ROWCOUNT 5`, and not a variable or a
+    /// column, whose name an operator or a `.` follows.
+    private func setsOption(at index: Int) -> Bool {
+        guard let option = word(at: index + 1), !option.hasPrefix("@"),
+              !Self.planNeutralOptions.contains(option)
+        else { return false }
+        guard tokens.indices.contains(index + 2) else { return false }
+        return switch tokens[index + 2].kind {
+        case .punctuation(let mark): mark == "," || mark == "-"
+        default: true
         }
     }
 
