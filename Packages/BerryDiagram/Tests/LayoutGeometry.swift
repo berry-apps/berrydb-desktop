@@ -7,14 +7,18 @@ import CoreGraphics
 struct LayoutGeometry {
     let frames: [CGRect]
     let routes: [DiagramRoute]
+    /// Whether lines may run together into a side of a card that more than
+    /// five share. They do not fit next to each other there.
+    let isCrowded: Bool
 
-    init(frames: [CGRect], routes: [DiagramRoute]) {
+    init(frames: [CGRect], routes: [DiagramRoute], isCrowded: Bool = false) {
         self.frames = frames
         self.routes = routes
+        self.isCrowded = isCrowded
     }
 
-    init(_ result: DiagramLayoutResult) {
-        self.init(frames: result.cards.map(\.frame), routes: result.routes)
+    init(_ result: DiagramLayoutResult, isCrowded: Bool = false) {
+        self.init(frames: result.cards.map(\.frame), routes: result.routes, isCrowded: isCrowded)
     }
 
     struct Stroke: Hashable {
@@ -72,7 +76,7 @@ struct LayoutGeometry {
                 for other in sorted[(index + 1)...] {
                     if at(other.from) - at(stroke.from) >= 3 { break }
                     if other.trunk != stroke.trunk, along(stroke.from) < along(other.to), along(other.from) < along(stroke.to),
-                       !isCrowded(stroke, other) {
+                       !meetInCrowd(stroke, other), !startAtOneColumn(stroke, other) {
                         found.append("\(stroke) on \(other)")
                     }
                 }
@@ -82,16 +86,32 @@ struct LayoutGeometry {
         return faults(all.filter(\.isLevel), at: \.y, along: \.x) + faults(all.filter { !$0.isLevel }, at: \.x, along: \.y)
     }
 
-    /// Whether two lines run together into a row that more than five share.
-    /// They do not fit side by side there.
-    private func isCrowded(_ one: Stroke, _ other: Stroke) -> Bool {
-        guard one.isLevel, let end = [one.from, one.to].first(where: { $0 == other.from || $0 == other.to }) else { return false }
+    private func meetInCrowd(_ one: Stroke, _ other: Stroke) -> Bool {
+        guard isCrowded, one.isLevel,
+              let end = [one.from, one.to].first(where: { $0 == other.from || $0 == other.to }) else { return false }
         let trunks = routes.filter { route in
             [route.points.first, route.points.last].contains { point in
                 point.map { $0.x == end.x && abs($0.y - end.y) <= 16 } ?? false
             }
         }.map(\.trunk)
         return Set(trunks).count > 5
+    }
+
+    /// Whether both are the short pieces at a column that several keys have
+    /// besides the one that tells them apart. They are one line on purpose.
+    private func startAtOneColumn(_ one: Stroke, _ other: Stroke) -> Bool {
+        !columnStarts(of: one).isDisjoint(with: columnStarts(of: other))
+    }
+
+    /// Where the branches of the stroke's trunk that begin with it start.
+    private func columnStarts(of stroke: Stroke) -> Set<CGPoint> {
+        var starts: Set<CGPoint> = []
+        for route in routes where route.trunk == stroke.trunk {
+            for branch in route.parentBranches + route.childBranches where branch.count > 1 {
+                if Stroke(trunk: stroke.trunk, branch[0], branch[1]) == stroke { starts.insert(branch[0]) }
+            }
+        }
+        return starts
     }
 
     // MARK: Looks

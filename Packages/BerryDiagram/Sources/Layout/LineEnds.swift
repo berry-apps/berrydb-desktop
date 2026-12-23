@@ -1,17 +1,20 @@
-import BerryDriverKit
-
 /// Where the lines of a part meet the sides of its cards.
 ///
 /// Two lines that meet a card at one row, such as those of two keys that
-/// share a column, would run on top of each other from there. They are moved
-/// apart within the row.
+/// refer to it, would run on top of each other from there. They are moved
+/// apart within the row. The branches of keys that share a column are not:
+/// they start as one line at that column.
 struct LineEnds {
     /// The least distance between two lines that run side by side.
     static let lineGap = 4
+    /// The distance between the ends of up to three lines in one row, whose
+    /// marks have to be told apart.
+    static let markGap = 8
     /// How far the end of a line may be from the middle of its row, which
     /// keeps it well inside a row 22 points high.
     static let shiftLimit = 8
-    /// The most an end moves at once to make a line level.
+    /// How far an end moves to keep off another line, and each of two ends
+    /// at most to make the line between them level.
     static let nudge = 4
     /// How far the branches of a key of several columns run before they
     /// meet, and how much further when another such key is in the way.
@@ -25,13 +28,23 @@ struct LineEnds {
         let isChild: Bool
         /// The middles of the rows, below the top of the card.
         let rows: [Int]
+        /// The row the line goes on from.
+        let main: Int
         /// How far the line is moved from the middle of each row.
         var shifts: [Int]
         /// How far from the card the branches meet. 0 with one row.
         var branch = 0
+        /// The lines at the row that the line goes on from, as an index into
+        /// `crowds`. Nil when it is alone.
+        var crowd: Int?
+    }
 
-        /// The row the line goes on from.
-        var main: Int { (rows.count - 1) / 2 }
+    /// Some of the ends that are at one height: a line, or the branches of
+    /// several keys that start at one column.
+    private struct Place {
+        var ends: [(end: Int, row: Int)]
+        var heading: Int
+        let isBranches: Bool
     }
 
     /// What a line in a channel connects.
@@ -56,9 +69,8 @@ struct LineEnds {
     private(set) var edges: [(parent: Int, child: Int)] = []
     private(set) var loops: [(parent: Int, child: Int)] = []
     private var tops: [Int]
-    /// The ends that share a row on one side of a card, for each end and
-    /// each of its rows.
-    private var neighbours: [[[(end: Int, row: Int)]]] = []
+    /// The places in each row at one side of a card that has several.
+    private var crowds: [[Place]] = []
 
     init(_ graph: LayoutGraph, _ layered: LayeredGraph, tops: [Int]) {
         self.tops = tops
@@ -69,14 +81,14 @@ struct LineEnds {
         }
 
         for trunk in layered.trunks {
-            _ = add(card: trunk.parent, isOnRight: trunk.leavesRight, isChild: false, rows: trunk.parentRows)
+            _ = add(card: trunk.parent, isOnRight: trunk.leavesRight, isChild: false, rows: trunk.parentRows, main: trunk.parentMain)
         }
         /// For each trunk, the children that branch off after each number of
         /// bend points.
         var children = layered.trunkBends.map { [[Port]](repeating: [], count: $0.count + 1) }
         for (edge, trunk) in zip(graph.edges, layered.edgeTrunks) {
             let isOnRight = !layered.trunks[trunk].leavesRight
-            let end = add(card: edge.child, isOnRight: isOnRight, isChild: true, rows: edge.childRows)
+            let end = add(card: edge.child, isOnRight: isOnRight, isChild: true, rows: edge.childRows, main: edge.childMain)
             edges.append((trunk, end))
             children[trunk][abs(layerOf[edge.child] - layerOf[edge.parent]) - 1].append(.card(end: end))
         }
@@ -103,16 +115,17 @@ struct LineEnds {
                 $0.0.parent == loop.parent && $0.0.parentRows == loop.parentRows && $0.0.parentEnd == loop.parentEnd
             }
             let parent = trunk ?? earlier?.1.parent
-                ?? add(card: loop.parent, isOnRight: true, isChild: false, rows: loop.parentRows)
-            loops.append((parent, add(card: loop.child, isOnRight: true, isChild: true, rows: loop.childRows)))
+                ?? add(card: loop.parent, isOnRight: true, isChild: false, rows: loop.parentRows, main: loop.parentMain)
+            let child = add(card: loop.child, isOnRight: true, isChild: true, rows: loop.childRows, main: loop.childMain)
+            loops.append((parent, child))
         }
         spreadOverRows()
         meetBranches()
     }
 
-    private mutating func add(card: Int, isOnRight: Bool, isChild: Bool, rows: [Int]) -> Int {
+    private mutating func add(card: Int, isOnRight: Bool, isChild: Bool, rows: [Int], main: Int) -> Int {
         ends.append(End(
-            card: card, isOnRight: isOnRight, isChild: isChild, rows: rows, shifts: rows.map { _ in 0 }
+            card: card, isOnRight: isOnRight, isChild: isChild, rows: rows, main: main, shifts: rows.map { _ in 0 }
         ))
         return ends.count - 1
     }
@@ -132,16 +145,32 @@ struct LineEnds {
     }
 
     /// Moves the end of a line within its row, unless it would leave the
-    /// row's middle or come close to another line there. Returns whether it
-    /// did. A bend point stays: moving it would undo the channel before.
+    /// row's middle or come close to another line there. Branches make way:
+    /// nothing else depends on their height. Returns whether the end moved. A
+    /// bend point stays: moving it would undo the channel before.
     mutating func move(_ port: Port, by distance: Int) -> Bool {
-        guard case .card(let end) = port, abs(distance) <= Self.nudge else { return false }
+        guard case .card(let end) = port else { return false }
         let row = ends[end].main
         let shift = ends[end].shifts[row] + distance
-        guard abs(shift) <= Self.shiftLimit, neighbours[end][row].allSatisfy({
-            abs(ends[$0.end].shifts[$0.row] - shift) >= Self.lineGap
-        }) else { return false }
-        ends[end].shifts[row] = shift
+        guard abs(shift) <= Self.shiftLimit else { return false }
+        guard let crowd = ends[end].crowd else {
+            ends[end].shifts[row] = shift
+            return true
+        }
+        let places = crowds[crowd]
+        let gap = places.count > 3 ? Self.lineGap : Self.markGap
+        var shifts = places.map { ends[$0.ends[0].end].shifts[$0.ends[0].row] }
+        guard let own = places.firstIndex(where: { !$0.isBranches && $0.ends[0].end == end }) else { return false }
+        for index in places.indices where places[index].isBranches && abs(shifts[index] - shift) < gap {
+            shifts[index] = shifts[index] > shifts[own] ? shift + gap : shift - gap
+        }
+        shifts[own] = shift
+        let sorted = shifts.sorted()
+        guard sorted.allSatisfy({ abs($0) <= Self.shiftLimit }),
+              zip(sorted, sorted.dropFirst()).allSatisfy({ $1 - $0 >= gap }) else { return false }
+        for (place, shift) in zip(places, shifts) {
+            for (end, row) in place.ends { ends[end].shifts[row] = shift }
+        }
         return true
     }
 
@@ -169,10 +198,11 @@ struct LineEnds {
 
     // MARK: Rows with several lines
 
-    /// Moves the lines that share a row apart, 8 points with two or three of
-    /// them and 4 with up to five. More do not fit into a row, and only a
-    /// card that lists no columns has more than a few: there, neighbours run
-    /// together into the card.
+    /// Moves the lines that share a row apart, by 8 points with two or
+    /// three of them and by 4 with up to five. More do not fit into a row.
+    /// They meet where a card lists no columns, or where more than five
+    /// tables or keys refer to one another by a single column; neighbours
+    /// run together into the card there.
     private mutating func spreadOverRows() {
         // Where each line is heading, for the one that goes up to be on top.
         var headings = [Int](repeating: 0, count: ends.count)
@@ -191,44 +221,59 @@ struct LineEnds {
             if !isShared { headings[parent] = end < start ? .min : .max }
         }
 
-        neighbours = ends.map { $0.rows.map { _ in [] } }
-        let places = ends.indices.flatMap { end in ends[end].rows.indices.map { (end: end, row: $0) } }
-        let rows = Dictionary(grouping: places) { place in
-            [ends[place.end].card, ends[place.end].isOnRight ? 1 : 0, ends[place.end].rows[place.row]]
+        var rows: [[Int]: [Place]] = [:]
+        for end in ends.indices {
+            for row in ends[end].rows.indices {
+                let key = [ends[end].card, ends[end].isOnRight ? 1 : 0, ends[end].rows[row]]
+                if row == ends[end].main {
+                    rows[key, default: []].append(Place(ends: [(end, row)], heading: headings[end], isBranches: false))
+                } else if let branches = rows[key]?.firstIndex(where: \.isBranches) {
+                    rows[key]?[branches].ends.append((end, row))
+                } else {
+                    let heading = ends[end].main > row ? Int.max : .min
+                    rows[key, default: []].append(Place(ends: [(end, row)], heading: heading, isBranches: true))
+                }
+            }
         }
         // The rows do not affect each other, so their order has no effect.
-        for var lines in rows.values where lines.count > 1 {
-            lines.sort { (headings[$0.end], $0.end) < (headings[$1.end], $1.end) }
-            let slots = min(lines.count, 2 * Self.shiftLimit / Self.lineGap + 1)
-            let reach = min(Self.shiftLimit, Self.lineGap * (slots - 1))
-            for (index, line) in lines.enumerated() {
-                let slot = index * slots / lines.count
-                ends[line.end].shifts[line.row] = 2 * reach * slot / (slots - 1) - reach
-                neighbours[line.end][line.row] = lines.filter { $0 != line }
+        for var places in rows.values where places.count > 1 {
+            places.sort { ($0.heading, $0.ends[0].end) < ($1.heading, $1.ends[0].end) }
+            let slots = min(places.count, 2 * Self.shiftLimit / Self.lineGap + 1)
+            let reach = slots == 2 ? Self.markGap / 2 : Self.shiftLimit
+            for (index, place) in places.enumerated() {
+                let slot = index * slots / places.count
+                for (end, row) in place.ends {
+                    ends[end].shifts[row] = 2 * reach * slot / (slots - 1) - reach
+                    if row == ends[end].main { ends[end].crowd = crowds.count }
+                }
             }
+            crowds.append(places)
         }
     }
 
     /// Sets how far from the card the branches of each key of several columns
     /// meet. Two keys whose rows overlap, which is what keys that share the
     /// column of a tenant do, need two distances.
+    ///
+    /// The longer one is nearer to the card. The line of the shorter one then
+    /// crosses it before its own branches meet, and not the mark after them.
     private mutating func meetBranches() {
-        let branched = ends.indices.filter { ends[$0].rows.count > 1 }
-        let spans = Dictionary(uniqueKeysWithValues: branched.map { end in
-            (end, ends[end].rows[0]...(ends[end].rows.last ?? 0))
-        })
-        func length(_ end: Int) -> Int { spans[end]?.count ?? 0 }
-        var placed: [Int] = []
-        for end in branched.sorted(by: { (length($0), $0) < (length($1), $1) }) {
-            let taken = placed.filter { other in
-                guard ends[other].card == ends[end].card, ends[other].isOnRight == ends[end].isOnRight else { return false }
-                guard let span = spans[end], let otherSpan = spans[other] else { return false }
-                return span.overlaps(otherSpan)
-            }.map { ends[$0].branch }
-            var branch = Self.branchLength
-            while taken.contains(branch) { branch += Self.branchSpacing }
-            ends[end].branch = branch
-            placed.append(end)
+        let spans = ends.map { end in
+            let heights = zip(end.rows, end.shifts).map(+)
+            return (heights.min() ?? 0)...(heights.max() ?? 0)
+        }
+        let sides = Dictionary(grouping: ends.indices.filter { ends[$0].rows.count > 1 }) { end in
+            [ends[end].card, ends[end].isOnRight ? 1 : 0]
+        }
+        for side in sides.values {
+            var placed: [(span: ClosedRange<Int>, branch: Int)] = []
+            for end in side.sorted(by: { (-spans[$0].count, $0) < (-spans[$1].count, $1) }) {
+                let taken = Set(placed.filter { $0.span.overlaps(spans[end]) }.map(\.branch))
+                var branch = Self.branchLength
+                while taken.contains(branch) { branch += Self.branchSpacing }
+                ends[end].branch = branch
+                placed.append((spans[end], branch))
+            }
         }
     }
 }

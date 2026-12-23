@@ -46,8 +46,10 @@ struct DiagramLayoutTests {
         }
     }
 
-    private func check(_ result: DiagramLayoutResult, of sample: DiagramSample) throws {
-        let geometry = LayoutGeometry(result)
+    /// - Parameter isCrowded: whether the cards list no columns, so that more
+    ///   lines than fit side by side can meet at one header.
+    private func check(_ result: DiagramLayoutResult, of sample: DiagramSample, isCrowded: Bool = false) throws {
+        let geometry = LayoutGeometry(result, isCrowded: isCrowded)
         #expect(geometry.faults == [], "\(sample.name)")
         #expect(geometry.bounds.union(result.unrelatedFrame ?? .null) == CGRect(origin: .zero, size: result.size))
         try checkEnds(result, of: sample.model)
@@ -56,7 +58,7 @@ struct DiagramLayoutTests {
     /// No line passes through a card or runs along another.
     @Test(arguments: DiagramSample.all, [DiagramDetail.names, .keys, .all])
     func linesKeepClearOfCardsAndOfEachOther(sample: DiagramSample, detail: DiagramDetail) throws {
-        try check(sample.arranged(CardContent(detail: detail)), of: sample)
+        try check(sample.arranged(CardContent(detail: detail)), of: sample, isCrowded: detail == .names)
     }
 
     @Test func linesKeepClearInRandomDiagrams() throws {
@@ -87,7 +89,7 @@ struct DiagramLayoutTests {
     private static let looks: [String: (crossings: Int, bends: Int, level: Int, fit: Int)] = [
         "chain": (0, 0, 100, 104),
         "crossed ports": (2, 6, 25, 257),
-        "generated 200 tables": (1220, 1464, 4, 16),
+        "generated 200 tables": (1237, 1464, 4, 16),
         "generated 60 tables": (63, 210, 5, 39),
         "hub with 20 children": (0, 38, 5, 81),
         "hub with 20 parents": (0, 38, 5, 60),
@@ -97,7 +99,7 @@ struct DiagramLayoutTests {
         "ring of 3": (1, 2, 66, 173),
         "sample database": (1, 28, 25, 82),
         "self-reference": (0, 4, 33, 225),
-        "shared key column": (4, 10, 16, 144),
+        "shared key column": (4, 12, 0, 143),
         "shop of 30 tables": (16, 66, 21, 62),
         "swapped rows": (3, 4, 33, 252),
         "three parts": (0, 0, 100, 173),
@@ -181,7 +183,7 @@ struct DiagramLayoutTests {
     func anotherDetailKeepsTheOrder(sample: DiagramSample, detail: DiagramDetail) throws {
         let first = try sample.arranged()
         let other = try sample.arranged(CardContent(detail: detail), keeping: first.order)
-        try check(other, of: sample)
+        try check(other, of: sample, isCrowded: detail == .names)
         for ordered in LayoutGraph(sample.model, measuring: FixedWidthText()).components() where !ordered.edges.isEmpty {
             func layers(_ result: DiagramLayoutResult) -> [[DiagramNodeID]] {
                 let cards = result.cards.filter { ordered.ids.contains($0.id) }
@@ -233,6 +235,20 @@ struct DiagramLayoutTests {
 
     // MARK: Limits
 
+    /// Keys that share the column of a tenant start at the column that tells
+    /// them apart.
+    @Test func eachKeyOfATenantHasALineOfItsOwn() throws {
+        let names = (0..<8).map { "p\($0)" }
+        let sample = DiagramSample("tenant", names.map { SampleTable($0, ["tenant_id*", "id*"]) } + [
+            SampleTable("child", ["id*", "tenant_id"] + names.map { "\($0)_id" }, keys: names.map {
+                .init(columns: ["tenant_id", "\($0)_id"], parent: $0, parentColumns: ["tenant_id", "id"])
+            }),
+        ])
+        let result = try sample.arranged()
+        try check(result, of: sample)
+        #expect(Set(result.routes.compactMap(\.points.last?.y)).count == 8)
+    }
+
     private struct BrokenText: DiagramTextMeasuring {
         let width: CGFloat
         func width(of text: String, as role: DiagramTextRole) -> CGFloat { width }
@@ -242,6 +258,25 @@ struct DiagramLayoutTests {
     func aCardHasAWidthWhateverIsMeasured(width: CGFloat) throws {
         let result = try DiagramLayout.arrange(DiagramSample.shop.model, measuring: BrokenText(width: width))
         #expect(result.cards.allSatisfy { (160...320).contains($0.frame.width) })
+    }
+
+    /// Finding room for the branches of keys that share a column takes four
+    /// times as long for twice as many keys, and not eight times.
+    @Test func manyKeysThatShareAColumnTakeNoLonger() throws {
+        func time(_ count: Int) throws -> Duration {
+            let columns = (0..<count).map { "c\($0)" }
+            let part = try #require(OrderedSample(DiagramSample("many", [
+                SampleTable("a", ["t*"] + columns),
+                SampleTable("b", ["t*"] + columns, keys: columns.map {
+                    .init(columns: ["t", $0], parent: "a", parentColumns: ["t", $0])
+                }),
+            ]).model).parts.first)
+            let tops = part.layered.layers.joined().map { _ in 0 }
+            // The best of three, because other work on the machine only adds.
+            let times = (0..<3).map { _ in ContinuousClock().measure { _ = LineEnds(part.graph, part.layered, tops: tops) } }
+            return try #require(times.min())
+        }
+        #expect(try time(1200) / time(300) < 32)
     }
 
     // MARK: Time
