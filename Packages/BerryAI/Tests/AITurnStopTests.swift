@@ -378,6 +378,30 @@ struct AITurnStopTests {
         await send.value
     }
 
+    /// Closing the last window stops its turn and then quits the app, which
+    /// must not end before the server was asked.
+    @Test func quittingWaitsForATurnThatWasStoppedJustBefore() async throws {
+        let transport = OpenStreamTransport([[.delta("Two")]])
+        transport.holdsStops = true
+        let session = makeSession(transport)
+        let send = Task { await session.send("go") }
+        #expect(await eventually { session.transcript.last?.text == "Two" })
+        session.stopTurn()
+        await send.value
+
+        var isClosed = false
+        let quit = Task {
+            await AISession.stopRunningTurns(of: [session])
+            return isClosed
+        }
+        // Long enough for a quit that does not wait to be over.
+        for _ in 0..<100 { await Task.yield() }
+        isClosed = true
+        #expect(await eventually { transport.closeStopped() })
+
+        #expect(await quit.value)
+    }
+
     // MARK: - Helpers
 
     private func makeStore() throws -> BerryStore { try BerryStore(path: ":memory:") }

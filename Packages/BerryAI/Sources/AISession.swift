@@ -370,6 +370,9 @@ public final class AISession {
     @ObservationIgnored private var runningTurn: RunningTurn?
     /// Every session that still exists, for the app's termination.
     static let sessions = NSHashTable<AISession>.weakObjects()
+    /// The streams of stopped turns that are still being closed, for the
+    /// app's termination: a session can be gone before its stream is.
+    private static var closingStreams: [UUID: Task<Void, Never>] = [:]
 
     @ObservationIgnored private var turnSave: Task<Void, Never>?
     /// The saves of every session, for the app's termination: a session can
@@ -1300,7 +1303,7 @@ public final class AISession {
         }
         // Before the work is cancelled, so that the request goes out before
         // the end of the task that reads the stream closes it.
-        let streamClosed = turn.requestedThreadID.map { transport.stopTurn(threadID: $0) ?? Task {} }
+        let streamClosed = turn.requestedThreadID.map { Self.closing(transport.stopTurn(threadID: $0)) }
         turn.stop()
         (executor as? LocalCapabilityHost)?.abandonTurn()
         pendingProposeTask?.cancel()
@@ -1335,15 +1338,29 @@ public final class AISession {
         ))
     }
 
-    /// Stops the running turn of every session and returns once their streams
-    /// are closed. The app calls this before it quits.
+    /// Keeps `stream` until it is closed. Nil is one that is closed already.
+    private static func closing(_ stream: Task<Void, Never>?) -> Task<Void, Never> {
+        guard let stream else { return Task {} }
+        let id = UUID()
+        let task = Task {
+            await stream.value
+            closingStreams[id] = nil
+        }
+        closingStreams[id] = task
+        return task
+    }
+
+    /// Stops the running turn of every session and returns once the streams
+    /// of all stopped turns are closed. The app calls this before it quits.
+    /// That includes turns stopped earlier: closing the last window stops its
+    /// turn and quits the app right after.
     public static func stopRunningTurns() async {
         await stopRunningTurns(of: sessions.allObjects)
     }
 
     static func stopRunningTurns(of sessions: [AISession]) async {
-        let closing = sessions.compactMap { $0.stopTurn() }
-        for stream in closing { await stream.value }
+        for session in sessions { session.stopTurn() }
+        for stream in Array(closingStreams.values) { await stream.value }
     }
 
     private func clearQueue() {
