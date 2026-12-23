@@ -75,8 +75,11 @@ struct PartLayout: Sendable, Equatable {
         for (rank, layer) in layered.layers.enumerated() {
             let cards = layer.filter { !layered.isBend($0) }
             for card in cards { lefts[card] = x }
+            // Loops may reach into the margin before the first track, up to
+            // where a track to its left would be.
+            let free = rank < channels.count ? Self.margin - Self.trackWidth / 2 : 0
             x += cards.map {
-                graph.cards[$0].width + rightBranches[$0] + SelfReference.overhang(of: loops[$0].count)
+                graph.cards[$0].width + rightBranches[$0] + max(0, SelfReference.overhang(of: loops[$0].count) - free)
             }.max() ?? 0
             guard rank < channels.count else { break }
             let nets = ends.channels[rank]
