@@ -329,16 +329,27 @@ private final class StubSession: ChannelInboundHandler {
     private static let ok: [UInt8] = [0x00, 0, 0, 0x02, 0x00, 0x00, 0x00]
 
     private static func error(_ code: UInt16, _ message: String) -> [UInt8] {
-        [0xFF, UInt8(code & 0xFF), UInt8(code >> 8)] + Array("#HY000".utf8) + Array(message.utf8)
+        var payload: [UInt8] = [0xFF, UInt8(code & 0xFF), UInt8(code >> 8)]
+        payload += Array("#HY000\(message)".utf8)
+        return payload
     }
 
     /// A text result of one row with one VARCHAR column; NULL for nil. An
     /// EOF packet follows the row only, as with CLIENT_DEPRECATE_EOF, which
     /// is how MySQLNIO 1.10.0 reads every result.
     private static func row(_ value: String?) -> [[UInt8]] {
-        let text = { (string: String) in [UInt8(string.utf8.count)] + Array(string.utf8) }
-        let column = text("def") + text("") + text("") + text("") + text("id") + text("")
-            + [0x0C, 0x21, 0, 0xFF, 0, 0, 0, 0xFD, 0, 0, 0, 0, 0]
+        // Catalog, schema, table, original table, name and original name,
+        // each after its length, then 12 bytes: character set, length, type,
+        // flags, decimals and a filler
+        // (https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_com_query_response_text_resultset_column_definition.html).
+        var column: [UInt8] = []
+        for name in ["def", "", "", "", "id", ""] { column += text(name) }
+        column += [0x0C, 0x21, 0, 0xFF, 0, 0, 0, 0xFD, 0, 0, 0, 0, 0]
         return [[1], column, value.map(text) ?? [0xFB], [0xFE, 0, 0, 0x02, 0x00]]
+    }
+
+    /// A string after its length, for one shorter than 251 bytes.
+    private static func text(_ string: String) -> [UInt8] {
+        [UInt8(string.utf8.count)] + Array(string.utf8)
     }
 }

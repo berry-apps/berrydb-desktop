@@ -52,13 +52,20 @@ struct MySQLCancelRetryTests {
     }
 
     private func expectCancelled(
-        _ statement: Task<DriverError?, Error>, _ comment: Comment? = nil, sourceLocation: SourceLocation = #_sourceLocation
+        _ statement: Task<DriverError?, Error>, sourceLocation: SourceLocation = #_sourceLocation
     ) async throws {
         let error = try await within { try await statement.value }
         guard case .cancelled? = error else {
-            Issue.record("not cancelled: \(String(describing: error)) \(comment.map { "\($0)" } ?? "")", sourceLocation: sourceLocation)
+            Issue.record("not cancelled: \(String(describing: error))", sourceLocation: sourceLocation)
             return
         }
+    }
+
+    private func expectCompleted(
+        _ statement: Task<DriverError?, Error>, sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        let error = try await within { try await statement.value }
+        #expect(error == nil, "\(String(describing: error))", sourceLocation: sourceLocation)
     }
 
     // MARK: - A cancel that ends nothing
@@ -115,8 +122,7 @@ struct MySQLCancelRetryTests {
             try await stub.release(.execute)
 
             try await stub.wait { $0.killed == 1 }
-            let next = try await within { try await run(connection.executeReadOnly(Self.short, timeout: .seconds(600))).value }
-            #expect(next == nil)
+            try await expectCompleted(run(connection.executeReadOnly(Self.short, timeout: .seconds(600))))
         }
     }
 
@@ -202,7 +208,7 @@ struct MySQLCancelRetryTests {
             connection.cancelCurrentQuery()
             try await stub.wait { $0.processListReads >= 1 }
             try await stub.release(.execute)
-            #expect(try await within { try await first.value } == nil)
+            try await expectCompleted(first)
 
             let next = run(connection.execute(Self.long))
             try await stub.wait { $0.executed.contains(Self.long) }
@@ -210,7 +216,7 @@ struct MySQLCancelRetryTests {
             try await stub.wait { $0.openSessions == 1 }
             #expect(try await stub.observed().kills == 0)
             try await stub.endStatements()
-            #expect(try await within { try await next.value } == nil)
+            try await expectCompleted(next)
         }
     }
 
@@ -232,8 +238,8 @@ struct MySQLCancelRetryTests {
             #expect(try await stub.observed().prepared == [Self.long])
             try await stub.release(.kill)
 
-            #expect(try await within { try await first.value } == nil)
-            #expect(try await within { try await next.value } == nil)
+            try await expectCompleted(first)
+            try await expectCompleted(next)
             #expect(try await stub.observed().killed == 0)
         }
     }
