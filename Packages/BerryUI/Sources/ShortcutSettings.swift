@@ -244,6 +244,8 @@ public struct ShortcutSettingsView: View {
             }
             WorkspaceViewModel.quitIsApproved = true
             NSApplication.shared.terminate(nil)
+            // Reached only when the app did not quit, as while a sheet is open.
+            WorkspaceViewModel.quitIsApproved = false
         } catch {
             resetDataError = error.localizedDescription
         }
