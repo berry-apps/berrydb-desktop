@@ -107,6 +107,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
             mayCutValues = try !Self.askForWholeValues(dbproc, textSize)
             sessionBox.database = Self.announcedDatabase(dbproc).flatMap { Self.isWhole($0) ? $0 : nil }
         } catch {
+            SQLServerErrorBox.shared.forget(dbproc: dbproc)
             dbclose(dbproc)
             throw (error as? UnreadResults)?.reported ?? error
         }
@@ -761,6 +762,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     private func releaseHandle() {
         guard !isHandleReleased else { return }
         isHandleReleased = true
+        SQLServerErrorBox.shared.forget(dbproc: handle.dbproc)
         dbclose(handle.dbproc)
     }
 
