@@ -150,7 +150,11 @@ public final class TransactionController {
         // can fail and leave it open to be retried, as SQLite's does with
         // SQLITE_BUSY (https://www.sqlite.org/lang_transaction.html).
         // Rollback then ends one the server dropped.
-        return await alone(on: session, refusingBehindChanges: true) { await self.run(\.commit, session: session) }
+        return await alone(on: session, refusingBehindChanges: true) {
+            // It can have ended while this waited.
+            guard self.isActive else { return true }
+            return await self.run(\.commit, session: session)
+        }
     }
 
     /// Refused while a scope runs or waits, as `commit` is.
@@ -169,6 +173,9 @@ public final class TransactionController {
     }
 
     private func rollBackOpenTransaction(session: Session) async -> Bool {
+        // It can have ended while this waited, and a ROLLBACK without a
+        // transaction fails on SQLite and SQL Server.
+        guard isActive else { return true }
         guard await run(\.rollback, session: session) else {
             // A server that tells its state has already corrected the
             // tracker. SQL Server reaches this once an error aborted the

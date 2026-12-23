@@ -115,7 +115,7 @@ public final class SessionStateTracker: @unchecked Sendable {
     private var joined: Set<UUID> = []
     /// How many savepoints `TransactionScope` has named on each session.
     private var savepointCounts: [UUID: Int] = [:]
-    /// How often the user's transaction was undone on each session.
+    /// How often an error undid the user's transaction on each session.
     private var undoneCounts: [UUID: Int] = [:]
     private var observers: [UUID: [UUID: @Sendable (Change) -> Void]] = [:]
 
@@ -155,7 +155,7 @@ public final class SessionStateTracker: @unchecked Sendable {
         update(sessionID) { apply(effects, sessionID: sessionID) }
         // Announced also with no transaction known to be open: with MySQL's
         // autocommit off the server opens one that no statement names.
-        if effects.contains(.undoesChanges), !isScopes { announceUndone(sessionID: sessionID) }
+        if effects.contains(.undoesChanges), !isScopes { announceUndone(sessionID: sessionID, wasAskedFor: true) }
     }
 
     /// Called with the lock held.
@@ -338,18 +338,21 @@ public final class SessionStateTracker: @unchecked Sendable {
     }
 
     /// Tells the observers that work in the user's transaction was undone.
-    func announceUndone(sessionID: UUID) {
+    /// `wasAskedFor` says that a statement of the user's did it, which
+    /// `undoneCount` leaves out.
+    func announceUndone(sessionID: UUID, wasAskedFor: Bool = false) {
         let handlers = lock.withLock {
-            undoneCounts[sessionID, default: 0] += 1
+            if !wasAskedFor { undoneCounts[sessionID, default: 0] += 1 }
             return Array((observers[sessionID] ?? [:]).values)
         }
         // What a handler reads next is not part of the scope that ends here.
         SessionGate.$held.withValue([]) { for handler in handlers { handler(.undone) } }
     }
 
-    /// How often `announceUndone` was called for the session, so that work
-    /// which waited can tell whether the transaction it was meant for is
-    /// still the same.
+    /// How often an error undid the user's transaction, so that work which
+    /// waited can tell whether the one it was meant for was lost. A ROLLBACK
+    /// or ROLLBACK TO does not count: whoever sent it before that work knows
+    /// what it undid, and ROLLBACK TO leaves the transaction open.
     func undoneCount(for sessionID: UUID) -> Int {
         lock.withLock { undoneCounts[sessionID] ?? 0 }
     }

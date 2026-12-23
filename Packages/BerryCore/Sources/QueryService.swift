@@ -186,18 +186,23 @@ public enum QueryService {
 
  /// SELECT an entire table for the grid with optional filter/sort
  /// generated via dialect, with auto-LIMIT.
+    ///
+    /// `check` runs before the read is sent, with the connection to itself
+    /// until the read has ended. What it throws ends the stream, and nothing
+    /// is sent or recorded.
     public static func selectAll(
         table: TableRef,
         on session: Session,
         whereClause: String? = nil,
         orderBy: (column: String, ascending: Bool)? = nil,
-        limit: Int = defaultAutoLimit
+        limit: Int = defaultAutoLimit,
+        check: (@Sendable () async throws -> Void)? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let session = session.requiring(database: table.catalog)
         let sql = session.dialect.select(
             from: table, whereClause: whereClause, orderBy: orderBy, limit: limit
         )
-        return instrumented(sql: sql, approvalSQL: sql, session: session) {
+        return instrumented(sql: sql, approvalSQL: sql, session: session, check: check) {
             boundedRead(sql, on: session, limit: limit)
         }
     }
@@ -251,6 +256,7 @@ public enum QueryService {
         authorization: WriteAuthorization? = nil,
         isBackground: Bool = false,
         tracksSessionState: Bool = true,
+        check: (@Sendable () async throws -> Void)? = nil,
         makeInner: @escaping @Sendable () -> AsyncThrowingStream<ResultEvent, Error>
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let profileID = session.profileID
@@ -324,7 +330,7 @@ public enum QueryService {
                 let hold: SessionGate.Hold?
                 do {
                     hold = tracksSessionState
-                        ? try await session.enter(.statement, alone: false, quietly: isBackground) : nil
+                        ? try await session.enter(.statement, alone: check != nil, quietly: isBackground) : nil
                 } catch {
                     if error.isCancellation {
                         report(.cancelled)
@@ -339,6 +345,12 @@ public enum QueryService {
                 func finish(throwing error: (any Error)? = nil) {
                     hold?.leave()
                     continuation.finish(throwing: error)
+                }
+                do {
+                    try await check?()
+                } catch {
+                    finish(throwing: error)
+                    return
                 }
                 // The history ranks statements by how long the server took.
                 startedAt = Date()

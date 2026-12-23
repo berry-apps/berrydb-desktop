@@ -121,7 +121,9 @@ public final class SessionGate: @unchecked Sendable {
 
     /// Called with the lock held.
     private var hasChangeAhead: Bool {
-        func isChange(_ hold: Hold) -> Bool { hold.isAlone && hold.work != .transactionControl }
+        func isChange(_ hold: Hold) -> Bool {
+            hold.isAlone && hold.work != .transactionControl && hold.work != .statement
+        }
         if let alone, isChange(alone) { return true }
         return waiters.contains { isChange($0.hold) }
     }
