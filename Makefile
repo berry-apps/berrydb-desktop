@@ -1,4 +1,4 @@
-.PHONY: build test test-docker run app clean watch bench size release upload dev-sign-setup
+.PHONY: build test test-docker notices run app clean watch bench size release upload dev-sign-setup
 
 build:
 	swift build
@@ -13,6 +13,14 @@ test:
 # Docker with several GB of memory free; see scripts/test-docker.sh.
 test-docker:
 	scripts/test-docker.sh
+
+# Bring the third-party notices up to date after a change of a Swift package,
+# a Dependabot pull request included, then commit what it changes. It stops
+# when a license or a source file has to be read by a person first; the header
+# of the script explains that, and how to update Mermaid's notices.
+notices:
+	swift package resolve
+	python3 -I scripts/third-party/generate-notices.py --update
 
 # Performance benchmarks against the Docker matrix.
 # Reports throughput / connect latency / memory; needs the test containers up

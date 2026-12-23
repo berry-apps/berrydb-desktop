@@ -80,6 +80,11 @@ PKG="dist/BerryDB-${VERSION}.pkg"
 BERRYDB_HELPER_INFO_PLIST="$(scripts/stamp-helper-info-plist.sh "$VERSION" "$BUILD" "$ROOT/$BERRYDB_BUILD_DIR/helper-info")"
 export BERRYDB_HELPER_INFO_PLIST
 
+echo "▸ Checking the third-party notices…"
+# Fails unless the notices this build packages are complete and are those of
+# the committed pins. scripts/check-size.sh checks the packaged copies.
+python3 -I scripts/third-party/generate-notices.py --check --variant appstore
+
 echo "▸ Checking the package pins…"
 bash scripts/check-resolved-pins.sh --scratch-path "$BERRYDB_BUILD_DIR" --allow-removed sparkle
 

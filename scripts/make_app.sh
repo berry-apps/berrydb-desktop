@@ -199,9 +199,8 @@ rm -f "$EMBED_LEDGER"
 # verbatim from gnu.org in deploy/third-party-notices/ so packaging doesn't
 # depend on Homebrew shipping the right file, or on network access at build
 # time.
+FREETDS_VERSION=""
 if [ "$EMBEDDED_FREETDS" = 1 ]; then
-    cp deploy/third-party-notices/NOTICE-FreeTDS.txt "$APP/Contents/Resources/NOTICE-FreeTDS.txt"
-    cp deploy/third-party-notices/LGPL-2.1.txt "$APP/Contents/Resources/LGPL-2.1.txt"
     # LGPL 6(a)/6(d) oblige us to offer the source of the exact library version
     # shipped, so the notice has to name it. Read it out of the binary that is
     # actually in the bundle rather than asking Homebrew, which may have since
@@ -209,57 +208,28 @@ if [ "$EMBEDDED_FREETDS" = 1 ]; then
     FREETDS_VERSION="$(strings "$APP/Contents/Frameworks/libsybdb.5.dylib" 2>/dev/null \
         | grep -oE 'freetds v[0-9]+\.[0-9]+(\.[0-9]+)?' | sed 's/freetds v//' | sort -u | head -1)"
     [ -n "$FREETDS_VERSION" ] || FREETDS_VERSION="unknown"
-    {
-        echo ""
-        echo "VERSION SHIPPED WITH THIS BUILD: FreeTDS $FREETDS_VERSION"
-        echo "Source: https://www.freetds.org/files/stable/freetds-$FREETDS_VERSION.tar.bz2"
-        echo "A copy is published alongside each BerryDB release."
-    } >> "$APP/Contents/Resources/NOTICE-FreeTDS.txt"
     echo "note: embedded FreeTDS $FREETDS_VERSION" >&2
 fi
-if [ "$EMBEDDED_OPENSSL" = 1 ]; then
-    # Vendored rather than read from Homebrew's keg: the keg is versioned
-    # (openssl@3, openssl@4) and the notice must exist whichever one linked.
-    cp deploy/third-party-notices/LICENSE-OpenSSL.txt "$APP/Contents/Resources/NOTICE-OpenSSL.txt"
-fi
 
-# The PostgreSQL License requires its copyright notice and permission text in
-# every copy; the bundled psql, pg_restore and libpq are such copies.
-cp deploy/third-party-notices/LICENSE-PostgreSQL.txt "$APP/Contents/Resources/LICENSE-PostgreSQL.txt"
-# liblz4 and libzstd ship with pg_restore for lz4/zstd-compressed archives;
-# their BSD licences carry the same notice obligation.
-cp deploy/third-party-notices/LICENSE-lz4.txt "$APP/Contents/Resources/LICENSE-lz4.txt"
-cp deploy/third-party-notices/LICENSE-zstd.txt "$APP/Contents/Resources/LICENSE-zstd.txt"
-# bcrypt_pbkdf and Blowfish, compiled into the app from OpenSSH sources
-# (Packages/BerryTunnel/Sources/CBcryptPBKDF); the 3-clause BSD licence of
-# blowfish.c requires its notice in binary distributions.
-cp deploy/third-party-notices/LICENSE-OpenSSH-bcrypt.txt "$APP/Contents/Resources/LICENSE-OpenSSH-bcrypt.txt"
-# mermaid.min.js in the BerryUI resource bundle is one file holding Mermaid
-# and code from more than 70 other packages, most of them under MIT, ISC or
-# BSD licenses, which require their notices in every copy; the minified file
-# keeps only a few of them.
-cp deploy/third-party-notices/NOTICE-Mermaid.txt "$APP/Contents/Resources/NOTICE-Mermaid.txt"
-
-# The notices of every third-party component and each licence text they
-# name, in one folder of the bundle. The files above cover only the embedded
-# libraries; MIT, BSD and Apache-2.0 require the notices of the Swift
-# packages linked into the binary in every copy as well, and Apache-2.0
-# section 4(d) the content of each NOTICE file. THIRD-PARTY-NOTICES.md names
-# its licence texts by their path in the repository; its first section says
-# that they are in licenses/ beside it here. sqlite-vec's licence is copied
-# from the vendored sources, where its digest is checked. The FreeTDS notice
-# is taken from Contents/Resources when FreeTDS is embedded, because that
-# copy ends with the version of the library in this bundle.
-# scripts/check-bundle-notices.sh checks the result, and
-# scripts/test-check-size.sh runs these lines on its fixtures.
+# The notices of every third-party component of this bundle, each with its
+# license text, in one folder: THIRD-PARTY-NOTICES.md for people,
+# Acknowledgements.json for the app, and licenses/. MIT, BSD, ISC and
+# Apache-2.0 require them in every copy: of the embedded libraries and tools,
+# of the Swift packages linked into the binary, of the vendored sources and
+# of the packages inside mermaid.min.js. The script also leaves the texts of
+# the embedded libraries, the tools and Mermaid in Contents/Resources, where
+# scripts/check-size.sh reads the two of FreeTDS. Everything comes from the
+# repository, without network access. scripts/check-bundle-notices.sh checks
+# the result, and scripts/test-check-size.sh runs these lines on its
+# fixtures.
 ACKNOWLEDGEMENTS="$APP/Contents/Resources/Acknowledgements"
-mkdir -p "$ACKNOWLEDGEMENTS/licenses"
-cp THIRD-PARTY-NOTICES.md "$ACKNOWLEDGEMENTS/THIRD-PARTY-NOTICES.md"
-cp deploy/third-party-notices/*.txt "$ACKNOWLEDGEMENTS/licenses/"
-cp Packages/BerryStore/Sources/CSQLiteVec/LICENSE "$ACKNOWLEDGEMENTS/licenses/LICENSE-sqlite-vec.txt"
-if [ "$EMBEDDED_FREETDS" = 1 ]; then
-    cp "$APP/Contents/Resources/NOTICE-FreeTDS.txt" "$ACKNOWLEDGEMENTS/licenses/NOTICE-FreeTDS.txt"
-fi
+NOTICES_VARIANT=developer-id
+[ "${BERRYDB_APP_STORE:-}" != 1 ] || NOTICES_VARIANT=appstore
+EMBEDDED_NAMES=""
+[ "$EMBEDDED_FREETDS" != 1 ] || EMBEDDED_NAMES="freetds"
+[ "$EMBEDDED_OPENSSL" != 1 ] || EMBEDDED_NAMES="$EMBEDDED_NAMES,openssl"
+python3 -I scripts/third-party/generate-notices.py --bundle "$ACKNOWLEDGEMENTS" \
+    --variant "$NOTICES_VARIANT" --embedded "$EMBEDDED_NAMES" --freetds-version "$FREETDS_VERSION"
 
 # Read by macOS once, when the sandboxed app first launches and its container
 # is created: it moves Application Support/BerryDB into the container, where

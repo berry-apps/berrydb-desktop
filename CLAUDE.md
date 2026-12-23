@@ -202,5 +202,5 @@ noise in a public repo.
 
 `CONTRIBUTING.md` (human-facing setup and PR process), `SECURITY.md`
 (vulnerability reporting), `THIRD-PARTY-NOTICES.md` (every dependency's
-license — update it in the same PR that adds or changes a dependency),
-`deploy/README.md` (release pipeline and required secrets/variables).
+license — generated; run `make notices` in the same PR that adds or changes
+a dependency), `deploy/README.md` (release pipeline and required secrets/variables).

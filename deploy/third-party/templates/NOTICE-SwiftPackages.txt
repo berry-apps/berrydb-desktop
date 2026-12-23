@@ -1,0 +1,64 @@
+Swift packages linked into BerryDB and the code they contain
+============================================================
+
+BerryDB is built with the Swift packages that Package.resolved pins. Their
+code is compiled into the application binary; Sparkle is embedded as a
+framework, and only in the build downloaded from the BerryDB website, not in
+the Mac App Store build. The list below gives each package under the
+identity, version and commit of its pin. A package without a version is
+pinned by commit alone: swift-nio-ssh comes from a fork of
+https://github.com/apple/swift-nio-ssh, which THIRD-PARTY-NOTICES.md
+describes.
+
+Some packages carry code from other projects in their sources. The second
+list names the code that is compiled for macOS and has a license of its own.
+BoringSSL is in two packages; each records the revision it carries in the
+hash.txt beside the sources.
+
+Every NOTICE file and every license text below is copied unchanged from the
+package at the pinned commit, apart from trailing whitespace. The copyright
+line under a package is the one its NOTICE or LICENSE file states; for a
+package with neither, it spans the years in the headers of its source files.
+The BoringSSL texts are the LICENSE and third_party/fiat/LICENSE files of
+https://boringssl.googlesource.com/boringssl at the revision named, because
+the packages do not carry them; BoringSSL moved from the OpenSSL, SSLeay and
+ISC licenses to Apache-2.0, and the headers of its source files name further
+copyright holders. The uSHET text is from the LICENSE file of
+https://github.com/18sg/uSHET at the commit swift-nio names. The SPDX
+expression after each name summarises the license; the text is what applies.
+swift-sdk is in transition from MIT to Apache-2.0 and its LICENSE file says
+which applies to what. Sparkle's LICENSE file includes the licenses of the
+code it bundles: bsdiff and SUSignatureVerifier.m (BSD-2-Clause), sais-lite
+(MIT) and a portable Ed25519 implementation (Zlib).
+
+GRDB.swift and valkey-swift contain code derived from other projects, named
+in the headers of the files concerned and, for valkey-swift, in its NOTICE.
+The second list names each. The Rails and crc16 license texts are copied from
+the headers of the files that carry them. The NOTICE files of RediStack,
+Hummingbird and valkey-glide are from those projects' repositories at the
+commits given with them: valkey-swift names the RediStack commit; for the
+other two it names no commit, so the Hummingbird one is the last change to
+the adapted file before valkey-swift adapted it, and the valkey-glide one is
+the commit that last changed its NOTICE.
+
+Packages
+--------
+{{packages}}
+
+Code inside those packages that has its own license
+---------------------------------------------------
+{{contained}}
+
+swift-nio, swift-nio-ssl, swift-crypto, swift-log, swift-metrics and
+swift-service-lifecycle carry further files derived from Apache-2.0 projects.
+Each names them in its NOTICE, reproduced below.
+
+NOTICE files
+============
+
+{{notices}}
+
+License texts
+=============
+
+{{licenses}}
