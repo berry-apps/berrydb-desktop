@@ -3185,9 +3185,7 @@ public final class WorkspaceViewModel {
         }
         if !transaction.autoCommit {
             Task {
-                if await transaction.beginIfNeeded(session: session) {
-                    document.run(mode, on: session)
-                }
+                await document.run(mode, on: session, within: transaction)
             }
         } else {
             document.run(mode, on: session)

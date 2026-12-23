@@ -19,15 +19,17 @@ struct EditorRoutineTests {
         func present(_ prompt: WritePrompt) async -> WritePromptAnswer { .approved(typed: prompt.expectedTypedName) }
     }
 
-    private static func session(_ driver: DriverID, on connection: any DriverConnection) -> Session {
+    private static func session(
+        _ driver: DriverID, on connection: any DriverConnection, isProduction: Bool = false
+    ) -> Session {
         let dialect: any SQLDialect = switch driver {
         case .mysql: MySQLDialect()
         case .sqlserver: SQLServerDialect()
         default: PostgresDialect()
         }
         return Session(
-            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: driver, name: "recorded"),
-            connection: connection, capabilities: Capabilities(explain: true), dialect: dialect,
+            id: UUID(), profileID: nil, isProduction: isProduction, config: ConnectionConfig(driver: driver, name: "recorded"),
+            connection: connection, capabilities: Capabilities(transactions: true, explain: true), dialect: dialect,
             driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
         )
     }
@@ -154,13 +156,83 @@ struct EditorRoutineTests {
         #expect(effects.contains(.dataWrite(.delete, hasTopLevelWhere: false)))
     }
 
+    /// In manual mode a run opens a transaction first. One that sends
+    /// nothing must not leave it open.
+    @Test(arguments: ["SELECT 1;\nCREATE PROCEDURE p() BEGIN DELETE FROM b; END;", "-- nothing to run"])
+    func aRunThatSendsNothingOpensNoTransaction(text: String) async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = Self.session(.mysql, on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let transaction = TransactionController(session: session)
+        transaction.autoCommit = false
+        let document = EditorDocument(title: "Script", text: text)
+        await document.run(.all, on: session, within: transaction, presenter: Approving())
+        try await until { await !document.isRunning }
+        #expect(connection.statements.isEmpty)
+        #expect(!transaction.isActive)
+
+        document.text = "SELECT 1"
+        document.autoLimit = nil
+        await document.run(.all, on: session, within: transaction, presenter: Approving())
+        try await until { await !document.isRunning }
+        #expect(connection.statements.count == 2)
+        #expect(connection.statements.last == "SELECT 1")
+    }
+
+    /// The Run command of the menu bar goes the same way.
+    @Test func aRefusedRunFromTheMenuOpensNoTransaction() async throws {
+        let store = TemporaryStoreFile()
+        defer { store.remove() }
+        let workspace = try WorkspaceViewModel(storePath: store.path)
+        let connection = RecordedConnection(matching: .contains)
+        let session = Self.session(.sqlserver, on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        workspace.session = session
+        workspace.newQueryTab()
+        guard case .editor(let document) = workspace.activeTab else {
+            Issue.record("No editor")
+            return
+        }
+        document.text = "DELETE FROM t;\nGO 5"
+        workspace.transaction.autoCommit = false
+        workspace.runFocusedEditor()
+        try await until { await !document.results.isEmpty }
+        #expect(connection.statements.isEmpty)
+        #expect(document.results.count == 1)
+    }
+
+    /// The log names the line the message is about.
+    @Test func aRefusedRunIsNamedByItsLine() async throws {
+        let (_, document) = try await run("SELECT 1;\n  CREATE PROCEDURE p() BEGIN DELETE FROM b; END;", .mysql)
+        #expect(document.results.map(\.sql) == ["CREATE PROCEDURE p() BEGIN DELETE FROM b; END;"])
+        #expect(document.refusals == 1)
+    }
+
+    /// Statements sent as one text are each part of what is approved.
+    @Test(arguments: [
+        ("DECLARE @id int = 5; SELECT @id; DELETE FROM t WHERE id = @id;", DriverID.sqlserver),
+        ("SELECT 1; IF 1 = 0 RETURN; SELECT 2; DROP TABLE t;", .sqlserver),
+        ("CREATE FUNCTION f() RETURNS int BEGIN ATOMIC SELECT 1; DELETE FROM t; SELECT 2; END;", .postgres),
+        ("DELIMITER //\nCREATE PROCEDURE p() BEGIN SELECT 1; DELETE FROM t; END //", .mysql),
+        ("DELIMITER //\nSELECT 1; DELETE FROM t WHERE id = 1 //", .mysql),
+    ])
+    func productionAsksForEveryStatementOfAText(text: String, driver: DriverID) throws {
+        let session = Self.session(driver, on: RecordedConnection(matching: .contains), isProduction: true)
+        let statements = try StatementSplitter.split(text, driver: driver).map(\.sql)
+        #expect(statements.contains { QueryService.level(of: [$0], on: session) != .safe })
+        for word in ["DELETE", "DROP"] where text.contains(word) {
+            let asked = statements.filter { QueryService.level(of: [$0], on: session) != .safe }
+            #expect(asked.contains { $0.contains(word) })
+        }
+    }
+
     @Test func everyRefusalIsTranslatedAndNamesItsLine() throws {
         let reasons: [(SQLStreamError, DriverID)] = [
-            (.unmarkedBody(lineNumber: 7), .mysql), (.unmarkedBody(lineNumber: 7), .postgres), (.unmarkedBody(lineNumber: 7), .sqlite),
-            (.delimiterWithoutString(lineNumber: 7), .mysql), (.delimiterWithBackslash(lineNumber: 7), .mysql),
-            (.delimiterInsideStatement(lineNumber: 7), .mysql), (.batchCount("5", lineNumber: 7), .sqlserver),
-            (.batchSeparatorLine(lineNumber: 7), .sqlserver), (.copyFromStandardInput(lineNumber: 7), .postgres),
-            (.psqlCommand("d", lineNumber: 7), .postgres),
+            (.unmarkedBody(lineNumber: 1234), .mysql), (.unmarkedBody(lineNumber: 1234), .postgres), (.unmarkedBody(lineNumber: 1234), .sqlite),
+            (.delimiterWithoutString(lineNumber: 1234), .mysql), (.delimiterWithBackslash(lineNumber: 1234), .mysql),
+            (.delimiterInsideStatement(lineNumber: 1234), .mysql), (.batchCount("5", lineNumber: 1234), .sqlserver),
+            (.batchSeparatorLine(lineNumber: 1234), .sqlserver), (.copyFromStandardInput(lineNumber: 1234), .postgres),
+            (.psqlCommand("d", lineNumber: 1234), .postgres),
         ]
         func texts(_ language: String) throws -> [String] {
             let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
@@ -171,7 +243,7 @@ struct EditorRoutineTests {
         #expect(Set(english).count == reasons.count)
         #expect(Set(vietnamese).count == reasons.count)
         #expect(Set(english).isDisjoint(with: vietnamese))
-        #expect((english + vietnamese).allSatisfy { $0.contains("7") && !$0.contains("%") })
-        #expect(english.last?.contains(#"\d is a command"#) == true)
+        #expect((english + vietnamese).allSatisfy { $0.contains("1234:") && !$0.contains("%") })
+        #expect(english.last?.contains(#"\d is a psql command"#) == true)
     }
 }

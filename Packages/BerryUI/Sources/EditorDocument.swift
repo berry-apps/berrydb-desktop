@@ -73,6 +73,8 @@ public final class EditorDocument: Identifiable {
     public private(set) var results: [EditorResult] = []
     public var selectedResultID: EditorResult.ID?
     public private(set) var isRunning = false
+    /// How many runs sent nothing because the text could not be cut.
+    private(set) var refusals = 0
     /// Whether what runs is a plan, which is usually made on another
     /// connection than the session's own.
     private(set) var isExplaining = false
@@ -166,6 +168,24 @@ public final class EditorDocument: Identifiable {
         }
     }
 
+    /// `run(_:on:presenter:onCompleted:)` inside `transaction`, which opens
+    /// one first when it is in manual mode. A text that sends nothing opens
+    /// none: its locks and its snapshot would stay until a Commit or Rollback
+    /// for a run that did not happen.
+    func run(
+        _ mode: RunMode, on session: Session, within transaction: TransactionController,
+        presenter: (any WritePrompter)? = QueryService.writePrompter, onCompleted: (() -> Void)? = nil
+    ) async {
+        guard !isRunning else { return }
+        do {
+            let statements = try statements(for: mode, driver: session.config.driver)
+            guard !statements.isEmpty, await transaction.beginIfNeeded(session: session), !Task.isCancelled else { return }
+            runStatements(statements, on: session, autoLimit: autoLimit, presenter: presenter, onCompleted: onCompleted)
+        } catch {
+            show(error, on: session, origin: .run)
+        }
+    }
+
     /// The plan the server estimates for the statement at the cursor; its
     /// rows land in a normal result tab, and so does the reason when none is
     /// asked for. Does nothing on a session whose driver has no EXPLAIN. An
@@ -245,18 +265,27 @@ public final class EditorDocument: Identifiable {
     }
 
     /// Shows why nothing was sent, where the result would be. The result
-    /// names the start of the text, since no statement of it is known.
+    /// names the line the reason is about.
     private func show(_ refusal: any Error, on session: Session, origin: EditorResult.Origin) {
         guard !isRunning else { return }
         startRun()
+        refusals += 1
         let buffer = ResultBuffer()
         let result = EditorResult(
-            sql: String(text.prefix(200)), buffer: buffer, origin: origin, sessionID: session.id, rowLimit: nil
+            sql: refusedLine(of: refusal), buffer: buffer, origin: origin, sessionID: session.id, rowLimit: nil
         )
         results.append(result)
         selectedResultID = result.id
         buffer.consume(AsyncThrowingStream { $0.finish(throwing: refusal) })
         isRunning = false
+    }
+
+    private func refusedLine(of refusal: any Error) -> String {
+        let lines = text.components(separatedBy: "\n")
+        guard let number = (refusal as? ScriptRefusal)?.lineNumber, lines.indices.contains(number - 1) else {
+            return String(text.prefix(200))
+        }
+        return lines[number - 1].trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// A plan as the events of a result, so that a tab shows it running and

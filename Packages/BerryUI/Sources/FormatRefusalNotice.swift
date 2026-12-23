@@ -30,12 +30,12 @@ func formatRefusalText(_ refusal: SQLFormatter.Refusal, driver: DriverID?, bundl
     case .unterminated:
         String(localized: "Not formatted: a string, a quoted name or a comment is not closed.", bundle: bundle)
     case .backslash:
-        String(localized: "Not formatted: there is a backslash outside quotes.", bundle: bundle)
+        String(localized: "Not formatted: a backslash outside quotes belongs to a psql command or to COPY data, where line breaks matter. Remove it first.", bundle: bundle)
     case .meaningWouldChange where driver == nil:
         String(
             localized: "Not formatted: database engines read this text in different ways. Connect to a database first.", bundle: bundle
         )
     case .meaningWouldChange:
-        String(localized: "Not formatted: the new layout could change what this text means.", bundle: bundle)
+        String(localized: "Not formatted: the new layout could change what this text does, so it was left as it is.", bundle: bundle)
     }
 }

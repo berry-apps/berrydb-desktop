@@ -83,6 +83,13 @@ struct EditorTabView: View {
             schedulePersist()
         }
         .onChange(of: session?.config.driver) { document.formatRefusal = nil }
+        // Only the message log says that nothing ran. It is what shows with
+        // no tab chosen and no rows; choosing it would keep the rows of the
+        // next run out of sight.
+        .onChange(of: document.refusals) {
+            resultsCollapsed = false
+            selectedResultTab = nil
+        }
         .onDisappear {
             warmTask?.cancel()
             persistTask?.cancel()
@@ -803,11 +810,8 @@ struct EditorTabView: View {
             guard !isBeginningTransaction, !document.isRunning else { return }
             isBeginningTransaction = true
             beginning = Task {
-                let began = await transaction.beginIfNeeded(session: session)
+                await document.run(mode, on: session, within: transaction, onCompleted: handleCompletion)
                 isBeginningTransaction = false
-                if began, !Task.isCancelled {
-                    document.run(mode, on: session, onCompleted: handleCompletion)
-                }
             }
         } else {
             document.run(mode, on: session, onCompleted: handleCompletion)
