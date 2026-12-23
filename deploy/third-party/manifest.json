@@ -72,7 +72,13 @@
       "name": "GRDB.swift",
       "location": "https://github.com/groue/GRDB.swift",
       "ignored": {
-        "SQLiteCustom": "Sources of a custom SQLite build, which no target of the package compiles; BerryDB links the SQLite of macOS."
+        "SQLiteCustom": {
+          "reason": "Sources of a custom SQLite build, which no target of the package compiles; BerryDB links the SQLite of macOS.",
+          "packageManifest": {
+            "mentions": "SQLiteCustom",
+            "lines": []
+          }
+        }
       },
       "contains": [
         {
@@ -339,8 +345,23 @@
       "name": "Swift Crypto",
       "location": "https://github.com/apple/swift-crypto",
       "ignored": {
-        "Sources/CXKCP": "XKCP, read at swift-crypto 5.2.0. Only the Crypto target depends on it, under a condition that names Linux, Android, Windows, WASI, OpenBSD and FreeBSD, and imports it only where CryptoKit is missing. The README of swift-crypto says CryptoExtras brings it to every platform; Package.swift does not.",
-        "Sources/Crypto/vendored-sources.txt": "Read at swift-crypto 5.2.0: a list of paths in the package itself. Every listed source file present carries swift-crypto's own Apache-2.0 header."
+        "Sources/CXKCP": {
+          "reason": "XKCP, read at swift-crypto 5.2.0. Only the Crypto target depends on it, under a condition that names Linux, Android, Windows, WASI, OpenBSD and FreeBSD, and imports it only where CryptoKit is missing. The README of swift-crypto says CryptoExtras brings it to every platform; Package.swift does not.",
+          "packageManifest": {
+            "mentions": "CXKCP",
+            "lines": [
+              "name: \"CXKCP\",",
+              "name: \"CXKCPShims\",",
+              "dependencies: [\"CXKCP\"],",
+              ".target(name: \"CXKCP\", condition: .when(platforms: nonDarwinPlatforms)),",
+              ".target(name: \"CXKCPShims\", condition: .when(platforms: nonDarwinPlatforms)),",
+              ".testTarget(name: \"CXKCPTests\", dependencies: [\"CXKCP\"]),"
+            ]
+          }
+        },
+        "Sources/Crypto/vendored-sources.txt": {
+          "reason": "Read at swift-crypto 5.2.0: a list of paths in the package itself. Every listed source file present carries swift-crypto's own Apache-2.0 header."
+        }
       },
       "contains": [
         {
@@ -770,7 +791,8 @@
               "file": "NOTICE",
               "role": "notice",
               "revision": "38f0093c6484bfe14b06bf68f83d587633de542c",
-              "url": "https://raw.githubusercontent.com/valkey-io/valkey-glide/{revision}/NOTICE"
+              "url": "https://raw.githubusercontent.com/valkey-io/valkey-glide/{revision}/NOTICE",
+              "revisionReason": "valkey-swift names no commit; this is the one that last changed the NOTICE of valkey-glide."
             }
           ],
           "textsOf": "swift-nio",

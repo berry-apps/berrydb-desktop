@@ -199,6 +199,7 @@ class Tree:
             npm("dompurify", "3.4.12", "DOMPurify Maker", group="bundle"),
             npm("lodash-es", "4.18.1", "Lodash Maker", group="bundle"),
         ]
+        components[0]["copyright"].append("(c) Cure and other contributors")
         components[1]["copyright"].append("Copyright OpenJS Foundation and other contributors")
         self.write(module.COMPONENTS, {
             "bundle": {**npm("mermaid", "11.0.0", "Mermaid Maker"), "source": "https://example.invalid/m.tgz", "sha256": sha256(BUNDLE)},
@@ -374,8 +375,9 @@ class NoticesTest(unittest.TestCase):
     def refused_update(self, saying):
         self.tree.commit("alpha", "1.1.0")
         before = self.snapshot()
-        self.fails("--update", saying=saying)
+        output = self.fails("--update", saying=saying)
         self.assertEqual(self.snapshot(), before, "a refused update wrote a file")
+        return output
 
     def test_unknown_license_terms_stop_the_update(self):
         self.tree.write(".build/checkouts/alpha/LICENSE", "Copyright 2020 Alpha\n\nAll use needs a fee.\n")
@@ -401,9 +403,53 @@ class NoticesTest(unittest.TestCase):
         self.tree.write(".build/checkouts/alpha/Sources/Alpha/vendored-sources.txt", "a.swift\n")
         self.refused_update("Sources/Alpha/vendored-sources.txt is not classified")
         self.tree.edit_json(self.module.MANIFEST, lambda m: m["packages"]["alpha"].update(
-            ignored={"Sources/Alpha/vendored-sources.txt": "Its own files."}
+            ignored={"Sources/Alpha/vendored-sources.txt": {"reason": "Its own files."}}
         ))
         self.passes("--update")
+
+    def test_ignored_code_that_the_package_links_now_stops_the_update(self):
+        line = '.target(name: "CHash", condition: .when(platforms: [.linux])),'
+        self.tree.edit_json(self.module.MANIFEST, lambda m: m["packages"]["alpha"].update(
+            ignored={"Sources/CHash": {"reason": "Linked on Linux only.", "packageManifest": {"mentions": "CHash", "lines": [line]}}}
+        ))
+        # The manifest may describe code that only a later release carries.
+        self.passes("--update")
+        self.tree.write(".build/checkouts/alpha/Sources/CHash/LICENSE", "terms\n")
+        self.tree.write(".build/checkouts/alpha/Package.swift", f"let package = [\n    {line}\n]\n")
+        self.tree.commit("alpha", "1.1.0")
+        self.passes("--update")
+        self.tree.write(".build/checkouts/alpha/Package.swift", 'let package = [\n    "CHash",\n]\n')
+        self.refused_update(["Sources/CHash is ignored", "Package.swift"])
+
+    def test_license_file_with_another_suffix_is_not_passed_over(self):
+        self.tree.write(".build/checkouts/alpha/LICENSE.commercial", "All use needs a fee.\n")
+        self.tree.write(".build/checkouts/alpha/Sources/Alpha/license.swift", "let license = 1\n")
+        output = self.refused_update("the terms of LICENSE.commercial are not ones that were read before")
+        self.assertNotIn("license.swift", output)
+
+    def test_copyright_holder_without_a_year_stops_the_update(self):
+        self.tree.write(".build/checkouts/alpha/Sources/Alpha/b.swift", "// Copyright The Other Authors.\n// THE COPYRIGHT HOLDERS AND CONTRIBUTORS\n")
+        output = self.refused_update("Sources/Alpha/b.swift names 'The Other Authors'")
+        self.assertNotIn("CONTRIBUTORS", output)
+
+    def test_what_a_person_states_needs_a_reason(self):
+        original = self.tree.read(self.module.MANIFEST)
+        widget = lambda manifest: manifest["packages"]["alpha"]["contains"][0]
+        cases = [
+            (lambda m: m["packages"]["alpha"].update(ignored={"Sources/CHash": {}}), "alpha: ignores Sources/CHash without"),
+            (lambda m: widget(m).update(revision="0" * 40), "alpha, widget: states a revision without"),
+            (lambda m: widget(m)["texts"][0].update(revision="0" * 40), "alpha, widget: states a revision without"),
+            (lambda m: widget(m).update(copyright=[{"line": "Copyright 2015 Widget"}]), "alpha, widget: states 'Copyright 2015 Widget' without"),
+            (lambda m: widget(m).update(spdx="ISC"), "alpha, widget: states an SPDX expression without"),
+            (lambda m: m["mermaid"].update(excluded=[{"packages": ["rw"], "reason": " "}]), "mermaid: excludes rw without"),
+            (lambda m: m["mermaid"].update(packages={"dompurify": {"files": ["LICENSE"]}}), "mermaid: has a rule for dompurify without"),
+        ]
+        for change, saying in cases:
+            with self.subTest(saying):
+                self.tree.write(self.module.MANIFEST, original)
+                self.tree.edit_json(self.module.MANIFEST, change)
+                self.fails("--check", saying=saying)
+                self.fails("--update", saying=saying)
 
     def test_package_manifest_is_not_read_for_origins(self):
         self.tree.write(".build/checkouts/alpha/Package.swift", "// https://github.com/other/thing/blob/main/x.swift\n")
@@ -449,6 +495,16 @@ class NoticesTest(unittest.TestCase):
     def test_unlisted_copyright_in_a_banner_fails_check(self):
         self.rebundle(BUNDLE + "/*! Copyright (c) 2019 Hidden Author */\n")
         self.fails("--check", saying="Copyright (c) 2019 Hidden Author")
+
+    def test_unlisted_copyright_on_a_line_with_the_license_fails_check(self):
+        self.rebundle(BUNDLE + "/*! hidden v1.2.0 | (c) 2019 Hidden Author | MIT License */\n")
+        output = self.fails("--check", saying="(c) 2019 Hidden Author")
+        self.assertNotIn("Cure", output)
+
+    def test_mermaid_license_in_the_manifest_has_to_be_the_collected_one(self):
+        self.tree.edit_json(self.module.MANIFEST, lambda m: m["native"]["mermaid"].update(copyright=["Copyright 1999 Mermaid Maker"]))
+        self.passes("--write")
+        self.fails("--check", saying=["Mermaid", "Copyright 1999 Mermaid Maker", "Copyright 2015 Mermaid Maker"])
 
     def test_trailer_banner_block_is_parsed(self):
         block = "/*! Bundled license information:\n\n@scope/hidden/dist/index.js:\n  (*! no version here *)\n\nlodash-es/lodash.js:\n  (*! again *)\n*/\n"
@@ -572,6 +628,16 @@ class NoticesTest(unittest.TestCase):
         widget = (folder / listed["alpha/widget"]["texts"][0]["path"]).read_text(encoding="utf-8")
         self.assertEqual(widget, ISC.format(who="Widget Maker"))
         self.assertEqual((folder / self.module.NOTICES).read_text(encoding="utf-8"), self.tree.read(self.module.NOTICES))
+
+    def test_text_shared_with_contained_code_is_named_after_its_package(self):
+        self.tree.edit_json(self.module.MANIFEST, lambda m: m["packages"]["alpha"]["contains"].append({
+            "id": "part", "name": "part", "url": "https://github.com/example/Sparkle", "paths": ["Sources/Alpha/a.swift"], "textsOf": "sparkle",
+        }))
+        self.passes("--update")
+        folder, listed = self.bundle("developer-id")
+        for identity in ("alpha/part", "sparkle"):
+            self.assertEqual([text["path"] for text in listed[identity]["texts"]], ["licenses/sparkle-LICENSE.txt"])
+        self.assertTrue((folder / "licenses/sparkle-LICENSE.txt").is_file())
 
     def test_freetds_notice_only_when_embedded(self):
         folder, listed = self.bundle("appstore")

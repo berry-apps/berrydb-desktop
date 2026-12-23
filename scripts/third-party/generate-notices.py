@@ -50,6 +50,8 @@ it. The message names the file to read and the manifest entry to change:
   - a license file or a vendored BoringSSL nobody has classified;
   - a copyright holder, or a link into another project's sources, that a
     package's sources did not have when they were last read;
+  - ignored code whose lines in the package's Package.swift changed, so that
+    the app may link it now;
   - code listed as contained in a package that is no longer found there;
   - a native library whose pin moved past the release that was read;
   - an npm package in Mermaid's lockfile that is neither in the bundle nor
@@ -97,6 +99,7 @@ HOSTS = ("registry.npmjs.org", "raw.githubusercontent.com", "boringssl.googlesou
 LICENSE_LIKE = re.compile(
     r"^(licen[cs]e|notice|copying|third-?party-?notices?)[\w-]*(\.(txt|md|markdown|rst|terms|html))?$", re.IGNORECASE
 )
+LICENSE_WORD = re.compile(r"^(licen[cs]e|notice|copying|copyright)\b", re.IGNORECASE)
 # Folders of a package that no app target compiles.
 NOT_COMPILED = {
     ".git", ".github", "Tests", "IntegrationTests", "Benchmarks", "benchmarks", "Examples", "Samples",
@@ -174,6 +177,12 @@ def terms_digest(text):
             continue
         kept.append(line)
     return digest(re.sub(r"\s+", " ", " ".join(kept)).strip().lower())
+
+
+def license_file(name):
+    """Whether a file of a Swift package holds terms or notices, whatever its
+    suffix, as in LICENSE.BSD. A source file does not."""
+    return LICENSE_LIKE.match(name) or (LICENSE_WORD.match(name) and not name.endswith(SOURCE_SUFFIXES))
 
 
 def excerpt(text, bounds, where):
@@ -318,7 +327,10 @@ def origins(root, skip):
         text = (pathlib.Path(root) / relative).read_text(encoding="utf-8", errors="replace")
         for match in re.finditer(r"copyright\b[^\n]*", text, re.IGNORECASE):
             line = match.group(0)
-            if not re.search(r"\(c\)|©|\b" + YEAR + r"\b", line, re.IGNORECASE):
+            dated = re.search(r"\(c\)|©|\b" + YEAR + r"\b", line, re.IGNORECASE)
+            # Newer headers name the authors without a year.
+            named = re.search(r"\b(?:[Aa]uthors|[Cc]ontributors)\b", line) and not ABOUT_COPYRIGHT.search(line)
+            if not dated and not named:
                 continue
             holder = re.sub(r"\s+", " ", HOLDER_YEARS.sub("", line)).strip(" ,-–.*/")
             holder = re.sub(r"^YEARS ", "", holder)
@@ -379,8 +391,6 @@ class Package:
         manifest lists. `stated` is the manifest entry, which may give one
         itself, with the reason."""
         if stated.get("spdx"):
-            if not stated.get("spdxReason"):
-                self.problem(f"{what}: the manifest gives an SPDX expression without spdxReason")
             return stated["spdx"]
         known = []
         for text in used:
@@ -448,6 +458,22 @@ class Package:
             if (self.checkout / path).is_file() and one_line(self.file_text(path)) in root:
                 paths.add(path)
         return paths
+
+    def still_ignored(self):
+        """An ignored folder is code the app does not link, as Package.swift
+        says. `packageManifest` holds every line there that mentions it, so
+        that a release which links it stops the update."""
+        lines = [line.strip() for line in self.file_text("Package.swift").split("\n")] if (self.checkout / "Package.swift").is_file() else []
+        for path, stated in self.entry.get("ignored", {}).items():
+            expected = stated.get("packageManifest")
+            if expected is None or not (self.checkout / path).exists():
+                continue
+            if [line for line in lines if expected["mentions"] in line] != expected["lines"]:
+                self.problem(
+                    f"{path} is ignored in {MANIFEST}, but the lines of Package.swift that mention {expected['mentions']} "
+                    f"changed. Read whether an app for macOS links it now: then list it under `contains`, or else "
+                    f"correct `packageManifest`"
+                )
 
     def role(self, name):
         return "notice" if re.match(r"notice|third", name.rsplit("/", 1)[-1], re.IGNORECASE) else "license"
@@ -521,16 +547,17 @@ class Package:
         claimed = {text.get("file") for part in parts for text in part.get("texts", []) if "url" not in text}
         claimed |= {part[field]["file"] for part in parts for field in ("version", "revision") if isinstance(part.get(field), dict)}
         used, nested = [], []
+        self.still_ignored()
         for relative in compiled_files(self.checkout, self.ignored):
             if "/" in relative:
                 nested.append(relative)
-            elif LICENSE_LIKE.match(relative) and normalise(self.file_text(relative)):
+            elif license_file(relative) and normalise(self.file_text(relative)):
                 used.append({"file": relative, "role": self.role(relative), "sha256": self.keep(self.file_text(relative))})
         claimed |= self.covered(used)
         for relative in nested:
             name = relative.rsplit("/", 1)[-1]
             if relative not in claimed and (
-                LICENSE_LIKE.match(name) or name in ("hash.txt", "vendored-sources.txt")
+                license_file(name) or name in ("hash.txt", "vendored-sources.txt")
             ):
                 self.problem(
                     f"{relative} is not classified. Read it, then list the code it belongs to under `contains` in "
@@ -565,6 +592,37 @@ class Package:
 
 def in_variant(entry, variant):
     return variant is None or variant in entry.get("variants", VARIANTS)
+
+
+def reason_problems(manifest):
+    """What the manifest states and no file confirms needs its reason."""
+    problems = []
+
+    def need(entry, field, message):
+        if not str(entry.get(field) or "").strip():
+            problems.append(f"{message} without `{field}` in {MANIFEST}")
+
+    for identity, package in manifest["packages"].items():
+        for path, stated in package.get("ignored", {}).items():
+            need(stated, "reason", f"{identity}: ignores {path}")
+        for part in [package] + package.get("contains", []):
+            where = identity if part is package else f"{identity}, {part['name']}"
+            if part.get("spdx"):
+                need(part, "spdxReason", f"{where}: states an SPDX expression")
+            for source in [part] + part.get("texts", []):
+                if isinstance(source.get("revision"), str):
+                    need(source, "revisionReason", f"{where}: states a revision")
+            for line in part.get("copyright", []):
+                if isinstance(line, dict) and "line" in line and "pattern" not in line:
+                    need(line, "reason", f"{where}: states '{line['line']}'")
+    mermaid = manifest.get("mermaid", {})
+    for name, rule in mermaid.get("packages", {}).items():
+        need(rule, "reason", f"mermaid: has a rule for {name}")
+    for rule in mermaid.get("excluded", []):
+        need(rule, "reason", f"mermaid: excludes {', '.join(rule['packages'])}")
+    for rule in mermaid.get("inlined", []):
+        need(rule, "source", f"mermaid: lists packages inside {rule['inside']}")
+    return problems
 
 
 def pin_problems(manifest, collected, resolved, variant):
@@ -951,9 +1009,10 @@ def banner_problems(script, components, credits, texts):
                 problems.append(f"{MERMAID_SCRIPT} has the license comment of {name} {version}, which {COMPONENTS} does not list")
         for raw in banner.split("\n"):
             line = re.sub(r"^[\s*/!(]+|\s*\*+[/)]?$", "", raw).strip()
-            statement = re.search(r"(copyright\b|\(c\)\s|©).*", line, re.IGNORECASE)
-            if statement and "|" not in line and one_line(line).lower() not in known:
-                problems.append(f"{MERMAID_SCRIPT} carries '{line}', which neither the notices nor mermaid.credits in {MANIFEST} name")
+            # One line may hold the name, the copyright and the license.
+            for part in map(str.strip, line.split("|")):
+                if re.search(r"copyright\b|\(c\)\s|©", part, re.IGNORECASE) and one_line(part).lower() not in known:
+                    problems.append(f"{MERMAID_SCRIPT} carries '{part}', which neither the notices nor mermaid.credits in {MANIFEST} name")
     return problems
 
 
@@ -968,6 +1027,12 @@ def mermaid_problems(manifest, components, texts):
         problems.append(
             f"Mermaid: {COMPONENTS} describes {bundle['version']} (sha256 {bundle['sha256'][:12]}), but {MERMAID_SCRIPT} "
             f"is {record.get('version')} (sha256 {actual[:12]}). Run scripts/third-party/generate-notices.py --update-mermaid"
+        )
+    stated = manifest["native"]["mermaid"]
+    if (stated["spdx"], stated["copyright"]) != (bundle["spdx"], bundle["copyright"]):
+        problems.append(
+            f"Mermaid: native.mermaid in {MANIFEST} states {stated['spdx']}, {'; '.join(stated['copyright'])}, but the "
+            f"license of {bundle['version']} is {bundle['spdx']}, {'; '.join(bundle['copyright'])}"
         )
     everything = [bundle] + components["components"]
     for component in everything:
@@ -1311,6 +1376,11 @@ class Model:
         def shared(owner, texts):
             return [{"role": text["role"], "path": path_of(owner, text), "sha256": digest(self.texts[text["sha256"]] + "\n")} for text in texts]
 
+        # First, so that a text of a package has the package's name and not that
+        # of code in another package under the same text.
+        for identity, entry, record in self.packages():
+            if in_variant(entry, variant):
+                shared(identity, record["texts"])
         for identity, entry in self.manifest["native"].items():
             if entry.get("embeddedAs") and entry["embeddedAs"] not in embedded:
                 continue
@@ -1469,6 +1539,10 @@ def main(argv):
             else:
                 check_bundle(model, args.check_bundle, args.variant, embedded)
             return 0
+
+        problems = reason_problems(manifest)
+        if problems:
+            raise NoticeError(problems)
 
         if args.write:
             write_all(load_model(manifest, collected, components).outputs())
