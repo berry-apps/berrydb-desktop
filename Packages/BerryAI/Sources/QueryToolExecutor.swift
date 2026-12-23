@@ -913,7 +913,8 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
 
         let remainingForApproval = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) } ?? 110
-        let approved = if request.runsStatement {
+        let promisedRun = request.measured != nil
+        let approved = if promisedRun {
             await gate.approve(sql: sql, danger: danger, autoApprovable: false, timeoutSeconds: remainingForApproval)
         } else {
             await gate.approvePlanOnly(sql: sql, danger: danger, timeoutSeconds: remainingForApproval)
@@ -923,7 +924,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         // The user can open a transaction while the card waits. Only a card
         // that said the statement runs is asked again, so one that promised
         // a plan alone never leads to a run.
-        if request.runsStatement, let current = ExplainRequest(statement: sql, analyze: analyze, on: session) {
+        if promisedRun, let current = ExplainRequest(statement: sql, analyze: analyze, on: session) {
             request = current
         }
 
@@ -933,8 +934,19 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
 
         do {
-            var result = try await drainExplain(
-                request.sql, session: session, lease: lease, timeoutOverrideSeconds: remainingForQuery
+            var readOnly: ReadOnlyLease?
+            if request.measured != nil {
+                let route = try await route(for: session, within: remainingForQuery, deadline: maxDuration ?? 110)
+                switch route {
+                case .readOnly(let found): readOnly = found
+                case .unavailable(.sessionState): request = request.estimated(because: .sessionState)
+                case .unavailable(.connectionFailed), .notSupported:
+                    request = request.estimated(because: .noReadOnlyConnection)
+                }
+            }
+            let remaining = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
+            var result = try await drainPlan(
+                request, on: readOnly, session: session, lease: lease, timeoutOverrideSeconds: remaining
             )
             if let refusal = request.analyzeRefusal { result["analyze_refused"] = refusal.message }
             return .ok(Self.json(result))
@@ -1097,8 +1109,29 @@ public final class QueryToolExecutor: AIToolExecutor {
         )
     }
 
+    /// The measured plan over `readOnly`, which is handed back as
+    /// `drainReadOnly` does, or the estimated one without it.
+    private func drainPlan(
+        _ request: ExplainRequest, on readOnly: ReadOnlyLease?, session: Session, lease: AIExecutionLease,
+        timeoutOverrideSeconds: TimeInterval?
+    ) async throws -> [String: Any] {
+        do {
+            let plan = try await drainExplain(
+                readOnly == nil ? request.estimate : request.measured ?? request.estimate, readOnly: readOnly,
+                session: session, lease: lease, timeoutOverrideSeconds: timeoutOverrideSeconds
+            )
+            if let readOnly { Task { await readOnly.finish(failed: false) } }
+            return plan
+        } catch {
+            let failed = !Self.isCancellation(error)
+            if let readOnly { Task { await readOnly.finish(failed: failed) } }
+            throw error
+        }
+    }
+
     private func drainExplain(
-        _ explainSQL: String,
+        _ steps: PlanSteps,
+        readOnly: ReadOnlyLease?,
         session: Session,
         lease: AIExecutionLease,
         timeoutOverrideSeconds: TimeInterval? = nil
@@ -1114,46 +1147,34 @@ public final class QueryToolExecutor: AIToolExecutor {
         let timeoutLabel = effectiveTimeout < 1 && effectiveTimeout > 0 ? String(format: "%.1f", effectiveTimeout) : "\(Int(ceil(effectiveTimeout)))"
         let box = try await UnstoppableTimeoutRace.run(
             timeoutSeconds: effectiveTimeout,
-            timeoutError: Self.timedOut(after: timeoutLabel, behind: session.gate.running.flatMap { $0 == .explain ? nil : $0 })
+            timeoutError: Self.timedOut(
+                after: timeoutLabel,
+                behind: readOnly == nil ? session.gate.running.flatMap { $0 == .explain ? nil : $0 } : nil
+            )
         ) {
             guard lease.isValid else { throw CancellationError() }
-            var columnMetas: [ColumnMeta] = []
-            var rawRows: [[BerryValue]] = []
+            var runner: QueryService.StatementRunner?
+            if let connection = readOnly?.connection {
+                let bound = Duration.seconds(effectiveTimeout)
+                runner = { connection.executeReadOnly($0, timeout: bound) }
+            }
             // The gate is asked about the text that is sent, and has nothing
             // to ask about a read. The card answers for no more than that, so
-            // anything else is declined.
-            let authorization = try await Self.authorizeAfterCard(explainSQL, on: session, card: .noCard)
-            // Behind a savepoint when the user has a transaction open, so a
-            // statement that cannot be planned does not cost a PostgreSQL
-            // user the work before it.
-            let (events, run) = TransactionScope.stream(explainSQL, on: session, authorization: authorization)
-            do {
-                for try await event in events {
-                    try Task.checkCancellation()
-                    guard lease.isValid else { throw CancellationError() }
-                    switch event {
-                    case let .columns(metas): columnMetas = metas
-                    case let .rows(batch): rawRows.append(contentsOf: batch)
-                    case .complete: break
-                    }
-                }
-                try Task.checkCancellation()
-            } catch {
-                // The next statement must not come before the savepoint is
-                // undone.
-                run.cancel()
-                await run.value
-                throw error
-            }
-            await run.value
+            // anything else is declined. A request that switches the session
+            // sends the statement itself, which the server then does not run.
+            let authorization = steps.switchesSession
+                ? nil : try await Self.authorizeAfterCard(steps.plan, on: session, card: .noCard)
+            defer { authorization?.finish() }
+            let plan = try await QueryService.capturePlan(steps, on: session, via: runner, authorization: authorization)
             guard lease.isValid else { throw CancellationError() }
-            if let plan = ExplainTreeParser.parse(columns: columnMetas, rows: rawRows) {
-                return ResultBox(["plan": Self.planJSON(plan)])
+            if steps.format != .sqlServerShowplanXML,
+               let tree = ExplainTreeParser.parse(columns: plan.columns, rows: plan.rows) {
+                return ResultBox(["plan": Self.planJSON(tree)])
             }
             // Unrecognized EXPLAIN shape → raw grid, same shape as run_sql.
             return ResultBox([
-                "columns": columnMetas.map(\.name),
-                "rows": rawRows.map { $0.map(Self.jsonValue) },
+                "columns": plan.columns.map(\.name),
+                "rows": plan.rows.map { $0.map(Self.jsonValue) },
             ])
         }
         return box.payload
@@ -1643,17 +1664,15 @@ public final class QueryToolExecutor: AIToolExecutor {
             Task { await readOnly.finish(failed: false) }
             return payload
         } catch {
-            let cancelled: Bool
-            if error is CancellationError {
-                cancelled = true
-            } else if case DriverError.cancelled? = error as? DriverError {
-                cancelled = true
-            } else {
-                cancelled = false
-            }
-            Task { await readOnly.finish(failed: !cancelled) }
+            let failed = !Self.isCancellation(error)
+            Task { await readOnly.finish(failed: failed) }
             throw error
         }
+    }
+
+    private static func isCancellation(_ error: any Error) -> Bool {
+        if case DriverError.cancelled? = error as? DriverError { return true }
+        return error is CancellationError
     }
 
     private struct DeadlineExceeded: LocalizedError {

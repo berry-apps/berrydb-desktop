@@ -7,9 +7,7 @@ import Testing
 
 @testable import BerryUI
 
-/// The editor's Explain builds its statement from the dialect's EXPLAIN
-/// prefix, which on a driver without EXPLAIN is not a plan request the
-/// server understands. The case also runs with the capability on, so an
+/// The editor's Explain asks for nothing on a driver without EXPLAIN. The case also runs with the capability on, so an
 /// empty recording means the guard stopped the statement and not that the
 /// path never reached the connection.
 @MainActor

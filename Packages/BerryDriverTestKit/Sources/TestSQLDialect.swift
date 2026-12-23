@@ -7,7 +7,7 @@ import BerryDriverKit
 /// Escaping belongs to each real dialect. `limitClause` renders `LIMIT n`.
 /// `stringLiteral` and `plainQuotedString` write the standard `'…'` with
 /// `'` doubled, and `likePattern` escapes with an `ESCAPE` clause, as SQLite
-/// does. `transactions`, `createUserSQL`, `dropUserSQL`, `grantSQL` and
+/// does. A plan is asked for with `EXPLAIN`. `transactions`, `createUserSQL`, `dropUserSQL`, `grantSQL` and
 /// `grantOptions` can be set through `init`, `transactions` being SQLite's
 /// plain statements otherwise; every other requirement keeps the protocol's
 /// default, so a requirement added to `SQLDialect` is added here once instead
@@ -43,6 +43,14 @@ public struct TestSQLDialect: SQLDialect {
     }
 
     public func grantOptions() -> [GrantOption] { options }
+
+    public var planSupport: PlanSupport { PlanSupport(estimated: true, actualForReads: false) }
+
+    /// `EXPLAIN` before the statement.
+    public func planSteps(for request: PlanRequest) throws -> PlanSteps {
+        guard request.kind == .estimated else { throw PlanRequestRefused.unsupported(request.kind) }
+        return PlanSteps(plan: "EXPLAIN \(request.statement)", format: .postgresText)
+    }
 
     public func quoteIdentifier(_ identifier: String) -> String { "\"\(identifier)\"" }
 

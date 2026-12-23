@@ -27,7 +27,7 @@ private final class SQLServerSessionBox: @unchecked Sendable {
     }
 }
 
-public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdentifying, DatabaseSwitching {
+public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdentifying, DatabaseSwitching, PlanCapturing {
     public nonisolated let id = UUID()
     nonisolated let handle: SQLServerHandle
     private nonisolated let sessionBox = SQLServerSessionBox()
@@ -47,8 +47,9 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// is freed exactly once.
     private var isHandleReleased = false
 
-    /// Set when the results of a command could not be read to the end. The
-    /// DBPROCESS then still expects them, so no further command is sent on it.
+    /// Set when no further command may be sent: the results of one could not
+    /// be read to the end, and the DBPROCESS still expects them, or the
+    /// session may still answer statements with plans instead of running them.
     private var isBroken = false
 
     /// Rows per batch: the low end of the 500–1000 rows per batch that
@@ -174,15 +175,9 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
                 return
             }
 
-            let columnCount = Int(dbnumcols(dbproc))
+            let metas = Self.columns(dbproc)
+            let columnCount = metas.count
             if columnCount > 0 {
-                var metas: [ColumnMeta] = []
-                metas.reserveCapacity(columnCount)
-                for i in 1...columnCount {
-                    let name = dbcolname(dbproc, Int32(i)).map { String(cString: $0) } ?? "col\(i)"
-                    let typeCode = dbcoltype(dbproc, Int32(i))
-                    metas.append(ColumnMeta(name: name, declaredType: Self.typeName(typeCode)))
-                }
                 continuation.yield(.columns(metas))
 
                 var batch: [[BerryValue]] = []
@@ -242,6 +237,17 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
             database: databaseRead(on: dbproc, startedIn: startedIn)
         )))
         continuation.finish()
+    }
+
+    /// The columns of the current result set, none for a statement that
+    /// returns no rows.
+    private static func columns(_ dbproc: OpaquePointer) -> [ColumnMeta] {
+        let count = Int(dbnumcols(dbproc))
+        guard count > 0 else { return [] }
+        return (1...count).map { index in
+            let name = dbcolname(dbproc, Int32(index)).map { String(cString: $0) } ?? "col\(index)"
+            return ColumnMeta(name: name, declaredType: typeName(dbcoltype(dbproc, Int32(index))))
+        }
     }
 
     // MARK: - Value mapping
@@ -630,6 +636,95 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         return count > 0 ? .open : .none
     }
 
+    // MARK: - PlanCapturing
+
+    /// The turn is held from the first batch to the last, and nothing in
+    /// between suspends, so a cancelled caller finds the session switched back
+    /// or the connection broken.
+    ///
+    /// A session sends at most `@@TEXTSIZE` bytes of a long value, 4096 on
+    /// SQL Server 2022 with this driver's login, and cuts a longer plan off
+    /// without an error, so the size is raised for the plan.
+    public func capturePlan(_ steps: PlanSteps, in database: String?) async throws -> RawPlan {
+        await turn.take()
+        defer { turn.give() }
+        guard !isClosed, !isBroken else { throw DriverError.notConnected }
+        guard !Task.isCancelled else { throw DriverError.cancelled }
+        let dbproc = handle.dbproc
+        _ = SQLServerErrorBox.shared.takeDatabasePermissionDenied(dbproc: dbproc)
+        let clock = ContinuousClock()
+        let began = clock.now
+        var leavesResults = false
+        do {
+            try Self.requireDatabase(database, dbproc)
+            let textSize = try Self.queryScalarInt(dbproc, "SELECT @@TEXTSIZE")
+            try Self.switchOption(dbproc, "SET TEXTSIZE \(Int32.max)")
+            defer {
+                // Not restored, the session only sends longer values.
+                do {
+                    try Self.switchOption(dbproc, "SET TEXTSIZE \(textSize)")
+                } catch {
+                    if error is UnreadResults { isBroken = true }
+                }
+            }
+            var plan = try Self.run(steps, on: dbproc, leavesResults: &leavesResults)
+            plan.duration = clock.now - began
+            return plan
+        } catch {
+            if leavesResults || error is PlanCleanupFailed { isBroken = true }
+            let isDenied = SQLServerErrorBox.shared.takeDatabasePermissionDenied(dbproc: dbproc)
+            if isDenied, !(error is PlanCleanupFailed) { throw PlanPermissionMissing() }
+            throw reported(error)
+        }
+    }
+
+    /// `leavesResults` is set when one of the batches could not be read to
+    /// its end, whatever is thrown in the end.
+    private static func run(
+        _ steps: PlanSteps, on dbproc: OpaquePointer, leavesResults: inout Bool
+    ) throws -> RawPlan {
+        func noting<Value>(_ batch: () throws -> Value) throws -> Value {
+            do {
+                return try batch()
+            } catch let unread as UnreadResults {
+                leavesResults = true
+                throw unread.reported
+            }
+        }
+        return try steps.run(
+            command: { batch in try noting { try switchOption(dbproc, batch) } },
+            query: { statement in try noting { try readPlan(dbproc, statement, format: steps.format) } }
+        )
+    }
+
+    /// Runs a `SET` that must not be taken for done when it was not. A
+    /// message above severity 0 counts as a failure as well, since a `SET`
+    /// that worked sends none.
+    private static func switchOption(_ dbproc: OpaquePointer, _ sql: String) throws {
+        SQLServerErrorBox.shared.clear(dbproc: dbproc)
+        dbcmd(dbproc, sql)
+        guard dbsqlexec(dbproc) == SUCCEED else { throw failure(dbproc) }
+        let complaint = SQLServerErrorBox.shared.take(dbproc: dbproc)
+        guard drainResults(dbproc) else { throw UnreadResults(reported: .notConnected) }
+        if let complaint { throw DriverError.queryFailed(message: complaint, code: nil) }
+    }
+
+    /// The plan of `statement`, one cell of XML. Anything else is an error:
+    /// rows of data would mean that the server ran the statement.
+    private static func readPlan(
+        _ dbproc: OpaquePointer, _ statement: String, format: PlanFormat
+    ) throws -> RawPlan {
+        let (columns, rows) = try readResult(dbproc, statement)
+        guard rows.count == 1, rows[0].count == 1, case .text(let xml) = rows[0][0], isWholePlan(xml) else {
+            throw DriverError.queryFailed(message: "The server sent no complete plan", code: nil)
+        }
+        return RawPlan(format: format, columns: columns, rows: rows)
+    }
+
+    static func isWholePlan(_ xml: String) -> Bool {
+        xml.hasPrefix("<ShowPlanXML") && xml.hasSuffix("</ShowPlanXML>")
+    }
+
     // MARK: - Internal query for introspection (synchronous, small results)
 
     /// With `database` given, only while that is the current database.
@@ -641,6 +736,13 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     }
 
     private static func queryAll(_ dbproc: OpaquePointer, _ sql: String) throws -> [[BerryValue]] {
+        try readResult(dbproc, sql).rows
+    }
+
+    /// The first result set of `sql`. The others are read past.
+    private static func readResult(
+        _ dbproc: OpaquePointer, _ sql: String
+    ) throws -> (columns: [ColumnMeta], rows: [[BerryValue]]) {
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
         dbcmd(dbproc, sql)
         guard dbsqlexec(dbproc) == SUCCEED else { throw failure(dbproc) }
@@ -650,17 +752,12 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         default: throw failure(dbproc)
         }
 
-        let columnCount = Int(dbnumcols(dbproc))
+        let columns = Self.columns(dbproc)
         var rows: [[BerryValue]] = []
         rowLoop: while true {
             switch dbnextrow(dbproc) {
             case Int32(REG_ROW):
-                var row: [BerryValue] = []
-                row.reserveCapacity(columnCount)
-                for i in 1...columnCount {
-                    row.append(berryValue(dbproc, column: Int32(i)))
-                }
-                rows.append(row)
+                rows.append((1...columns.count).map { berryValue(dbproc, column: Int32($0)) })
             case Int32(NO_MORE_ROWS):
                 break rowLoop
             case Int32(FAIL):
@@ -672,7 +769,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         // DB-Library requires the current command's results to be fully
         // consumed before issuing another.
         guard drainResults(dbproc) else { throw UnreadResults(reported: .notConnected) }
-        return rows
+        return (columns, rows)
     }
 
     /// Reports only a failure of the batch's first statement. Failures later

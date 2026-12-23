@@ -40,6 +40,17 @@ public struct MySQLDialect: SQLDialect {
 
     public var transactions: TransactionDialect { .mysql }
 
+    public var planSupport: PlanSupport { PlanSupport(estimated: true, actualForReads: true) }
+
+    /// MariaDB shares this dialect and has no `EXPLAIN ANALYZE`; it answers
+    /// with an error of its own, which is what the user is shown.
+    public func planSteps(for request: PlanRequest) -> PlanSteps {
+        switch request.kind {
+        case .estimated: PlanSteps(plan: "EXPLAIN \(request.statement)", format: .mysqlTable)
+        case .actual: PlanSteps(plan: "EXPLAIN ANALYZE \(request.statement)", format: .mysqlTree, kind: .actual)
+        }
+    }
+
     /// Doubles each backtick, including one followed by a combining mark,
     /// which `Character` comparison sees as a different character (see
     /// `SQLQuoting`). Every MySQL table, column and account name goes

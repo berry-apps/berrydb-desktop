@@ -112,8 +112,8 @@ public struct PartiQLDialect: SQLDialect {
     // SELECT, INSERT, UPDATE and DELETE; a table is deleted with the
     // DeleteTable operation
     // (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.statements.html).
-    // explainPrefix/processListSQL/killSessionSQL: inherited defaults (nil for
-    // the latter two) already match capabilities.explain/.processList == false
+    // planSupport/processListSQL/killSessionSQL: inherited defaults (none and
+    // nil) already match capabilities.explain/.processList == false
  // unreachable from the UI, no override needed.
 }
 

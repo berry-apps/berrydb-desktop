@@ -1,4 +1,5 @@
 import BerryCore
+import BerryDriverKit
 import Foundation
 
 /// Why the workload's plan probes were not sent to the database.
@@ -13,6 +14,9 @@ public enum ProbeSkipReason: String, Codable, Sendable, CaseIterable {
     case production
     /// The driver has no EXPLAIN this app can send.
     case planUnsupported
+    /// The engine gives plans in a form the Query Analyzer does not read yet:
+    /// SQL Server's XML. Probes would only cost the server work.
+    case engineDeferred
     /// The session's connection holds an open transaction or other state.
     /// A probe runs on that connection, so it would run inside the user's
     /// transaction. On PostgreSQL an error inside a transaction block puts
@@ -28,7 +32,7 @@ public enum ProbeSkipReason: String, Codable, Sendable, CaseIterable {
     public var isTransient: Bool {
         switch self {
         case .sessionHoldsHiddenState: true
-        case .noProfile, .production, .planUnsupported: false
+        case .noProfile, .production, .planUnsupported, .engineDeferred: false
         }
     }
 }
@@ -41,6 +45,7 @@ public enum ProbeDecision: Sendable, Equatable {
 /// What the policy needs to know about a session, read at the moment a probe
 /// is about to be sent.
 public struct ProbeInput: Sendable, Equatable {
+    public var driver: DriverID
     public var profileID: UUID?
     public var isProduction: Bool
     public var explainSupported: Bool
@@ -49,12 +54,14 @@ public struct ProbeInput: Sendable, Equatable {
     public var manualTransactionActive: Bool
 
     public init(
+        driver: DriverID,
         profileID: UUID?,
         isProduction: Bool,
         explainSupported: Bool,
         sessionState: SessionStateTracker.State,
         manualTransactionActive: Bool
     ) {
+        self.driver = driver
         self.profileID = profileID
         self.isProduction = isProduction
         self.explainSupported = explainSupported
@@ -80,10 +87,14 @@ public struct ProbeInput: Sendable, Equatable {
 /// a batch that fails after opening a transaction can leave it open without
 /// the tracker seeing it, and a probe would then run inside that transaction.
 public enum PlanProbePolicy {
+    /// Whether `QueryPlanParser` finds anything in the plans of `driver`.
+    static func canRead(plansOf driver: DriverID) -> Bool { driver != .sqlserver }
+
     public static func decide(_ input: ProbeInput) -> ProbeDecision {
         if input.profileID == nil { return .skip(.noProfile) }
         if input.isProduction { return .skip(.production) }
         if !input.explainSupported { return .skip(.planUnsupported) }
+        if !canRead(plansOf: input.driver) { return .skip(.engineDeferred) }
         if input.manualTransactionActive || input.sessionState.isHiddenFromOtherConnections {
             return .skip(.sessionHoldsHiddenState)
         }

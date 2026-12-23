@@ -19,3 +19,16 @@
 "The SSH server %@:%@ accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, so an RSA key signs in to it only after you allow them for this server." = "The SSH server %1$@:%2$@ accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, so an RSA key signs in to it only after you allow them for this server.";
 "Changes are still being applied on this connection. Commit or roll back once that is done." = "Changes are still being applied on this connection. Commit or roll back once that is done.";
 "This was not run. An error undid the open transaction while it was waiting for its turn." = "This was not run. An error undid the open transaction while it was waiting for its turn.";
+
+"This database gives no query plans." = "This database gives no query plans.";
+"This database gives no plan that runs the statement." = "This database gives no plan that runs the statement.";
+"Only one statement can be explained at a time. Select one statement, then explain it." = "Only one statement can be explained at a time. Select one statement, then explain it.";
+"This statement has no query plan. Explain a SELECT, INSERT, UPDATE or DELETE." = "This statement has no query plan. Explain a SELECT, INSERT, UPDATE or DELETE.";
+"Not explained. This plan runs the statement, which is allowed only on a read-only connection." = "Not explained. This plan runs the statement, which is allowed only on a read-only connection.";
+"The server did not switch to showing plans, so the statement was not sent: %@" = "The server did not switch to showing plans, so the statement was not sent: %@";
+"This connection can no longer be used, because it may still show plans instead of running statements. Connect again. %@" = "This connection can no longer be used, because it may still show plans instead of running statements. Connect again. %@";
+"A plan needs the SHOWPLAN permission on this database. The statement was not run." = "A plan needs the SHOWPLAN permission on this database. The statement was not run.";
+"Commit or roll back first, then explain." = "Commit or roll back first, then explain.";
+"Run SET IMPLICIT_TRANSACTIONS OFF first, then explain." = "Run SET IMPLICIT_TRANSACTIONS OFF first, then explain.";
+"Not explained. This connection holds a temporary table, a cursor or a session setting that could be lost. Connect again, then explain." = "Not explained. This connection holds a temporary table, a cursor or a session setting that could be lost. Connect again, then explain.";
+"Not explained. The statement calls another server, which may act on it while the plan is made." = "Not explained. The statement calls another server, which may act on it while the plan is made.";

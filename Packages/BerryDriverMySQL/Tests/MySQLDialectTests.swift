@@ -19,6 +19,14 @@ struct MySQLDialectTests {
         #expect(sql == "TRUNCATE TABLE `shop`.`orders`;")
     }
 
+    @Test func plansAreAskedForWithExplain() throws {
+        #expect(dialect.planSupport == PlanSupport(estimated: true, actualForReads: true))
+        #expect(try dialect.planSteps(for: PlanRequest(statement: "SELECT 1", kind: .estimated))
+            == PlanSteps(plan: "EXPLAIN SELECT 1", format: .mysqlTable))
+        #expect(try dialect.planSteps(for: PlanRequest(statement: "SELECT 1", kind: .actual))
+            == PlanSteps(plan: "EXPLAIN ANALYZE SELECT 1", format: .mysqlTree, kind: .actual))
+    }
+
     @Test func spellsTransactionStatements() {
         let transactions = dialect.transactions
         #expect(transactions.support == .sql)

@@ -19,3 +19,16 @@
 "The SSH server %@:%@ accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, so an RSA key signs in to it only after you allow them for this server." = "Server SSH %1$@:%2$@ chỉ chấp nhận chữ ký RSA SHA-1 (ssh-rsa), vốn đã lỗi thời. Khóa RSA chỉ đăng nhập được vào server này sau khi bạn cho phép với riêng server này.";
 "Changes are still being applied on this connection. Commit or roll back once that is done." = "Vẫn còn thay đổi đang được áp dụng trên kết nối này. Hãy commit hoặc rollback khi việc đó xong.";
 "This was not run. An error undid the open transaction while it was waiting for its turn." = "Chưa chạy. Một lỗi đã hoàn tác transaction đang mở trong lúc lệnh này chờ tới lượt.";
+
+"This database gives no query plans." = "Database này không có kế hoạch truy vấn.";
+"This database gives no plan that runs the statement." = "Database này không có loại kế hoạch chạy thật câu lệnh.";
+"Only one statement can be explained at a time. Select one statement, then explain it." = "Mỗi lần chỉ explain được một câu lệnh. Chọn một câu lệnh rồi explain lại.";
+"This statement has no query plan. Explain a SELECT, INSERT, UPDATE or DELETE." = "Câu lệnh này không có kế hoạch truy vấn. Hãy explain một câu SELECT, INSERT, UPDATE hoặc DELETE.";
+"Not explained. This plan runs the statement, which is allowed only on a read-only connection." = "Chưa explain. Loại kế hoạch này chạy thật câu lệnh nên chỉ được phép trên kết nối chỉ đọc.";
+"The server did not switch to showing plans, so the statement was not sent: %@" = "Server không chuyển sang chế độ trả kế hoạch, nên câu lệnh chưa được gửi: %@";
+"This connection can no longer be used, because it may still show plans instead of running statements. Connect again. %@" = "Không dùng tiếp được kết nối này, vì nó có thể vẫn trả kế hoạch thay vì chạy câu lệnh. Hãy kết nối lại. %@";
+"A plan needs the SHOWPLAN permission on this database. The statement was not run." = "Cần quyền SHOWPLAN trên database này để xem kế hoạch. Câu lệnh chưa được chạy.";
+"Commit or roll back first, then explain." = "Hãy commit hoặc rollback trước, rồi explain.";
+"Run SET IMPLICIT_TRANSACTIONS OFF first, then explain." = "Hãy chạy SET IMPLICIT_TRANSACTIONS OFF trước, rồi explain.";
+"Not explained. This connection holds a temporary table, a cursor or a session setting that could be lost. Connect again, then explain." = "Chưa explain. Kết nối này đang giữ bảng tạm, cursor hoặc thiết lập phiên có thể bị mất. Hãy kết nối lại rồi explain.";
+"Not explained. The statement calls another server, which may act on it while the plan is made." = "Chưa explain. Câu lệnh gọi server khác, và server đó có thể thực thi trong lúc lập kế hoạch.";

@@ -628,17 +628,16 @@ struct DangerGuardTests {
 
     /// Statements the app generates for its own screens run on production
     /// connections without a prompt.
-    @Test func appGeneratedReadsNeverPromptOnProduction() {
+    @Test func appGeneratedReadsNeverPromptOnProduction() throws {
         let dialects: [(DriverID, any SQLDialect)] = [
             (.postgres, PostgresDialect()), (.mysql, MySQLDialect()), (.sqlserver, SQLServerDialect()),
             (.sqlite, SQLiteDialect()),
         ]
         let table = TableRef(name: "orders")
         for (driver, dialect) in dialects {
-            var statements = [
-                dialect.select(from: table, whereClause: nil, orderBy: nil, limit: 1000),
-                dialect.explainPrefix(analyze: false) + " SELECT * FROM orders",
-            ]
+            var statements = [dialect.select(from: table, whereClause: nil, orderBy: nil, limit: 1000)]
+            let plan = try dialect.planSteps(for: PlanRequest(statement: "SELECT * FROM orders", kind: .estimated))
+            statements.append(plan.plan)
             if let sql = dialect.processListSQL() { statements.append(sql) }
             if let sql = dialect.listUsersSQL() { statements.append(sql) }
             for sql in statements {

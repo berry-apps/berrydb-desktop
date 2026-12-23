@@ -11,6 +11,8 @@ public struct EditorResult: Identifiable {
     public enum Origin: Sendable {
         /// A statement run in this tab on the session's connection.
         case run
+        /// The plan of a statement, which itself was not run.
+        case plan
         /// Rows stored with an artifact and shown again. Nothing ran, so the
         /// result has no measured time and its statement was never approved
         /// for this connection.
@@ -18,6 +20,8 @@ public struct EditorResult: Identifiable {
     }
 
     public let id = UUID()
+    /// The text that was sent. For a plan of SQL Server, which is switched to
+    /// showing plans, that is the explained statement itself.
     public let sql: String
     public let buffer: ResultBuffer
     public let origin: Origin
@@ -46,6 +50,13 @@ public struct EditorResult: Identifiable {
     func loadMore(on session: Session) {
         guard canLoadMore else { return }
         buffer.loadMore(on: session)
+    }
+
+    /// Finds the table behind the rows for in-place editing. The rows of a
+    /// plan are never a table's, whatever `sql` names.
+    func resolveEditing(objects: [SchemaObject], catalog: SchemaCatalog?) async {
+        guard origin != .plan else { return }
+        await editing.resolve(sql: sql, buffer: buffer, objects: objects, catalog: catalog)
     }
 }
 
@@ -138,35 +149,89 @@ public final class EditorDocument: Identifiable {
         runStatements(statements(for: mode), on: session, autoLimit: autoLimit, presenter: presenter, onCompleted: onCompleted)
     }
 
-    /// EXPLAIN for the statement at the cursor; plan rows land in a normal
-    /// result tab. Does nothing on a session whose driver has no EXPLAIN,
-    /// whatever the caller checked: the dialect's prefix there is not a plan
-    /// request the server understands. Inside an open transaction it runs
-    /// behind a savepoint, so a statement that cannot be explained does not
-    /// cost a PostgreSQL user the work before it.
+    /// The plan the server estimates for the statement at the cursor; its
+    /// rows land in a normal result tab, and so does the reason when none is
+    /// asked for. Does nothing on a session whose driver has no EXPLAIN. An
+    /// open transaction is left as it was; `QueryService.capturePlan` says how.
     /// `presenter` is asked when the text at the cursor makes the server run
     /// more than a plan, as in `run(_:on:presenter:onCompleted:)`.
-    public func explain(
-        on session: Session, analyze: Bool = false, presenter: (any WritePrompter)? = QueryService.writePrompter
-    ) {
-        guard session.capabilities.explain,
+    public func explain(on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter) {
+        guard !isRunning, session.capabilities.explain,
               let statement = statements(for: .current(selection: nil)).first else { return }
-        let prefix = session.dialect.explainPrefix(analyze: analyze)
-        runStatements(["\(prefix) \(statement)"], on: session, autoLimit: nil, keepsOpenTransaction: true, presenter: presenter)
+        startRun()
+
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isRunning = false }
+            let steps: PlanSteps
+            do {
+                steps = try QueryService.planSteps(for: statement, on: session)
+            } catch {
+                await self.showPlan(of: statement, on: session, from: AsyncThrowingStream { $0.finish(throwing: error) })
+                return
+            }
+            var authorization: WriteAuthorization?
+            if !steps.switchesSession {
+                authorization = await QueryService.authorize([steps.plan], on: session, presenter: presenter)
+                guard authorization != nil else { return }
+            }
+            await self.showPlan(
+                of: steps.plan, on: session, from: Self.events(of: steps, on: session, authorization: authorization)
+            )
+        }
     }
 
-    private func runStatements(
-        _ statements: [String], on session: Session, autoLimit: Int? = QueryService.defaultAutoLimit,
-        keepsOpenTransaction: Bool = false,
-        presenter: (any WritePrompter)? = QueryService.writePrompter, onCompleted: (() -> Void)? = nil
-    ) {
-        guard !isRunning, !statements.isEmpty else { return }
+    private func showPlan(
+        of sql: String, on session: Session, from events: AsyncThrowingStream<ResultEvent, Error>
+    ) async {
+        let buffer = ResultBuffer()
+        let result = EditorResult(sql: sql, buffer: buffer, origin: .plan, sessionID: session.id, rowLimit: nil)
+        results.append(result)
+        selectedResultID = result.id
+        buffer.consume(events)
+        await buffer.waitUntilFinished()
+    }
 
+    /// A plan as the events of a result, so that a tab shows it running and
+    /// can cancel it. Cancelled, the tab is free at once; the connection is
+    /// when the server has answered.
+    private static func events(
+        of steps: PlanSteps, on session: Session, authorization: WriteAuthorization?
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let capture = Task {
+                defer { authorization?.finish() }
+                do {
+                    let plan = try await QueryService.capturePlan(steps, on: session, authorization: authorization)
+                    continuation.yield(.columns(plan.columns))
+                    continuation.yield(.rows(plan.rows))
+                    continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: plan.duration)))
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { termination in
+                if case .cancelled = termination { capture.cancel() }
+            }
+        }
+    }
+
+    private func startRun() {
         isRunning = true
         // An earlier result may still be loading more rows.
         for result in results { result.buffer.cancel() }
         results = []
         selectedResultID = nil
+    }
+
+    private func runStatements(
+        _ statements: [String], on session: Session, autoLimit: Int? = QueryService.defaultAutoLimit,
+        presenter: (any WritePrompter)? = QueryService.writePrompter, onCompleted: (() -> Void)? = nil
+    ) {
+        guard !isRunning, !statements.isEmpty else { return }
+
+        startRun()
 
         Task { [weak self] in
             guard let self else { return }
@@ -191,19 +256,11 @@ public final class EditorDocument: Identifiable {
                 if self.selectedResultID == nil {
                     self.selectedResultID = result.id
                 }
-                if keepsOpenTransaction {
-                    let (events, run) = TransactionScope.stream(statement, on: session, authorization: authorization)
-                    buffer.consume(events)
-                    await buffer.waitUntilFinished()
-                    // A cancelled result ends before the savepoint is undone.
-                    await run.value
-                } else {
-                    buffer.consume(QueryService.execute(
-                        statement, on: session, autoLimit: autoLimit,
-                        authorization: authorization
-                    ))
-                    await buffer.waitUntilFinished()
-                }
+                buffer.consume(QueryService.execute(
+                    statement, on: session, autoLimit: autoLimit,
+                    authorization: authorization
+                ))
+                await buffer.waitUntilFinished()
                 self.selectedResultID = result.id
                 if case .failed = buffer.state { break }
                 if buffer.state == .cancelled { break }

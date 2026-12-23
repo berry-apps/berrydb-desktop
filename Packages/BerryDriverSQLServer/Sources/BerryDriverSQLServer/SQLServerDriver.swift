@@ -33,13 +33,7 @@ public struct SQLServerDriver: DatabaseDriver {
         cancelQuery: false,
         multipleDatabases: true,    // USE <db> on the same connection
         schemas: true,
-        // Off until plans are requested with a SET ... ON / statement /
-        // SET ... OFF sequence. The text prefix below puts SET SHOWPLAN_XML
-        // in the same batch as the statement, which the documentation does
-        // not allow, and a connection left with it on returns a plan for
-        // every later statement instead of running it
-        // (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-showplan-xml-transact-sql).
-        explain: false,
+        explain: true,
         processList: true,
         serverSideCursor: true,
         keyValueBrowser: false,
@@ -216,19 +210,22 @@ public struct SQLServerDialect: SQLDialect {
         stringLiteral(SQLTimestampText.utc(date, fractionDigits: 3, separator: "T"))
     }
 
-    /// `SET SHOWPLAN_XML ON` is a session-state toggle applied BEFORE the
-    /// statement, not a text prefix on the statement itself the way
-    /// `EXPLAIN`/`EXPLAIN ANALYZE` are for Postgres/MySQL/SQLite — SQL
-    /// Server's actual plan-XML output requires running that SET, then the
-    /// original statement, THEN `SET SHOWPLAN_XML OFF` (the statement does
-    /// NOT execute while SHOWPLAN_XML is on — it returns the plan instead of
-    /// results). This doesn't fit `explainPrefix(analyze:) -> String`'s
-    /// single-string-prefix shape at all; returning a prefix here would
-    /// silently produce a broken/no-op EXPLAIN rather than a real plan.
-    /// So `capabilities.explain` is false for this driver, and every caller
-    /// checks it before building a statement from this prefix.
-    public func explainPrefix(analyze: Bool) -> String {
-        "SET SHOWPLAN_XML ON;\n-- BerryDB: SQL Server's plan output needs a multi-statement SET/run/SET sequence, not a text prefix — see SQLServerDialect.explainPrefix's doc comment. This EXPLAIN is a known v1 gap."
+    /// A measured plan needs `SET STATISTICS XML ON`, with which the
+    /// statement runs
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-statistics-xml-transact-sql),
+    /// and this driver has no connection the server keeps read-only.
+    public var planSupport: PlanSupport { PlanSupport(estimated: true, actualForReads: false) }
+
+    /// Three batches: `SET SHOWPLAN_XML` must be the only statement of its
+    /// batch, and while it is on the server answers every statement with its
+    /// plan instead of running it
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-showplan-xml-transact-sql).
+    public func planSteps(for request: PlanRequest) throws -> PlanSteps {
+        guard request.kind == .estimated else { throw PlanRequestRefused.unsupported(request.kind) }
+        return PlanSteps(
+            setup: ["SET SHOWPLAN_XML ON"], plan: request.statement, cleanup: ["SET SHOWPLAN_XML OFF"],
+            format: .sqlServerShowplanXML
+        )
     }
 
     /// `@@SPID` leaves out only the connection that reads the list; the

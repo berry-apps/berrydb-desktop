@@ -815,10 +815,12 @@ let package = Package(
             // BerryDriverPostgres, BerryDriverMySQL, BerryDriverTestKit: only
             // these engines run the statement an EXPLAIN analyzes, so the
             // explain tool is checked with their dialects and servers.
+            // BerryDriverSQLServer: its dialect asks for a plan in several
+            // batches.
             dependencies: [
                 "TestBrokenPipeGuard",
                 "BerryAI", "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
-                "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverTestKit",
+                "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverSQLServer", "BerryDriverTestKit",
                 "BerryStore", "BerryGraph",
             ],
             path: "Packages/BerryAI/Tests"

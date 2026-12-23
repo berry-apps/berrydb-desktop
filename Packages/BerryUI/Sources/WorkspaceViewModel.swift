@@ -2120,6 +2120,7 @@ public final class WorkspaceViewModel {
     func probeDecision(for session: Session) -> ProbeDecision {
         guard self.session?.id == session.id else { return .skip(.sessionHoldsHiddenState) }
         return PlanProbePolicy.decide(ProbeInput(
+            driver: session.config.driver,
             profileID: session.profileID,
             isProduction: session.isProduction,
             explainSupported: session.capabilities.explain,

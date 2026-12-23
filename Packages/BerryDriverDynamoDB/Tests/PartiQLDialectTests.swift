@@ -13,6 +13,15 @@ struct PartiQLDialectTests {
         #expect(dialect.quoteIdentifier("a\"b") == "\"a\"\"b\"")
     }
 
+    @Test func planSupportIsNone() {
+        let dialect: any SQLDialect = dialect
+        #expect(dialect.planSupport == .none)
+        #expect(!DynamoDBDriver.capabilities.explain)
+        #expect(throws: PlanRequestRefused.unsupported(.estimated)) {
+            try dialect.planSteps(for: PlanRequest(statement: "SELECT * FROM t", kind: .estimated))
+        }
+    }
+
     /// PartiQL for DynamoDB has no BEGIN, COMMIT or ROLLBACK statement
     /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.statements.html);
     /// several statements are made atomic only by the `ExecuteTransaction`

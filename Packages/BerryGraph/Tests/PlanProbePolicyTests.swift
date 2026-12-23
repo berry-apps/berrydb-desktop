@@ -1,4 +1,5 @@
 import BerryCore
+import BerryDriverKit
 import Foundation
 import Testing
 
@@ -9,6 +10,7 @@ struct PlanProbePolicyTests {
     /// A saved, non-production profile with nothing held on its
     /// connection: the one case where a probe runs.
     private func input(
+        driver: DriverID = .postgres,
         profileID: UUID? = UUID(),
         isProduction: Bool = false,
         explainSupported: Bool = true,
@@ -16,7 +18,7 @@ struct PlanProbePolicyTests {
         manualTransactionActive: Bool = false
     ) -> ProbeInput {
         ProbeInput(
-            profileID: profileID, isProduction: isProduction, explainSupported: explainSupported,
+            driver: driver, profileID: profileID, isProduction: isProduction, explainSupported: explainSupported,
             sessionState: sessionState, manualTransactionActive: manualTransactionActive
         )
     }
@@ -54,6 +56,21 @@ struct PlanProbePolicyTests {
 
     @Test func skipsWhenExplainUnsupported() {
         #expect(PlanProbePolicy.decide(input(explainSupported: false)) == .skip(.planUnsupported))
+    }
+
+    /// SQL Server gives plans as XML, which `QueryPlanParser` does not read.
+    /// The reason lasts, so a Daily Review does not retry on every refresh.
+    @Test func skipsSQLServerUntilPlanParserExists() {
+        let state = SessionStateTracker.State(hasOpenTransaction: true)
+        #expect(PlanProbePolicy.decide(input(driver: .sqlserver)) == .skip(.engineDeferred))
+        #expect(PlanProbePolicy.decide(input(driver: .sqlserver, sessionState: state)) == .skip(.engineDeferred))
+    }
+
+    /// Stored with each digest.
+    @Test func theRawValuesOfTheReasonsAreFixed() {
+        #expect(ProbeSkipReason.allCases.map(\.rawValue) == [
+            "noProfile", "production", "planUnsupported", "engineDeferred", "sessionHoldsHiddenState",
+        ])
     }
 
     /// A Daily Review stores a partial digest for a lasting reason and

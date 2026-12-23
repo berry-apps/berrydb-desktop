@@ -57,6 +57,9 @@ public final class SessionStateTracker: @unchecked Sendable {
 
     enum Effect: Equatable {
         case sessionLocal
+        /// SQL Server's `USE`. Session state like `sessionLocal`, but nothing
+        /// is lost with it when the connection ends.
+        case changesDatabase
         case beginsTransaction
         case endsTransaction
         case turnsAutocommitOff
@@ -123,6 +126,8 @@ public final class SessionStateTracker: @unchecked Sendable {
 
     private let lock = NSLock()
     private var states: [UUID: State] = [:]
+    /// Sessions with local state other than the database `USE` chose.
+    private var holdingMoreThanDatabase: Set<UUID> = []
     /// The savepoints of each session's open transaction, in their own case:
     /// SQL Server compares these names case-sensitively whatever its collation
     /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/save-transaction-transact-sql).
@@ -143,6 +148,13 @@ public final class SessionStateTracker: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return states[sessionID] ?? State()
+    }
+
+    /// Whether a SQL Server session holds a temporary table, a cursor or a
+    /// setting, which end with its connection. `State` counts a changed
+    /// database as well, since another connection would not be in it.
+    func holdsMoreThanItsDatabase(sessionID: UUID) -> Bool {
+        lock.withLock { holdingMoreThanDatabase.contains(sessionID) }
     }
 
     /// Records a text that succeeded on the session's own connection, its
@@ -232,7 +244,10 @@ public final class SessionStateTracker: @unchecked Sendable {
         var state = states[sessionID] ?? State()
         for effect in effects {
             switch effect {
-            case .sessionLocal: state.hasSessionLocalState = true
+            case .sessionLocal:
+                state.hasSessionLocalState = true
+                holdingMoreThanDatabase.insert(sessionID)
+            case .changesDatabase: state.hasSessionLocalState = true
             case .beginsTransaction: state.hasOpenTransaction = true
             case .endsTransaction:
                 state.hasOpenTransaction = false
@@ -314,6 +329,7 @@ public final class SessionStateTracker: @unchecked Sendable {
     public func forget(sessionID: UUID) {
         update(sessionID) {
             states[sessionID] = nil
+            holdingMoreThanDatabase.remove(sessionID)
             savepoints[sessionID] = nil
             origins[sessionID] = nil
             joined.remove(sessionID)

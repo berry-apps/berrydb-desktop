@@ -184,3 +184,79 @@ extension DriverError {
         }
     }
 }
+
+extension PlanRequestRefused: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .unsupported(.estimated):
+            String(localized: "This database gives no query plans.", bundle: driverKitModuleBundle)
+        case .unsupported(.actual):
+            String(localized: "This database gives no plan that runs the statement.", bundle: driverKitModuleBundle)
+        case .notOneStatement:
+            String(
+                localized: "Only one statement can be explained at a time. Select one statement, then explain it.",
+                bundle: driverKitModuleBundle
+            )
+        case .hasNoPlan:
+            String(
+                localized: "This statement has no query plan. Explain a SELECT, INSERT, UPDATE or DELETE.",
+                bundle: driverKitModuleBundle
+            )
+        case .readsAnotherServer:
+            String(
+                localized: "Not explained. The statement calls another server, which may act on it while the plan is made.",
+                bundle: driverKitModuleBundle
+            )
+        case .wouldRunTheStatement:
+            String(
+                localized: "Not explained. This plan runs the statement, which is allowed only on a read-only connection.",
+                bundle: driverKitModuleBundle
+            )
+        }
+    }
+}
+
+extension PlanRefusedOnSessionState: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .openTransaction:
+            String(localized: "Commit or roll back first, then explain.", bundle: driverKitModuleBundle)
+        case .implicitTransactions:
+            String(
+                localized: "Run SET IMPLICIT_TRANSACTIONS OFF first, then explain.", bundle: driverKitModuleBundle
+            )
+        case .sessionLocalState:
+            String(
+                localized: "Not explained. This connection holds a temporary table, a cursor or a session setting that could be lost. Connect again, then explain.",
+                bundle: driverKitModuleBundle
+            )
+        }
+    }
+}
+
+extension PlanSetupFailed: LocalizedError {
+    public var errorDescription: String? {
+        String(
+            localized: "The server did not switch to showing plans, so the statement was not sent: \(message)",
+            bundle: driverKitModuleBundle
+        )
+    }
+}
+
+extension PlanCleanupFailed: LocalizedError {
+    public var errorDescription: String? {
+        String(
+            localized: "This connection can no longer be used, because it may still show plans instead of running statements. Connect again. \(message)",
+            bundle: driverKitModuleBundle
+        )
+    }
+}
+
+extension PlanPermissionMissing: LocalizedError {
+    public var errorDescription: String? {
+        String(
+            localized: "A plan needs the SHOWPLAN permission on this database. The statement was not run.",
+            bundle: driverKitModuleBundle
+        )
+    }
+}
