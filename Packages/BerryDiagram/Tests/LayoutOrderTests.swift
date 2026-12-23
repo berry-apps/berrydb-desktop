@@ -1,8 +1,33 @@
 import BerryDriverKit
-import Foundation
 import Testing
 
 @testable import BerryDiagram
+
+@Suite("Layers without time")
+struct RankingLimitTests {
+    /// However early the time runs out, parents are left of their children.
+    @Test func theLayersAreRightWheneverItStops() {
+        let graph = LayoutGraph(DiagramSample.generated(tables: 60, keys: 59, seed: 3).model, measuring: FixedWidthText())
+        let isReversed = CycleBreaking.reversals(nodeCount: graph.cards.count, arcs: graph.edges.map {
+            .init(from: $0.parent, to: $0.child, isRequired: $0.parentEnd == .exactlyOne)
+        })
+        for limit in 0..<20 {
+            var questions = 0
+            let ranks = Ranking.ranks(of: graph) {
+                questions += 1
+                return questions > limit
+            }
+            for (edge, isReversed) in zip(graph.edges, isReversed) {
+                #expect((ranks[edge.parent] < ranks[edge.child]) != isReversed)
+            }
+        }
+    }
+
+    @Test func aCancelledTaskStopsTheLayers() {
+        let graph = LayoutGraph(DiagramSample.hub(children: 40).model, measuring: FixedWidthText())
+        #expect(throws: CancellationError.self) { try Ranking.ranks(of: graph) { throw CancellationError() } }
+    }
+}
 
 @Suite("Breaking loops")
 struct CycleBreakingTests {
@@ -265,19 +290,5 @@ struct CrossingReductionTests {
             }
         }
         #expect(questions == start.layers.count + 1)
-    }
-}
-
-@Suite("Rough pictures")
-struct RoughPictureTests {
-    /// Draws each sample. With BERRYDB_DIAGRAM_PICTURES set to a directory,
-    /// the pictures are written there to be looked at.
-    @Test(arguments: DiagramSample.all)
-    func everySampleCanBeDrawn(sample: DiagramSample) throws {
-        let png = try RoughPicture(sample.arranged(), of: sample.model).png()
-        #expect(png.starts(with: [0x89, 0x50, 0x4E, 0x47]))
-        guard let directory = ProcessInfo.processInfo.environment["BERRYDB_DIAGRAM_PICTURES"] else { return }
-        let name = sample.name.replacingOccurrences(of: " ", with: "-") + ".png"
-        try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name))
     }
 }

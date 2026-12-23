@@ -1,5 +1,3 @@
-import BerryDriverKit
-
 /// A connected graph with its cards in layers and its lines cut into
 /// segments between neighbouring layers.
 ///
@@ -22,6 +20,7 @@ struct LayeredGraph: Sendable, Equatable {
     struct Trunk: Sendable, Hashable {
         let parent: Int
         let parentRows: [Int]
+        let parentMain: Int
         /// False when the line runs backwards, because the parent lies to
         /// the right of the child.
         let leavesRight: Bool
@@ -30,6 +29,7 @@ struct LayeredGraph: Sendable, Equatable {
         init(_ edge: LayoutGraph.Edge, leavesRight: Bool) {
             parent = edge.parent
             parentRows = edge.parentRows
+            parentMain = edge.parentMain
             self.leavesRight = leavesRight
             parentEnd = edge.parentEnd
         }

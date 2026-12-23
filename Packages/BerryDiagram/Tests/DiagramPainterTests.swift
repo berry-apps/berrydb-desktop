@@ -1,0 +1,195 @@
+import CoreGraphics
+import Foundation
+import PDFKit
+import Testing
+
+@testable import BerryDiagram
+
+@Suite("Palette")
+struct DiagramPaletteTests {
+    /// The contrast of WCAG 2 (https://www.w3.org/TR/WCAG22/#dfn-contrast-ratio).
+    private func contrast(_ one: DiagramColor, _ other: DiagramColor) -> Double {
+        func luminance(_ color: DiagramColor) -> Double {
+            func linear(_ value: UInt8) -> Double {
+                let share = Double(value) / 255
+                return share <= 0.04045 ? share / 12.92 : pow((share + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue)
+        }
+        let (first, second) = (luminance(one), luminance(other))
+        return (max(first, second) + 0.05) / (min(first, second) + 0.05)
+    }
+
+    @Test(arguments: [
+        DiagramPalette.light, .dark, .picture, .light.withIncreasedContrast, .dark.withIncreasedContrast,
+    ])
+    func everythingCanBeSeen(palette: DiagramPalette) {
+        #expect(contrast(palette.canvas, .init(0xFFFFFF)) > 1 || palette.canvas == DiagramPalette.picture.canvas)
+        #expect(contrast(palette.text, palette.card) >= 7)
+        #expect(contrast(palette.text, palette.header) >= 7)
+        #expect(contrast(palette.text, palette.canvas) >= 7)
+        #expect(contrast(palette.secondaryText, palette.card) >= 4.5)
+        #expect(contrast(palette.secondaryText, palette.canvas) >= 4.5)
+        #expect(contrast(palette.rootText, palette.rootHeader) >= 7)
+        #expect(contrast(palette.rootSecondaryText, palette.rootHeader) >= 4.5)
+        #expect(contrast(palette.line, palette.canvas) >= 3)
+        #expect(contrast(palette.key, palette.card) >= 4.5)
+        for group in palette.groups.indices {
+            #expect(contrast(palette.groups[group], palette.card) >= 3)
+            #expect(contrast(palette.text, palette.header(ofGroup: group)) >= 7)
+        }
+    }
+
+    @Test func increasedContrastIncreasesIt() {
+        for palette in [DiagramPalette.light, .dark] {
+            #expect(contrast(palette.withIncreasedContrast.line, palette.canvas) >= 4.5)
+            #expect(contrast(palette.withIncreasedContrast.border, palette.canvas) >= 3)
+        }
+    }
+}
+
+@Suite("Drawing")
+struct DiagramPainterTests {
+    private struct Pixels {
+        let context: CGContext
+
+        subscript(x: Int, y: Int) -> DiagramColor? {
+            guard let data = context.data, x >= 0, y >= 0, x < context.width, y < context.height else { return nil }
+            let pixel = data.advanced(by: y * context.bytesPerRow + 4 * x).assumingMemoryBound(to: UInt8.self)
+            return DiagramColor(UInt32(pixel[0]) << 16 | UInt32(pixel[1]) << 8 | UInt32(pixel[2]))
+        }
+    }
+
+    /// At every zoom the edges of the cards and the lines are on whole
+    /// pixels. One that is not is blurred over two in a mixed colour.
+    @Test(arguments: [0.4, 0.5, 0.67, 0.75, 0.82, 0.93, 1, 1.37, 2, 3] as [CGFloat])
+    func edgesAreSharp(zoom: CGFloat) throws {
+        let scene = try DiagramSample.chain.scene()
+        let size = CGSize(width: (scene.size.width + 20) * zoom, height: (scene.size.height + 20) * zoom)
+        let window = try WindowPicture(scene, size: size, zoom: zoom)
+        let pixels = Pixels(context: window.context)
+        let palette = DiagramPalette.light
+        func x(_ point: CGFloat) -> Int { Int(size.width + (point - scene.size.width / 2) * 2 * zoom) }
+        func y(_ point: CGFloat) -> Int { Int(size.height + (point - scene.size.height / 2) * 2 * zoom) }
+
+        // Across the side of a header, left of the name.
+        let card = try #require(scene.cards.first).frame
+        let across = Set((x(card.minX - 5)..<x(card.minX + 6)).compactMap { pixels[$0, y(card.minY + 12)] })
+        #expect(across == [palette.canvas, palette.border, palette.header])
+        // Down through a line, between the marks at its ends.
+        let line = try #require(scene.trunks.first?.strokes.first)
+        let left = min(line.points[0].x, line.points[1].x)
+        let down = Set((0..<window.context.height).compactMap { pixels[x(left + 15), $0] })
+        #expect(down == [palette.canvas, palette.line])
+    }
+
+    /// A view draws only what has to be drawn again. That part has to look
+    /// as it does in the whole.
+    @Test(arguments: [0.3, 0.5, 1] as [CGFloat])
+    func aPartLooksAsItDoesInTheWhole(zoom: CGFloat) throws {
+        let scene = try DiagramSample.shop.scene()
+        let size = CGSize(width: 500, height: 400)
+        let whole = Pixels(context: try WindowPicture(scene, size: size, zoom: zoom).context)
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try #require(CGContext(
+            data: nil, width: 1000, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
+            space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.clip(to: CGRect(x: 300, y: 200, width: 400, height: 300))
+        context.translateBy(x: 500, y: 400)
+        context.scaleBy(x: 2 * zoom, y: -2 * zoom)
+        context.translateBy(x: -scene.size.width / 2, y: -scene.size.height / 2)
+        DiagramPainter(fonts: .system).draw(scene, in: context, palette: .light, zoom: zoom)
+        let part = Pixels(context: context)
+        // Core Graphics may round the edge of a curve to the next colour level
+        // when the clip is another one.
+        func isSame(_ one: DiagramColor?, _ other: DiagramColor?) -> Bool {
+            guard let one, let other else { return false }
+            return zip([one.red, one.green, one.blue], [other.red, other.green, other.blue]).allSatisfy {
+                abs(Int($0) - Int($1)) <= 1
+            }
+        }
+        var different = 0
+        for x in 300..<700 {
+            for y in 300..<600 where !isSame(part[x, y], whole[x, y]) { different += 1 }
+        }
+        #expect(different == 0)
+        #expect(part[10, 10] == DiagramColor(0))
+    }
+
+    @Test func theZoomDecidesHowMuchIsDrawn() {
+        let zooms: [CGFloat] = [0.1, 0.34, 0.35, 0.59, 0.6, 3]
+        #expect(zooms.map(DiagramCloseness.init) == [.names, .names, .keys, .keys, .everything, .everything])
+    }
+
+    @Test func aNameIsDividedWhereAPersonWould() {
+        #expect(NameLabel.halves(of: "product_suppliers") == ["product_", "suppliers"])
+        #expect(NameLabel.halves(of: "price_list_items") == ["price_", "list_items"])
+        #expect(NameLabel.halves(of: "OrderItems") == ["Order", "Items"])
+        for name in ["", "a", "_a_", "orders", "T1"] { #expect(NameLabel.halves(of: name) == []) }
+    }
+
+    /// A name is large enough to read, and one that is said to be on its card
+    /// is.
+    @Test(arguments: DiagramSample.all, [0.1, 0.2, 0.34] as [CGFloat])
+    func namesOnTheirCardsStayThere(sample: DiagramSample, zoom: CGFloat) throws {
+        let texts = ShapedTexts(fonts: .system)
+        for card in try sample.scene().cards {
+            let labels = NameLabel.labels(for: card, zoom: zoom, texts: texts)
+            #expect(labels.allSatisfy { $0.scale * 13 * zoom >= 8.99 })
+            #expect(labels.allSatisfy { !$0.fits || card.frame.insetBy(dx: -0.01, dy: -0.01).contains($0.frame) })
+            #expect(labels.contains { !$0.fits })
+        }
+    }
+
+    /// At the zoom of an overview every table of a small schema has its name.
+    @Test func noNameIsLeftOutOfTheSampleDatabase() throws {
+        let scene = try DiagramSample.sampleDatabase.scene()
+        let labels = NameLabel.labels(of: scene, zoom: 0.25, texts: ShapedTexts(fonts: .system))
+        let missing = Set(scene.cards.indices).subtracting(labels.map(\.card)).map { scene.cards[$0].name.string }
+        #expect(missing == [])
+    }
+
+    // MARK: Files
+
+    /// A reader can search a page for a table, also for one with an
+    /// underscore in its name.
+    @Test func aPageHasItsTextAsText() throws {
+        for sample in [DiagramSample.sampleDatabase, .shop] {
+            let picture = DiagramPicture(try sample.scene(), painter: DiagramPainter(fonts: .system))
+            let data = try #require(picture.pdf())
+            let document = try #require(PDFDocument(data: data))
+            let page = try #require(document.page(at: 0))
+            #expect(page.bounds(for: .mediaBox).size == picture.size)
+            let words = Set(try #require(page.string).components(separatedBy: .whitespacesAndNewlines))
+            for table in sample.details {
+                #expect(words.contains(table.ref.name))
+                #expect(!document.findString(table.ref.name, withOptions: []).isEmpty)
+                for column in table.columns where column.isPrimaryKey { #expect(words.contains(column.name)) }
+            }
+        }
+    }
+
+    @Test func aPictureHasTwoPixelsForAPoint() throws {
+        let picture = DiagramPicture(try DiagramSample.chain.scene(), painter: DiagramPainter(fonts: .system))
+        let png = try #require(picture.png())
+        let source = try #require(CGImageSourceCreateWithData(png as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(image.width == Int(picture.size.width * 2) && image.height == Int(picture.size.height * 2))
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        #expect((properties?[kCGImagePropertyDPIWidth] as? Double).map { Int($0.rounded()) } == 144)
+    }
+
+    /// A diagram of any size would take gigabytes.
+    @Test func aPictureHasALimit() throws {
+        let painter = DiagramPainter(fonts: .system)
+        let large = DiagramPicture(try DiagramSample.generated(tables: 200, keys: 300, seed: 11).scene(), painter: painter)
+        let png = try #require(large.png())
+        let source = try #require(CGImageSourceCreateWithData(png as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(CGFloat(image.width * image.height) <= DiagramPicture.pixelLimit * 1.01)
+        #expect(CGFloat(image.width) >= large.size.width)
+        let endless = DiagramPicture(try DiagramSample.ring(2000).scene(), painter: painter)
+        #expect(endless.png() == nil)
+    }
+}

@@ -15,12 +15,23 @@ struct LayoutGraph: Sendable, Equatable {
         let parentRows: [Int]
         let childRows: [Int]
         let parentEnd: DiagramCardinality.ParentEnd
+        /// The row that the line goes on from, as an index. The branches of a
+        /// key of several columns meet at one of its rows and not between two
+        /// of them, so one branch goes straight on.
+        let parentMain: Int
+        let childMain: Int
 
-        /// Where the line leaves a card. The branches of a key of several
-        /// columns meet at one of its rows and not between two of them, so
-        /// one branch goes straight on.
-        var parentPort: Int { parentRows[(parentRows.count - 1) / 2] }
-        var childPort: Int { childRows[(childRows.count - 1) / 2] }
+        var parentPort: Int { parentRows[parentMain] }
+        var childPort: Int { childRows[childMain] }
+    }
+
+    /// The rows of a relationship before it is known which are shared.
+    private struct Ends {
+        let relationship: DiagramRelationship
+        let parent: Int
+        let child: Int
+        let parentRows: [Int]
+        let childRows: [Int]
     }
 
     let ids: [DiagramNodeID]
@@ -72,14 +83,34 @@ struct LayoutGraph: Sendable, Equatable {
             return listed.isEmpty ? [shapes[card].headerMiddle] : listed
         }
 
-        let all = relationships.compactMap { relationship -> Edge? in
+        let ends = relationships.compactMap { relationship -> Ends? in
             guard let parent = indexes[relationship.parent], let child = indexes[relationship.child] else { return nil }
             let pairs = relationship.constraint.pairs
-            return Edge(
-                id: relationship.id, parent: parent, child: child,
+            return Ends(
+                relationship: relationship, parent: parent, child: child,
                 parentRows: attachments(pairs.compactMap(\.referencedColumn), at: parent),
-                childRows: attachments(pairs.map(\.column), at: child),
-                parentEnd: relationship.cardinality.parent
+                childRows: attachments(pairs.map(\.column), at: child)
+            )
+        }
+        var uses = [[Int: Int]](repeating: [:], count: tables.count)
+        for end in ends {
+            for row in end.parentRows { uses[end.parent][row, default: 0] += 1 }
+            for row in end.childRows { uses[end.child][row, default: 0] += 1 }
+        }
+        /// The row that the fewest other keys have: every key of a schema
+        /// with tenants has the tenant's column, and lines that all start
+        /// there cannot be told apart. Otherwise the middle one.
+        func main(of rows: [Int], at card: Int) -> Int {
+            let middle = (rows.count - 1) / 2
+            return rows.indices.min { one, other in
+                (uses[card][rows[one]] ?? 0, abs(one - middle), one) < (uses[card][rows[other]] ?? 0, abs(other - middle), other)
+            } ?? 0
+        }
+        let all = ends.map { end in
+            Edge(
+                id: end.relationship.id, parent: end.parent, child: end.child, parentRows: end.parentRows,
+                childRows: end.childRows, parentEnd: end.relationship.cardinality.parent,
+                parentMain: main(of: end.parentRows, at: end.parent), childMain: main(of: end.childRows, at: end.child)
             )
         }
         self.init(

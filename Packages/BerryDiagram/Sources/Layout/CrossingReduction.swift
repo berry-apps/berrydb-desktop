@@ -19,9 +19,10 @@ struct CrossingReduction {
     /// The graph with the best order found, and how many crossings it has.
     /// The first sweep and the step that shortens lines always run.
     /// `shouldStop` is asked at every layer, since a sweep of a thousand
-    /// tables takes long, and may throw to abandon the work.
+    /// tables takes long, and may throw to abandon the work. Where the time
+    /// has no say, `checkCancellation` may throw as well.
     static func reduce(
-        _ graph: LayeredGraph, shouldStop: () throws -> Bool
+        _ graph: LayeredGraph, checkCancellation: () throws -> Void, shouldStop: () throws -> Bool
     ) rethrows -> (graph: LayeredGraph, crossings: Int) {
         var reduction = CrossingReduction(graph)
         var best = reduction.graph
@@ -41,7 +42,7 @@ struct CrossingReduction {
         }
         reduction.graph = best
         reduction.tops = best.stackedTops()
-        try reduction.shortenLines(shouldStop: shouldStop)
+        try reduction.shortenLines(checkCancellation: checkCancellation)
         let score = reduction.score()
         if (score.crossings, score.length) < (bestScore.crossings, bestScore.length) {
             (best, bestScore) = (reduction.graph, score)
@@ -218,12 +219,12 @@ struct CrossingReduction {
     /// trunk has the same median as the trunk's children, so it stays where
     /// it started, and the line to the next layer goes around all of them
     /// instead of between them.
-    private mutating func shortenLines(shouldStop: () throws -> Bool) rethrows {
+    private mutating func shortenLines(checkCancellation: () throws -> Void) rethrows {
         for _ in 0..<Self.patience {
             var hasExchanged = false
             for rank in graph.layers.indices {
-                // Out of time or not, this runs to the end. It may be cancelled.
-                _ = try shouldStop()
+                // Out of time or not, this runs to the end.
+                try checkCancellation()
                 let places = Array(graph.layers[rank].indices.dropFirst())
                 // Both ways, so a node can cross the whole layer in one round.
                 for place in places + places.reversed() where shortensLines(exchanging: place, in: rank) {

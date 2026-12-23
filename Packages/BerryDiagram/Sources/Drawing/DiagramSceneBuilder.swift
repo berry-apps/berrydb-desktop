@@ -1,0 +1,115 @@
+import BerryDriverKit
+import CoreGraphics
+
+extension DiagramScene {
+    /// - Parameters:
+    ///   - layout: a layout of `model`, made with the same `measuring`.
+    ///   - root: the table the diagram was opened from.
+    public init(
+        _ layout: DiagramLayoutResult, of model: DiagramModel, root: DiagramNodeID? = nil,
+        labels: DiagramLabels = .english, measuring: some DiagramTextMeasuring
+    ) {
+        let tables = Dictionary(model.tables.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let relationships = Dictionary(model.relationships.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let schemas = Set(model.tables.map { ($0.ref.database ?? "").spelledOut }).sorted()
+
+        cards = layout.cards.compactMap { card in
+            tables[card.id].map { table in
+                Card(
+                    card, table, isRoot: card.id == root,
+                    group: schemas.count > 1 ? schemas.firstIndex(of: (table.ref.database ?? "").spelledOut) : nil,
+                    labels: labels, measuring: measuring
+                )
+            }
+        }
+        trunks = TrunkBuilder.trunks(of: layout.routes, relationships)
+
+        var importance: [DiagramNodeID: Int] = [:]
+        for route in layout.routes {
+            guard let relationship = relationships[route.id] else { continue }
+            importance[relationship.parent, default: 0] += 1
+            importance[relationship.child, default: 0] += 1
+        }
+        let weights = cards.map { (importance[$0.id] ?? 0) + ($0.isRoot ? layout.routes.count : 0) }
+        cardsByImportance = cards.indices.sorted { (-weights[$0], $0) < (-weights[$1], $1) }
+
+        size = layout.size
+        gridTitle = layout.unrelatedFrame.map { grid in
+            Text(string: labels.noRelationships, role: .footnote, x: grid.minX, width: grid.width, middle: grid.minY + 12)
+        }
+    }
+}
+
+extension DiagramScene.Card {
+    fileprivate init(
+        _ card: DiagramLayoutResult.Card, _ table: DiagramTable, isRoot: Bool, group: Int?, labels: DiagramLabels,
+        measuring: some DiagramTextMeasuring
+    ) {
+        let margin = CGFloat(CardShape.margin), rowHeight = CGFloat(CardShape.rowHeight)
+        let left = card.frame.minX + margin
+        let room = card.frame.width - 2 * margin
+        let schemaName = card.headerHeight > CGFloat(CardShape.headerHeight) ? table.ref.database : nil
+
+        id = card.id
+        frame = card.frame
+        headerHeight = card.headerHeight
+        self.isRoot = isRoot
+        self.group = group
+        schema = schemaName.map {
+            .init(string: $0, role: .schemaName, x: left, width: room, middle: card.frame.minY + 13)
+        }
+        name = .init(
+            string: table.ref.name, role: .tableName, x: left, width: room,
+            middle: card.frame.minY + (schemaName == nil ? card.headerHeight / 2 : 27)
+        )
+
+        func middle(ofRow row: Int) -> CGFloat {
+            card.frame.minY + card.headerHeight + rowHeight * CGFloat(row) + rowHeight / 2
+        }
+        let nameLeft = left + CGFloat(CardShape.symbolWidth)
+        let columnRoom = room - CGFloat(CardShape.symbolWidth)
+        rows = card.columns.enumerated().map { row, index in
+            let column = table.columns[index]
+            let type = column.type + (column.isNullable ? "?" : "")
+            let role = column.isPrimaryKey ? DiagramTextRole.primaryKeyName : .columnName
+            let widths = Self.divide(
+                columnRoom, name: measuring.width(of: column.name, as: role), type: measuring.width(of: type, as: .columnType)
+            )
+            return .init(
+                name: .init(string: column.name, role: role, x: nameLeft, width: widths.name, middle: middle(ofRow: row)),
+                type: .init(
+                    string: type, role: .columnType, x: left + room - widths.type, width: widths.type,
+                    middle: middle(ofRow: row)
+                ),
+                symbol: Self.symbol(of: column),
+                isListedForKey: column.isPrimaryKey || column.isForeignKey
+            )
+        }
+
+        let note: String? = switch table.state {
+        case .loading: labels.readingColumns
+        case .noAccess: labels.noPermission
+        case .missing: labels.noLongerExists
+        case .failed(let reason): reason
+        case .loaded: card.hiddenColumnCount > 0 ? labels.moreColumns(card.hiddenColumnCount) : nil
+        }
+        // A card of the names alone has no room for one.
+        let hasRoom = card.frame.maxY > middle(ofRow: card.columns.count)
+        footnote = hasRoom ? note.map {
+            .init(string: $0, role: .footnote, x: left, width: room, middle: middle(ofRow: card.columns.count))
+        } : nil
+    }
+
+    private static func symbol(of column: DiagramColumn) -> DiagramScene.KeySymbol? {
+        if column.isPrimaryKey { return column.isForeignKey ? .primaryAndForeign : .primary }
+        return column.isForeignKey ? .foreign : nil
+    }
+
+    /// The room for the name and the type of a column. The name is what the
+    /// reader looks for, so a long type gives way first, down to two fifths.
+    private static func divide(_ room: CGFloat, name: CGFloat, type: CGFloat) -> (name: CGFloat, type: CGFloat) {
+        let shared = room - CGFloat(CardShape.typeGap)
+        let typeRoom = min(type, max(shared - name, (shared * 0.4).rounded(.down)))
+        return (min(name, shared - typeRoom), typeRoom)
+    }
+}

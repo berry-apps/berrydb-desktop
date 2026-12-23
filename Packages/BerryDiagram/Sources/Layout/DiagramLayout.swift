@@ -76,11 +76,12 @@ public enum DiagramLayout {
                 layered = kept
                 order.add(graph, from: earlier)
             } else {
-                let start = LayeredGraph(graph, ranks: Ranking.ranks(of: graph))
-                layered = try CrossingReduction.reduce(start, shouldStop: shouldStop).graph
+                let start = LayeredGraph(graph, ranks: try Ranking.ranks(of: graph, shouldStop: shouldStop))
+                layered = try CrossingReduction.reduce(start, checkCancellation: Task.checkCancellation, shouldStop: shouldStop).graph
                 order.add(graph, layered)
             }
-            parts.append(PartLayout(graph, layered, tops: try Coordinates.tops(of: layered, shouldStop: shouldStop)))
+            let tops = try Coordinates.tops(of: layered, shouldStop: shouldStop)
+            parts.append(try PartLayout(graph, layered, tops: tops, checkCancellation: Task.checkCancellation))
         }
 
         let bounds = parts.map(\.bounds)
