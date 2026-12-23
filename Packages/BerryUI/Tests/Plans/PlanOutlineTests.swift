@@ -126,8 +126,10 @@ struct PlanOutlineTests {
         #expect(copying.copiedText?([]) == nil)
     }
 
-    /// Beside each other, and one below the other. The limit is several times
-    /// what a release build needs, for a busy machine.
+    /// Beside each other, and one below the other. What keeps a long plan fast
+    /// is that only the rows in sight get views, so those are counted. The
+    /// times are printed; their limits only catch a view that hangs, since a
+    /// busy machine with few cores can be many times slower than this one.
     @Test(arguments: [false, true])
     func aThousandStepsOpenWithoutAStall(isNested: Bool) throws {
         let plan = try outline("SELECT 1 FROM orders", (0..<1_000).map { index in
@@ -138,16 +140,27 @@ struct PlanOutlineTests {
         let (table, window) = try #require(opened)
         defer { window.contentView = nil }
         #expect(table.numberOfRows == 1_000)
+        func rowsWithViews() -> Int {
+            var count = 0
+            table.enumerateAvailableRowViews { _, _ in count += 1 }
+            return count
+        }
+        let atFirst = rowsWithViews()
+        #expect(atFirst > 0)
+        #expect(atFirst < 100)
 
+        var most = 0
         let scrolling = ContinuousClock().measure {
             for row in stride(from: 0, to: 1_000, by: 10) {
                 table.scrollRowToVisible(row)
                 window.contentView?.layoutSubtreeIfNeeded()
                 window.contentView?.displayIfNeeded()
+                most = max(most, rowsWithViews())
             }
         }
-        print("1,000 steps, nested \(isNested): opened in \(opening), 100 jumps in \(scrolling)")
-        #expect(opening < .seconds(1))
-        #expect(scrolling < .seconds(5))
+        #expect(most < 100)
+        print("1,000 steps, nested \(isNested): opened in \(opening), 100 jumps in \(scrolling), rows with views \(most)")
+        #expect(opening < .seconds(20))
+        #expect(scrolling < .seconds(60))
     }
 }
