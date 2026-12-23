@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import shutil
 import socket
@@ -25,6 +26,9 @@ from unittest import mock
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = HERE / "generate-notices.py"
 REPOSITORY = HERE.parent.parent
+# What the app's own tests read as a bundle's Acknowledgements folder.
+APP_FIXTURE = REPOSITORY / "Packages/BerryUI/Tests/Fixtures/Acknowledgements"
+UPDATE_APP_FIXTURE = "UPDATE_APP_FIXTURE"
 
 MIT = """MIT License
 
@@ -49,9 +53,12 @@ def sha256(text):
 
 
 def git(directory, *arguments):
+    """Runs git with a fixed author and date, so a package has the same
+    revision in every run and the index that names it can be compared."""
     identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"]
+    dates = {"GIT_AUTHOR_DATE": "2020-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2020-01-01T00:00:00Z"}
     return subprocess.run(
-        ["git", "-C", str(directory), *identity, *arguments], check=True, capture_output=True, text=True
+        ["git", "-C", str(directory), *identity, *arguments], check=True, capture_output=True, text=True, env={**os.environ, **dates}
     ).stdout.strip()
 
 
@@ -677,6 +684,33 @@ class NoticesTest(unittest.TestCase):
 
     def test_bundle_writes_only_into_an_app(self):
         self.fails("--bundle", str(self.tree.path("deploy")), "--variant", "appstore", saying="is not the Contents/Resources/Acknowledgements")
+
+    def test_app_fixture_is_what_the_script_writes(self):
+        """The app's decoder is tested on files this script wrote: an index
+        and the texts it names. After a change of the format, write them again
+        with UPDATE_APP_FIXTURE=1 and run the app's tests."""
+        def change(manifest):
+            alpha = manifest["packages"]["alpha"]
+            alpha["upstream"] = "https://github.com/original/alpha"
+            # Code without a version of its own, under the license of a package.
+            alpha["contains"].append({
+                "id": "part", "name": "part", "url": "https://github.com/example/Sparkle", "paths": ["Sources/Alpha/a.swift"], "textsOf": "sparkle",
+            })
+
+        self.tree.edit_json(self.module.MANIFEST, change)
+        self.passes("--update")
+        folder, listed = self.bundle("developer-id", "freetds", "1.6.5")
+        named = {"Acknowledgements.json"} | {text["path"] for item in listed.values() for text in item["texts"]}
+        written = {name: (folder / name).read_text(encoding="utf-8") for name in named}
+        if os.environ.get(UPDATE_APP_FIXTURE) == "1":
+            shutil.rmtree(APP_FIXTURE, ignore_errors=True)
+            for name, content in written.items():
+                (APP_FIXTURE / name).parent.mkdir(parents=True, exist_ok=True)
+                (APP_FIXTURE / name).write_text(content, encoding="utf-8")
+        committed = {
+            path.relative_to(APP_FIXTURE).as_posix(): path.read_text(encoding="utf-8") for path in APP_FIXTURE.rglob("*") if path.is_file()
+        }
+        self.assertEqual(committed, written, f"run {UPDATE_APP_FIXTURE}=1 python3 scripts/third-party/{pathlib.Path(__file__).name}")
 
     # --- Output ----------------------------------------------------------------
 

@@ -1302,3 +1302,21 @@
 "Not saved: the server did not add the row \"%@\" to \"%@\". A trigger or rule may prevent it." = "Not saved: the server did not add the row \"%@\" to \"%@\". A trigger or rule may prevent it.";
 "Nothing was saved and your changes are kept." = "Nothing was saved and your changes are kept.";
 "%@: was \"%@\", is now \"%@\"" = "%@: was \"%@\", is now \"%@\"";
+
+/* Third-party licenses */
+"Acknowledgements" = "Acknowledgements";
+"Licenses:" = "Licenses:";
+"Search by name or license" = "Search by name or license";
+"Select a component" = "Select a component";
+"Version" = "Version";
+"Project" = "Project";
+"Forked from" = "Forked from";
+"Contained in" = "Contained in";
+"Source code" = "Source code";
+"Copyright" = "Copyright";
+"Notice" = "Notice";
+"in %@" = "in %@";
+"View on GitHub" = "View on GitHub";
+"This text could not be read from the app." = "This text could not be read from the app.";
+"Acknowledgements Not Available" = "Acknowledgements Not Available";
+"This copy of BerryDB carries no list of the third-party software in it. The list is also published with the source code." = "This copy of BerryDB carries no list of the third-party software in it. The list is also published with the source code.";
