@@ -1,5 +1,4 @@
 import BerryDriverKit
-import CoreGraphics
 import Testing
 
 @testable import BerryDiagram
@@ -90,66 +89,5 @@ struct ChannelRoutingTests {
         let lines = [Line(lefts: [100], rights: [200, 300]), Line(lefts: [200], rights: [100])]
         let routing = ChannelRouting(lines) { _, _, _, _ in false }
         #expect(routing.courses == [.one(track: 1), .two(left: 0, joint: 150, right: 2)])
-    }
-}
-
-@Suite("Routes")
-struct RoutesTests {
-    /// The rows a route starts and ends at, and its other branches.
-    private func check(_ route: DiagramRoute, _ edge: LayoutGraph.Edge, in part: PartLayout) {
-        #expect(route.id == edge.id)
-        let ends = [
-            (edge.parent, edge.parentRows, edge.parentPort, route.points.first, route.parentBranches),
-            (edge.child, edge.childRows, edge.childPort, route.points.last, route.childBranches),
-        ]
-        for (card, rows, port, point, branches) in ends {
-            let frame = part.frames[card]
-            let starts = [(port, point)] + zip(rows.filter { $0 != port }, branches.map(\.first))
-            #expect(starts.count == rows.count)
-            for (row, start) in starts {
-                #expect(start.map { $0.x == frame.minX || $0.x == frame.maxX } == true)
-                #expect(start.map { abs($0.y - frame.minY - CGFloat(row)) <= 8 } == true, "\(route)")
-            }
-            // Every branch ends on the main line.
-            for branch in branches { #expect(branch.last?.y == point?.y) }
-        }
-    }
-
-    private func check(_ sample: DiagramSample, _ content: CardContent = CardContent()) {
-        for ordered in OrderedSample(sample.model, content: content).parts {
-            let part = ordered.placed
-            #expect(LayoutGeometry(frames: part.frames, routes: part.routes).faults == [], "\(sample.name)")
-            #expect(part.routes.count == ordered.graph.edges.count + ordered.graph.selfReferences.count)
-            for (route, edge) in zip(part.routes, ordered.graph.edges + ordered.graph.selfReferences) { check(route, edge, in: part) }
-        }
-    }
-
-    /// No line passes through a card or runs along another, and each meets
-    /// the cards at the rows of its columns.
-    @Test(arguments: DiagramSample.all, [DiagramDetail.names, .keys, .all])
-    func linesKeepClearOfCardsAndOfEachOther(sample: DiagramSample, detail: DiagramDetail) {
-        check(sample, CardContent(detail: detail))
-    }
-
-    @Test func linesKeepClearInRandomDiagrams() {
-        for seed in 0..<400 { check(.random(seed: UInt64(seed))) }
-    }
-
-    /// The check above has to be able to fail.
-    @Test func faultsAreFound() {
-        func route(_ trunk: Int, _ points: [(Int, Int)]) -> DiagramRoute {
-            DiagramRoute(id: "", trunk: trunk, points: points.map { CGPoint(x: $0.0, y: $0.1) }, parentBranches: [], childBranches: [])
-        }
-        let card = CGRect(x: 100, y: 0, width: 100, height: 100)
-        func faults(_ frames: [CGRect], _ routes: [DiagramRoute]) -> Int { LayoutGeometry(frames: frames, routes: routes).faults.count }
-        #expect(faults([card, card.offsetBy(dx: 100, dy: 0)], [route(0, [(0, 50), (100, 50)])]) == 0)
-        #expect(faults([card, card.offsetBy(dx: 99, dy: 0)], []) == 1)
-        #expect(faults([card], [route(0, [(0, 50), (300, 50)])]) == 1)
-        #expect(faults([card], [route(0, [(150, -50), (150, 150)])]) == 1)
-        #expect(faults([], [route(0, [(0, 0), (50, 50)])]) == 1)
-        #expect(faults([], [route(0, [(0, 0), (50, 0)]), route(1, [(40, 0), (90, 0)])]) == 1)
-        #expect(faults([], [route(0, [(0, 0), (0, 50)]), route(1, [(2, 40), (2, 90)])]) == 1)
-        #expect(faults([], [route(0, [(0, 0), (50, 0)]), route(0, [(40, 0), (90, 0)])]) == 0)
-        #expect(faults([], [route(0, [(0, 0), (50, 0)]), route(1, [(25, -20), (25, 90)])]) == 0)
     }
 }

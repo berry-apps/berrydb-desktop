@@ -274,7 +274,7 @@ struct RoughPictureTests {
     /// the pictures are written there to be looked at.
     @Test(arguments: DiagramSample.all)
     func everySampleCanBeDrawn(sample: DiagramSample) throws {
-        let png = try RoughPicture(OrderedSample(sample.model), of: sample.model).png()
+        let png = try RoughPicture(sample.arranged(), of: sample.model).png()
         #expect(png.starts(with: [0x89, 0x50, 0x4E, 0x47]))
         guard let directory = ProcessInfo.processInfo.environment["BERRYDB_DIAGRAM_PICTURES"] else { return }
         let name = sample.name.replacingOccurrences(of: " ", with: "-") + ".png"

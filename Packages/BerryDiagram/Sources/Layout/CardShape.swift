@@ -3,13 +3,19 @@ import CoreGraphics
 
 /// What the cards of a diagram list besides the columns that take part in a
 /// key.
-struct CardContent: Sendable, Equatable {
-    var detail = DiagramDetail.keys
+public struct CardContent: Sendable, Equatable {
+    public var detail: DiagramDetail
     /// The table the diagram was opened from, which lists its other columns
-    /// too, up to `CardShape.columnLimit`.
-    var root: DiagramNodeID?
+    /// too, up to the first 40.
+    public var root: DiagramNodeID?
     /// Cards opened by hand, which list every column.
-    var expanded: Set<DiagramNodeID> = []
+    public var expanded: Set<DiagramNodeID>
+
+    public init(detail: DiagramDetail = .keys, root: DiagramNodeID? = nil, expanded: Set<DiagramNodeID> = []) {
+        self.detail = detail
+        self.root = root
+        self.expanded = expanded
+    }
 }
 
 /// The columns a card lists and the size that takes, in points.

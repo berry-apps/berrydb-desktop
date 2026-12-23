@@ -18,9 +18,6 @@ struct OrderedSample {
         let graph: LayoutGraph
         let layered: LayeredGraph
         let crossings: Int
-
-        /// With coordinates and routes.
-        var placed: PartLayout { PartLayout(graph, layered, tops: Coordinates.tops(of: layered) { false }) }
     }
 
     let parts: [Part]
@@ -39,50 +36,15 @@ struct OrderedSample {
 /// their marks. It shows whether a layout makes sense before there is a
 /// drawing to look at.
 struct RoughPicture {
-    struct Card {
-        let frame: CGRect
-        let title: String
-        /// The columns and how far their middles are below the top.
-        let rows: [(name: String, middle: CGFloat)]
-    }
-
     private static let margin: CGFloat = 30
-    private let cards: [Card]
-    private let routes: [DiagramRoute]
+    private let result: DiagramLayoutResult
+    private let tables: [DiagramNodeID: DiagramTable]
     private let bounds: CGRect
 
-    init(cards: [Card], routes: [DiagramRoute]) {
-        self.cards = cards
-        self.routes = routes
-        bounds = LayoutGeometry(frames: cards.map(\.frame), routes: routes).bounds.insetBy(dx: -Self.margin, dy: -Self.margin)
-    }
-
-    /// The parts of a sample, one below the other.
-    init(_ sample: OrderedSample, of model: DiagramModel) {
-        let tables = Dictionary(uniqueKeysWithValues: model.tables.map { ($0.id, $0) })
-        var cards: [Card] = []
-        var routes: [DiagramRoute] = []
-        var top: CGFloat = 0
-        for (index, part) in sample.parts.enumerated() {
-            let layout = part.placed
-            let bounds = LayoutGeometry(frames: layout.frames, routes: layout.routes).bounds
-            let offset = CGVector(dx: -bounds.minX, dy: top - bounds.minY)
-            top += bounds.height + Self.margin
-            for (card, frame) in layout.frames.enumerated() {
-                let table = tables[part.graph.ids[card]]
-                let shape = part.graph.cards[card]
-                cards.append(Card(
-                    frame: frame.offsetBy(dx: offset.dx, dy: offset.dy), title: table?.ref.name ?? "",
-                    rows: shape.columns.enumerated().map { (table?.columns[$1].name ?? "", CGFloat(shape.rowMiddle($0))) }
-                ))
-            }
-            for var route in layout.routes {
-                route.move(by: offset)
-                route.trunk += 1000 * index
-                routes.append(route)
-            }
-        }
-        self.init(cards: cards, routes: routes)
+    init(_ result: DiagramLayoutResult, of model: DiagramModel) {
+        self.result = result
+        tables = Dictionary(uniqueKeysWithValues: model.tables.map { ($0.id, $0) })
+        bounds = CGRect(origin: .zero, size: result.size).insetBy(dx: -Self.margin, dy: -Self.margin)
     }
 
     /// The picture as a PNG file, at most 4000 pixels on its longer side.
@@ -99,19 +61,24 @@ struct RoughPicture {
         context.scaleBy(x: scale, y: -scale)
         context.translateBy(x: -bounds.minX, y: -bounds.minY)
 
-        for card in cards {
+        if let grid = result.unrelatedFrame {
+            write("No relationships", size: 13, at: CGPoint(x: grid.minX, y: grid.minY + 16), in: context)
+        }
+        for card in result.cards {
             context.setFillColor(CGColor(gray: 0.97, alpha: 1))
             context.fill(card.frame)
             context.setStrokeColor(CGColor(gray: 0.6, alpha: 1))
             context.stroke(card.frame)
-            write(card.title, size: 13, at: CGPoint(x: card.frame.minX + 12, y: card.frame.minY + 21), in: context)
-            for row in card.rows {
-                write(row.name, size: 11, at: CGPoint(x: card.frame.minX + 30, y: card.frame.minY + row.middle + 4), in: context)
+            guard let table = tables[card.id] else { continue }
+            write(table.ref.name, size: 13, at: CGPoint(x: card.frame.minX + 12, y: card.frame.minY + 21), in: context)
+            for (row, column) in card.columns.enumerated() {
+                let y = card.frame.minY + card.headerHeight + 22 * CGFloat(row) + 15
+                write(table.columns[column].name, size: 11, at: CGPoint(x: card.frame.minX + 30, y: y), in: context)
             }
         }
         // On top of the cards, so that a line through one shows.
         context.setLineWidth(1.5)
-        for route in routes {
+        for route in result.routes {
             context.setStrokeColor(Self.color(of: route.trunk))
             for line in [route.points] + route.parentBranches + route.childBranches {
                 context.addLines(between: line)

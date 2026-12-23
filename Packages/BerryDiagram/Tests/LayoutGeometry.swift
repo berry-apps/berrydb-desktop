@@ -8,6 +8,15 @@ struct LayoutGeometry {
     let frames: [CGRect]
     let routes: [DiagramRoute]
 
+    init(frames: [CGRect], routes: [DiagramRoute]) {
+        self.frames = frames
+        self.routes = routes
+    }
+
+    init(_ result: DiagramLayoutResult) {
+        self.init(frames: result.cards.map(\.frame), routes: result.routes)
+    }
+
     struct Stroke: Hashable {
         let trunk: Int
         let from: CGPoint

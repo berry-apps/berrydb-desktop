@@ -36,6 +36,12 @@ struct PartLayout: Sendable, Equatable {
     /// In the order of its edges, and then of its self-references.
     let routes: [DiagramRoute]
 
+    /// The smallest rectangle around the cards and the lines.
+    var bounds: CGRect {
+        let around = frames.reduce(CGRect.null) { $0.union($1) }
+        return routes.lazy.flatMap(\.points).reduce(around) { $0.union(CGRect(origin: $1, size: .zero)) }
+    }
+
     init(_ graph: LayoutGraph, _ layered: LayeredGraph, tops: [Int]) {
         var ends = LineEnds(graph, layered, tops: tops)
         let channels = layered.channels.indices.map { channel in
