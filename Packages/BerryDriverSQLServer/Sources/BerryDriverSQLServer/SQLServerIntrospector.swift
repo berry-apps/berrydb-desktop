@@ -350,6 +350,81 @@ public struct SQLServerIntrospector: Introspector {
         }
     }
 
+    /// The keys that a table has and those that point at it are looked up one
+    /// after the other, and the rest is joined to them. Written as an OR of
+    /// the two sides, or as `object_id IN (...)`, SQL Server 2025 read every
+    /// key of the database for one table: 109 ms with 5,000 tables, against
+    /// 19 ms in this form.
+    ///
+    /// The catalog shows a key to a login with a permission on the table it
+    /// belongs to. When the login has none on the parent, the key is there
+    /// and the parent's name and columns are not, so the parent is reported
+    /// as unknown rather than the key left out. A key that points at a table
+    /// from one the login may not see is missing without a sign that it is
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/metadata-visibility-configuration).
+    public func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
+        var source = "sys.foreign_keys fk", condition = "1 = 1"
+        switch reach {
+        case .touching(let refs):
+            guard !refs.isEmpty else { return [] }
+            source = """
+                (
+                    SELECT o.object_id FROM sys.foreign_keys o WHERE o.parent_object_id IN (\(objectIDs(of: refs)))
+                    UNION
+                    SELECT i.object_id FROM sys.foreign_keys i WHERE i.referenced_object_id IN (\(objectIDs(of: refs)))
+                ) asked
+                JOIN sys.foreign_keys fk ON fk.object_id = asked.object_id
+                """
+        case .from(let refs):
+            guard !refs.isEmpty else { return [] }
+            condition = "fk.parent_object_id IN (\(objectIDs(of: refs)))"
+        case .inScope(let scope):
+            condition = Self.scopeFilter(scope, schemaColumn: "ss.name")
+        }
+        let rows = try await queryAll(
+            """
+            SELECT fk.object_id, fk.name, ss.name, so.name, sc.name, rs.name, ro.name, rc.name,
+                   CAST(fk.delete_referential_action AS INT), CAST(fk.update_referential_action AS INT),
+                   fk.is_disabled, fk.is_not_trusted
+            FROM \(source)
+            JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
+            JOIN sys.objects so ON so.object_id = fk.parent_object_id
+            JOIN sys.schemas ss ON ss.schema_id = so.schema_id
+            JOIN sys.columns sc ON sc.object_id = fkc.parent_object_id AND sc.column_id = fkc.parent_column_id
+            LEFT JOIN sys.objects ro ON ro.object_id = fk.referenced_object_id
+            LEFT JOIN sys.schemas rs ON rs.schema_id = ro.schema_id
+            LEFT JOIN sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id
+            WHERE \(condition)
+            ORDER BY ss.name, so.name, fk.name, fk.object_id, fkc.constraint_column_id
+            """
+        )
+        var keys: [ForeignKeyConstraint] = []
+        var pairs: [ForeignKeyConstraint.Pair] = []
+        for (index, row) in rows.enumerated() {
+            guard let id = row.integer(0), let name = row.text(1), let schema = row.text(2), let table = row.text(3),
+                  let column = row.text(4) else { continue }
+            pairs.append(.init(column: column, referencedColumn: row.text(7)))
+            if rows.indices.contains(index + 1), rows[index + 1].integer(0) == id { continue }
+            keys.append(ForeignKeyConstraint(
+                source: TableRef(database: schema, name: table),
+                target: row.text(6).map { TableRef(database: row.text(5), name: $0) } ?? ForeignKeyConstraint.unknownTarget,
+                name: name, ordinal: 0, pairs: pairs,
+                onDelete: Self.foreignKeyAction(row[8]), onUpdate: Self.foreignKeyAction(row[9]),
+                isEnforced: !row.flag(10), isValidated: !row.flag(11)
+            ))
+            pairs = []
+        }
+        return keys
+    }
+
+    /// The ids as calls of `OBJECT_ID` and not as a query for them, which
+    /// made the statement several times slower for one table of 5,000. A
+    /// table the login may not see is NULL and matches no key.
+    private func objectIDs(of refs: [TableRef]) -> String {
+        refs.map { "OBJECT_ID(\(objectName(schema: $0.database ?? "dbo", name: $0.name)), N'U')" }
+            .joined(separator: ", ")
+    }
+
     /// Columns and indexes of `refs` in three queries, whatever their number:
     /// one resolves the schema and table names to object ids, the others read
     /// the columns and the indexes by id. A ref without a schema means `dbo`,
@@ -424,7 +499,8 @@ public struct SQLServerIntrospector: Introspector {
 
         let indexRows = try await queryAll(
             """
-            SELECT i.object_id, i.name, i.is_unique, c.name
+            SELECT i.object_id, i.name, i.is_unique, c.name, CAST(ic.key_ordinal AS INT),
+                   CASE WHEN i.is_unique = 1 AND i.has_filter = 0 AND i.is_disabled = 0 AND i.is_hypothetical = 0 THEN 1 ELSE 0 END
             FROM sys.indexes i
             JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
             JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
@@ -434,13 +510,23 @@ public struct SQLServerIntrospector: Introspector {
         )
         // One row per index column, so consecutive rows of one index are
         // folded into one `IndexInfo`.
+        //
+        // A unique index is a key over every row when it has no filter and is
+        // neither disabled nor one that only the tuning tools see; the columns
+        // of the key are those with an ordinal
+        // (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-indexes-transact-sql,
+        // https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-index-columns-transact-sql).
         var indexesById: [Int64: [IndexInfo]] = [:]
-        var pending: (id: Int64, name: String, isUnique: Bool, columns: [String])?
+        var uniqueKeysById: [Int64: [UniqueKey]] = [:]
+        var pending: (id: Int64, name: String, isUnique: Bool, columns: [String], isKey: Bool, keyColumns: [String])?
         func flushPending() {
             guard let index = pending else { return }
             indexesById[index.id, default: []].append(
                 IndexInfo(name: index.name, isUnique: index.isUnique, columns: index.columns)
             )
+            if index.isKey, !index.keyColumns.isEmpty {
+                uniqueKeysById[index.id, default: []].append(UniqueKey(name: index.name, columns: index.keyColumns))
+            }
             pending = nil
         }
         for row in indexRows {
@@ -450,9 +536,10 @@ public struct SQLServerIntrospector: Introspector {
             if let index = pending, index.id != id || index.name != name { flushPending() }
             if pending == nil {
                 let unique: Bool = if case .bool(let b) = row[2] { b } else { false }
-                pending = (id: id, name: name, isUnique: unique, columns: [])
+                pending = (id: id, name: name, isUnique: unique, columns: [], isKey: row.integer(5) == 1, keyColumns: [])
             }
             pending?.columns.append(column)
+            if let ordinal = row.integer(4), ordinal > 0 { pending?.keyColumns.append(column) }
         }
         flushPending()
 
@@ -461,7 +548,8 @@ public struct SQLServerIntrospector: Introspector {
             let key = TableRef(database: schemaName(of: ref), name: ref.name)
             guard let id = idsByRef[key], seen.insert(key).inserted else { return nil }
             return TableDetail(
-                ref: ref, columns: columnsById[id] ?? [], indexes: indexesById[id] ?? [], foreignKeys: []
+                ref: ref, columns: columnsById[id] ?? [], indexes: indexesById[id] ?? [], foreignKeys: [],
+                uniqueKeys: uniqueKeysById[id] ?? []
             )
         }
     }

@@ -232,6 +232,7 @@ User passwords in history on real servers
 Whole foreign keys on libSQL
 Whole foreign keys on MySQL and MariaDB
 Whole foreign keys on Postgres
+Whole foreign keys on SQL Server
 Whole table export
 Workspace after USE on MySQL
 Workspace after USE on SQL Server

@@ -21,7 +21,8 @@ public struct ForeignKeyConstraint: Sendable, Hashable {
 
     /// The table that has the key, without a `catalog`.
     public let source: TableRef
-    /// The table the key refers to, without a `catalog`.
+    /// The table the key refers to, without a `catalog`; `unknownTarget`
+    /// when the server shows the key and not this table.
     public let target: TableRef
     /// Nil on SQLite and libSQL, whose catalog does not report the name.
     public let name: String?
@@ -49,6 +50,14 @@ public struct ForeignKeyConstraint: Sendable, Hashable {
     /// Whether the last column pair is a PERIOD, matched by range instead of
     /// by equality (PostgreSQL 18).
     public let matchesPeriod: Bool
+
+    /// The parent of a key whose own table the account may see and whose
+    /// parent it may not: SQL Server then lists the key without saying where
+    /// it leads. The columns it refers to are nil as well. The name is empty,
+    /// which no table on SQL Server has, so it matches none that was read.
+    public static let unknownTarget = TableRef(name: "")
+
+    public var isTargetKnown: Bool { target != Self.unknownTarget }
 
     /// `ordinal`, `isEnforced` and `isValidated` have no default: a driver
     /// that forgets the first makes one key of two, and one that forgets the
