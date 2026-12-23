@@ -24,9 +24,12 @@ extension PostgresPlanTree {
             }
         }
         if markStepsTurnedOffByCost() { return .stepTurnedOff }
-        let costs = steps.map { $0.estimate?.cost ?? 0 }
-        guard let weights = PlanWeights(basis: .cost, values: costs, charges: steps.indices.map { costCharge(of: $0) })
-        else { return .noNumbers }
+        var tree = self
+        tree.takeOutValuesStatedTwice()
+        guard let weights = PlanWeights(
+            basis: .cost, values: tree.steps.map { $0.estimate?.cost ?? 0 },
+            charges: steps.indices.map { tree.costCharge(of: $0) }
+        ) else { return .noNumbers }
         return .weighed(weights)
     }
 
@@ -72,6 +75,41 @@ extension PostgresPlanTree {
 
     // MARK: Cost
 
+    /// A condition that is looked at once gets a step of its own above the
+    /// plan that was chosen, with a copy of its costs
+    /// (`create_gating_plan` in `createplan.c`). They contain the values
+    /// that are worked out first, which are listed at the upper one.
+    private mutating func takeOutValuesStatedTwice() {
+        for id in steps.indices where nodes[id].type == "Result" && value("One-Time Filter", of: id) != nil {
+            guard let whole = steps[id].estimate else { continue }
+            var values = 0.0
+            for child in nodes[id].children {
+                switch steps[child].role {
+                case .valueBefore, .sharedResult: values += steps[child].estimate?.cost ?? 0
+                default: break
+                }
+            }
+            for child in nodes[id].children where steps[child].role == .outer {
+                guard values > 0, let copy = steps[child].estimate, copy.cost == whole.cost,
+                      copy.startupCost == whole.startupCost else { continue }
+                updateStep(child) {
+                    $0.estimate?.cost = max(0, copy.cost - values)
+                    $0.estimate?.startupCost = max(0, copy.startupCost - values)
+                }
+            }
+        }
+    }
+
+    /// Whether a step takes everything from the one below before it gives its
+    /// first row.
+    private func takesEverythingFirst(_ id: Int) -> Bool {
+        switch nodes[id].type {
+        case "Sort", "Hash", "Bitmap Heap Scan", "BitmapAnd", "BitmapOr": true
+        case "Aggregate", "SetOp": value("Strategy", of: id) != "Sorted"
+        default: false
+        }
+    }
+
     private func outerRows(of join: Int) -> Double {
         let outer = nodes[join].children.first { steps[$0].role == .outer }
         return max(1, outer.flatMap { steps[$0].estimate?.rows } ?? 1)
@@ -81,9 +119,17 @@ extension PostgresPlanTree {
         guard let parent = steps[id].parent, let estimate = steps[id].estimate else {
             return steps[id].parent.map { [PlanCharge(payer: $0, amount: 0)] } ?? []
         }
-        let once = PlanCharge(payer: parent, amount: estimate.cost)
+        let whole = PlanCharge(payer: parent, amount: estimate.cost, course: .whole)
+        let once = takesEverythingFirst(parent)
+            ? whole : PlanCharge(payer: parent, amount: estimate.cost, course: .streamed(startup: estimate.startupCost))
         switch steps[id].role {
-        case .child, .outer, .valueBefore, .sharedResult: return [once]
+        case .valueBefore, .sharedResult: return [whole]
+        case .child, .outer:
+            // Only the first of several inputs starts before the first row.
+            guard nodes[parent].type != "Append" || nodes[parent].children.first == id else {
+                return [PlanCharge(payer: parent, amount: estimate.cost)]
+            }
+            return [once]
         case .inner:
             // The planner reckons with ten rounds of a recursive query.
             if nodes[parent].type == "Recursive Union" {
@@ -91,7 +137,7 @@ extension PostgresPlanTree {
             }
             return nodes[parent].type == "Nested Loop" ? [innerCharge(of: id, in: parent, estimate)] : [once]
         case .expression(let name):
-            if isHashed(id, in: parent) { return [once] }
+            if isHashed(id, in: parent) { return [whole] }
             // A value in the output is worked out for each row that is given.
             // One in a condition is for each row that is looked at, a number
             // the plan does not have.
@@ -106,13 +152,16 @@ extension PostgresPlanTree {
     /// outer one.
     private func innerCharge(of id: Int, in join: Int, _ estimate: PlanEstimate) -> PlanCharge {
         let runs = outerRows(of: join)
-        guard runs > 1 else { return PlanCharge(payer: join, amount: estimate.cost) }
+        guard runs > 1 else {
+            return PlanCharge(payer: join, amount: estimate.cost, course: .streamed(startup: estimate.startupCost))
+        }
         switch nodes[id].type {
         case "Materialize", "Sort":
             // Goes through the rows it kept.
             let again = Self.operatorCost * estimate.rows
             return PlanCharge(
-                payer: join, amount: estimate.cost + (runs - 1) * again, certainty: .estimated, repeatsBelow: false
+                payer: join, amount: estimate.cost + (runs - 1) * again, certainty: .estimated,
+                course: .streamed(startup: estimate.startupCost)
             )
         case "Function Scan", "Hash Join":
             // The function is not called again, and the table in memory is
@@ -226,9 +275,10 @@ extension PostgresPlanTree {
             guard let candidates = step.object.flatMap({ builders[$0.name] }) else { continue }
             // Queries inside each other can use one name twice; the closest
             // one counts.
-            var above = step.parent
+            // It can also be the reader itself, when it is all of its query.
+            var above: Int? = step.id
             while let owner = above {
-                if let builder = candidates[owner], builder < step.id {
+                if let builder = candidates[owner], owner == step.id || builder < step.id {
                     readers[builder, default: []].append(step.id)
                     break
                 }

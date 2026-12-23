@@ -1,0 +1,128 @@
+PostgreSQL 19.0
+SELECT * FROM (SELECT id, row_number() OVER (ORDER BY id) AS place FROM orders) t WHERE place <= 10
+== estimated ==
+[
+  {
+    "Plan": {
+      "Node Type": "WindowAgg",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 0.34,
+      "Total Cost": 4541.31,
+      "Plan Rows": 104834,
+      "Plan Width": 12,
+      "Disabled": false,
+      "Output": ["orders.id", "row_number() OVER w1"],
+      "Window": "w1 AS (ORDER BY orders.id ROWS UNBOUNDED PRECEDING)",
+      "Run Condition": "(row_number() OVER w1 <= 10)",
+      "Plans": [
+        {
+          "Node Type": "Index Only Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Scan Direction": "Forward",
+          "Index Name": "orders_pkey",
+          "Relation Name": "orders",
+          "Schema": "shop",
+          "Alias": "orders",
+          "Startup Cost": 0.29,
+          "Total Cost": 2968.80,
+          "Plan Rows": 104834,
+          "Plan Width": 4,
+          "Disabled": false,
+          "Output": ["orders.id"]
+        }
+      ]
+    }
+  }
+]
+== measured ==
+[
+  {
+    "Plan": {
+      "Node Type": "WindowAgg",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 0.34,
+      "Total Cost": 4541.31,
+      "Plan Rows": 104834,
+      "Plan Width": 12,
+      "Actual Startup Time": 0.031,
+      "Actual Total Time": 0.041,
+      "Actual Rows": 10.00,
+      "Actual Loops": 1,
+      "Disabled": false,
+      "Output": ["orders.id", "row_number() OVER w1"],
+      "Window": "w1 AS (ORDER BY orders.id ROWS UNBOUNDED PRECEDING)",
+      "Run Condition": "(row_number() OVER w1 <= 10)",
+      "Storage": "Memory",
+      "Maximum Storage": 17,
+      "Shared Hit Blocks": 5,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "Plans": [
+        {
+          "Node Type": "Index Only Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Scan Direction": "Forward",
+          "Index Name": "orders_pkey",
+          "Relation Name": "orders",
+          "Schema": "shop",
+          "Alias": "orders",
+          "Startup Cost": 0.29,
+          "Total Cost": 2968.80,
+          "Plan Rows": 104834,
+          "Plan Width": 4,
+          "Actual Startup Time": 0.025,
+          "Actual Total Time": 0.032,
+          "Actual Rows": 11.00,
+          "Actual Loops": 1,
+          "Disabled": false,
+          "Output": ["orders.id"],
+          "Heap Fetches": 10,
+          "Index Searches": 1,
+          "Shared Hit Blocks": 5,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0
+        }
+      ]
+    },
+    "Settings": {
+      "search_path": "shop",
+      "max_parallel_workers_per_gather": "0"
+    },
+    "Planning": {
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.053,
+    "Triggers": [
+    ],
+    "Execution Time": 0.066
+  }
+]

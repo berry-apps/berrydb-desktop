@@ -17,6 +17,9 @@ public struct PlanWeights: Sendable, Equatable {
     public var isApproximate: [Bool]
     /// The step with the largest share.
     public var heaviest: Int
+    /// The steps with less than what is certain to be below them, which is
+    /// right only for one that stops the steps below.
+    var overdrawn: [Int] = []
 }
 
 public enum PlanWeighing: Sendable, Equatable {
@@ -49,9 +52,28 @@ struct PlanCharge {
     /// How much, by the numbers of the plan.
     var amount: Double
     var certainty = Certainty.exact
-    /// Whether the steps below run again each time the step does. A step that
-    /// keeps its rows reads them once and gives them many times.
-    var repeatsBelow = true
+    /// What of it remains when the payer is stopped early.
+    var course = Course.even
+
+    enum Course: Equatable {
+        /// All of it, since the payer gives no row before.
+        case whole
+        /// `startup`, which comes before the first row, and of the rest as
+        /// much as the payer gets through. The step itself runs once, also
+        /// when its rows are given again.
+        case streamed(startup: Double)
+        /// An even part.
+        case even
+    }
+
+    /// What is paid however early the payer is stopped.
+    fileprivate var fixed: Double {
+        switch course {
+        case .whole: amount
+        case .streamed(let startup): min(startup, amount)
+        case .even: 0
+        }
+    }
 }
 
 extension PlanWeights {
@@ -60,9 +82,10 @@ extension PlanWeights {
     /// step without any is a root.
     ///
     /// What the charges ask of a step can be more than it has: a LIMIT stops
-    /// a join long before the end that its own cost is stated for. Each then
-    /// gets less in proportion, and so do the steps below it. Nothing goes
-    /// below zero, and the shares always add up to one.
+    /// a join long before the end that its own cost is stated for. Then it
+    /// gets through a part of the join only, and through the same part of the
+    /// steps below, except for what they do before their first row. Nothing
+    /// goes below zero, and the shares always add up to one.
     ///
     /// Nil when there is nothing to share out.
     init?(basis: Basis, values: [Double], charges: [[PlanCharge]]) {
@@ -73,14 +96,15 @@ extension PlanWeights {
         }
         /// What each step gets with the steps below it.
         var granted = Array(repeating: 0.0, count: values.count)
-        /// What one unit of the plan's numbers counts for below each step.
-        var scale = Array(repeating: 0.0, count: values.count)
+        /// How often each step runs, and how far it gets after its first row.
+        var runs = Array(repeating: 0.0, count: values.count)
+        var part = Array(repeating: 1.0, count: values.count)
         var own = granted
         var isApproximate = Array(repeating: false, count: values.count)
         var ready = values.indices.filter { charges[$0].isEmpty }
         for root in ready {
             granted[root] = values[root]
-            scale[root] = 1
+            runs[root] = 1
         }
         total = ready.reduce(0) { $0 + values[$1] }
         guard total > 0, total.isFinite else { return nil }
@@ -89,23 +113,32 @@ extension PlanWeights {
         while let payer = ready.popLast() {
             settled += 1
             var left = granted[payer]
-            func claimed(_ certainty: PlanCharge.Certainty) -> Double {
-                let amounts = claims[payer].filter { $0.charge.certainty == certainty }.map(\.charge.amount)
-                return amounts.reduce(0, +) * scale[payer]
-            }
             for certainty in [PlanCharge.Certainty.exact, .estimated, .remainder] {
-                let asked = claimed(certainty)
-                let given = certainty == .remainder && asked > 0 ? left : min(asked, left)
+                let charges = claims[payer].filter { $0.charge.certainty == certainty }
+                let fixed = charges.reduce(0) { $0 + $1.charge.fixed } * runs[payer]
+                let rest = charges.reduce(0) { $0 + $1.charge.amount - $1.charge.fixed } * runs[payer]
+                let asked = fixed + rest * part[payer]
                 // The server rounds what it prints, which is no reason to
                 // call a number approximate.
                 let isCut = asked > left * 1.01 + 0.01
-                for (step, charge) in claims[payer] where charge.certainty == certainty {
-                    let part = asked > 0 ? given * (charge.amount * scale[payer] / asked) : 0
-                    granted[step] += part
-                    if charge.repeatsBelow {
-                        scale[step] = values[step] > 0 ? granted[step] / values[step] : 0
-                    } else {
-                        scale[step] = charge.amount > 0 ? part / charge.amount : 0
+                if isCut, certainty == .exact { overdrawn.append(payer) }
+                var given = asked, through = part[payer], factor = 1.0
+                if certainty == .remainder, asked > 0 {
+                    given = left
+                    factor = left / asked
+                } else if asked > left {
+                    given = left
+                    through = rest > 0 ? max(0, (left - fixed) / rest) : 0
+                    factor = fixed > left ? left / fixed : 1
+                }
+                for (step, charge) in charges {
+                    granted[step] += factor * runs[payer] * (charge.fixed + through * (charge.amount - charge.fixed))
+                    switch charge.course {
+                    case .whole: runs[step] = factor * runs[payer]
+                    case .streamed:
+                        runs[step] = factor * runs[payer]
+                        part[step] = through
+                    case .even: runs[step] = values[step] > 0 ? granted[step] / values[step] : 0
                     }
                     if isApproximate[payer] || isCut || certainty != .exact { isApproximate[step] = true }
                     waitsFor[step] -= 1

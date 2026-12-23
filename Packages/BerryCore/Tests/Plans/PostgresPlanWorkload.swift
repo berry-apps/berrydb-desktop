@@ -57,6 +57,13 @@ enum PostgresPlanWorkload {
         DO $$ BEGIN EXECUTE 'CREATE TABLE wide_table (' ||
             (SELECT string_agg('column_' || n || ' int', ', ') FROM generate_series(1, 200) n) || ')'; END $$
         """,
+        "CREATE TABLE stock (id int PRIMARY KEY, amount int)",
+        "INSERT INTO stock SELECT n, n FROM generate_series(1, 10) n",
+        """
+        CREATE FUNCTION count_orders() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN PERFORM count(*) FROM orders WHERE note LIKE '%7f7%'; RETURN new; END $$
+        """,
+        "CREATE TRIGGER stock_changed AFTER UPDATE ON stock FOR EACH ROW EXECUTE FUNCTION count_orders()",
         "VACUUM ANALYZE",
     ]
 
@@ -207,5 +214,29 @@ enum PostgresPlanWorkload {
             name: "window", sql: "SELECT n, sum(n) OVER (ORDER BY n DESC) FROM generate_series(1, 20000) n"
         ),
         Statement(name: "rule-adds-a-statement", sql: "INSERT INTO audited VALUES (1, 'one')"),
+        // The server states the cost of the value at both steps above it.
+        Statement(
+            name: "condition-looked-at-once",
+            sql: "SELECT * FROM products WHERE EXISTS (SELECT 1 FROM orders WHERE note = 'x')", slowStep: "Seq Scan orders"
+        ),
+        Statement(
+            name: "common-table-read-once",
+            sql: """
+                WITH noted AS MATERIALIZED (SELECT * FROM orders WHERE note LIKE '%7f7%')
+                SELECT * FROM noted WHERE product_id < 10
+                """,
+            slowStep: "Seq Scan orders"
+        ),
+        // The rows are sorted before the first one is given, so the limit
+        // saves none of that.
+        Statement(
+            name: "limit-after-a-sort", settings: ["SET max_parallel_workers_per_gather = 2"],
+            sql: "SELECT * FROM (SELECT * FROM orders ORDER BY note LIMIT 100) t JOIN customers c ON c.id = t.customer_id"
+        ),
+        Statement(name: "update-with-trigger", sql: "UPDATE stock SET amount = amount + 1 WHERE id = 3"),
+        Statement(
+            name: "window-that-stops",
+            sql: "SELECT * FROM (SELECT id, row_number() OVER (ORDER BY id) AS place FROM orders) t WHERE place <= 10"
+        ),
     ]
 }

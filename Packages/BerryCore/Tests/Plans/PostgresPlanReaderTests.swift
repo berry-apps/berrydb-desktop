@@ -103,6 +103,29 @@ struct PostgresPlanReaderTests {
         }
     }
 
+    /// Every step has its own part of the plan's cost or time and no more
+    /// than it has itself, and what is certain to be in a step fits in there.
+    @Test(arguments: recorded)
+    func whatStepsHaveBelowThemFitsInThem(_ recorded: Recorded) throws {
+        for isMeasured in [false, true] {
+            let graph = try recorded.graph(measured: isMeasured)
+            guard let weights = graph.weights.weights else { continue }
+            // A statement that nothing reads the rows of runs after the plan.
+            let roots = graph.steps.filter { $0.parent == nil }
+            let whole = roots.reduce(0) { $0 + ((isMeasured ? $1.measured?.time : $1.estimate?.cost) ?? 0) }
+            #expect(abs(weights.total - whole) <= 0.01 * Double(roots.count), "\(weights.total) of \(whole)")
+            for step in graph.steps {
+                let runs = step.estimate.map { $0.runs ?? .infinity } ?? 1
+                let most = isMeasured ? step.measured?.time ?? 0 : (step.estimate?.cost ?? 0) * max(1, runs)
+                #expect(weights.shares[step.id] * weights.total <= most * 1.01 + 0.01, "\(step.testName)")
+            }
+            // The first step below these can be given up.
+            let canStop = ["Limit", "Merge Join", "Nested Loop"]
+            let names = weights.overdrawn.map { graph.steps[$0].testName }
+            #expect(names.filter { name in !canStop.contains { name.hasPrefix($0) } }.isEmpty, "measured: \(isMeasured)")
+        }
+    }
+
     @Test(arguments: recorded.filter { $0.statement.slowStep != nil })
     func theHeaviestStepIsTheSlowOne(_ recorded: Recorded) throws {
         for isMeasured in [false, true] {
@@ -151,6 +174,74 @@ struct PostgresPlanReaderTests {
         ]))
         #expect(percents(graph) == [0, 20, 60, 20])
         #expect(graph.weights.weights?.isApproximate == [false, true, true, true])
+    }
+
+    /// The numbers of PostgreSQL 16 for a LIMIT over a sort in processes.
+    @Test func aLimitSavesNothingOfWhatComesBeforeTheFirstRow() throws {
+        let graph = try graph(step("Limit", cost: 14_235.97, rows: 100, ["Startup Cost": 14_224.3], [
+            step("Gather Merge", cost: 46_915.42, rows: 280_190, ["Parent Relationship": "Outer", "Startup Cost": 14_224.3], [
+                step("Sort", cost: 13_574.51, rows: 140_095, ["Parent Relationship": "Outer", "Startup Cost": 13_224.28], [
+                    step("Seq Scan", cost: 7_869.95, rows: 140_095, outer),
+                ]),
+            ]),
+        ]))
+        #expect(percents(graph) == [0, 7, 38, 55])
+        // Without a sort the read ends with the limit.
+        let read = try self.graph(step("Limit", cost: 20, ["Startup Cost": 10], [
+            step("Hash Join", cost: 1_010, ["Parent Relationship": "Outer", "Startup Cost": 10], [
+                step("Seq Scan", cost: 800, outer),
+                step("Hash", cost: 10, ["Parent Relationship": "Inner", "Startup Cost": 10], [step("Seq Scan", cost: 8, outer)]),
+            ]),
+        ]))
+        #expect(percents(read) == [0, 10, 40, 10, 40])
+    }
+
+    @Test(arguments: recorded.filter { $0.statement.name == "limit-after-a-sort" })
+    func aRealLimitAfterASortSavesNothing(_ recorded: Recorded) throws {
+        let graph = try recorded.graph(measured: false)
+        let weights = try #require(graph.weights.weights)
+        #expect(graph.steps[weights.heaviest].testName == "Parallel Seq Scan orders")
+        // What starting the processes costs, and next to nothing of the rows.
+        let merge = try #require(graph.steps.first { $0.nativeName == "Gather Merge" }?.estimate)
+        let sort = try #require(graph.steps.first { $0.nativeName == "Sort" }?.estimate)
+        let share = weights.shares[graph.steps.first { $0.nativeName == "Gather Merge" }?.id ?? 0]
+        let started = merge.startupCost - sort.startupCost
+        #expect(started < merge.cost / 10)
+        #expect(abs(share * weights.total - started) < started / 50)
+    }
+
+    /// The server gives the step below a condition that is looked at once the
+    /// cost of the whole, with the value in it.
+    @Test func aValueThatIsStatedTwiceCountsOnce() throws {
+        let whole: [String: Any] = ["Startup Cost": 90]
+        let graph = try graph(step("Result", cost: 100, whole.merging(["One-Time Filter": "$0"]) { $1 }, [
+            step("Seq Scan", cost: 90, ["Parent Relationship": "InitPlan", "Subplan Name": "InitPlan 1 (returns $0)"]),
+            step("Hash Join", cost: 100, whole.merging(outer) { $1 }, [step("Seq Scan", cost: 7, outer)]),
+        ]))
+        #expect(percents(graph) == [0, 90, 3, 7])
+    }
+
+    @Test func aSharedResultCountsAtTheStepThatHoldsIt() throws {
+        let graph = try graph(measured("CTE Scan", time: 100, ["CTE Name": "noted"], [
+            measured("Seq Scan", time: 96, ["Parent Relationship": "InitPlan", "Subplan Name": "CTE noted"]),
+        ]))
+        #expect(graph.weights.weights?.total == 100)
+        #expect(percents(graph) == [4, 96])
+    }
+
+    @Test(arguments: recorded.filter { $0.statement.name == "update-with-trigger" })
+    func theTimeOfARealTriggerIsOutsideTheSteps(_ recorded: Recorded) throws {
+        let graph = try recorded.graph(measured: true)
+        let time = try #require(graph.triggers.first?.time)
+        #expect(graph.triggers.map(\.name) == ["stock_changed"])
+        #expect(time > (graph.weights.weights?.total ?? 0))
+        #expect(time <= graph.executionTime ?? 0)
+    }
+
+    @Test(arguments: recorded.filter { $0.statement.name == "window-that-stops" })
+    func aRealWindowStopsTheReadBelow(_ recorded: Recorded) throws {
+        let graph = try recorded.graph(measured: false)
+        #expect(graph.steps.first { $0.object?.name == "orders" }?.mayStopEarly == true)
     }
 
     @Test func keptRowsAreReadOnce() throws {
