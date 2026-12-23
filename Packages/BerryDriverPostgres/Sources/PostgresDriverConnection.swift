@@ -507,8 +507,10 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         guard cell.format == .binary, var bytes = cell.bytes, let count = bytes.readInteger(as: Int32.self).map(Int.init),
               count >= 0, bytes.readableBytes == (count + 7) / 8
         else { return nil }
-        let digits = bytes.readableBytesView.flatMap { byte -> [Character] in
-            (0..<8).map { byte & (0x80 >> $0) == 0 ? "0" : "1" }
+        var digits = ""
+        for byte in bytes.readableBytesView {
+            let bits = String(byte, radix: 2)
+            digits += String(repeating: "0", count: 8 - bits.count) + bits
         }
         return String(digits.prefix(count))
     }

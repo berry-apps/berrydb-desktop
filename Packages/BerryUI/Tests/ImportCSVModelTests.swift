@@ -92,6 +92,14 @@ struct ImportCSVModelTests {
             #expect(!model.removesFormulaProtection)
             #expect(await model.rowsToImport().value.map(\.fields) == [["'+84 90"], ["+84 91"]])
         }
+        // A choice of the person outlasts another reading of the same file.
+        try await open("phone\n'+84 90\n") { model in
+            #expect(model.removesFormulaProtection)
+            model.removesFormulaProtection = false
+            model.choose(delimiter: ";")
+            await model.reading?.value
+            #expect(!model.removesFormulaProtection)
+        }
         try await open("a\n'tis\n-5\n") { #expect($0.file?.protectedValueCount == 0) }
     }
 

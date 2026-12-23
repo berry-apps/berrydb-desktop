@@ -34,8 +34,15 @@ final class ImportCSVModel {
     /// The apostrophes an export put in front of formula characters are left
     /// out, so that an exported table is imported as it was. Nothing in the
     /// file says who wrote them, so the tab offers it whenever there are such
-    /// values and shows the result in the preview.
-    var removesFormulaProtection = false
+    /// values and shows the result in the preview. Until the person chooses,
+    /// it is on for a file that looks like an export.
+    var removesFormulaProtection: Bool {
+        get { chosenRemoval ?? file?.isFormulaProtected ?? false }
+        set { chosenRemoval = newValue }
+    }
+    /// Kept when the same file is read again with another delimiter or
+    /// encoding.
+    private var chosenRemoval: Bool?
 
     /// The reading in progress or the last one, for tests to wait for.
     @ObservationIgnored private(set) var reading: Task<Void, Never>?
@@ -52,6 +59,7 @@ final class ImportCSVModel {
         self.url = url
         encoding = .utf8
         asksForEncoding = false
+        chosenRemoval = nil
         read(delimiter: nil)
     }
 
@@ -84,7 +92,6 @@ final class ImportCSVModel {
             case .success(let file):
                 self.file = file
                 self.delimiter = file.delimiter
-                removesFormulaProtection = file.isFormulaProtected
                 failure = nil
             case .failure(let error):
                 file = nil
@@ -113,7 +120,7 @@ final class ImportCSVModel {
 
     /// The first rows as they are imported.
     var previewRows: [CSVParser.Record] {
-        rows.prefix(8).map(shown)
+        rows.prefix(8).map { shown($0) }
     }
 
     /// All rows as they are imported, those of the file and the choices at the
