@@ -14,13 +14,16 @@ struct UnsavedWork {
         /// The name of the connection.
         case deletingConnection(String)
         case quitting
+        /// Quitting after the store with its saved queries and texts is deleted.
+        case resetting
 
         /// Whether an editor's text comes back from the store when the
         /// connection is opened again. A closed tab's stored text is deleted,
-        /// and that of a deleted connection is never read again.
+        /// that of a deleted connection is never read again, and a reset
+        /// deletes the store itself.
         var keepsStoredText: Bool {
             switch self {
-            case .closingTabs, .deletingConnection: false
+            case .closingTabs, .deletingConnection, .resetting: false
             case .closingWindow, .disconnecting, .connecting, .reconnecting, .quitting: true
             }
         }
@@ -30,12 +33,21 @@ struct UnsavedWork {
             if case .deletingConnection = self { true } else { false }
         }
 
+        /// Whether what is saved in the store or into the connection outlives
+        /// the step.
+        var keepsSavedText: Bool {
+            switch self {
+            case .deletingConnection, .resetting: false
+            case .closingTabs, .closingWindow, .disconnecting, .connecting, .reconnecting, .quitting: true
+            }
+        }
+
         /// Whether the server rolls an open transaction back. A tab can close
         /// without ending it, and the one of a dead connection is gone.
         var endsTransaction: Bool {
             switch self {
             case .closingTabs, .reconnecting: false
-            case .closingWindow, .disconnecting, .connecting, .deletingConnection, .quitting: true
+            case .closingWindow, .disconnecting, .connecting, .deletingConnection, .quitting, .resetting: true
             }
         }
     }
@@ -73,8 +85,7 @@ extension WorkspaceViewModel {
         let affected = (tabs ?? tabsEnding(with: step)).map { (tab: $0, items: unsavedItems(of: $0, before: step)) }
         var work = UnsavedWork(step: step, items: affected.flatMap(\.items))
         if endsTransaction(step), transaction.isActive { work.items.append(.openTransaction) }
-        // Saving into a connection that is about to go keeps nothing.
-        if work.items.count == 1, !step.alwaysAsks, let only = affected.first(where: { !$0.items.isEmpty }), case .text = work.items[0] {
+        if work.items.count == 1, step.keepsSavedText, let only = affected.first(where: { !$0.items.isEmpty }), case .text = work.items[0] {
             work.save = savingText(of: only.tab)
         }
         return work
@@ -86,7 +97,7 @@ extension WorkspaceViewModel {
     private func tabsEnding(with step: UnsavedWork.Step) -> [WorkspaceTab] {
         switch step {
         case .closingWindow: tabs.filter { !detachedTabIDs.contains($0.id) }
-        case .quitting where isClosed: tabs.filter { detachedTabIDs.contains($0.id) }
+        case .quitting where isClosed, .resetting where isClosed: tabs.filter { detachedTabIDs.contains($0.id) }
         default: tabs
         }
     }
@@ -234,13 +245,20 @@ extension WorkspaceViewModel {
         quitIsApproved || mayQuit(openWorkspaces.allObjects, windows: NSApp?.windows ?? [], ask: UnsavedWorkAlert.ask)
     }
 
+    /// The same before the store is deleted, which also takes the texts that
+    /// quitting keeps.
+    static func mayReset() -> Bool {
+        mayQuit(openWorkspaces.allObjects, step: .resetting, windows: NSApp?.windows ?? [], ask: UnsavedWorkAlert.ask)
+    }
+
     /// The text of a cell still being edited is named as such: staging it
     /// takes another turn of the main queue, and the app has to know now.
     static func mayQuit(
-        _ workspaces: [WorkspaceViewModel], windows: [NSWindow] = [], ask: UnsavedWork.Asker
+        _ workspaces: [WorkspaceViewModel], step: UnsavedWork.Step = .quitting, windows: [NSWindow] = [],
+        ask: UnsavedWork.Asker
     ) -> Bool {
-        let each = workspaces.map { $0.unsavedWork(before: .quitting) }
-        var work = UnsavedWork(step: .quitting, items: each.flatMap(\.items))
+        let each = workspaces.map { $0.unsavedWork(before: step) }
+        var work = UnsavedWork(step: step, items: each.flatMap(\.items))
         if windows.contains(where: { GridEditStaging.hasUnstagedCellText(in: $0) }) { work.items.append(.cellText) }
         guard !work.items.isEmpty else { return true }
         if work.items.count == 1 { work.save = each.lazy.compactMap(\.save).first }
@@ -252,7 +270,7 @@ extension WorkspaceViewModel {
                 mayQuit = false
             case .save:
                 work.save?()
-                mayQuit = workspaces.allSatisfy { $0.unsavedWork(before: .quitting).items.isEmpty }
+                mayQuit = workspaces.allSatisfy { $0.unsavedWork(before: step).items.isEmpty }
             case .discard:
                 mayQuit = true
             }
@@ -321,7 +339,7 @@ enum UnsavedWorkAlert {
         case .connecting: String(localized: "Connect without saving?", bundle: bundle)
         case .reconnecting: String(localized: "Reconnect without saving?", bundle: bundle)
         case .deletingConnection(let name): String(localized: "Delete the connection “\(name)”?", bundle: bundle)
-        case .quitting: String(localized: "Quit BerryDB without saving?", bundle: bundle)
+        case .quitting, .resetting: String(localized: "Quit BerryDB without saving?", bundle: bundle)
         }
     }
 

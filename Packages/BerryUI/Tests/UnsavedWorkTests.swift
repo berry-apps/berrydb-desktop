@@ -459,6 +459,36 @@ struct UnsavedWorkQuestionTests {
         }
     }
 
+    /// The rollback is refused while an import runs, and nobody can end the
+    /// transaction once the window is gone.
+    @Test func closingTheWindowEndsATransactionThatAnImportHolds() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            let session = try #require(fixture.workspace.session)
+            #expect(await fixture.workspace.transaction.begin(session: session))
+            for try await _ in session.connection.execute("INSERT INTO t (name) VALUES ('a')") {}
+            let (started, start) = AsyncStream.makeStream(of: Void.self)
+            let (released, release) = AsyncStream.makeStream(of: Void.self)
+            let running = Task {
+                _ = try await TransactionScope.run(on: session, options: .init(work: .csvImport)) { _ in
+                    start.finish()
+                    for await _ in released {}
+                    return ((), .commit)
+                }
+            }
+            for await _ in started {}
+            fixture.workspace.closeWorkspace()
+            await fixture.workspace.closingGraphWork?.value
+
+            let other = try await SQLiteDriver().connect(.sqlite(path: try #require(shop.filePath)))
+            for try await _ in other.execute("INSERT INTO t (name) VALUES ('b')") {}
+            await other.close()
+            release.finish()
+            _ = await running.result
+        }
+    }
+
     /// Its settings and passwords cannot be brought back, so the question
     /// comes for a connection that is not open too, and names its texts.
     @Test func deletingAConnectionAlwaysAsks() async throws {
@@ -599,6 +629,20 @@ struct UnsavedWorkQuestionTests {
         }
     }
 
+    /// Quitting keeps an editor's text in the store. A reset deletes the
+    /// store, and with it a text saved there as a query.
+    @Test func aResetNamesTheTextsThatQuittingKeeps() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            try await fixture.connect(try await fixture.profile("shop"))
+            let document = try fixture.newEditor(typing: "SELECT 1;")
+            let asked = Asked()
+            #expect(WorkspaceViewModel.mayQuit([fixture.workspace], ask: asked.ask))
+            #expect(!WorkspaceViewModel.mayQuit([fixture.workspace], step: .resetting, ask: asked.ask))
+            #expect(asked.works.map(\.items) == [[.text(of: document.title)]])
+            #expect(asked.works.first?.save == nil)
+        }
+    }
+
     /// Return and Escape both have to be safe, in a language where AppKit
     /// does not know the Cancel button by its title too.
     @Test(arguments: ["en", "vi"])
@@ -646,6 +690,7 @@ struct UnsavedWorkQuestionTests {
         }
         let steps: [UnsavedWork.Step] = [
             .closingTabs, .closingWindow, .disconnecting, .connecting, .reconnecting, .deletingConnection("x"), .quitting,
+            .resetting,
         ]
         for step in steps {
             let titles = bundles.map { UnsavedWorkAlert.make(for: UnsavedWork(step: step, items: [.newTable]), bundle: $0).messageText }

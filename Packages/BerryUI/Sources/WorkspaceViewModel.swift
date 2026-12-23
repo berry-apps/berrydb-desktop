@@ -608,11 +608,12 @@ public final class WorkspaceViewModel {
     /// read-only and plan connections close, and the full graph it cached is
     /// dropped whatever the graph views reported. The session itself is left
     /// open; without a tab in a window of its own, its open transaction is
-    /// rolled back and what the tracker recorded of its connection is
-    /// forgotten. No statement can reach a read-only connection by that,
-    /// since once closed the pool opens none again, for any session, so a
-    /// turn still running gets the card. Nothing else stops them, because the
-    /// view model is not released with its window (see `WindowCloseObserver`).
+    /// rolled back, or its connection closed where that is refused, and what
+    /// the tracker recorded of its connection is forgotten. No statement can
+    /// reach a read-only connection by that, since once closed the pool opens
+    /// none again, for any session, so a turn still running gets the card.
+    /// Nothing else stops them, because the view model is not released with
+    /// its window (see `WindowCloseObserver`).
     public func closeWorkspace() {
         guard !isClosed else { return }
         isClosed = true
@@ -656,8 +657,13 @@ public final class WorkspaceViewModel {
         guard let session else { return {} }
         // What it refreshes is off the screen, over closed connections.
         transaction.onRollback = nil
-        return { [transaction] in
-            await transaction.rollback(session: session)
+        return { [transaction, connectionManager] in
+            // A save or an import that still runs refuses the rollback.
+            // Closing the connection makes the server undo both.
+            if await !transaction.rollback(session: session) {
+                session.gate.endWaits()
+                await connectionManager.close(session.id)
+            }
             SessionStateTracker.shared.forget(sessionID: session.id)
         }
     }

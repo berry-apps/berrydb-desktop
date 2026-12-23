@@ -134,7 +134,8 @@ struct KeyValueBrowserView: View {
                 .labelsHidden()
                 .accessibilityLabel(L("Database"))
                 .frame(width: 100)
-                .disabled(isLoading)
+                // A reload that was running when the switch began ends first.
+                .disabled(isLoading || isSwitchingDatabase)
             }
         }
         .fixedSize(horizontal: true, vertical: false)

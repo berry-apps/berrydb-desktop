@@ -232,7 +232,7 @@ public struct ShortcutSettingsView: View {
     /// Asked about unsaved work first: after a Cancel the app would go on
     /// with a store that no longer has a file.
     private func resetLocalData() {
-        guard WorkspaceViewModel.mayQuit() else { return }
+        guard WorkspaceViewModel.mayReset() else { return }
         do {
             let storeURL = try BerryStore.defaultStoreURL()
             let fm = FileManager.default
