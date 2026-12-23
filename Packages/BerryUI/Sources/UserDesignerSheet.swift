@@ -9,6 +9,7 @@ import SwiftUI
 /// `TableDesignerSheet` — `preview`/`onApply` follow that exact
 /// calling convention so the caller wires this the same way.
 struct UserDesignerSheet: View {
+    let session: Session?
     let driver: DriverID
     /// What the engine can grant; the section is hidden when it is empty.
     let grantOptions: [GrantOption]
@@ -44,6 +45,7 @@ struct UserDesignerSheet: View {
             Divider()
             footer
         }
+        .connectionWaitBanner(session)
         .frame(width: 480, height: 560)
     }
 

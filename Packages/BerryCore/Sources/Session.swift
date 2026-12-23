@@ -28,6 +28,8 @@ public struct Session: Sendable, Identifiable {
     public private(set) var requiredDatabase: String?
     /// Called, from any thread, after such a refusal.
     public var onDatabaseChanged: (@Sendable () -> Void)?
+    /// One for the connection: every copy of this value shares it.
+    public let gate = SessionGate()
 
     /// This session bound to `database`, or as it is when nil.
     public func requiring(database: String?) -> Session {
@@ -296,12 +298,14 @@ public actor ConnectionManager {
 
     public func close(_ sessionID: UUID) async {
         guard let session = sessions.removeValue(forKey: sessionID) else { return }
+        session.gate.close()
         await session.connection.close()
         await session.tunnel?.close()
     }
 
     public func closeAll() async {
         for session in sessions.values {
+            session.gate.close()
             await session.connection.close()
             await session.tunnel?.close()
         }
