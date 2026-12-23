@@ -1199,11 +1199,23 @@
 "The SSH server or the network closed the connection; reconnect to continue." = "Máy chủ SSH hoặc mạng đã đóng kết nối; hãy kết nối lại để tiếp tục.";
 
 /* Asking before a reconnect or a tab close drops unsaved changes */
-"Unsaved Changes" = "Thay đổi chưa lưu";
-"Close Anyway" = "Vẫn đóng";
-"There are %lld tab(s) with unsaved changes. Are you sure you want to close them?" = "Có %lld tab có thay đổi chưa lưu. Đóng các tab này?";
-"Reconnect Anyway" = "Vẫn kết nối lại";
-"There are %lld tab(s) with unsaved changes. Reconnecting closes them and discards the changes." = "Có %lld tab có thay đổi chưa lưu. Kết nối lại sẽ đóng các tab này và bỏ các thay đổi.";
+"Close without saving?" = "Đóng mà không lưu?";
+"Close the window without saving?" = "Đóng cửa sổ mà không lưu?";
+"Disconnect without saving?" = "Ngắt kết nối mà không lưu?";
+"Connect without saving?" = "Kết nối mà không lưu?";
+"Reconnect without saving?" = "Kết nối lại mà không lưu?";
+"Delete the connection without saving?" = "Xóa kết nối mà không lưu?";
+"Quit BerryDB without saving?" = "Thoát BerryDB mà không lưu?";
+"Discard Changes" = "Bỏ thay đổi";
+"This would be lost:" = "Những phần sau sẽ mất:";
+"And %lld more" = "Và %lld mục khác";
+"Row changes in “%@”: %lld" = "Thay đổi dòng dữ liệu trong “%@”: %lld";
+"Text of “%@”" = "Nội dung của “%@”";
+"Edited structure of “%@”" = "Cấu trúc đang sửa của “%@”";
+"New table, not created yet" = "Bảng mới, chưa được tạo";
+"Edited document in “%@”" = "Tài liệu đang sửa trong “%@”";
+"Open transaction, to be rolled back" = "Giao dịch đang mở, sẽ bị hoàn tác";
+"An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it." = "Một lần lưu trước đã lưu tài liệu này, nên không chèn thêm gì. Đóng cửa sổ này và tải lại collection để xem.";
 "Type “%@” to confirm." = "Gõ “%@” để xác nhận.";
 "This drops a column or constraint and the data in it." = "Lệnh này xóa một cột hoặc ràng buộc cùng dữ liệu trong đó.";
 "This ends another database session." = "Lệnh này kết thúc một phiên database khác.";

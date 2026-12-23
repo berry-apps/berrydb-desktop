@@ -54,13 +54,31 @@ public final class QdrantQueryTabState: Identifiable {
             self.rawJSON = rawJSON
         }
         syncJSONToForm()
+        markSaved()
+    }
+
+    // MARK: - Unsaved text
+
+    /// The query as a saved query or an artifact holds it, or as the tab was
+    /// opened with, and the same query as the form writes it: a run from the
+    /// form rewrites `rawJSON`, which is no change of the user's.
+    private var saved = (text: "", form: "")
+
+    func markSaved() { saved = (rawJSON, formJSON) }
+
+    /// Whether closing the tab loses text: nothing else keeps it.
+    var isDirty: Bool {
+        if mode == .form, formJSON != saved.form { return true }
+        return rawJSON != saved.text && rawJSON != saved.form && !rawJSON.allSatisfy(\.isWhitespace)
     }
 
     // MARK: - Form ⇄ JSON sync
 
     /// Rebuild `rawJSON` from the form fields (Form → JSON). Called as the user
     /// edits the form so switching to JSON shows the equivalent query.
-    public func syncFormToJSON() {
+    public func syncFormToJSON() { rawJSON = formJSON }
+
+    private var formJSON: String {
         let filter = QdrantQueryScript.parseFilter(payloadFilterText)
         let query: QdrantQuery
         if let vector = QdrantQueryScript.parseVector(vectorText), !vector.isEmpty {
@@ -71,7 +89,7 @@ public final class QdrantQueryTabState: Identifiable {
         } else {
             query = .scroll(collection: collection, filter: filter)
         }
-        rawJSON = QdrantQueryScript.json(for: query)
+        return QdrantQueryScript.json(for: query)
     }
 
     /// Populate the form from `rawJSON` (JSON → Form) when it is a read query.

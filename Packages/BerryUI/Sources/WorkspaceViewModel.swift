@@ -93,9 +93,9 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
     case table(TableTabState)
     case editor(EditorDocument)
     case tool(WorkspaceToolKind)
- /// ALTER designer for an existing table — a tab, not a modal
- /// payload is the table's current design.
-    case alterTable(TableDesign)
+    /// ALTER designer for an existing table, a tab and not a modal, with what
+    /// was edited in it.
+    case alterTable(TableDesignDraft)
  /// A Mermaid diagram from the AI chat, opened full-size with zoom.
     case mermaidDiagram(MermaidTabState)
     /// A Mongo collection / Qdrant point-collection tab.
@@ -114,7 +114,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .table(let state): Self.tableID(of: state.object)
         case .editor(let document): "editor:\(document.id.uuidString)"
         case .tool(let kind): "tool:\(kind.rawValue)"
-        case .alterTable(let design): "alter:\(Self.scope(design.catalog))\(design.database ?? "").\(design.name)"
+        case .alterTable(let draft): Self.alterID(of: draft.original)
         case .collection(let state): "collection:\(state.ref.id)"
         case .mongoShell(let state): "mongoShell:\(state.id.uuidString)"
         case .qdrantQuery(let state): "qdrantQuery:\(state.id.uuidString)"
@@ -127,6 +127,10 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
     /// before a USE must not stand in for the other one's.
     private static func scope(_ catalog: String?) -> String {
         catalog.map { "\($0)/" } ?? ""
+    }
+
+    static func alterID(of design: TableDesign) -> String {
+        "alter:\(scope(design.catalog))\(design.database ?? "").\(design.name)"
     }
 
     static func tableID(of object: SchemaObject) -> String {
@@ -143,11 +147,11 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
             }
         case .editor(let document): document.title
         case .tool(let kind): kind.title
-        case .alterTable(let design):
-            if let db = design.database, !db.isEmpty, db != "public" && db != "dbo" {
-                L("Edit Table") + ": \(db).\(design.name)"
+        case .alterTable(let draft):
+            if let db = draft.original.database, !db.isEmpty, db != "public" && db != "dbo" {
+                L("Edit Table") + ": \(db).\(draft.original.name)"
             } else {
-                L("Edit Table") + ": \(design.name)"
+                L("Edit Table") + ": \(draft.original.name)"
             }
         case .collection(let state): state.ref.name
         case .mongoShell(let state): state.title
@@ -497,10 +501,10 @@ public final class WorkspaceViewModel {
         let task: Task<SchemaGraph?, Never>
     }
 
-    /// Every open workspace, so quitting can stop their passes and close their
-    /// catalog and read-only connections. Weak, so a closed window's
-    /// workspace is released.
-    private static let openWorkspaces = NSHashTable<WorkspaceViewModel>.weakObjects()
+    /// Every open workspace, so quitting can ask about their unsaved work,
+    /// stop their passes and close their catalog and read-only connections.
+    /// Weak, so a closed window's workspace is released.
+    static let openWorkspaces = NSHashTable<WorkspaceViewModel>.weakObjects()
 
     public init() {
         (embeddingDrains, passGate) = Self.sharedGraphWork(forStorePath: try? BerryStore.defaultStoreURL().path)
@@ -610,6 +614,7 @@ public final class WorkspaceViewModel {
     public func closeWorkspace() {
         guard !isClosed else { return }
         isClosed = true
+        saveEditorTexts()
         graphSession = nil
         statisticsRefresh?.cancel()
         statisticsRefresh = nil
@@ -846,9 +851,9 @@ public final class WorkspaceViewModel {
             let document = EditorDocument(title: L("Untitled"), text: "")
  document.pendingFocus = true // caret lands in the new pane
             tab = .editor(document)
-            persistEditor(document)
         }
         tabs.append(tab)
+        if case .editor(let document) = tab { persistEditor(document) }
         return EditorGroup(id: UUID().uuidString, tabIDs: [tab.id], activeTabID: tab.id)
     }
 
@@ -1335,14 +1340,11 @@ public final class WorkspaceViewModel {
             graphSession = newSession
             watchTunnel(newSession.tunnel, profileID: profileID)
             if let profileID { leftGraphProfiles.remove(profileID) }
+            dropTabs()
             activeProfileID = profileID
             catalog = SchemaCatalog(session: newSession, snapshotSink: snapshotSink)
             transaction = transactionController(for: newSession)
             Task { [planRouter, newSession] in await planRouter.openEarly(for: newSession) }
-            tabs = []
-            groups = []
-            layoutRows = []
-            focusedGroupID = ""
             editorCounter = 0
             selectedObjectID = nil
             restoreEditorSessions(profileID: profileID)
@@ -1352,11 +1354,11 @@ public final class WorkspaceViewModel {
             // A session that failed after its tunnel was watched is gone.
             forgetTunnel()
             session = nil
+            dropTabs()
             activeProfileID = nil
             catalog = nil
             objects = []
             listedDatabase = nil
-            tabs = []
             errorMessage = error.localizedDescription
             // The session opened before the schema read failed holds a
             // driver connection and, through SSH, a tunnel; nothing else
@@ -1546,39 +1548,15 @@ public final class WorkspaceViewModel {
     /// dead session (`forgetTunnel`). `openSampleDatabase` can return
     /// before that point, when the sample file cannot be built, and the
     /// end then stays, shown by the notice.
-    ///
-    /// An editor saves its text 800 ms after the last change
-    /// (`EditorTabView.schedulePersist`), and the SQL path restores what
-    /// the store holds, so every editor's text is saved here first.
     public func admitReconnectAfterTunnelEnd() -> ConnectionProfile? {
         guard let ended = tunnelEnd else { return nil }
         isTunnelEndAlertDue = false
-        for case .editor(let document) in tabs {
-            persistEditor(document)
-        }
         return profiles.first { $0.id == ended.profileID }
     }
 
     /// Cancel: the alert closes and the notice takes its place.
     public func dismissTunnelEndAlert() {
         isTunnelEndAlertDue = false
-    }
-
-    /// Open tabs whose changes a reconnect drops. Every connect path closes
-    /// all tabs; only an editor's own text comes back, from the store, and
-    /// only on the SQL path (`restoreEditorSessions`).
-    var tabsLosingChangesOnReconnect: Int {
-        tabs.filter { tab in
-            switch tab {
-            case .table(let state):
-                state.pendingCount > 0
-            case .editor(let document):
-                document.results.contains { $0.editing.pendingCount > 0 }
-                    || (document.isDirty && (session == nil || !Self.storeKeepsText(of: document)))
-            default:
-                false
-            }
-        }.count
     }
 
     // MARK: - Outdated SSH algorithms
@@ -1786,7 +1764,6 @@ public final class WorkspaceViewModel {
         keyValueSession = nil
         forgetTunnel()
         fileAccessTokens = []
-        activeProfileID = nil
         catalog = nil
         transaction = TransactionController()
         objects = []
@@ -1803,10 +1780,8 @@ public final class WorkspaceViewModel {
             case .tool, .alterTable, .mermaidDiagram: break
             }
         }
-        tabs = []
-        groups = []
-        layoutRows = []
-        focusedGroupID = ""
+        dropTabs()
+        activeProfileID = nil
         selectedObjectID = nil
         selectedCollectionID = nil
     }
@@ -2970,6 +2945,11 @@ public final class WorkspaceViewModel {
     /// documents stay alive) but in no pane.
     public private(set) var detachedTabIDs: Set<String> = []
 
+    /// What the New Table tab holds, while it is open.
+    private(set) var newTableDraft: TableDesignDraft?
+    /// Asks before unsaved work is lost; a test answers here instead.
+    @ObservationIgnored var askAboutUnsavedWork: UnsavedWork.Asker = UnsavedWorkAlert.ask
+
     /// Move a tab out of its pane into an independent window. The caller opens
     /// the window; the document keeps running against the shared session.
     public func detachTab(_ tabID: String) {
@@ -2991,9 +2971,9 @@ public final class WorkspaceViewModel {
 
  /// Open (or focus) the ALTER designer for a table as a tab.
     public func openAlterTable(_ design: TableDesign) {
-        let tabID = WorkspaceTab.alterTable(design).id
+        let tabID = WorkspaceTab.alterID(of: design)
         if !tabs.contains(where: { $0.id == tabID }) {
-            tabs.append(.alterTable(design))
+            tabs.append(.alterTable(TableDesignDraft(design)))
         }
         activeTabID = tabID
     }
@@ -3003,9 +2983,18 @@ public final class WorkspaceViewModel {
     public func openTool(_ kind: WorkspaceToolKind) {
         let tabID = "tool:\(kind.rawValue)"
         if !tabs.contains(where: { $0.id == tabID }) {
+            if kind == .newTable { newTableDraft = TableDesignDraft(startOfNewTable, createsTable: true) }
             tabs.append(.tool(kind))
         }
         activeTabID = tabID
+    }
+
+    private var startOfNewTable: TableDesign {
+        TableDesign(
+            database: availableSchemas.first,
+            columns: [ColumnDesign(name: "id", type: "INTEGER", isNullable: false, isPrimaryKey: true)],
+            catalog: listedDatabase
+        )
     }
 
  /// Opens a chat-rendered Mermaid diagram as its own tab — the
@@ -3105,17 +3094,6 @@ public final class WorkspaceViewModel {
         }
     }
 
-    public func hasUnsavedChanges(_ tab: WorkspaceTab) -> Bool {
-        switch tab {
-        case .table(let state):
-            return state.pendingCount > 0
-        case .editor(let doc):
-            return doc.isDirty
-        default:
-            return false
-        }
-    }
-
     private func removeTab(_ id: String, fromGroupAt gi: Int) {
         guard let ti = groups[gi].tabIDs.firstIndex(of: id) else { return }
         groups[gi].tabIDs.remove(at: ti)
@@ -3151,6 +3129,8 @@ public final class WorkspaceViewModel {
  // not resurrect on the next connect.
             try? store?.deleteEditorSession(id: document.id)
             logWorkspaceAction("tab_closed", description: "Closed tab \"\(document.title)\"")
+        case .tool(.newTable):
+            newTableDraft = nil
         case .tool, .alterTable, .mermaidDiagram:
             break // no per-tab resources to tear down
         case .collection(let state):
@@ -3166,6 +3146,25 @@ public final class WorkspaceViewModel {
             logWorkspaceAction("tab_closed", description: "Closed tab \"\(state.title)\"")
         }
         tabs.remove(at: index)
+    }
+
+    /// Closes every tab for a change of connection. The editors' texts are
+    /// saved first, so it has to run while `activeProfileID` is still the
+    /// connection they belong to.
+    private func dropTabs() {
+        saveEditorTexts()
+        tabs = []
+        groups = []
+        layoutRows = []
+        focusedGroupID = ""
+        newTableDraft = nil
+    }
+
+    /// An editor saves its text 800 ms after the last change
+    /// (`EditorTabView.schedulePersist`), which is too late for a step that
+    /// takes the tab away.
+    private func saveEditorTexts() {
+        for case .editor(let document) in tabs { persistEditor(document) }
     }
 
     // MARK: - Menu-bar actions on the focused editor pane
@@ -3229,21 +3228,28 @@ public final class WorkspaceViewModel {
         document.fileURL == nil && document.text.utf8.count <= 512 * 1024
     }
 
-    public func persistEditor(_ document: EditorDocument) {
-        guard Self.storeKeepsText(of: document) else { return }
-        try? store?.saveEditorSession(EditorSessionRecord(
+    /// Whether the store holds the text now. A document whose tab is gone is
+    /// not saved: its view leaves the screen later and saves once more then,
+    /// which would bring a closed tab back, or put the text under the
+    /// connection opened next.
+    @discardableResult
+    public func persistEditor(_ document: EditorDocument) -> Bool {
+        let isOpen = tabs.contains { $0.id == WorkspaceTab.editor(document).id }
+        guard isOpen, Self.storeKeepsText(of: document), let store else { return false }
+        return (try? store.saveEditorSession(EditorSessionRecord(
             id: document.id,
             profileID: activeProfileID,
             title: document.title,
             text: document.text,
             savedQueryID: document.savedQueryID,
             artifactID: document.artifactID
-        ))
+        ))) != nil
     }
 
     private func restoreEditorSessions(profileID: UUID?) {
         guard let store, let records = try? store.editorSessions(profileID: profileID),
               !records.isEmpty else { return }
+        let savedTexts = Dictionary(loadSavedQueries().map { ($0.id, $0.sql) }) { first, _ in first }
         for record in records {
             // Guard against oversized sessions from past versions that freeze the UI
             if record.text.utf8.count > 512 * 1024 {
@@ -3253,6 +3259,9 @@ public final class WorkspaceViewModel {
             let document = EditorDocument(id: record.id, title: record.title, text: record.text)
             document.savedQueryID = record.savedQueryID
             document.artifactID = record.artifactID
+            // Closing the tab deletes the stored text, so what no saved query
+            // holds is unsaved.
+            document.initialText = record.savedQueryID.flatMap { savedTexts[$0] } ?? ""
             tabs.append(.editor(document))
         }
         // Keep "SQL n" numbering monotonic after restore.
@@ -3291,15 +3300,17 @@ public final class WorkspaceViewModel {
             sql: sql,
             folder: (trimmedFolder?.isEmpty ?? true) ? nil : trimmedFolder
         )
-        try? store?.saveSavedQuery(query)
+        let isStored = write(query)
  // Link the tab to its saved query and take the saved name:
         // later ⌘S saves update the same record, like a file.
         if case .editor(let document) = activeTab, document.text == sql {
+            if isStored { document.initialText = sql }
             document.title = name
             document.savedQueryID = query.id
             persistEditor(document)
         }
         if case .mongoShell(let state) = activeTab, state.text == sql {
+            if isStored { state.initialText = sql }
             state.title = name
             state.savedQueryID = query.id
         }
@@ -3323,7 +3334,30 @@ public final class WorkspaceViewModel {
             createdAt: existing?.createdAt ?? Date(),
             updatedAt: Date()
         )
-        try? store?.saveSavedQuery(query)
+        if write(query) { document.initialText = document.text }
+    }
+
+    /// Whether the query is in the store now.
+    private func write(_ query: SavedQuery) -> Bool {
+        guard let store else { return false }
+        do {
+            try store.saveSavedQuery(query)
+            return true
+        } catch {
+            storeError = error.localizedDescription
+            return false
+        }
+    }
+
+    /// A saved query or an artifact holds the text of `tab` now.
+    private func markSaved(_ tab: WorkspaceTab) {
+        switch tab {
+        case .editor(let document): document.initialText = document.text
+        case .mongoShell(let state): state.initialText = state.text
+        case .qdrantQuery(let state): state.markSaved()
+        case .elasticsearchQuery(let state): state.initialText = state.rawJSON
+        case .table, .tool, .alterTable, .mermaidDiagram, .collection: break
+        }
     }
 
     // MARK: - Backups (feature/04)
@@ -3364,8 +3398,10 @@ public final class WorkspaceViewModel {
     /// saved query if any, otherwise create one under the tab title carrying the
     /// canonical JSON — the vector analogue of `saveCurrentSQL`.
     public func saveActiveQdrantQuery() {
-        guard case .qdrantQuery(let state) = activeTab,
-              !state.rawJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard case .qdrantQuery(let state) = activeTab else { return }
+        // The JSON follows the form only on a run or a change of mode.
+        if state.mode == .form { state.syncFormToJSON() }
+        guard !state.rawJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if updateLinkedSavedQuery() { return }
         let name = state.title
         let existing = (try? store?.savedQueries(profileID: activeProfileID))?.first { $0.name == name }
@@ -3376,7 +3412,7 @@ public final class WorkspaceViewModel {
             createdAt: existing?.createdAt ?? Date(), updatedAt: Date()
         )
         state.savedQueryID = query.id
-        try? store?.saveSavedQuery(query)
+        if write(query) { state.markSaved() }
     }
 
     public func saveActiveElasticsearchQuery() {
@@ -3392,7 +3428,7 @@ public final class WorkspaceViewModel {
             createdAt: existing?.createdAt ?? Date(), updatedAt: Date()
         )
         state.savedQueryID = query.id
-        try? store?.saveSavedQuery(query)
+        if write(query) { state.initialText = state.rawJSON }
     }
 
  // MARK: - Per-connection AI settings
@@ -3933,7 +3969,9 @@ public final class WorkspaceViewModel {
         }
         let artifact = Artifact(profileID: profileID, kind: kind, title: title)
         guard (try? store.saveArtifact(artifact)) != nil else { return nil }
-        _ = try? store.appendArtifactVersion(artifactID: artifact.id, payload: payload)
+        if (try? store.appendArtifactVersion(artifactID: artifact.id, payload: payload)) != nil, let activeTab {
+            markSaved(activeTab)
+        }
         switch activeTab {
         case .editor(let document):
             document.artifactID = artifact.id
@@ -3955,8 +3993,22 @@ public final class WorkspaceViewModel {
     /// for a name instead).
     @discardableResult
     public func updateLinkedSavedQuery() -> Bool {
+        activeTab.map(updateLinkedSavedQuery) ?? false
+    }
+
+    @discardableResult
+    func updateLinkedSavedQuery(of tab: WorkspaceTab) -> Bool {
+        if case .qdrantQuery(let state) = tab, state.mode == .form { state.syncFormToJSON() }
+        guard let query = linkedSavedQuery(of: tab) else { return false }
+        if write(query) { markSaved(tab) }
+        return true
+    }
+
+    /// The saved query `tab` is linked to, with the tab's text and title. Nil
+    /// for a tab without one, and when it has been deleted.
+    func linkedSavedQuery(of tab: WorkspaceTab) -> SavedQuery? {
         let linked: (text: String, title: String, savedQueryID: UUID?)
-        switch activeTab {
+        switch tab {
         case .editor(let document):
             linked = (document.text, document.title, document.savedQueryID)
         case .mongoShell(let state):
@@ -3965,18 +4017,16 @@ public final class WorkspaceViewModel {
             linked = (state.rawJSON, state.title, state.savedQueryID)
         case .elasticsearchQuery(let state):
             linked = (state.rawJSON, state.title, state.savedQueryID)
-        default:
-            return false
+        case .table, .tool, .alterTable, .mermaidDiagram, .collection:
+            return nil
         }
         guard let linkedID = linked.savedQueryID,
-              var query = (try? store?.savedQueries(profileID: activeProfileID))?
-                  .first(where: { $0.id == linkedID })
-        else { return false }
+              var query = loadSavedQueries().first(where: { $0.id == linkedID })
+        else { return nil }
         query.sql = linked.text
         query.name = linked.title
         query.updatedAt = Date()
-        try? store?.saveSavedQuery(query)
-        return true
+        return query
     }
 
  /// Rename a saved query; any open tab linked to it follows.
@@ -4116,6 +4166,7 @@ public final class WorkspaceViewModel {
         session = nil
         dataSourceSession = nil
         keyValueSession = nil
+        dropTabs()
         activeProfileID = nil
         catalog = nil
         objects = []
@@ -4146,10 +4197,6 @@ public final class WorkspaceViewModel {
                 )
                 watchTunnel(tunnel, profileID: profile.id)
                 activeProfileID = profile.id
-                tabs = []
-                groups = []
-                layoutRows = []
-                focusedGroupID = ""
                 selectedCollectionID = nil
                 try await refreshCollections()
             } catch {
@@ -4225,6 +4272,7 @@ public final class WorkspaceViewModel {
         session = nil
         dataSourceSession = nil
         keyValueSession = nil
+        dropTabs()
         activeProfileID = nil
         catalog = nil
         objects = []
@@ -4255,10 +4303,6 @@ public final class WorkspaceViewModel {
                 )
                 watchTunnel(tunnel, profileID: profile.id)
                 activeProfileID = profile.id
-                tabs = []
-                groups = []
-                layoutRows = []
-                focusedGroupID = ""
             } catch {
                 await tunnel?.close()
                 throw error

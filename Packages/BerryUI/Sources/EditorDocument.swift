@@ -126,8 +126,15 @@ public final class EditorDocument: Identifiable {
     /// tables referenced in the document. Keyed by TableRef to prevent cross-schema collisions.
     public var tableDetails: [TableRef: TableDetail] = [:]
 
+    /// The text as a file, a saved query or an artifact holds it, or as the
+    /// tab was opened with.
     public var initialText: String
-    public var isDirty: Bool { text != initialText }
+    /// Whether closing the tab loses text. An empty text is nothing to lose,
+    /// except in place of what a file holds.
+    public var isDirty: Bool {
+        guard text != initialText else { return false }
+        return fileURL != nil || !text.allSatisfy(\.isWhitespace)
+    }
 
     /// Saves modifications atomically directly back to `fileURL` on disk.
     public func saveToFile() throws {

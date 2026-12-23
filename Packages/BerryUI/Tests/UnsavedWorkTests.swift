@@ -1,0 +1,592 @@
+import AppKit
+import BerryCredentials
+import BerryDataSourceKit
+import BerryDriverKit
+import BerryDriverSQLite
+import BerryDriverTestKit
+import BerryStore
+import Foundation
+import SwiftUI
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// A workspace with a store of its own and saved connections to empty SQLite
+/// files. No Keychain: the profiles hold no secrets.
+@MainActor
+private struct UnsavedWorkFixture {
+    let folder: URL
+    let workspace: WorkspaceViewModel
+
+    static func with(_ body: (UnsavedWorkFixture) async throws -> Void) async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("berry-unsaved-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let workspace = try WorkspaceViewModel(storePath: folder.appendingPathComponent("store.sqlite").path)
+        workspace.secretReader = { _, _ in nil }
+        try await body(UnsavedWorkFixture(folder: folder, workspace: workspace))
+        workspace.disconnect()
+    }
+
+    func profile(_ name: String) async throws -> ConnectionProfile {
+        let file = folder.appendingPathComponent("\(name).sqlite")
+        FileManager.default.createFile(atPath: file.path, contents: nil)
+        let setup = try await SQLiteDriver().connect(.sqlite(path: file.path))
+        for try await _ in setup.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)") {}
+        await setup.close()
+        let profile = ConnectionProfile(driverID: DriverID.sqlite.rawValue, name: name, filePath: file.path)
+        workspace.save(profile: profile, secrets: ConnectionSecrets())
+        return try #require(workspace.profiles.first { $0.id == profile.id })
+    }
+
+    func connect(_ profile: ConnectionProfile) async throws {
+        await workspace.connect(profile: profile)
+        try #require(workspace.session != nil, "\(workspace.errorMessage ?? "no session")")
+    }
+
+    func newEditor(typing text: String) throws -> EditorDocument {
+        workspace.newEditorTab()
+        guard case .editor(let document) = workspace.activeTab else {
+            throw DriverError.unsupported("no editor tab opened")
+        }
+        document.text = text
+        return document
+    }
+
+    var openTexts: [String] {
+        workspace.tabs.compactMap { tab in
+            if case .editor(let document) = tab { document.text } else { nil }
+        }
+    }
+}
+
+/// The store brings an editor's text back on the next connect, so it has to
+/// hold the last keystroke, under the connection the tab belongs to.
+@MainActor
+@Suite("Editor text across connections", .serialized)
+struct EditorTextAcrossConnectionsTests {
+    /// The editor saves 800 ms after the last change, and nothing waits for
+    /// that before a disconnect.
+    @Test func disconnectKeepsTheLastKeystrokes() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            _ = try fixture.newEditor(typing: "SELECT 1;")
+            fixture.workspace.disconnect()
+            try await fixture.connect(shop)
+            #expect(fixture.openTexts == ["SELECT 1;"])
+        }
+    }
+
+    /// SwiftUI takes the editor off the screen after its tab is gone, and
+    /// the view saves once more then.
+    @Test func aViewThatLeavesAfterDisconnectDoesNotMoveItsText() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            let document = try fixture.newEditor(typing: "SELECT 1;")
+            fixture.workspace.disconnect()
+            fixture.workspace.persistEditor(document)
+            try await fixture.connect(shop)
+            #expect(fixture.openTexts == ["SELECT 1;"])
+        }
+    }
+
+    @Test func switchingLeavesTheTextWithItsConnection() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop")
+            let blog = try await fixture.profile("blog")
+            try await fixture.connect(shop)
+            let document = try fixture.newEditor(typing: "SELECT 'shop';")
+            try await fixture.connect(blog)
+            fixture.workspace.persistEditor(document)
+            try await fixture.connect(blog)
+            #expect(fixture.openTexts.isEmpty)
+            try await fixture.connect(shop)
+            #expect(fixture.openTexts == ["SELECT 'shop';"])
+        }
+    }
+
+    @Test func aClosedTabStaysClosed() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            let document = try fixture.newEditor(typing: "SELECT 1;")
+            fixture.workspace.closeTab(id: try #require(fixture.workspace.activeTabID))
+            fixture.workspace.persistEditor(document)
+            try await fixture.connect(shop)
+            #expect(fixture.openTexts.isEmpty)
+        }
+    }
+}
+
+/// What closing a tab would take with it.
+@MainActor
+@Suite("Unsaved work in tabs", .serialized)
+struct UnsavedTabsTests {
+    /// Closing a tab deletes its stored text, which for a tab brought back
+    /// from the store is the only copy.
+    @Test func aRestoredEditorIsUnsaved() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            _ = try fixture.newEditor(typing: "SELECT 1;")
+            try await fixture.connect(shop)
+            #expect(fixture.workspace.hasUnsavedChanges(try #require(fixture.workspace.tabs.first)))
+        }
+    }
+
+    /// Pressing ⌘S and closing the tab must not ask about the saved text.
+    @Test func aSavedQueryIsNotUnsaved() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            let document = try fixture.newEditor(typing: "SELECT 1;")
+            let tab = WorkspaceTab.editor(document)
+            #expect(fixture.workspace.hasUnsavedChanges(tab))
+            fixture.workspace.saveSavedQuery(name: "one", sql: document.text, folder: nil, global: false)
+            #expect(!fixture.workspace.hasUnsavedChanges(tab))
+            document.text = "SELECT 2;"
+            #expect(fixture.workspace.hasUnsavedChanges(tab))
+            #expect(fixture.workspace.updateLinkedSavedQuery())
+            #expect(!fixture.workspace.hasUnsavedChanges(tab))
+        }
+    }
+
+    @Test func textOfTheOtherQueryTabsIsUnsaved() throws {
+        let store = TemporaryStoreFile()
+        defer { store.remove() }
+        let workspace = try WorkspaceViewModel(storePath: store.path)
+        workspace.newMongoShellTab()
+        workspace.newQdrantQueryTab()
+        workspace.newElasticsearchQueryTab()
+        #expect(workspace.tabs.filter(workspace.hasUnsavedChanges).isEmpty)
+        for tab in workspace.tabs {
+            switch tab {
+            case .mongoShell(let state): state.text = "db.users.find({});"
+            case .qdrantQuery(let state): state.collection = "users"
+            case .elasticsearchQuery(let state): state.rawJSON = #"{"index": "users"}"#
+            default: break
+            }
+        }
+        #expect(workspace.tabs.filter(workspace.hasUnsavedChanges).count == 3)
+    }
+
+    /// A run from the form writes the query anew, which nobody typed.
+    @Test func aRunFromTheFormIsNoEdit() {
+        let state = QdrantQueryTabState(title: "users", rawJSON: #"{"collection":"users"}"#)
+        state.syncFormToJSON()
+        #expect(!state.isDirty)
+        state.payloadFilterText = #"{"lang": "vi"}"#
+        #expect(state.isDirty)
+    }
+
+    /// The JSON follows the form only on a run or a change of mode.
+    @Test func savingAQdrantFormSavesWhatItShows() throws {
+        let store = TemporaryStoreFile()
+        defer { store.remove() }
+        let workspace = try WorkspaceViewModel(storePath: store.path)
+        workspace.newQdrantQueryTab(title: "scroll")
+        guard case .qdrantQuery(let state) = workspace.activeTab else {
+            Issue.record("no query tab opened")
+            return
+        }
+        state.collection = "users"
+        workspace.saveActiveQdrantQuery()
+        let saved = try #require(workspace.loadSavedQueries().first)
+        #expect(try QdrantQueryScript.parse(saved.sql).collection == "users")
+        #expect(!state.isDirty)
+    }
+
+    /// A row that was added and left empty is nothing to lose.
+    @Test func emptyRowsAreNoEditOfATable() {
+        let draft = TableDesignDraft(TableDesign(name: "users", columns: [ColumnDesign(name: "email")]))
+        draft.design.columns.append(ColumnDesign())
+        draft.design.indexes.append(IndexDesign())
+        draft.design.foreignKeys.append(ForeignKeyDesign())
+        #expect(!draft.hasEdits)
+        draft.design.columns[1].name = "age"
+        #expect(draft.hasEdits)
+    }
+
+    /// Bringing another tab to the front removes the designer from the
+    /// screen; its edits must still be there when it comes back.
+    @Test func anEditedTableDesignSurvivesATabSwitch() async throws {
+        let store = TemporaryStoreFile()
+        defer { store.remove() }
+        let workspace = try WorkspaceViewModel(storePath: store.path)
+        workspace.openAlterTable(TableDesign(name: "users", columns: [ColumnDesign(name: "email")]))
+        let users = try #require(workspace.activeTabID)
+        let host = NSHostingView(rootView: DesignerPane(viewModel: workspace))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600), styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil }
+
+        let field = try await self.field(showing: "email", in: host)
+        window.makeFirstResponder(field)
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.selectAll(nil)
+        editor.insertText("mail", replacementRange: editor.selectedRange())
+        window.makeFirstResponder(nil)
+        _ = try await self.field(showing: "mail", in: host)
+        #expect(workspace.hasUnsavedChanges(try #require(workspace.tab(for: users))))
+
+        workspace.openAlterTable(TableDesign(name: "orders", columns: [ColumnDesign(name: "total")]))
+        _ = try await self.field(showing: "total", in: host)
+        workspace.activeTabID = users
+        _ = try await self.field(showing: "mail", in: host)
+    }
+
+    private struct DesignerPane: View {
+        let viewModel: WorkspaceViewModel
+
+        var body: some View {
+            if case .alterTable(let draft) = viewModel.tab(for: viewModel.activeTabID ?? "") {
+                AlterTableTabView(viewModel: viewModel, draft: draft, onClose: {})
+            }
+        }
+    }
+
+    private func field(showing text: String, in host: NSView) async throws -> NSTextField {
+        func find(_ view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable, field.stringValue == text { return field }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            if let field = find(host) { return field }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return try #require(find(host), "no field shows \(text)")
+    }
+}
+
+/// When the question comes, what it names and what each answer does.
+@MainActor
+@Suite("Question about unsaved work", .serialized)
+struct UnsavedWorkQuestionTests {
+    /// Answers in place of a person and keeps what was asked.
+    @MainActor
+    private final class Asked {
+        var works: [UnsavedWork] = []
+        var answer = UnsavedWork.Answer.cancel
+
+        func ask(_ work: UnsavedWork, _ window: NSWindow?, _ reply: @escaping @MainActor (UnsavedWork.Answer) -> Void) {
+            works.append(work)
+            reply(answer)
+        }
+    }
+
+    private func listening(to workspace: WorkspaceViewModel) -> Asked {
+        let asked = Asked()
+        workspace.askAboutUnsavedWork = asked.ask
+        return asked
+    }
+
+    /// One staged row in `t`, one text in a file and one edited design.
+    private func makeUnsavedWork(in fixture: UnsavedWorkFixture) async throws -> URL {
+        let workspace = fixture.workspace
+        workspace.select(try #require(workspace.objects.first { $0.name == "t" }))
+        guard case .table(let state) = workspace.activeTab else {
+            throw DriverError.unsupported("no table tab opened")
+        }
+        await state.buffer.waitUntilFinished()
+        state.pasteRows("2\tb")
+        let file = fixture.folder.appendingPathComponent("report.sql")
+        try "SELECT 1;".write(to: file, atomically: true, encoding: .utf8)
+        let document = try #require(try await workspace.openSQLFile(at: file))
+        document.text = "SELECT 2;"
+        workspace.openAlterTable(TableDesign(name: "users", columns: [ColumnDesign(name: "email")]))
+        guard case .alterTable(let draft) = workspace.activeTab else {
+            throw DriverError.unsupported("no designer opened")
+        }
+        draft.design.columns[0].name = "mail"
+        return file
+    }
+
+    private static let expected: [UnsavedWork.Item] = [
+        .rowChanges(count: 1, in: "t"), .text(of: "report.sql"), .tableDesign(of: "users"),
+    ]
+
+    @Test func nothingToLoseAsksNothing() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            try await fixture.connect(try await fixture.profile("shop"))
+            let asked = listening(to: fixture.workspace)
+            _ = try fixture.newEditor(typing: "SELECT 1;")
+            var ran = 0
+            // The store gives this text back on the next connect.
+            for step in [UnsavedWork.Step.disconnecting, .connecting, .reconnecting, .closingWindow] {
+                fixture.workspace.confirmingUnsavedWork(before: step) { ran += 1 }
+            }
+            #expect(ran == 4)
+            #expect(asked.works.isEmpty)
+            // Closing the tab, or deleting the connection, deletes it.
+            fixture.workspace.confirmingUnsavedWork(before: .closingTabs) { ran += 1 }
+            fixture.workspace.confirmingUnsavedWork(before: .deletingConnection) { ran += 1 }
+            #expect(ran == 4)
+            #expect(asked.works.count == 2)
+        }
+    }
+
+    @Test func oneQuestionNamesAllThatIsLost() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            try await fixture.connect(try await fixture.profile("shop"))
+            _ = try await makeUnsavedWork(in: fixture)
+            let asked = listening(to: fixture.workspace)
+            fixture.workspace.confirmingUnsavedWork(before: .disconnecting) { fixture.workspace.disconnect() }
+            #expect(asked.works.map(\.items) == [Self.expected])
+            #expect(asked.works.first?.save == nil)
+            #expect(fixture.workspace.session != nil)
+            #expect(fixture.workspace.tabs.count == 3)
+
+            asked.answer = .discard
+            fixture.workspace.confirmingUnsavedWork(before: .disconnecting) { fixture.workspace.disconnect() }
+            #expect(fixture.workspace.session == nil)
+            #expect(fixture.workspace.tabs.isEmpty)
+        }
+    }
+
+    @Test func connectingAsksBeforeTheOldConnectionGoes() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            try await fixture.connect(try await fixture.profile("shop"))
+            _ = try await makeUnsavedWork(in: fixture)
+            let asked = listening(to: fixture.workspace)
+            let connects = ConnectCount()
+            fixture.workspace.confirmingConnect { connects.value += 1 }
+            await Task.yield()
+            #expect(asked.works.map(\.items) == [Self.expected])
+            #expect(connects.value == 0)
+            #expect(!fixture.workspace.isConnecting)
+
+            asked.answer = .discard
+            fixture.workspace.confirmingConnect { connects.value += 1 }
+            try await until { await connects.value == 1 }
+            // This one never finished, so the next is refused without a
+            // question.
+            fixture.workspace.confirmingConnect { connects.value += 1 }
+            #expect(asked.works.count == 2)
+        }
+    }
+
+    @Test func anOpenTransactionIsNamed() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            try await fixture.connect(try await fixture.profile("shop"))
+            let session = try #require(fixture.workspace.session)
+            #expect(await fixture.workspace.transaction.begin(session: session))
+            #expect(fixture.workspace.unsavedWork(before: .disconnecting).items == [.openTransaction])
+            #expect(fixture.workspace.unsavedWork(before: .closingTabs).items.isEmpty)
+        }
+    }
+
+    @Test func savingWritesTheFileAndGoesOn() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let file = fixture.folder.appendingPathComponent("report.sql")
+            try "SELECT 1;".write(to: file, atomically: true, encoding: .utf8)
+            let document = try #require(try await fixture.workspace.openSQLFile(at: file))
+            document.text = "SELECT 2;"
+            let asked = listening(to: fixture.workspace)
+            asked.answer = .save
+            var closed = 0
+            fixture.workspace.confirmingUnsavedWork(before: .closingTabs) { closed += 1 }
+            #expect(closed == 1)
+            #expect(try String(contentsOf: file, encoding: .utf8) == "SELECT 2;")
+
+            // A file that cannot be written keeps the tab, and says why.
+            document.text = "SELECT 3;"
+            document.fileURL = fixture.folder.appendingPathComponent("gone/report.sql")
+            fixture.workspace.confirmingUnsavedWork(before: .closingTabs) { closed += 1 }
+            #expect(closed == 1)
+            #expect(fixture.workspace.fileOpenError != nil)
+        }
+    }
+
+    @Test func quittingAsksOnceForEveryWindow() async throws {
+        try await UnsavedWorkFixture.with { first in
+            try await UnsavedWorkFixture.with { second in
+                first.workspace.newMongoShellTab(title: "one")
+                second.workspace.newMongoShellTab(title: "two")
+                for tab in first.workspace.tabs + second.workspace.tabs {
+                    if case .mongoShell(let state) = tab { state.text = "db.users.find({})" }
+                }
+                let asked = Asked()
+                let both = [first.workspace, second.workspace]
+                #expect(!WorkspaceViewModel.mayQuit(both, ask: asked.ask))
+                #expect(asked.works.map(\.items) == [[.text(of: "one"), .text(of: "two")]])
+                asked.answer = .discard
+                #expect(WorkspaceViewModel.mayQuit(both, ask: asked.ask))
+                first.workspace.closeAllTabs()
+                second.workspace.closeAllTabs()
+                #expect(WorkspaceViewModel.mayQuit(both, ask: asked.ask))
+                #expect(asked.works.count == 2)
+            }
+        }
+    }
+
+    /// Return and Escape both have to be safe, in a language where AppKit
+    /// does not know the Cancel button by its title too.
+    @Test(arguments: ["en", "vi"])
+    func theSafeButtonAnswersReturnAndEscape(language: String) throws {
+        let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+        let bundle = try #require(Bundle(path: path))
+        let cancel = bundle.localizedString(forKey: "Cancel", value: nil, table: nil)
+        let discard = bundle.localizedString(forKey: "Discard Changes", value: nil, table: nil)
+
+        let plain = UnsavedWorkAlert.make(for: UnsavedWork(step: .disconnecting, items: Self.expected), bundle: bundle)
+        #expect(plain.buttons.map(\.title) == [discard, cancel])
+        #expect(plain.buttons.map(\.keyEquivalent) == ["", "\r"])
+        #expect(plain.buttons[0].hasDestructiveAction)
+        let escape = try #require(plain.window.contentView?.subviews.compactMap { $0 as? NSButton }.first {
+            $0.keyEquivalent == "\u{1b}"
+        })
+        #expect(escape.target === plain.buttons[1])
+
+        let saving = UnsavedWorkAlert.make(
+            for: UnsavedWork(step: .closingTabs, items: [.text(of: "report.sql")], save: {}), bundle: bundle
+        )
+        let save = bundle.localizedString(forKey: "Save", value: nil, table: nil)
+        #expect(saving.buttons.map(\.title) == [save, discard, cancel])
+        #expect(saving.buttons.map(\.keyEquivalent) == ["\r", "", "\u{1b}"])
+    }
+
+    @Test func aLongListIsCut() {
+        func lines(_ count: Int) -> Int {
+            let items = (1...count).map { UnsavedWork.Item.text(of: "query \($0)") }
+            return UnsavedWorkAlert.make(for: UnsavedWork(step: .quitting, items: items))
+                .informativeText.components(separatedBy: "\n").count
+        }
+        #expect(lines(6) == 7)
+        #expect(lines(7) == 7)
+        #expect(lines(40) == 7)
+    }
+
+    /// Resolved against vi.lproj, since in English a missing entry reads the
+    /// same as a present one.
+    @Test func everySentenceIsTranslated() throws {
+        let bundles = try ["en", "vi"].map { language in
+            let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+            return try #require(Bundle(path: path))
+        }
+        let steps: [UnsavedWork.Step] = [
+            .closingTabs, .closingWindow, .disconnecting, .connecting, .reconnecting, .deletingConnection, .quitting,
+        ]
+        for step in steps {
+            let titles = bundles.map { UnsavedWorkAlert.make(for: UnsavedWork(step: step, items: [.newTable]), bundle: $0).messageText }
+            #expect(titles[0] != titles[1])
+        }
+        let items: [UnsavedWork.Item] = [
+            .rowChanges(count: 3, in: "x"), .text(of: "x"), .tableDesign(of: "x"), .newTable, .document(in: "x"),
+            .openTransaction,
+        ]
+        let texts = bundles.map { bundle in
+            UnsavedWorkAlert.make(for: UnsavedWork(step: .quitting, items: items), bundle: bundle)
+                .informativeText.components(separatedBy: "\n")
+        }
+        #expect(texts[0].count == items.count + 1)
+        for (english, vietnamese) in zip(texts[0], texts[1]) { #expect(english != vietnamese) }
+    }
+}
+
+/// The sheet in which a document is typed.
+@MainActor
+@Suite("Unsaved document")
+struct UnsavedDocumentTests {
+    /// An attempt that the connection was lost on may have reached the
+    /// server, so the next one has to be the same document.
+    @Test func everyAttemptInsertsTheSameDocument() async throws {
+        let state = CollectionTabState(
+            ref: CollectionRef(database: "shop", name: "users"), kind: .document, connection: GateTestDataSourceConnection()
+        )
+        var sent: [BerryDocument] = []
+        func attempt(_ refusal: String) async -> String? {
+            await state.save(.object([("name", .string("An"))]), opened: nil) { changes in
+                for case .insert(_, let document) in changes { sent.append(document) }
+                return DataSourceBatchOutcome(succeeded: 0, outcome: .failed(refusal))
+            }
+        }
+        #expect(await attempt("connection lost") == "connection lost")
+        #expect(await attempt("connection lost") == "connection lost")
+        let id = try #require(sent[0]["_id"])
+        #expect(sent[1] == sent[0])
+        guard case .objectID(let hex) = id else {
+            Issue.record("not an ObjectId: \(id)")
+            return
+        }
+        #expect(hex.count == 24)
+        #expect(await attempt("E11000 duplicate key error dup key: { _id: ObjectId('\(hex)') }")?.contains("E11000") == false)
+        #expect(await attempt("E11000 duplicate key error dup key: { email: \"a\" }")?.contains("E11000") == true)
+
+        // The next document typed is another one.
+        state.documentSheetClosed()
+        _ = await attempt("connection lost")
+        #expect(sent.last?["_id"] != id)
+    }
+
+    @Test func aTypedIDIsKept() async {
+        let state = CollectionTabState(
+            ref: CollectionRef(database: "shop", name: "users"), kind: .document, connection: GateTestDataSourceConnection()
+        )
+        var sent: [BerryDocument] = []
+        _ = await state.save(.object([("_id", .int(7))]), opened: nil) { changes in
+            for case .insert(_, let document) in changes { sent.append(document) }
+            return DataSourceBatchOutcome(succeeded: 1, outcome: .succeeded)
+        }
+        #expect(sent == [.object([("_id", .int(7))])])
+    }
+
+    @Test func closingTheSheetAsksOnceTheTextWasEdited() async throws {
+        let state = CollectionTabState(
+            ref: CollectionRef(database: "shop", name: "users"), kind: .document, connection: GateTestDataSourceConnection()
+        )
+        var asked: [[UnsavedWork.Item]] = []
+        let sheet = DocumentCellViewerSheet(
+            title: "Insert Document", document: .object([]), kind: .document, collection: state,
+            ask: { work, _, answer in
+                asked.append(work.items)
+                answer(.cancel)
+            },
+            onSave: { _ in nil }
+        )
+        let host = NSHostingView(rootView: sheet)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 680, height: 480), styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil }
+        func textView(_ view: NSView) -> NSTextView? {
+            view as? NSTextView ?? view.subviews.lazy.compactMap(textView).first
+        }
+        host.layoutSubtreeIfNeeded()
+        let editor = try #require(textView(host))
+
+        press("\u{1b}", keyCode: 53, in: window)
+        #expect(asked.isEmpty)
+
+        window.makeFirstResponder(editor)
+        editor.selectAll(nil)
+        editor.insertText(#"{"name": "An"}"#, replacementRange: editor.selectedRange())
+        for _ in 0..<100 where !state.isEditingDocument { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(state.isEditingDocument)
+        press("\u{1b}", keyCode: 53, in: window)
+        #expect(asked == [[.document(in: "users")]])
+    }
+
+    private func press(_ characters: String, keyCode: UInt16, in window: NSWindow) {
+        guard let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false,
+            keyCode: keyCode
+        ) else { return }
+        _ = window.performKeyEquivalent(with: event)
+    }
+}
+
+@MainActor
+private final class ConnectCount {
+    var value = 0
+}

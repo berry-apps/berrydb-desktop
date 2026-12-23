@@ -70,6 +70,17 @@ public indirect enum BerryDocument: Sendable, Hashable {
         guard case .object(let fields) = self else { return nil }
         return fields.first { $0.0 == field }?.1
     }
+
+    /// An `_id` for a new MongoDB document: the time in seconds and eight
+    /// random bytes. The format has five random bytes that stay the same for
+    /// a process and a counter in their place
+    /// (https://www.mongodb.com/docs/manual/reference/bson-types/#objectid),
+    /// which tell apart ids made in one second just as well.
+    public static func newObjectID() -> BerryDocument {
+        let seconds = UInt32(truncatingIfNeeded: Int64(Date().timeIntervalSince1970))
+        let bytes = withUnsafeBytes(of: seconds.bigEndian, Array.init) + (0..<8).map { _ in UInt8.random(in: 0...255) }
+        return .objectID(bytes.map { String(format: "%02x", $0) }.joined())
+    }
 }
 
 extension BerryDocument {
