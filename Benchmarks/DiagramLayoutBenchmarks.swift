@@ -6,7 +6,10 @@ import Testing
 
 // Layout benchmark for entity relationship diagrams: complete layouts of 50,
 // 200 and 1,000 tables, and the least work that still gives a layout, which
-// runs even when the time limit has passed. Opt-in like the rest of this
+// runs even when the time limit has passed. Also two schemas whose time would
+// grow with the cube of the keys if each key were compared with every pair of
+// others: many keys that share a column, and many that no server enforces.
+// Opt-in like the rest of this
 // target. The budgets are for a release build; a debug build only reports.
 
 private let benchEnabled = ProcessInfo.processInfo.environment["BERRYDB_BENCH"] != nil
@@ -63,13 +66,58 @@ private func model(tables: Int, keys: Int) -> DiagramModel {
     )
 }
 
-/// The median of ten layouts.
-private func medianTime(of model: DiagramModel, options: DiagramLayout.Options = .init()) throws -> Duration {
+/// Two tables with keys of two columns between them. The first column is the
+/// same in every key, like that of a tenant.
+private func modelWithSharedColumn(keys: Int) -> DiagramModel {
+    let refs = ["parent", "child"].map { TableRef(name: $0) }
+    let names = ["tenant_id"] + (0..<keys).map { "column_\($0)" }
+    return DiagramModel(
+        details: refs.map { ref in
+            TableDetail(
+                ref: ref,
+                columns: names.map {
+                    ColumnInfo(name: $0, declaredType: "INTEGER", isNullable: false, defaultValue: nil, isPrimaryKey: false)
+                },
+                indexes: [], foreignKeys: []
+            )
+        },
+        constraints: names.dropFirst().enumerated().map { ordinal, name in
+            ForeignKeyConstraint(
+                source: refs[1], target: refs[0], ordinal: ordinal,
+                pairs: ["tenant_id", name].map { .init(column: $0, referencedColumn: $0) },
+                isEnforced: true, isValidated: true
+            )
+        }
+    )
+}
+
+/// Tables that all refer to one, by keys that the server does not enforce.
+private func modelOfWarehouse(tables: Int) -> DiagramModel {
+    let id = ColumnInfo(name: "id", declaredType: "INTEGER", isNullable: false, defaultValue: nil, isPrimaryKey: true)
+    let key = ColumnInfo(name: "hub_id", declaredType: "INTEGER", isNullable: false, defaultValue: nil, isPrimaryKey: false)
+    let hub = TableRef(name: "hub")
+    let children = (0..<tables).map { TableRef(name: "child_\($0)") }
+    return DiagramModel(
+        details: [TableDetail(ref: hub, columns: [id], indexes: [], foreignKeys: [])]
+            + children.map { TableDetail(ref: $0, columns: [id, key], indexes: [], foreignKeys: []) },
+        constraints: children.map { child in
+            ForeignKeyConstraint(
+                source: child, target: hub, ordinal: 0, pairs: [.init(column: "hub_id", referencedColumn: "id")],
+                isEnforced: false, isValidated: false
+            )
+        }
+    )
+}
+
+/// The median of ten runs.
+private func medianTime(of work: () throws -> Void) rethrows -> Duration {
     let clock = ContinuousClock()
-    let times = try (0..<10).map { _ in
-        try clock.measure { _ = try DiagramLayout.arrange(model, options: options, measuring: FixedWidthText()) }
-    }
+    let times = try (0..<10).map { _ in try clock.measure(work) }
     return times.sorted()[times.count / 2]
+}
+
+private func medianTime(of model: DiagramModel, options: DiagramLayout.Options = .init()) throws -> Duration {
+    try medianTime { _ = try DiagramLayout.arrange(model, options: options, measuring: FixedWidthText()) }
 }
 
 private func report(_ what: String, _ time: Duration, budget: Duration) {
@@ -92,5 +140,16 @@ struct DiagramLayoutBenchmarks {
     @Test func leastWork() throws {
         let time = try medianTime(of: model(tables: 200, keys: 300), options: .init(timeLimit: .zero))
         report("n=200 without time left", time, budget: .milliseconds(100))
+    }
+
+    @Test func keysThatShareAColumn() throws {
+        report("keys=1200 sharing a column", try medianTime(of: modelWithSharedColumn(keys: 1200)), budget: .milliseconds(200))
+    }
+
+    @Test func sceneOfKeysThatAreNotEnforced() throws {
+        let model = modelOfWarehouse(tables: 400)
+        let layout = try DiagramLayout.arrange(model, measuring: FixedWidthText())
+        let time = medianTime { _ = DiagramScene(layout, of: model, measuring: FixedWidthText()) }
+        report("scene of 400 keys not enforced", time, budget: .milliseconds(200))
     }
 }

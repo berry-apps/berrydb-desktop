@@ -260,25 +260,6 @@ struct DiagramLayoutTests {
         #expect(result.cards.allSatisfy { (160...320).contains($0.frame.width) })
     }
 
-    /// Finding room for the branches of keys that share a column takes four
-    /// times as long for twice as many keys, and not eight times.
-    @Test func manyKeysThatShareAColumnTakeNoLonger() throws {
-        func time(_ count: Int) throws -> Duration {
-            let columns = (0..<count).map { "c\($0)" }
-            let part = try #require(OrderedSample(DiagramSample("many", [
-                SampleTable("a", ["t*"] + columns),
-                SampleTable("b", ["t*"] + columns, keys: columns.map {
-                    .init(columns: ["t", $0], parent: "a", parentColumns: ["t", $0])
-                }),
-            ]).model).parts.first)
-            let tops = part.layered.layers.joined().map { _ in 0 }
-            // The best of three, because other work on the machine only adds.
-            let times = (0..<3).map { _ in ContinuousClock().measure { _ = LineEnds(part.graph, part.layered, tops: tops) } }
-            return try #require(times.min())
-        }
-        #expect(try time(1200) / time(300) < 32)
-    }
-
     // MARK: Time
 
     /// Moves on by a second whenever it is read.
