@@ -474,7 +474,8 @@ struct PostgresTransactionScopeTests {
             await iterator.next()
             #expect(transaction.isActive == toSavepoint)
             #expect(await transaction.commit(session: fixture.session))
-            #expect(try await fixture.savedIDs() == (toSavepoint ? [[.int(1)]] : []))
+            let saved: [[BerryValue]] = toSavepoint ? [[.int(1)]] : []
+            #expect(try await fixture.savedIDs() == saved)
         }
     }
 
@@ -503,7 +504,8 @@ struct PostgresTransactionScopeTests {
             #expect(isOpenOnServer == false)
             var iterator = undone.makeAsyncIterator()
             await iterator.next()
-            #expect(try await fixture.savedIDs() == (end == "COMMIT" ? [[.int(1)]] : []))
+            let saved: [[BerryValue]] = end == "COMMIT" ? [[.int(1)]] : []
+            #expect(try await fixture.savedIDs() == saved)
         }
     }
 

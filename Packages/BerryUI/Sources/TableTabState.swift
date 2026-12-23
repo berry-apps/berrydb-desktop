@@ -382,6 +382,8 @@ public final class TableTabState: @preconcurrency Identifiable {
     /// zero when it does not run.
     private var rollbacksSeen = 0
 
+    private var isReading: Bool { buffer.state == .running || buffer.isAppending }
+
     private var canReadAgain: Bool { pendingCount == 0 && !isApplying }
 
     /// Reads the table again in a way that does not fail because of what was
@@ -391,15 +393,17 @@ public final class TableTabState: @preconcurrency Identifiable {
     /// otherwise cancel, and asks the catalog first, whose queries do not
     /// fail for a table that is not there. A savepoint around the read would
     /// not do: a ROLLBACK TO an older one, sent by the editor meanwhile,
-    /// removes it, and releasing it then fails.
+    /// removes it (https://www.postgresql.org/docs/current/sql-rollback-to.html),
+    /// and releasing it then fails.
     private func readAgainWithoutFailing(session: Session) async {
         let table = TableRef(database: object.database, name: object.name)
         var found: TableDetail?
         var isAnswered = false
         var seen = 0
-        while seen != rollbacksSeen {
+        // Also once more when the user started a read during the question.
+        while seen != rollbacksSeen || isReading {
             seen = rollbacksSeen
-            while buffer.state == .running || buffer.isAppending { await buffer.waitUntilFinished() }
+            while isReading { await buffer.waitUntilFinished() }
             let details = try? await session.connection.introspector.tableDetails([table])
             isAnswered = details != nil
             found = details?.first
