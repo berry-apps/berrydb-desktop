@@ -900,8 +900,8 @@ public final class QueryToolExecutor: AIToolExecutor {
         guard var request = ExplainRequest(statement: sql, analyze: analyze, on: session) else {
             return .failed(
                 "Only one statement that has a query plan, such as SELECT, INSERT, UPDATE or DELETE, can be explained. "
-                    + "Explain options before it, EXECUTE parameters other than literals, and a backslash before a quote "
-                    + "are not accepted."
+                    + "Explain options before it, EXECUTE parameters other than literals, a backslash before a quote, "
+                    + "and on MySQL a function with side effects that planning can call are not accepted."
             )
         }
 

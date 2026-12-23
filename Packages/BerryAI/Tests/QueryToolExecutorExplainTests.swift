@@ -200,7 +200,8 @@ struct QueryToolExecutorExplainTests {
     /// Each of these follows `EXPLAIN` as an option list, so the server would
     /// run the write although no ANALYZE was asked for, or is a second
     /// statement. PostgreSQL computes the parameters of an EXECUTE to plan
-    /// it, so a function called there runs. SQLite applies some pragmas while
+    /// it, so a function called there runs, and MySQL can call one in a derived
+    /// table to plan the query around it. SQLite applies some pragmas while
     /// it compiles them, even under EXPLAIN QUERY PLAN.
     @Test(arguments: [
         (DriverID.postgres, "ANALYZE UPDATE t SET a = 1 WHERE id = 1"),
@@ -217,6 +218,7 @@ struct QueryToolExecutorExplainTests {
         (.postgres, "CREATE TABLE copy AS EXECUTE saved(nextval('s'))"),
         (.mysql, "/*!80018 ANALYZE */ UPDATE t, u SET t.a = 1 WHERE t.id = u.id"),
         (.mysql, "FORMAT=TREE UPDATE t SET a = 1 WHERE id = 1"),
+        (.mysql, "SELECT * FROM (SELECT GET_LOCK('a', 1)) AS d"),
         (.sqlite, "PRAGMA foreign_keys = ON"),
         (.sqlite, "SELECT 1; UPDATE t SET a = 1 WHERE id = 1"),
     ], [false, true])
