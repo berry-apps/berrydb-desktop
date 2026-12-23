@@ -561,6 +561,22 @@ struct LibSQLIntrospector: Introspector {
     }
 }
 
+extension LibSQLIntrospector: SchemaDumping {
+    private var dump: SQLiteSchemaDump {
+        SQLiteSchemaDump(dialect: dialect) { [connection] in try await connection.queryAll($0) }
+    }
+
+    func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool) async throws -> SchemaDump {
+        try await dump.dump(of: objects)
+    }
+
+    func insertRules(for table: TableRef) async throws -> TableInsertRules { try await dump.insertRules(for: table) }
+
+    func positions(of dump: SchemaDump, emptyTables: Set<TableRef>) async throws -> [SchemaDump.Entry] {
+        try await self.dump.positions(of: dump)
+    }
+}
+
 /// One row of `PRAGMA foreign_key_list`. `to` is nil when the key names no
 /// column and references the primary key.
 private struct ForeignKeyRow {

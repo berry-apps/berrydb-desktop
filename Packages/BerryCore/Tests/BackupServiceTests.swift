@@ -36,8 +36,8 @@ struct BackupServiceTests {
 
         let dump = tempURL()
         defer { try? FileManager.default.removeItem(at: dump) }
-        let count = try await BackupService.backupSQL(session: source, to: dump)
-        #expect(count == 1)
+        let result = try await BackupService.backupSQL(session: source, to: dump)
+        #expect(result.objectCount == 1)
 
         let text = try String(contentsOf: dump, encoding: .utf8)
         #expect(text.contains("CREATE TABLE"))
@@ -46,14 +46,55 @@ struct BackupServiceTests {
         // Restore into a separate, empty database — no DROP needed.
         let (target, tp) = try await makeSession()
         defer { try? FileManager.default.removeItem(atPath: tp) }
-        let result = try await BackupService.restoreSQL(session: target, from: dump)
-        #expect(result.failures.isEmpty, "restore failures: \(result.failures.map(\.message))")
+        let restored = try await BackupService.restoreSQL(session: target, from: dump)
+        #expect(restored.failures.isEmpty, "restore failures: \(restored.failures.map(\.message))")
 
         let rows = try await exec("SELECT id, name, city FROM people ORDER BY id", on: target)
         #expect(rows == [
             [.int(1), .text("An"), .text("Hanoi")],
             [.int(2), .text("Binh"), .null],
         ])
+    }
+
+    @Test func indexesViewsAndPositionsComeBack() async throws {
+        let (source, sp) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: sp) }
+        for sql in [
+            "CREATE TABLE people (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, upper_name TEXT GENERATED ALWAYS AS (upper(name)) STORED)",
+            "CREATE UNIQUE INDEX people_name ON people (name) WHERE name IS NOT NULL",
+            "CREATE VIEW z_names AS SELECT name FROM people",
+            "CREATE VIEW a_names AS SELECT name FROM z_names",
+            "INSERT INTO people (name) VALUES ('An'), ('Binh'), ('Chi')",
+            "DELETE FROM people WHERE id = 3",
+        ] { try await exec(sql, on: source) }
+
+        let dump = tempURL()
+        defer { try? FileManager.default.removeItem(at: dump) }
+        try await BackupService.backupSQL(session: source, to: dump)
+        let (target, tp) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: tp) }
+        let restored = try await BackupService.restoreSQL(session: target, from: dump)
+        #expect(restored.failures.isEmpty, "restore failures: \(restored.failures.map(\.message))")
+
+        let catalog = "SELECT type, name, sql FROM sqlite_master ORDER BY type, name"
+        #expect(try await exec(catalog, on: target) == exec(catalog, on: source))
+        try await exec("INSERT INTO people (name) VALUES ('Dung')", on: target)
+        #expect(try await exec("SELECT id, upper_name FROM people WHERE name = 'Dung'", on: target) == [[.int(4), .text("DUNG")]])
+    }
+
+    /// A trigger that is back before the rows would run for each of them.
+    @Test func triggersFollowTheRows() async throws {
+        let (source, sp) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: sp) }
+        try await exec("CREATE TABLE people (name TEXT)", on: source)
+        try await exec("INSERT INTO people VALUES ('An')", on: source)
+        try await exec("CREATE TRIGGER people_ai AFTER INSERT ON people BEGIN DELETE FROM people; END", on: source)
+        let dump = tempURL()
+        defer { try? FileManager.default.removeItem(at: dump) }
+        try await BackupService.backupSQL(session: source, to: dump)
+        let text = try String(contentsOf: dump, encoding: .utf8)
+        let rows = try #require(text.range(of: "INSERT INTO")), trigger = try #require(text.range(of: "CREATE TRIGGER"))
+        #expect(rows.lowerBound < trigger.lowerBound)
     }
 
     @Test func structureOnlyOmitsData() async throws {

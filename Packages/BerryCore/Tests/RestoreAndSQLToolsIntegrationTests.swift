@@ -62,8 +62,8 @@ struct RestoreAndSQLToolsIntegrationTests {
         let dumpURL = FileManager.default.temporaryDirectory.appendingPathComponent("integ_dump_\(UUID().uuidString).sql")
         defer { try? FileManager.default.removeItem(at: dumpURL) }
 
-        let objectCount = try await BackupService.backupSQL(session: sourceSession, to: dumpURL)
-        #expect(objectCount == 1)
+        let backup = try await BackupService.backupSQL(session: sourceSession, to: dumpURL)
+        #expect(backup.objectCount == 1)
 
         // Pre-flight inspection
         let inspection = try DumpInspector.inspect(url: dumpURL)

@@ -103,6 +103,8 @@ Elasticsearch family smoke|ElasticsearchFamilySmokeTests GET /|BERRYDB_TEST_ELAS
 # here, and the run fails until that is done.
 REQUIRED_SUITES="AI explain on MySQL
 AI explain on Postgres
+Backup from libSQL
+Backup round trip
 Client tools sign in with a password read from a file
 DynamoDB driver conformance
 DynamoDB partition query conformance
@@ -177,6 +179,7 @@ Redis driver conformance
 RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
 SQL Server app transactions
+SQL Server backup round trip
 SQL Server bulk introspection
 SQL Server change set and transaction scope
 SQL Server connection turn

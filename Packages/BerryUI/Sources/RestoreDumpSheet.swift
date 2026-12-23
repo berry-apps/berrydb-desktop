@@ -299,13 +299,7 @@ public struct RestoreDumpSheet: View {
                             named: url.lastPathComponent, byteCount: byteCount, file: url, on: session
                         ) else { throw DriverError.cancelled }
                         defer { authorization.finish() }
-                        var count = 0
-                        for try await stmt in SQLStreamReader.statements(from: url, syntax: .init(driver: session.config.driver)) {
-                            for try await _ in QueryService.execute(
-                                stmt.sql, on: session, autoLimit: nil, recordHistory: false, authorization: authorization
-                            ) {}
-                            count += 1
-                        }
+                        let count = try await Self.run(url, on: session, authorization: authorization)
                         await MainActor.run {
                             statusMessage = String(format: L("Restore completed successfully: %d statement(s) executed."), count)
                             isRestoring = false
@@ -350,6 +344,27 @@ public struct RestoreDumpSheet: View {
                 }
             }
         }
+    }
+
+    /// Runs the script up to its first failure and returns the number of
+    /// statements. The session keeps no setting of a backup either way.
+    nonisolated static func run(_ url: URL, on session: Session, authorization: WriteAuthorization) async throws -> Int {
+        var settings = RestoredSettings(for: session)
+        var count = 0
+        do {
+            for try await statement in SQLStreamReader.statements(from: url, syntax: .init(driver: session.config.driver)) {
+                for try await _ in QueryService.execute(
+                    statement.sql, on: session, autoLimit: nil, recordHistory: false, authorization: authorization
+                ) {}
+                settings.didRun(statement.sql)
+                count += 1
+            }
+        } catch {
+            await settings.putBack(on: session, authorization: authorization)
+            throw error
+        }
+        await settings.putBack(on: session, authorization: authorization)
+        return count
     }
 
     /// What the sheet shows for a restore that threw. A password that

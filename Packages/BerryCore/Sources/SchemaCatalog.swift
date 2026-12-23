@@ -60,6 +60,10 @@ public actor SchemaCatalog {
             guard let database = try await switching.currentDatabase() else {
                 return (try await session.connection.introspector.objects(in: nil), nil)
             }
+            if let required = session.requiredDatabase, await !switching.isSameDatabase(required, database) {
+                session.onDatabaseChanged?()
+                throw DriverError.databaseChanged(expected: required, current: database)
+            }
             do {
                 let objects = try await switching.introspector(in: database).objects(in: nil)
                 guard !switching.objectNamesCarryDatabase else { return (objects, database) }
@@ -106,6 +110,27 @@ public actor SchemaCatalog {
 
     public func ddl(of object: SchemaObject) async throws -> String {
         try await read(object.catalog) { try await $0.ddl(of: object) }
+    }
+
+    /// What a backup of `objects` writes besides their rows, or nil on an
+    /// engine whose introspector does not describe it.
+    func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool, in database: String?) async throws -> SchemaDump? {
+        try await read(database) {
+            try await ($0 as? any SchemaDumping)?.schemaDump(of: objects, wholeDatabase: wholeDatabase)
+        }
+    }
+
+    func positions(of dump: SchemaDump, emptyTables: Set<TableRef>, in database: String?) async throws -> [SchemaDump.Entry] {
+        try await read(database) {
+            try await ($0 as? any SchemaDumping)?.positions(of: dump, emptyTables: emptyTables) ?? []
+        }
+    }
+
+    /// How INSERT statements for `table` must be written.
+    public func insertRules(for table: TableRef) async throws -> TableInsertRules {
+        try await read(table.catalog) {
+            try await ($0 as? any SchemaDumping)?.insertRules(for: table) ?? TableInsertRules()
+        }
     }
 
     private func read<Value: Sendable>(

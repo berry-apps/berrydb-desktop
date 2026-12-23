@@ -139,7 +139,9 @@ struct BackupManagerView: View {
     private var newBackupSheet: some View {
         if let session = viewModel.session {
             BackupSheet(
-                session: session,
+                // The database of the list, also when the editor moves the
+                // connection while the sheet is open.
+                session: session.requiring(database: viewModel.listedDatabase),
                 objects: viewModel.objects,
                 directory: viewModel.backupDirectory,
                 onCreated: { showNewBackup = false; viewModel.refreshBackups() },

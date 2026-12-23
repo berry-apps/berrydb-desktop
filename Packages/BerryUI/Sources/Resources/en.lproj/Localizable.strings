@@ -831,6 +831,14 @@
 
 // Backup manager
 "New Backup" = "New Backup";
+"The backup is saved, but it is not complete" = "The backup is saved, but it is not complete";
+"The backup file names these, too." = "The backup file names these, too.";
+"This app cannot write it to a backup." = "This app cannot write it to a backup.";
+"Its definition can hold a password or a key." = "Its definition can hold a password or a key.";
+"It was not found, or its definition cannot be read." = "It was not found, or its definition cannot be read.";
+"It was not chosen, and %@ needs it." = "It was not chosen, and %@ needs it.";
+"A row security policy may hide rows of it from this user." = "A row security policy may hide rows of it from this user.";
+"This user may not read it, so the sequence starts again after a restore." = "This user may not read it, so the sequence starts again after a restore.";
 "Objects" = "Objects";
 "Show in Finder" = "Show in Finder";
 "No backups yet" = "No backups yet";
