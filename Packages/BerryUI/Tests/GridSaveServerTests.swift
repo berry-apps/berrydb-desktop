@@ -346,6 +346,45 @@ extension GridOnServer {
 
     // MARK: Types
 
+    /// Digits typed over NULL, typed into a new row and pasted: a text column
+    /// keeps them as they are, a decimal one keeps all of them. `bits` is a
+    /// column of single bits, which each engine takes in another form.
+    func typedDigitsAreReadByTheColumnsType(bits: (type: String, typed: String, condition: String)) async throws {
+        let table = texts + "_d"
+        try await behindTheGrid("""
+            CREATE TABLE \(table) (id INT NOT NULL PRIMARY KEY, code VARCHAR(20) NULL, amount DECIMAL(30,10) NULL,
+            bits \(bits.type) NULL)
+            """)
+        do {
+            try await behindTheGrid("INSERT INTO \(table) (id) VALUES (1)")
+            let grid = try await open(table)
+            grid.stageEdit(row: 0, column: 1, text: "00123")
+            grid.stageEdit(row: 0, column: 2, text: "1234567890123456.7891")
+            grid.stageEdit(row: 0, column: 3, text: bits.typed)
+            grid.addInsertRow()
+            for (column, text) in ["2", "1e5", "007.50", bits.typed].enumerated() {
+                grid.stageEdit(row: 1, column: column, text: text)
+            }
+            grid.pasteRows("3\t007\t1.25\r\n")
+
+            await grid.save(on: session)
+
+            #expect(grid.applyError == nil)
+            #expect(try await behindTheGrid("SELECT code FROM \(table) ORDER BY id")
+                == [[.text("00123")], [.text("1e5")], [.text("007")]])
+            for condition in [
+                "id = 1 AND amount = 1234567890123456.7891 AND \(bits.condition)",
+                "id = 2 AND amount = 7.5 AND \(bits.condition)", "id = 3 AND amount = 1.25",
+            ] {
+                #expect(try await behindTheGrid("SELECT id FROM \(table) WHERE \(condition)").count == 1, "\(condition)")
+            }
+        } catch {
+            _ = try? await behindTheGrid("DROP TABLE \(table)")
+            throw error
+        }
+        try await behindTheGrid("DROP TABLE \(table)")
+    }
+
     /// A column that is edited while nobody else touches it.
     struct TypedColumn {
         let type: String
@@ -463,6 +502,13 @@ struct GridSavePostgresTests {
     }
 
     @Test(arguments: TestServer.postgresFamily)
+    func typedDigitsAreReadByTheColumnsType(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.typedDigitsAreReadByTheColumnsType(bits: ("BIT(4)", "0101", "bits = B'0101'"))
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
     func noTypeGivesAFalseConflict(server: TestServer) async throws {
         let columns: [GridOnServer.TypedColumn] = [
             .init("integer", "5", "6"), .init("bigint", "9007199254740993", "1"),
@@ -548,6 +594,13 @@ struct GridSaveMySQLTests {
     @Test(arguments: TestServer.mysqlFamily)
     func theKeyChangesTogetherWithAnotherColumn(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.theKeyChangesTogetherWithAnotherColumn() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func typedDigitsAreReadByTheColumnsType(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.typedDigitsAreReadByTheColumnsType(bits: ("BIT(8)", "5", "bits = 5"))
+        }
     }
 
     @Test(arguments: TestServer.mysqlFamily)
@@ -641,6 +694,13 @@ struct GridSaveSQLServerTests {
     @Test(arguments: TestServer.sqlServerFamily, ["NVARCHAR(MAX)", "NTEXT"])
     func anEditedLongValueKeepsTheRest(server: TestServer, type: String) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.anEditedLongValueKeepsTheRest(type: type) }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func typedDigitsAreReadByTheColumnsType(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.typedDigitsAreReadByTheColumnsType(bits: ("BIT", "1", "bits = 1"))
+        }
     }
 
     @Test(arguments: TestServer.sqlServerFamily)
