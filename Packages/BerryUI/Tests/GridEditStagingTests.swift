@@ -342,6 +342,19 @@ struct GridEditStagingTests {
         #expect(table.editError != nil)
     }
 
+    /// A NULL that was given a long binary value shows it shortened, and what
+    /// is left of that text is refused as it is over a stored value.
+    @Test func aBinaryValueStagedOverNullIsNotSavedAsItsShownText() async throws {
+        let table = await openTable(on: session(rows: [[.int(1), .null]], nameType: "blob"))
+        table.stageEdit(row: 0, column: 1, text: "0x" + Self.longBytes.map { String(format: "%02x", $0) }.joined())
+        let shown = try #require(table.displayValue(row: 0, column: 1)?.displayString)
+        for text in [String(shown.dropFirst(2)), shown + "0"] {
+            table.stageEdit(row: 0, column: 1, text: text)
+            #expect(table.displayValue(row: 0, column: 1) == .bytes(Self.longBytes), "\(text)")
+            #expect(table.editError != nil, "\(text)")
+        }
+    }
+
     /// Rows with a shortened value are not pasted at all, which would lose
     /// the rest of it.
     @Test func pastingAShortenedBinaryValueIsRefused() async throws {

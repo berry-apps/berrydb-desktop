@@ -242,8 +242,11 @@ final class GridEditStaging {
         }
         guard let pk = pkValues(forRow: row), row < buffer.rowCount else { return }
         let original = buffer.rows[row][column]
-        guard let newValue = Self.parse(text: text, like: original, catalogType: catalogType) else {
-            editError = Self.rejectedEditMessage(text, like: original, catalogType: catalogType)
+        // Bytes staged over NULL are shown shortened like stored ones.
+        var like = original
+        if let shown, case .bytes = shown { like = shown }
+        guard let newValue = Self.parse(text: text, like: like, catalogType: catalogType) else {
+            editError = Self.rejectedEditMessage(text, like: like, catalogType: catalogType)
             return
         }
         editError = nil
