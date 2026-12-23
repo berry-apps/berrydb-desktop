@@ -419,12 +419,10 @@ public struct MySQLIntrospector: Introspector {
     /// that way even where `p` and `P` are two tables. The reader of the rows
     /// keeps the names it asked for.
     ///
-    /// One table is compared with `=`, so that MariaDB opens a single file
-    /// (https://dev.mysql.com/doc/refman/5.7/en/information-schema-optimization.html).
-    /// It does the same for `IN ('p', 'P')`, takes the two for one name and
-    /// answers for `p` alone. The empty name, which no table has, makes it
-    /// read the names of the database and answer for both (observed with
-    /// MariaDB 11.8.10 and 13.1.2).
+    /// One table is compared with `=`, which MariaDB answers at once from that
+    /// table. It also takes `IN ('p', 'P')` for one name and answers for `p`
+    /// alone. The empty name, which no table has, makes it look through the
+    /// database and answer for both (observed with MariaDB 11.8.10 and 13.1.2).
     ///
     /// `alsoInLowerCase` finds what InnoDB stored in lower case, see
     /// `MySQLForeignKeys.mayMisspellParents`.
