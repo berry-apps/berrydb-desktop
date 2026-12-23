@@ -16,11 +16,20 @@ struct SQLExportSheet: View {
             let catalog = SchemaCatalog(session: session)
             var definition = Definition()
             // Without an emitter there is no CREATE TABLE to include.
-            if session.config.driver.schemaChangeEmitter != nil, let ddl = try? await catalog.ddl(of: object) {
+            if session.config.driver.schemaChangeEmitter != nil, let ddl = try? await createTable(object, on: session, catalog) {
                 definition.ddl = ddl.hasSuffix(";") ? ddl : ddl + ";"
             }
             if let rules = try? await catalog.insertRules(for: object.ref) { definition.rules = rules }
             return definition
+        }
+
+        /// For a view a table with its columns: most views take no INSERT.
+        private static func createTable(_ object: SchemaObject, on session: Session, _ catalog: SchemaCatalog) async throws -> String {
+            guard object.kind == .view else { return try await catalog.ddl(of: object) }
+            var design = TableDesign(detail: try await catalog.tableDetail(object.ref))
+            // As in SHOW CREATE TABLE, which `target` goes by.
+            if session.config.driver == .mysql { design.database = nil }
+            return try design.statements(driver: session.config.driver, dialect: session.dialect).joined(separator: ";\n")
         }
 
         /// The table the INSERTs name. SHOW CREATE TABLE names no database,

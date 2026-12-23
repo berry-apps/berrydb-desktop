@@ -104,6 +104,17 @@ struct TableExportTests {
         #expect(definition.target(for: TableRef(database: "shop", name: "people"), driver: driver).database == database)
     }
 
+    /// The rows of a view go into a table, since most views take no INSERT.
+    @Test func aViewIsExportedAsATable() async throws {
+        let (session, path) = try await sqliteSession(rows: 1)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        for try await _ in session.connection.execute("CREATE VIEW names AS SELECT name FROM people") {}
+        let ddl = try #require(await SQLExportSheet.Definition.read(of: SchemaObject(kind: .view, name: "names"), on: session).ddl)
+        #expect(ddl.hasPrefix("CREATE TABLE \"names\""))
+        #expect(ddl.hasSuffix(";"))
+        await session.connection.close()
+    }
+
     @Test func exportIsNotRecordedInHistory() async throws {
         let fixture = RowExportFixture(recordHistory: true, replies: [Self.people])
         defer { fixture.removeFile() }

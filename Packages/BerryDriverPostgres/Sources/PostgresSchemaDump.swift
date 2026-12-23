@@ -304,6 +304,9 @@ struct PostgresDumpBuilder {
     /// What each object needs, and what it needs to be created.
     private let needs: [String: Set<String>]
     private let needsFirst: [String: Set<String>]
+    private let extensionsNeeded: [String: Set<Int64>]
+    /// The object that stands for one the server keeps apart from it.
+    private let aliases: [String: String]
     private var dump = SchemaDump()
 
     init(_ catalog: PostgresCatalog) {
@@ -324,15 +327,12 @@ struct PostgresDumpBuilder {
             }
             if type.multirange != 0 { aliases["t\(type.multirange)"] = "t\(type.oid)" }
         }
-        func resolved(_ id: String) -> String {
-            var id = id
-            for _ in 0..<3 { id = aliases[id] ?? id }
-            return id
-        }
         var needs: [String: Set<String>] = [:], needsFirst: [String: Set<String>] = [:]
+        var extensionsNeeded: [String: Set<Int64>] = [:]
         for dependency in catalog.dependencies {
-            guard let needed = dependency.needed.map(resolved) else { continue }
-            let object = resolved(dependency.object)
+            let object = Self.resolved(dependency.object, aliases)
+            if let id = dependency.extensionID { extensionsNeeded[object, default: []].insert(id) }
+            guard let needed = dependency.needed.map({ Self.resolved($0, aliases) }) else { continue }
             // A sequence hangs on the column that owns it, and the column's
             // default needs the sequence.
             guard object != needed, !sequences.contains(object) else { continue }
@@ -341,33 +341,55 @@ struct PostgresDumpBuilder {
         }
         self.needs = needs
         self.needsFirst = needsFirst
+        self.extensionsNeeded = extensionsNeeded
+        self.aliases = aliases
+    }
+
+    private static func resolved(_ id: String, _ aliases: [String: String]) -> String {
+        var id = id
+        for _ in 0..<3 { id = aliases[id] ?? id }
+        return id
     }
 
     mutating func build(of objects: [SchemaObject], wholeDatabase: Bool) -> SchemaDump {
         dump = SchemaDump()
         let triggers: [PostgresCatalog.Trigger]
         let selected: Set<String>
+        let extensions: Set<Int64>
         if wholeDatabase {
+            extensions = Set(catalog.extensions.map(\.oid))
             selected = Set(catalog.relations.map { "r\($0.oid)" } + catalog.sequences.map { "r\($0.oid)" }
                 + catalog.types.map { "t\($0.oid)" } + catalog.routines.map { "f\($0.oid)" })
             triggers = catalog.triggers
             dump.leftOut += catalog.others
         } else {
-            (selected, triggers) = select(objects)
+            let members = Dictionary(
+                catalog.members.map { (TableRef(database: $0.schema, name: $0.name), $0) }, uniquingKeysWith: { first, _ in first }
+            )
+            (selected, triggers) = select(objects, members: members)
+            extensions = Set(selected.flatMap { extensionsNeeded[$0] ?? [] })
+                .union(objects.compactMap { members[Self.ref(of: $0)]?.extensionID })
         }
         writeSettings()
-        writeSchemasAndExtensions(selected, wholeDatabase: wholeDatabase)
+        writeSchemasAndExtensions(selected, extensions: extensions, wholeDatabase: wholeDatabase)
         writeObjects(selected, triggers: triggers)
         return dump
     }
 
     // MARK: Selection
 
+    private static func ref(of object: SchemaObject) -> TableRef {
+        TableRef(database: object.database ?? "public", name: object.name)
+    }
+
     /// The chosen objects, the partitions of a chosen table, and the types,
-    /// sequences and functions all of them need. A chosen object that needs
-    /// a table or a view that was not chosen is still written, since the
-    /// database it is restored into may have that one.
-    private mutating func select(_ objects: [SchemaObject]) -> (Set<String>, [PostgresCatalog.Trigger]) {
+    /// sequences and functions all of them need. A member of an extension is
+    /// no object to select: its extension is written. A chosen object that
+    /// needs a table or a view that was not chosen is still written, since
+    /// the database it is restored into may have that one.
+    private mutating func select(
+        _ objects: [SchemaObject], members: [TableRef: PostgresCatalog.Member]
+    ) -> (Set<String>, [PostgresCatalog.Trigger]) {
         var relationIDs: [TableRef: Int64] = [:]
         for relation in catalog.relations { relationIDs[TableRef(database: relation.schema, name: relation.name)] = relation.oid }
         var routineIDs: [TableRef: Int64] = [:]
@@ -375,7 +397,11 @@ struct PostgresDumpBuilder {
         var chosen = Set<String>()
         var triggers: [PostgresCatalog.Trigger] = []
         for object in objects {
-            let ref = TableRef(database: object.database ?? "public", name: object.name)
+            let ref = Self.ref(of: object)
+            if object.kind != .trigger, let member = members[ref] {
+                if let type = member.type { chosen.insert(Self.resolved("t\(type)", aliases)) }
+                continue
+            }
             switch object.kind {
             case .table, .view:
                 if let oid = relationIDs[ref] { chosen.insert("r\(oid)") } else { missing(object) }
@@ -385,6 +411,8 @@ struct PostgresDumpBuilder {
                 let found = catalog.triggers.filter { $0.name == object.name && relations[$0.relation]?.schema == ref.database }
                 if found.isEmpty { missing(object) }
                 triggers += found
+                let functions = Set(found.map(\.function))
+                chosen.formUnion(catalog.routines.filter { functions.contains($0.oid) }.map { "f\($0.oid)" })
             case .index: missing(object)
             }
         }
@@ -442,18 +470,31 @@ struct PostgresDumpBuilder {
     /// (https://www.postgresql.org/docs/current/runtime-config-custom.html),
     /// since RESET goes back to the default of the user or the database.
     private mutating func writeSettings() {
-        let changed = ["search_path", "check_function_bodies", "datestyle", "intervalstyle"]
         let dialect = PostgresDialect()
         let path = catalog.searchPath.isEmpty ? "\"\"" : catalog.searchPath.map(dialect.quoteIdentifier).joined(separator: ", ")
         dump.opening = [
-            Self.setAll(changed.map { ("berrydb.\($0)", $0) }),
+            Self.settings.saving,
             "SELECT pg_catalog.set_config('search_path', \(dialect.stringLiteral(path)), false)",
             "SET check_function_bodies = off",
             "SET datestyle = \(dialect.stringLiteral(catalog.dateStyle))",
             "SET intervalstyle = \(dialect.stringLiteral(catalog.intervalStyle))",
         ]
-        dump.closing = [Self.setAll(changed.map { ($0, "berrydb.\($0)") })]
+        dump.closing = Self.settings.puttingBack
     }
+
+    /// Nothing is put back when nothing is kept, or no longer, as after a
+    /// ROLLBACK of the transaction the restore ran in: a setting of our own
+    /// is then empty, and so would the search path be.
+    static let settings: SchemaDump.SessionSettings = {
+        let changed = ["search_path", "check_function_bodies", "datestyle", "intervalstyle"]
+        return .init(
+            saving: setAll(changed.map { ("berrydb.\($0)", $0) }),
+            puttingBack: [
+                setAll(changed.map { ($0, "berrydb.\($0)") })
+                    + "\nWHERE pg_catalog.current_setting('berrydb.check_function_bodies', true) <> ''",
+            ]
+        )
+    }()
 
     private static func setAll(_ settings: [(name: String, source: String)]) -> String {
         "SELECT " + settings.map {
@@ -461,10 +502,9 @@ struct PostgresDumpBuilder {
         }.joined(separator: ",\n       ")
     }
 
-    private mutating func writeSchemasAndExtensions(_ selected: Set<String>, wholeDatabase: Bool) {
+    private mutating func writeSchemasAndExtensions(_ selected: Set<String>, extensions wanted: Set<Int64>, wholeDatabase: Bool) {
         let dialect = PostgresDialect()
-        let neededExtensions = Set(catalog.dependencies.filter { selected.contains($0.object) }.compactMap(\.extensionID))
-        let extensions = catalog.extensions.filter { wholeDatabase || neededExtensions.contains($0.oid) }
+        let extensions = catalog.extensions.filter { wanted.contains($0.oid) }
         var schemas = Set(extensions.map(\.schema))
         if wholeDatabase {
             schemas = schemas.union(catalog.schemas)
@@ -558,8 +598,12 @@ struct PostgresDumpBuilder {
         let early = Set(withoutView)
         dump.afterRows += later.filter { !early.contains($0) }.compactMap { entries[$0] }
         writeDetails(tables, parts: parts)
+        writeDetails(ofViews: views)
         writeTriggersAndComments(selected, triggers: triggers)
-        dump.sequences = sequences.map { TableRef(database: $0.schema, name: $0.name) }
+        dump.sequences = sequences.filter(\.isReadable).map { TableRef(database: $0.schema, name: $0.name) }
+        dump.leftOut += sequences.filter { !$0.isReadable }.map {
+            .init(kind: "position of the sequence", name: "\($0.schema).\($0.name)", reason: .unknownPosition)
+        }
     }
 
     private mutating func entry(for type: PostgresCatalog.UserType) -> SchemaDump.Entry? {
@@ -641,9 +685,27 @@ struct PostgresDumpBuilder {
         }
     }
 
+    /// The rules on a view, and the statistics and the clustered index of a
+    /// materialized one.
+    private mutating func writeDetails(ofViews views: [PostgresCatalog.Relation]) {
+        for view in views {
+            let clustered = catalog.indexes.filter { $0.relation == view.oid && $0.isClustered && $0.isValid }.map {
+                "ALTER MATERIALIZED VIEW \(PostgresCatalog.name(of: view)) CLUSTER ON \(PostgresDialect().quoteIdentifier($0.name))"
+            }
+            let statements = clustered + catalog.tableStatements.filter { $0.relation == view.oid }.map(\.sql)
+            if !statements.isEmpty { dump.afterRows.append(.init(kind: "SETTINGS", name: view.name, statements: statements)) }
+        }
+    }
+
     private mutating func writeTriggersAndComments(_ selected: Set<String>, triggers: [PostgresCatalog.Trigger]) {
         for trigger in triggers {
-            guard let table = relations[trigger.relation] else { continue }
+            guard let table = relations[trigger.relation] else {
+                // One on a table of an extension comes with the extension.
+                if trigger.isOnForeignTable {
+                    dump.leftOut.append(.init(kind: "trigger on a foreign table", name: trigger.name, reason: .notSupported))
+                }
+                continue
+            }
             if !selected.contains("r\(trigger.relation)") {
                 dump.leftOut.append(.init(
                     kind: table.isTable ? "table" : "view", name: "\(table.schema).\(table.name)", reason: .needs(trigger.name)
@@ -678,6 +740,8 @@ struct PostgresDumpBuilder {
 // MARK: - SchemaDumping
 
 extension PostgresIntrospector: SchemaDumping {
+    public var restoreSettings: SchemaDump.SessionSettings? { PostgresDumpBuilder.settings }
+
     /// The catalog of one table or view.
     func table(_ ref: TableRef) async throws -> PostgresCatalog {
         guard let oid = try await PostgresCatalogReader.oid(of: ref, on: connection) else { return PostgresCatalog() }

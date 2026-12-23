@@ -72,6 +72,7 @@ struct BackupSheet: View {
         case .notFound: L("It was not found, or its definition cannot be read.")
         case .needs(let object): L("It was not chosen, and \(object) needs it.")
         case .hiddenRows: L("A row security policy may hide rows of it from this user.")
+        case .unknownPosition: L("This user may not read it, so the sequence starts again after a restore.")
         }
     }
 

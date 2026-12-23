@@ -113,6 +113,9 @@ public struct SchemaDump: Sendable {
             /// The table is in the backup, but a row security policy hides
             /// rows from this user.
             case hiddenRows
+            /// This user may not read how far the counter is, so the restored
+            /// one starts again.
+            case unknownPosition
         }
 
         /// In lower-case words, e.g. "foreign table".
@@ -124,6 +127,21 @@ public struct SchemaDump: Sendable {
             self.kind = kind
             self.name = name
             self.reason = reason
+        }
+    }
+
+    /// The settings `opening` changes, for a restore that stops before the
+    /// file's own `closing`.
+    public struct SessionSettings: Sendable, Equatable {
+        /// The first statement of `opening`, the same in every backup: it
+        /// keeps what the session had.
+        public let saving: String
+        /// `closing`.
+        public let puttingBack: [String]
+
+        public init(saving: String, puttingBack: [String]) {
+            self.saving = saving
+            self.puttingBack = puttingBack
         }
     }
 
@@ -155,6 +173,14 @@ public protocol SchemaDumping: Introspector {
     func positions(of dump: SchemaDump, emptyTables: Set<TableRef>) async throws -> [SchemaDump.Entry]
 
     func insertRules(for table: TableRef) async throws -> TableInsertRules
+
+    /// Nil on an engine whose backups change no setting that has to be put
+    /// back.
+    var restoreSettings: SchemaDump.SessionSettings? { get }
+}
+
+public extension SchemaDumping {
+    var restoreSettings: SchemaDump.SessionSettings? { nil }
 }
 
 /// Orders things so that each comes after what it needs.

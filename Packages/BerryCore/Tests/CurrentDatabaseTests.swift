@@ -201,6 +201,20 @@ struct CurrentDatabaseTests {
         #expect(snapshots.names == [["only_a", "t"], ["only_a", "t"]])
     }
 
+    /// A backup of everything reads the list again, and must not take the
+    /// list of the database the connection moved to.
+    @Test func backupOfTheWholeDatabaseIsRefusedInAnother() async throws {
+        await connection.use("b")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-moved-\(UUID().uuidString).sql")
+        defer { try? FileManager.default.removeItem(at: file) }
+        var refusal: (any Error)?
+        do {
+            try await BackupService.backupSQL(session: makeSession().requiring(database: "a"), to: file)
+        } catch { refusal = error }
+        #expect(Self.isRefusal(refusal))
+        #expect(await ranElsewhere() == [])
+    }
+
     /// There the qualified name reaches the object wherever the connection is.
     @Test func namesThatCarryTheDatabaseNeedNoBinding() async throws {
         let connection = SwitchingConnection(["a": ["t"], "b": []], current: "a", objectNamesCarryDatabase: true)

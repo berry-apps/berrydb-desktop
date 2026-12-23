@@ -38,7 +38,8 @@ public enum BackupService {
     /// Dump `objects`, or the whole database when nil, to a `.sql` file. An
     /// introspector that describes its database for a backup says what comes
     /// before and after the rows; for another, each object's DDL is followed
-    /// by its rows.
+    /// by its rows. The whole database is the one `session` is bound to, or
+    /// an error when the connection has moved to another.
     @discardableResult
     public static func backupSQL(
         session: Session,
@@ -79,7 +80,10 @@ public enum BackupService {
         // A file with rows only leaves the structure out by choice.
         var seen = Set<SchemaDump.LeftOut>()
         let leftOut = dump.leftOut.filter {
-            let isPart = $0.reason == .hiddenRows ? options.includeData : options.includeStructure
+            let isPart = switch $0.reason {
+            case .hiddenRows, .unknownPosition: options.includeData
+            default: options.includeStructure
+            }
             return isPart ? seen.insert($0).inserted : false
         }
         for item in leftOut {
@@ -172,12 +176,14 @@ public enum BackupService {
         let step = max(1, total / 100)
         var executed = 0
         var failures: [RestoreFailure] = []
+        var settings = RestoredSettings(for: session)
         for (index, statement) in statements.enumerated() {
             do {
                 for try await _ in QueryService.execute(
                     statement.sql, on: session, autoLimit: nil, recordHistory: false, authorization: authorization
                 ) {}
                 executed += 1
+                settings.didRun(statement.sql)
             } catch {
                 failures.append(RestoreFailure(statement: statement.sql, message: error.localizedDescription))
                 if stopOnError || error.isCancellation { break }
@@ -186,6 +192,7 @@ public enum BackupService {
                 progress?(index + 1, total, "")
             }
         }
+        await settings.putBack(on: session, authorization: authorization)
         return RestoreResult(executed: executed, failures: failures)
     }
 
@@ -229,6 +236,7 @@ public enum BackupService {
         case .notFound: "it was not found, or its definition cannot be read"
         case .needs(let object): "\(commentText(object)) needs it"
         case .hiddenRows: "a row security policy may hide rows of it from the user who made the backup"
+        case .unknownPosition: "the user who made the backup may not read it, so the sequence starts again"
         }
     }
 

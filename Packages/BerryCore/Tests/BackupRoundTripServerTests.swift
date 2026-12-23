@@ -44,6 +44,11 @@ struct BackupRoundTripServerTests {
             #expect(try await trip.target("SHOW search_path") == [[.text("pg_temp, public")]])
             #expect(try await trip.target("SHOW datestyle") == [[.text("ISO, DMY")]])
             #expect(try await trip.target("SHOW check_function_bodies") == [[.text("on")]])
+            // Nor does it when the restore stops before the end of the file.
+            #expect(try await trip.restoreUntilFailure() == 1)
+            #expect(try await trip.target("SHOW search_path") == [[.text("pg_temp, public")]])
+            #expect(try await trip.target("SHOW datestyle") == [[.text("ISO, DMY")]])
+            #expect(try await trip.target("SHOW check_function_bodies") == [[.text("on")]])
         }
     }
 
@@ -95,6 +100,79 @@ struct BackupRoundTripServerTests {
         }
     }
 
+    /// The list of objects shows the members of an extension and the
+    /// constructors of a range type, too. They come back with the extension
+    /// and the type, and none of them is called missing.
+    @Test(arguments: TestServer.postgresFamily)
+    func postgresAllButOneObjectComeBack(server: TestServer) async throws {
+        try await BackupRoundTrip.run(
+            .postgres, server, setup: PostgresBackupFixture.everythingElse,
+            copy: { source, target in
+                let all = try await SchemaCatalog(session: source).objects()
+                let chosen = all.filter { $0.name != "first_ticket()" }
+                #expect(chosen.count == all.count - 1)
+                return try await BackupRoundTrip.backUpAndRestore(chosen, from: source, into: target)
+            }
+        ) { trip in
+            #expect(!trip.text.contains("first_ticket") && !trip.text.contains("Not in this backup"))
+            for part in PostgresBackupFixture.catalog where ["extensions", "triggers", "rules", "statistics", "types"].contains(part.part) {
+                try await trip.expectSameCatalog([part])
+            }
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func postgresChosenTriggerBringsItsFunction(server: TestServer) async throws {
+        let chosen = [("tickets", SchemaObjectKind.table), ("touch_ticket", .trigger)].map { SchemaObject(kind: $1, name: $0, database: "app") }
+        try await BackupRoundTrip.run(
+            .postgres, server, setup: PostgresBackupFixture.everythingElse,
+            copy: { try await BackupRoundTrip.backUpAndRestore(chosen, from: $0, into: $1) }
+        ) { trip in
+            #expect(!trip.text.contains("Not in this backup"))
+            try await trip.expectSameRows(["SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal"])
+        }
+    }
+
+    /// The catalog lists what a composite type needs under the relation
+    /// behind the type.
+    @Test(arguments: TestServer.postgresFamily)
+    func postgresCompositeTypeBringsItsExtension(server: TestServer) async throws {
+        let chosen = [SchemaObject(kind: .table, name: "paired", database: "public")]
+        try await BackupRoundTrip.run(
+            .postgres, server, setup: [
+                "CREATE EXTENSION citext", "CREATE TYPE pair AS (name citext, n integer)",
+                "CREATE TABLE paired (p pair)", "INSERT INTO paired VALUES (ROW('An', 1))",
+            ],
+            copy: { try await BackupRoundTrip.backUpAndRestore(chosen, from: $0, into: $1) }
+        ) { trip in
+            try await trip.expectSameRows(["SELECT p::text FROM paired"])
+        }
+    }
+
+    /// A user who may read the tables and not their sequences still gets a
+    /// backup, which says that the positions are missing.
+    @Test(arguments: TestServer.postgresFamily)
+    func postgresUnreadableSequenceIsNamed(server: TestServer) async throws {
+        let role = "berry_reader_\(UUID().uuidString.prefix(8).lowercased())"
+        try await BackupRoundTrip.run(
+            .postgres, server, setup: ["CREATE TABLE notes (id serial PRIMARY KEY, v text)", "INSERT INTO notes (v) VALUES ('a'), ('b')"],
+            copy: { source, target in
+                for sql in ["CREATE ROLE \(role)", "GRANT SELECT ON ALL TABLES IN SCHEMA public TO \(role)", "SET ROLE \(role)"] {
+                    _ = try await BackupRoundTrip.rows(sql, on: source)
+                }
+                let copied: Result<String, any Error>
+                do { copied = .success(try await BackupRoundTrip.backUpAndRestore(nil, from: source, into: target)) } catch { copied = .failure(error) }
+                for sql in ["RESET ROLE", "DROP OWNED BY \(role)", "DROP ROLE \(role)"] {
+                    _ = try await BackupRoundTrip.rows(sql, on: source)
+                }
+                return try copied.get()
+            }
+        ) { trip in
+            #expect(trip.text.contains("-- Not in this backup: position of the sequence public.notes_id_seq ("))
+            try await trip.expectSameRows(["SELECT id, v FROM notes ORDER BY id"])
+        }
+    }
+
     /// MySQL and MariaDB answer SHOW CREATE TABLE with the whole table, so
     /// they are the control.
     @Test(arguments: TestServer.mysqlFamily)
@@ -111,6 +189,10 @@ struct BackupRoundTripServerTests {
             #expect(try await trip.target("SELECT id FROM a_orders WHERE code = 'new'") == [[.int(8)]])
             #expect(try await trip.target("SELECT @@FOREIGN_KEY_CHECKS, @@SQL_MODE")
                 == trip.source("SELECT @@FOREIGN_KEY_CHECKS, @@SQL_MODE"))
+            // Nor does it when the restore stops before the end of the file.
+            #expect(try await trip.restoreUntilFailure() == 1)
+            #expect(try await trip.target("SELECT @@FOREIGN_KEY_CHECKS, @@SQL_MODE")
+                == trip.source("SELECT @@FOREIGN_KEY_CHECKS, @@SQL_MODE"))
             // Nothing of the restore reached the database that was read.
             #expect(try await trip.source("SELECT COUNT(*) FROM a_orders") == [[.int(2)]])
         }
@@ -125,6 +207,8 @@ struct SQLServerBackupRoundTripTests {
     @Test(arguments: TestServer.sqlServerFamily)
     func tablesComeBackWhole(server: TestServer) async throws {
         try await BackupRoundTrip.run(.sqlserver, server, setup: SQLServerBackupFixture.tables) { trip in
+            // For the methods of xml and of the spatial types in the queries.
+            try await trip.source(SQLServerBackupFixture.options)
             try await trip.expectSameCatalog(SQLServerBackupFixture.catalog)
             #expect(try await trip.target(
                 "SELECT max_length, is_nullable FROM sys.columns WHERE object_id = OBJECT_ID('customers') AND name = 'email'"
@@ -165,6 +249,20 @@ struct SQLServerBackupRoundTripTests {
             let long = SchemaObject(kind: .procedure, name: "long_text", database: "sales")
             let shown = try await SchemaCatalog(session: trip.sourceSession).ddl(of: long)
             #expect(shown.contains(SQLServerBackupFixture.longProcedure))
+        }
+    }
+
+    /// A graph table has columns that no query may read. It is named, and
+    /// the rest of the database is backed up.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func graphTableIsNamed(server: TestServer) async throws {
+        try await BackupRoundTrip.run(.sqlserver, server, setup: [
+            "CREATE TABLE people (id int NOT NULL PRIMARY KEY, name nvarchar(20) NULL) AS NODE", "CREATE TABLE knows AS EDGE",
+            "INSERT INTO people (id, name) VALUES (1, N'An')",
+            "CREATE TABLE plain (id int NOT NULL)", "INSERT INTO plain VALUES (7)",
+        ]) { trip in
+            for name in ["people", "knows"] { #expect(trip.text.contains("-- Not in this backup: graph table dbo.\(name) (")) }
+            try await trip.expectSameRows(["SELECT id FROM plain"])
         }
     }
 
@@ -294,6 +392,15 @@ struct BackupRoundTrip: Sendable {
         }
     }
 
+    /// Restores the file once more, up to the first statement that fails
+    /// because its object is there. Returns the number of failures.
+    func restoreUntilFailure() async throws -> Int {
+        let dump = FileManager.default.temporaryDirectory.appendingPathComponent("berry-backup-\(UUID().uuidString).sql")
+        defer { try? FileManager.default.removeItem(at: dump) }
+        try text.write(to: dump, atomically: true, encoding: .utf8)
+        return try await BackupService.restoreSQL(session: targetSession, from: dump, stopOnError: true).failures.count
+    }
+
     private func described(_ row: [BerryValue]) -> String {
         row.map { $0.displayString ?? "NULL" }.joined(separator: " | ")
             .replacingOccurrences(of: databases.source, with: databases.target)
@@ -358,6 +465,10 @@ struct BackupRoundTrip: Sendable {
                 sessions.append(try await open(name))
             }
             for sql in setup { _ = try await rows(sql, on: sessions[0]) }
+            // The backup is made on a session as the app opens one, not with
+            // the settings that `setup` made its objects under.
+            await manager.close(sessions[0].id)
+            sessions[0] = try await open(databases.source)
             let text = try await copy(sessions[0], sessions[1])
             try await body(BackupRoundTrip(
                 sourceSession: sessions[0], targetSession: sessions[1], databases: databases, text: text
@@ -482,6 +593,8 @@ private enum PostgresBackupFixture {
         "ALTER TABLE app.tickets ENABLE ROW LEVEL SECURITY",
         "CREATE POLICY only_open ON app.tickets AS RESTRICTIVE FOR SELECT TO PUBLIC USING (state <> 'done'::app.state)",
         "CREATE RULE keep_events AS ON DELETE TO app.parent DO INSTEAD NOTHING",
+        "CREATE RULE add_open AS ON INSERT TO app.z_open DO INSTEAD NOTHING",
+        "CREATE STATISTICS app.totals_stats (ndistinct) ON state, n FROM app.a_totals",
         "CREATE FOREIGN DATA WRAPPER remote",
         "CREATE SERVER remote_files FOREIGN DATA WRAPPER remote",
         "CREATE USER MAPPING FOR CURRENT_USER SERVER remote_files OPTIONS (user 'reader', password 'hunter2')",

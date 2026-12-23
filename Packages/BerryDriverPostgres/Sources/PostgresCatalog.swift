@@ -99,6 +99,9 @@ struct PostgresCatalog: Sendable {
         var owner: Int64?
         var ownerColumn: Int64?
         var isIdentity = false
+        /// Whether this user may read the position. SELECT on a table does
+        /// not include its sequences.
+        var isReadable = true
     }
 
     struct UserType: Sendable {
@@ -142,6 +145,9 @@ struct PostgresCatalog: Sendable {
         var definition: String
         /// `pg_trigger.tgenabled`.
         var enabled = "O"
+        /// The function it calls.
+        var function: Int64 = 0
+        var isOnForeignTable = false
     }
 
     /// A rule, a policy or a statistics object: a statement on a table.
@@ -166,6 +172,17 @@ struct PostgresCatalog: Sendable {
         var oid: Int64
         var name: String
         var schema: String
+    }
+
+    /// An object of the list the user chooses from that no statement of its
+    /// own makes: it comes with an extension or a type.
+    struct Member: Sendable {
+        var schema: String
+        /// Of a routine with its argument types, as the object list has it.
+        var name: String
+        var extensionID: Int64?
+        /// The range type a constructor belongs to.
+        var type: Int64?
     }
 
     /// `object` needs `needed` or something of the extension `extensionID`.
@@ -198,6 +215,8 @@ struct PostgresCatalog: Sendable {
     var tableStatements: [TableStatement] = []
     var comments: [Comment] = []
     var dependencies: [Dependency] = []
+    /// Read only for chosen objects.
+    var members: [Member] = []
     /// What this app does not write, read only for a whole database.
     var others: [SchemaDump.LeftOut] = []
 }
@@ -275,7 +294,7 @@ struct PostgresCatalogReader: Sendable {
         catalog.routines = try await routines()
         catalog.triggers = try await triggers()
         catalog.dependencies = try await dependencies()
-        if withOthers { catalog.others = try await others() }
+        if withOthers { catalog.others = try await others() } else { catalog.members = try await members() }
         return catalog
     }
 
@@ -433,7 +452,8 @@ struct PostgresCatalogReader: Sendable {
         try await connection.queryAll(
             """
             SELECT s.seqrelid::bigint, n.nspname, c.relname, format_type(s.seqtypid, NULL), s.seqstart, s.seqincrement, s.seqmin,
-                   s.seqmax, s.seqcache, s.seqcycle, c.relpersistence = 'u', o.refobjid::bigint, o.refobjsubid::bigint, o.deptype = 'i'
+                   s.seqmax, s.seqcache, s.seqcycle, c.relpersistence = 'u', o.refobjid::bigint, o.refobjsubid::bigint, o.deptype = 'i',
+                   has_sequence_privilege(c.oid, 'SELECT')
             FROM pg_sequence s
             JOIN pg_class c ON c.oid = s.seqrelid
             JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -449,7 +469,7 @@ struct PostgresCatalogReader: Sendable {
             return PostgresCatalog.Sequence(
                 oid: oid, schema: schema, name: name, type: type, start: start, increment: increment, minimum: minimum,
                 maximum: maximum, cache: cache, cycles: row.flag(9), isUnlogged: row.flag(10), owner: row.integer(11),
-                ownerColumn: row.integer(12), isIdentity: row.flag(13)
+                ownerColumn: row.integer(12), isIdentity: row.flag(13), isReadable: row.flag(14)
             )
         }
     }
@@ -521,12 +541,33 @@ struct PostgresCatalogReader: Sendable {
         }
     }
 
+    /// The names `objects(in:)` lists and the queries above leave out.
+    private func members() async throws -> [PostgresCatalog.Member] {
+        try await connection.queryAll(
+            """
+            SELECT n.nspname, p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')',
+                   CASE WHEN d.deptype = 'e' THEN d.refobjid::bigint END, CASE WHEN d.deptype = 'i' THEN d.refobjid::bigint END
+            FROM pg_depend d JOIN pg_proc p ON p.oid = d.objid JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE d.classid = 'pg_proc'::regclass
+              AND (d.deptype = 'e' OR d.deptype = 'i' AND d.refclassid = 'pg_type'::regclass)
+            UNION ALL
+            SELECT n.nspname, c.relname, d.refobjid::bigint, NULL
+            FROM pg_depend d JOIN pg_class c ON c.oid = d.objid JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE d.classid = 'pg_class'::regclass AND d.deptype = 'e'
+            """
+        ).compactMap { row in
+            guard let schema = row.text(0), let name = row.text(1) else { return nil }
+            return PostgresCatalog.Member(schema: schema, name: name, extensionID: row.integer(2), type: row.integer(3))
+        }
+    }
+
     /// Without the copies on partitions, which come with the trigger of the
     /// partitioned table. Before PostgreSQL 13 those count as internal.
     private func triggers() async throws -> [PostgresCatalog.Trigger] {
         try await connection.queryAll(
             """
-            SELECT t.oid::bigint, t.tgrelid::bigint, t.tgname, pg_get_triggerdef(t.oid), t.tgenabled::text
+            SELECT t.oid::bigint, t.tgrelid::bigint, t.tgname, pg_get_triggerdef(t.oid), t.tgenabled::text,
+                   t.tgfoid::bigint, c.relkind = 'f'
             FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE NOT t.tgisinternal AND \(isOurs()) AND \(notOfExtension("pg_trigger", "t.oid"))
               \(version >= 130_000 ? "AND t.tgparentid = 0" : "")
@@ -537,7 +578,8 @@ struct PostgresCatalogReader: Sendable {
                 return nil
             }
             return PostgresCatalog.Trigger(
-                oid: oid, relation: relation, name: name, definition: definition, enabled: row.text(4) ?? "O"
+                oid: oid, relation: relation, name: name, definition: definition, enabled: row.text(4) ?? "O",
+                function: row.integer(5) ?? 0, isOnForeignTable: row.flag(6)
             )
         }
     }

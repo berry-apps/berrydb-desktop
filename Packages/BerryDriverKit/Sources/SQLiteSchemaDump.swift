@@ -21,7 +21,7 @@ package struct SQLiteSchemaDump: Sendable {
     package func dump(of objects: [SchemaObject]) async throws -> SchemaDump {
         // An index of a constraint has no statement; its table makes it.
         let rows = try await query(
-            "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY rowid"
+            "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY rowid"
         )
         let tables = Set(objects.filter { $0.kind == .table }.map(\.name))
         let others = Set(objects.filter { $0.kind != .table }.map(\.name))

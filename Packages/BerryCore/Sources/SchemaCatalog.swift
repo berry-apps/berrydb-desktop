@@ -60,6 +60,10 @@ public actor SchemaCatalog {
             guard let database = try await switching.currentDatabase() else {
                 return (try await session.connection.introspector.objects(in: nil), nil)
             }
+            if let required = session.requiredDatabase, await !switching.isSameDatabase(required, database) {
+                session.onDatabaseChanged?()
+                throw DriverError.databaseChanged(expected: required, current: database)
+            }
             do {
                 let objects = try await switching.introspector(in: database).objects(in: nil)
                 guard !switching.objectNamesCarryDatabase else { return (objects, database) }

@@ -9,10 +9,11 @@ extension MySQLIntrospector: SchemaDumping {
     public func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool) async throws -> SchemaDump {
         let schema = try await currentSchema(of: objects)
         let kinds = try await connection.queryAll(
-            "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(MySQLStringLiteral.render(schema))"
+            "SELECT TABLE_NAME, TABLE_TYPE, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(MySQLStringLiteral.render(schema))"
         )
         // MariaDB lists a sequence among the tables.
         let sequences = Set(kinds.filter { $0.text(1) == "SEQUENCE" }.compactMap { $0.text(0) })
+        let remote = Set(kinds.filter { Self.mayHoldPassword(engine: $0.text(2)) }.compactMap { $0.text(0) })
         var dump = SchemaDump()
         dump.opening = Self.opening(ansiQuotes: try await usesANSIQuotes())
         dump.closing = Self.closing
@@ -25,6 +26,8 @@ extension MySQLIntrospector: SchemaDumping {
                     .init(kind: "SEQUENCE", name: object.name, statements: [try await sequenceDDL(object.name, in: schema)]), at: 0
                 )
                 dump.sequences.append(TableRef(database: schema, name: object.name))
+            case .table where remote.contains(object.name):
+                dump.leftOut.append(.init(kind: "table", name: object.name, reason: .mayHoldSecret))
             case .table:
                 dump.beforeRows.append(.init(kind: "TABLE", name: object.name, statements: [try await ddl(of: object)]))
             case .view: views.append((object.name, try await ddl(of: object)))
@@ -32,7 +35,7 @@ extension MySQLIntrospector: SchemaDumping {
             case .index: dump.leftOut.append(.init(kind: "index", name: object.name, reason: .notFound))
             }
         }
-        let tables = objects.filter { $0.kind == .table && !sequences.contains($0.name) }.map(\.name)
+        let tables = objects.filter { $0.kind == .table }.map(\.name).filter { !sequences.contains($0) && !remote.contains($0) }
         dump.rows = try await rows(of: tables, in: schema)
         dump.leftOut += try await unchosenParents(of: Set(tables), in: schema)
 
@@ -76,11 +79,13 @@ extension MySQLIntrospector: SchemaDumping {
     /// SHOW CREATE quotes names the way of the reading session's mode.
     static func opening(ansiQuotes: Bool) -> [String] {
         let mode = "NO_AUTO_VALUE_ON_ZERO,STRICT_ALL_TABLES,ALLOW_INVALID_DATES" + (ansiQuotes ? ",ANSI_QUOTES" : "")
-        return [
-            "SET @berry_foreign_key_checks = @@SESSION.foreign_key_checks, SESSION foreign_key_checks = 0",
-            "SET @berry_sql_mode = @@SESSION.sql_mode, SESSION sql_mode = '\(mode)'",
-        ]
+        return [saving, "SET SESSION foreign_key_checks = 0", "SET SESSION sql_mode = '\(mode)'"]
     }
+
+    private static let saving =
+        "SET @berry_foreign_key_checks = @@SESSION.foreign_key_checks, @berry_sql_mode = @@SESSION.sql_mode"
+
+    public var restoreSettings: SchemaDump.SessionSettings? { .init(saving: Self.saving, puttingBack: Self.closing) }
 
     static let closing = [
         "SET SESSION sql_mode = @berry_sql_mode", "SET SESSION foreign_key_checks = @berry_foreign_key_checks",
@@ -99,6 +104,16 @@ extension MySQLIntrospector: SchemaDumping {
     }
 
     // MARK: - Objects
+
+    /// The definition of a FEDERATED table holds the user and the password for
+    /// the other server
+    /// (https://dev.mysql.com/doc/refman/8.4/en/federated-create-connection.html),
+    /// and those of the CONNECT and SPIDER tables of MariaDB can
+    /// (https://mariadb.com/kb/en/connect-mysql-table-type-accessing-mysqlmariadb-tables/,
+    /// https://mariadb.com/kb/en/spider-storage-engine-overview/).
+    static func mayHoldPassword(engine: String?) -> Bool {
+        ["FEDERATED", "CONNECT", "SPIDER"].contains(engine?.uppercased() ?? "")
+    }
 
     private func sequenceDDL(_ name: String, in schema: String) async throws -> String {
         let ref = MySQLDialect().qualifiedName(of: TableRef(database: schema, name: name))

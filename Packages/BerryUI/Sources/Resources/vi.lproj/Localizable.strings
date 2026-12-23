@@ -838,6 +838,7 @@
 "It was not found, or its definition cannot be read." = "Không tìm thấy mục này, hoặc không đọc được định nghĩa.";
 "It was not chosen, and %@ needs it." = "Mục này không được chọn, nhưng %@ cần đến.";
 "A row security policy may hide rows of it from this user." = "Chính sách bảo mật theo dòng có thể ẩn một số dòng với người dùng này.";
+"This user may not read it, so the sequence starts again after a restore." = "Người dùng này không được đọc vị trí, nên sequence sẽ đếm lại từ đầu sau khi restore.";
 "Objects" = "Đối tượng";
 "Show in Finder" = "Hiện trong Finder";
 "No backups yet" = "Chưa có backup nào";
