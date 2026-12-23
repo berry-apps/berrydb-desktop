@@ -64,6 +64,7 @@ struct PostgresGridRollbackTests {
         grid.stageEdit(row: 0, column: 1, text: name)
         await grid.save(on: fixture.session)
         #expect(grid.applyError == nil)
+        #expect(grid.staging.savedRowsNote == nil)
         await grid.buffer.waitUntilFinished()
         #expect(names(in: grid) == [.text(name)])
     }

@@ -328,10 +328,11 @@ final class GridEditStaging {
     ///
     /// `readAgain` reads all rows of the grid again, or is nil when that is
     /// not known to do nothing but read. It is asked only when a new row got
-    /// its key from the server. `onSaved` runs once the edits are saved.
+    /// its key from the server. `onSaved` runs once the edits are saved, and
+    /// `onEnded` after each Commit, once the grid shows what became of it.
     func openReview(
         on session: Session, readAgain: @escaping @MainActor () -> AsyncThrowingStream<ResultEvent, Error>?,
-        onSaved: @escaping @MainActor () -> Void = {}
+        onSaved: @escaping @MainActor () -> Void = {}, onEnded: @escaping @MainActor () -> Void = {}
     ) {
         guard review == nil, !isApplying, let edits = combinedChangeSet(), !edits.isEmpty else { return }
         applyError = nil
@@ -345,7 +346,8 @@ final class GridEditStaging {
             session: session.requiring(database: edits.table.catalog),
             progress: { [weak self] in self?.applyProgress }
         ) { [weak self] authorization in
-            await self?.save(edits, on: session, authorization: authorization, readAgain: readAgain, onSaved: onSaved)
+            defer { onEnded() }
+            return await self?.save(edits, on: session, authorization: authorization, readAgain: readAgain, onSaved: onSaved)
         }
     }
 

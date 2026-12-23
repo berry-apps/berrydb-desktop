@@ -119,14 +119,17 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
         readAgain(session: session)
     }
 
-    /// Reads with the filter and the sort of the rows shown.
-    private func readAgain(session: Session) {
-        discard()
+    /// Reads with the filter and the sort of the rows shown, once `check`
+    /// allows it.
+    private func readAgain(session: Session, check: (@Sendable () async throws -> Void)? = nil) {
+        readOwedOn = nil
+        staging.discard()
         buffer.consume(QueryService.selectAll(
             table: object.ref,
             on: session,
             whereClause: loadedFilter,
-            orderBy: loadedSort
+            orderBy: loadedSort,
+            check: check
         ))
         if !detailLoaded, let catalog { readDetail(from: catalog) }
     }
@@ -176,79 +179,88 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
         }
     }
 
-    public func discard() { staging.discard() }
+    public func discard() {
+        staging.discard()
+        payOwedRead()
+    }
 
     // MARK: - Review and save
 
     /// Edits applied here joined a transaction that was still open then.
     private var awaitsCommit = false
 
-    /// Reads the table again when a rollback undid edits applied here. Staged
-    /// edits are kept instead, since a reload discards them. Going back to a
-    /// savepoint leaves the transaction open, and with it the edits before
-    /// the savepoint, which the rollback that ends it undoes as well.
+    /// Reads the table again when a rollback undid edits applied here. Going
+    /// back to a savepoint leaves the transaction open, and with it the edits
+    /// before the savepoint, which the rollback that ends it undoes as well.
+    ///
+    /// During a save it cannot be told yet whether the save was undone too,
+    /// and an extra read does no harm.
     func transactionRolledBack(session: Session) {
-        guard awaitsCommit else { return }
+        guard awaitsCommit || isApplying else { return }
         awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
-        guard session.dialect.transactions.failedStatementBlocksTransaction else {
-            if canReadAgain { readAgain(session: session) }
+        readAfterRollback(session: session)
+    }
+
+    /// The session whose rollback the rows do not show yet: a read discards
+    /// staged edits, so it waits until they are saved or discarded.
+    private var readOwedOn: Session?
+
+    private func payOwedRead() {
+        if let readOwedOn { readAfterRollback(session: readOwedOn) }
+    }
+
+    private func readAfterRollback(session: Session) {
+        guard pendingCount == 0, !isApplying else {
+            readOwedOn = session
             return
         }
-        rollbacksSeen += 1
-        guard rollbacksSeen == 1 else { return }
+        guard session.dialect.transactions.failedStatementBlocksTransaction else {
+            return readAgain(session: session)
+        }
+        guard !isWaitingToRead else { return }
+        isWaitingToRead = true
         Task { [weak self] in await self?.readAgainWithoutFailing(session: session) }
     }
 
-    /// The rollbacks since `readAgainWithoutFailing(session:)` was started,
-    /// zero when it does not run.
-    private var rollbacksSeen = 0
-
-    private var isReading: Bool { buffer.state == .running || buffer.isAppending }
-
-    private var canReadAgain: Bool { pendingCount == 0 && !isApplying }
+    private var isWaitingToRead = false
 
     /// Reads the table again in a way that does not fail because of what was
     /// rolled back. The user did not ask for this read, and where a failure
     /// blocks the transaction it would cost the work that a ROLLBACK TO
     /// SAVEPOINT kept. So it waits for the read in progress, which it would
     /// otherwise cancel, and asks the catalog first, whose queries do not
-    /// fail for a table that is not there. A savepoint around the read would
-    /// not do: a ROLLBACK TO an older one, sent by the editor meanwhile,
-    /// removes it (https://www.postgresql.org/docs/current/sql-rollback-to.html),
+    /// fail for a table that is not there. Nothing else runs on the
+    /// connection between the question and the read. A savepoint around the
+    /// read would not do: a ROLLBACK TO an older one, sent by the editor
+    /// meanwhile, removes it
+    /// (https://www.postgresql.org/docs/current/sql-rollback-to.html),
     /// and releasing it then fails.
     private func readAgainWithoutFailing(session: Session) async {
-        let table = TableRef(database: object.database, name: object.name)
-        var found: TableDetail?
-        var isAnswered = false
-        var seen = 0
-        // Also once more when the user started a read during the question.
-        while seen != rollbacksSeen || isReading {
-            seen = rollbacksSeen
-            while isReading { await buffer.waitUntilFinished() }
-            let details = try? await session.connection.introspector.tableDetails([table])
-            isAnswered = details != nil
-            found = details?.first
+        while buffer.state == .running || buffer.isAppending { await buffer.waitUntilFinished() }
+        isWaitingToRead = false
+        guard pendingCount == 0, !isApplying else {
+            readOwedOn = session
+            return
         }
-        rollbacksSeen = 0
-        guard canReadAgain else { return }
-        // Without an answer the connection or the transaction is of no use
-        // anyway, and the read says why.
-        if !isAnswered || canRead(found) { return readAgain(session: session) }
-        discard()
-        let message = L("The rollback removed this table or columns that were shown here.")
-        buffer.consume(AsyncThrowingStream { $0.finish(throwing: DriverError.queryFailed(message: message, code: nil)) })
+        let table = TableRef(database: object.database, name: object.name)
+        let needed = columnsNeeded
+        readAgain(session: session) {
+            // Without an answer the connection or the transaction is of no
+            // use anyway, and the read says why.
+            guard let found = try? await session.connection.introspector.tableDetails([table]) else { return }
+            if let table = found.first, needed.isSubset(of: table.columns.map(\.name)) { return }
+            let message = L("The rollback removed this table or columns that were shown here.")
+            throw DriverError.queryFailed(message: message, code: nil)
+        }
     }
 
-    /// Whether reading the rows shown again finds what it names. The filter
-    /// is free text, so with one every column shown has to be there still.
-    private func canRead(_ table: TableDetail?) -> Bool {
-        guard let table else { return false }
-        guard loadedFilter != nil || loadedSort != nil else { return true }
-        let names = Set(table.columns.map(\.name))
+    /// The columns that reading the rows shown again can name. The filter is
+    /// free text, so with one it is every column shown.
+    private var columnsNeeded: Set<String> {
+        guard loadedFilter != nil || loadedSort != nil else { return [] }
         // A read that found no rows brought no columns, so the ones the table
         // had when it was opened count too.
-        let shown = buffer.columns.map(\.name) + (detail?.columns.map(\.name) ?? [])
-        return names.isSuperset(of: shown)
+        return Set(buffer.columns.map(\.name) + (detail?.columns.map(\.name) ?? []))
     }
 
     /// Whether there is anything to review and no review or save going on.
@@ -259,7 +271,7 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     func openReview(session: Session) {
         staging.openReview(on: session, readAgain: { [weak self] in self?.everyRow(session: session) }, onSaved: { [weak self] in
             self?.awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
-        })
+        }, onEnded: { [weak self] in self?.payOwedRead() })
     }
 
     /// The table read again as it was loaded, at least as many rows as are

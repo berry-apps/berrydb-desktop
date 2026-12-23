@@ -81,6 +81,26 @@ struct ManualTransactionWorkspaceTests {
         }
     }
 
+    /// The staged edit held the read back that takes the undone one out of
+    /// the grid, so that read is still owed once nothing is staged.
+    @Test(arguments: [true, false])
+    func theGridCatchesUpWithTheRollbackOnceNothingIsStaged(saves: Bool) async throws {
+        try await withGrid { workspace, session, grid in
+            try await run("INSERT INTO t VALUES (2, 'other')", on: session)
+            grid.reload(session: session)
+            _ = await names(in: grid)
+            #expect(await workspace.transaction.begin(session: session))
+            await apply("two", in: grid, on: session)
+            _ = await names(in: grid)
+            grid.stageEdit(row: 1, column: 1, text: "changed")
+            #expect(await workspace.transaction.rollback(session: session))
+
+            if saves { await grid.save(on: session) } else { grid.discard() }
+
+            #expect(await names(in: grid) == [.text("one"), .text(saves ? "changed" : "other")])
+        }
+    }
+
     /// The table is back in the database, so the sidebar lists it again.
     @Test func rollbackBringsADroppedTableBackToTheSidebar() async throws {
         try await withGrid { workspace, session, _ in

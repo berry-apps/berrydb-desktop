@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverSQLite
 import BerryDriverTestKit
 import Foundation
 import Testing
@@ -177,5 +178,54 @@ struct GridEditStagingTests {
             == L("NULL: \("a")") + " · " + L("Not set: \("hidden")"))
         #expect(StagedEdits.summary(of: edits)
             == [L("Rows changed: \(2)"), L("Rows added: \(1)"), L("Rows deleted: \(1)")].joined(separator: " · "))
+    }
+
+    /// A ROLLBACK that waited for a save ends the transaction before the
+    /// grid has shown what was saved in it.
+    @Test(.timeLimit(.minutes(3)))
+    func aRollbackThatWaitedForASaveReachesTheGrid() async throws {
+        let held = HeldStatement("'three'")
+        let detail = TableDetail(
+            ref: TableRef(name: "t"),
+            columns: ["id", "name"].map {
+                ColumnInfo(name: $0, declaredType: "", isNullable: true, defaultValue: nil, isPrimaryKey: $0 == "id")
+            },
+            indexes: [], foreignKeys: []
+        )
+        let connection = RecordedConnection(
+            matching: .contains,
+            replies: [.rows("SELECT", columns: ["id", "name"], rows: [[.int(1), .text("one")]])],
+            hold: held.hold, tableDetail: detail
+        )
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlite, name: "staging"),
+            connection: connection, capabilities: Capabilities(transactions: true), dialect: SQLiteDialect(),
+            driverDisplayName: "Staging", tunnel: nil, recordHistory: false
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let table = await openTable(on: session)
+        let everyRow = try #require(connection.statements.last { $0.hasPrefix("SELECT") })
+        let transaction = TransactionController(session: session)
+        transaction.onRollback = { [weak table] in table?.transactionRolledBack(session: session) }
+        #expect(await transaction.begin(session: session))
+        table.stageEdit(row: 0, column: 1, text: "three")
+        let save = Task { await table.save(on: session) }
+        try await until { connection.statements.contains { $0.contains("'three'") } }
+        let rollback = Task {
+            for try await _ in QueryService.execute("ROLLBACK", on: session, autoLimit: nil, recordHistory: false) {}
+        }
+        try await until { session.gate.queuedCount == 1 }
+
+        held.release()
+        try await rollback.value
+        await save.value
+
+        try await until {
+            let statements = connection.statements
+            return statements.last == everyRow && statements.contains("ROLLBACK")
+        }
+        await table.buffer.waitUntilFinished()
+        #expect(table.applyError == nil)
+        #expect(table.staging.savedRowsNote == nil)
     }
 }
