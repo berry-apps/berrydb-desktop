@@ -184,6 +184,15 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
         payOwedRead()
     }
 
+    /// Reads the rows once: a read that is owed after a rollback does not
+    /// fail for a table or column that the rollback removed, while a reload
+    /// would, and on PostgreSQL that aborts the user's transaction.
+    func discardAndReload(session: Session) {
+        let isReadOwed = readOwedOn != nil
+        discard()
+        if !isReadOwed { reload(session: session) }
+    }
+
     // MARK: - Review and save
 
     /// Edits applied here joined a transaction that was still open then.

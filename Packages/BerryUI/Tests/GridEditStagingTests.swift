@@ -180,11 +180,8 @@ struct GridEditStagingTests {
             == [L("Rows changed: \(2)"), L("Rows added: \(1)"), L("Rows deleted: \(1)")].joined(separator: " · "))
     }
 
-    /// A ROLLBACK that waited for a save ends the transaction before the
-    /// grid has shown what was saved in it.
-    @Test(.timeLimit(.minutes(3)))
-    func aRollbackThatWaitedForASaveReachesTheGrid() async throws {
-        let held = HeldStatement("'three'")
+    /// A session with transactions whose table `t` always holds `(1, 'one')`.
+    private func recorded(hold: (@Sendable (String) async -> Void)? = nil) -> (Session, RecordedConnection) {
         let detail = TableDetail(
             ref: TableRef(name: "t"),
             columns: ["id", "name"].map {
@@ -195,13 +192,45 @@ struct GridEditStagingTests {
         let connection = RecordedConnection(
             matching: .contains,
             replies: [.rows("SELECT", columns: ["id", "name"], rows: [[.int(1), .text("one")]])],
-            hold: held.hold, tableDetail: detail
+            hold: hold, tableDetail: detail
         )
         let session = Session(
             id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlite, name: "staging"),
             connection: connection, capabilities: Capabilities(transactions: true), dialect: SQLiteDialect(),
             driverDisplayName: "Staging", tunnel: nil, recordHistory: false
         )
+        return (session, connection)
+    }
+
+    @Test(arguments: [true, false])
+    func discardReadsTheRowsOnce(afterRollback: Bool) async throws {
+        let (session, connection) = recorded()
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let table = await openTable(on: session)
+        let everyRow = try #require(connection.statements.last { $0.hasPrefix("SELECT") })
+        let transaction = TransactionController(session: session)
+        transaction.onRollback = { [weak table] in table?.transactionRolledBack(session: session) }
+        #expect(await transaction.begin(session: session))
+        table.stageEdit(row: 0, column: 1, text: "two")
+        await table.save(on: session)
+        table.stageEdit(row: 0, column: 1, text: "three")
+        if afterRollback { #expect(await transaction.rollback(session: session)) }
+        #expect(table.pendingCount == 1)
+        let before = connection.statements.count { $0 == everyRow }
+
+        table.discardAndReload(session: session)
+        await table.buffer.waitUntilFinished()
+
+        #expect(table.pendingCount == 0)
+        #expect(connection.statements.count { $0 == everyRow } == before + 1)
+    }
+
+    /// A ROLLBACK that waited for a save ends the transaction before the
+    /// grid has shown what was saved in it.
+    @Test(.timeLimit(.minutes(3)))
+    func aRollbackThatWaitedForASaveReachesTheGrid() async throws {
+        let held = HeldStatement("'three'")
+        let (session, connection) = recorded(hold: held.hold)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
         let table = await openTable(on: session)
         let everyRow = try #require(connection.statements.last { $0.hasPrefix("SELECT") })

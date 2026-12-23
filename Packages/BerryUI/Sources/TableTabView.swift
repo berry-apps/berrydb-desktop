@@ -37,8 +37,7 @@ struct TableTabView: View {
                 readOnlyReason: (state.detailLoaded && !state.canInsert) ? L("Read-only: table has no primary key") : nil,
                 canEdit: state.canEdit,
                 onDiscard: {
-                    state.discard()
-                    if let session { state.reload(session: session) }
+                    if let session { state.discardAndReload(session: session) } else { state.discard() }
                 },
                 onReview: {
                     guard let session else { return }
