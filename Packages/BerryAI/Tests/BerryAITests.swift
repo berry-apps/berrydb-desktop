@@ -9,9 +9,9 @@ private func makeStore() -> BerryStore {
 }
 
 /// this file's tests seed a thread's messages directly via
-/// `appendAIMessage`, bypassing the real send/persistTurn flow that
+/// `appendAIMessage`, bypassing the real send/appendAITurnAsync flow that
 /// maintains the message tree — this chains each message's `parentID` and
-/// advances the thread's `activeLeafMessageID` the same way `persistTurn`
+/// advances the thread's `activeLeafMessageID` the same way `appendAITurnAsync`
 /// does, so `buildContext`/`openThread`/`recentReportContext` (which now
 /// read the ACTIVE path only) see them.
 @discardableResult
@@ -406,6 +406,14 @@ private func submissionProofFixture(
     #expect(AIEvent.decode(event: "message.delta", data: Data(#"{"text":"hello"}"#.utf8)) == .delta("hello"))
     #expect(AIEvent.decode(event: "plan.delta", data: Data(#"{"text":"planning"}"#.utf8)) == .plan("planning"))
     #expect(AIEvent.decode(event: "message.complete", data: Data(#"{"usage":{"total_tokens":42}}"#.utf8)) == .complete(totalTokens: 42))
+    #expect(
+        AIEvent.decode(event: "message.complete", data: Data(#"{"usage":{"total_tokens":42},"sell_micros":1250}"#.utf8))
+            == .complete(totalTokens: 42, sellMicros: 1_250)
+    )
+    #expect(
+        AIEvent.decode(event: "message.complete", data: Data(#"{"usage":{"total_tokens":42},"sell_micros":-1}"#.utf8))
+            == .complete(totalTokens: 42), "a price below zero would add credit"
+    )
     #expect(AIEvent.decode(event: "error", data: Data(#"{"code":"quota_exceeded","message":"over limit"}"#.utf8)) == .error(code: "quota_exceeded", message: "over limit"))
 }
 
@@ -1215,7 +1223,7 @@ private final class PausableExecutor: AIToolExecutor {
 
 /// a tool result carrying artifact_id/artifact_version
 /// ('s create_debug_tab/run_sql/etc.) attaches an ArtifactRef to the live
-/// turn, and that ref survives persistTurn + a fresh openThread reload from the
+/// turn, and that ref survives appendAITurnAsync + a fresh openThread reload from the
 /// same BerryStore — the bubble's link must still resolve after a history
 /// reload/app restart, not just within the live session.
 @MainActor
@@ -2661,7 +2669,7 @@ private func sessionWithRejectedMCPTool() -> (AISession, MockTransport, AIReject
     #expect(session.transcript.last?.text == "Round one final answer.")
 }
 
-/// Persistence: `persistTurn` must have received only the committed
+/// Persistence: `appendAITurnAsync` must have received only the committed
 /// answer, not the discarded provisional narration — reload the thread
 /// from local storage and confirm the same.
 @MainActor
@@ -3338,21 +3346,24 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
     let firstTask = Task { await session.runLocal(session.admitSendLocal("first", provider: localProvider)) }
     await localProvider.waitUntilEntered()
 
+    // The merged turn runs on the last provider given, which is held so the
+    // turn can be observed before its reply.
+    let mergedProvider = PausableLocalProvider(finalText: "merged reply")
     _ = session.admitSendLocal("second", provider: localProvider)
-    _ = session.admitSendLocal("third", provider: localProvider)
+    _ = session.admitSendLocal("third", provider: mergedProvider)
     _ = session.admitSend("fourth")
     #expect(session.queuedMessages == ["second", "third", "fourth"])
 
     localProvider.resume()
     await firstTask.value
+    await mergedProvider.waitUntilEntered()
 
-    // The merge for "second"+"third" fires synchronously in the same defer
-    // that closes "first" out — observable immediately, before its own
-    // reply streams, and before "fourth" (a different destination) ever
-    // gets a chance to also drain.
+    // "second" and "third" run as one turn once "first" is saved, and
+    // "fourth", which goes elsewhere, waits for a turn of its own.
     #expect(session.transcript.map(\.text) == ["first", "local reply", "1) second\n2) third", ""])
     #expect(session.queuedMessages == ["fourth"], "the backend-destined item stays queued for its own drain")
     #expect(session.isStreaming == true)
+    mergedProvider.resume()
 }
 
 @MainActor
@@ -3570,7 +3581,7 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
     let now = Date()
     try store.saveAIThread(AIThreadRecord(id: threadID, dialect: "postgres", title: "Test", createdAt: now, updatedAt: now))
  // openThread reads the ACTIVE path — chain parentID + advance the
-    // thread's leaf the same way persistTurn does, not just flat inserts.
+    // thread's leaf the same way appendAITurnAsync does, not just flat inserts.
     var previous: UUID?
     for message in [
         AIMessageRecord(threadID: threadID, seq: 0, role: "user", content: "What tables exist?", createdAt: now),

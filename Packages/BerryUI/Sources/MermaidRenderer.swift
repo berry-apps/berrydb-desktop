@@ -1,3 +1,4 @@
+import BerryCore
 import CryptoKit
 import Foundation
 import WebKit
@@ -169,6 +170,8 @@ final class MermaidRenderer {
 
     private func draw(source: String, isDark: Bool) async -> Result<MermaidRendering, MermaidRenderError> {
         renderCount += 1
+        let interval = AIStreamSignposts.signposter.beginInterval("render mermaid")
+        defer { AIStreamSignposts.signposter.endInterval("render mermaid", interval) }
         do {
             return .success(try await renderer.run { page in
                 try await Self.draw(source: source, isDark: isDark, on: page)

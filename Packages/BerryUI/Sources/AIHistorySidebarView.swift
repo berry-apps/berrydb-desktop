@@ -132,7 +132,7 @@ struct AIHistorySidebarView: View {
     private func open(_ thread: AIThreadSummary) {
         guard openingThreadID == nil else { return }
         let isActive = controller.aiSession?.currentThreadID == thread.id
-        guard !controller.isStreaming || isActive else {
+        guard !controller.isTurnInProgress || isActive else {
             streamingBlocked = true
             Task {
                 // nanoseconds, not Task.sleep(for:) — confirmed Swift

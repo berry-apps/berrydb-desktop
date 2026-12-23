@@ -210,7 +210,7 @@ public final class AIPanelController {
         }
         public let plan: String
         public let tokenQuota: TokenQuota
-        public let balanceMicros: Int
+        public internal(set) var balanceMicros: Int
         /// Cumulative tokens spent so far across every model this account has
         /// used — informational context next to `models`' forward-looking
         /// `tokensRemaining`, which is what actually predicts "when" the
@@ -290,7 +290,7 @@ public final class AIPanelController {
             public let unit: Unit
             public let limit: Int
             /// Can exceed `limit`.
-            public let used: Int
+            public internal(set) var used: Int
             public let level: Level
             /// `nil` for a wallet that never expires.
             public let expiresAt: Date?
@@ -421,6 +421,21 @@ public final class AIPanelController {
  /// just one (#3) — otherwise it's balance-only.
         public var isExhausted: Bool {
             quotaFallbackActive ? (tokenQuota.isExhausted && balanceMicros <= 0) : balanceMicros <= 0
+        }
+
+        /// Takes the price of a finished turn off the balance, so the panel
+        /// shows it before the server has booked it. Only for an account
+        /// that pays from its credit alone: with a trial or an admin's token
+        /// budget the answer does not say which of them paid, and a device
+        /// that has not confirmed the account is shown no credit at all. The
+        /// server's `level` stays as it was sent.
+        mutating func charge(sellMicros: Int, now: Date = Date()) {
+            guard verified, !quotaFallbackActive, balanceMicros > 0 else { return }
+            guard primaryWallet(now: now)?.kind != .trial else { return }
+            balanceMicros = max(0, balanceMicros - sellMicros)
+            for index in wallets.indices where wallets[index].kind == .paid && wallets[index].unit == .microUSD {
+                wallets[index].used += sellMicros
+            }
         }
 
         /// The models one provider serves, which the model picker shows as
@@ -781,11 +796,15 @@ public final class AIPanelController {
     /// `AISession.prepareEdit` and clears this the moment it's consumed.
     public var editingMessageID: UUID?
     public private(set) var balance: Balance?
-    /// Throttle window for `refreshBalance` (below) — the number moves slowly
-    /// enough (whole-turn token counts / dollars) that fetching it after
-    /// every single send is wasted backend traffic for no visible benefit.
+    /// Throttle window for `refreshBalance` (below) after a turn that did not
+    /// complete, which rarely changed the number. A completed turn always
+    /// did, so it refreshes once whatever the window says.
     private static let quotaRefreshInterval: TimeInterval = 30
     private var lastQuotaRefreshAttempt: Date?
+    /// The refresh after the last completed turn. One at a time: the next
+    /// completed turn replaces it, since only the last figure is shown.
+    private var completedTurnRefresh: Task<Void, Never>?
+    private var completedTurns = 0
 
     /// The text after "/" while the composer is in command-palette mode, or
     /// nil when it isn't (draft doesn't start with "/", or a space has been
@@ -867,6 +886,8 @@ public final class AIPanelController {
 
     /// Pass-throughs for the view.
     public var isStreaming: Bool { aiSession?.isStreaming ?? false }
+    /// A turn is streaming or still being saved.
+    public var isTurnInProgress: Bool { aiSession?.isTurnInProgress ?? false }
     public var transcript: [AITurn] { aiSession?.transcript ?? [] }
     public var lastError: String? { aiSession?.lastError }
 
@@ -1138,6 +1159,12 @@ public final class AIPanelController {
     /// binds the panel sends no request to the AI service.
     var fetchBalance: @Sendable (_ token: String, _ backendURL: URL) async -> Balance?
 
+    /// Waits until the server has booked a completed turn. It does so just
+    /// after it closed the stream, and sends nothing when it has, so a
+    /// balance read right at the end would still be the old one. Replaceable
+    /// so a test decides when the wait is over.
+    var turnBooked: @Sendable () async -> Void = { try? await Task.sleep(nanoseconds: 2_000_000_000) }
+
     /// Whether Apple's on-device model can run on this Mac, and the model a
     /// local turn runs on. Replaceable so tests can exercise the on-device
     /// routes on machines without Apple Intelligence, which include the CI
@@ -1394,6 +1421,7 @@ public final class AIPanelController {
         }
         aiSession?.onTurnAdmitted = { [weak self] in self?.onTurnAdmitted?() }
         aiSession?.allowsNetworkRetry = { [weak self] in self?.sendRoute == .backend }
+        if let aiSession { refreshBalance(afterTurnsOf: aiSession) }
 
  // Spawn enabled MCP servers in the background; their tools appear
         // on the next turn once tools/list returns.
@@ -1684,6 +1712,7 @@ public final class AIPanelController {
 
     private func runOnBackendAndRefresh(_ admission: AISession.SendAdmission) async {
         guard let aiSession else { return }
+        let completedBefore = completedTurns
         await aiSession.run(admission)
         // Reported: an admin's mid-session budget top-up left the quota-
         // exhausted banner (AIPanelView's `balance?.isExhausted` fallback)
@@ -1692,8 +1721,11 @@ public final class AIPanelController {
         // cache is the one thing actively lying: a turn that just
         // completed without error is direct proof the cached "exhausted"
         // reading is stale, so force the refresh in exactly that case.
-        let staleExhausted = balance?.isExhausted == true && aiSession.lastError == nil
-        await refreshBalance(force: staleExhausted)
+        // A completed answer has a refresh of its own, once it is booked.
+        if completedTurns == completedBefore {
+            let staleExhausted = balance?.isExhausted == true && aiSession.lastError == nil
+            await refreshBalance(force: staleExhausted)
+        }
  // A fresh chat now exists / got its title on the backend — reflect it.
         await refreshThreads()
     }
@@ -1826,9 +1858,47 @@ public final class AIPanelController {
 
  // MARK: - Balance
 
-    /// `force` bypasses the throttle for an explicit user-facing refresh (none
-    /// today, but kept for a future "refresh" action) — the implicit call
-    /// after every send always respects it.
+    /// Keeps the balance right for every completed turn of `session`, the
+    /// queued and resumed ones included: the turn's own price is taken off at
+    /// once, and the server's figures replace it when the turn's stream has
+    /// ended.
+    func refreshBalance(afterTurnsOf session: AISession) {
+        session.onAnswerCompleted = { [weak self] sellMicros in
+            guard let self else { return }
+            completedTurns += 1
+            // Its answer would be from before this turn.
+            completedTurnRefresh?.cancel()
+            completedTurnRefresh = nil
+            if let sellMicros { balance?.charge(sellMicros: sellMicros) }
+        }
+        session.onCompletedStreamEnded = { [weak self] reachedEnd, sellMicros in
+            guard let self else { return }
+            // A server that sends no price books the turn before it closes
+            // the stream, so there is nothing to wait for.
+            let isBooked = reachedEnd && sellMicros == nil
+            completedTurnRefresh?.cancel()
+            completedTurnRefresh = Task { [weak self, turnBooked] in
+                if !isBooked { await turnBooked() }
+                guard !Task.isCancelled else { return }
+                await self?.refreshBalance(force: true)
+            }
+        }
+    }
+
+    /// Stops reading the stream of a completed turn once the panel is closed.
+    /// The balance is still refreshed.
+    func panelClosed() {
+        aiSession?.stopReadingCompletedStream()
+    }
+
+    /// Returns once every finished turn is saved, whichever window it ran in.
+    /// The app waits for this before it quits.
+    public static func waitForTurnSaves() async {
+        await AISession.waitForTurnSaves()
+    }
+
+    /// `force` bypasses the throttle: at bind, after a completed turn, and
+    /// when the shown "exhausted" state is known to be stale.
     ///
     /// The throttle timestamp is only stamped on a *successful* fetch —
     /// stamping it up front (as this used to) meant a single failed/slow
@@ -1842,7 +1912,7 @@ public final class AIPanelController {
             return
         }
         guard let token = apiToken() else { return }
-        guard let fetched = await fetchBalance(token, backendURL) else { return }
+        guard let fetched = await fetchBalance(token, backendURL), !Task.isCancelled else { return }
         balance = fetched
         lastQuotaRefreshAttempt = Date()
     }

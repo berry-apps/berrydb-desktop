@@ -342,6 +342,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await group.next()
                 group.cancelAll()
             }
+            // The end of an AI answer the user has already read may still be
+            // on its way to the store. Outside the bound above: it is a local
+            // write of a few rows, and giving up on it would lose them.
+            await AIPanelController.waitForTurnSaves()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

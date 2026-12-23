@@ -110,6 +110,116 @@ struct DiagnosticLogTests {
         #expect(try contents(url).contains("ms"))
     }
 
+    /// The time in a test's log, changed between a call and its write.
+    private final class SettableClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var time: Date
+        init(_ time: Date) { self.time = time }
+        var now: Date { lock.withLock { time } }
+        func set(_ time: Date) { lock.withLock { self.time = time } }
+    }
+
+    private static func stamp(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss.SSS"
+        return formatter.string(from: date)
+    }
+
+    /// The write queue is held while the clock moves on, which is what a
+    /// loaded machine does to it. An entry stamped by the queue would carry
+    /// the later time, and the log could not show who fell behind.
+    @Test func diagnosticTimestampIsTakenAtCallTime() throws {
+        let called = Date(timeIntervalSince1970: 1_000_000)
+        let written = called.addingTimeInterval(52)
+        let clock = SettableClock(called)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("berrydb-diag-\(UUID().uuidString).log")
+        let log = DiagnosticLog(fileURL: url, now: { clock.now })
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        log.queue.suspend()
+        log.event("stream open")
+        log.tick("reasoning")
+        clock.set(called.addingTimeInterval(2))
+        log.tick("reasoning")
+        clock.set(written)
+        log.queue.resume()
+        log.flush()
+
+        let text = try contents(url)
+        #expect(text.contains("\(Self.stamp(called)) stream open"))
+        #expect(text.contains("\(Self.stamp(called)) reasoning x2 over 2000ms"))
+        #expect(!text.contains(Self.stamp(written)))
+    }
+
+    /// A turn starts its section and ends its log on the main actor, which
+    /// must not wait for the file. With the queue held, a call that waited
+    /// for it would never return.
+    @Test(.timeLimit(.minutes(1)))
+    func startSectionAndScheduleFlushDoNotWaitForTheQueue() throws {
+        let (log, url) = makeLog()
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        log.queue.suspend()
+        log.startSection("turn start")
+        log.tick("reasoning")
+        log.scheduleFlush()
+        log.queue.resume()
+        log.flush()
+
+        let lines = try contents(url).split(separator: "\n")
+        #expect(lines.count == 2)
+        #expect(lines.first?.contains("turn start") == true)
+        #expect(lines.last?.contains("reasoning x1") == true)
+    }
+
+    @Test func flushMakesPendingRunsReadable() throws {
+        let (log, url) = makeLog()
+        defer { try? FileManager.default.removeItem(at: url) }
+        log.event("stream open")
+        log.tick("reasoning")
+        log.queue.sync {}
+        #expect(try !contents(url).contains("reasoning"))
+
+        log.flush()
+
+        #expect(try contents(url).contains("reasoning x1"))
+    }
+
+    /// The log keeps its file open, so a file removed while the app runs
+    /// must be created again instead of taking lines nobody can read.
+    @Test func aRemovedFileIsCreatedAgain() throws {
+        let (log, url) = makeLog()
+        defer { try? FileManager.default.removeItem(at: url) }
+        log.event("before")
+        log.flush()
+        try FileManager.default.removeItem(at: url)
+
+        log.event("after")
+        log.flush()
+
+        #expect(try contents(url).contains("after"))
+    }
+
+    /// Trimming rewrites the file the log has open; what follows must land
+    /// in the rewritten file.
+    @Test func entriesAfterATrimReachTheTrimmedFile() throws {
+        let (log, url) = makeLog()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let filler = String(repeating: "x", count: 1_000)
+        for index in 0..<300 { log.event("entry \(index)", detail: filler) }
+
+        log.startSection("next turn")
+        log.event("last")
+        log.flush()
+
+        let text = try contents(url)
+        #expect(text.hasPrefix("…older entries trimmed…"))
+        #expect(!text.contains("entry 0 "))
+        #expect(text.contains("entry 299 "))
+        #expect(text.hasSuffix("last\n"))
+    }
+
     /// `DiagnosticLog.default` must route to the test-only sink under
     /// `swift test`, never the production `berrydb-diagnostics.log` a real
     /// user's report gets read from. Caught live: this repo's Swift Testing
