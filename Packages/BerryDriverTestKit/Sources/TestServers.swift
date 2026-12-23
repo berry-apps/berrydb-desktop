@@ -86,7 +86,7 @@ public struct TestServer: Sendable, CustomStringConvertible {
     /// name.
     public static let sshJump = fromEnv("BERRYDB_TEST_SSH_JUMP")
     /// The bastion `ssh-rekey` of `Tests/docker/compose.yml`, which starts a
-    /// key exchange after every megabyte either way and reaches the echo
+    /// key exchange every few megabytes either way and reaches the echo
     /// server `ssh-rekey-echo` on port 7000. Public-key only, like `sshKeys`.
     public static let sshRekey = fromEnv("BERRYDB_TEST_SSH_REKEY")
     /// The bastion `ssh-old-openssh` of `Tests/docker/compose.yml`, an sshd

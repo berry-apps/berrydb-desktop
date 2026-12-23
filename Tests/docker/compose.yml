@@ -28,7 +28,7 @@
 #
 #   BERRYDB_TEST_SSH_JUMP=127.0.0.1:22269:berry:
 #
-# and, for the bastion that starts a key exchange after every megabyte
+# and, for the bastion that starts a key exchange every few megabytes
 # (profile `ssh`), with the same empty password:
 #
 #   BERRYDB_TEST_SSH_REKEY=127.0.0.1:22279:berry:
@@ -518,13 +518,22 @@ services:
     networks:
       - jump-inner-net
 
-  # A bastion that starts a key exchange after every megabyte either way
-  # (`RekeyLimit 1M`), and an echo server behind it, reachable only on
+  # A bastion that starts a key exchange every few megabytes either way
+  # (`RekeyLimit 4M`), and an echo server behind it, reachable only on
   # `echo-net`, which it shares with this bastion and with `ssh-keys`.
-  # 16 MiB echoed through `ssh -W ssh-rekey-echo:7000` crossed the first
-  # key exchange and 20 more this server (OpenSSH 10.3p1) started: `ssh -v`
-  # of OpenSSH 10.6p1 logged "SSH2_MSG_KEXINIT received" 21 times. Data a
-  # client drops while one runs shows up as a short or different echo.
+  # Data a client drops while one runs shows up as a short or different
+  # echo.
+  #
+  # The limit is 4M because OpenSSH 10.3p1 adds the length in bytes of the
+  # packet it is about to send to a count of 16-byte cipher blocks
+  # (`ssh_packet_check_rekey_blocklimit` in packet.c). With 1M, which is
+  # 65536 blocks, every packet over 64 KiB started a key exchange, and the
+  # in-process engine takes packets of 128 KiB: 1016 key exchanges, one
+  # right after the other, for 128 MiB. sshd leaves a channel whose
+  # connection to the target is not established yet alone while one runs
+  # (`channel_handler` in channels.c), so a second connection got its
+  # CHANNEL_OPEN answered 5.2 s late, when the first had ended. 1M can
+  # come back once sshd counts that packet in blocks too.
   # `ssh-rekey` and `ssh-keys` depend on the echo server, so
   # `scripts/test-docker.sh --service ssh-rekey` or `--service ssh-keys`
   # starts it too. `ssh-rekey` is also on `jump-edge-net`, so a route can
@@ -538,7 +547,7 @@ services:
     environment:
       USER_NAME: berry
       PASSWORD_ACCESS: "false"
-      REKEY_LIMIT: 1M
+      REKEY_LIMIT: 4M
     entrypoint: ["sh", "/fixtures/provision.sh", "ed25519"]
     volumes:
       - ./ssh-keys:/fixtures:ro
