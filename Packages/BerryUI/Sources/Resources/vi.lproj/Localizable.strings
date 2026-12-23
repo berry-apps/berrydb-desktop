@@ -1402,7 +1402,7 @@
 "What it does" = "Thao tác";
 "%@ step" = "Bước %@";
 "Reads every row" = "Đọc mọi dòng";
-"Reads every row for each row of %@" = "Đọc mọi dòng cho mỗi dòng của %@";
+"Reads every row for each row from %@" = "Đọc mọi dòng cho mỗi dòng từ %@";
 "Reads every row again and again" = "Đọc đi đọc lại mọi dòng";
 "Reads rows, how many is not stated" = "Đọc một số dòng, không rõ bao nhiêu";
 "Finds rows by index" = "Tìm dòng bằng index";

@@ -88,7 +88,7 @@ struct PlanOutlineTests {
             "SELECT * FROM customers c JOIN orders o ON o.id < c.id", [(0, "SCAN c"), (0, "SCAN o")],
             schema: PlanSchema(tables: Dictionary(uniqueKeysWithValues: tables))
         ).items
-        #expect(steps.map(\.text.action) == ["Reads row by row, without an index", "Reads every row for each row of customers"])
+        #expect(steps.map(\.text.action) == ["Reads row by row, without an index", "Reads every row for each row from customers"])
     }
 
     @Test func aTableReadTwiceIsShownWithItsAliases() throws {

@@ -1402,7 +1402,7 @@
 "What it does" = "What it does";
 "%@ step" = "%@ step";
 "Reads every row" = "Reads every row";
-"Reads every row for each row of %@" = "Reads every row for each row of %@";
+"Reads every row for each row from %@" = "Reads every row for each row from %@";
 "Reads every row again and again" = "Reads every row again and again";
 "Reads rows, how many is not stated" = "Reads rows, how many is not stated";
 "Finds rows by index" = "Finds rows by index";

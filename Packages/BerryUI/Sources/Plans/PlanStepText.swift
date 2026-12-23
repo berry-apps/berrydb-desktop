@@ -82,7 +82,7 @@ struct PlanStepText: Equatable {
         if step.mayStopEarly { return text("Reads row by row, without an index") }
         switch step.repetition {
         case nil: return text("Reads every row")
-        case .forEachRow(let table): return text("Reads every row for each row of \(table)")
+        case .forEachRow(let table): return text("Reads every row for each row from \(table)")
         case .manyTimes: return text("Reads every row again and again")
         }
     }
