@@ -1166,6 +1166,15 @@ public final class BerryStore: Sendable {
                 t.add(column: "mongoAppName", .text)
             }
         }
+        migrator.registerMigration("v42-query-replay-plan-kind") { db in
+            // `ReplayPlanKind` of `planJSON`. Existing plans keep NULL: some
+            // were measured and some are forecasts, depending on the engine,
+            // and the profile that would tell may have been changed or
+            // deleted since.
+            try db.alter(table: "query_replay") { t in
+                t.add(column: "planKind", .text)
+            }
+        }
         return migrator
     }
 
