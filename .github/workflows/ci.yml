@@ -25,6 +25,8 @@ on:
       # workflow runs on the resolved packages and on the bundle it builds.
       - "THIRD-PARTY-NOTICES.md"
       - "deploy/third-party-notices/**"
+      - "deploy/third-party/**"
+      - "scripts/third-party/**"
       - "scripts/check-third-party-notices.sh"
       - "scripts/check-bundle-notices.sh"
       - "deploy/postgresql-version.txt"
@@ -89,6 +91,8 @@ on:
       # workflow runs on the resolved packages and on the bundle it builds.
       - "THIRD-PARTY-NOTICES.md"
       - "deploy/third-party-notices/**"
+      - "deploy/third-party/**"
+      - "scripts/third-party/**"
       - "scripts/check-third-party-notices.sh"
       - "scripts/check-bundle-notices.sh"
       - "deploy/postgresql-version.txt"
@@ -295,7 +299,9 @@ jobs:
         # The step above has fetched every package at its pinned commit, so
         # the LICENSE and NOTICE texts that THIRD-PARTY-NOTICES.md ships can
         # be compared with the packages' own files; an update that changes
-        # one fails here until the text is brought up to date. The pins come
+        # one fails here until `make notices` has brought the text up to date.
+        # The generator also reads the packages' sources again for code of
+        # other projects. Both take about a second and use no network. The pins come
         # from the committed Package.resolved: the step above leaves in place
         # the file SwiftPM wrote, which on this runner's Swift 6.1 adds
         # packages that are not compiled and does not fetch
@@ -306,6 +312,9 @@ jobs:
           git show HEAD:Package.resolved > "$RUNNER_TEMP/Package.resolved"
           scripts/check-third-party-notices.sh --resolved "$RUNNER_TEMP/Package.resolved" \
             --checkouts .build/checkouts --allow-missing swift-configuration
+          python3 -I scripts/third-party/generate-notices.py --check \
+            --resolved "$RUNNER_TEMP/Package.resolved" --checkouts .build/checkouts \
+            --allow-missing swift-configuration
 
       - name: Build BerryDB
         run: |

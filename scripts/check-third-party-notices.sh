@@ -2,7 +2,9 @@
 # Fails when THIRD-PARTY-NOTICES.md does not list a third-party component the
 # app ships, or lists it at another version than the one pinned.
 #
-# The notices are written by hand, and the app bundle carries them
+# scripts/third-party/generate-notices.py writes the notices, and `make
+# notices` runs it after a dependency update; this check reads the result on
+# its own, without the generator's records. The app bundle carries them
 # (scripts/make_app.sh). MIT, BSD and Apache-2.0 require the notice of each
 # component in every copy, so a dependency added or moved without its entry
 # is a release without the notice it owes. Checked, from committed files only:

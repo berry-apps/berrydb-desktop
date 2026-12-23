@@ -17,6 +17,7 @@ set -eu
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/check-size.sh"
 LINKAGE="$(cd "$(dirname "$0")" && pwd)/check-bundle-linkage.sh"
 NOTICES="$(cd "$(dirname "$0")" && pwd)/check-bundle-notices.sh"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
 MAKE_APP="$(cd "$(dirname "$0")" && pwd)/make_app.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -84,7 +85,7 @@ build_weak_import() {
 # Homebrew original whose install name a helper keeps if nothing rewrites it.
 # The other four are the rest of what make_app.sh embeds today.
 mkdir -p "$TMP/libs"
-build_dylib "$TMP/libs/embedded-libsybdb.5.dylib" "@rpath/libsybdb.5.dylib"
+build_versioned_sybdb "$TMP/libs/embedded-libsybdb.5.dylib" 1.6.5
 build_dylib "$TMP/libs/homebrew-libsybdb.5.dylib" "$HOMEBREW_SYBDB"
 build_dylib "$TMP/libs/libother.dylib" "@rpath/libother.dylib"
 build_libcrypto "$TMP/libs/libcrypto.4.dylib"
@@ -110,6 +111,17 @@ clang -arch arm64 -arch x86_64 -dynamiclib -mmacosx-version-min="$MINOS" \
 # executables carry the same pair, so every case shows that their rpaths
 # stay exempt.
 SWIFT_RPATHS="-Wl,-rpath,/usr/lib/swift -Wl,-rpath,$TMP/toolchain/usr/lib/swift/macosx"
+
+# Run the lines of make_app.sh that write the notices, in the root $1.
+# $2=1 when the bundle embeds FreeTDS and OpenSSL, 0 when not $3=variant
+# $4=the bundle (default: dist/BerryDB.app)
+write_notices() {
+    store=0; version=""
+    [ "$3" != appstore ] || store=1
+    [ "$2" -eq 0 ] || version=1.6.5
+    (cd "$1" && APP="${4:-dist/BerryDB.app}" EMBEDDED_FREETDS="$2" EMBEDDED_OPENSSL="$2" BERRYDB_APP_STORE="$store" \
+        FREETDS_VERSION="$version" sh -eu "$TMP/notices-block.sh") > /dev/null
+}
 
 # A fixture repository root holding dist/BerryDB.app as make_app.sh lays it
 # out for the App Store variant: the main binary linking the embedded
@@ -138,21 +150,17 @@ build_template() {
         build_exe "$app/Helpers/$tool" "$app/Frameworks/libpq.5.dylib" \
             -Wl,-rpath,@executable_path/../Frameworks
     done
-    : > "$app/Resources/LGPL-2.1.txt"
-    # The notices and licence texts of a repository, and the FreeTDS notice
-    # as make_app.sh leaves it in Contents/Resources: the committed text
-    # followed by the version of the embedded library.
-    mkdir -p "$root/deploy/third-party-notices" "$root/Packages/BerryStore/Sources/CSQLiteVec"
-    echo "Third-party notices of the fixture." > "$root/THIRD-PARTY-NOTICES.md"
-    echo "LGPL text of the fixture." > "$root/deploy/third-party-notices/LGPL-2.1.txt"
-    echo "FreeTDS notice of the fixture." > "$root/deploy/third-party-notices/NOTICE-FreeTDS.txt"
-    echo "Package notices of the fixture." > "$root/deploy/third-party-notices/NOTICE-SwiftPackages.txt"
-    echo "sqlite-vec licence of the fixture." > "$root/Packages/BerryStore/Sources/CSQLiteVec/LICENSE"
-    {
-        cat "$root/deploy/third-party-notices/NOTICE-FreeTDS.txt"
-        echo "VERSION SHIPPED WITH THIS BUILD: FreeTDS 1.6.5"
-    } > "$app/Resources/NOTICE-FreeTDS.txt"
-    (cd "$root" && APP=dist/BerryDB.app EMBEDDED_FREETDS=1 sh -eu "$TMP/notices-block.sh")
+    # The notices of this repository and what they are generated from. The
+    # lines of make_app.sh write them into the bundle, and the two FreeTDS
+    # texts check-size.sh requires into Contents/Resources.
+    for path in THIRD-PARTY-NOTICES.md deploy/third-party deploy/third-party-notices deploy/upstreams.json \
+        scripts/third-party/generate-notices.py deploy/freetds-version.txt deploy/postgresql-version.txt \
+        Packages/BerryStore/Sources/CSQLiteVec/LICENSE Packages/BerryTunnel/Sources/CBcryptPBKDF/README.md \
+        Packages/BerryUI/Sources/Resources/mermaid-version.txt; do
+        mkdir -p "$(dirname "$root/$path")"
+        cp -R "$REPO/$path" "$root/$path"
+    done
+    write_notices "$root" 1 appstore
 }
 
 # The template plus Sparkle.framework, linked by the main binary: the
@@ -164,10 +172,11 @@ build_sparkle_template() {
     cp -R "$TMP/libs/Sparkle.framework" "$app/Frameworks/Sparkle.framework"
     build_exe "$app/MacOS/BerryDB" "$app/Frameworks/libsybdb.5.dylib" "$app/Frameworks/$SPARKLE_BIN" \
         -Wl,-rpath,@loader_path/../Frameworks $SWIFT_RPATHS
+    write_notices "$1" 1 developer-id
 }
 
-# The lines of the real make_app.sh that copy the notices into the bundle,
-# from the line that names the folder to the `fi` closing the FreeTDS case.
+# The lines of the real make_app.sh that write the notices into the bundle,
+# from the line that names the folder to the end of the generator's command.
 # make_app.sh itself needs built binaries and the PostgreSQL tools, so the
 # block is cut out and run on the fixture, as test-make-app-sparkle-keys.sh
 # does for the Sparkle keys. Every fixture bundle is therefore laid out by
@@ -175,12 +184,12 @@ build_sparkle_template() {
 awk '
     /^ACKNOWLEDGEMENTS=/ { inside = 1 }
     inside { print }
-    inside && /^fi$/ { exit }
+    inside && /--freetds-version/ { exit }
 ' "$MAKE_APP" > "$TMP/notices-block.sh"
-if grep -q '^ACKNOWLEDGEMENTS=' "$TMP/notices-block.sh" && grep -q '^fi$' "$TMP/notices-block.sh"; then
-    pass "the block that copies the notices is found in make_app.sh"
+if grep -q '^ACKNOWLEDGEMENTS=' "$TMP/notices-block.sh" && grep -q -- '--freetds-version' "$TMP/notices-block.sh"; then
+    pass "the block that writes the notices is found in make_app.sh"
 else
-    fail "the block that copies the notices is found in make_app.sh" "got: $(cat "$TMP/notices-block.sh")"
+    fail "the block that writes the notices is found in make_app.sh" "got: $(cat "$TMP/notices-block.sh")"
     echo "1 test(s) failed."
     exit 1
 fi
@@ -967,7 +976,8 @@ expect_gate "fails when the bundled FreeTDS notice does not start with the repos
 # with; the copy among the licence texts is then the committed text.
 ROOT="$(make_repo)"
 rm -rf "$ROOT/$ACK" "$ROOT/dist/BerryDB.app/Contents/Resources/NOTICE-FreeTDS.txt"
-(cd "$ROOT" && APP=dist/BerryDB.app EMBEDDED_FREETDS=0 sh -eu "$TMP/notices-block.sh")
+rm "$ROOT/dist/BerryDB.app/Contents/Frameworks/libsybdb.5.dylib" "$ROOT/dist/BerryDB.app/Contents/Frameworks/libcrypto.4.dylib"
+write_notices "$ROOT" 0 appstore
 set +e
 OUT="$(cd "$ROOT" && sh "$NOTICES" dist/BerryDB.app 2>&1)"
 CODE=$?
@@ -996,11 +1006,40 @@ case "$CODE:$OUT" in
     *) fail "check-bundle-notices.sh fails outside a repository root" "exit=$CODE out: $OUT" ;;
 esac
 
+# The index of components, which the app reads.
+ROOT="$(make_repo)"
+rm "$ROOT/$ACK/Acknowledgements.json"
+run_check "$ROOT"
+expect_gate "fails when the bundle has no index of components" "Acknowledgements.json: missing or not readable"
+
+ROOT="$(make_repo)"
+python3 -I - "$ROOT/$ACK/Acknowledgements.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    index = json.load(handle)
+index["components"] = [item for item in index["components"] if item["id"] != "swift-nio-ssh"]
+with open(sys.argv[1], "w", encoding="utf-8") as handle:
+    json.dump(index, handle)
+PY
+run_check "$ROOT"
+expect_gate "fails when the index leaves out a linked package" \
+    "Acknowledgements.json does not list swift-nio-ssh, which is in the appstore build"
+
+ROOT="$(make_repo)"
+rm "$ROOT/$ACK/licenses/swift-asn1-NOTICE.txt"
+run_check "$ROOT"
+expect_gate "fails when a license text the index names is missing" "missing: licenses/swift-asn1-NOTICE.txt"
+
+ROOT="$(make_sparkle_repo)"
+write_notices "$ROOT" 1 appstore
+run_check "$ROOT"
+expect_gate "fails when the direct download carries the App Store index" \
+    "Acknowledgements.json does not list sparkle, which is in the developer-id build"
+
 # The block run on the real repository, into a throwaway bundle: every
 # committed licence text is copied, and the gate accepts the result.
-REPO="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$TMP/real/BerryDB.app/Contents/Resources"
-(cd "$REPO" && APP="$TMP/real/BerryDB.app" EMBEDDED_FREETDS=0 sh -eu "$TMP/notices-block.sh")
+write_notices "$REPO" 0 appstore "$TMP/real/BerryDB.app"
 set +e
 OUT="$(cd "$REPO" && sh "$NOTICES" "$TMP/real/BerryDB.app" 2>&1)"
 CODE=$?
@@ -1008,7 +1047,7 @@ set -e
 [ "$CODE" -eq 0 ] \
     && pass "the notices make_app.sh copies from this repository pass the gate" \
     || fail "the notices make_app.sh copies from this repository pass the gate" "exit=$CODE out: $OUT"
-for name in THIRD-PARTY-NOTICES.md licenses/NOTICE-Mermaid.txt licenses/NOTICE-SwiftPackages.txt licenses/LICENSE-sqlite-vec.txt; do
+for name in THIRD-PARTY-NOTICES.md Acknowledgements.json licenses/NOTICE-Mermaid.txt licenses/NOTICE-SwiftPackages.txt licenses/LICENSE-sqlite-vec.txt; do
     [ -s "$TMP/real/BerryDB.app/Contents/Resources/Acknowledgements/$name" ] \
         && pass "the bundle of this repository holds Acknowledgements/$name" \
         || fail "the bundle of this repository holds Acknowledgements/$name" "$(ls -R "$TMP/real")"

@@ -1269,10 +1269,17 @@ class Model:
         """(index, {path under Acknowledgements: text}) for one bundle."""
         components, files, paths = [], {}, {}
 
+        users = {}
+        for owner, text in self.used_texts():
+            users.setdefault(text["sha256"], set()).add(owner)
+
         def path_of(owner, text):
-            """One file per text; the first component that needs it names it."""
+            """One file per text. It has the name of its component, or its
+            digest when several components have the same text."""
             key = text["sha256"]
             if key not in paths:
+                if len(users[key]) > 1:
+                    owner, text = "shared", {"file": f"{text['role']}-{key[:12]}"}
                 name = re.sub(r"[^A-Za-z0-9@._+-]+", "-", f"{owner}-{text['file']}")
                 name = name if name.lower().endswith(".txt") else name + ".txt"
                 if f"licenses/{name}" in files:

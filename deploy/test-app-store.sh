@@ -49,7 +49,7 @@ stub() { # stub <dir> <name> — writes the script read from stdin to <dir>/bin/
 # stubs.
 make_sandbox() {
   local dir="$1" file
-  mkdir -p "$dir/deploy" "$dir/scripts" "$dir/MCP" "$dir/bin" "$dir/state"
+  mkdir -p "$dir/deploy" "$dir/scripts/third-party" "$dir/MCP" "$dir/bin" "$dir/state"
   for file in deploy/app-store.sh deploy/sign.sh scripts/check-app-store-bundle.sh \
     scripts/stamp-helper-info-plist.sh MCP/Info.plist; do
     [ -f "$ROOT/$file" ] && cp "$ROOT/$file" "$dir/$file"
@@ -222,6 +222,15 @@ STUB
 #!/bin/sh
 echo "check-size $* [SKIP_BUILD=${SKIP_BUILD:-}]" >> "$CALLS"
 STUB
+  # scripts/third-party/generate-notices.py: records its arguments, and fails
+  # as outdated notices would when FAKE_NOTICES_OUTDATED is 1.
+  cat > "$dir/scripts/third-party/generate-notices.py" <<'STUB'
+import os, sys
+with open(os.environ["CALLS"], "a") as calls:
+    calls.write("generate-notices " + " ".join(sys.argv[1:]) + "\n")
+if os.environ.get("FAKE_NOTICES_OUTDATED") == "1":
+    sys.exit("FAIL: the notices were written for other versions")
+STUB
   # scripts/check-resolved-pins.sh: records its arguments and variant, and
   # fails as a moved pin would when FAKE_PINS_MOVED is 1.
   cat > "$dir/scripts/check-resolved-pins.sh" <<'STUB'
@@ -272,6 +281,10 @@ FIRST="$(grep -E '^(check-resolved-pins|swift) ' "$D/calls.log" | head -1)"
 [ "$FIRST" = "check-resolved-pins --scratch-path .build-app-store --allow-removed sparkle [BERRYDB_APP_STORE=1]" ] \
   && pass "checks the package pins in the App Store scratch path before the build" \
   || fail "checks the package pins in the App Store scratch path before the build" "$(cat "$D/calls.log")"
+FIRST="$(grep -E '^(generate-notices|check-resolved-pins|swift|codesign .*--sign)' "$D/calls.log" | head -1)"
+[ "$FIRST" = "generate-notices --check --variant appstore" ] \
+  && pass "checks the third-party notices before building and signing" \
+  || fail "checks the third-party notices before building and signing" "$(cat "$D/calls.log")"
 grep -qxF "make_app release [BERRYDB_BUILD_DIR=.build-app-store BERRYDB_VERSION=1.2.0 BERRYDB_BUILD=4201 BERRYDB_APP_STORE=1]" <<<"$(calls "$D" make_app)" \
   && pass "packages the release products with the version and build number" \
   || fail "packages the release products with the version and build number" "$(calls "$D" make_app)"
@@ -324,6 +337,12 @@ LAST_SIGN="$(grep -n '^codesign .*--sign' "$D/calls.log" | tail -1 | cut -d: -f1
 [ -n "$RECORDED" ] && [ "$RECORDED" -lt "$LAST_SIGN" ] \
   && pass "toolchainKeysAreRecorded: before the app is signed" \
   || fail "toolchainKeysAreRecorded: before the app is signed" "$(cat "$D/calls.log")"
+D="$TMP/notices"; make_sandbox "$D"
+run_store "$D" FAKE_NOTICES_OUTDATED=1 -- 1.2.0 4201 \
+  && fail "outdated notices stop the release" "$(cat "$D/calls.log")" \
+  || { ! grep -qE '^(swift|codesign|productbuild|xcrun altool) ' "$D/calls.log" \
+    && pass "outdated notices stop the release before anything is built or signed" \
+    || fail "outdated notices stop the release before anything is built or signed" "$(cat "$D/calls.log")"; }
 D="$TMP/xcodepatch"; make_sandbox "$D"
 run_store "$D" FAKE_XCODE_VERSION=26.0.1 -- 1.2.0 4201 \
   && [ "$(plutil -extract DTXcode raw -o - "$D/dist/BerryDB.app/Contents/Info.plist" 2>/dev/null || true)" = 2601 ] \
