@@ -166,6 +166,8 @@ struct SkippedCommentTests {
         "ALTER USER a IDENTIFIED BY /*!50000 'hunter2' */", "ALTER USER a IDENTIFIED BY /*!999999 a */ 'hunter2'",
         "/*!999999 SELECT ' */ ALTER USER a IDENTIFIED BY 'hunter2' -- ' */",
         "ALTER USER a /*!80000 IDENTIFIED BY 'hunter2' */ ACCOUNT LOCK",
+        // No reading is the one of a server that skips the comment.
+        "/*!999999 SHOW '/*' */ SELECT ' */ ALTER USER a IDENTIFIED BY 'hunter2' -- '",
         // The backslash before a quote has the text read without the lexer.
         "ALTER USER a IDENTIFIED BY /*!50000 'hunter2' */ COMMENT 'it\\'s'",
         "ALTER USER a IDENTIFIED BY /*!50000 _utf8mb4 'hunter2' */ COMMENT 'it\\'s'",

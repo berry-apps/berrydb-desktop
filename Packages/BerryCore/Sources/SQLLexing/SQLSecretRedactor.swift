@@ -76,9 +76,9 @@ public enum SQLSecretRedactor {
 
     private static func secrets(in text: String, driver: DriverID?) -> Secrets {
         guard mentionsPassword(text) else { return Secrets() }
-        let readings = SQLLexer.readings(text, driver: driver).readings
+        let (readings, areProven) = SQLLexer.readings(text, driver: driver)
         var steps = 0
-        if readings.contains(where: { SQLStatementClassifier.isAmbiguous($0, driver: driver, steps: &steps) }) {
+        if !areProven || readings.contains(where: { SQLStatementClassifier.isAmbiguous($0, driver: driver, steps: &steps) }) {
             let found = UnlexedSecretScanner.secrets(in: Array(text.utf8))
             return Secrets(ranges: found.ranges.map { indices($0, in: text) }, endIsUncertain: found.endIsUncertain)
         }
@@ -370,10 +370,10 @@ private struct SecretWords {
 }
 
 /// Finds passwords in text the lexer cannot read one way: a backslash before
-/// a quote, which ends the literal or not by a server setting, or a quote
-/// that never closes. It looks for the words that introduce a password
-/// everywhere, inside quotes and comments too, since what looks quoted may
-/// not be.
+/// a quote, which ends the literal or not by a server setting, a quote that
+/// never closes, or a MySQL comment that a server may end elsewhere. It
+/// looks for the words that introduce a password everywhere, inside quotes
+/// and comments too, since what looks quoted may not be.
 private struct UnlexedSecretScanner {
     private let text: [UInt8]
     /// Whether a backslash escapes the character after it.
