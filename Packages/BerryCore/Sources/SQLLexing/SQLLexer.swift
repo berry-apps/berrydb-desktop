@@ -90,8 +90,9 @@ package enum PortabilityHazard: Hashable, Sendable {
     case executableComment
     /// An executable comment that servers may end or number differently, or
     /// that decides where a word or a statement ends: one opened inside
-    /// another, a sixth version digit that only MariaDB counts, and a `;`
-    /// inside, or a word on both sides of, one that a server may skip.
+    /// another, a sixth version digit that only MariaDB counts, any `/*` in
+    /// one that is skipped, and a `;` inside, or a word on both sides of,
+    /// one that a server may skip.
     case ambiguousExecutableComment
     /// `/*` inside a block comment opens a nested comment in PostgreSQL and
     /// SQL Server
@@ -159,15 +160,18 @@ package enum SQLLexer {
     /// `areProven` is false when a server may read the text in a way that is
     /// not among them: there are too many versions to try, or a comment does
     /// not end at the same place run and skipped. A server that skips one
-    /// ends it at the first `*/`, inside a string too.
+    /// sees no strings in it. It ends the comment at the first `*/`, or at a
+    /// later one after a `/*`, both inside a string too (checked on servers
+    /// by `MySQLSkippedCommentServerTests`).
     static func readings(_ text: String, driver: DriverID?) -> (readings: [SQLLexResult], areProven: Bool) {
         let whole = lex(text, driver: driver)
         guard driver == .mysql else { return ([whole], true) }
         let (skipped, isComplete) = ExecutableComment.skippedSets(of: Set(whole.skippableComments.map(\.opener)))
         let others = skipped.map { lex(text, driver: driver, skipping: $0) }
         let endsAgree = others.allSatisfy { $0.skippableComments == whole.skippableComments }
-        let isAmbiguous = whole.hazards.contains(.ambiguousExecutableComment)
-        return ([whole] + others, isComplete && endsAgree && !isAmbiguous)
+        let all = [whole] + others
+        let isAmbiguous = all.contains { $0.hazards.contains(.ambiguousExecutableComment) }
+        return (all, isComplete && endsAgree && !isAmbiguous)
     }
 
     /// Scalar reads made while lexing `text`. Statements are classified on
@@ -469,6 +473,8 @@ private struct Scanner {
             }
             if current == "/", following == "*" {
                 hazards.insert(.nestedBlockComment)
+                // Not run, so this is a skippable comment being skipped.
+                if !insideExecutableComment, isInsideSkippableComment { hazards.insert(.ambiguousExecutableComment) }
                 if rules.nestedBlockComments {
                     open += 1
                     index += 2

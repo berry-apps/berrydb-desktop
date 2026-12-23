@@ -46,11 +46,16 @@ struct SQLStatementClassifier {
     mutating func classifyText() -> [ClassifiedOperation] {
         let (readings, areProven) = SQLLexer.readings(source, driver: driver)
         var operations = classify(readings[0])
+        // A set, since a script can hold thousands of statements and each
+        // is looked up once for every reading.
+        func undisplayed(_ operation: ClassifiedOperation) -> ClassifiedOperation {
+            ClassifiedOperation(effect: operation.effect, display: "", typedName: operation.typedName)
+        }
+        var known: Set<ClassifiedOperation> = readings.count > 1 ? Set(operations.map(undisplayed)) : []
         for reading in readings.dropFirst() {
             steps += reading.reads
             for operation in classify(reading) where operation.effect != .read || operations.isEmpty {
-                let isKnown = operations.contains { $0.effect == operation.effect && $0.typedName == operation.typedName }
-                if !isKnown { operations.append(operation) }
+                if known.insert(undisplayed(operation)).inserted { operations.append(operation) }
             }
         }
         var isAmbiguous = !areProven

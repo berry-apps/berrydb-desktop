@@ -303,6 +303,8 @@ struct MySQLSkippedCommentServerTests {
                 .runs("/*!999999 SHOW */ DROP TABLE \(table)_copy"),
                 .runs("/*!999999 SELECT ' */ \(update) -- ' */"),
                 .runs("/*!999999 SHOW /* a */ TABLES */ \(update)"),
+                // The `/*` in the string nests for the server.
+                .runs("/*!999999 SHOW '/*' */ SELECT ' */ \(update) -- '"),
                 .runs("/*!999999 SELECT 1 FROM */ /*!50100 \(update) */"),
                 .runs("\(update) /*!999999 AND hits = -1 */"),
                 runsOnMariaDB("/*!80000 SHOW */ \(update)"),

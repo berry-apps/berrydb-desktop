@@ -481,6 +481,9 @@ private struct UnlexedSecretScanner {
                 if !range.isEmpty { found.append(range) }
                 position = after
                 next = afterBlanks(after)
+                // The end of the executable comment that held the literal.
+                // A server that skips the comment reads the one behind it.
+                if text[next...].starts(with: Self.commentEnd) { next = afterBlanks(next + Self.commentEnd.count) }
                 // A quote that touches the literal is not another literal:
                 // it ends the string that holds this one.
                 guard next > after else { break }
@@ -503,8 +506,32 @@ private struct UnlexedSecretScanner {
         return open < text.count && text[open] == UInt8(ascii: "(") ? afterBlanks(open + 1) : nil
     }
 
+    private static let commentEnd = Array("*/".utf8)
+
+    /// The offset of the literal that the text of an executable comment of
+    /// MySQL or MariaDB begins with, nil when the comment at `start` is not
+    /// one or begins with anything else.
+    private func literalOpening(commentAt start: Int) -> Int? {
+        func skip(_ bytes: Set<UInt8>, from index: Int) -> Int { text[index...].firstIndex { !bytes.contains($0) } ?? text.count }
+        let bang = start + 2 < text.count && text[start + 2] == UInt8(ascii: "M") ? start + 3 : start + 2
+        guard bang < text.count, text[bang] == UInt8(ascii: "!") else { return nil }
+        let opening = skip(Self.blanks, from: skip(Self.digits, from: bang + 1))
+        var scanner = self
+        scanner.position = opening
+        let word = scanner.readWord()
+        if word.hasPrefix("0X") { return opening }
+        guard word.isEmpty || SecretWords.isLiteralPrefix(word) else { return nil }
+        let quote = skip(Self.blanks, from: scanner.position)
+        guard quote < text.count, Self.isQuote(text[quote]) || text[quote] == UInt8(ascii: "\\") else { return nil }
+        return opening
+    }
+
+    private static let digits = Set("0123456789".utf8)
+    private static let blanks: Set<UInt8> = [0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20]
+
     /// The first offset from `start` on that is neither a blank nor inside a
-    /// comment.
+    /// comment, or where the literal starts that an executable comment
+    /// begins with.
     private func afterBlanks(_ start: Int) -> Int {
         var index = start
         while index < text.count {
@@ -515,6 +542,7 @@ private struct UnlexedSecretScanner {
             case UInt8(ascii: "-") where following == UInt8(ascii: "-"), UInt8(ascii: "#"):
                 while index < text.count, text[index] != 0x0A { index += 1 }
             case UInt8(ascii: "/") where following == UInt8(ascii: "*"):
+                if let literal = literalOpening(commentAt: index) { return literal }
                 index += 2
                 while index < text.count, !text[index...].starts(with: [UInt8(ascii: "*"), UInt8(ascii: "/")]) { index += 1 }
                 index = min(index + 2, text.count)

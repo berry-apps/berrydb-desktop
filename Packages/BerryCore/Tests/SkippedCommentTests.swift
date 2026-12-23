@@ -77,6 +77,10 @@ struct SkippedCommentTests {
         // Split words, and a sixth digit only MariaDB reads as the version's.
         "SHOW TAB/*!999999 a */LES", "SELECT 1/*!80000 */0", "SELECT 1 /*!120000' */ INTO OUTFILE 'x' -- ' */",
         "SELECT /*!123456*/ 1",
+        // To a server that skips the comment, `/*` in a string or a line
+        // comment opens one level more, so it ends the comment later.
+        "/*!999999 SHOW '/*' */ SELECT ' */ DROP TABLE t -- '", "/*!80000 SHOW \"/*\" */ SELECT ' */ FLUSH TABLES -- '",
+        "SHOW /*M!100100 # /*\n */ TABLES",
     ])
     func anUnprovenTextIsAskedAboutOnProduction(sql: String) {
         #expect(effects(sql).contains(.unknown))
@@ -102,8 +106,8 @@ struct SkippedCommentTests {
     /// data, with a comment for a server newer than some
     /// (client/mysqldump.cc and sql/sql_show.cc of mysql/mysql-server,
     /// branch 8.4, and client/mysqldump.cc of MariaDB/server, branch 11.8).
-    @Test(arguments: [
-        ("/*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */", WriteEffect.sessionState),
+    private static let dumpStatements: [(String, WriteEffect)] = [
+        ("/*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */", .sessionState),
         ("/*!50503 SET NAMES utf8mb4 */", .sessionState),
         ("/*!40014 SET @OLD_UNIQUE_CHECKS=@@UNIQUE_CHECKS, UNIQUE_CHECKS=0 */", .sessionState),
         ("/*!80000 SET SESSION information_schema_stats_expiry=0 */", .sessionState),
@@ -112,13 +116,21 @@ struct SkippedCommentTests {
         ("/*M!100616 SET @OLD_NOTE_VERBOSITY=@@NOTE_VERBOSITY, NOTE_VERBOSITY=0 */", .sessionState),
         ("/*M!100616 SET NOTE_VERBOSITY=@OLD_NOTE_VERBOSITY */", .sessionState),
         ("SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ '3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5'", .serverSideEffect),
-        ("CREATE DATABASE /*!32312 IF NOT EXISTS*/ `shop` /*!40100 DEFAULT CHARACTER SET utf8mb4 */ "
-            + "/*!80016 DEFAULT ENCRYPTION='N' */", .schemaChange),
-        ("CREATE TABLE `t` (`a` int DEFAULT NULL /*!80023 INVISIBLE */, `g` point NOT NULL /*!80003 SRID 0 */, "
-            + "KEY `k` (`a`) /*!80000 INVISIBLE */, CONSTRAINT `c` CHECK ((`a` > 0)) /*!80016 NOT ENFORCED */)", .schemaChange),
-        ("/*!50003 CREATE*/ /*!50017 DEFINER=`root`@`localhost`*/ /*!50003 TRIGGER `g` AFTER INSERT ON `t` "
-            + "FOR EACH ROW BEGIN /* a */ INSERT INTO u VALUES (1); END */", .schemaChange),
-    ])
+        ("""
+            CREATE DATABASE /*!32312 IF NOT EXISTS*/ `shop` /*!40100 DEFAULT CHARACTER SET utf8mb4 */ \
+            /*!80016 DEFAULT ENCRYPTION='N' */
+            """, .schemaChange),
+        ("""
+            CREATE TABLE `t` (`a` int DEFAULT NULL /*!80023 INVISIBLE */, `g` point NOT NULL /*!80003 SRID 0 */, \
+            KEY `k` (`a`) /*!80000 INVISIBLE */, CONSTRAINT `c` CHECK ((`a` > 0)) /*!80016 NOT ENFORCED */)
+            """, .schemaChange),
+        ("""
+            /*!50003 CREATE*/ /*!50017 DEFINER=`root`@`localhost`*/ /*!50003 TRIGGER `g` AFTER INSERT ON `t` \
+            FOR EACH ROW BEGIN /* a */ INSERT INTO u VALUES (1); END */
+            """, .schemaChange),
+    ]
+
+    @Test(arguments: SkippedCommentTests.dumpStatements)
     func aDumpAsksForNoMoreThanItsStatements(sql: String, effect: WriteEffect) {
         #expect(effects(sql).first == effect)
         #expect(!effects(sql).contains(.unknown))
@@ -154,6 +166,11 @@ struct SkippedCommentTests {
         "ALTER USER a IDENTIFIED BY /*!50000 'hunter2' */", "ALTER USER a IDENTIFIED BY /*!999999 a */ 'hunter2'",
         "/*!999999 SELECT ' */ ALTER USER a IDENTIFIED BY 'hunter2' -- ' */",
         "ALTER USER a /*!80000 IDENTIFIED BY 'hunter2' */ ACCOUNT LOCK",
+        // The backslash before a quote has the text read without the lexer.
+        "ALTER USER a IDENTIFIED BY /*!50000 'hunter2' */ COMMENT 'it\\'s'",
+        "ALTER USER a IDENTIFIED BY /*!50000 _utf8mb4 'hunter2' */ COMMENT 'it\\'s'",
+        "ALTER USER a IDENTIFIED BY /*!999999 a */ 'hunter2' COMMENT 'it\\'s'",
+        "ALTER USER a IDENTIFIED BY /*M!100100 'other' */ 'hunter2' COMMENT 'it\\'s'",
     ])
     func aPasswordOfEitherReadingIsMasked(sql: String) {
         #expect(!SQLSecretRedactor.redact(sql, driver: .mysql).contains("hunter2"))
@@ -161,5 +178,7 @@ struct SkippedCommentTests {
         #expect(!SQLSecretRedactor.redact(
             message: "near 'hunter2' at line 1", of: [sql], driver: .mysql
         ).contains("hunter2"))
+        // The process list knows no engine.
+        #expect(!SQLSecretRedactor.redact(sql, driver: nil).contains("hunter2"))
     }
 }
