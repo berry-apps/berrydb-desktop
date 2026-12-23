@@ -563,11 +563,18 @@ actor MongoWireClient {
     /// answers `ok: 1` also when it refused a document, for instance for a
     /// duplicate `_id` or a failed validation, and says why in `writeErrors`
     /// (https://www.mongodb.com/docs/manual/reference/command/insert/#output).
+    /// With a `writeConcernError` the write was applied, but a change of
+    /// primary can still undo it, so it is not reported as done either.
     private static func writtenCount(_ reply: BerryDocument) throws -> Int {
         if case .array(let errors)? = reply["writeErrors"], let first = errors.first {
             guard case .string(let message)? = first["errmsg"] else {
                 throw DataSourceError.queryFailed("The server refused the write")
             }
+            throw DataSourceError.queryFailed(message)
+        }
+        if let error = reply["writeConcernError"] {
+            var message = "The write was applied, but the server did not confirm that it will be kept"
+            if case .string(let reason)? = error["errmsg"] { message += ": \(reason)" }
             throw DataSourceError.queryFailed(message)
         }
         return Int(reply["n"]?.integer ?? 0)

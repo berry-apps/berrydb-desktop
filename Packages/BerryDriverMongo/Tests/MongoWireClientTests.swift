@@ -365,6 +365,31 @@ struct MongoWireClientTests {
         }
     }
 
+    /// The server applied the write but the members asked for did not
+    /// confirm it, so a change of primary can undo it
+    /// (https://www.mongodb.com/docs/manual/reference/write-concern/).
+    @Test func aWriteThatWasNotConfirmedIsAnError() async throws {
+        let unconfirmed: MongoStubTransport.Handler = { _ in
+            okReply([
+                ("n", .int(1)),
+                ("writeConcernError", .object([
+                    ("code", .int(64)), ("errmsg", .string("waiting for replication timed out")),
+                ])),
+            ])
+        }
+        let client = try MongoWireClient(
+            config: makeConfig(), transport: MongoStubTransport(handlers: [helloHandler, unconfirmed])
+        )
+        try await client.connect()
+        do {
+            _ = try await client.insert(database: "db", collection: "c", document: .object([("_id", .int(1))]))
+            Issue.record("a write that was not confirmed was reported as done")
+        } catch {
+            #expect(error.localizedDescription.contains("waiting for replication timed out"))
+            #expect(error.localizedDescription.contains("applied"))
+        }
+    }
+
     @Test func updateSendsQAndUAndMultiFlag() async throws {
         let transport = MongoStubTransport(handlers: [
             helloHandler,
