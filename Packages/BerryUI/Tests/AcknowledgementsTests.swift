@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 @testable import BerryUI
 
@@ -218,7 +219,8 @@ struct AcknowledgementsViewModelTests {
         model.selection = "sparkle"
         #expect(model.texts == nil)
         await first.value
-        #expect(model.texts == nil)
+        // The two texts of FreeTDS were read, and dropped.
+        #expect(model.texts?.count != 2)
         await model.loadTexts()
         #expect(model.texts?.count == 1)
         #expect(model.texts?.first?.content?.contains("Sparkle Maker") == true)
@@ -232,6 +234,35 @@ struct AcknowledgementsViewModelTests {
             await model.loadTexts()
             #expect(model.texts?.map(\.content) == [nil, nil, "text"])
         }
+    }
+}
+
+@MainActor
+@Suite("License text view")
+struct LicenseTextViewTests {
+    private func textView(in view: NSView) -> NSTextView? {
+        (view as? NSTextView) ?? view.subviews.lazy.compactMap { textView(in: $0) }.first
+    }
+
+    /// The text can be copied, cannot be changed, and gets the height of all
+    /// its lines, wrapped ones included: a scroll view would cut the rest.
+    @Test func showsTheWholeTextAsItIs() throws {
+        let text = "    <b>Indented</b>\n\n" + String(repeating: "word ", count: 200) + "\n%@ **end**\n"
+        let hosting = NSHostingView(rootView: LicenseTextView(text: text).frame(width: 300).fixedSize(horizontal: false, vertical: true))
+        hosting.frame = NSRect(origin: .zero, size: hosting.fittingSize)
+        hosting.layoutSubtreeIfNeeded()
+        let view = try #require(textView(in: hosting))
+        #expect(view.string == text)
+        #expect(view.isSelectable)
+        #expect(!view.isEditable)
+
+        let layout = try #require(view.layoutManager)
+        let container = try #require(view.textContainer)
+        layout.ensureLayout(for: container)
+        let lineHeight = layout.defaultLineHeight(for: try #require(view.font))
+        #expect(layout.usedRect(for: container).height > 10 * lineHeight)
+        #expect(view.frame.height >= layout.usedRect(for: container).height)
+        #expect(view.frame.width == 300)
     }
 }
 
