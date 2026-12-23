@@ -302,8 +302,8 @@ public struct DataGridView: NSViewRepresentable {
             let val = field.stringValue
             // AppKit ends the editing of a cell that was only entered and
             // left as well. Its text is what the grid drew, such as `NULL`,
-            // `DEFAULT` or a rounded time, and saving that would change the
-            // value.
+            // `DEFAULT` or the start of a binary value, and saving that would
+            // change the value.
             guard val != field.shownText else { return }
             DispatchQueue.main.async { [weak self] in
                 parent.onEdit?(row, col, val)

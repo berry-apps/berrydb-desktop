@@ -176,7 +176,7 @@ public struct ChangeSet: Sendable {
 
     /// The column of an editor result can be spelled in another letter case
     /// than in the catalog.
-    private func catalogType(of column: String) -> String? {
+    public func catalogType(of column: String) -> String? {
         catalogTypes[column]
             ?? catalogTypes.first { $0.key.caseInsensitiveCompare(column) == .orderedSame }?.value
     }

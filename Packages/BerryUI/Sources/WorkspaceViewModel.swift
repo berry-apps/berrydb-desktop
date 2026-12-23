@@ -2538,11 +2538,15 @@ public final class WorkspaceViewModel {
         objects.filter { $0.kind == .table }
     }
 
- /// Column names of a table, for building the import mapping.
     public func columns(of object: SchemaObject) async -> [String] {
+        await columnDetails(of: object).map(\.name)
+    }
+
+    /// The columns of a table with their types, for building the import
+    /// mapping. Empty when they cannot be read, so nothing can be mapped.
+    func columnDetails(of object: SchemaObject) async -> [ColumnInfo] {
         guard let catalog else { return [] }
-        let ref = object.ref
-        return (try? await catalog.tableDetail(ref))?.columns.map(\.name) ?? []
+        return (try? await catalog.tableDetail(object.ref))?.columns ?? []
     }
 
     /// Columns of a table a foreign key references, for the designer's

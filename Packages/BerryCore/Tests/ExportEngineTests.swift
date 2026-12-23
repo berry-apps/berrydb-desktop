@@ -350,4 +350,54 @@ struct ExportEngineTests {
         let csv = ClipboardFormatter.csv(columns: columns, rows: [[.int(-1), .text("=1+1"), .null]])
         #expect(csv == "id,name,note\n-1,\"'=1+1\",\n")
     }
+
+    // MARK: - Values that are shown shortened
+
+    /// 256 different bytes, four times what the grid shows of a value.
+    private static let longBytes = Data((0...255).map { UInt8($0) })
+    private static let longHex = "0x" + longBytes.map { String(format: "%02x", $0) }.joined()
+
+    /// The grid shows the first 64 bytes of a binary value and the type of a
+    /// value no driver decodes; a file holds every byte of both.
+    @Test(arguments: [",", "\t"])
+    func csvWritesBinaryValuesWhole(delimiter: String) async throws {
+        let lines = try await exportedLines([
+            .bytes(Self.longBytes), .bytes(Self.longBytes.prefix(64)), .bytes(Data()),
+            .unknown(raw: Self.longBytes, typeName: "geometry"), .unknown(raw: Data([0x01, 0xAB]), typeName: "interval"),
+        ], delimiter: delimiter)
+        #expect(lines == [Self.longHex, String(Self.longHex.prefix(130)), "0x", Self.longHex, "0x01ab"])
+    }
+
+    @Test func utf16CSVWritesBinaryValuesWhole() async throws {
+        let url = tempURL("csv")
+        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try await ExportEngine.export(
+            columns: textColumn, rows: [[.bytes(Self.longBytes)]], to: url, format: .csv(encoding: .utf16)
+        )
+        let content = try #require(String(data: try Data(contentsOf: url), encoding: .utf16))
+        #expect(content == "value\n\(Self.longHex)\n")
+    }
+
+    @Test func clipboardCSVHoldsBinaryValuesWhole() {
+        let csv = ClipboardFormatter.csv(
+            columns: columns, rows: [[.int(1), .bytes(Self.longBytes), .unknown(raw: Self.longBytes, typeName: "x")]]
+        )
+        #expect(csv == "id,name,note\n1,\(Self.longHex),\(Self.longHex)\n")
+    }
+
+    /// Microseconds are kept, and a time stored with milliseconds is written
+    /// with those and not one less: 0.123 s is a little under 123 ms as a
+    /// `Double` near 2024.
+    @Test func timestampsKeepTheirFraction() async throws {
+        let whole = 1_710_113_400.0
+        let times: [BerryValue] = [0, 0.123, 0.123456, 0.000001, 0.9999999].map {
+            .timestamp(Date(timeIntervalSince1970: whole + $0), hasTimezone: true)
+        }
+        let texts = [
+            "2024-03-10T23:30:00.000Z", "2024-03-10T23:30:00.123Z", "2024-03-10T23:30:00.123456Z",
+            "2024-03-10T23:30:00.000001Z", "2024-03-10T23:30:01.000Z",
+        ]
+        #expect(try await exportedLines(times) == texts)
+        #expect(times.map { JSONValueEncoding.scalar($0) } == texts.map { "\"\($0)\"" })
+    }
 }

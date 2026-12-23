@@ -131,6 +131,22 @@ struct SQLServerConformanceTests {
         await connection.close()
     }
 
+    /// `datetime` counts 1/300 s and the server prints it with three digits,
+    /// .003 and .007 for one and two of them. A value read as 0.00333 s would
+    /// be exported with digits `datetime` does not take back.
+    @Test func datetimeIsReadInMilliseconds() async throws {
+        let connection = try await harness.makeConnection()
+        let times = ["00.000", "00.003", "00.007", "59.997"].map { "2024-03-10T23:30:\($0)" }
+        let columns = times.map { "CAST('\($0)' AS DATETIME), CONVERT(VARCHAR(23), CAST('\($0)' AS DATETIME), 126)" }
+        let read = try await run(connection.execute("SELECT " + columns.joined(separator: ", ")))
+        let row = try #require(read.rows.first)
+        for (index, time) in times.enumerated() {
+            #expect(row[2 * index].displayString == time + "Z")
+            #expect(row[2 * index + 1].displayString?.hasPrefix(time.prefix(19)) == true)
+        }
+        await connection.close()
+    }
+
     @Test func typeRoundTrip() async throws {
         try await harness.checkRoundTrip(
             setup: [

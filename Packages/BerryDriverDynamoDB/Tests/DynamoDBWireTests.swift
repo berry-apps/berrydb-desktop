@@ -43,6 +43,12 @@ struct DynamoDBWireTests {
         }
     }
 
+    /// An export writes the raw bytes of a value that is not decoded, so
+    /// they must hold what the server sent.
+    @Test func anUnknownTypeTagKeepsTheAttribute() {
+        #expect(DynamoDBWire.berryValue(from: ["Z": "x"]) == .unknown(raw: Data(#"{"Z":"x"}"#.utf8), typeName: "DynamoDB(Z)"))
+    }
+
     @Test func mapRendersAsJSONText() {
         let value = DynamoDBWire.berryValue(from: ["M": ["age": ["N": "30"], "name": ["S": "Nam"]]])
         guard case .json(let text) = value else {

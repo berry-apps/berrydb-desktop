@@ -81,6 +81,9 @@ public enum ExportEngine {
         )
     }
 
+    /// Text held before it is written; one row can be longer.
+    private static let chunkByteLimit = 4 * 1024 * 1024
+
     /// Encodes every batch as it arrives and hands it to `write`.
     ///
     /// One statement can return several result sets of different shapes, for
@@ -118,8 +121,15 @@ public enum ExportEngine {
                 if shape == nil { try begin([]) }
                 var chunk = Data()
                 for row in batch {
-                    chunk.append(encoder.encode(row: row))
+                    let text = encoder.encode(row: row)
+                    if chunk.isEmpty { chunk = text } else { chunk.append(text) }
                     rowCount += 1
+                    // Rows are batched by number, and a batch of rows with a
+                    // file in each is larger still as text.
+                    if chunk.count >= chunkByteLimit {
+                        try write(chunk)
+                        chunk = Data()
+                    }
                 }
                 try write(chunk)
                 onProgress?(rowCount)
@@ -224,15 +234,29 @@ struct CSVRowEncoder: RowEncoder {
         return out.isEmpty ? nil : out
     }
 
+    /// NULL is an empty field without quotes, which tells it from the quoted
+    /// empty string. Binary values are written whole (`BinaryText`); in UTF-8
+    /// they go straight into the output, as they can be files of many
+    /// megabytes.
     func encode(row: [BerryValue]) -> Data {
-        let line = row.map { value -> String in
-            // NULL exports as an empty unquoted field — distinguishable from
- // the quoted empty string "" (carried into exports).
-            guard let text = value.displayString else { return "" }
-            return escape(text, isNumber: value.isNumeric)
+        var output = Data()
+        var text = ""
+        for (index, value) in row.enumerated() {
+            if index > 0 { text += delimiter }
+            if encoding == .utf8, let binary = value.binary {
+                output.append(data(text))
+                text = ""
+                BinaryText.append(binary, to: &output)
+            } else if value.binary != nil {
+                text += value.fullText ?? ""
+            } else if let field = value.fullText {
+                text += escape(field, isNumber: value.isNumeric)
+            }
         }
-        .joined(separator: delimiter)
-        return data(line + "\n")
+        text += "\n"
+        guard !output.isEmpty else { return data(text) }
+        output.append(data(text))
+        return output
     }
 
     func end() -> Data? { nil }
@@ -418,7 +442,7 @@ enum JSONValueEncoding {
         case .bytes(let data):
             return string(data.base64EncodedString())
         case .date, .timestamp, .uuid:
-            return string(value.displayString ?? "")
+            return string(value.fullText ?? "")
         case .unknown(let raw, _):
             return string(raw.base64EncodedString())
         }

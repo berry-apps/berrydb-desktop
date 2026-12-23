@@ -43,6 +43,8 @@ public enum ClipboardFormatter {
             + values.joined(separator: ",\n") + ";"
     }
 
+    /// A table to read, in a note or a chat, with values as the grid shows
+    /// them: a long binary value ends after its first bytes and says so.
     public static func markdown(columns: [ColumnMeta], rows: [[BerryValue]]) -> String {
         func cell(_ text: String) -> String {
             text.replacingOccurrences(of: "|", with: "\\|")

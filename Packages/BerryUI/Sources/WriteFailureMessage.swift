@@ -56,6 +56,11 @@ func writeFailureMessage(
         )
     case let refused as BlockedEditsError:
         return refused.edits.map { blockedEditMessage($0, bundle: bundle) }.joined(separator: "\n")
+    case let incomplete as CSVImporter.IncompleteBinaryValue:
+        return String(
+            localized: "Line \(incomplete.line): the value for the binary column “\(incomplete.column)” is not complete hexadecimal text such as 0x48656C6C6F. An export of an earlier version holds only the start of a long binary value; export the table again. Nothing was imported.",
+            bundle: bundle
+        )
     case is CancellationError:
         return DriverError.cancelled.localizedDescription
     default:

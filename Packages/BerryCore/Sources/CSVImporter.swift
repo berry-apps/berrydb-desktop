@@ -19,9 +19,26 @@ public enum CSVImporter {
     public struct ColumnMapping: Sendable, Equatable {
         public let csvIndex: Int
         public let tableColumn: String
-        public init(csvIndex: Int, tableColumn: String) {
+        /// The type the catalog names for the column. Text for a binary
+        /// column is read as bytes (`BinaryText`); with nil every field is
+        /// sent as text.
+        public let catalogType: String?
+        public init(csvIndex: Int, tableColumn: String, catalogType: String? = nil) {
             self.csvIndex = csvIndex
             self.tableColumn = tableColumn
+            self.catalogType = catalogType
+        }
+    }
+
+    /// A field for a binary column that holds only part of a binary value.
+    /// Sent as text, its characters would be stored in place of the bytes.
+    public struct IncompleteBinaryValue: LocalizedError, Equatable {
+        /// The line its row starts on.
+        public let line: Int
+        public let column: String
+
+        public var errorDescription: String? {
+            "Line \(line): the value for the binary column \"\(column)\" is not complete hexadecimal text."
         }
     }
 
@@ -65,6 +82,30 @@ public enum CSVImporter {
         public let failure: Failure?
     }
 
+    /// The bytes of text one `INSERT` takes from the file, the bound of a SQL
+    /// export (`SQLInsertRowEncoder.batchByteLimit`). A server refuses a
+    /// statement above its own limit, and then no line of the file is to
+    /// blame.
+    public static let batchByteLimit = 4 * 1024 * 1024
+
+    /// The records from `start` that go into one `INSERT`: at most `size`, and
+    /// no more text than `byteLimit`, except for a single longer record.
+    private static func batch(
+        of records: [CSVParser.Record], from start: Int, size: Int, byteLimit: Int, mapping: [ColumnMapping]
+    ) -> ArraySlice<CSVParser.Record> {
+        var end = start
+        var bytes = 0
+        while end < records.count, end - start < size {
+            let fields = records[end].fields
+            for column in mapping where column.csvIndex < fields.count {
+                bytes += fields[column.csvIndex].utf8.count
+            }
+            if bytes > byteLimit, end > start { break }
+            end += 1
+        }
+        return records[start..<end]
+    }
+
     /// One multi-row `INSERT` for `batch`, every field written by
     /// `dialect.literal`, so it takes the dialect's escaping.
     static func insertSQL(
@@ -75,10 +116,13 @@ public enum CSVImporter {
         dialect: any SQLDialect
     ) -> String {
         let columns = mapping.map { dialect.quoteIdentifier($0.tableColumn) }.joined(separator: ", ")
+        let binaryTypes = mapping.map { BinaryText.isBinary($0.catalogType) ? $0.catalogType : nil }
         let tuples = batch.map { record in
-            let values: [BerryValue] = mapping.map { column in
+            let values: [BerryValue] = zip(mapping, binaryTypes).map { column, type in
                 let value = column.csvIndex < record.fields.count ? record.fields[column.csvIndex] : ""
-                return value.isEmpty && treatEmptyAsNull ? .null : .text(value)
+                if value.isEmpty, treatEmptyAsNull { return .null }
+                // `import` refused the file if this is nil for any field.
+                return BinaryText.value(of: value, forColumnOfType: type) ?? .text(value)
             }
             return "(" + values.map(dialect.literal).joined(separator: ", ") + ")"
         }
@@ -94,13 +138,15 @@ public enum CSVImporter {
     /// Asks through `presenter` once, before anything is written, when the
     /// session's policy asks for it, and throws `DriverError.cancelled` when
     /// refused. `file` is what that question names; without one it names the
-    /// table.
+    /// table. Throws `IncompleteBinaryValue` before it asks. A batch ends at
+    /// `batchSize` rows or `batchByteLimit`, whichever comes first.
     public static func `import`(
         records: [CSVParser.Record],
         into table: TableRef,
         mapping: [ColumnMapping],
         treatEmptyAsNull: Bool = true,
         batchSize: Int = 100,
+        batchByteLimit: Int = CSVImporter.batchByteLimit,
         from file: SourceFile? = nil,
         on session: Session,
         presenter: (any WritePrompter)? = QueryService.writePrompter
@@ -108,12 +154,19 @@ public enum CSVImporter {
         guard !records.isEmpty, !mapping.isEmpty else {
             return Result(insertedRows: 0, failure: nil)
         }
+        for column in mapping where BinaryText.isBinary(column.catalogType) {
+            for record in records where column.csvIndex < record.fields.count {
+                guard BinaryText.read(record.fields[column.csvIndex]) != .incomplete else {
+                    throw IncompleteBinaryValue(line: record.line, column: column.tableColumn)
+                }
+            }
+        }
         guard let authorization = try await QueryService.authorizeRowImport(
             from: file, rowCount: records.count, into: table, on: session, presenter: presenter
         ) else { throw DriverError.cancelled }
         return try await importRows(
             records, into: table, mapping: mapping, treatEmptyAsNull: treatEmptyAsNull, batchSize: batchSize,
-            on: session, authorization: authorization
+            batchByteLimit: batchByteLimit, on: session, authorization: authorization
         )
     }
 
@@ -124,6 +177,7 @@ public enum CSVImporter {
         mapping: [ColumnMapping],
         treatEmptyAsNull: Bool,
         batchSize: Int,
+        batchByteLimit: Int = CSVImporter.batchByteLimit,
         on session: Session,
         authorization: WriteAuthorization
     ) async throws -> Result {
@@ -141,7 +195,7 @@ public enum CSVImporter {
         let outcome = try await TransactionScope.run(on: session, options: options) { runner -> (FailedBatch?, TransactionScope.End) in
             var index = 0
             while index < records.count {
-                let batch = records[index..<min(index + size, records.count)]
+                let batch = Self.batch(of: records, from: index, size: size, byteLimit: batchByteLimit, mapping: mapping)
                 do {
                     try await runner.run(insertSQL(batch))
                 } catch {

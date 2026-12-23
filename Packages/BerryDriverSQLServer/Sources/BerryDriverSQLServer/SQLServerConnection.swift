@@ -400,10 +400,15 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// (double-spaced single-digit days, `HH:MM:SS:mmmAM/PM` rather than the
     /// assumed `HH:MMAM/PM`) and not worth chasing when the binary layout is
     /// simple and exactly documented.
+    ///
+    /// The ticks are rounded to the millisecond, as the server prints them:
+    /// .003 and .007 for one and two ticks
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/datetime-transact-sql).
     private static func decodeDateTime(_ data: UnsafeMutablePointer<UInt8>) -> Date {
         let days = data.withMemoryRebound(to: Int32.self, capacity: 2) { $0[0] }
         let ticks = data.withMemoryRebound(to: UInt32.self, capacity: 2) { $0[1] }
-        let seconds = Double(days) * 86400 + Double(ticks) / 300.0
+        let milliseconds = (Double(ticks) * 10 / 3).rounded()
+        let seconds = Double(days) * 86400 + milliseconds / 1000
         return tdsEpoch.addingTimeInterval(seconds)
     }
 
