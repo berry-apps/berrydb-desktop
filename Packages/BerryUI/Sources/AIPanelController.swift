@@ -429,8 +429,9 @@ public final class AIPanelController {
         /// budget the answer does not say which of them paid, and a device
         /// that has not confirmed the account is shown no credit at all. The
         /// server's `level` stays as it was sent.
-        mutating func charge(sellMicros: Int) {
+        mutating func charge(sellMicros: Int, now: Date = Date()) {
             guard verified, !quotaFallbackActive, balanceMicros > 0 else { return }
+            guard primaryWallet(now: now)?.kind != .trial else { return }
             balanceMicros = max(0, balanceMicros - sellMicros)
             for index in wallets.indices where wallets[index].kind == .paid && wallets[index].unit == .microUSD {
                 wallets[index].used += sellMicros

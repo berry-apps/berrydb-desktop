@@ -79,6 +79,14 @@ struct AIPanelControllerTurnBalanceTests {
         trial.charge(sellMicros: 1_000)
         #expect(trial == Self.credit(5_000_000, quotaFallbackActive: true))
 
+        var withTrial = Self.credit(5_000_000)
+        withTrial.wallets.insert(Balance.Wallet(
+            kind: .trial, unit: .tokens, limit: 1_000, used: 10, level: .ok, expiresAt: nil, models: [], untracked: 0
+        ), at: 0)
+        let trialPays = withTrial
+        withTrial.charge(sellMicros: 1_000)
+        #expect(withTrial == trialPays)
+
         var unconfirmed = Self.credit(5_000_000)
         unconfirmed.verified = false
         let before = unconfirmed
