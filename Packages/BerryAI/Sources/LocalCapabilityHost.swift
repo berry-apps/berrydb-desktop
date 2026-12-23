@@ -121,6 +121,10 @@ public final class LocalCapabilityHost: AIToolExecutor {
     private var transportMode: AICapabilityTransportMode?
     private var snapshotGeneration: String?
     private var invalidated = false
+    /// Tells one turn from the next. The generation does not: it stays the
+    /// same while the tools do, so a tool still running from a stopped turn
+    /// would hold a valid lease again as soon as another turn begins.
+    private var turnNumber = 0
 
     public init(executor: any AIToolExecutor) {
         self.executor = executor
@@ -199,6 +203,7 @@ public final class LocalCapabilityHost: AIToolExecutor {
         transportMode = nil
         snapshotGeneration = executor.capabilityGeneration
         invalidated = false
+        turnNumber += 1
         return AICapabilityAdvertisement(handlers: handlers, dynamicTools: dynamic)
     }
 
@@ -330,9 +335,11 @@ public final class LocalCapabilityHost: AIToolExecutor {
             return .failed("Capability transport mode was not established")
         }
         guard let expectedGeneration = snapshotGeneration else { return .denied }
+        let expectedTurn = turnNumber
         let lease = AIExecutionLease { [weak self] in
             guard let self else { return false }
             return !self.invalidated
+                && self.turnNumber == expectedTurn
                 && self.snapshotGeneration == expectedGeneration
                 && self.executor.capabilityGeneration == expectedGeneration
         }

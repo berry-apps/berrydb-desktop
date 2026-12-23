@@ -11,6 +11,7 @@
 "Comment" = "Comment";
 "Stats not available" = "Stats not available";
 "Stop" = "Stop";
+"Stopped" = "Stopped";
 "Disconnect" = "Disconnect";
 "Connections" = "Connections";
 "No connections yet — press ＋" = "No connections yet — press ＋";
@@ -772,7 +773,6 @@
 "Conversation history" = "Conversation history";
 "No saved conversations" = "No saved conversations";
 "Delete conversation" = "Delete conversation";
-"The assistant is replying — wait for it to finish to open another conversation." = "The assistant is replying — wait for it to finish to open another conversation.";
 
 // Qdrant query tab (feature/03)
 "Form" = "Form";

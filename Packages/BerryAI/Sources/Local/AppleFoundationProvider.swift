@@ -56,7 +56,7 @@ public struct AppleFoundationProvider: LocalCompletionProvider {
     /// progressively instead of waiting for the whole reply.
     public func stream(prompt: String) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
-            Task {
+            let task = Task {
                 #if canImport(FoundationModels)
                 if #available(macOS 26.0, iOS 26.0, *) {
                     do {
@@ -80,6 +80,7 @@ public struct AppleFoundationProvider: LocalCompletionProvider {
                 #endif
                 continuation.finish(throwing: Self.unavailable)
             }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 
