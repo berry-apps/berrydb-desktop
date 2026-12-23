@@ -70,6 +70,9 @@ public struct DiagramScene: Sendable, Equatable {
             }
         }
 
+        /// How far from its point the mark reaches along the line.
+        var extent: CGFloat { max(length, DiagramMetrics.secondBar) }
+
         var ringDiameter: CGFloat { min(DiagramMetrics.ringDiameter, 2 * reach + 1) }
     }
 
