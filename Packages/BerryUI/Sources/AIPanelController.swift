@@ -41,7 +41,13 @@ public final class AIPanelController {
         /// Set when the statement would have run without a card but the
         /// read-only connection could not take it.
         public let notAutoRunReason: ReadOnlyUnavailableReason?
-        public var isDangerous: Bool { danger != .safe }
+        /// The assistant asked for the statement's plan, and approving the
+        /// card does not run the statement.
+        public let planOnly: Bool
+        /// The level the card warns about: `danger`, or nothing when the
+        /// statement is not run.
+        public var warnedLevel: DangerLevel { planOnly ? .safe : danger }
+        public var isDangerous: Bool { warnedLevel != .safe }
         /// The name the card asks to be typed before Run, when the write
         /// gate confirms the statement only with one. The gate compares
         /// what was typed; the card only collects it.
@@ -61,7 +67,8 @@ public final class AIPanelController {
             createdAt: Date = Date(),
             timeoutSeconds: TimeInterval = 110,
             readOnly: Bool = false,
-            notAutoRunReason: ReadOnlyUnavailableReason? = nil
+            notAutoRunReason: ReadOnlyUnavailableReason? = nil,
+            planOnly: Bool = false
         ) {
             self.id = id
             self.sql = sql
@@ -70,6 +77,20 @@ public final class AIPanelController {
             self.timeoutSeconds = timeoutSeconds
             self.readOnly = readOnly
             self.notAutoRunReason = notAutoRunReason
+            self.planOnly = planOnly
+        }
+
+        /// What the card asks for, in the localization `bundle` holds.
+        func title(in bundle: Bundle = berryModuleBundle) -> String {
+            planOnly
+                ? String(localized: "The assistant wants the query plan of this SQL", bundle: bundle)
+                : String(localized: "The assistant wants to run this SQL", bundle: bundle)
+        }
+
+        /// The line of a card that runs nothing, in the localization
+        /// `bundle` holds.
+        func planOnlyMessage(in bundle: Bundle = berryModuleBundle) -> String? {
+            planOnly ? String(localized: "Only gets the plan. The statement is not run.", bundle: bundle) : nil
         }
 
         /// The line the card shows for `notAutoRunReason`.
@@ -1722,11 +1743,11 @@ public final class AIPanelController {
     /// take a statement, and must show even under the trust.
     func requestApproval(
         sql: String, danger: DangerLevel, readOnly: Bool = false, timeoutSeconds: TimeInterval = 110,
-        notAutoRunReason: ReadOnlyUnavailableReason? = nil
+        notAutoRunReason: ReadOnlyUnavailableReason? = nil, planOnly: Bool = false
     ) async -> Bool {
         await requestCardAnswer(
             sql: sql, danger: danger, readOnly: readOnly, timeoutSeconds: timeoutSeconds,
-            notAutoRunReason: notAutoRunReason
+            notAutoRunReason: notAutoRunReason, planOnly: planOnly
         ) != .declined
     }
 
@@ -1743,14 +1764,14 @@ public final class AIPanelController {
 
     private func requestCardAnswer(
         sql: String, danger: DangerLevel, readOnly: Bool, timeoutSeconds: TimeInterval,
-        notAutoRunReason: ReadOnlyUnavailableReason?
+        notAutoRunReason: ReadOnlyUnavailableReason?, planOnly: Bool = false
     ) async -> WritePromptAnswer {
         approvalTimeoutTask?.cancel()
         return await withCheckedContinuation { continuation in
             approvalContinuation = continuation
             pendingApproval = PendingApproval(
                 sql: sql, danger: danger, timeoutSeconds: timeoutSeconds, readOnly: readOnly,
-                notAutoRunReason: notAutoRunReason
+                notAutoRunReason: notAutoRunReason, planOnly: planOnly
             )
             approvalTimeoutTask = Task { @MainActor [weak self] in
                 do {
@@ -1891,6 +1912,10 @@ final class ApprovalGateAdapter: AIApprovalGate {
         await controller?.requestApproval(
             sql: sql, danger: danger, readOnly: false, timeoutSeconds: timeoutSeconds, notAutoRunReason: reason
         ) ?? false
+    }
+
+    func approvePlanOnly(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval) async -> Bool {
+        await controller?.requestApproval(sql: sql, danger: danger, timeoutSeconds: timeoutSeconds, planOnly: true) ?? false
     }
 
     func approveTyped(sql: String, danger: DangerLevel, timeoutSeconds: TimeInterval) async -> String? {

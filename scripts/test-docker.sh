@@ -101,7 +101,9 @@ Elasticsearch family smoke|ElasticsearchFamilySmokeTests GET /|BERRYDB_TEST_ELAS
 # without failing, so a green run says nothing about it otherwise. Names are
 # the display names Swift Testing prints; renaming a suite means renaming it
 # here, and the run fails until that is done.
-REQUIRED_SUITES="Client tools sign in with a password read from a file
+REQUIRED_SUITES="AI explain on MySQL
+AI explain on Postgres
+Client tools sign in with a password read from a file
 DynamoDB driver conformance
 DynamoDB partition query conformance
 Drop object on libSQL

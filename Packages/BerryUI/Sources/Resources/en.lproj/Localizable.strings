@@ -442,6 +442,8 @@
 "Running %@…" = "Running %@…";
 "The assistant reached its tool-step limit. Try a more specific request." = "The assistant reached its tool-step limit. Try a more specific request.";
 "The assistant wants to run this SQL" = "The assistant wants to run this SQL";
+"The assistant wants the query plan of this SQL" = "The assistant wants the query plan of this SQL";
+"Only gets the plan. The statement is not run." = "Only gets the plan. The statement is not run.";
 "Deny" = "Deny";
 "Run" = "Run";
 "Run anyway" = "Run anyway";
