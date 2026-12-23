@@ -132,13 +132,18 @@ public struct TableDetail: Sendable {
     public let columns: [ColumnInfo]
     public let indexes: [IndexInfo]
     public let foreignKeys: [ForeignKeyInfo]
+    /// Nil when the driver did not read them, which is not the same as a
+    /// table without any. `indexes` cannot stand in: `IndexInfo.isUnique` is
+    /// also true for an index over only some of the rows.
+    public let uniqueKeys: [UniqueKey]?
 
     public init(ref: TableRef, columns: [ColumnInfo],
-                indexes: [IndexInfo], foreignKeys: [ForeignKeyInfo]) {
+                indexes: [IndexInfo], foreignKeys: [ForeignKeyInfo], uniqueKeys: [UniqueKey]? = nil) {
         self.ref = ref
         self.columns = columns
         self.indexes = indexes
         self.foreignKeys = foreignKeys
+        self.uniqueKeys = uniqueKeys
     }
 }
 

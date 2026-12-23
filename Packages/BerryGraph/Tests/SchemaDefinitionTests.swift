@@ -36,6 +36,19 @@ struct SchemaDefinitionTests {
         #expect(a.indexes.map(\.name) == ["orders_a", "orders_b"])
     }
 
+    /// A stored version is compared by this hash, so a detail that newly
+    /// lists its unique keys must not make every table look changed.
+    @Test func uniqueKeysAreNotPartOfTheHash() {
+        let ref = TableRef(database: "shop", name: "orders")
+        let index = IndexInfo(name: "orders_pkey", isUnique: true, columns: ["id"])
+        let unknown = TableDetail(ref: ref, columns: [column("id", pk: true)], indexes: [index], foreignKeys: [])
+        let known = TableDetail(
+            ref: ref, columns: [column("id", pk: true)], indexes: [index], foreignKeys: [],
+            uniqueKeys: [UniqueKey(name: "orders_pkey", columns: ["id"])]
+        )
+        #expect(SchemaDefinition(detail: unknown).hash == SchemaDefinition(detail: known).hash)
+    }
+
     @Test func typeChangeChangesHash() {
         let a = SchemaDefinition(detail: detail(columns: [column("total", type: "int")]))
         let b = SchemaDefinition(detail: detail(columns: [column("total", type: "bigint")]))

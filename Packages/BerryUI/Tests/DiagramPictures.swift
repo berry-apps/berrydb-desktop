@@ -1,0 +1,177 @@
+import AppKit
+import BerryDiagram
+import BerryDriverKit
+import BerryDriverSQLite
+import BerryDriverTestKit
+import SwiftUI
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// Every state of the diagram tab, for a person to look at.
+@MainActor
+@Suite("Diagram pictures", .enabled(if: ViewSnapshot.folder != nil), .serialized)
+struct DiagramPictures {
+    typealias Server = DiagramServer
+
+    private static let narrow = CGSize(width: 700, height: 460)
+
+    private func state(_ server: Server, of table: String, driver: DriverID = .postgres) -> DiagramTabState {
+        let loader = DiagramLoader(
+            table: Server.object(table), session: server.session(driver: driver), reader: DiagramReader(connections: Server.connections())
+        )
+        let state = DiagramTabState(loader: loader, database: "shop", driver: driver, pasteboard: .withUniqueName())
+        state.load()
+        return state
+    }
+
+    private func finish(_ state: DiagramTabState) async throws {
+        try await within { while await state.reading == nil { try await Task.sleep(for: .milliseconds(5)) } }
+    }
+
+    private func write(
+        _ state: DiagramTabState, _ name: String, size: CGSize = narrow, isProduction: Bool = false, isConnectionLost: Bool = false,
+        prepare: @escaping (NSView) async throws -> Void = { _ in }
+    ) async throws {
+        for appearance in ViewSnapshot.Appearance.allCases {
+            try await ViewSnapshot.write(
+                DiagramTabView(state: state, isProduction: isProduction, isConnectionLost: isConnectionLost, onOpen: { _ in }),
+                named: name, size: size, appearance: appearance, prepare: prepare
+            )
+        }
+    }
+
+    /// Opens the sample database as the menu does.
+    private func withSample(_ body: (WorkspaceViewModel) async throws -> Void) async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DiagramPictures-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        await vm.openSampleDatabase(dataDirectory: folder)
+        try await body(vm)
+        vm.disconnect()
+    }
+
+    private func diagram(of name: String, in vm: WorkspaceViewModel) async throws -> DiagramTabState {
+        vm.openDiagram(of: try #require(vm.objects.first { $0.name == name }))
+        guard case .diagram(let state)? = vm.activeTab else { throw DriverError.notConnected }
+        try await finish(state)
+        return state
+    }
+
+    @Test func sampleDatabase() async throws {
+        try await withSample { vm in
+            let orders = try await diagram(of: "orders", in: vm)
+            try await write(orders, "orders", size: CGSize(width: 1_000, height: 640))
+            try await write(orders, "orders-700")
+            try await write(orders, "orders-production", isProduction: true)
+            try await write(try await diagram(of: "products", in: vm), "products", size: CGSize(width: 1_000, height: 640))
+            try await write(try await diagram(of: "categories", in: vm), "categories")
+
+            vm.select(try #require(vm.objects.first { $0.name == "orders" }))
+            guard case .table(let table)? = vm.activeTab else { return }
+            try await Task.sleep(for: .milliseconds(500))
+            for appearance in ViewSnapshot.Appearance.allCases {
+                for width in [700.0, 1_000] {
+                    try await ViewSnapshot.write(
+                        TableTabView(state: table, session: vm.session, isProduction: false),
+                        named: "table-tab-\(Int(width))", size: CGSize(width: width, height: 300), appearance: appearance
+                    )
+                }
+            }
+        }
+    }
+
+    /// The picture is for paper also when the app is dark.
+    @Test func copiedPicture() async throws {
+        try await withSample { vm in
+            let orders = try #require(vm.objects.first { $0.name == "orders" })
+            let loader = try #require(vm.makeDiagramLoader(for: orders))
+            let pasteboard = NSPasteboard.withUniqueName()
+            let state = DiagramTabState(loader: loader, database: "Sample", driver: .sqlite, pasteboard: pasteboard)
+            state.load()
+            try await finish(state)
+            try await ViewSnapshot.write(
+                DiagramTabView(state: state, isProduction: false, isConnectionLost: false, onOpen: { _ in }),
+                named: "copied-message", size: Self.narrow, appearance: .dark
+            ) { _ in
+                state.copyPicture()
+                try await within { while await state.message == nil { try await Task.sleep(for: .milliseconds(5)) } }
+            }
+            let folder = try #require(ViewSnapshot.folder)
+            try #require(pasteboard.data(forType: .png)).write(to: folder.appendingPathComponent("copied.png"))
+        }
+    }
+
+    @Test func manyNeighbours() async throws {
+        for count in [20, 300] {
+            let state = state(Server.hub(children: count), of: "hub")
+            try await finish(state)
+            try await write(state, "neighbours-\(count)")
+            state.viewport = nil
+            try await write(state, "neighbours-\(count)-all") { view in
+                try #require(Self.scrollView(in: view)).zoomToFit()
+            }
+            state.viewport = nil
+        }
+    }
+
+    private static func scrollView(in view: NSView) -> DiagramScrollView? {
+        (view as? DiagramScrollView) ?? view.subviews.lazy.compactMap { scrollView(in: $0) }.first
+    }
+
+    @Test func unusualTables() async throws {
+        let alone = DiagramServer(tables: [Server.table("settings", columns: ["id", "key", "value", "updated_at"])], keys: [])
+        for (driver, name) in [(DriverID.postgres, "no-keys"), (.mysql, "no-keys-mysql")] {
+            let state = state(alone, of: "settings", driver: driver)
+            try await finish(state)
+            try await write(state, name)
+        }
+        let columns = ["id", "customer_id"] + (1...198).map { "field_\($0)" }
+        let wide = DiagramServer(
+            tables: [Server.table("wide", columns: columns), Server.table("customers"), Server.table("wide_notes", columns: ["id", "wide_id"])],
+            keys: [Server.key("wide", "customer_id", to: "customers"), Server.key("wide_notes", "wide_id", to: "wide")]
+        )
+        let state = state(wide, of: "wide")
+        try await finish(state)
+        try await write(state, "200-columns")
+    }
+
+    @Test func interruptedReadings() async throws {
+        let slow = Server.shop()
+        slow.ignore([.details])
+        let reading = state(slow, of: "orders")
+        try await within { while await !reading.showsProgress { try await Task.sleep(for: .milliseconds(5)) } }
+        try await write(reading, "reading")
+        reading.loader.stop()
+        try await finish(reading)
+        try await write(reading, "stopped")
+        slow.answer()
+
+        let broken = Server.shop()
+        broken.fail(.details, with: DriverError.connectionLost("server closed the connection unexpectedly"))
+        let failed = state(broken, of: "orders")
+        try await finish(failed)
+        try await write(failed, "failed")
+
+        let whole = state(Server.shop(), of: "orders")
+        try await finish(whole)
+        try await write(whole, "connection-lost", isConnectionLost: true)
+    }
+
+    @Test func missingPermissions() async throws {
+        let hidden = DiagramServer(tables: Server.shopTables.filter { $0.ref.name != "customers" }, keys: Server.shopKeys)
+        let mysql = state(hidden, of: "orders", driver: .mysql)
+        try await finish(mysql)
+        try await write(mysql, "no-permission-mysql")
+
+        let unnamed = DiagramServer(
+            tables: Server.shopTables,
+            keys: Server.shopKeys.filter { $0.target.name != "customers" } + [Server.key("orders", "customer_id", to: nil)]
+        )
+        let sqlServer = state(unnamed, of: "orders", driver: .sqlserver)
+        try await finish(sqlServer)
+        try await write(sqlServer, "no-permission-sqlserver")
+    }
+}

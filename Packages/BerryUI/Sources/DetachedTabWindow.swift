@@ -76,6 +76,7 @@ public struct DetachedTabWindow: View {
                 session: viewModel.session,
                 isProduction: viewModel.isProductionSession,
                 onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) },
+                onOpenDiagram: { viewModel.openDiagram(of: state.object) },
                 reviewsWithShortcut: true
             )
             .openTransactionBanner(viewModel.transaction, session: viewModel.session)
@@ -117,6 +118,13 @@ public struct DetachedTabWindow: View {
                 isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) }
+            )
+        case .diagram(let state):
+            DiagramTabView(
+                state: state,
+                isProduction: viewModel.isProductionSession,
+                isConnectionLost: viewModel.isConnectionLost,
+                onOpen: { viewModel.openData(of: $0, from: state) }
             )
         case .mermaidDiagram(let state):
             MermaidTabView(source: state.source)

@@ -403,11 +403,149 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
         }
     }
 
+    // MARK: - Whole keys
+
+    /// `pg_catalog` hides nothing from a role: one without a privilege on
+    /// either table, or on their schema, reads the same keys as the owner
+    /// (checked with PostgreSQL 16.16 and 19.0). The tables are found by name
+    /// and not with a cast to `regclass`, which fails without USAGE on the
+    /// schema.
+    ///
+    /// PostgreSQL copies a key for partitions and links each copy to the key
+    /// it came from through `conparentid`: from every partition of the
+    /// child to the whole parent, and from the whole child to every
+    /// partition of the parent. A table that was asked for gets the copy that
+    /// is its own when it is a partition, and the key as it was declared
+    /// otherwise. A copy of the second kind has a name PostgreSQL made up,
+    /// such as `orders_customer_id_fkey1`.
+    ///
+    /// Keys that point at a table are found through `pg_depend`, which has an
+    /// index on what is depended upon
+    /// (https://www.postgresql.org/docs/current/catalog-pg-depend.html);
+    /// `pg_constraint` has none on `confrelid` and would be read whole.
+    public func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
+        let ownCopy = "(up.oid IS NULL OR up.conrelid <> con.conrelid)"
+        let ownKeys = "SELECT c.oid FROM pg_constraint c WHERE c.contype = 'f' AND c.conrelid IN (SELECT oid FROM asked)"
+        let source: String, condition: String
+        switch reach {
+        case .touching(let tables):
+            guard !tables.isEmpty else { return [] }
+            source = """
+                WITH asked AS (\(oids(of: tables))), candidate AS (
+                    \(ownKeys)
+                    UNION
+                    SELECT d.objid FROM pg_depend d
+                    WHERE d.refclassid = 'pg_class'::regclass AND d.refobjid IN (SELECT oid FROM asked)
+                      AND d.classid = 'pg_constraint'::regclass
+                )
+                """
+            condition = """
+                con.oid IN (SELECT oid FROM candidate)
+                  AND ((con.conrelid IN (SELECT oid FROM asked) AND \(ownCopy))
+                       OR (con.confrelid IN (SELECT oid FROM asked) AND (up.oid IS NULL OR up.confrelid <> con.confrelid)))
+                """
+        case .from(let tables):
+            guard !tables.isEmpty else { return [] }
+            source = "WITH asked AS (\(oids(of: tables))), candidate AS (\(ownKeys) OFFSET 0)"
+            condition = "con.oid IN (SELECT oid FROM candidate) AND \(ownCopy)"
+        case .inScope(let scope):
+            source = ""
+            condition = "con.conparentid = 0 AND \(scopeFilter(scope, namespace: "sn.nspname"))"
+        }
+        // `conperiod` and `conenforced` are new in PostgreSQL 18 and
+        // `confdelsetcols` in 15. Read through JSON, a column the server does
+        // not have is NULL instead of an error.
+        let rows = try await connection.queryAll(
+            """
+            \(source)
+            SELECT sn.nspname, sc.relname, tn.nspname, tc.relname, con.conname,
+                   \(Self.columnNames("con.conkey", of: "con.conrelid")),
+                   \(Self.columnNames("con.confkey", of: "con.confrelid")),
+                   con.confdeltype::text, con.confupdtype::text,
+                   CASE WHEN jsonb_typeof(all_columns.value -> 'confdelsetcols') = 'array' THEN (
+                       SELECT json_agg(a.attname ORDER BY s.ord)::text
+                       FROM jsonb_array_elements_text(all_columns.value -> 'confdelsetcols') WITH ORDINALITY s(attnum, ord)
+                       JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = s.attnum::int2
+                   ) END,
+                   COALESCE((all_columns.value ->> 'conenforced')::boolean, TRUE), con.convalidated,
+                   COALESCE((all_columns.value ->> 'conperiod')::boolean, FALSE)
+            FROM pg_constraint con
+            LEFT JOIN pg_constraint up ON up.oid = con.conparentid
+            JOIN pg_class sc ON sc.oid = con.conrelid
+            JOIN pg_namespace sn ON sn.oid = sc.relnamespace
+            JOIN pg_class tc ON tc.oid = con.confrelid
+            JOIN pg_namespace tn ON tn.oid = tc.relnamespace
+            CROSS JOIN LATERAL (SELECT to_jsonb(con) AS value OFFSET 0) all_columns
+            WHERE con.contype = 'f' AND \(condition)
+            ORDER BY sn.nspname, sc.relname, con.conname
+            """
+        )
+        return try rows.compactMap { row in
+            guard let schema = row.text(0), let table = row.text(1),
+                  let parentSchema = row.text(2), let parent = row.text(3),
+                  let columns = try Self.names(row[5]), let referenced = try Self.names(row[6]) else { return nil }
+            return ForeignKeyConstraint(
+                source: TableRef(database: schema, name: table), target: TableRef(database: parentSchema, name: parent),
+                name: row.text(4), ordinal: 0,
+                pairs: zip(columns, referenced).map { .init(column: $0, referencedColumn: $1) },
+                onDelete: Self.foreignKeyAction(row[7]), onDeleteColumns: try Self.names(row[9]),
+                onUpdate: Self.foreignKeyAction(row[8]),
+                isEnforced: row.flag(10), isValidated: row.flag(11), matchesPeriod: row.flag(12)
+            )
+        }
+    }
+
+    /// No partitions, as in `objectSummaries`, and no fingerprint.
+    public func tableRefs(in scope: SchemaScope) async throws -> [TableRef] {
+        let rows = try await connection.queryAll(
+            """
+            SELECT n.nspname, c.relname
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND \(scopeFilter(scope))
+            ORDER BY n.nspname, c.relname
+            """
+        )
+        return rows.compactMap { row in
+            row.text(0).flatMap { schema in row.text(1).map { TableRef(database: schema, name: $0) } }
+        }
+    }
+
+    private func oids(of tables: [TableRef]) -> String {
+        let names = tables.map { "(\(dialect.stringLiteral($0.database ?? "public")), \(dialect.stringLiteral($0.name)))" }
+        return """
+            SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE (n.nspname, c.relname) IN (\(names.joined(separator: ", ")))
+            """
+    }
+
+    /// SQL for the names of the columns whose numbers `numbers` holds, in
+    /// that order, as a JSON array: a name may contain any separator.
+    private static func columnNames(_ numbers: String, of table: String, first count: String? = nil) -> String {
+        """
+        to_json(ARRAY(
+            SELECT a.attname::text FROM unnest(\(numbers)) WITH ORDINALITY k(attnum, ord)
+            JOIN pg_attribute a ON a.attrelid = \(table) AND a.attnum = k.attnum
+            \(count.map { "WHERE k.ord <= \($0)" } ?? "") ORDER BY k.ord
+        ))::text
+        """
+    }
+
+    private static func names(_ value: BerryValue) throws -> [String]? {
+        guard case .text(let json) = value else { return nil }
+        return try JSONDecoder().decode([String].self, from: Data(json.utf8))
+    }
+
     /// Columns and indexes of `refs` in three queries, whatever their number:
     /// one resolves the oids, one reads the columns and one the indexes. Each
     /// detail carries the ref it was asked for, and an empty `foreignKeys`,
     /// because the keys of a whole scope come from `foreignKeys(scope:)`. A
     /// table that no longer exists is left out.
+    ///
+    /// A unique key is read from an index that is valid and has neither a
+    /// predicate nor an expression, and only its first `indnkeyatts` columns
+    /// are the key: the rest are those of an INCLUDE clause
+    /// (https://www.postgresql.org/docs/current/catalog-pg-index.html).
     public func tableDetails(_ refs: [TableRef]) async throws -> [TableDetail] {
         guard !refs.isEmpty else { return [] }
         func resolved(_ ref: TableRef) -> TableRef { TableRef(database: ref.database ?? "public", name: ref.name) }
@@ -467,7 +605,9 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                        SELECT a.attname FROM unnest(i.indkey) WITH ORDINALITY k(attnum, ord)
                        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
                        ORDER BY k.ord
-                   ), ',')
+                   ), ','),
+                   CASE WHEN i.indisunique AND i.indisvalid AND i.indpred IS NULL AND i.indexprs IS NULL
+                        THEN \(Self.columnNames("i.indkey", of: "i.indrelid", first: "i.indnkeyatts")) END
             FROM pg_index i
             JOIN pg_class ic ON ic.oid = i.indexrelid
             WHERE i.indrelid = ANY(\(oidList))
@@ -475,6 +615,7 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
             """
         )
         var indexesByOID: [Int64: [IndexInfo]] = [:]
+        var uniqueKeysByOID: [Int64: [UniqueKey]] = [:]
         for row in indexRows {
             guard case .int(let oid) = row[0], case .text(let name) = row[1] else { continue }
             let unique: Bool = if case .bool(let b) = row[2] { b } else { false }
@@ -482,6 +623,9 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                 joined.split(separator: ",").map(String.init)
             } else { [] }
             indexesByOID[oid, default: []].append(IndexInfo(name: name, isUnique: unique, columns: columns))
+            if let key = try Self.names(row[4]) {
+                uniqueKeysByOID[oid, default: []].append(UniqueKey(name: name, columns: key))
+            }
         }
 
         var seen = Set<TableRef>()
@@ -489,7 +633,8 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
             let key = resolved(ref)
             guard let oid = oidByRef[key], seen.insert(key).inserted else { return nil }
             return TableDetail(
-                ref: ref, columns: columnsByOID[oid] ?? [], indexes: indexesByOID[oid] ?? [], foreignKeys: []
+                ref: ref, columns: columnsByOID[oid] ?? [], indexes: indexesByOID[oid] ?? [], foreignKeys: [],
+                uniqueKeys: uniqueKeysByOID[oid] ?? []
             )
         }
     }

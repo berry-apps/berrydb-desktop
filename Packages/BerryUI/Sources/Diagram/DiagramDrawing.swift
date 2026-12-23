@@ -1,0 +1,113 @@
+import AppKit
+import BerryDiagram
+
+extension DiagramFonts {
+    static let app = DiagramFonts { role in
+        let font: NSFont = switch role {
+        case .tableName: NSFont.systemFont(ofSize: 13, weight: .semibold)
+        case .schemaName: NSFont.systemFont(ofSize: 10)
+        case .columnName: NSFont.systemFont(ofSize: 12)
+        case .primaryKeyName: NSFont.systemFont(ofSize: 12, weight: .medium)
+        case .columnType: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        case .footnote: NSFont.systemFont(ofSize: 11)
+        }
+        return font as CTFont
+    }
+}
+
+/// A diagram that is laid out and ready to be drawn.
+struct DiagramDrawing: Sendable, Identifiable {
+    /// Keeps the text it has shaped, so every diagram draws with the one.
+    static let painter = DiagramPainter(fonts: .app)
+    /// How long to look for a better layout before the diagram is shown.
+    private static let timeLimit = Duration.seconds(1)
+
+    let id = UUID()
+    let scene: DiagramScene
+    /// The cards with their places, sorted by id.
+    let cards: [DiagramLayoutResult.Card]
+    let root: DiagramNodeID
+
+    /// Lays out what was read. Not for the main thread. Throws only when the
+    /// task is cancelled.
+    init(_ reading: DiagramReading, bundle: Bundle = berryModuleBundle) throws {
+        var model = reading.model
+        if let more = Self.cardForOmittedTables(of: reading, bundle: bundle) { model.tables.append(more) }
+        let layout = try DiagramLayout.arrange(
+            model, options: .init(content: CardContent(root: reading.root), timeLimit: Self.timeLimit), measuring: DiagramFonts.app
+        )
+        scene = DiagramScene(
+            layout, of: model, root: reading.root, labels: DiagramText.labels(for: reading, bundle: bundle), measuring: DiagramFonts.app
+        )
+        cards = layout.cards
+        root = reading.root
+    }
+
+    static let omittedTables = DiagramNodeID(rawValue: "\u{1F}omitted tables")
+
+    /// Stands on the diagram, so that a copied picture does not look complete
+    /// either. It has the schema of the root, or it would count as a second
+    /// one and every card would name its schema.
+    private static func cardForOmittedTables(of reading: DiagramReading, bundle: Bundle) -> DiagramTable? {
+        guard reading.omittedTableCount > 0, let root = reading.model.tables.first(where: { $0.id == reading.root }) else { return nil }
+        return DiagramTable(
+            id: omittedTables,
+            ref: .init(database: root.ref.database, name: DiagramText.moreTables(reading.omittedTableCount, bundle: bundle)),
+            state: .loaded
+        )
+    }
+
+    /// The table whose card is at `point`.
+    func table(at point: CGPoint) -> DiagramNodeID? {
+        cards.first { $0.id != Self.omittedTables && $0.frame.contains(point) }?.id
+    }
+
+    var rootFrame: CGRect? { cards.first { $0.id == root }?.frame }
+}
+
+/// Which part of a diagram a window shows.
+struct DiagramViewport: Equatable {
+    static let zooms: ClosedRange<CGFloat> = 0.1...3
+    /// Below this zoom, the diagram of a table opens larger than it fits.
+    private static let leastFit: CGFloat = 0.65
+    private static let largerThanFit: CGFloat = 0.75
+
+    var zoom: CGFloat
+    /// The point of the scene in the middle of the window.
+    var center: CGPoint
+
+    /// How much of the canvas is left free around the scene, in points of the
+    /// scene. Below 35 percent only the tables' names are drawn, in one size
+    /// on the screen, and those at the edge reach past their cards.
+    static func margin(at zoom: CGFloat) -> CGFloat {
+        zoom < 0.35 ? max(48 / zoom, DiagramPicture.margin) : DiagramPicture.margin
+    }
+
+    /// All of the scene, and never larger than its real size.
+    static func fitting(_ scene: CGSize, in window: CGSize) -> DiagramViewport {
+        func zoom(margin: CGFloat, on screen: CGFloat) -> CGFloat {
+            min(
+                (window.width - screen) / (scene.width + 2 * margin), (window.height - screen) / (scene.height + 2 * margin)
+            )
+        }
+        var fit = zoom(margin: DiagramPicture.margin, on: 0)
+        if fit < 0.35 { fit = zoom(margin: 0, on: 2 * 48) }
+        return DiagramViewport(
+            zoom: min(max(fit, zooms.lowerBound), 1), center: CGPoint(x: scene.width / 2, y: scene.height / 2)
+        )
+    }
+
+    /// What a diagram opens with: all of it, unless its text would be too
+    /// small to read. Then the table it was opened from is in the middle, or
+    /// at the top when it is taller than the window.
+    static func opening(_ drawing: DiagramDrawing, in window: CGSize) -> DiagramViewport {
+        let fit = fitting(drawing.scene.size, in: window)
+        guard fit.zoom < leastFit, let root = drawing.rootFrame else { return fit }
+        let visibleHeight = window.height / largerThanFit
+        let top = root.minY - DiagramPicture.margin + visibleHeight / 2
+        return DiagramViewport(
+            zoom: largerThanFit,
+            center: CGPoint(x: root.midX, y: root.height + 2 * DiagramPicture.margin > visibleHeight ? top : root.midY)
+        )
+    }
+}

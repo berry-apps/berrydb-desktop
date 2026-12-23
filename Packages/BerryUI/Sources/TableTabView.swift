@@ -12,6 +12,7 @@ struct TableTabView: View {
     let isProduction: Bool
  /// FK jump: open the referenced row in another table tab.
     var onOpenReference: ((ForeignKeyInfo, BerryValue) -> Void)?
+    var onOpenDiagram: () -> Void = {}
     /// The window has no menu item for the review shortcut, so the button of
     /// the pending-changes bar has it.
     var reviewsWithShortcut = false
@@ -127,7 +128,18 @@ struct TableTabView: View {
             .disabled(state.buffer.rowCount == 0 || session == nil)
             .help(L("Export SQL…"))
 
-            Spacer()
+            if state.object.kind == .table, let session, WorkspaceViewModel.hasDiagrams(session.config.driver) {
+                Button(action: onOpenDiagram) {
+                    Label(L("Diagram"), systemImage: DiagramText.systemImage)
+                }
+                .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
+                .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
+                .help(L("Show the tables that foreign keys connect to this one"))
+            }
+
+            // In a narrow window the field gives way before the buttons'
+            // titles are cut.
+            Spacer().layoutPriority(-2)
 
  // Raw WHERE filter — user-authored, same trust as the editor.
             HStack(spacing: 4) {
@@ -143,9 +155,11 @@ struct TableTabView: View {
                     }
             }
             .padding(.horizontal, 6)
-            .frame(width: 220, height: 20)
+            .frame(minWidth: 120, maxWidth: 220)
+            .frame(height: 20)
             .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 4))
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.primary.opacity(0.15), lineWidth: 1))
+            .layoutPriority(-1)
 
             Button {
                 showFilterBuilder = true

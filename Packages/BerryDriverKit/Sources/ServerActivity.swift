@@ -53,6 +53,8 @@ public enum OwnSessionRole: Hashable, Sendable {
     case metadata
     case monitor
     case plan
+    /// Opened while a diagram of tables is, to read their keys and columns.
+    case diagram
     case aiReadOnly
     /// Opened to look at what a saved profile's user may do, and closed
     /// after that.

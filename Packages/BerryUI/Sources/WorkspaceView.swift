@@ -899,6 +899,7 @@ public struct WorkspaceView: View {
             backup: { viewModel.openTool(.backup) },
             restoreDump: { showRestoreDumpSheet = true },
             goToTable: { showQuickOpen = true },
+            openDiagram: viewModel.diagramTarget.map { table in { viewModel.openDiagram(of: table) } },
             commandPalette: { showCommandPalette = true },
             importLegacyData: LegacyDataImportPresenter.folder == nil ? nil : { showLegacyImport = true }
         )
@@ -1748,6 +1749,9 @@ public struct WorkspaceView: View {
             if object.kind.isRelational {
                 Button(L("Open Data")) { viewModel.select(object) }
             }
+            if object.kind == .table, let session = viewModel.session, WorkspaceViewModel.hasDiagrams(session.config.driver) {
+                Button(L("Open Diagram")) { viewModel.openDiagram(of: object) }
+            }
             if object.kind == .table {
                 Button(L("Edit Table…")) {
                     Task {
@@ -2550,7 +2554,8 @@ public struct WorkspaceView: View {
                 state: state,
                 session: viewModel.session,
                 isProduction: viewModel.isProductionSession,
-                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) }
+                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) },
+                onOpenDiagram: { viewModel.openDiagram(of: state.object) }
             )
             .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .editor(let document):
@@ -2621,6 +2626,13 @@ public struct WorkspaceView: View {
                 onRefreshSchema: { viewModel.refreshSchema() },
                 onSave: { viewModel.saveActiveElasticsearchQuery() },
                 onFocus: { viewModel.focusedGroupID = groupID }
+            )
+        case .diagram(let state):
+            DiagramTabView(
+                state: state,
+                isProduction: viewModel.isProductionSession,
+                isConnectionLost: viewModel.isConnectionLost,
+                onOpen: { viewModel.openData(of: $0, from: state) }
             )
         case .mermaidDiagram(let state):
             MermaidTabView(source: state.source)

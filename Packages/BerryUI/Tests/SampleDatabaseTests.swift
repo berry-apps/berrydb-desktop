@@ -21,6 +21,13 @@ struct SampleDatabaseTests {
         return directory
     }
 
+    /// Every table of the sample database, with the number of its rows.
+    private static let rowCounts: [(table: String, count: Int)] = [
+        ("addresses", 50), ("categories", 12), ("customers", 40), ("order_items", 300),
+        ("orders", 120), ("payments", 117), ("product_suppliers", 34), ("products", 24),
+        ("reviews", 36), ("shipment_items", 266), ("shipments", 112), ("suppliers", 8),
+    ]
+
     /// Every row of `sql`, each column rendered as text.
     private func rows(_ sql: String, in url: URL) throws -> [[String]] {
         var db: OpaquePointer?
@@ -49,8 +56,10 @@ struct SampleDatabaseTests {
     /// The schema and every row of every table, in a fixed order.
     private func dump(_ url: URL) throws -> [[String]] {
         var all = try rows("SELECT type, name, sql FROM sqlite_master ORDER BY type, name", in: url)
-        for table in ["customers", "products", "orders", "order_items"] {
-            all += try rows("SELECT * FROM \(table) ORDER BY id", in: url)
+        for (table, _) in Self.rowCounts {
+            // The first two columns order every table: `id` is unique where
+            // there is one, and `product_suppliers` has a key of two columns.
+            all += try rows("SELECT * FROM \(table) ORDER BY 1, 2", in: url)
         }
         all += try rows("SELECT * FROM product_revenue ORDER BY product_id", in: url)
         return all
@@ -63,28 +72,209 @@ struct SampleDatabaseTests {
 
         try SampleDatabase.ensureFile(at: url, script: SampleDatabase.script())
 
-        #expect(url.lastPathComponent == "BerryDB Sample.sqlite")
+        #expect(url.lastPathComponent == "BerryDB Sample 2.sqlite")
         #expect(url.deletingLastPathComponent().lastPathComponent == "Samples")
         #expect(try rows("PRAGMA quick_check", in: url) == [["ok"]])
         #expect(try rows("PRAGMA foreign_key_check", in: url).isEmpty)
         let objects = try rows(
             "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name", in: url
         )
-        #expect(objects.filter { $0[0] == "table" }.map { $0[1] } == ["customers", "order_items", "orders", "products"])
+        #expect(objects.filter { $0[0] == "table" }.map { $0[1] } == Self.rowCounts.map { $0.table })
         #expect(objects.filter { $0[0] == "view" }.map { $0[1] } == ["product_revenue"])
-        #expect(objects.filter { $0[0] == "index" }.count >= 2)
-        #expect(try count("customers", in: url) == 40)
-        #expect(try count("products", in: url) == 24)
-        #expect(try count("orders", in: url) == 120)
-        #expect(try count("order_items", in: url) == 300)
+        #expect(objects.filter { $0[0] == "index" }.count == 13)
+        for (table, expected) in Self.rowCounts {
+            #expect(try count(table, in: url) == expected, "\(table)")
+        }
         let statuses = try rows("SELECT DISTINCT status FROM orders ORDER BY status", in: url).map { $0[0] }
         #expect(statuses == ["cancelled", "delivered", "pending", "shipped"])
         #expect(try rows("SELECT email FROM customers WHERE email NOT LIKE '%@example.com'", in: url).isEmpty)
-        #expect(try count("product_revenue", in: url) > 0)
+        #expect(try count("product_revenue", in: url) == 24)
         // Only the final file is left in the folder: no temporary build file
         // and no rollback journal.
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
-        #expect(leftovers == ["BerryDB Sample.sqlite"])
+        #expect(leftovers == ["BerryDB Sample 2.sqlite"])
+    }
+
+    /// The keys show every kind of relationship: a table that refers to
+    /// itself, two keys to one table, a key of two columns, a link table, and
+    /// each delete rule the file uses.
+    @Test func theForeignKeysAreTheIntendedOnes() throws {
+        let directory = try makeDataDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = SampleDatabase.fileURL(in: directory)
+        try SampleDatabase.ensureFile(at: url, script: SampleDatabase.script())
+
+        // One row per referencing column. The last value is the column's
+        // place in its key: only the key of two columns has a second.
+        let keys = try rows(
+            """
+            SELECT m.name || '.' || f."from", f."table" || '.' || f."to", f.on_delete, f.seq + 1
+            FROM sqlite_master m
+            JOIN pragma_foreign_key_list(m.name) f
+            WHERE m.type = 'table'
+            ORDER BY m.name, f."from"
+            """, in: url
+        )
+        #expect(keys == [
+            ["addresses.customer_id", "customers.id", "CASCADE", "1"],
+            ["categories.parent_id", "categories.id", "SET NULL", "1"],
+            ["order_items.order_id", "orders.id", "CASCADE", "1"],
+            ["order_items.product_id", "products.id", "NO ACTION", "1"],
+            ["orders.billing_address_id", "addresses.id", "NO ACTION", "1"],
+            ["orders.customer_id", "customers.id", "NO ACTION", "1"],
+            ["orders.shipping_address_id", "addresses.id", "NO ACTION", "1"],
+            ["payments.order_id", "orders.id", "CASCADE", "1"],
+            ["product_suppliers.product_id", "products.id", "CASCADE", "1"],
+            ["product_suppliers.supplier_id", "suppliers.id", "CASCADE", "1"],
+            ["products.category_id", "categories.id", "NO ACTION", "1"],
+            ["reviews.customer_id", "customers.id", "SET NULL", "1"],
+            ["reviews.product_id", "products.id", "CASCADE", "1"],
+            ["shipment_items.order_id", "order_items.order_id", "NO ACTION", "1"],
+            ["shipment_items.product_id", "order_items.product_id", "NO ACTION", "2"],
+            ["shipment_items.shipment_id", "shipments.id", "CASCADE", "1"],
+            ["shipments.order_id", "orders.id", "CASCADE", "1"],
+        ])
+        let optional = try rows(
+            """
+            SELECT m.name || '.' || c.name
+            FROM sqlite_master m
+            JOIN pragma_table_info(m.name) c
+            JOIN pragma_foreign_key_list(m.name) f ON f."from" = c.name
+            WHERE m.type = 'table' AND c."notnull" = 0
+            ORDER BY 1
+            """, in: url
+        ).map { $0[0] }
+        #expect(optional == ["categories.parent_id", "orders.billing_address_id", "reviews.customer_id"])
+    }
+
+    /// Rules of the store that no key or check enforces. Each query returns
+    /// the rows that break its rule.
+    private static let violations: [(rule: String, query: String)] = [
+        ("a payment is the sum of the order's lines", """
+            SELECT p.order_id FROM payments p JOIN order_items i ON i.order_id = p.order_id
+            GROUP BY p.order_id HAVING p.amount <> ROUND(SUM(i.quantity * i.unit_price), 2)
+            """),
+        ("only cancelled orders are refunded, and all that were paid", """
+            SELECT o.id FROM orders o JOIN payments p ON p.order_id = o.id
+            WHERE (o.status = 'cancelled') <> (p.refunded_at IS NOT NULL)
+            """),
+        ("the revenue view adds up to the payments of delivered orders", """
+            SELECT 1 WHERE (SELECT ROUND(SUM(revenue), 2) FROM product_revenue) <> (
+                SELECT ROUND(SUM(p.amount), 2) FROM payments p
+                JOIN orders o ON o.id = p.order_id WHERE o.status = 'delivered'
+            )
+            """),
+        ("an order uses its own customer's addresses", """
+            SELECT o.id FROM orders o
+            JOIN addresses a ON a.id IN (o.shipping_address_id, o.billing_address_id)
+            WHERE a.customer_id <> o.customer_id
+            """),
+        ("a customer's city is that of the home address", """
+            SELECT c.id FROM customers c JOIN addresses a ON a.id = c.id
+            WHERE a.customer_id <> c.id OR a.city <> c.city
+            """),
+        ("a parcel holds lines of its own order", """
+            SELECT i.id FROM shipment_items i JOIN shipments s ON s.id = i.shipment_id
+            WHERE i.order_id <> s.order_id
+            """),
+        ("no line is sent more than once", """
+            SELECT i.id FROM order_items i
+            JOIN shipment_items s ON s.order_id = i.order_id AND s.product_id = i.product_id
+            GROUP BY i.id HAVING SUM(s.quantity) > i.quantity
+            """),
+        ("shipped and delivered orders were sent in full", """
+            SELECT i.id FROM order_items i JOIN orders o ON o.id = i.order_id
+            LEFT JOIN shipment_items s ON s.order_id = i.order_id AND s.product_id = i.product_id
+            WHERE o.status IN ('shipped', 'delivered')
+            GROUP BY i.id HAVING COALESCE(SUM(s.quantity), 0) <> i.quantity
+            """),
+        ("nothing of a cancelled order was sent", """
+            SELECT o.id FROM orders o JOIN shipments s ON s.order_id = o.id WHERE o.status = 'cancelled'
+            """),
+        ("an order is delivered once all its parcels are", """
+            SELECT o.id FROM orders o JOIN shipments s ON s.order_id = o.id
+            WHERE o.status IN ('shipped', 'delivered')
+            GROUP BY o.id HAVING (o.status = 'delivered') <> (COUNT(*) = COUNT(s.delivered_at))
+            """),
+        ("customers sign up before they order", """
+            SELECT o.id FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.ordered_at <= c.created_at
+            """),
+        ("orders are paid after they are placed", """
+            SELECT o.id FROM orders o JOIN payments p ON p.order_id = o.id WHERE p.paid_at <= o.ordered_at
+            """),
+        ("parcels leave after the payment", """
+            SELECT s.id FROM shipments s LEFT JOIN payments p ON p.order_id = s.order_id
+            WHERE p.id IS NULL OR s.shipped_at <= p.paid_at
+            """),
+        ("a reviewer had received the product", """
+            SELECT r.id FROM reviews r WHERE r.customer_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM orders o
+                JOIN shipments s ON s.order_id = o.id
+                JOIN shipment_items i ON i.shipment_id = s.id
+                WHERE o.customer_id = r.customer_id AND i.product_id = r.product_id
+                    AND s.delivered_at < r.created_at
+            )
+            """),
+        ("every product has a supplier", """
+            SELECT id FROM products WHERE id NOT IN (SELECT product_id FROM product_suppliers)
+            """),
+        ("the store buys for less than it sells", """
+            SELECT p.id FROM products p JOIN product_suppliers s ON s.product_id = p.id WHERE s.unit_cost >= p.price
+            """),
+        ("supplier addresses use the reserved domain", """
+            SELECT id FROM suppliers WHERE email NOT LIKE '%.example.org'
+            """),
+    ]
+
+    @Test func theRowsAgreeWithEachOther() throws {
+        let directory = try makeDataDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = SampleDatabase.fileURL(in: directory)
+        try SampleDatabase.ensureFile(at: url, script: SampleDatabase.script())
+
+        for (rule, query) in Self.violations {
+            #expect(try rows(query, in: url).isEmpty, "\(rule)")
+        }
+    }
+
+    /// Rows that make a first join, filter or LEFT JOIN worth running.
+    @Test func thereAreUnusualRowsToFind() throws {
+        let directory = try makeDataDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = SampleDatabase.fileURL(in: directory)
+        try SampleDatabase.ensureFile(at: url, script: SampleDatabase.script())
+
+        let withoutOrders = try rows(
+            "SELECT id FROM customers WHERE id NOT IN (SELECT customer_id FROM orders) ORDER BY id", in: url
+        )
+        #expect(withoutOrders == [["37"], ["38"], ["39"], ["40"]])
+        let unpaid = try rows(
+            "SELECT id, status FROM orders WHERE id NOT IN (SELECT order_id FROM payments) ORDER BY id", in: url
+        )
+        #expect(unpaid == [["31", "cancelled"], ["73", "cancelled"], ["118", "pending"]])
+        let partlySent = try rows(
+            """
+            SELECT o.id, COUNT(i.id), COUNT(s.id) FROM orders o
+            JOIN order_items i ON i.order_id = o.id
+            LEFT JOIN shipment_items s ON s.order_id = i.order_id AND s.product_id = i.product_id
+            GROUP BY o.id HAVING COUNT(s.id) > 0 AND COUNT(s.id) < COUNT(i.id)
+            """, in: url
+        )
+        #expect(partlySent == [["115", "4", "2"]])
+        let inTwoParcels = try rows(
+            "SELECT order_id FROM shipments GROUP BY order_id HAVING COUNT(*) > 1 ORDER BY order_id", in: url
+        )
+        #expect(inTwoParcels == [["23"], ["47"], ["66"], ["91"], ["111"]])
+        let refunds = try rows("SELECT COUNT(refunded_at) FROM payments", in: url)
+        #expect(refunds == [["6"]])
+        let kettleSuppliers = try rows("SELECT supplier_id FROM product_suppliers WHERE product_id = 5 ORDER BY 1", in: url)
+        #expect(kettleSuppliers == [["1"], ["2"], ["3"]])
+        let withoutReviews = try rows(
+            "SELECT id FROM products WHERE id NOT IN (SELECT product_id FROM reviews) ORDER BY id", in: url
+        )
+        #expect(withoutReviews == [["7"], ["14"]])
+        let bestSeller = try rows("SELECT * FROM product_revenue ORDER BY revenue DESC LIMIT 1", in: url)
+        #expect(bestSeller == [["19", "Cinder Camp Stove", "Camping", "11", "989.89"]])
     }
 
     @Test func twoBuildsHoldTheSameSchemaAndRows() throws {
@@ -99,7 +289,7 @@ struct SampleDatabaseTests {
         try SampleDatabase.ensureFile(at: SampleDatabase.fileURL(in: second), script: script)
 
         let firstDump = try dump(SampleDatabase.fileURL(in: first))
-        #expect(firstDump.count > 400)
+        #expect(firstDump.count > 1_000)
         #expect(firstDump == (try dump(SampleDatabase.fileURL(in: second))))
     }
 
@@ -163,6 +353,31 @@ struct SampleDatabaseTests {
 
         #expect(found.id == existing.id)
         #expect(viewModel.profiles.count == 1)
+    }
+
+    /// Version 1.2.2 built a file with four tables. A person who has it gets
+    /// the larger store beside it, and keeps every change made to the old one.
+    @Test func theSampleOfAnEarlierVersionIsLeftAlone() async throws {
+        defer { store.remove() }
+        DriverRegistry.register(SQLiteDriver.self)
+        let directory = try makeDataDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let folder = SampleDatabase.fileURL(in: directory).deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let old = folder.appendingPathComponent("BerryDB Sample.sqlite")
+        let content = Data("changed by a person".utf8)
+        try content.write(to: old)
+        let viewModel = try WorkspaceViewModel(storePath: store.path)
+        viewModel.save(
+            profile: ConnectionProfile(driverID: "sqlite", name: L("Sample Database"), filePath: old.path), secrets: .init()
+        )
+
+        await viewModel.openSampleDatabase(dataDirectory: directory)
+
+        #expect(try Data(contentsOf: old) == content)
+        #expect(Set(viewModel.profiles.map(\.name)) == [L("Sample Database"), L("Sample Database") + " 2"])
+        #expect(viewModel.objects.contains { $0.name == "shipments" })
+        viewModel.disconnect()
     }
 
     @Test func openingTheSampleConnectsAndSecondOpenReusesTheProfile() async throws {
