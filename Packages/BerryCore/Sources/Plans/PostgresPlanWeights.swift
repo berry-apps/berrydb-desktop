@@ -5,8 +5,9 @@
 /// the costs up (`src/backend/optimizer/path/costsize.c`) and where the
 /// executor runs a step for the first time.
 extension PostgresPlanTree {
-    /// What the planner adds, up to PostgreSQL 17, to a step it was told not
-    /// to use. Later versions count such steps apart from the cost.
+    /// What the planner adds, up to PostgreSQL 17, to the startup cost of a
+    /// step it was told not to use. Later versions count such steps apart from
+    /// the cost and state it as `Disabled`.
     private static let costOfStepTurnedOff = 1e10
     /// `cpu_operator_cost` and `cpu_tuple_cost` as they are by default.
     private static let operatorCost = 0.0025
@@ -22,11 +23,51 @@ extension PostgresPlanTree {
                 return .weighed(weights)
             }
         }
+        if markStepsTurnedOffByCost() { return .stepTurnedOff }
         let costs = steps.map { $0.estimate?.cost ?? 0 }
-        if costs.contains(where: { $0 >= Self.costOfStepTurnedOff }) { return .stepTurnedOff }
         guard let weights = PlanWeights(basis: .cost, values: costs, charges: steps.indices.map { costCharge(of: $0) })
         else { return .noNumbers }
         return .weighed(weights)
+    }
+
+    // MARK: Steps turned off
+
+    /// Finds the steps with the extra cost and says whether there are any. A
+    /// join of large tables honestly costs as much, but not before its first
+    /// row.
+    private mutating func markStepsTurnedOffByCost() -> Bool {
+        // The server says it itself, and its costs are honest.
+        guard !steps.contains(where: { $0.attributes.contains { $0.name == "Disabled" } }) else { return false }
+        let found = steps.indices.filter(hasCostOfStepTurnedOff)
+        for id in found { updateStep(id) { $0.isTurnedOff = true } }
+        return !found.isEmpty
+    }
+
+    private func hasCostOfStepTurnedOff(_ id: Int) -> Bool {
+        guard let estimate = steps[id].estimate, estimate.startupCost >= Self.costOfStepTurnedOff, canBeTurnedOff(id)
+        else { return false }
+        // Before its first row a step waits for the first ones from below,
+        // or, to sort or to group, for all of them.
+        let below = nodes[id].children.compactMap { steps[$0].estimate }
+        let least = below.reduce(0) { $0 + $1.startupCost }
+        let rows = below.reduce(0) { $0 + $1.rows }
+        let most = below.reduce(0) { $0 + $1.cost } + rows * Self.rowCost * 10
+        // With more than half of the extra cost in honest work the two
+        // cannot be told apart, and the shares are not far off either.
+        return estimate.startupCost - least >= Self.costOfStepTurnedOff - 1
+            && most - least < Self.costOfStepTurnedOff / 2
+    }
+
+    /// Whether the server has a setting to turn such a step off, of those
+    /// that add to the cost.
+    private func canBeTurnedOff(_ id: Int) -> Bool {
+        switch nodes[id].type {
+        case "Seq Scan", "Index Scan", "Index Only Scan", "Bitmap Heap Scan", "Tid Scan", "Tid Range Scan", "Nested Loop",
+            "Hash Join", "Merge Join", "Sort", "Materialize", "Gather Merge":
+            true
+        case "Aggregate": ["Hashed", "Mixed"].contains(value("Strategy", of: id) ?? "")
+        default: false
+        }
     }
 
     // MARK: Cost

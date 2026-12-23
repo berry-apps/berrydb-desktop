@@ -232,10 +232,56 @@ struct PostgresPlanReaderTests {
     }
 
     @Test func aStepThatWasTurnedOffHidesTheCosts() throws {
-        let scan = step("Seq Scan", cost: 10_000_003_065)
-        #expect(try graph(scan).weights == .stepTurnedOff)
+        let scan = step("Seq Scan", cost: 10_000_003_065, ["Startup Cost": 10_000_000_000])
+        let found = try graph(scan)
+        #expect(found.weights == .stepTurnedOff)
+        #expect(found.steps.map(\.isTurnedOff) == [true])
         #expect(try graph(scan.merging(["Actual Total Time": 5, "Actual Loops": 1]) { $1 }).weights.weights?.basis == .time)
         #expect(try graph(["Node Type": "Seq Scan"]).weights == .noNumbers)
+        // Only the step itself, not those that wait for it.
+        let above = try graph(step("Limit", cost: 10_000_003_100, ["Startup Cost": 10_000_003_100], [
+            step("Sort", cost: 10_000_003_200, ["Startup Cost": 10_000_003_100], [scan]),
+        ]))
+        #expect(above.weights == .stepTurnedOff)
+        #expect(above.steps.map(\.isTurnedOff) == [false, false, true])
+        let sort = try graph(step("Sort", cost: 10_000_000_200, ["Startup Cost": 10_000_000_100], [step("Seq Scan", cost: 90)]))
+        #expect(sort.steps.map(\.isTurnedOff) == [true, false])
+        let join = try graph(step("Nested Loop", cost: 10_000_000_900, ["Startup Cost": 10_000_000_000.42], [
+            step("Seq Scan", cost: 90, outer), step("Index Scan", cost: 8, ["Startup Cost": 0.42].merging(inner) { $1 }),
+        ]))
+        #expect(join.steps.map(\.isTurnedOff) == [true, false, false])
+    }
+
+    /// Three times 100,000 rows with each other.
+    @Test func aCostThatIsHonestIsNoSignOfAStepTurnedOff() throws {
+        let kept = step("Materialize", cost: 3_000, rows: 100_000, inner, [step("Seq Scan", cost: 2_500, rows: 100_000, outer)])
+        let pairs = step("Nested Loop", cost: 1.25e8, rows: 1e10, outer, [step("Seq Scan", cost: 2_500, rows: 100_000, outer), kept])
+        let join = step("Nested Loop", cost: 1.25e13, rows: 1e15, outer, [pairs, kept])
+        for plan in [
+            join, step("Aggregate", cost: 1.5e13, ["Startup Cost": 1.5e13, "Strategy": "Plain"], [join]),
+            step("Aggregate", cost: 1.5e13, ["Startup Cost": 1.5e13, "Strategy": "Hashed"], [join]),
+            step("Sort", cost: 9e13, rows: 1e15, ["Startup Cost": 9e13], [join]),
+            step("Merge Join", cost: 9e13, ["Startup Cost": 2e10], [join, step("Seq Scan", cost: 10, inner)]),
+        ] {
+            let graph = try graph(plan)
+            #expect(graph.weights.weights != nil)
+            #expect(graph.steps.filter(\.isTurnedOff).isEmpty)
+        }
+    }
+
+    /// Since PostgreSQL 18 the server says it, and adds nothing to the cost.
+    @Test func theServersOwnWordForAStepTurnedOffCounts() throws {
+        let scan = step("Seq Scan", cost: 3_065, ["Disabled": true])
+        #expect(try graph(scan).weights.weights != nil)
+        #expect(try graph(scan).steps.map(\.isTurnedOff) == [true])
+        let honest = step("Sort", cost: 3e10, ["Startup Cost": 2e10, "Disabled": false], [step("Seq Scan", cost: 90, ["Disabled": false])])
+        #expect(try graph(honest).weights.weights != nil)
+        #expect(try graph(honest).steps.map(\.isTurnedOff) == [false, false])
+    }
+
+    @Test(arguments: recorded.filter { $0.statement.name == "step-turned-off" })
+    func aRealStepTurnedOffIsFound(_ recorded: Recorded) throws {
+        #expect(try recorded.graph(measured: false).steps.filter(\.isTurnedOff).map(\.testName) == ["Seq Scan orders"])
     }
 
     // MARK: Steps

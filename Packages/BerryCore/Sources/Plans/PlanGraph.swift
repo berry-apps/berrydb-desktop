@@ -97,6 +97,9 @@ public struct PlanStep: Sendable, Equatable, Identifiable {
     public var mayStopEarly: Bool
     /// Why a full read starts over; nil when it is not known to.
     public var repetition: PlanRepetition?
+    /// Whether the server was told not to use such a step and used it all the
+    /// same, for want of another way.
+    public var isTurnedOff: Bool
     public var role: PlanStepRole
     public var estimate: PlanEstimate?
     public var measured: PlanMeasurement?
@@ -106,8 +109,8 @@ public struct PlanStep: Sendable, Equatable, Identifiable {
     public init(
         id: Int, parent: Int?, depth: Int, operation: PlanOperation, nativeName: String,
         object: PlanObject? = nil, condition: String? = nil, mayStopEarly: Bool = false,
-        repetition: PlanRepetition? = nil, role: PlanStepRole = .child, estimate: PlanEstimate? = nil, measured: PlanMeasurement? = nil,
-        attributes: [PlanAttribute] = []
+        repetition: PlanRepetition? = nil, isTurnedOff: Bool = false, role: PlanStepRole = .child,
+        estimate: PlanEstimate? = nil, measured: PlanMeasurement? = nil, attributes: [PlanAttribute] = []
     ) {
         self.id = id
         self.parent = parent
@@ -118,6 +121,7 @@ public struct PlanStep: Sendable, Equatable, Identifiable {
         self.condition = condition
         self.mayStopEarly = mayStopEarly
         self.repetition = repetition
+        self.isTurnedOff = isTurnedOff
         self.role = role
         self.estimate = estimate
         self.measured = measured

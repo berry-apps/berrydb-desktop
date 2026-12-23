@@ -141,7 +141,7 @@ private struct PostgresStepValues {
         PlanStep(
             id: id, parent: parent, depth: depth, operation: operation(type, hasStepsBelow: hasStepsBelow),
             nativeName: nativeName(type), object: object(type), condition: self["Index Cond"] ?? self["TID Cond"],
-            role: role, estimate: estimate, measured: measured, attributes: attributes
+            isTurnedOff: self["Disabled"] == "true", role: role, estimate: estimate, measured: measured, attributes: attributes
         )
     }
 
