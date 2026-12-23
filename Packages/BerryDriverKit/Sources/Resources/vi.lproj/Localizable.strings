@@ -32,3 +32,4 @@
 "Run SET IMPLICIT_TRANSACTIONS OFF first, then explain." = "Hãy chạy SET IMPLICIT_TRANSACTIONS OFF trước, rồi explain.";
 "Not explained. This connection holds a temporary table, a cursor or a session setting that could be lost. Connect again, then explain." = "Chưa explain. Kết nối này đang giữ bảng tạm, cursor hoặc thiết lập phiên có thể bị mất. Hãy kết nối lại rồi explain.";
 "Not explained. The statement calls another server, which may act on it while the plan is made." = "Chưa explain. Câu lệnh gọi server khác, và server đó có thể thực thi trong lúc lập kế hoạch.";
+"The server sent no complete plan." = "Server không gửi kế hoạch đầy đủ.";

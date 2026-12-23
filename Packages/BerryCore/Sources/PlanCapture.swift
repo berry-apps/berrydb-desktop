@@ -164,8 +164,13 @@ private enum PlanText {
         guard !statement.transactSQLBoundaries.contains(where: { $0 > lead }) else {
             throw PlanRequestRefused.notOneStatement
         }
-        let runsProcedure = first == "EXEC" || first == "EXECUTE"
+        // `EXECUTE AS USER = '…'` changes who the session acts as.
+        let isExecute = first == "EXEC" || first == "EXECUTE"
+        if isExecute, words.count > 1, words[1] == "AS" { throw PlanRequestRefused.hasNoPlan }
+        // Leads the statement or follows INSERT.
+        var runsProcedure = false
         for (token, word) in zip(statement.tokens, words) {
+            if token.depth == 0, word == "EXEC" || word == "EXECUTE" { runsProcedure = true }
             let name = token.kind == .quotedIdentifier
                 ? SQLStatementClassifier.unquoted(token.text(in: source)).uppercased() : word
             if let name, remoteCalls.contains(name) { throw PlanRequestRefused.readsAnotherServer }

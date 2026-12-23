@@ -252,6 +252,12 @@ extension PlanCleanupFailed: LocalizedError {
     }
 }
 
+extension PlanIncomplete: LocalizedError {
+    public var errorDescription: String? {
+        String(localized: "The server sent no complete plan.", bundle: driverKitModuleBundle)
+    }
+}
+
 extension PlanPermissionMissing: LocalizedError {
     public var errorDescription: String? {
         String(

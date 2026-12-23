@@ -1085,6 +1085,13 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
     }
 
+    /// What a plan waits for on the connection of `gate`. A running EXPLAIN is
+    /// the plan itself.
+    private nonisolated static func workBlockingPlan(on gate: SessionGate?) -> SessionWork? {
+        guard let running = gate?.running, running != .explain else { return nil }
+        return running
+    }
+
     /// Why a statement got no answer in time. One that waited for `work`,
     /// a scope that has the connection, was never sent, and a reconnect would
     /// end what the user is running.
@@ -1145,12 +1152,10 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
 
         let timeoutLabel = effectiveTimeout < 1 && effectiveTimeout > 0 ? String(format: "%.1f", effectiveTimeout) : "\(Int(ceil(effectiveTimeout)))"
+        let ownGate = readOnly == nil ? session.gate : nil
         let box = try await UnstoppableTimeoutRace.run(
             timeoutSeconds: effectiveTimeout,
-            timeoutError: Self.timedOut(
-                after: timeoutLabel,
-                behind: readOnly == nil ? session.gate.running.flatMap { $0 == .explain ? nil : $0 } : nil
-            )
+            timeoutError: Self.timedOut(after: timeoutLabel, behind: Self.workBlockingPlan(on: ownGate))
         ) {
             guard lease.isValid else { throw CancellationError() }
             var runner: QueryService.StatementRunner?

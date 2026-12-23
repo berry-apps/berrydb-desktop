@@ -32,3 +32,4 @@
 "Run SET IMPLICIT_TRANSACTIONS OFF first, then explain." = "Run SET IMPLICIT_TRANSACTIONS OFF first, then explain.";
 "Not explained. This connection holds a temporary table, a cursor or a session setting that could be lost. Connect again, then explain." = "Not explained. This connection holds a temporary table, a cursor or a session setting that could be lost. Connect again, then explain.";
 "Not explained. The statement calls another server, which may act on it while the plan is made." = "Not explained. The statement calls another server, which may act on it while the plan is made.";
+"The server sent no complete plan." = "The server sent no complete plan.";

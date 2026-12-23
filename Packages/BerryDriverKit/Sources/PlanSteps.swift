@@ -192,6 +192,11 @@ public struct PlanCleanupFailed: Error, Sendable, Equatable {
     public init(message: String) { self.message = message }
 }
 
+/// The server answered without a whole plan, so what it sent is not shown.
+public struct PlanIncomplete: Error, Sendable, Equatable {
+    public init() {}
+}
+
 /// The login may not see plans in the current database.
 public struct PlanPermissionMissing: Error, Sendable, Equatable {
     public init() {}

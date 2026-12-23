@@ -368,6 +368,7 @@ struct PlanCaptureTests {
         "SET SHOWPLAN_XML OFF", "SET NOCOUNT ON", "USE shop", "BEGIN TRAN", "COMMIT", "ROLLBACK", "SAVE TRAN a",
         "CREATE TABLE t (id INT)", "DROP TABLE t", "TRUNCATE TABLE t", "KILL 53", "DECLARE @a INT", "sp_who",
         "IF 1 = 1 DELETE FROM t", "WAITFOR DELAY '1'", "[SELECT] 1", "(DELETE FROM t)",
+        "EXECUTE AS USER = 'reader'", "EXEC AS LOGIN = 'reader'", "EXECUTE AS CALLER",
     ])
     func planStepsRefuseSetAndUse(statement: String) {
         let refusal = refusal(of: statement)
@@ -377,6 +378,7 @@ struct PlanCaptureTests {
     @Test(arguments: [
         "SELECT * FROM OPENQUERY(far, 'DELETE FROM t')", "SELECT * FROM [OPENQUERY](far, 'x')",
         "INSERT INTO t SELECT * FROM OPENROWSET('p', 'c', 'q')", "EXEC ('DELETE FROM t') AT far",
+        "INSERT INTO t EXEC ('SELECT 1') AT far", "INSERT INTO t (id) EXECUTE ('SELECT 1') AT far",
         "SELECT * FROM OPENDATASOURCE('p', 'c').d.s.t",
     ])
     func aTextForAnotherServerIsRefused(statement: String) {
@@ -391,7 +393,8 @@ struct PlanCaptureTests {
         "UPDATE t SET a = 1 OUTPUT inserted.id WHERE id = 1", "SELECT * INTO copy FROM t", "EXEC p 1", "EXECUTE p @a = 1",
         "SELECT * FROM t OPTION (USE HINT ('FORCE_ORDER'))", "SELECT * FROM t WITH (NOLOCK) ORDER BY id OFFSET 1 ROWS FETCH NEXT 5 ROWS ONLY",
         "MERGE t USING u ON t.id = u.id WHEN MATCHED THEN UPDATE SET a = 1 WHEN NOT MATCHED THEN INSERT (id) VALUES (u.id) WHEN NOT MATCHED BY SOURCE THEN DELETE;",
-        "SELECT [set], [use] FROM t",
+        "SELECT [set], [use] FROM t", "SELECT * FROM #t", "SELECT N'xin chào'", "SELECT [tên] FROM [đơn hàng]",
+        "SELECT tên FROM đơn_hàng", "SELECT @@VERSION, $1.50, 0xFF", "SELECT SYSDATETIME() AT TIME ZONE 'UTC'",
     ])
     func everyStatementSQLServerPlansIsAccepted(statement: String) {
         #expect(refusal(of: statement) == nil)

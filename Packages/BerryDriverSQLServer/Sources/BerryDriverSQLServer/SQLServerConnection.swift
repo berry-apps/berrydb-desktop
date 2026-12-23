@@ -716,7 +716,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     ) throws -> RawPlan {
         let (columns, rows) = try readResult(dbproc, statement)
         guard rows.count == 1, rows[0].count == 1, case .text(let xml) = rows[0][0], isWholePlan(xml) else {
-            throw DriverError.queryFailed(message: "The server sent no complete plan", code: nil)
+            throw PlanIncomplete()
         }
         return RawPlan(format: format, columns: columns, rows: rows)
     }
