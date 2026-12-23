@@ -107,7 +107,7 @@ public struct DetachedTabWindow: View {
                 state: state,
                 session: viewModel.dataSourceSession,
                 isProduction: viewModel.isProductionSession,
-                onWrite: { changes in await viewModel.applyDataSourceWrite(changes) }
+                onWrite: { changes in await viewModel.applyCollectionWrites(changes) }
             )
         case .mongoShell(let state):
             MongoShellTabView(

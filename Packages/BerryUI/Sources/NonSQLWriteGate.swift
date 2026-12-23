@@ -185,15 +185,18 @@ enum DataSourceWriteGate {
         }
         defer { authorization.finish() }
         var succeeded = 0
+        var affected = 0
         for change in changes {
             do {
-                try await write(change, on: session, authorization: authorization)
+                affected += try await write(change, on: session, authorization: authorization).affectedCount
                 succeeded += 1
             } catch {
-                return DataSourceBatchOutcome(succeeded: succeeded, outcome: .failed(error.localizedDescription))
+                return DataSourceBatchOutcome(
+                    succeeded: succeeded, affected: affected, outcome: .failed(error.localizedDescription)
+                )
             }
         }
-        return DataSourceBatchOutcome(succeeded: succeeded, outcome: .succeeded)
+        return DataSourceBatchOutcome(succeeded: succeeded, affected: affected, outcome: .succeeded)
     }
 
     /// Nil on success; otherwise the error, which for a declined
