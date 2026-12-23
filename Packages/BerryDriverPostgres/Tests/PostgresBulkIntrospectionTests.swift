@@ -10,6 +10,7 @@ import Testing
 /// tables of the same names in the public schema.
 @Suite("Postgres bulk introspection", .serialized, .enabled(if: TestServer.postgres != nil))
 struct PostgresBulkIntrospectionTests {
+    private static let cleanup = PendingCleanup()
     private func openConnection() async throws -> PostgresDriverConnection {
         let server = TestServer.postgres!
         return try await PostgresDriverConnection(config: ConnectionConfig(
@@ -30,6 +31,7 @@ struct PostgresBulkIntrospectionTests {
     /// Opens a connection and drops what an earlier, interrupted run may have
     /// left behind, so every test starts from the same catalog.
     private func openConnection(dropping statements: [String]) async throws -> PostgresDriverConnection {
+        await Self.cleanup.finish()
         let connection = try await openConnection()
         do {
             for sql in statements { try await exec(sql, on: connection) }
@@ -40,15 +42,15 @@ struct PostgresBulkIntrospectionTests {
         return connection
     }
 
-    /// Drops the test objects and closes the connection from a task, as the
-    /// harvester suite does. The statements are `IF EXISTS` and run again at
-    /// the start of the next test, so a task still pending when the process
-    /// exits only leaves objects the next run removes first.
+    /// Drops the test objects and closes the connection from a task, which the
+    /// next test waits for. The statements are `IF EXISTS` and run again at the
+    /// start of the next test, so a task still pending when the process exits
+    /// only leaves objects the next run removes first.
     private func closeAfterDropping(_ statements: [String], on connection: PostgresDriverConnection) {
-        Task {
+        Self.cleanup.track(Task {
             for sql in statements { try? await exec(sql, on: connection) }
             await connection.close()
-        }
+        })
     }
 
     private func ref(_ name: String, in schema: String = "public") -> TableRef {

@@ -11,6 +11,7 @@ import Testing
 /// process-global, as the conformance suite explains.
 @Suite("SQL Server bulk introspection", .serialized, .enabled(if: TestServer.sqlServer != nil))
 struct SQLServerBulkIntrospectionTests {
+    private static let cleanup = PendingCleanup()
     private let dialect = SQLServerDialect()
 
     /// Where the tests create their tables: the default schema of `sa`.
@@ -36,6 +37,7 @@ struct SQLServerBulkIntrospectionTests {
     /// Opens a connection and drops what an earlier, interrupted run may have
     /// left behind, so every test starts from the same catalog.
     private func openConnection(dropping statements: [String]) async throws -> SQLServerConnection {
+        await Self.cleanup.finish()
         let connection = try await openConnection()
         do {
             for sql in statements { try await exec(sql, on: connection) }
@@ -46,15 +48,15 @@ struct SQLServerBulkIntrospectionTests {
         return connection
     }
 
-    /// Drops the test objects and closes the connection from a task, as the
-    /// other bulk suites do. The statements are `IF EXISTS` and run again at
-    /// the start of the next test, so a task still pending when the process
-    /// exits only leaves objects the next run removes first.
+    /// Drops the test objects and closes the connection from a task, which the
+    /// next test waits for. The statements are `IF EXISTS` and run again at the
+    /// start of the next test, so a task still pending when the process exits
+    /// only leaves objects the next run removes first.
     private func closeAfterDropping(_ statements: [String], on connection: SQLServerConnection) {
-        Task {
+        Self.cleanup.track(Task {
             for sql in statements { try? await exec(sql, on: connection) }
             await connection.close()
-        }
+        })
     }
 
     /// Runs a statement whose effect the test then reads through `modify_date`,
