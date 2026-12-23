@@ -3424,7 +3424,7 @@ public final class WorkspaceViewModel {
         case .mongoShell(let state): state.initialText = state.text
         case .qdrantQuery(let state): state.markSaved()
         case .elasticsearchQuery(let state): state.initialText = state.rawJSON
-        case .table, .tool, .alterTable, .mermaidDiagram, .collection: break
+        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .collection: break
         }
     }
 
@@ -4087,7 +4087,7 @@ public final class WorkspaceViewModel {
             linked = (state.rawJSON, state.title, state.savedQueryID)
         case .elasticsearchQuery(let state):
             linked = (state.rawJSON, state.title, state.savedQueryID)
-        case .table, .tool, .alterTable, .mermaidDiagram, .collection:
+        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .collection:
             return nil
         }
         guard let linkedID = linked.savedQueryID,
