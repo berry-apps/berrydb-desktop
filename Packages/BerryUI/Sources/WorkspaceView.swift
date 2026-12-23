@@ -2605,6 +2605,7 @@ public struct WorkspaceView: View {
                 objects: viewModel.objects,
                 catalog: viewModel.catalog,
                 transaction: viewModel.transaction,
+                planRouter: viewModel.planRouter,
                 onFocus: { viewModel.focusedGroupID = groupID },
                 onPersist: { viewModel.persistEditor(document) },
                 onRefreshSchema: { viewModel.refreshSchema(harvestReason: .ownDDL) },

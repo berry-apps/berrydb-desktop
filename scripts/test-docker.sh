@@ -162,6 +162,7 @@ Postgres client-side errors
 Postgres database switch
 Postgres driver conformance
 Postgres family smoke
+Postgres plan connection
 Postgres read-only connection
 Postgres Save for Replay
 Postgres temporal literals in a non-UTC session
@@ -185,7 +186,9 @@ SQL Server family smoke
 SQL Server grid filter
 SQL Server long value export
 SQL Server long values
+SQL Server plan connection
 SQL Server query plans
+SQL Server second connection
 SQL Server session smoke
 SQL Server session state
 SQL Server statement reproduction

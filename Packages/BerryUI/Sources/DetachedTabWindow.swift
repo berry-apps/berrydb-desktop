@@ -52,6 +52,7 @@ public struct DetachedTabWindow: View {
                 objects: viewModel.objects,
                 catalog: viewModel.catalog,
                 transaction: viewModel.transaction,
+                planRouter: viewModel.planRouter,
                 onPersist: { viewModel.persistEditor(document) },
                 listedDatabase: viewModel.listedDatabase,
                 onDatabaseMayHaveChanged: { viewModel.refreshAfterDatabaseChange() },

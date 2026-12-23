@@ -160,6 +160,33 @@ struct WorkspaceAfterUseOnSQLServerTests {
             .compactMap(\.first)
     }
 
+    /// The connection for plans is there before the first one is asked for,
+    /// and follows the editor.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aPlanIsOfTheTableInTheCurrentDatabase(server: TestServer) async throws {
+        try await withDatabases(server) { databases in
+            func opened() async throws -> [[BerryValue]] {
+                try await TwoDatabases.run(
+                    "SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE program_name = 'BerryDB plan'"
+                        + " AND database_id IN (DB_ID('\(databases.first)'), DB_ID('\(databases.second)'))",
+                    on: databases.observer
+                )
+            }
+            try await databases.until("the plan connection opened") { try await opened() == [[.int(1)]] }
+            for database in [databases.first, databases.second] {
+                try await databases.runInEditor("USE \(database)")
+                let document = EditorDocument(title: "Plan", text: "SELECT * FROM dbo.t")
+
+                document.explain(on: databases.session, through: databases.workspace.planRouter)
+                try await databases.until("the plan arrived") { !document.isRunning }
+
+                let xml = document.results.first?.buffer.rows.first?.first?.displayString ?? ""
+                #expect(xml.contains("Database=\"[\(database)]\""))
+                #expect(try await opened() == [[.int(1)]])
+            }
+        }
+    }
+
     @Test(arguments: TestServer.sqlServerFamily)
     func dropLeavesTheOtherDatabaseAlone(server: TestServer) async throws {
         try await withDatabases(server) { databases in

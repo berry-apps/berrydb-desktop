@@ -213,6 +213,49 @@ struct EditorDocumentExplainTests {
     }
 }
 
+/// Explain on a connection apart from the session's own.
+@MainActor
+@Suite("EditorDocument explain on another connection")
+struct EditorDocumentSidePlanTests {
+    /// Another tab's statement keeps the session's connection busy. The plan
+    /// arrives all the same, and stopping one ends that plan alone.
+    @Test func explainAndItsStopLeaveTheSessionsConnectionAlone() async throws {
+        let long = HeldStatement("long"), stuck = HeldStatement("stuck")
+        let main = RecordedConnection(matching: .contains, hold: long.hold)
+        let side = RecordedConnection(
+            matching: .contains, replies: [.rows("EXPLAIN", columns: ["QUERY PLAN"], rows: [[.text("Result")]])],
+            hold: stuck.hold
+        )
+        let plans = SplitPlans(main: main, side: side)
+        defer { SessionStateTracker.shared.forget(sessionID: plans.session.id) }
+        let other = EditorDocument(title: "Other", text: "SELECT long")
+        other.run(.all, on: plans.session, presenter: nil)
+        try await until { main.statements.contains { $0.contains("long") } }
+        let sent = main.statements
+
+        let document = EditorDocument(title: "Plan", text: "SELECT 1")
+        document.explain(on: plans.session, through: plans.router, presenter: nil)
+        try await until { await !document.isRunning }
+        #expect(document.results.first?.buffer.rows == [[.text("Result")]])
+
+        document.text = "SELECT stuck"
+        document.explain(on: plans.session, through: plans.router, presenter: nil)
+        try await until { side.statements.contains("EXPLAIN SELECT stuck") }
+        #expect(document.isExplaining)
+        document.cancel(session: plans.session)
+        try await until { await !document.isRunning }
+
+        #expect(!document.isExplaining)
+        #expect(document.results.first?.buffer.state == .cancelled)
+        #expect(main.cancelRequests == 0)
+        #expect(main.statements == sent)
+        #expect(other.isRunning)
+        long.release()
+        try await until { await !other.isRunning }
+        await plans.router.closeAll()
+    }
+}
+
 /// Explain on SQL Server, whose plan is one cell of XML.
 @MainActor
 @Suite("EditorDocument explain on SQL Server")
