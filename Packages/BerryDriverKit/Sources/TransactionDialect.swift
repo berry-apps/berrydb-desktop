@@ -170,9 +170,13 @@ public struct TransactionDialect: Sendable, Equatable {
     /// Whether `statement` opens or ends a transaction or a savepoint, which
     /// would break the transaction the app holds around it. Reads the words
     /// the statement starts with, not the whole text, since it is asked for
-    /// every statement of an imported script.
+    /// every statement of an imported script. On MySQL a text that does so
+    /// only for the servers that skip, or run, an executable comment counts.
     public func isTransactionControl(_ statement: String) -> Bool {
-        let words = leadingTokens(of: statement, limit: 2)
+        inAnyReading(of: { controlTokens(of: statement, skipping: $0) }, isTransactionControl)
+    }
+
+    private func isTransactionControl(_ words: [String]) -> Bool {
         guard let first = words.first else { return false }
         let second = words.dropFirst().first
         switch grammar {
@@ -193,7 +197,7 @@ public struct TransactionDialect: Sendable, Equatable {
             case "BEGIN": return second != "NOT"
             case "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "XA": return true
             case "START": return second == "TRANSACTION"
-            case "SET": return assignsAutocommit(statement)
+            case "SET": return assignsAutocommit(words)
             default: return false
             }
         case .transactSQL:
@@ -219,7 +223,10 @@ public struct TransactionDialect: Sendable, Equatable {
     /// A CALL is not on the lists, but the procedure it runs can commit.
     public func mayCommitImplicitly(_ statement: String) -> Bool {
         guard ddl == .implicitCommit else { return false }
-        let words = leadingTokens(of: statement, limit: 4)
+        return inAnyReading(of: { leadingTokens(of: statement, limit: 4, skipping: $0) }, mayCommitImplicitly)
+    }
+
+    private func mayCommitImplicitly(_ words: [String]) -> Bool {
         guard let first = words.first(where: { $0 != "(" }) else { return false }
         switch first {
         case "INSERT", "REPLACE", "UPDATE", "DELETE", "SELECT", "WITH", "VALUES", "TABLE", "SHOW", "EXPLAIN", "DESCRIBE",
@@ -274,7 +281,9 @@ public struct TransactionDialect: Sendable, Equatable {
     /// MySQL and MariaDB: any failed statement, since a deadlock rolls the
     /// whole transaction back
     /// (https://dev.mysql.com/doc/refman/8.4/en/innodb-error-handling.html),
-    /// and one that may commit implicitly, whether or not it failed.
+    /// and one that may commit implicitly, whether or not it failed. A
+    /// COMMIT inside an executable comment counts as unannounced: the words
+    /// are read there without any comment.
     public func mayEndTransactionUnannounced(_ statement: String, failed: Bool) -> Bool {
         switch grammar {
         case .none, .sqlite, .transactSQL:
@@ -282,7 +291,9 @@ public struct TransactionDialect: Sendable, Equatable {
         case .postgres:
             return failed && asksToEndTransaction(statement)
         case .mysql:
-            return failed || (mayCommitImplicitly(statement) && !isTransactionControl(statement))
+            if failed { return true }
+            return mayCommitImplicitly(statement)
+                && !isTransactionControl(controlTokens(of: statement, skipping: { _ in true }).tokens)
         }
     }
 
@@ -299,9 +310,8 @@ public struct TransactionDialect: Sendable, Equatable {
     /// turned on, it commits the open transaction, and turned off, it leaves
     /// the session in a transaction of its own after the next COMMIT.
     /// `@autocommit` is a user variable of the same name.
-    private func assignsAutocommit(_ statement: String) -> Bool {
-        let tokens = leadingTokens(of: statement, limit: 64)
-        return tokens.indices.contains { index in
+    private func assignsAutocommit(_ tokens: [String]) -> Bool {
+        tokens.indices.contains { index in
             guard tokens[index] == "AUTOCOMMIT", index + 1 < tokens.count, ["=", ":"].contains(tokens[index + 1]) else {
                 return false
             }
@@ -311,9 +321,46 @@ public struct TransactionDialect: Sendable, Equatable {
     }
 
     private func leadingTokens(of statement: String, limit: Int) -> [String] {
+        leadingTokens(of: statement, limit: limit, skipping: { _ in false }).tokens
+    }
+
+    private func leadingTokens(
+        of statement: String, limit: Int, skipping isSkipped: (ExecutableComment) -> Bool
+    ) -> LeadingTokens {
         LeadingTokens(
-            of: statement, mysql: grammar == .mysql, nestedComments: grammar.nestsComments, limit: limit
-        ).tokens
+            of: statement, mysql: grammar == .mysql, nestedComments: grammar.nestsComments, limit: limit, skipping: isSkipped
+        )
+    }
+
+    /// The words that tell transaction control: two, and more only for a SET
+    /// of MySQL, which can assign `autocommit` after other variables.
+    private func controlTokens(
+        of statement: String, skipping isSkipped: (ExecutableComment) -> Bool
+    ) -> LeadingTokens {
+        let first = leadingTokens(of: statement, limit: 2, skipping: isSkipped)
+        guard grammar == .mysql, first.tokens.first == "SET" else { return first }
+        return leadingTokens(of: statement, limit: 64, skipping: isSkipped)
+    }
+
+    /// Whether `test` holds for the tokens some MySQL or MariaDB server
+    /// reads. Skipping one comment can bring another among the first words,
+    /// so each reading may add more to try. True when there are too many.
+    private func inAnyReading(
+        of read: ((ExecutableComment) -> Bool) -> LeadingTokens, _ test: ([String]) -> Bool
+    ) -> Bool {
+        var comments: Set<ExecutableComment> = []
+        var tried: [Set<ExecutableComment>] = []
+        var next: Set<ExecutableComment>? = []
+        while let skipped = next {
+            tried.append(skipped)
+            let reading = read(skipped.contains)
+            if test(reading.tokens) { return true }
+            comments.formUnion(reading.comments)
+            let (sets, isComplete) = ExecutableComment.skippedSets(of: comments)
+            guard isComplete else { return true }
+            next = sets.first { !tried.contains($0) }
+        }
+        return false
     }
 }
 
@@ -321,19 +368,31 @@ public struct TransactionDialect: Sendable, Equatable {
 /// characters, and an empty token for each quoted literal or name, so nothing
 /// inside quotes is read as a word. With `mysql`, `#` starts a comment and
 /// the text of an executable comment (`/*!` or `/*M!`) is read as code, as
-/// the server runs it (https://dev.mysql.com/doc/refman/8.4/en/comments.html).
+/// the server runs it (https://dev.mysql.com/doc/refman/8.4/en/comments.html),
+/// except for the comments `isSkipped` names.
 private struct LeadingTokens {
-    private(set) var tokens: [String] = []
+    let tokens: [String]
+    /// The executable comments among the tokens, skipped ones included.
+    let comments: Set<ExecutableComment>
 
-    init(of statement: String, mysql: Bool, nestedComments: Bool, limit: Int) {
+    init(
+        of statement: String, mysql: Bool, nestedComments: Bool, limit: Int,
+        skipping isSkipped: (ExecutableComment) -> Bool
+    ) {
         // The UTF-8 view of a native string is contiguous, so this reads the
         // start of a long INSERT without copying it.
         var statement = statement
-        tokens = statement.withUTF8 { Self.scan($0, mysql: mysql, nestedComments: nestedComments, limit: limit) }
+        (tokens, comments) = statement.withUTF8 {
+            Self.scan($0, mysql: mysql, nestedComments: nestedComments, limit: limit, skipping: isSkipped)
+        }
     }
 
-    private static func scan(_ bytes: UnsafeBufferPointer<UInt8>, mysql: Bool, nestedComments: Bool, limit: Int) -> [String] {
+    private static func scan(
+        _ bytes: UnsafeBufferPointer<UInt8>, mysql: Bool, nestedComments: Bool, limit: Int,
+        skipping isSkipped: (ExecutableComment) -> Bool
+    ) -> ([String], Set<ExecutableComment>) {
         var tokens: [String] = []
+        var comments: Set<ExecutableComment> = []
         var index = 0
         func at(_ position: Int) -> UInt8? { position < bytes.count ? bytes[position] : nil }
 
@@ -344,8 +403,9 @@ private struct LeadingTokens {
             } else if (byte == UInt8(ascii: "-") && at(index + 1) == UInt8(ascii: "-")) || (mysql && byte == UInt8(ascii: "#")) {
                 while index < bytes.count, bytes[index] != UInt8(ascii: "\n") { index += 1 }
             } else if byte == UInt8(ascii: "/"), at(index + 1) == UInt8(ascii: "*") {
-                if mysql, let code = executableCommentStart(bytes, at: index) {
-                    index = code
+                if mysql, let (comment, code) = executableComment(bytes, at: index) {
+                    comments.insert(comment)
+                    index = isSkipped(comment) ? endOfComment(bytes, from: index, nested: false) : code
                 } else {
                     index = endOfComment(bytes, from: index, nested: nestedComments)
                 }
@@ -363,18 +423,22 @@ private struct LeadingTokens {
                 index += 1
             }
         }
-        return tokens
+        return (tokens, comments)
     }
 
-    /// The index after `/*!50003` or `/*M!100100`, or nil when the comment
-    /// at `start` is not executable.
-    private static func executableCommentStart(_ bytes: UnsafeBufferPointer<UInt8>, at start: Int) -> Int? {
+    /// The executable comment that opens at `start` and the index after its
+    /// version, or nil when the comment there is not executable. A sixth
+    /// digit counts, as on MariaDB; MySQL counts it only before whitespace.
+    private static func executableComment(
+        _ bytes: UnsafeBufferPointer<UInt8>, at start: Int
+    ) -> (ExecutableComment, Int)? {
         var index = start + 2
-        if index < bytes.count, bytes[index] == UInt8(ascii: "M") { index += 1 }
+        let isMariaDBOnly = index < bytes.count && bytes[index] == UInt8(ascii: "M")
+        if isMariaDBOnly { index += 1 }
         guard index < bytes.count, bytes[index] == UInt8(ascii: "!") else { return nil }
-        index += 1
-        while index < bytes.count, (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(bytes[index]) { index += 1 }
-        return index
+        let digits = bytes[(index + 1)...].prefix { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }
+        let version: Int? = digits.count < 5 ? nil : digits.prefix(6).reduce(0) { $0 * 10 + Int($1 - UInt8(ascii: "0")) }
+        return (ExecutableComment(isMariaDBOnly: isMariaDBOnly, version: version), digits.endIndex)
     }
 
     /// The index after the quote that closes the one at `start`. A doubled

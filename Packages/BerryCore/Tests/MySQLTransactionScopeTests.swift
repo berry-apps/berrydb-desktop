@@ -260,6 +260,28 @@ struct MySQLTransactionScopeTests {
         }
     }
 
+    /// The server skips the comment for a newer version and commits, so a
+    /// script must not get such a text through.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aCommitBehindASkippedCommentIsRefused(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let commit = "/*!999999 SELECT 1 */ COMMIT"
+            await #expect(throws: TransactionControlRefused.self) {
+                try await TransactionScope.run(on: fixture.session) { runner in
+                    try await runner.run("INSERT INTO `\(fixture.table)` VALUES (1)")
+                    try await runner.run(commit, line: 2)
+                    return (0, .commit)
+                }
+            }
+            #expect(try await fixture.savedIDs() == [])
+
+            _ = try await fixture.rows("START TRANSACTION", on: fixture.session)
+            _ = try await fixture.rows("INSERT INTO `\(fixture.table)` VALUES (2)", on: fixture.session)
+            _ = try await fixture.rows(commit, on: fixture.session)
+            #expect(try await fixture.savedIDs() == [[.int(2)]])
+        }
+    }
+
     /// `mayCommitImplicitly` decides which statements get a savepoint to
     /// probe with, so a statement it calls safe must keep the transaction.
     @Test(arguments: TestServer.mysqlFamily)
