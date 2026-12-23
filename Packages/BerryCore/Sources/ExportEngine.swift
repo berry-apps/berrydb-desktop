@@ -297,8 +297,12 @@ struct NDJSONRowEncoder: RowEncoder {
 
 /// INSERT-statement encoder: buffers up to `batchSize` rows into one
 /// multi-row `INSERT … VALUES (…),(…)` statement — RAM stays flat because the
-/// buffer never exceeds one batch. Values render through the
-/// dialect's literal escaping, the same safe path as ChangeSet.
+/// buffer never exceeds one batch, which also ends at `batchByteLimit`: a
+/// hundred rows with long values would otherwise make one statement larger
+/// than a server takes (64 MB by default on MySQL,
+/// https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_max_allowed_packet).
+/// Values render through the dialect's literal escaping, the same safe path
+/// as ChangeSet.
 struct SQLInsertRowEncoder: RowEncoder {
     let table: TableRef
     let dialect: any SQLDialect
@@ -306,6 +310,8 @@ struct SQLInsertRowEncoder: RowEncoder {
     let ddlHeader: String?
     private var columnNames: [String] = []
     private var pending: [[BerryValue]] = []
+    private var pendingBytes = 0
+    static let batchByteLimit = 4 * 1024 * 1024
 
     init(table: TableRef, dialect: any SQLDialect, batchSize: Int, ddlHeader: String?) {
         self.table = table
@@ -322,7 +328,8 @@ struct SQLInsertRowEncoder: RowEncoder {
 
     mutating func encode(row: [BerryValue]) -> Data {
         pending.append(row)
-        guard pending.count >= batchSize else { return Data() }
+        pendingBytes += row.payloadBytes
+        guard pending.count >= batchSize || pendingBytes >= Self.batchByteLimit else { return Data() }
         return flush()
     }
 
@@ -337,6 +344,7 @@ struct SQLInsertRowEncoder: RowEncoder {
             .map { row in "(" + row.map(dialect.literal).joined(separator: ", ") + ")" }
             .joined(separator: ",\n  ")
         pending.removeAll(keepingCapacity: true)
+        pendingBytes = 0
         let target = dialect.qualifiedName(of: table)
         return Data("INSERT INTO \(target) (\(cols)) VALUES\n  \(tuples);\n".utf8)
     }

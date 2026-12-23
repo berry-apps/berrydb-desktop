@@ -242,7 +242,7 @@ extension SQLDialect {
     }
 
     public func blobLiteral(_ data: Data) -> String {
-        "X'" + data.map { String(format: "%02x", $0) }.joined() + "'"
+        SQLQuoting.hex(data, prefix: "X'", suffix: "'")
     }
 
     /// Renders a BerryValue as a safe SQL literal. ChangeSet-generated SQL

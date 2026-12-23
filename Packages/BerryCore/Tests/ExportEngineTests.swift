@@ -136,6 +136,18 @@ struct ExportEngineTests {
         #expect(content.hasSuffix(";\n"))
     }
 
+    @Test func sqlExportEndsAStatementWithLongValuesEarly() async throws {
+        let url = tempURL("sql")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let long = BerryValue.text(String(repeating: "a", count: SQLInsertRowEncoder.batchByteLimit / 2))
+        try await ExportEngine.export(
+            columns: [ColumnMeta(name: "v", declaredType: "text")], rows: [[long], [long], [long]], to: url,
+            format: .sqlInsert(table: TableRef(name: "t"), dialect: TestSQLDialect(), batchSize: 100)
+        )
+        let content = try String(contentsOf: url, encoding: .utf8)
+        #expect(content.components(separatedBy: "INSERT INTO").count - 1 == 2)
+    }
+
     @Test func sqlExportEmitsDDLHeaderWhenProvided() async throws {
         let url = tempURL("sql")
         defer { try? FileManager.default.removeItem(at: url) }

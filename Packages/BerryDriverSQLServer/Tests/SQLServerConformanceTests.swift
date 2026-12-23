@@ -117,17 +117,17 @@ struct SQLServerConformanceTests {
         await connection.close()
     }
 
-    /// A `(max)` value is sent only up to `@@TEXTSIZE` bytes, so a longer one
-    /// cannot be told from one that ends there.
-    @Test func longTextIsCutAtTextSize() async throws {
+    /// A `(max)` value is sent only up to `@@TEXTSIZE` bytes, and a session
+    /// starts at 4096.
+    @Test func theSessionAsksForWholeValues() async throws {
         let connection = try await harness.makeConnection()
         let read = try await run(connection.execute("""
             SELECT @@TEXTSIZE, REPLICATE(CAST('a' AS VARCHAR(MAX)), 100000), REPLICATE(CAST(N'a' AS NVARCHAR(MAX)), 100000)
             """))
         let row = try #require(read.rows.first)
-        #expect(row[0] == .int(4096))
-        #expect(row[1].displayString?.count == 4096)
-        #expect(row[2].displayString?.count == 2048)
+        #expect(row[0] == .int(Int64(SQLServerTextSize.whole.bytes)))
+        #expect(row[1].displayString?.count == 100_000)
+        #expect(row[2].displayString?.count == 100_000)
         await connection.close()
     }
 
@@ -315,8 +315,8 @@ struct SQLServerConformanceTests {
         }
     }
 
-    /// The plans are longer than the 4096 bytes at which a session cuts a
-    /// long value by default
+    /// The plans are longer than the 4096 bytes at which a server cuts a long
+    /// value by default
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-textsize-transact-sql),
     /// and the last one longer than 64 KB.
     @Test(arguments: [6, 60])
@@ -360,16 +360,17 @@ struct SQLServerConformanceTests {
         }
     }
 
-    /// A session cuts long values at a size of its own, which the user may
-    /// have chosen.
-    @Test func aPlanLeavesTheTextSizeAsItWas() async throws {
+    /// A plan is one long value, which a size the user set would cut.
+    @Test func aPlanIsWholeAfterTheUserSetATextSize() async throws {
         try await withConnection { connection in
-            _ = try await SQLServerRepro.run(connection, "SET TEXTSIZE 5000")
-            _ = try await connection.capturePlan(steps("SELECT * FROM sys.objects"), in: nil)
+            _ = try await SQLServerRepro.run(connection, "SET TEXTSIZE 1000")
+            let plan = try await connection.capturePlan(steps("SELECT * FROM sys.objects"), in: nil)
+            #expect(try #require(plan.rows.first?.first?.displayString).count > 1000)
             await #expect(throws: DriverError.self) {
-                try await connection.capturePlan(steps("SELECT * FROM berry_plan_missing_table"), in: nil)
+                try await connection.capturePlan(steps("SET TEXTSIZE 1000; SELECT * FROM berry_plan_missing_table"), in: nil)
             }
-            #expect(try await SQLServerRepro.run(connection, "SELECT @@TEXTSIZE").rows == [[.int(5000)]])
+            let rows = try await SQLServerRepro.run(connection, "SELECT REPLICATE(CAST('a' AS VARCHAR(MAX)), 5000)").rows
+            #expect(rows.first?.first?.displayString?.count == 5000)
         }
     }
 

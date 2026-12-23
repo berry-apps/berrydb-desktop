@@ -1302,6 +1302,8 @@
 "Not saved: the server did not add the row \"%@\" to \"%@\". A trigger or rule may prevent it." = "Chưa lưu: server không thêm dòng \"%1$@\" vào \"%2$@\". Có thể một trigger hoặc rule đã chặn việc này.";
 "Nothing was saved and your changes are kept." = "Không có gì được lưu và các thay đổi vẫn được giữ lại.";
 "%@: was \"%@\", is now \"%@\"" = "%1$@: trước là \"%2$@\", nay là \"%3$@\"";
+"More rows left out" = "Còn dòng chưa hiển thị";
+"The values of these rows already fill the memory set aside for one result, so the rows after them are not shown. Filter the rows, leave out large columns, or export every row to a file." = "Giá trị của các dòng này đã dùng hết bộ nhớ dành cho một kết quả, nên các dòng sau không được hiển thị. Hãy lọc bớt dòng, bỏ các cột lớn, hoặc xuất mọi dòng ra tệp.";
 
 /* Third-party licenses */
 "Acknowledgements" = "Giấy phép bên thứ ba";

@@ -111,7 +111,8 @@ extension EditorResult {
         let query = reason == nil ? session.map {
             ExportQuery(sql: sql, session: $0.requiring(database: buffer.stats?.database))
         } : nil
-        let mayHaveMoreRows = buffer.state != .complete || rowLimit.map { buffer.rowCount >= $0 } ?? false
+        let stoppedAtLimit = rowLimit.map { buffer.rowCount >= $0 } ?? false
+        let mayHaveMoreRows = buffer.state != .complete || buffer.isCutShort || stoppedAtLimit
         return ExportSource(
             kind: .statement, buffer: buffer, query: query, loadedRowsOnlyReason: reason,
             offersEveryRowFirst: query != nil && mayHaveMoreRows

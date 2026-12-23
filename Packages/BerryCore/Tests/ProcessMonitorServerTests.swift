@@ -317,9 +317,10 @@ struct ProcessMonitorSQLServerTests {
         do {
             let mainID = try ProcessMonitorScenario.sessionID(of: setup.session.connection)
             let session = setup.session
+            let longBatch = "WAITFOR DELAY '00:00:04' -- " + String(repeating: "a", count: 10_000)
             let waiting = Task {
                 try await ProcessMonitorScenario.rows(
-                    QueryService.execute("WAITFOR DELAY '00:00:04'", on: session, autoLimit: nil)
+                    QueryService.execute(longBatch, on: session, autoLimit: nil)
                 )
             }
             let listing = try await ProcessMonitorScenario.listing(of: setup) { listing in
@@ -328,7 +329,7 @@ struct ProcessMonitorSQLServerTests {
             let main = try #require(listing.sessions.first { $0.id == mainID })
             #expect(main.ownRole == .main)
             #expect(main.application == "BerryDB")
-            #expect(main.query.contains("WAITFOR"))
+            #expect(main.query == String(longBatch.prefix(4000)) + "…")
             #expect(main.key.start?.isEmpty == false)
             let start = try #require(main.statementStartedAt)
             #expect(abs(start.timeIntervalSinceNow) < 300, "statement start read as \(start)")
