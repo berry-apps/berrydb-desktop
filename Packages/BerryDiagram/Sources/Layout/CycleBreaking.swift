@@ -73,7 +73,7 @@ enum CycleBreaking {
     /// The strongly connected component of each node, by Tarjan's algorithm.
     /// It keeps its own stack: a chain of a few thousand tables would
     /// overflow the stack of a thread if it called itself.
-    private static func components(nodeCount: Int, arcs: [Arc]) -> [Int] {
+    static func components(nodeCount: Int, arcs: [Arc]) -> [Int] {
         var successors = [[Int]](repeating: [], count: nodeCount)
         for arc in arcs { successors[arc.from].append(arc.to) }
 

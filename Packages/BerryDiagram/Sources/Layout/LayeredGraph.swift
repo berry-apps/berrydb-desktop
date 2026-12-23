@@ -12,7 +12,11 @@ struct LayeredGraph: Sendable, Equatable {
     static let bendHeight = 10
     /// The gaps in a layer next to a bend point, in points.
     static let cardToBendGap = 14
-    static let bendGap = 10
+    /// Lines next to each other are as far apart as the rows of a card, so
+    /// those that end at rows next to each other all run level.
+    static let bendGap = CardShape.rowHeight - bendHeight
+    /// The least room that a line takes up in a layer it passes.
+    static let passingHeight = bendHeight + cardToBendGap
 
     /// What the lines of a trunk have in common.
     struct Trunk: Sendable, Hashable {
@@ -22,6 +26,13 @@ struct LayeredGraph: Sendable, Equatable {
         /// the right of the child.
         let leavesRight: Bool
         let parentEnd: DiagramCardinality.ParentEnd
+
+        init(_ edge: LayoutGraph.Edge, leavesRight: Bool) {
+            parent = edge.parent
+            parentRows = edge.parentRows
+            self.leavesRight = leavesRight
+            parentEnd = edge.parentEnd
+        }
     }
 
     struct Segment: Sendable, Equatable {
@@ -39,6 +50,11 @@ struct LayeredGraph: Sendable, Equatable {
     let bendTrunks: [Int]
     let heights: [Int]
     let trunks: [Trunk]
+    /// The bend points of each trunk, from the parent outwards.
+    let trunkBends: [[Int]]
+    /// The trunk of each edge. An edge passes as many of its bend points as
+    /// there are layers between its cards.
+    let edgeTrunks: [Int]
     /// The segments between each layer and the next.
     let channels: [[Segment]]
     /// The nodes of each layer, from top to bottom.
@@ -53,20 +69,19 @@ struct LayeredGraph: Sendable, Equatable {
         var channels = [[Segment]](repeating: [], count: max(layers.count - 1, 0))
         var trunks: [Trunk] = []
         var trunkIndexes: [Trunk: Int] = [:]
-        /// The bend points of each trunk, from the parent outwards.
         var bends: [[Int]] = []
+        var edgeTrunks: [Int] = []
 
         for edge in graph.edges {
             let leavesRight = ranks[edge.child] > ranks[edge.parent]
-            let trunk = Trunk(
-                parent: edge.parent, parentRows: edge.parentRows, leavesRight: leavesRight, parentEnd: edge.parentEnd
-            )
+            let trunk = Trunk(edge, leavesRight: leavesRight)
             let index = trunkIndexes[trunk] ?? trunks.count
             if index == trunks.count {
                 trunkIndexes[trunk] = index
                 trunks.append(trunk)
                 bends.append([])
             }
+            edgeTrunks.append(index)
 
             let step = leavesRight ? 1 : -1
             func connect(_ near: (node: Int, port: Int), to far: (node: Int, port: Int), from rank: Int) {
@@ -98,6 +113,8 @@ struct LayeredGraph: Sendable, Equatable {
         self.heights = heights
         self.bendTrunks = bendTrunks
         self.trunks = trunks
+        self.trunkBends = bends
+        self.edgeTrunks = edgeTrunks
         self.channels = channels
         self.layers = layers
     }

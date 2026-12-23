@@ -74,8 +74,8 @@ private func table(_ name: String, _ parents: [String] = [], _ more: [String] = 
 
 extension DiagramSample {
     static let all: [DiagramSample] = [
-        chain, crossedPorts, wideTable, ring(3), ring(200), hub(children: 20), hub(children: 40), hub(parents: 20),
-        selfReference, twoKeysToOneTable, compositeKey, threeParts, sampleDatabase, shop,
+        chain, crossedPorts, swappedRows, wideTable, ring(3), ring(200), hub(children: 20), hub(children: 40), hub(parents: 20),
+        selfReference, twoKeysToOneTable, compositeKey, sharedKeyColumn, threeParts, sampleDatabase, shop,
         generated(tables: 60, keys: 90, seed: 7), generated(tables: 200, keys: 300, seed: 11),
     ]
 
@@ -88,6 +88,17 @@ extension DiagramSample {
     static let crossedPorts = DiagramSample("crossed ports", [
         table("left_a"), table("left_b"),
         table("right_a", ["left_a", "left_b"]), table("right_b", ["left_b", "left_a"]),
+    ])
+
+    /// Three keys between two tables whose columns are in opposite orders.
+    /// With the middle line level, the first and the last each start at the
+    /// height where the other ends.
+    static let swappedRows = DiagramSample("swapped rows", [
+        SampleTable("devices", ["id*", "serial!", "label!"]),
+        SampleTable("readings", ["id*", "device_label", "device_serial", "device_id"], keys: [
+            key("device_id", to: "devices"), key("device_serial", to: "devices", ["serial"]),
+            key("device_label", to: "devices", ["label"]),
+        ]),
     ])
 
     /// 200 columns, 60 of them foreign keys, to 60 tables.
@@ -133,6 +144,20 @@ extension DiagramSample {
         SampleTable("flights", ["number*", "day*", "gate"]),
         SampleTable("seats", ["id*", "note?", "flight_number", "flight_day"], keys: [
             key("flight_number", "flight_day", to: "flights", ["number", "day"]),
+        ]),
+    ])
+
+    /// Every key includes the column of the tenant, so its row has several
+    /// lines, on the right and on the left and in a loop.
+    static let sharedKeyColumn = DiagramSample("shared key column", [
+        SampleTable("tenants", ["id*"]),
+        SampleTable("customers", ["tenant_id*", "id*", "referrer_id?"], keys: [
+            key("tenant_id", to: "tenants"), key("tenant_id", "referrer_id", to: "customers", ["tenant_id", "id"]),
+        ]),
+        SampleTable("products", ["tenant_id*", "id*"], keys: [key("tenant_id", to: "tenants")]),
+        SampleTable("orders", ["tenant_id*", "id*", "customer_id", "product_id"], keys: [
+            key("tenant_id", to: "tenants"), key("tenant_id", "customer_id", to: "customers", ["tenant_id", "id"]),
+            key("tenant_id", "product_id", to: "products", ["tenant_id", "id"]),
         ]),
     ])
 
@@ -229,6 +254,25 @@ extension DiagramSample {
         }
         return DiagramSample("generated \(tables) tables", parents.enumerated().map { index, parents in
             table("t\(padded(index, 3))", parents.map { "t\(padded($0, 3))" }, ["name"])
+        })
+    }
+
+    /// A few tables with keys of one and two columns between any of them,
+    /// for the cases nobody thought of. Tables may refer to themselves and to
+    /// each other, and keys may share columns.
+    static func random(seed: UInt64) -> DiagramSample {
+        var random = SeededRandom(seed: seed)
+        let count = 2 + random.number(below: 9)
+        let columns = ["id*", "code!", "a_id", "b_id?", "c_id", "d_id?"]
+        let names = columns.map { text in String(text.prefix { !"*!?".contains($0) }) }
+        return DiagramSample("random \(seed)", (0..<count).map { index in
+            SampleTable("t\(padded(index, 2))", columns, keys: (0..<random.number(below: 4)).map { _ in
+                let parent = "t\(padded(random.number(below: count), 2))"
+                let first = 2 + random.number(below: 4), second = 2 + random.number(below: 4)
+                return first == second
+                    ? key(names[first], to: parent, [names[random.number(below: 2)]])
+                    : key(names[first], names[second], to: parent, ["id", "code"])
+            })
         })
     }
 }

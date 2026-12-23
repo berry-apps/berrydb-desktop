@@ -12,59 +12,84 @@ struct FixedWidthText: DiagramTextMeasuring {
     func width(of text: String, as role: DiagramTextRole) -> CGFloat { CGFloat(7 * text.count) }
 }
 
-/// The parts of a sample in layers with few crossings, as far as the layout
-/// goes without coordinates and routed lines.
+/// The parts of a sample in layers with few crossings.
 struct OrderedSample {
-    let parts: [(graph: LayoutGraph, layered: LayeredGraph, crossings: Int)]
+    struct Part {
+        let graph: LayoutGraph
+        let layered: LayeredGraph
+        let crossings: Int
+
+        /// With coordinates and routes.
+        var placed: PartLayout { PartLayout(graph, layered, tops: Coordinates.tops(of: layered) { false }) }
+    }
+
+    let parts: [Part]
 
     init(_ model: DiagramModel, content: CardContent = CardContent()) {
         parts = LayoutGraph(model, content: content, measuring: FixedWidthText()).components().map { graph in
             let ordered = CrossingReduction.reduce(LayeredGraph(graph, ranks: Ranking.ranks(of: graph))) { false }
-            return (graph, ordered.graph, ordered.crossings)
+            return Part(graph: graph, layered: ordered.graph, crossings: ordered.crossings)
         }
     }
 
     var crossings: Int { parts.reduce(0) { $0 + $1.crossings } }
 }
 
-/// A picture of the order alone: each layer a centred stack, and a straight
-/// line from row to row. It shows whether the order makes sense before there
-/// is a drawing to look at.
+/// A plain picture of a layout: rectangles with names, and lines without
+/// their marks. It shows whether a layout makes sense before there is a
+/// drawing to look at.
 struct RoughPicture {
-    private static let channelWidth = 90
-    private static let margin = 30
-    private let sample: OrderedSample
-    private let titles: [DiagramNodeID: (name: String, columns: [String])]
-    private let size: CGSize
+    struct Card {
+        let frame: CGRect
+        let title: String
+        /// The columns and how far their middles are below the top.
+        let rows: [(name: String, middle: CGFloat)]
+    }
 
+    private static let margin: CGFloat = 30
+    private let cards: [Card]
+    private let routes: [DiagramRoute]
+    private let bounds: CGRect
+
+    init(cards: [Card], routes: [DiagramRoute]) {
+        self.cards = cards
+        self.routes = routes
+        bounds = LayoutGeometry(frames: cards.map(\.frame), routes: routes).bounds.insetBy(dx: -Self.margin, dy: -Self.margin)
+    }
+
+    /// The parts of a sample, one below the other.
     init(_ sample: OrderedSample, of model: DiagramModel) {
-        self.sample = sample
-        titles = Dictionary(uniqueKeysWithValues: model.tables.map { ($0.id, ($0.ref.name, $0.columns.map(\.name))) })
-        let sizes = sample.parts.map { Self.size(of: $0.graph, $0.layered) }
-        size = CGSize(
-            width: (sizes.map(\.width).max() ?? 0) + 2 * CGFloat(Self.margin),
-            height: sizes.reduce(CGFloat(Self.margin)) { $0 + $1.height + CGFloat(Self.margin) }
-        )
-    }
-
-    private static func size(of graph: LayoutGraph, _ layered: LayeredGraph) -> CGSize {
-        let tops = layered.stackedTops()
-        let bottom = tops.indices.map { tops[$0] + layered.heights[$0] }.max() ?? 0
-        let widths = layerWidths(graph, layered)
-        return CGSize(
-            width: widths.reduce(0, +) + channelWidth * (widths.count - 1), height: bottom - (tops.min() ?? 0)
-        )
-    }
-
-    private static func layerWidths(_ graph: LayoutGraph, _ layered: LayeredGraph) -> [Int] {
-        layered.layers.map { layer in layer.filter { !layered.isBend($0) }.map { graph.cards[$0].width }.max() ?? 0 }
+        let tables = Dictionary(uniqueKeysWithValues: model.tables.map { ($0.id, $0) })
+        var cards: [Card] = []
+        var routes: [DiagramRoute] = []
+        var top: CGFloat = 0
+        for (index, part) in sample.parts.enumerated() {
+            let layout = part.placed
+            let bounds = LayoutGeometry(frames: layout.frames, routes: layout.routes).bounds
+            let offset = CGVector(dx: -bounds.minX, dy: top - bounds.minY)
+            top += bounds.height + Self.margin
+            for (card, frame) in layout.frames.enumerated() {
+                let table = tables[part.graph.ids[card]]
+                let shape = part.graph.cards[card]
+                cards.append(Card(
+                    frame: frame.offsetBy(dx: offset.dx, dy: offset.dy), title: table?.ref.name ?? "",
+                    rows: shape.columns.enumerated().map { (table?.columns[$1].name ?? "", CGFloat(shape.rowMiddle($0))) }
+                ))
+            }
+            for var route in layout.routes {
+                route.move(by: offset)
+                route.trunk += 1000 * index
+                routes.append(route)
+            }
+        }
+        self.init(cards: cards, routes: routes)
     }
 
     /// The picture as a PNG file, at most 4000 pixels on its longer side.
     func png() throws -> Data {
-        let scale = min(2, 4000 / max(size.width, size.height))
+        let scale = min(2, 4000 / max(bounds.width, bounds.height))
         let context = try #require(CGContext(
-            data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8,
+            data: nil, width: Int(bounds.width * scale), height: Int(bounds.height * scale), bitsPerComponent: 8,
             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
         context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
@@ -72,11 +97,31 @@ struct RoughPicture {
         // From here on, y runs down, as in the layout.
         context.translateBy(x: 0, y: CGFloat(context.height))
         context.scaleBy(x: scale, y: -scale)
+        context.translateBy(x: -bounds.minX, y: -bounds.minY)
 
-        var top = Self.margin
-        for part in sample.parts {
-            draw(part.graph, part.layered, top: top, in: context)
-            top += Int(Self.size(of: part.graph, part.layered).height) + Self.margin
+        for card in cards {
+            context.setFillColor(CGColor(gray: 0.97, alpha: 1))
+            context.fill(card.frame)
+            context.setStrokeColor(CGColor(gray: 0.6, alpha: 1))
+            context.stroke(card.frame)
+            write(card.title, size: 13, at: CGPoint(x: card.frame.minX + 12, y: card.frame.minY + 21), in: context)
+            for row in card.rows {
+                write(row.name, size: 11, at: CGPoint(x: card.frame.minX + 30, y: card.frame.minY + row.middle + 4), in: context)
+            }
+        }
+        // On top of the cards, so that a line through one shows.
+        context.setLineWidth(1.5)
+        for route in routes {
+            context.setStrokeColor(Self.color(of: route.trunk))
+            for line in [route.points] + route.parentBranches + route.childBranches {
+                context.addLines(between: line)
+                context.strokePath()
+            }
+            // A dot at the child, or nobody could tell the two ends apart.
+            if let end = route.points.last {
+                context.setFillColor(Self.color(of: route.trunk))
+                context.fillEllipse(in: CGRect(x: end.x - 3, y: end.y - 3, width: 6, height: 6))
+            }
         }
 
         let data = NSMutableData()
@@ -85,52 +130,6 @@ struct RoughPicture {
         CGImageDestinationAddImage(destination, image, nil)
         try #require(CGImageDestinationFinalize(destination))
         return data as Data
-    }
-
-    private func draw(_ graph: LayoutGraph, _ layered: LayeredGraph, top: Int, in context: CGContext) {
-        let widths = Self.layerWidths(graph, layered)
-        let tops = layered.stackedTops()
-        let shift = top - (tops.min() ?? 0)
-        var lefts = [Int](repeating: 0, count: tops.count)
-        var rights = lefts
-        var x = Self.margin
-        for (layer, width) in zip(layered.layers, widths) {
-            for node in layer {
-                lefts[node] = x
-                rights[node] = x + (layered.isBend(node) ? width : graph.cards[node].width)
-            }
-            x += width + Self.channelWidth
-        }
-
-        context.setLineWidth(1.5)
-        for segment in layered.channels.joined() {
-            context.setStrokeColor(Self.color(of: segment.trunk))
-            context.move(to: CGPoint(x: rights[segment.left], y: tops[segment.left] + segment.leftPort + shift))
-            context.addLine(to: CGPoint(x: lefts[segment.right], y: tops[segment.right] + segment.rightPort + shift))
-            context.strokePath()
-        }
-        for node in tops.indices where layered.isBend(node) {
-            context.setStrokeColor(Self.color(of: layered.bendTrunks[node - layered.cardCount]))
-            let y = tops[node] + LayeredGraph.bendHeight / 2 + shift
-            context.move(to: CGPoint(x: lefts[node], y: y))
-            context.addLine(to: CGPoint(x: rights[node], y: y))
-            context.strokePath()
-        }
-        for (index, card) in graph.cards.enumerated() {
-            let frame = CGRect(x: lefts[index], y: tops[index] + shift, width: card.width, height: card.height)
-            context.setFillColor(CGColor(gray: 0.97, alpha: 1))
-            context.fill(frame)
-            context.setStrokeColor(CGColor(gray: 0.6, alpha: 1))
-            context.stroke(frame)
-            guard let title = titles[graph.ids[index]] else { continue }
-            let selfReferences = graph.selfReferences.count { $0.parent == index }
-            let name = title.name + String(repeating: " (self)", count: selfReferences)
-            write(name, size: 13, at: CGPoint(x: frame.minX + 12, y: frame.minY + 21), in: context)
-            for (position, column) in card.columns.enumerated() {
-                let y = frame.minY + CGFloat(card.rowMiddle(position)) + 4
-                write(title.columns[column], size: 11, at: CGPoint(x: frame.minX + 30, y: y), in: context)
-            }
-        }
     }
 
     private static func color(of trunk: Int) -> CGColor {

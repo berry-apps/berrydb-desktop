@@ -88,7 +88,8 @@ struct RankingTests {
     /// runs from a layer to one further right.
     @Test(arguments: DiagramSample.all)
     func parentsAreLeftOfTheirChildren(sample: DiagramSample) {
-        for (graph, layered, _) in OrderedSample(sample.model).parts {
+        for part in OrderedSample(sample.model).parts {
+            let (graph, layered) = (part.graph, part.layered)
             let ranks = Ranking.ranks(of: graph)
             #expect(Set(ranks) == Set(0..<layered.layers.count))
             let arcs = graph.edges.map {
@@ -113,8 +114,9 @@ struct RankingTests {
 
     @Test(arguments: [(DiagramSample.hub(children: 20), 4), (.hub(children: 40), 5), (.hub(parents: 20), 4)])
     func theLeavesOfAHubFillSeveralLayers(sample: DiagramSample, layerCount: Int) throws {
-        let (graph, layered, crossings) = try #require(OrderedSample(sample.model).parts.first)
-        let limit = Ranking.heightLimit(of: graph.cards)
+        let part = try #require(OrderedSample(sample.model).parts.first)
+        let (graph, layered, crossings) = (part.graph, part.layered, part.crossings)
+        let limit = Ranking.heightLimit(of: graph)
         let cards = layered.layers.map { layer in layer.filter { !layered.isBend($0) } }
         #expect(cards.count == layerCount)
         #expect(cards.allSatisfy { Ranking.height(of: $0, cards: graph.cards) <= limit || $0.count == 1 })
@@ -123,7 +125,7 @@ struct RankingTests {
 
     /// The bend points of the lines to the further layers are shared.
     @Test func aTrunkPassesALayerOnce() throws {
-        let (_, layered, _) = try #require(OrderedSample(DiagramSample.hub(children: 20).model).parts.first)
+        let layered = try #require(OrderedSample(DiagramSample.hub(children: 20).model).parts.first).layered
         #expect(layered.trunks.count == 1)
         #expect(layered.layers.map { layer in layer.count { layered.isBend($0) } } == [0, 1, 1, 0])
     }
@@ -131,7 +133,7 @@ struct RankingTests {
     /// The line to the second layer of children passes between those of the
     /// first, about level with the hub, and not around all of them.
     @Test func aTrunkPassesThroughTheMiddleOfALayer() throws {
-        let (_, layered, _) = try #require(OrderedSample(DiagramSample.hub(children: 20).model).parts.first)
+        let layered = try #require(OrderedSample(DiagramSample.hub(children: 20).model).parts.first).layered
         let place = try #require(layered.layers[1].firstIndex { layered.isBend($0) })
         #expect((2...5).contains(place))
     }
@@ -139,7 +141,7 @@ struct RankingTests {
     /// The two ends of a line have to be told apart by their marks, so an
     /// optional key does not share the line of one that every row has.
     @Test func keysWithDifferentParentEndsHaveTheirOwnTrunks() throws {
-        let (_, layered, _) = try #require(OrderedSample(DiagramSample.twoKeysToOneTable.model).parts.first)
+        let layered = try #require(OrderedSample(DiagramSample.twoKeysToOneTable.model).parts.first).layered
         #expect(layered.trunks.map(\.parentEnd) == [.exactlyOne, .zeroOrOne])
     }
 }
@@ -193,7 +195,8 @@ struct CrossingReductionTests {
     /// Whatever the order of the cards, two pairs of lines cross here, and a
     /// count by cards would see only one.
     @Test func linesIntoOneCardCrossByTheOrderOfItsRows() throws {
-        let (_, layered, crossings) = try #require(OrderedSample(DiagramSample.crossedPorts.model).parts.first)
+        let part = try #require(OrderedSample(DiagramSample.crossedPorts.model).parts.first)
+        let (layered, crossings) = (part.layered, part.crossings)
         #expect(layered.trunks.count == 2)
         #expect(crossings == 2)
     }
@@ -201,8 +204,8 @@ struct CrossingReductionTests {
     /// The most crossings each sample may have. Lower a number when the
     /// layout gets better, and never raise one.
     private static let limits = [
-        "crossed ports": 2, "ring of 3": 1, "ring of 200": 1, "sample database": 1, "shop of 30 tables": 21,
-        "generated 60 tables": 70, "generated 200 tables": 1358,
+        "crossed ports": 2, "swapped rows": 3, "ring of 3": 1, "ring of 200": 1, "sample database": 1, "shop of 30 tables": 21,
+        "generated 60 tables": 64, "generated 200 tables": 1264,
     ]
 
     @Test(arguments: DiagramSample.all)
