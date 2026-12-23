@@ -114,8 +114,9 @@ final class GridEditStaging {
 
     /// Primary-key values of a row, read from the ORIGINAL buffer content —
     /// never from the overlay, so a staged edit cannot corrupt its own WHERE.
+    /// Nil without key columns: the WHERE would be empty.
     private func pkValues(forRow row: Int) -> ChangeSet.RowKey? {
-        guard let buffer, row < buffer.rowCount else { return nil }
+        guard !pkColumns.isEmpty, let buffer, row < buffer.rowCount else { return nil }
         var key: ChangeSet.RowKey = [:]
         for pkColumn in pkColumns {
             guard let index = buffer.columns.firstIndex(where: {

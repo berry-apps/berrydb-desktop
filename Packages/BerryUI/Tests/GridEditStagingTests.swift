@@ -98,4 +98,18 @@ struct GridEditStagingTests {
         #expect(table.pendingCount == result.pendingCount)
         withExtendedLifetime(buffer) {}
     }
+
+    /// Without a key there is nothing to write into the WHERE clause.
+    @Test func rowsOfATableWithoutAKeyAreNotEdited() async {
+        let session = session(keys: [])
+        let (result, buffer) = await openResult(on: session)
+        #expect(result.canInsert)
+        result.stageEdit(row: 0, column: 1, text: "edited")
+        result.stageNull(row: 0, column: 1)
+        result.stageDeleteRows([1])
+        #expect(result.previewStatements(session: session).isEmpty)
+        #expect(result.pendingCount == 0)
+        #expect(!result.isRowDeleted(1))
+        withExtendedLifetime(buffer) {}
+    }
 }
