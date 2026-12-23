@@ -27,6 +27,7 @@ public actor PlanConnections {
     /// One connection the pool opened, or is opening, for a session.
     private struct Slot {
         let sessionID: UUID
+        let driver: DriverID
         var opening: Task<any DriverConnection, any Error>
         var isHeld = false
         /// Nothing ran on the connection since it opened, so it needs no
@@ -206,7 +207,12 @@ public actor PlanConnections {
 
     /// Hands the lease to the next caller, or closes the connection.
     private func release(_ slotID: UUID, mustClose: Bool) async {
-        if mustClose { await retire(slotID) }
+        if mustClose {
+            await retire(slotID)
+        } else if let slot = slots[slotID], !slot.isRetired, slot.waiters.isEmpty,
+                  let connection = try? await slot.opening.value {
+            await Self.leaveDatabase(connection, driver: slot.driver)
+        }
         guard var slot = slots[slotID] else { return }
         slot.isHeld = false
         slot.cancelHolder = nil
@@ -225,7 +231,7 @@ public actor PlanConnections {
 
     private func startOpening(_ session: Session) -> UUID {
         let slotID = UUID()
-        slots[slotID] = Slot(sessionID: session.id, opening: open(session))
+        slots[slotID] = Slot(sessionID: session.id, driver: session.config.driver, opening: open(session))
         current[session.id] = slotID
         return slotID
     }
@@ -275,6 +281,22 @@ public actor PlanConnections {
         }
     }
 
+    /// Moves a SQL Server connection to `master` until the next plan. The
+    /// server does not drop or restore a database that another session is in
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-database-transact-sql),
+    /// and the user may want to do either. Every login may use `master`.
+    ///
+    /// Azure SQL Database refuses `USE`
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/use-transact-sql).
+    /// The connection stays in use where it is then, and one that was lost
+    /// is found by the check before the next lease.
+    private static func leaveDatabase(_ connection: any DriverConnection, driver: DriverID) async {
+        guard driver == .sqlserver,
+              (connection as? any CurrentDatabaseAnnouncing)?.announcedDatabase != "master"
+        else { return }
+        try? await connection.setDatabase("master")
+    }
+
     private func open(_ session: Session) -> Task<any DriverConnection, any Error> {
         let driverType = driverType
         let ownSessions = ownSessions
@@ -289,6 +311,7 @@ public actor PlanConnections {
                 for statement in Self.setup(for: effective.driver) {
                     for try await _ in connection.execute(statement) {}
                 }
+                await Self.leaveDatabase(connection, driver: effective.driver)
             } catch {
                 await connection.close()
                 throw error

@@ -107,12 +107,13 @@ struct PlanRouterTests {
         for write in [
             "INSERT INTO t VALUES (1)", "REPLACE INTO t VALUES (1)", "DELETE FROM t",
             "WITH c AS (SELECT 1) DELETE FROM t", "FORMAT=JSON UPDATE t SET a = 1",
+            "SELECT * FROM t FOR UPDATE", "SELECT * FROM (SELECT * FROM t FOR UPDATE) d",
         ] {
             #expect(try place(write, on: session) == .plain(database: nil), "\(write)")
         }
         for read in [
-            "SELECT * FROM t FOR UPDATE", "WITH c AS (SELECT 1) SELECT * FROM c", "(SELECT 1)",
-            "SELECT * FROM (SELECT `update` FROM t) d", "TABLE t",
+            "WITH c AS (SELECT 1) SELECT * FROM c", "(SELECT 1)", "SELECT * FROM (SELECT `update` FROM t) d",
+            "SELECT CONCAT(REPLACE(a, 'x', 'y')) FROM t", "TABLE t",
         ] {
             #expect(try place(read, on: session) == .readOnly, "\(read)")
         }
@@ -232,6 +233,8 @@ struct PlanRouterTests {
 
     // MARK: SQL Server
 
+    /// Between plans the connection is in `master`, where it keeps nobody from
+    /// dropping or restoring the user's database.
     @Test func aPlanIsMadeInTheDatabaseOfTheSession() async throws {
         let main = SwitchedPlanConnection(database: "shop")
         let script = PlanScript(connections: [SwitchedPlanConnection(database: "master")])
@@ -249,8 +252,9 @@ struct PlanRouterTests {
 
         #expect(main.batches == sent)
         #expect(script.connections[0].batches == [
-            Self.lockTimeout, "USE shop", Self.on, "DELETE FROM a", Self.off, Self.on, "DELETE FROM b", Self.off,
-            "USE archive", Self.on, "DELETE FROM c", Self.off,
+            Self.lockTimeout, "USE shop", Self.on, "DELETE FROM a", Self.off, "USE master",
+            "USE shop", Self.on, "DELETE FROM b", Self.off, "USE master",
+            "USE archive", Self.on, "DELETE FROM c", Self.off, "USE master",
         ])
         await router.closeAll()
     }

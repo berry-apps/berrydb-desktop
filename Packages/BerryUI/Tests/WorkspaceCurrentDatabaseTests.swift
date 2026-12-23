@@ -1,4 +1,3 @@
-import BerryCore
 import BerryDriverKit
 import BerryDriverMySQL
 import BerryDriverSQLServer
@@ -7,6 +6,7 @@ import BerryStore
 import Foundation
 import Testing
 
+@testable import BerryCore
 @testable import BerryUI
 
 /// A workspace connected to the first of two databases of its own, which
@@ -161,18 +161,20 @@ struct WorkspaceAfterUseOnSQLServerTests {
     }
 
     /// The connection for plans is there before the first one is asked for,
-    /// and follows the editor.
+    /// follows the editor, and keeps out of the user's databases meanwhile,
+    /// which could not be dropped otherwise.
     @Test(arguments: TestServer.sqlServerFamily)
     func aPlanIsOfTheTableInTheCurrentDatabase(server: TestServer) async throws {
         try await withDatabases(server) { databases in
-            func opened() async throws -> [[BerryValue]] {
+            let pool = databases.workspace.planRouter.plain
+            try await databases.until("the plan connection opened") { await pool.cachedSessionCount == 1 }
+            func inTheirWay() async throws -> [[BerryValue]] {
                 try await TwoDatabases.run(
                     "SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE program_name = 'BerryDB plan'"
                         + " AND database_id IN (DB_ID('\(databases.first)'), DB_ID('\(databases.second)'))",
                     on: databases.observer
                 )
             }
-            try await databases.until("the plan connection opened") { try await opened() == [[.int(1)]] }
             for database in [databases.first, databases.second] {
                 try await databases.runInEditor("USE \(database)")
                 let document = EditorDocument(title: "Plan", text: "SELECT * FROM dbo.t")
@@ -182,7 +184,8 @@ struct WorkspaceAfterUseOnSQLServerTests {
 
                 let xml = document.results.first?.buffer.rows.first?.first?.displayString ?? ""
                 #expect(xml.contains("Database=\"[\(database)]\""))
-                #expect(try await opened() == [[.int(1)]])
+                #expect(try await inTheirWay() == [[.int(0)]])
+                #expect(await pool.cachedSessionCount == 1)
             }
         }
     }

@@ -164,18 +164,21 @@ public struct PlanRouter: Sendable {
     }
 
     /// Whether MySQL or MariaDB is asked for the plan of a write, which they
-    /// refuse in a read-only transaction. `plan` runs nothing. Taking a read
-    /// for a write only sends it to the other connection.
+    /// refuse in a read-only transaction. MariaDB refuses `SELECT … FOR
+    /// UPDATE` there as well (observed on 11.8), also in a subquery. `plan`
+    /// runs nothing. Taking a read for a write only sends it to the other
+    /// connection.
     static func plansWrite(_ plan: String) -> Bool {
         guard let tokens = SQLLexer.lex(plan, driver: .mysql).statements.first?.tokens else { return false }
-        let writes: Set<String> = ["INSERT", "REPLACE", "UPDATE", "DELETE"]
-        let words = tokens.map { $0.kind == .word && $0.depth == 0 ? $0.text(in: plan).uppercased() : nil }
-        for (index, word) in words.enumerated() {
-            guard let word, writes.contains(word) else { continue }
-            // SELECT … FOR UPDATE.
-            if index == 0 || words[index - 1] != "FOR" { return true }
+        return tokens.contains { token in
+            guard token.kind == .word else { return false }
+            switch token.text(in: plan).uppercased() {
+            case "UPDATE": return true
+            // INSERT() and REPLACE() are also functions of a read.
+            case "INSERT", "REPLACE", "DELETE": return token.depth == 0
+            default: return false
+            }
         }
-        return false
     }
 }
 

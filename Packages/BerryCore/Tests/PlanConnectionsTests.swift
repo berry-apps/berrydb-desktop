@@ -16,7 +16,7 @@ import Testing
 struct PlanConnectionsTests {
     private static let on = "SET SHOWPLAN_XML ON"
     private static let off = "SET SHOWPLAN_XML OFF"
-    private static let lockTimeout = "SET LOCK_TIMEOUT 5000"
+    private static let opening = ["SET LOCK_TIMEOUT 5000", "USE master"]
 
     private func plan(_ statement: String, on session: Session, through pool: PlanConnections) async throws -> RawPlan {
         let steps = try QueryService.planSteps(for: statement, on: session)
@@ -39,7 +39,7 @@ struct PlanConnectionsTests {
 
         #expect(opened.configs.map(\.applicationName) == ["BerryDB plan"])
         #expect(opened.connections[0].batches
-            == [Self.lockTimeout, Self.on, "SELECT 1", Self.off, Self.on, "SELECT 2", Self.off])
+            == Self.opening + [Self.on, "SELECT 1", Self.off, Self.on, "SELECT 2", Self.off])
         #expect((session.connection as? SwitchedPlanConnection)?.batches == [])
         await pool.closeAll()
         #expect(opened.connections[0].isClosed)
@@ -74,6 +74,20 @@ struct PlanConnectionsTests {
         await pool.closeAll()
     }
 
+    /// Azure SQL Database has no `USE`.
+    @Test func aServerThatRefusesToLeaveTheDatabaseKeepsTheConnection() async throws {
+        let opened = PlanScript(connections: [SwitchedPlanConnection(failing: ["USE master"])])
+        let session = await opened.session(.sqlserver)
+        let pool = PlanConnections(driverType: { _ in PlanScriptedDriver.self })
+
+        _ = try await plan("SELECT 1", on: session, through: pool)
+        _ = try await plan("SELECT 2", on: session, through: pool)
+
+        #expect(opened.configs.count == 1)
+        #expect(!opened.connections[0].isClosed)
+        await pool.closeAll()
+    }
+
     @Test func leaseIsExclusive() async throws {
         let held = HeldStatement("first")
         let opened = PlanScript(connections: [SwitchedPlanConnection(hold: held.hold)])
@@ -84,13 +98,13 @@ struct PlanConnectionsTests {
         try await until { await pool.cachedSessionCount == 1 }
         let second = Task { try await plan("SELECT second", on: session, through: pool) }
         try await until { await pool.leasesWaiting == 1 }
-        try await until { opened.connections[0].batches == [Self.lockTimeout] }
+        try await until { opened.connections[0].batches == Self.opening }
         held.release()
         _ = try await first.value
         _ = try await second.value
 
         #expect(opened.connections[0].batches
-            == [Self.lockTimeout, Self.on, "SELECT first", Self.off, Self.on, "SELECT second", Self.off])
+            == Self.opening + [Self.on, "SELECT first", Self.off, Self.on, "SELECT second", Self.off])
         #expect(opened.configs.count == 1)
         await pool.closeAll()
     }
@@ -150,7 +164,7 @@ struct PlanConnectionsTests {
 
         _ = try await plan("SELECT 2", on: session, through: pool)
 
-        #expect(opened.connections[1].batches == [Self.lockTimeout, Self.on, "SELECT 2", Self.off])
+        #expect(opened.connections[1].batches == Self.opening + [Self.on, "SELECT 2", Self.off])
         await pool.closeAll()
     }
 
@@ -165,7 +179,7 @@ struct PlanConnectionsTests {
         await pool.openEarly(for: session)
         await pool.openEarly(for: session)
 
-        try await until { opened.connections[0].batches == [Self.lockTimeout] }
+        try await until { opened.connections[0].batches == Self.opening }
         #expect(opened.configs.count == 1)
         _ = try await plan("SELECT 1", on: session, through: pool)
         #expect(opened.configs.count == 1)
