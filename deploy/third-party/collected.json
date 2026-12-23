@@ -1,0 +1,680 @@
+{
+  "description": "Written by scripts/third-party/generate-notices.py --update.",
+  "packages": {
+    "eventsource": {
+      "version": "1.5.1",
+      "revision": "86b5096ac59ab46e66bd1f6377c604bc1dab0bc2",
+      "spdx": "MIT",
+      "copyright": [
+        "Copyright 2025 Mattt (https://mat.tt)"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.md",
+          "role": "license",
+          "sha256": "eb25d674fc25dbb0afbd5fbea07fe0ad20b819ae52d94b66309077e58f81e2c7"
+        }
+      ]
+    },
+    "grdb.swift": {
+      "version": "7.11.1",
+      "revision": "b83108d10f42680d78f23fe4d4d80fc88dab3212",
+      "spdx": "MIT",
+      "copyright": [
+        "Copyright (C) 2015-2025 Gwendal Roué"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE",
+          "role": "license",
+          "sha256": "fd515ede95ddcd21106792bd1d1c23b83130a37d56ff48ebc0761c629e99b484"
+        }
+      ],
+      "contains": [
+        {
+          "id": "rails-inflections",
+          "revision": "b2eb1d1c55a59fee1e6c4cba7030d8ceb524267c",
+          "texts": [
+            {
+              "file": "header of GRDB/Utils/Inflections+English.swift",
+              "role": "license",
+              "sha256": "a9ec1a00479bf83344e6daa6cff8b39a567b6b5bd0a256ee9b5701141ab1c523"
+            }
+          ],
+          "spdx": "MIT",
+          "copyright": [
+            "Copyright (c) 2005-2019 David Heinemeier Hansson"
+          ]
+        },
+        {
+          "id": "swift-stdlib",
+          "copyright": [
+            "Copyright (c) 2014-2018 Apple Inc. and the Swift project authors"
+          ]
+        },
+        {
+          "id": "corelibs-foundation",
+          "revision": "8d6398d76eaf886a214e0bb2bd7549d968f7b40e",
+          "copyright": [
+            "Copyright (c) 2014-2020 Apple Inc. and the Swift project authors"
+          ]
+        }
+      ]
+    },
+    "mysql-nio": {
+      "version": "1.10.0",
+      "revision": "ebd173639b3dd0483166b2f5011f234f4fd00314",
+      "spdx": "MIT",
+      "copyright": [
+        "Copyright (c) 2023 Qutheory, LLC"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE",
+          "role": "license",
+          "sha256": "ea306e92ca07c0f274c8b94636b10b6757fa48b838e7950f78f006bdf1d4456a"
+        }
+      ]
+    },
+    "postgres-nio": {
+      "version": "1.33.0",
+      "revision": "f2188e05ba3546a76e61a5193c071b82c4d69a45",
+      "spdx": "MIT",
+      "copyright": [
+        "Copyright (c) 2019 Tanner Nelson",
+        "Copyright (c) 2017-2023 Vapor project authors"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE",
+          "role": "license",
+          "sha256": "2f90b5ec666ab79e75b674c6cd585d91fbac4bdfc39d2b2b142cff216658836b"
+        },
+        {
+          "file": "NOTICE.txt",
+          "role": "notice",
+          "sha256": "ce076e9f59ce2eba2fc6a2db5579cedf84e928196c62a2322ee260851bcff712"
+        }
+      ],
+      "contains": [
+        {
+          "id": "nio-lock",
+          "copyright": [
+            "Copyright (c) 2017-2022 Apple Inc. and the SwiftNIO project authors"
+          ]
+        }
+      ]
+    },
+    "sparkle": {
+      "version": "2.11.0",
+      "revision": "bef2743ccad93e1c04e70c44cd80252d90d2637f",
+      "spdx": "MIT AND BSD-2-Clause AND Zlib",
+      "copyright": [
+        "Copyright (c) 2006-2013 Andy Matuschak.",
+        "Copyright (c) 2009-2013 Elgato Systems GmbH.",
+        "Copyright (c) 2011-2014 Kornel Lesiński.",
+        "Copyright (c) 2015-2017 Mayur Pawashe.",
+        "Copyright (c) 2014 C.W. Betts.",
+        "Copyright (c) 2014 Petroules Corporation.",
+        "Copyright (c) 2014 Big Nerd Ranch.",
+        "Copyright 2003-2005 Colin Percival (bsdiff)",
+        "Copyright (c) 2008-2010 Yuta Mori (sais-lite)",
+        "Copyright (c) 2015 Orson Peters <orsonpeters@gmail.com> (portable Ed25519)",
+        "Copyright (c) 2011 Mark Hamlin. (SUSignatureVerifier.m)"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE",
+          "role": "license",
+          "sha256": "8577110e7a936eb9e9dedde61a77c87d96883781b1ab1781a2dcefadc7e30c71"
+        }
+      ]
+    },
+    "swift-algorithms": {
+      "version": "1.2.1",
+      "revision": "87e50f483c54e6efd60e885f7f5aa946cee68023",
+      "spdx": "Apache-2.0 WITH Swift-exception",
+      "copyright": [
+        "Copyright (c) 2020-2021 Apple Inc. and the Swift project authors"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "2245a990b635558be210fb3eb4f8a6f7a49aebc0fefbf5859146a65ddc7ddcf3"
+        }
+      ]
+    },
+    "swift-asn1": {
+      "version": "1.7.1",
+      "revision": "a9a5efd40eaf558a2bcd48d64b1d1646be686008",
+      "spdx": "Apache-2.0",
+      "copyright": [
+        "Copyright 2022 The SwiftASN1 Project"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+        },
+        {
+          "file": "NOTICE.txt",
+          "role": "notice",
+          "sha256": "ca0e8cf9100c8d09be28dd5886eaa6c55582ff202dbf975289179d98ca55c976"
+        }
+      ]
+    },
+    "swift-async-algorithms": {
+      "version": "1.1.5",
+      "revision": "3da39bbc4e687d4192af7c9cf4eab805745a0b9c",
+      "spdx": "Apache-2.0 WITH Swift-exception",
+      "copyright": [
+        "Copyright (c) 2021-2026 Apple Inc. and the Swift project authors"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "2245a990b635558be210fb3eb4f8a6f7a49aebc0fefbf5859146a65ddc7ddcf3"
+        }
+      ],
+      "contains": [
+        {
+          "id": "tiny-array",
+          "copyright": [
+            "Copyright (c) 2023 Apple Inc. and the SwiftCertificates project authors"
+          ]
+        }
+      ]
+    },
+    "swift-atomics": {
+      "version": "1.3.1",
+      "revision": "0442cb5a3f98ab802acb777929fdb446bda11a34",
+      "spdx": "Apache-2.0 WITH Swift-exception",
+      "copyright": [
+        "Copyright (c) 2020-2025 Apple Inc. and the Swift project authors"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "2245a990b635558be210fb3eb4f8a6f7a49aebc0fefbf5859146a65ddc7ddcf3"
+        }
+      ]
+    },
+    "swift-collections": {
+      "version": "1.6.0",
+      "revision": "a0cb0954ecb21e4e31b0070e6ed5674e8556685a",
+      "spdx": "Apache-2.0 WITH Swift-exception",
+      "copyright": [
+        "Copyright (c) 2019-2026 Apple Inc. and the Swift project authors"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "2245a990b635558be210fb3eb4f8a6f7a49aebc0fefbf5859146a65ddc7ddcf3"
+        }
+      ]
+    },
+    "swift-configuration": {
+      "version": "1.2.0",
+      "revision": "be76c4ad929eb6c4bcaf3351799f2adf9e6848a9",
+      "spdx": "Apache-2.0",
+      "copyright": [
+        "Copyright 2025 The SwiftConfiguration Project"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+        },
+        {
+          "file": "NOTICE.txt",
+          "role": "notice",
+          "sha256": "6ca9025bc0fe4ac09c31d5117aea7aa2e09d6c989a2ba65b49d06d76b4b4df41"
+        }
+      ],
+      "contains": [
+        {
+          "id": "combine-latest",
+          "copyright": [
+            "Copyright (c) 2025 Apple Inc. and the Swift project authors"
+          ]
+        }
+      ]
+    },
+    "swift-crypto": {
+      "version": "3.15.1",
+      "revision": "95ba0316a9b733e92bb6b071255ff46263bbe7dc",
+      "spdx": "Apache-2.0",
+      "copyright": [
+        "Copyright 2019 The SwiftCrypto Project"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+        },
+        {
+          "file": "NOTICE.txt",
+          "role": "notice",
+          "sha256": "2f8f7038cd7859392ebfc107d7ef64d06ceebad01d3a99129a08dee5f31538eb"
+        }
+      ],
+      "contains": [
+        {
+          "id": "boringssl",
+          "revision": "0226f30467f540a3f62ef48d453f93927da199b6",
+          "texts": [
+            {
+              "file": "LICENSE",
+              "role": "license",
+              "url": "https://boringssl.googlesource.com/boringssl/+/0226f30467f540a3f62ef48d453f93927da199b6/LICENSE?format=TEXT",
+              "sha256": "aed69b917ccc1dde843f3c7e61756ad50d8adfb2eec593b495a1861451b44d04"
+            },
+            {
+              "file": "third_party/fiat/LICENSE",
+              "role": "license",
+              "url": "https://boringssl.googlesource.com/boringssl/+/0226f30467f540a3f62ef48d453f93927da199b6/third_party/fiat/LICENSE?format=TEXT",
+              "sha256": "f1954d2b51ee6ac825defdc6ee947930241269d40ad6082b9d9e758613ce7b61"
+            }
+          ],
+          "spdx": "Apache-2.0",
+          "copyright": [
+            "Copyright The OpenSSL Project Authors",
+            "Copyright The BoringSSL Authors",
+            "Copyright 2015-2020 the fiat-crypto authors"
+          ]
+        }
+      ]
+    },
+    "swift-distributed-tracing": {
+      "version": "1.4.1",
+      "revision": "dc4030184203ffafbb2ec614352487235d747fe0",
+      "spdx": "Apache-2.0",
+      "copyright": [
+        "Copyright (c) 2020-2026 Apple Inc. and the Swift Distributed Tracing project authors"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+        }
+      ],
+      "contains": [
+        {
+          "id": "locks",
+          "copyright": [
+            "Copyright (c) 2017-2026 Apple Inc. and the SwiftNIO project authors"
+          ]
+        }
+      ]
+    },
+    "swift-log": {
+      "version": "1.14.0",
+      "revision": "a878e7f8f46cfc0e1125e565b5c08e7d5272dc9a",
+      "spdx": "Apache-2.0",
+      "copyright": [
+        "Copyright 2018, 2019 The SwiftLog Project"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+        },
+        {
+          "file": "NOTICE.txt",
+          "role": "notice",
+          "sha256": "1a4fa41f5973f1ee60949bc12642de54b2faa4206491b670d95b2fd2d0225b7f"
+        }
+      ]
+    },
+    "swift-metrics": {
+      "version": "2.11.0",
+      "revision": "087e8074afa97040c3b870c8664fe5482fb87cc4",
+      "spdx": "Apache-2.0",
+      "copyright": [
+        "Copyright 2018, 2019 The SwiftMetrics Project"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+        },
+        {
+          "file": "NOTICE.txt",
+          "role": "notice",
+          "sha256": "b65b570b9fcf4364b7a3b8cf00f37a299d4ff3a9f9c4be2b917fb285c81ca68b"
+        }
+      ]
+    },
+    "swift-nio": {
+      "version": "2.101.3",
+      "revision": "0b18836bd8b0162e7e17a995a3fbee20ed8f3b2b",
+      "spdx": "Apache-2.0",
+      "copyright": [
+        "Copyright 2017, 2018 The SwiftNIO Project"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+        },
+        {
+          "file": "NOTICE.txt",
+          "role": "notice",
+          "sha256": "aefb4f9ff1ec724ddb40d29d8460d24be05fd015471e8555f1541bab5f76b830"
+        }
+      ],
+      "contains": [
+        {
+          "id": "llhttp",
+          "version": "9.3.0",
+          "texts": [
+            {
+              "file": "Sources/CNIOLLHTTP/LICENSE",
+              "role": "license",
+              "sha256": "d3dc560193a68529bdb2443a70960f0360988bed2c91e4879fbf54eb22b43463"
+            }
+          ],
+          "spdx": "MIT",
+          "copyright": [
+            "Copyright Fedor Indutny, 2018."
+          ]
+        },
+        {
+          "id": "freebsd-sha1",
+          "texts": [
+            {
+              "file": "header of Sources/CNIOSHA1/c_nio_sha1.c",
+              "role": "license",
+              "sha256": "617cc66fd3d7ad9072cda3aa8cc8740e93dc6216f08134fc5e19b5bc706fc98d"
+            }
+          ],
+          "spdx": "BSD-3-Clause",
+          "copyright": [
+            "Copyright (C) 1995, 1996, 1997, and 1998 WIDE Project."
+          ]
+        },
+        {
+          "id": "ushet",
+          "revision": "c09e0acafd86720efe42dc15c63e0cc228244c32",
+          "texts": [
+            {
+              "file": "LICENSE, the section for the uSHET Library",
+              "role": "license",
+              "url": "https://raw.githubusercontent.com/18sg/uSHET/c09e0acafd86720efe42dc15c63e0cc228244c32/LICENSE",
+              "sha256": "51b4c945d0b18e65d37debece9f50863a103974f69a1818d81ccddb178502d6e"
+            }
+          ],
+          "spdx": "MIT",
+          "copyright": [
+            "Copyright (c) 2014 Thomas Nixon, Jonathan Heathcote"
+          ]
+        }
+      ]
+    },
+    "swift-nio-ssh": {
+      "revision": "4466f6e7717a8bd5e48b09bced52fa62d84220cd",
+      "spdx": "Apache-2.0",
+      "copyright": [
+        "Copyright (c) 2019-2021 Apple Inc. and the SwiftNIO project authors"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+        }
+      ]
+    },
+    "swift-nio-ssl": {
+      "version": "2.37.2",
+      "revision": "d930168b86f46ca51a4bc09c5ca45c1833db8067",
+      "spdx": "Apache-2.0",
+      "copyright": [
+        "Copyright 2017, 2018 The SwiftNIO Project"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+        },
+        {
+          "file": "NOTICE.txt",
+          "role": "notice",
+          "sha256": "a953fc48fd650aeaa3d6c366dc2aee8a74c4deed768f2f3dc7119167194b9dde"
+        }
+      ],
+      "contains": [
+        {
+          "id": "boringssl",
+          "revision": "817ab07ebb53da35afea409ab9328f578492832d",
+          "texts": [
+            {
+              "file": "LICENSE",
+              "role": "license",
+              "url": "https://boringssl.googlesource.com/boringssl/+/817ab07ebb53da35afea409ab9328f578492832d/LICENSE?format=TEXT",
+              "sha256": "a2404b4e98ea3aa6083a009e2a5522a0a18b025de1bb0544818fc53fc41b6e65"
+            },
+            {
+              "file": "third_party/fiat/LICENSE",
+              "role": "license",
+              "url": "https://boringssl.googlesource.com/boringssl/+/817ab07ebb53da35afea409ab9328f578492832d/third_party/fiat/LICENSE?format=TEXT",
+              "sha256": "c86c0f590ac954babf892ba6b03c50c00cdf326ddfd0ad31ed0ec16abdaada52"
+            }
+          ],
+          "spdx": "OpenSSL AND ISC AND MIT",
+          "copyright": [
+            "Copyright (c) 1998-2011 The OpenSSL Project",
+            "Copyright (C) 1995-1998 Eric Young (eay@cryptsoft.com)",
+            "Copyright 2015 The BoringSSL Authors",
+            "Copyright (c) 2015-2020 the fiat-crypto authors"
+          ]
+        }
+      ]
+    },
+    "swift-nio-transport-services": {
+      "version": "1.28.0",
+      "revision": "67787bb645a5e67d2edcdfbe48a216cc549222d5",
+      "spdx": "Apache-2.0",
+      "copyright": [
+        "Copyright (c) 2017-2025 Apple Inc. and the SwiftNIO project authors"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+        }
+      ]
+    },
+    "swift-numerics": {
+      "version": "1.1.1",
+      "revision": "0c0290ff6b24942dadb83a929ffaaa1481df04a2",
+      "spdx": "Apache-2.0 WITH Swift-exception",
+      "copyright": [
+        "Copyright (c) 2017-2025 Apple Inc. and the Swift Numerics project authors"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "2245a990b635558be210fb3eb4f8a6f7a49aebc0fefbf5859146a65ddc7ddcf3"
+        }
+      ]
+    },
+    "swift-sdk": {
+      "version": "0.12.1",
+      "revision": "a0ae212ebf6eab5f754c3129608bc5557637e605",
+      "spdx": "Apache-2.0 AND MIT",
+      "copyright": [
+        "Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC."
+      ],
+      "texts": [
+        {
+          "file": "LICENSE",
+          "role": "license",
+          "sha256": "f5854c00454b526e423bde71d45f2ae4d60678833360eac1327b900a79396ea6"
+        }
+      ]
+    },
+    "swift-service-context": {
+      "version": "1.3.0",
+      "revision": "d0997351b0c7779017f88e7a93bc30a1878d7f29",
+      "spdx": "Apache-2.0",
+      "copyright": [
+        "Copyright 2024 The Swift Service Context Project"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+        },
+        {
+          "file": "NOTICE.txt",
+          "role": "notice",
+          "sha256": "2458856c43ae106241110a2c56bbe2b1b7f7e3d8716f660357cbf69078b71019"
+        }
+      ]
+    },
+    "swift-service-lifecycle": {
+      "version": "2.11.0",
+      "revision": "9829955b385e5bb88128b73f1b8389e9b9c3191a",
+      "spdx": "Apache-2.0",
+      "copyright": [
+        "Copyright 2019-2023 The ServiceLifecycle Project"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+        },
+        {
+          "file": "NOTICE.txt",
+          "role": "notice",
+          "sha256": "78258a1d6aa78f4ad6b043eecd50fafc0668738f17f357468b7d9986acecbcbe"
+        }
+      ]
+    },
+    "swift-system": {
+      "version": "1.7.4",
+      "revision": "b5544ba79a70a0cb3563e75bf26dc198d6b40ed3",
+      "spdx": "Apache-2.0 WITH Swift-exception",
+      "copyright": [
+        "Copyright (c) 2020-2026 Apple Inc. and the Swift System project authors"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "2245a990b635558be210fb3eb4f8a6f7a49aebc0fefbf5859146a65ddc7ddcf3"
+        }
+      ]
+    },
+    "valkey-swift": {
+      "version": "1.4.0",
+      "revision": "e93f72554e0961e056243dae0b204d5c7d843f49",
+      "spdx": "Apache-2.0",
+      "copyright": [
+        "Copyright 2025 The valkey-swift Project"
+      ],
+      "texts": [
+        {
+          "file": "LICENSE.txt",
+          "role": "license",
+          "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+        },
+        {
+          "file": "Notice.txt",
+          "role": "notice",
+          "sha256": "a52f4f7b9f2f15e0e4c6caed9650d09f071b2b0702d7b9f5f0afc9c862cc3c13"
+        }
+      ],
+      "contains": [
+        {
+          "id": "crc16",
+          "texts": [
+            {
+              "file": "header of Sources/Valkey/Cluster/HashSlot.swift",
+              "role": "license",
+              "sha256": "967eb4c32143238905a4be762048d38e728f2f55f4c03a77312c4b4eb284db37"
+            }
+          ],
+          "spdx": "BSD-3-Clause",
+          "copyright": [
+            "Copyright 2001-2010 Georges Menie (www.menie.org)",
+            "Copyright 2010 Salvatore Sanfilippo (adapted to Redis coding style)"
+          ]
+        },
+        {
+          "id": "redistack",
+          "revision": "2df32390e2366b58cc15c2612bb324b3fc37a190",
+          "texts": [
+            {
+              "file": "NOTICE.txt",
+              "role": "notice",
+              "url": "https://raw.githubusercontent.com/swift-server/RediStack/2df32390e2366b58cc15c2612bb324b3fc37a190/NOTICE.txt",
+              "sha256": "99a22b5d110f5ffb5a1c20c8f2a952f900839877d89abbd45a98dc0f07382b21"
+            }
+          ],
+          "copyright": [
+            "Copyright (c) 2023 the RediStack project authors",
+            "Copyright 2019 The RediStack Project"
+          ]
+        },
+        {
+          "id": "hummingbird",
+          "revision": "814c496c25132e2f0a892c404ed90740f45cc154",
+          "texts": [
+            {
+              "file": "NOTICE.txt",
+              "role": "notice",
+              "url": "https://raw.githubusercontent.com/hummingbird-project/hummingbird/814c496c25132e2f0a892c404ed90740f45cc154/NOTICE.txt",
+              "sha256": "a95a54308723b04dc508c3fd8f48924d7a110c07296eac82a5b7e2555bb2ed5e"
+            }
+          ],
+          "copyright": [
+            "Copyright (c) the Hummingbird authors",
+            "Copyright 2024 The Hummingbird Project"
+          ]
+        },
+        {
+          "id": "valkey-glide",
+          "texts": [
+            {
+              "file": "NOTICE",
+              "role": "notice",
+              "url": "https://raw.githubusercontent.com/valkey-io/valkey-glide/38f0093c6484bfe14b06bf68f83d587633de542c/NOTICE",
+              "sha256": "4a4911eb10a9a69b6c7d7999799b720474869c2b7afd81a090396ffb0b031e34"
+            }
+          ],
+          "copyright": [
+            "Copyright 2023 Amazon.com, Inc. or its affiliates"
+          ]
+        },
+        {
+          "id": "connection-pool",
+          "copyright": []
+        },
+        {
+          "id": "nio-lock",
+          "copyright": [
+            "Copyright (c) 2017-2022 Apple Inc. and the SwiftNIO project authors"
+          ]
+        }
+      ]
+    }
+  }
+}
