@@ -354,7 +354,9 @@ private final class StubSession: ChannelInboundHandler {
             }
             listed = sql
             executing = true
-            if sql.contains("many") {
+            // Not searched for in a long statement, as in `query`: the search
+            // would hold the event loop, which every test shares.
+            if sql.utf8.count < Self.longestSearched, sql.contains("many") {
                 lastRow = 0
                 send([[2], Self.column("id", type: 0x03, characterSet: 63), Self.column("filler")])
                 writeRows()
@@ -396,7 +398,7 @@ private final class StubSession: ChannelInboundHandler {
     private func query(_ sql: String) {
         // Not searched for the driver's own texts, which are short: that takes
         // a second for a statement of 32 MB in a debug build.
-        guard sql.utf8.count < 10_000 else { return execute(sql, asText: true) }
+        guard sql.utf8.count < Self.longestSearched else { return execute(sql, asText: true) }
         if sql.contains("CONNECTION_ID()") {
             send(Self.row(String(id)))
         } else if sql.contains("PROCESSLIST") {
@@ -473,6 +475,9 @@ private final class StubSession: ChannelInboundHandler {
     static let longRowPrefix = "SELECT long_row "
     static let interruptedSuffix = " interrupted"
     private static let longestPacket = 0xFF_FFFF
+    /// Bytes of a statement up to which it is searched for the words that
+    /// ask for something of the server.
+    private static let longestSearched = 10_000
 
     /// The answer to `MySQLStatementStubServer.longRow(payload:interrupted:)`.
     private static func longRow(payload length: Int, asText: Bool, interrupted: Bool) -> [[UInt8]] {
