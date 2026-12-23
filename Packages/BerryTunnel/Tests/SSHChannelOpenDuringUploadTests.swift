@@ -79,8 +79,7 @@ struct SSHChannelOpenDuringUploadTests {
         try second.shutDownWriting()
         // The target ended its output first, so the client's end closes the
         // channel once its bytes have gone out.
-        try await waitUntil { channels.all.count == 2 }
-        try? await channels.all.last?.channel.closeFuture.get()
+        try await waitUntil { channels.closed == 1 }
         #expect(server.received(Self.text))
         #expect(channels.all.map(\.openedWhileWritable) == [true, true])
         // More than the sockets between the client and the glue hold, so the
@@ -166,10 +165,9 @@ struct SSHChannelOpenDuringUploadTests {
 
         await server.resumeResponding()
         try await uploaded.get()
-        try await waitUntil { channels.all.count == 2 }
-        let left = try #require(channels.all.dropFirst().first).channel
-        try? await left.closeFuture.get()
-        #expect(!left.isActive)
+        try await waitUntil { channels.closed == 1 }
+        #expect(channels.closed == 1)
+        #expect(channels.all.count == 2)
         #expect(tunnel.transport.isConnected)
 
         let third = try LocalClient(port: tunnel.localPort)
@@ -278,12 +276,17 @@ private final class OpenedChannels: Sendable {
     }
 
     private let box = NIOLockedValueBox([Opened]())
+    private let closedCount = NIOLockedValueBox(0)
 
     var all: [Opened] { box.withLockedValue { $0 } }
+
+    /// How many of them have closed.
+    var closed: Int { closedCount.withLockedValue { $0 } }
 
     func record(_ channel: Channel) {
         let opened = Opened(channel: channel, openedWhileWritable: channel.parent?.isWritable ?? false)
         box.withLockedValue { $0.append(opened) }
+        channel.closeFuture.whenComplete { [closedCount] _ in closedCount.withLockedValue { $0 += 1 } }
     }
 }
 
@@ -330,8 +333,10 @@ private struct RecordingEngine: SSHTransportEngine {
     }
 }
 
-/// A blocking client of the tunnel's port. Its writes run on a thread of
-/// their own, so one the tunnel does not read yet blocks no test task.
+/// A blocking client of the tunnel's port. Its reads and writes run on
+/// threads of their own, so one the tunnel does not serve yet blocks no test
+/// task, and fail after 60 seconds, so one it never serves ends the test
+/// instead of hanging it.
 private final class LocalClient: Sendable {
     private let fd: Int32
     private let left = NIOLockedValueBox(false)
@@ -341,6 +346,9 @@ private final class LocalClient: Sendable {
         guard fd >= 0 else { throw DriverError.connectionFailed("socket errno \(errno)") }
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        var timeout = timeval(tv_sec: 60, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         var address = sockaddr_in()
         address.sin_family = sa_family_t(AF_INET)
         address.sin_port = in_port_t(UInt16(port)).bigEndian
@@ -400,13 +408,19 @@ private final class LocalClient: Sendable {
         }
     }
 
-    /// Completes once the tunnel has closed the connection.
+    /// Completes once the tunnel has closed the connection, with an end of
+    /// input or a reset.
     func end() -> EventLoopFuture<Void> {
         let done = MultiThreadedEventLoopGroup.singleton.next().makePromise(of: Void.self)
         Thread.detachNewThread { [self] in
             var buffer = [UInt8](repeating: 0, count: 1024)
-            while Darwin.read(fd, &buffer, buffer.count) > 0 {}
-            done.succeed(())
+            var count = 0
+            repeat { count = Darwin.read(fd, &buffer, buffer.count) } while count > 0
+            if count < 0, errno == EAGAIN {
+                done.fail(DriverError.connectionFailed("the tunnel kept the connection open"))
+            } else {
+                done.succeed(())
+            }
         }
         return done.futureResult
     }

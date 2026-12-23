@@ -83,6 +83,47 @@ struct SSHRekeyDockerTests {
         #expect(stillConnected)
         #expect(end == nil)
     }
+
+    /// Connections opened one after another while another one moves its
+    /// bytes, as when a query starts during an import. On the in-process
+    /// engine a connection opened while the SSH connection could not take
+    /// more got a channel that never became writable (`SSHChannelOpenGate`),
+    /// and sent nothing. Stops at the first that fails, which takes the 15
+    /// seconds of `EchoTransfer.stallTimeout`.
+    @Test func connectionsOpenedDuringATransferEchoTheirBytesToo() async throws {
+        let server = TestServer.sshRekey!
+        let config = SSHKeyFixtures.config(server, key: .plain("OpenSSHKeys/ed25519/unencrypted"))
+        let hop = try await SSHTunnel.hop(for: config, knownHosts: makeIsolatedKnownHosts())
+        let tunnel = try await SSHTunnel.open(
+            hop: hop, targetHost: Self.echo.host, targetPort: Self.echo.port, engine: NIOSSHEngine())
+        let port = tunnel.localPort
+
+        let started = ContinuousClock.now
+        let transfer = Task {
+            let result = await EchoTransfer.run(to: .port(port), bytes: Self.bytesPerConnection)
+            return (result, ContinuousClock.now - started)
+        }
+        let lateBytes = 1 << 20
+        var late: [EchoTransfer] = []
+        var slowest = Duration.zero
+        while late.count < 10, late.last?.isWholeEcho(of: lateBytes) ?? true {
+            try await Task.sleep(for: .milliseconds(100))
+            let opened = ContinuousClock.now
+            late.append(await EchoTransfer.run(to: .port(port), bytes: lateBytes))
+            slowest = max(slowest, ContinuousClock.now - opened)
+        }
+        let lateElapsed = ContinuousClock.now - started
+        let (result, elapsed) = await transfer.value
+        await tunnel.close()
+
+        print("SSHRekeyDockerTests during a transfer: \(late.count) x \(lateBytes) bytes each way in "
+            + "\(lateElapsed), the slowest in \(slowest); the transfer in \(elapsed)")
+        #expect(result.isWholeEcho(of: Self.bytesPerConnection), "\(result)")
+        #expect(late.count == 10)
+        for transfer in late {
+            #expect(transfer.isWholeEcho(of: lateBytes), "\(transfer)")
+        }
+    }
 }
 
 /// A route whose SSH host rekeys: `ssh-jump-edge` (`BERRYDB_TEST_SSH_JUMP`),
