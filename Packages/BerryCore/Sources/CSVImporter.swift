@@ -19,9 +19,8 @@ public enum CSVImporter {
     public struct ColumnMapping: Sendable, Equatable {
         public let csvIndex: Int
         public let tableColumn: String
-        /// The type the catalog names for the column. Text for a binary
-        /// column is read as bytes (`BinaryText`); with nil every field is
-        /// sent as text.
+        /// The type the catalog names for the column, by which `ColumnText`
+        /// reads a field; with nil every field is sent as text.
         public let catalogType: String?
         public init(csvIndex: Int, tableColumn: String, catalogType: String? = nil) {
             self.csvIndex = csvIndex
@@ -116,13 +115,13 @@ public enum CSVImporter {
         dialect: any SQLDialect
     ) -> String {
         let columns = mapping.map { dialect.quoteIdentifier($0.tableColumn) }.joined(separator: ", ")
-        let binaryTypes = mapping.map { BinaryText.isBinary($0.catalogType) ? $0.catalogType : nil }
+        let types = mapping.map { ColumnText(catalogType: $0.catalogType) }
         let tuples = batch.map { record in
-            let values: [BerryValue] = zip(mapping, binaryTypes).map { column, type in
+            let values: [BerryValue] = zip(mapping, types).map { column, type in
                 let value = column.csvIndex < record.fields.count ? record.fields[column.csvIndex] : ""
                 if value.isEmpty, treatEmptyAsNull { return .null }
                 // `import` refused the file if this is nil for any field.
-                return BinaryText.value(of: value, forColumnOfType: type) ?? .text(value)
+                return type.imported(value) ?? .text(value)
             }
             return "(" + values.map(dialect.literal).joined(separator: ", ") + ")"
         }

@@ -89,6 +89,15 @@ public struct ChangeSet: Sendable {
         changes.append(.update(pk: pk, cells: cells))
     }
 
+    /// Takes back the edit of one cell. The row's other edits stay where they
+    /// are; without any left there is no statement for the row.
+    public mutating func unstageUpdate(pk: RowKey, column: String) {
+        guard let index = changes.firstIndex(where: { $0.updates(pk) }), case .update(_, var cells) = changes[index]
+        else { return }
+        cells.removeAll { $0.column == column }
+        if cells.isEmpty { changes.remove(at: index) } else { changes[index] = .update(pk: pk, cells: cells) }
+    }
+
     /// Takes `row`, read again under the key `pk`, as what the row's edits
     /// were made on, so that they can be reviewed and saved over it.
     /// `uncompared` names the columns to leave out of the comparison from now

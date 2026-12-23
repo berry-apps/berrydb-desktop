@@ -63,4 +63,35 @@ struct CSVParserTests {
         // Compared as bytes: `==` on strings takes equivalent texts as equal.
         #expect(records.map { $0.fields.map { Array($0.utf8) } } == [values, values].map { $0.map { Array($0.utf8) } })
     }
+
+    // MARK: The column's type decides
+
+    /// An imported value is text for the server to convert, so digits in a
+    /// text column stay as they are written.
+    @Test func importedDigitsStayText() {
+        let sql = CSVImporter.insertSQL(
+            [CSVParser.Record(line: 2, fields: ["00123", "1e5"])], into: TableRef(name: "t"),
+            mapping: [
+                .init(csvIndex: 0, tableColumn: "code", catalogType: "varchar(20)"),
+                .init(csvIndex: 1, tableColumn: "n", catalogType: "integer"),
+            ],
+            treatEmptyAsNull: true, dialect: TestSQLDialect()
+        )
+        #expect(sql.hasSuffix("('00123', '1e5')"))
+    }
+
+    /// DynamoDB converts nothing: it refuses a string for a number key.
+    @Test func aDynamoDBNumberKeyIsSentAsANumber() {
+        let sql = CSVImporter.insertSQL(
+            [CSVParser.Record(line: 2, fields: ["7", "7", "x"]), CSVParser.Record(line: 3, fields: ["1.50", "007", "y"])],
+            into: TableRef(name: "t"),
+            mapping: [
+                .init(csvIndex: 0, tableColumn: "n", catalogType: "Number (N)"),
+                .init(csvIndex: 1, tableColumn: "s", catalogType: "String (S)"),
+                .init(csvIndex: 2, tableColumn: "other"),
+            ],
+            treatEmptyAsNull: true, dialect: PartiQLDialect()
+        )
+        #expect(sql.hasSuffix("(7, '7', 'x'),\n  (1.50, '007', 'y')"))
+    }
 }
