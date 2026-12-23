@@ -71,7 +71,7 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
     }
 }
 
-/// The warnings that do not hold back Apply, each once however many
+/// The warnings that do not hold back a schema change, each once however many
 /// statements it applies to.
 func alterationWarnings(for statements: [PlannedStatement], bundle: Bundle = berryModuleBundle) -> [String] {
     let risks = statements.reduce(into: Set<ChangeRisk>()) { $0.formUnion($1.risks) }

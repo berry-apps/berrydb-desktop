@@ -41,7 +41,7 @@ struct RowDetailGrid: View {
         if let row = selectedRow,
            let target = RowTarget.from(
                buffer: buffer, row: row, appendedRowCount: grid.appendedRowCount,
-               overlay: { grid.overlay?(row, $0) }
+               overlay: { grid.overlay?(row, $0) }, unsetText: { grid.unsetText?(row, $0) }
            ) {
             RowDetailView(target: target, onClose: { isOpen = false })
         } else {

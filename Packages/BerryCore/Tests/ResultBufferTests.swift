@@ -206,27 +206,69 @@ struct ResultBufferTests {
         #expect(!buffer.isAppending)
     }
 
-    /// DynamoDB names the columns after the attributes it finds, so the one
-    /// a new row was typed into can be missing from the next read.
-    @Test func refreshKeepsAColumnThatIsStillNeeded() async {
-        let buffer = ResultBuffer()
-        let wide = ["a", "b", "c"].map { ColumnMeta(name: $0, declaredType: "") }
-        buffer.consume(stream(columns: wide, rows: [[.int(1), .int(2), .int(3)]]))
-        await buffer.waitUntilFinished()
-
-        buffer.refresh(stream(rows: [[.int(1)]]), keeping: ["c"]) {}
-        await buffer.waitUntilFinished()
-
-        #expect(buffer.columns.map(\.name) == ["a", "c"])
-        #expect(buffer.rows == [[.int(1), .null]])
-    }
-
     @Test func refreshThatFindsNothingKeepsTheColumns() async {
         let buffer = await loaded()
         buffer.refresh(stream(columns: nil, rows: [])) {}
         await buffer.waitUntilFinished()
         #expect(buffer.rows.isEmpty)
         #expect(buffer.columns == Self.columns)
+    }
+
+    // MARK: Saved rows
+
+    @Test func mergeChangesRemovesAndAddsInOneStep() async {
+        let buffer = ResultBuffer()
+        buffer.consume(stream(rows: [[.int(1)], [.int(2)], [.int(3)]]))
+        #expect(!buffer.merge(changed: [0: [.int(9)]], removed: [], added: []), "the rows are still arriving")
+        await buffer.waitUntilFinished()
+
+        #expect(buffer.merge(changed: [2: [.int(30)]], removed: [1], added: [[.int(4)]]))
+
+        #expect(buffer.rows == [[.int(1)], [.int(30)], [.int(4)]])
+        #expect(buffer.columns == Self.columns)
+    }
+
+    /// A new row was added below the loaded ones. The rest of the table holds
+    /// it too, so loading more would show it twice.
+    @Test func loadMoreShowsASavedRowOnce() async {
+        let connection = PagedConnection(columns: ["n"], rows: (0..<1500).map { [.int(Int64($0))] })
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .dynamodb, name: "merge"),
+            connection: connection, capabilities: DynamoDBDriver.capabilities, dialect: DynamoDBDriver.dialect,
+            driverDisplayName: "Merge", tunnel: nil, recordHistory: false
+        )
+        let buffer = ResultBuffer()
+        buffer.consume(QueryService.selectAll(table: TableRef(name: "t"), on: session))
+        await buffer.waitUntilFinished()
+        #expect(buffer.canLoadMore)
+        buffer.merge(changed: [:], removed: [], added: [[.int(1200)]], keyedBy: [0])
+        buffer.loadMore(on: session)
+        await buffer.waitUntilFinished()
+        #expect(buffer.rowCount == 1500)
+        #expect(Set(buffer.rows).count == 1500)
+    }
+
+    /// The server returns a saved row in other values than were sent, `1.5`
+    /// as a decimal for example, or the row was changed again since. Its key
+    /// tells that it is the same row, and is compared by what it says too.
+    @Test(arguments: [(BerryValue.int(1200), "1200"), (.double(1200.5), "1200.5")])
+    func aSavedRowIsKnownByItsKey(sent: BerryValue, stored: String) async {
+        let connection = PagedConnection(
+            columns: ["v", "n"], rows: (0..<1500).map { [.decimal("1.5"), $0 == 1200 ? .decimal(stored) : .int(Int64($0))] }
+        )
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .dynamodb, name: "key"),
+            connection: connection, capabilities: DynamoDBDriver.capabilities, dialect: DynamoDBDriver.dialect,
+            driverDisplayName: "Key", tunnel: nil, recordHistory: false
+        )
+        let buffer = ResultBuffer()
+        buffer.consume(QueryService.selectAll(table: TableRef(name: "t"), on: session))
+        await buffer.waitUntilFinished()
+        buffer.merge(changed: [:], removed: [], added: [[.double(1.5), sent]], keyedBy: [1])
+        buffer.loadMore(on: session)
+        await buffer.waitUntilFinished()
+        #expect(buffer.rowCount == 1500)
+        #expect(buffer.rows.contains { $0[1] == sent })
     }
 
     @Test func loadMoreReadsOnceWhileALoadIsRunning() async throws {

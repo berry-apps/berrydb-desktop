@@ -2394,14 +2394,34 @@ public final class WorkspaceViewModel {
         return design
     }
 
-    public func alterStatements(original: TableDesign, edited: TableDesign) -> [String] {
-        plannedAlteration(original: original, edited: edited).map(\.sql)
+    /// The statements of the edits, to show and then run; nil when there are
+    /// none. `onApplied` runs once they are.
+    func reviewAlteration(
+        original: TableDesign, edited: TableDesign, onApplied: @escaping @MainActor () -> Void
+    ) -> ReviewChangesSheetModel? {
+        schemaReview(
+            of: plannedAlteration(original: original, edited: edited), in: original.catalog, onApplied: onApplied
+        ) { [weak self] in
+            await self?.applyAlteration(original: original, edited: edited, authorization: $0)
+        }
     }
 
-    /// What the statements cost beyond the edits themselves. Dropped columns
-    /// and edits that cannot be applied are in `alterReview`.
-    public func alterWarnings(original: TableDesign, edited: TableDesign) -> [String] {
-        alterationWarnings(for: plannedAlteration(original: original, edited: edited))
+    /// A review of schema statements that run in `database`. It is bound to
+    /// the connection it was opened on: the approval given in it is worth
+    /// nothing on another one.
+    private func schemaReview(
+        of statements: [PlannedStatement], in database: String?, onApplied: @escaping @MainActor () -> Void,
+        apply: @escaping ReviewChangesSheetModel.Run
+    ) -> ReviewChangesSheetModel? {
+        guard let session, !statements.isEmpty else { return nil }
+        return ReviewChangesSheetModel(
+            statements: statements, changesSchema: true, session: session.requiring(database: database)
+        ) { [weak self] authorization in
+            guard self?.session?.id == session.id else { return L("No connection") }
+            if let error = await apply(authorization) { return error }
+            onApplied()
+            return nil
+        }
     }
 
     /// What decides whether the designer can apply the edits.
@@ -2414,7 +2434,7 @@ public final class WorkspaceViewModel {
 
     /// Empty when a change cannot be written; `applyAlteration` then reports
     /// the error.
-    private func plannedAlteration(original: TableDesign, edited: TableDesign) -> [PlannedStatement] {
+    func plannedAlteration(original: TableDesign, edited: TableDesign) -> [PlannedStatement] {
         guard let session else { return [] }
         let alteration = TableAlteration(original: original, edited: edited, driver: session.config.driver)
         return (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
@@ -2452,12 +2472,15 @@ public final class WorkspaceViewModel {
     }
 
     /// Apply the diff and refresh the schema; returns an error message or nil.
-    public func applyAlteration(original: TableDesign, edited: TableDesign) async -> String? {
+    /// `authorization` approves the statements where they were shown.
+    public func applyAlteration(
+        original: TableDesign, edited: TableDesign, authorization: WriteAuthorization? = nil
+    ) async -> String? {
         guard let session else { return nil }
         do {
             try await TableAlteration(
                 original: original, edited: edited, driver: session.config.driver
-            ).apply(on: session)
+            ).apply(on: session, authorization: authorization)
             refreshSchema(harvestReason: .ownDDL)
             return nil
         } catch {
@@ -2842,20 +2865,29 @@ public final class WorkspaceViewModel {
 
  // MARK: - Table designer
 
- /// SQL preview for the designer — always shown before applying.
-    public func designPreview(_ design: TableDesign) -> [String] {
-        guard let session else { return [] }
-        return design.statements(dialect: session.dialect)
+    /// The statements of a new table, to show and then run. `onApplied` runs
+    /// once they are.
+    func reviewNewTable(_ design: TableDesign, onApplied: @escaping @MainActor () -> Void) -> ReviewChangesSheetModel? {
+        guard let session else { return nil }
+        var design = design
+        design.catalog = design.catalog ?? listedDatabase
+        return schemaReview(
+            of: design.statements(dialect: session.dialect).map { PlannedStatement(sql: $0) }, in: design.catalog,
+            onApplied: onApplied
+        ) { [weak self, design] in
+            await self?.applyTableDesign(design, authorization: $0)
+        }
     }
 
     /// Applies a table design through the single SQL path, then refreshes
     /// the sidebar. Returns an error message on failure, nil on success.
-    public func applyTableDesign(_ design: TableDesign) async -> String? {
+    /// `authorization` approves the statements where they were shown.
+    public func applyTableDesign(_ design: TableDesign, authorization: WriteAuthorization? = nil) async -> String? {
         guard let session else { return L("No connection") }
         var design = design
         design.catalog = design.catalog ?? listedDatabase
         do {
-            try await design.apply(on: session)
+            try await design.apply(on: session, authorization: authorization)
             try await refreshObjects(harvestReason: .ownDDL)
             return nil
         } catch {

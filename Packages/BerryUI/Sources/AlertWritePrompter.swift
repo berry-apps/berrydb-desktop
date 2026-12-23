@@ -132,14 +132,16 @@ public struct AlertWritePrompter: WritePrompter {
     }
 
     private static func location(of prompt: WritePrompt) -> String {
-        let connection = prompt.target.connectionName
-        let place: String
-        if let database = prompt.target.databaseName, !database.isEmpty {
-            place = String(localized: "Connection “\(connection)”, database “\(database)”", bundle: berryModuleBundle)
-        } else {
-            place = String(localized: "Connection “\(connection)”", bundle: berryModuleBundle)
-        }
+        let place = location(of: prompt.target)
         return prompt.isProduction ? place + " — " + String(localized: "PRODUCTION", bundle: berryModuleBundle) : place
+    }
+
+    static func location(of target: WriteTarget) -> String {
+        let connection = target.connectionName
+        if let database = target.databaseName, !database.isEmpty {
+            return String(localized: "Connection “\(connection)”, database “\(database)”", bundle: berryModuleBundle)
+        }
+        return String(localized: "Connection “\(connection)”", bundle: berryModuleBundle)
     }
 
     /// "3 deletes, 1 drop" for the operations that change something. Nil

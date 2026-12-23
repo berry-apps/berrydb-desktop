@@ -47,8 +47,7 @@ struct ManualTransactionWorkspaceTests {
 
     private func apply(_ name: String, in grid: TableTabState, on session: Session) async {
         grid.stageEdit(row: 0, column: 1, text: name)
-        #expect(grid.beginApply())
-        await grid.finishApply(session: session)
+        await grid.save(on: session)
         #expect(grid.applyError == nil)
     }
 
