@@ -1,0 +1,17 @@
+erDiagram
+    a {
+        int id PK, FK
+        int x FK
+        int y FK
+    }
+    b {
+        int id PK, FK
+        int x
+        int y
+    }
+    a ||--o| a : "id"
+    b ||--o| a : "id"
+    b ||--o| a : "id"
+    b ||--o{ a : "pair (x, y) → (x, y)"
+    b ||--o{ a : "turned (y, x) → (y, x)"
+    a ||--o| b : "id"

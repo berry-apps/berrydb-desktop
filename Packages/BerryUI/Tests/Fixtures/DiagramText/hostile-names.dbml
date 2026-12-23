@@ -1,0 +1,753 @@
+Table "(no name)" {
+  "(no name)" "enum('')" [pk, not null]
+  "root id" "" [not null]
+
+  indexes {
+    ("(no name)", "root id") [unique, name: '']
+  }
+}
+
+Table " " {
+  " " "enum(' ')" [pk, not null]
+  "root id" " " [not null]
+
+  indexes {
+    (" ", "root id") [unique, name: ' ']
+  }
+}
+
+Table "\" int\u000a  \"y" {
+  "\" int\u000a  \"y" "enum('\" int\u000a  \"y')" [pk, not null]
+  "root id" "\" int\u000a  \"y" [not null]
+
+  indexes {
+    ("\" int\u000a  \"y", "root id") [unique, name: '" int\u000a  "y']
+  }
+}
+
+Table "\" ||--o{ \"x" {
+  "\" ||--o{ \"x" "enum('\" ||--o{ \"x')" [pk, not null]
+  "root id" "\" ||--o{ \"x" [not null]
+
+  indexes {
+    ("\" ||--o{ \"x", "root id") [unique, name: '" ||--o{ "x']
+  }
+}
+
+Table "#35;" {
+  "#35;" "enum('#35;')" [pk, not null]
+  "root id" "#35;" [not null]
+
+  indexes {
+    ("#35;", "root id") [unique, name: '#35;']
+  }
+}
+
+Table "#quot;" {
+  "#quot;" "enum('#quot;')" [pk, not null]
+  "root id" "#quot;" [not null]
+
+  indexes {
+    ("#quot;", "root id") [unique, name: '#quot;']
+  }
+}
+
+Table "$$x^2$$" {
+  "$$x^2$$" "enum('$$x^2$$')" [pk, not null]
+  "root id" "$$x^2$$" [not null]
+
+  indexes {
+    ("$$x^2$$", "root id") [unique, name: '$$x^2$$']
+  }
+}
+
+Table "%% comment" {
+  "%% comment" "enum('%% comment')" [pk, not null]
+  "root id" "%% comment" [not null]
+
+  indexes {
+    ("%% comment", "root id") [unique, name: '%% comment']
+  }
+}
+
+Table "%%{init: {\"theme\":\"forest\"}}%%" {
+  "%%{init: {\"theme\":\"forest\"}}%%" "enum('%%{init: {\"theme\":\"forest\"}}%%')" [pk, not null]
+  "root id" "%%{init: {\"theme\":\"forest\"}}%%" [not null]
+
+  indexes {
+    ("%%{init: {\"theme\":\"forest\"}}%%", "root id") [unique, name: '%%{init: {"theme":"forest"}}%%']
+  }
+}
+
+Table "''" {
+  "''" "enum('''')" [pk, not null]
+  "root id" "''" [not null]
+
+  indexes {
+    ("''", "root id") [unique, name: '\'\'']
+  }
+}
+
+Table "'''" {
+  "'''" "enum(''''')" [pk, not null]
+  "root id" "'''" [not null]
+
+  indexes {
+    ("'''", "root id") [unique, name: '\'\'\'']
+  }
+}
+
+Table "**strong**" {
+  "**strong**" "enum('**strong**')" [pk, not null]
+  "root id" "**strong**" [not null]
+
+  indexes {
+    ("**strong**", "root id") [unique, name: '**strong**']
+  }
+}
+
+Table "- item" {
+  "- item" "enum('- item')" [pk, not null]
+  "root id" "- item" [not null]
+
+  indexes {
+    ("- item", "root id") [unique, name: '- item']
+  }
+}
+
+Table "/* comment */" {
+  "/* comment */" "enum('/* comment */')" [pk, not null]
+  "root id" "/* comment */" [not null]
+
+  indexes {
+    ("/* comment */", "root id") [unique, name: '/* comment */']
+  }
+}
+
+Table "// comment" {
+  "// comment" "enum('// comment')" [pk, not null]
+  "root id" "// comment" [not null]
+
+  indexes {
+    ("// comment", "root id") [unique, name: '// comment']
+  }
+}
+
+Table "1" {
+  "1" "enum('1')" [pk, not null]
+  "root id" "1" [not null]
+
+  indexes {
+    ("1", "root id") [unique, name: '1']
+  }
+}
+
+Table "2024" {
+  "2024" "enum('2024')" [pk, not null]
+  "root id" "2024" [not null]
+
+  indexes {
+    ("2024", "root id") [unique, name: '2024']
+  }
+}
+
+Table "<b>bold</b>" {
+  "<b>bold</b>" "enum('<b>bold</b>')" [pk, not null]
+  "root id" "<b>bold</b>" [not null]
+
+  indexes {
+    ("<b>bold</b>", "root id") [unique, name: '<b>bold</b>']
+  }
+}
+
+Table "<img src=x onerror=alert(1)>" {
+  "<img src=x onerror=alert(1)>" "enum('<img src=x onerror=alert(1)>')" [pk, not null]
+  "root id" "<img src=x onerror=alert(1)>" [not null]
+
+  indexes {
+    ("<img src=x onerror=alert(1)>", "root id") [unique, name: '<img src=x onerror=alert(1)>']
+  }
+}
+
+Table "[x](https://example.com)" {
+  "[x](https://example.com)" "enum('[x](https://example.com)')" [pk, not null]
+  "root id" "[x](https://example.com)" [not null]
+
+  indexes {
+    ("[x](https://example.com)", "root id") [unique, name: '[x](https://example.com)']
+  }
+}
+
+Table "đơn hàng" {
+  "đơn hàng" "enum('đơn hàng')" [pk, not null]
+  "root id" "đơn hàng" [not null]
+
+  indexes {
+    ("đơn hàng", "root id") [unique, name: 'đơn hàng']
+  }
+}
+
+Table "🙂 table" {
+  "🙂 table" "enum('🙂 table')" [pk, not null]
+  "root id" "🙂 table" [not null]
+
+  indexes {
+    ("🙂 table", "root id") [unique, name: '🙂 table']
+  }
+}
+
+Table "\u2028line" {
+  "\u2028line" "enum('\u2028line')" [pk, not null]
+  "root id" "\u2028line" [not null]
+
+  indexes {
+    ("\u2028line", "root id") [unique, name: '\u2028line']
+  }
+}
+
+Table "\u202edrawkcab" {
+  "\u202edrawkcab" "enum('\u202edrawkcab')" [pk, not null]
+  "root id" "\u202edrawkcab" [not null]
+
+  indexes {
+    ("\u202edrawkcab", "root id") [unique, name: '\u202edrawkcab']
+  }
+}
+
+Table "\\" {
+  "\\" "enum('\\')" [pk, not null]
+  "root id" "\\" [not null]
+
+  indexes {
+    ("\\", "root id") [unique, name: '\\']
+  }
+}
+
+Table "\\\"" {
+  "\\\"" "enum('\\\"')" [pk, not null]
+  "root id" "\\\"" [not null]
+
+  indexes {
+    ("\\\"", "root id") [unique, name: '\\"']
+  }
+}
+
+Table "注文" {
+  "注文" "enum('注文')" [pk, not null]
+  "root id" "注文" [not null]
+
+  indexes {
+    ("注文", "root id") [unique, name: '注文']
+  }
+}
+
+Table "ﬂ°lt¶ß" {
+  "ﬂ°lt¶ß" "enum('ﬂ°lt¶ß')" [pk, not null]
+  "root id" "ﬂ°lt¶ß" [not null]
+
+  indexes {
+    ("ﬂ°lt¶ß", "root id") [unique, name: 'ﬂ°lt¶ß']
+  }
+}
+
+Table "]" {
+  "]" "enum(']')" [pk, not null]
+  "root id" "]" [not null]
+
+  indexes {
+    ("]", "root id") [unique, name: ']']
+  }
+}
+
+Table "__proto__" {
+  "__proto__" "enum('__proto__')" [pk, not null]
+  "root id" __proto__ [not null]
+
+  indexes {
+    ("__proto__", "root id") [unique, name: '__proto__']
+  }
+}
+
+Table "`code`" {
+  "`code`" "enum('`code`')" [pk, not null]
+  "root id" "`code`" [not null]
+
+  indexes {
+    ("`code`", "root id") [unique, name: '`code`']
+  }
+}
+
+Table "a direction\u0009LR" {
+  "a direction\u0009LR" "enum('a direction\u0009LR')" [pk, not null]
+  "root id" "a direction\u0009LR" [not null]
+
+  indexes {
+    ("a direction\u0009LR", "root id") [unique, name: 'a direction\u0009LR']
+  }
+}
+
+Table "a } b {" {
+  "a } b {" "enum('a } b {')" [pk, not null]
+  "root id" "a } b {" [not null]
+
+  indexes {
+    ("a } b {", "root id") [unique, name: 'a } b {']
+  }
+}
+
+Table "a.b" {
+  "a.b" "enum('a.b')" [pk, not null]
+  "root id" "a.b" [not null]
+
+  indexes {
+    ("a.b", "root id") [unique, name: 'a.b']
+  }
+}
+
+Table "a; b" {
+  "a; b" "enum('a; b')" [pk, not null]
+  "root id" "a; b" [not null]
+
+  indexes {
+    ("a; b", "root id") [unique, name: 'a; b']
+  }
+}
+
+Table "a→b" {
+  "a→b" "enum('a→b')" [pk, not null]
+  "root id" "a→b" [not null]
+
+  indexes {
+    ("a→b", "root id") [unique, name: 'a→b']
+  }
+}
+
+Table "a~b~" {
+  "a~b~" "enum('a~b~')" [pk, not null]
+  "root id" "a~b~" [not null]
+
+  indexes {
+    ("a~b~", "root id") [unique, name: 'a~b~']
+  }
+}
+
+Table "back\\slash" {
+  "back\\slash" "enum('back\\slash')" [pk, not null]
+  "root id" "back\\slash" [not null]
+
+  indexes {
+    ("back\\slash", "root id") [unique, name: 'back\\slash']
+  }
+}
+
+Table "café" {
+  "café" "enum('café')" [pk, not null]
+  "root id" "café" [not null]
+
+  indexes {
+    ("café", "root id") [unique, name: 'café']
+  }
+}
+
+Table "café" {
+  "café" "enum('café')" [pk, not null]
+  "root id" "café" [not null]
+
+  indexes {
+    ("café", "root id") [unique, name: 'café']
+  }
+}
+
+Table "click a href \"javascript:alert(1)\"" {
+  "click a href \"javascript:alert(1)\"" "enum('click a href \"javascript:alert(1)\"')" [pk, not null]
+  "root id" "click a href \"javascript:alert(1)\"" [not null]
+
+  indexes {
+    ("click a href \"javascript:alert(1)\"", "root id") [unique, name: 'click a href "javascript:alert(1)"']
+  }
+}
+
+Table "cr\u000d\u000alf" {
+  "cr\u000d\u000alf" "enum('cr\u000d\u000alf')" [pk, not null]
+  "root id" "cr\u000d\u000alf" [not null]
+
+  indexes {
+    ("cr\u000d\u000alf", "root id") [unique, name: 'cr\u000d\u000alf']
+  }
+}
+
+Table "direction TB" {
+  "direction TB" "enum('direction TB')" [pk, not null]
+  "root id" "direction TB" [not null]
+
+  indexes {
+    ("direction TB", "root id") [unique, name: 'direction TB']
+  }
+}
+
+Table "it's" {
+  "it's" "enum('it's')" [pk, not null]
+  "root id" "it's" [not null]
+
+  indexes {
+    ("it's", "root id") [unique, name: 'it\'s']
+  }
+}
+
+Table "line\u000abreak" {
+  "line\u000abreak" "enum('line\u000abreak')" [pk, not null]
+  "root id" "line\u000abreak" [not null]
+
+  indexes {
+    ("line\u000abreak", "root id") [unique, name: 'line\u000abreak']
+  }
+}
+
+Table "nul\u0000" {
+  "nul\u0000" "enum('nul\u0000')" [pk, not null]
+  "root id" "nul\u0000" [not null]
+
+  indexes {
+    ("nul\u0000", "root id") [unique, name: 'nul\u0000']
+  }
+}
+
+Table "root" {
+  "id" int [pk, not null]
+}
+
+Table "say \"hi\"" {
+  "say \"hi\"" "enum('say \"hi\"')" [pk, not null]
+  "root id" "say \"hi\"" [not null]
+
+  indexes {
+    ("say \"hi\"", "root id") [unique, name: 'say "hi"']
+  }
+}
+
+Table "style x:#fff;" {
+  "style x:#fff;" "enum('style x:#fff;')" [pk, not null]
+  "root id" "style x:#fff;" [not null]
+
+  indexes {
+    ("style x:#fff;", "root id") [unique, name: 'style x:#fff;']
+  }
+}
+
+Table "zero\u200bwidth" {
+  "zero\u200bwidth" "enum('zero\u200bwidth')" [pk, not null]
+  "root id" "zero\u200bwidth" [not null]
+
+  indexes {
+    ("zero\u200bwidth", "root id") [unique, name: 'zero\u200bwidth']
+  }
+}
+
+Table "}" {
+  "}" "enum('}')" [pk, not null]
+  "root id" "}" [not null]
+
+  indexes {
+    ("}", "root id") [unique, name: '}']
+  }
+}
+
+Ref "2": "root"."id" -? "(no name)"."(no name)" [delete: no action, update: no action]
+
+// "(no name)"."(no name)" refers to "x"."(no name)", which is not in this file.
+
+Ref: "root"."id" <? "(no name)"."root id" [delete: no action, update: no action]
+
+// " "." " refers to " x"." ", which is not in this file.
+
+Ref " 2": "root"."id" -? " "." " [delete: no action, update: no action]
+
+Ref " ": "root"."id" <? " "."root id" [delete: no action, update: no action]
+
+// "\" int\u000a  \"y"."\" int\u000a  \"y" refers to "\" int\u000a  \"yx"."\" int\u000a  \"y", which is not in this file.
+
+Ref "\" int\u000a  \"y2": "root"."id" -? "\" int\u000a  \"y"."\" int\u000a  \"y" [delete: no action, update: no action]
+
+Ref "\" int\u000a  \"y": "root"."id" <? "\" int\u000a  \"y"."root id" [delete: no action, update: no action]
+
+// "\" ||--o{ \"x"."\" ||--o{ \"x" refers to "\" ||--o{ \"xx"."\" ||--o{ \"x", which is not in this file.
+
+Ref "\" ||--o{ \"x2": "root"."id" -? "\" ||--o{ \"x"."\" ||--o{ \"x" [delete: no action, update: no action]
+
+Ref "\" ||--o{ \"x": "root"."id" <? "\" ||--o{ \"x"."root id" [delete: no action, update: no action]
+
+// "#35;"."#35;" refers to "#35;x"."#35;", which is not in this file.
+
+Ref "#35;2": "root"."id" -? "#35;"."#35;" [delete: no action, update: no action]
+
+Ref "#35;": "root"."id" <? "#35;"."root id" [delete: no action, update: no action]
+
+// "#quot;"."#quot;" refers to "#quot;x"."#quot;", which is not in this file.
+
+Ref "#quot;2": "root"."id" -? "#quot;"."#quot;" [delete: no action, update: no action]
+
+Ref "#quot;": "root"."id" <? "#quot;"."root id" [delete: no action, update: no action]
+
+// "$$x^2$$"."$$x^2$$" refers to "$$x^2$$x"."$$x^2$$", which is not in this file.
+
+Ref "$$x^2$$2": "root"."id" -? "$$x^2$$"."$$x^2$$" [delete: no action, update: no action]
+
+Ref "$$x^2$$": "root"."id" <? "$$x^2$$"."root id" [delete: no action, update: no action]
+
+// "%% comment"."%% comment" refers to "%% commentx"."%% comment", which is not in this file.
+
+Ref "%% comment2": "root"."id" -? "%% comment"."%% comment" [delete: no action, update: no action]
+
+Ref "%% comment": "root"."id" <? "%% comment"."root id" [delete: no action, update: no action]
+
+// "%%{init: {\"theme\":\"forest\"}}%%"."%%{init: {\"theme\":\"forest\"}}%%" refers to "%%{init: {\"theme\":\"forest\"}}%%x"."%%{init: {\"theme\":\"forest\"}}%%", which is not in this file.
+
+Ref "%%{init: {\"theme\":\"forest\"}}%%2": "root"."id" -? "%%{init: {\"theme\":\"forest\"}}%%"."%%{init: {\"theme\":\"forest\"}}%%" [delete: no action, update: no action]
+
+Ref "%%{init: {\"theme\":\"forest\"}}%%": "root"."id" <? "%%{init: {\"theme\":\"forest\"}}%%"."root id" [delete: no action, update: no action]
+
+// "''"."''" refers to "''x"."''", which is not in this file.
+
+Ref "''2": "root"."id" -? "''"."''" [delete: no action, update: no action]
+
+Ref "''": "root"."id" <? "''"."root id" [delete: no action, update: no action]
+
+// "'''"."'''" refers to "'''x"."'''", which is not in this file.
+
+Ref "'''2": "root"."id" -? "'''"."'''" [delete: no action, update: no action]
+
+Ref "'''": "root"."id" <? "'''"."root id" [delete: no action, update: no action]
+
+// "**strong**"."**strong**" refers to "**strong**x"."**strong**", which is not in this file.
+
+Ref "**strong**2": "root"."id" -? "**strong**"."**strong**" [delete: no action, update: no action]
+
+Ref "**strong**": "root"."id" <? "**strong**"."root id" [delete: no action, update: no action]
+
+// "- item"."- item" refers to "- itemx"."- item", which is not in this file.
+
+Ref "- item2": "root"."id" -? "- item"."- item" [delete: no action, update: no action]
+
+Ref "- item": "root"."id" <? "- item"."root id" [delete: no action, update: no action]
+
+// "/* comment */"."/* comment */" refers to "/* comment */x"."/* comment */", which is not in this file.
+
+Ref "/* comment */2": "root"."id" -? "/* comment */"."/* comment */" [delete: no action, update: no action]
+
+Ref "/* comment */": "root"."id" <? "/* comment */"."root id" [delete: no action, update: no action]
+
+// "// comment"."// comment" refers to "// commentx"."// comment", which is not in this file.
+
+Ref "// comment2": "root"."id" -? "// comment"."// comment" [delete: no action, update: no action]
+
+Ref "// comment": "root"."id" <? "// comment"."root id" [delete: no action, update: no action]
+
+// "1"."1" refers to "1x"."1", which is not in this file.
+
+Ref "12": "root"."id" -? "1"."1" [delete: no action, update: no action]
+
+Ref "1": "root"."id" <? "1"."root id" [delete: no action, update: no action]
+
+// "2024"."2024" refers to "2024x"."2024", which is not in this file.
+
+Ref "20242": "root"."id" -? "2024"."2024" [delete: no action, update: no action]
+
+Ref "2024": "root"."id" <? "2024"."root id" [delete: no action, update: no action]
+
+// "<b>bold</b>"."<b>bold</b>" refers to "<b>bold</b>x"."<b>bold</b>", which is not in this file.
+
+Ref "<b>bold</b>2": "root"."id" -? "<b>bold</b>"."<b>bold</b>" [delete: no action, update: no action]
+
+Ref "<b>bold</b>": "root"."id" <? "<b>bold</b>"."root id" [delete: no action, update: no action]
+
+// "<img src=x onerror=alert(1)>"."<img src=x onerror=alert(1)>" refers to "<img src=x onerror=alert(1)>x"."<img src=x onerror=alert(1)>", which is not in this file.
+
+Ref "<img src=x onerror=alert(1)>2": "root"."id" -? "<img src=x onerror=alert(1)>"."<img src=x onerror=alert(1)>" [delete: no action, update: no action]
+
+Ref "<img src=x onerror=alert(1)>": "root"."id" <? "<img src=x onerror=alert(1)>"."root id" [delete: no action, update: no action]
+
+// "[x](https://example.com)"."[x](https://example.com)" refers to "[x](https://example.com)x"."[x](https://example.com)", which is not in this file.
+
+Ref "[x](https://example.com)2": "root"."id" -? "[x](https://example.com)"."[x](https://example.com)" [delete: no action, update: no action]
+
+Ref "[x](https://example.com)": "root"."id" <? "[x](https://example.com)"."root id" [delete: no action, update: no action]
+
+// "đơn hàng"."đơn hàng" refers to "đơn hàngx"."đơn hàng", which is not in this file.
+
+Ref "đơn hàng2": "root"."id" -? "đơn hàng"."đơn hàng" [delete: no action, update: no action]
+
+Ref "đơn hàng": "root"."id" <? "đơn hàng"."root id" [delete: no action, update: no action]
+
+// "🙂 table"."🙂 table" refers to "🙂 tablex"."🙂 table", which is not in this file.
+
+Ref "🙂 table2": "root"."id" -? "🙂 table"."🙂 table" [delete: no action, update: no action]
+
+Ref "🙂 table": "root"."id" <? "🙂 table"."root id" [delete: no action, update: no action]
+
+// "\u2028line"."\u2028line" refers to "\u2028linex"."\u2028line", which is not in this file.
+
+Ref "\u2028line2": "root"."id" -? "\u2028line"."\u2028line" [delete: no action, update: no action]
+
+Ref "\u2028line": "root"."id" <? "\u2028line"."root id" [delete: no action, update: no action]
+
+// "\u202edrawkcab"."\u202edrawkcab" refers to "\u202edrawkcabx"."\u202edrawkcab", which is not in this file.
+
+Ref "\u202edrawkcab2": "root"."id" -? "\u202edrawkcab"."\u202edrawkcab" [delete: no action, update: no action]
+
+Ref "\u202edrawkcab": "root"."id" <? "\u202edrawkcab"."root id" [delete: no action, update: no action]
+
+// "\\"."\\" refers to "\\x"."\\", which is not in this file.
+
+Ref "\\2": "root"."id" -? "\\"."\\" [delete: no action, update: no action]
+
+Ref "\\": "root"."id" <? "\\"."root id" [delete: no action, update: no action]
+
+// "\\\""."\\\"" refers to "\\\"x"."\\\"", which is not in this file.
+
+Ref "\\\"2": "root"."id" -? "\\\""."\\\"" [delete: no action, update: no action]
+
+Ref "\\\"": "root"."id" <? "\\\""."root id" [delete: no action, update: no action]
+
+// "注文"."注文" refers to "注文x"."注文", which is not in this file.
+
+Ref "注文2": "root"."id" -? "注文"."注文" [delete: no action, update: no action]
+
+Ref "注文": "root"."id" <? "注文"."root id" [delete: no action, update: no action]
+
+// "ﬂ°lt¶ß"."ﬂ°lt¶ß" refers to "ﬂ°lt¶ßx"."ﬂ°lt¶ß", which is not in this file.
+
+Ref "ﬂ°lt¶ß2": "root"."id" -? "ﬂ°lt¶ß"."ﬂ°lt¶ß" [delete: no action, update: no action]
+
+Ref "ﬂ°lt¶ß": "root"."id" <? "ﬂ°lt¶ß"."root id" [delete: no action, update: no action]
+
+// "]"."]" refers to "]x"."]", which is not in this file.
+
+Ref "]2": "root"."id" -? "]"."]" [delete: no action, update: no action]
+
+Ref "]": "root"."id" <? "]"."root id" [delete: no action, update: no action]
+
+// "__proto__"."__proto__" refers to "__proto__x"."__proto__", which is not in this file.
+
+Ref "__proto__2": "root"."id" -? "__proto__"."__proto__" [delete: no action, update: no action]
+
+Ref "__proto__": "root"."id" <? "__proto__"."root id" [delete: no action, update: no action]
+
+// "`code`"."`code`" refers to "`code`x"."`code`", which is not in this file.
+
+Ref "`code`2": "root"."id" -? "`code`"."`code`" [delete: no action, update: no action]
+
+Ref "`code`": "root"."id" <? "`code`"."root id" [delete: no action, update: no action]
+
+// "a direction\u0009LR"."a direction\u0009LR" refers to "a direction\u0009LRx"."a direction\u0009LR", which is not in this file.
+
+Ref "a direction\u0009LR2": "root"."id" -? "a direction\u0009LR"."a direction\u0009LR" [delete: no action, update: no action]
+
+Ref "a direction\u0009LR": "root"."id" <? "a direction\u0009LR"."root id" [delete: no action, update: no action]
+
+// "a } b {"."a } b {" refers to "a } b {x"."a } b {", which is not in this file.
+
+Ref "a } b {2": "root"."id" -? "a } b {"."a } b {" [delete: no action, update: no action]
+
+Ref "a } b {": "root"."id" <? "a } b {"."root id" [delete: no action, update: no action]
+
+// "a.b"."a.b" refers to "a.bx"."a.b", which is not in this file.
+
+Ref "a.b2": "root"."id" -? "a.b"."a.b" [delete: no action, update: no action]
+
+Ref "a.b": "root"."id" <? "a.b"."root id" [delete: no action, update: no action]
+
+// "a; b"."a; b" refers to "a; bx"."a; b", which is not in this file.
+
+Ref "a; b2": "root"."id" -? "a; b"."a; b" [delete: no action, update: no action]
+
+Ref "a; b": "root"."id" <? "a; b"."root id" [delete: no action, update: no action]
+
+// "a→b"."a→b" refers to "a→bx"."a→b", which is not in this file.
+
+Ref "a→b2": "root"."id" -? "a→b"."a→b" [delete: no action, update: no action]
+
+Ref "a→b": "root"."id" <? "a→b"."root id" [delete: no action, update: no action]
+
+// "a~b~"."a~b~" refers to "a~b~x"."a~b~", which is not in this file.
+
+Ref "a~b~2": "root"."id" -? "a~b~"."a~b~" [delete: no action, update: no action]
+
+Ref "a~b~": "root"."id" <? "a~b~"."root id" [delete: no action, update: no action]
+
+// "back\\slash"."back\\slash" refers to "back\\slashx"."back\\slash", which is not in this file.
+
+Ref "back\\slash2": "root"."id" -? "back\\slash"."back\\slash" [delete: no action, update: no action]
+
+Ref "back\\slash": "root"."id" <? "back\\slash"."root id" [delete: no action, update: no action]
+
+// "café"."café" refers to "caféx"."café", which is not in this file.
+
+Ref "café2": "root"."id" -? "café"."café" [delete: no action, update: no action]
+
+Ref "café": "root"."id" <? "café"."root id" [delete: no action, update: no action]
+
+// "café"."café" refers to "caféx"."café", which is not in this file.
+
+Ref "café2": "root"."id" -? "café"."café" [delete: no action, update: no action]
+
+Ref "café": "root"."id" <? "café"."root id" [delete: no action, update: no action]
+
+// "click a href \"javascript:alert(1)\""."click a href \"javascript:alert(1)\"" refers to "click a href \"javascript:alert(1)\"x"."click a href \"javascript:alert(1)\"", which is not in this file.
+
+Ref "click a href \"javascript:alert(1)\"2": "root"."id" -? "click a href \"javascript:alert(1)\""."click a href \"javascript:alert(1)\"" [delete: no action, update: no action]
+
+Ref "click a href \"javascript:alert(1)\"": "root"."id" <? "click a href \"javascript:alert(1)\""."root id" [delete: no action, update: no action]
+
+// "cr\u000d\u000alf"."cr\u000d\u000alf" refers to "cr\u000d\u000alfx"."cr\u000d\u000alf", which is not in this file.
+
+Ref "cr\u000d\u000alf2": "root"."id" -? "cr\u000d\u000alf"."cr\u000d\u000alf" [delete: no action, update: no action]
+
+Ref "cr\u000d\u000alf": "root"."id" <? "cr\u000d\u000alf"."root id" [delete: no action, update: no action]
+
+// "direction TB"."direction TB" refers to "direction TBx"."direction TB", which is not in this file.
+
+Ref "direction TB2": "root"."id" -? "direction TB"."direction TB" [delete: no action, update: no action]
+
+Ref "direction TB": "root"."id" <? "direction TB"."root id" [delete: no action, update: no action]
+
+// "it's"."it's" refers to "it'sx"."it's", which is not in this file.
+
+Ref "it's2": "root"."id" -? "it's"."it's" [delete: no action, update: no action]
+
+Ref "it's": "root"."id" <? "it's"."root id" [delete: no action, update: no action]
+
+// "line\u000abreak"."line\u000abreak" refers to "line\u000abreakx"."line\u000abreak", which is not in this file.
+
+Ref "line\u000abreak2": "root"."id" -? "line\u000abreak"."line\u000abreak" [delete: no action, update: no action]
+
+Ref "line\u000abreak": "root"."id" <? "line\u000abreak"."root id" [delete: no action, update: no action]
+
+// "nul\u0000"."nul\u0000" refers to "nul\u0000x"."nul\u0000", which is not in this file.
+
+Ref "nul\u00002": "root"."id" -? "nul\u0000"."nul\u0000" [delete: no action, update: no action]
+
+Ref "nul\u0000": "root"."id" <? "nul\u0000"."root id" [delete: no action, update: no action]
+
+Ref "say \"hi\"": "root"."id" <? "say \"hi\""."root id" [delete: no action, update: no action]
+
+Ref "say \"hi\"2": "root"."id" -? "say \"hi\""."say \"hi\"" [delete: no action, update: no action]
+
+// "say \"hi\""."say \"hi\"" refers to "say \"hi\"x"."say \"hi\"", which is not in this file.
+
+Ref "style x:#fff;": "root"."id" <? "style x:#fff;"."root id" [delete: no action, update: no action]
+
+Ref "style x:#fff;2": "root"."id" -? "style x:#fff;"."style x:#fff;" [delete: no action, update: no action]
+
+// "style x:#fff;"."style x:#fff;" refers to "style x:#fff;x"."style x:#fff;", which is not in this file.
+
+Ref "zero\u200bwidth": "root"."id" <? "zero\u200bwidth"."root id" [delete: no action, update: no action]
+
+Ref "zero\u200bwidth2": "root"."id" -? "zero\u200bwidth"."zero\u200bwidth" [delete: no action, update: no action]
+
+// "zero\u200bwidth"."zero\u200bwidth" refers to "zero\u200bwidthx"."zero\u200bwidth", which is not in this file.
+
+Ref "}": "root"."id" <? "}"."root id" [delete: no action, update: no action]
+
+Ref "}2": "root"."id" -? "}"."}" [delete: no action, update: no action]
+
+// "}"."}" refers to "}x"."}", which is not in this file.

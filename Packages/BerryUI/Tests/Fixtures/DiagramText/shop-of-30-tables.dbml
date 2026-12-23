@@ -1,0 +1,256 @@
+Table "addresses" {
+  "id" INTEGER [pk, not null]
+  "customers_id" INTEGER [not null]
+  "regions_id" INTEGER [not null]
+  "street" TEXT [not null]
+}
+
+Table "brands" {
+  "id" INTEGER [pk, not null]
+}
+
+Table "carriers" {
+  "id" INTEGER [pk, not null]
+}
+
+Table "cart_items" {
+  "id" INTEGER [pk, not null]
+  "carts_id" INTEGER [not null]
+  "product_variants_id" INTEGER [not null]
+  "quantity" INTEGER [not null]
+}
+
+Table "carts" {
+  "id" INTEGER [pk, not null]
+  "customers_id" INTEGER [not null]
+}
+
+Table "categories" {
+  "id" INTEGER [pk, not null]
+  "parent_id" INTEGER
+}
+
+Table "countries" {
+  "id" INTEGER [pk, not null]
+  "code" TEXT [unique, not null]
+}
+
+Table "coupons" {
+  "id" INTEGER [pk, not null]
+}
+
+Table "customer_groups" {
+  "id" INTEGER [pk, not null]
+}
+
+Table "customers" {
+  "id" INTEGER [pk, not null]
+  "group_id" INTEGER [not null]
+  "default_address_id" INTEGER
+  "email" TEXT [unique, not null]
+}
+
+Table "employees" {
+  "id" INTEGER [pk, not null]
+  "manager_id" INTEGER
+  "warehouse_id" INTEGER [not null]
+}
+
+Table "order_coupons" {
+  "id" INTEGER [pk, not null]
+  "orders_id" INTEGER [not null]
+  "coupons_id" INTEGER [not null]
+}
+
+Table "order_items" {
+  "id" INTEGER [pk, not null]
+  "orders_id" INTEGER [not null]
+  "product_variants_id" INTEGER [not null]
+  "quantity" INTEGER [not null]
+}
+
+Table "orders" {
+  "id" INTEGER [pk, not null]
+  "customer_id" INTEGER [not null]
+  "shipping_id" INTEGER [not null]
+  "billing_id" INTEGER
+  "placed_at" TEXT [not null]
+}
+
+Table "payments" {
+  "id" INTEGER [pk, not null]
+  "orders_id" INTEGER [not null]
+  "amount" REAL [not null]
+}
+
+Table "price_list_items" {
+  "id" INTEGER [pk, not null]
+  "price_lists_id" INTEGER [not null]
+  "product_variants_id" INTEGER [not null]
+  "price" REAL [not null]
+}
+
+Table "price_lists" {
+  "id" INTEGER [pk, not null]
+  "customer_groups_id" INTEGER [not null]
+}
+
+Table "product_images" {
+  "id" INTEGER [pk, not null]
+  "products_id" INTEGER [not null]
+  "url" TEXT [not null]
+}
+
+Table "product_suppliers" {
+  "id" INTEGER [pk, not null]
+  "products_id" INTEGER [not null]
+  "suppliers_id" INTEGER [not null]
+}
+
+Table "product_variants" {
+  "id" INTEGER [pk, not null]
+  "products_id" INTEGER [not null]
+  "sku" TEXT [unique, not null]
+}
+
+Table "products" {
+  "id" INTEGER [pk, not null]
+  "brands_id" INTEGER [not null]
+  "categories_id" INTEGER [not null]
+  "name" TEXT [not null]
+}
+
+Table "refunds" {
+  "id" INTEGER [pk, not null]
+  "payments_id" INTEGER [not null]
+  "amount" REAL [not null]
+}
+
+Table "regions" {
+  "id" INTEGER [pk, not null]
+  "countries_id" INTEGER [not null]
+}
+
+Table "reviews" {
+  "id" INTEGER [pk, not null]
+  "products_id" INTEGER [not null]
+  "customers_id" INTEGER [not null]
+  "rating" INTEGER [not null]
+}
+
+Table "shipment_items" {
+  "id" INTEGER [pk, not null]
+  "shipments_id" INTEGER [not null]
+  "order_items_id" INTEGER [not null]
+}
+
+Table "shipments" {
+  "id" INTEGER [pk, not null]
+  "orders_id" INTEGER [not null]
+  "carriers_id" INTEGER [not null]
+  "warehouses_id" INTEGER [not null]
+}
+
+Table "stock_levels" {
+  "id" INTEGER [pk, not null]
+  "warehouses_id" INTEGER [not null]
+  "product_variants_id" INTEGER [not null]
+  "quantity" INTEGER [not null]
+}
+
+Table "suppliers" {
+  "id" INTEGER [pk, not null]
+  "countries_id" INTEGER [not null]
+}
+
+Table "tax_rates" {
+  "id" INTEGER [pk, not null]
+  "regions_id" INTEGER [not null]
+}
+
+Table "warehouses" {
+  "id" INTEGER [pk, not null]
+  "regions_id" INTEGER [not null]
+}
+
+Ref: "customers"."id" <? "addresses"."customers_id" [delete: no action]
+
+Ref: "regions"."id" <? "addresses"."regions_id" [delete: no action]
+
+Ref: "carts"."id" <? "cart_items"."carts_id" [delete: no action]
+
+Ref: "product_variants"."id" <? "cart_items"."product_variants_id" [delete: no action]
+
+Ref: "customers"."id" <? "carts"."customers_id" [delete: no action]
+
+Ref: "categories"."id" ?<? "categories"."parent_id" [delete: no action]
+
+Ref: "addresses"."id" ?<? "customers"."default_address_id" [delete: no action]
+
+Ref: "customer_groups"."id" <? "customers"."group_id" [delete: no action]
+
+Ref: "employees"."id" ?<? "employees"."manager_id" [delete: no action]
+
+Ref: "warehouses"."id" <? "employees"."warehouse_id" [delete: no action]
+
+Ref: "coupons"."id" <? "order_coupons"."coupons_id" [delete: no action]
+
+Ref: "orders"."id" <? "order_coupons"."orders_id" [delete: no action]
+
+Ref: "orders"."id" <? "order_items"."orders_id" [delete: no action]
+
+Ref: "product_variants"."id" <? "order_items"."product_variants_id" [delete: no action]
+
+Ref: "addresses"."id" ?<? "orders"."billing_id" [delete: no action]
+
+Ref: "customers"."id" <? "orders"."customer_id" [delete: no action]
+
+Ref: "addresses"."id" <? "orders"."shipping_id" [delete: no action]
+
+Ref: "orders"."id" <? "payments"."orders_id" [delete: no action]
+
+Ref: "price_lists"."id" <? "price_list_items"."price_lists_id" [delete: no action]
+
+Ref: "product_variants"."id" <? "price_list_items"."product_variants_id" [delete: no action]
+
+Ref: "customer_groups"."id" <? "price_lists"."customer_groups_id" [delete: no action]
+
+Ref: "products"."id" <? "product_images"."products_id" [delete: no action]
+
+Ref: "products"."id" <? "product_suppliers"."products_id" [delete: no action]
+
+Ref: "suppliers"."id" <? "product_suppliers"."suppliers_id" [delete: no action]
+
+Ref: "products"."id" <? "product_variants"."products_id" [delete: no action]
+
+Ref: "brands"."id" <? "products"."brands_id" [delete: no action]
+
+Ref: "categories"."id" <? "products"."categories_id" [delete: no action]
+
+Ref: "payments"."id" <? "refunds"."payments_id" [delete: no action]
+
+Ref: "countries"."id" <? "regions"."countries_id" [delete: no action]
+
+Ref: "customers"."id" <? "reviews"."customers_id" [delete: no action]
+
+Ref: "products"."id" <? "reviews"."products_id" [delete: no action]
+
+Ref: "order_items"."id" <? "shipment_items"."order_items_id" [delete: no action]
+
+Ref: "shipments"."id" <? "shipment_items"."shipments_id" [delete: no action]
+
+Ref: "carriers"."id" <? "shipments"."carriers_id" [delete: no action]
+
+Ref: "orders"."id" <? "shipments"."orders_id" [delete: no action]
+
+Ref: "warehouses"."id" <? "shipments"."warehouses_id" [delete: no action]
+
+Ref: "product_variants"."id" <? "stock_levels"."product_variants_id" [delete: no action]
+
+Ref: "warehouses"."id" <? "stock_levels"."warehouses_id" [delete: no action]
+
+Ref: "countries"."id" <? "suppliers"."countries_id" [delete: no action]
+
+Ref: "regions"."id" <? "tax_rates"."regions_id" [delete: no action]
+
+Ref: "regions"."id" <? "warehouses"."regions_id" [delete: no action]

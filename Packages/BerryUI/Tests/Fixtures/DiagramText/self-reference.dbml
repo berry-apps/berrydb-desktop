@@ -1,0 +1,16 @@
+Table "badges" {
+  "id" INTEGER [pk, not null]
+  "employees_id" INTEGER [not null]
+}
+
+Table "employees" {
+  "id" INTEGER [pk, not null]
+  "manager_id" INTEGER
+  "mentor_id" INTEGER
+}
+
+Ref: "employees"."id" <? "badges"."employees_id" [delete: no action]
+
+Ref: "employees"."id" ?<? "employees"."manager_id" [delete: no action]
+
+Ref: "employees"."id" ?<? "employees"."mentor_id" [delete: no action]

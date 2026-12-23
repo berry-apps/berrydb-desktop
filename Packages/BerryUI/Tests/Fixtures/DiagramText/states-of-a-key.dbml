@@ -1,0 +1,44 @@
+// Keys as declared. Whether every row follows them is not known.
+
+Table "app"."children" {
+  "id" int [pk, not null]
+  "off" int [not null]
+  "unchecked" int [not null]
+  "unknown" int
+  "hidden" int [not null]
+  "elsewhere" int [not null]
+  "part" int
+  "tenant" int [not null]
+  "during" tstzrange [not null]
+  "vague" int [not null]
+  "code" text [not null]
+}
+
+Table "app"."parents" {
+  "id" int [pk, not null]
+  "day" tstzrange [not null]
+  "code" text [not null]
+
+  indexes {
+    "code" [unique, name: 'parents_code_key']
+    ("id", "day") [unique]
+  }
+}
+
+Ref "code_fk": "app"."parents"."code" <? "app"."children"."code" [delete: no action, update: cascade]
+
+// "app"."children"."elsewhere" refers to "other"."elsewhere"."id", which is not in this file.
+
+// "app"."children"."hidden" refers to a table that is not known.
+
+Ref "off_fk": "app"."parents"."id" ?<? "app"."children"."off" [delete: cascade, update: no action, inactive, note: 'Not enforced.']
+
+Ref "part_fk": "app"."parents".("id", "day") ?<? "app"."children".("part", "tenant") [delete: set null, update: no action, note: 'ON DELETE sets only part.']
+
+// "app"."children".("tenant", "during") refers to "app"."parents".("id", "day") by period, which can be several rows.
+
+Ref "unchecked_fk": "app"."parents"."id" ?<? "app"."children"."unchecked" [delete: no action, update: no action, note: 'Existing rows not checked.']
+
+Ref: "app"."parents"."id" ?<? "app"."children"."unknown" [delete: set null, update: no action]
+
+// "app"."children"."vague" refers to "app"."parents", whose columns are not all known.

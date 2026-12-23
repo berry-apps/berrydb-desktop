@@ -1,0 +1,13 @@
+Table "addresses" {
+  "id" INTEGER [pk, not null]
+}
+
+Table "orders" {
+  "id" INTEGER [pk, not null]
+  "shipping_id" INTEGER [not null]
+  "billing_id" INTEGER
+}
+
+Ref: "addresses"."id" ?<? "orders"."billing_id" [delete: no action]
+
+Ref: "addresses"."id" <? "orders"."shipping_id" [delete: no action]
