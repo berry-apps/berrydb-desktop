@@ -85,11 +85,12 @@ struct SSHRekeyDockerTests {
     }
 
     /// Connections opened one after another while another one moves its
-    /// bytes, as when a query starts during an import. On the in-process
-    /// engine a connection opened while the SSH connection could not take
-    /// more got a channel that never became writable (`SSHChannelOpenGate`),
-    /// and sent nothing. Stops at the first that fails, which takes the 15
-    /// seconds of `EchoTransfer.stallTimeout`.
+    /// bytes, as when a query starts during an import: the server confirms
+    /// each and its bytes come back while key exchanges run. The echo server
+    /// reads fast enough that no open here was seen to find the SSH
+    /// connection not writable; `SSHChannelOpenDuringUploadTests` covers
+    /// that case. Stops at the first that fails, which takes the 15 seconds
+    /// of `EchoTransfer.stallTimeout`.
     @Test(arguments: Engine.allCases)
     func connectionsOpenedDuringATransferEchoTheirBytesToo(engine: Engine) async throws {
         let server = TestServer.sshRekey!
