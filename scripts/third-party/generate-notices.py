@@ -295,7 +295,8 @@ def compiled_files(root, skip):
             name for name in subdirectories if name not in NOT_COMPILED and here + name not in skip
         )
         for name in sorted(files):
-            yield here + name
+            if here + name not in skip:
+                yield here + name
 
 
 HOLDER_YEARS = re.compile(
@@ -308,10 +309,11 @@ LINK = re.compile(r"\b(?!github\.com/[\w.-]+/swift-evolution/)((?:github|gitlab)
 def origins(root, skip):
     """{copyright holder or linked repository: {file: years}} over the
     sources of a checkout. A copyright line names whoever wrote a file, and
-    code taken from another project usually links the file it came from."""
+    code taken from another project usually links the file it came from. The
+    package's manifest is not code of the app."""
     found = {}
     for relative in compiled_files(root, skip):
-        if not relative.endswith(SOURCE_SUFFIXES):
+        if not relative.endswith(SOURCE_SUFFIXES) or re.fullmatch(r"Package(@swift-[\d.]+)?\.swift", relative):
             continue
         text = (pathlib.Path(root) / relative).read_text(encoding="utf-8", errors="replace")
         for match in re.finditer(r"copyright\b[^\n]*", text, re.IGNORECASE):
@@ -400,23 +402,31 @@ class Package:
         """The lines the manifest asks for: "texts" for those of the texts,
         {"headers": holder} for the years of a holder over the source files,
         a line that has to be in the files or the texts, {"line", "pattern"}
-        for one the files state in several forms, or {"line", "reason"} for
-        one that is in neither."""
+        for one the files state in several forms, {"line", "reason"} for one
+        that is in neither, or {"oneOf": [...]} for such lines of which a
+        release has some and at least one."""
+
+        def stated_by(item):
+            if isinstance(item, dict):
+                return any(re.search(item["pattern"], self.file_text(name)) for name in files or [])
+            return any(one_line(item) in one_line(self.texts[text["sha256"]]) for text in used) or any(
+                item in one_line(self.file_text(name)) for name in files or []
+            )
+
         lines = []
         for item in stated.get("copyright", ["texts"]):
             if item == "texts":
                 for text in used:
                     lines += copyright_lines(self.texts[text["sha256"]])
-            elif isinstance(item, str):
-                if not any(one_line(item) in one_line(self.texts[text["sha256"]]) for text in used) and not any(
-                    item in one_line(self.file_text(name)) for name in files or []
-                ):
-                    self.problem(f"{what}: neither its files nor its texts say '{item}' any more")
-                lines.append(item)
-            elif "line" in item:
-                if "pattern" in item and not any(re.search(item["pattern"], self.file_text(name)) for name in files or []):
-                    self.problem(f"{what}: no file states '{item['pattern']}' any more")
-                lines.append(item["line"])
+            elif isinstance(item, str) or "line" in item:
+                if (isinstance(item, str) or "pattern" in item) and not stated_by(item):
+                    self.problem(f"{what}: neither its files nor its texts say '{item if isinstance(item, str) else item['pattern']}' any more")
+                lines.append(item if isinstance(item, str) else item["line"])
+            elif "oneOf" in item:
+                there = [line for line in item["oneOf"] if stated_by(line)]
+                if not there:
+                    self.problem(f"{what}: it states none of the copyright lines the manifest lists")
+                lines += [line if isinstance(line, str) else line["line"] for line in there]
             else:
                 seen = self.origins.get(item["headers"], {})
                 inside = files if files is not None else [name for name in seen if name.startswith("Sources/")] or list(seen)
@@ -520,11 +530,11 @@ class Package:
         for relative in nested:
             name = relative.rsplit("/", 1)[-1]
             if relative not in claimed and (
-                LICENSE_LIKE.match(name) or name == "hash.txt"
+                LICENSE_LIKE.match(name) or name in ("hash.txt", "vendored-sources.txt")
             ):
                 self.problem(
                     f"{relative} is not classified. Read it, then list the code it belongs to under `contains` in "
-                    f"{MANIFEST}, or its folder under `ignored` with the reason it is not in the app"
+                    f"{MANIFEST}, or it or its folder under `ignored` with the reason"
                 )
         used.sort(key=lambda text: (text["role"], text["file"]))
         if not any(text["role"] == "license" for text in used):

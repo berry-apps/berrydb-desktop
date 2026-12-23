@@ -414,6 +414,7 @@ if checkouts:
 if failures:
     for message in failures:
         print(f"FAIL: {message}", file=sys.stderr)
+    print("After a change of a Swift package, `make notices` writes its entries and texts.", file=sys.stderr)
     sys.exit(1)
 summary = f"OK: {NOTICES} lists {len(pins)} Swift packages and {len(native)} other components at their pinned versions"
 if checkouts:

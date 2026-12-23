@@ -338,6 +338,10 @@
     "swift-crypto": {
       "name": "Swift Crypto",
       "location": "https://github.com/apple/swift-crypto",
+      "ignored": {
+        "Sources/CXKCP": "XKCP, carried since swift-crypto 5. Package.swift links it only on Linux, Android, Windows, WASI, OpenBSD and FreeBSD; on Apple platforms Crypto uses CryptoKit.",
+        "Sources/Crypto/vendored-sources.txt": "Since swift-crypto 5 a list of the files it shares with Apple's CryptoKit, which are under its own license."
+      },
       "contains": [
         {
           "id": "boringssl",
@@ -353,14 +357,21 @@
           },
           "copyright": [
             {
-              "line": "Copyright The OpenSSL Project Authors",
-              "pattern": "Copyright [\\d-]+ The OpenSSL Project Authors"
-            },
-            {
-              "line": "Copyright The BoringSSL Authors",
-              "pattern": "Copyright \\d+ The BoringSSL Authors"
-            },
-            "Copyright 2015-2020 the fiat-crypto authors"
+              "oneOf": [
+                {
+                  "line": "Copyright The OpenSSL Project Authors",
+                  "pattern": "Copyright [\\d-]+ The OpenSSL Project Authors"
+                },
+                {
+                  "line": "Copyright The BoringSSL Authors",
+                  "pattern": "Copyright \\d+ The BoringSSL Authors"
+                },
+                "Copyright (c) 1998-2011 The OpenSSL Project",
+                "Copyright (C) 1995-1998 Eric Young (eay@cryptsoft.com)",
+                "Copyright 2015-2020 the fiat-crypto authors",
+                "Copyright (c) 2015-2020 the fiat-crypto authors"
+              ]
+            }
           ],
           "texts": [
             {
@@ -542,10 +553,22 @@
             "pattern": "at revision ([0-9a-f]{40})"
           },
           "copyright": [
-            "Copyright (c) 1998-2011 The OpenSSL Project",
-            "Copyright (C) 1995-1998 Eric Young (eay@cryptsoft.com)",
-            "Copyright 2015 The BoringSSL Authors",
-            "Copyright (c) 2015-2020 the fiat-crypto authors"
+            {
+              "oneOf": [
+                {
+                  "line": "Copyright The OpenSSL Project Authors",
+                  "pattern": "Copyright [\\d-]+ The OpenSSL Project Authors"
+                },
+                {
+                  "line": "Copyright The BoringSSL Authors",
+                  "pattern": "Copyright \\d+ The BoringSSL Authors"
+                },
+                "Copyright (c) 1998-2011 The OpenSSL Project",
+                "Copyright (C) 1995-1998 Eric Young (eay@cryptsoft.com)",
+                "Copyright 2015-2020 the fiat-crypto authors",
+                "Copyright (c) 2015-2020 the fiat-crypto authors"
+              ]
+            }
           ],
           "texts": [
             {

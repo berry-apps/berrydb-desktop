@@ -109,7 +109,7 @@ Some packages carry code from other projects in their sources. The code below is
 
 {{contained}}
 
-Each package records the BoringSSL revision it carries in the `hash.txt` beside those sources. The two revisions are under different licenses: BoringSSL moved to Apache-2.0 between them. The packages do not carry BoringSSL's `LICENSE` file, so both texts are taken from the BoringSSL repository at the revision named. The headers of the BoringSSL source files name further copyright holders.
+Each package records the BoringSSL revision it carries in the `hash.txt` beside those sources. BoringSSL moved from the OpenSSL, SSLeay and ISC licenses to Apache-2.0, so the license of each row is the one of its revision. The packages do not carry BoringSSL's `LICENSE` file, so both texts are taken from the BoringSSL repository at the revision named. The headers of the BoringSSL source files name further copyright holders.
 
 GRDB.swift and Valkey-Swift name the code they derive from other projects in the headers of the files concerned, and Valkey-Swift also in its `NOTICE`. The Rails license text is copied from the header of the GRDB.swift file. The `NOTICE` files of RediStack, Hummingbird and valkey-glide are reproduced from those projects' repositories; Valkey-Swift names the RediStack commit only, so the Hummingbird commit is the last change to the adapted file before Valkey-Swift adapted it. The crc16 license text is copied from the header in Valkey-Swift, whose `NOTICE` repeats it. Sparkle's `LICENSE` includes the licenses of the code Sparkle bundles.
 

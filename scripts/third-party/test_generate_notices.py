@@ -397,6 +397,30 @@ class NoticesTest(unittest.TestCase):
         self.tree.write(".build/checkouts/alpha/Sources/CWidget/widget.h", "#define WIDGET_VERSION 3\n")
         self.refused_update("no longer says 'from the widget project'")
 
+    def test_list_of_vendored_sources_stops_the_update_until_it_is_explained(self):
+        self.tree.write(".build/checkouts/alpha/Sources/Alpha/vendored-sources.txt", "a.swift\n")
+        self.refused_update("Sources/Alpha/vendored-sources.txt is not classified")
+        self.tree.edit_json(self.module.MANIFEST, lambda m: m["packages"]["alpha"].update(
+            ignored={"Sources/Alpha/vendored-sources.txt": "Its own files."}
+        ))
+        self.passes("--update")
+
+    def test_package_manifest_is_not_read_for_origins(self):
+        self.tree.write(".build/checkouts/alpha/Package.swift", "// https://github.com/other/thing/blob/main/x.swift\n")
+        self.tree.write(".build/checkouts/alpha/Package@swift-6.0.swift", "// Copyright (c) 2024 Someone Else\n")
+        self.tree.commit("alpha", "1.1.0")
+        self.passes("--update")
+
+    def test_copyright_lines_of_which_a_release_has_some(self):
+        def lines(*values):
+            self.tree.edit_json(self.module.MANIFEST, lambda m: m["packages"]["alpha"]["contains"][0].update(copyright=[{"oneOf": list(values)}]))
+
+        lines("Copyright 1999 Gone", "Copyright 2015 Widget Maker", {"line": "Copyright Widget", "pattern": r"from the wid\w+"})
+        self.passes("--update")
+        self.assertEqual(self.collected("alpha")["contains"][0]["copyright"], ["Copyright 2015 Widget Maker", "Copyright Widget"])
+        lines("Copyright 1999 Gone")
+        self.fails("--update", saying="states none of the copyright lines")
+
     def test_nested_license_is_collected(self):
         widget = self.collected("alpha")["contains"][0]
         self.assertEqual((widget["id"], widget["version"], widget["spdx"]), ("widget", "2.5", "ISC"))

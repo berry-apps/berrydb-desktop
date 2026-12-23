@@ -12,8 +12,8 @@ describes.
 
 Some packages carry code from other projects in their sources. The second
 list names the code that is compiled for macOS and has a license of its own.
-BoringSSL is in two packages, at two revisions; each package records its
-revision in the hash.txt beside the sources.
+BoringSSL is in two packages; each records the revision it carries in the
+hash.txt beside the sources.
 
 Every NOTICE file and every license text below is copied unchanged from the
 package at the pinned commit, apart from trailing whitespace. The copyright
@@ -21,8 +21,8 @@ line under a package is the one its NOTICE or LICENSE file states; for a
 package with neither, it spans the years in the headers of its source files.
 The BoringSSL texts are the LICENSE and third_party/fiat/LICENSE files of
 https://boringssl.googlesource.com/boringssl at the revision named, because
-the packages do not carry them; the two revisions are under different
-licenses, and the headers of the BoringSSL source files name further
+the packages do not carry them; BoringSSL moved from the OpenSSL, SSLeay and
+ISC licenses to Apache-2.0, and the headers of its source files name further
 copyright holders. The uSHET text is from the LICENSE file of
 https://github.com/18sg/uSHET at the commit swift-nio names. The SPDX
 expression after each name summarises the license; the text is what applies.
@@ -190,9 +190,10 @@ cpp_magic.h from uSHET c09e0acafd86720efe42dc15c63e0cc228244c32 (MIT)
 BoringSSL 817ab07ebb53da35afea409ab9328f578492832d (OpenSSL AND ISC AND MIT)
     in swift-nio-ssl 2.37.2 as Sources/CNIOBoringSSL
     https://boringssl.googlesource.com/boringssl
+    Copyright The OpenSSL Project Authors
+    Copyright The BoringSSL Authors
     Copyright (c) 1998-2011 The OpenSSL Project
     Copyright (C) 1995-1998 Eric Young (eay@cryptsoft.com)
-    Copyright 2015 The BoringSSL Authors
     Copyright (c) 2015-2020 the fiat-crypto authors
 crc16 by Georges Menie, in the Redis coding style (BSD-3-Clause)
     in valkey-swift 1.4.0 as Sources/Valkey/Cluster/HashSlot.swift
