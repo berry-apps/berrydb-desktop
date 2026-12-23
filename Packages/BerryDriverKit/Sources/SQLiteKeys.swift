@@ -18,8 +18,13 @@ package struct SQLiteKeys: Sendable {
     }
 
     /// The tables themselves; the listing of a driver may fingerprint them.
+    ///
+    /// SQLite reserves names that begin with `sqlite_`
+    /// (https://www.sqlite.org/fileformat2.html#intschema). In LIKE an
+    /// underscore stands for any character, so without the escape a table
+    /// named `sqlitex` would be left out as well.
     package func tableRefs() async throws -> [TableRef] {
-        try await query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        try await query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name")
             .compactMap { $0.text(0).map { TableRef(name: $0) } }
     }
 
@@ -45,7 +50,7 @@ package struct SQLiteKeys: Sendable {
             """
             SELECT m.name, k.id, k.seq, k."table", k."from", k."to", k.on_delete, k.on_update
             FROM sqlite_schema m JOIN pragma_foreign_key_list(m.name, 'main') k
-            WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' \(condition)
+            WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \(condition)
             ORDER BY m.name, k.id, k.seq
             """
         )
@@ -89,25 +94,31 @@ package struct SQLiteKeys: Sendable {
         }
     }
 
-    /// The tables among `names`, by folded name. A virtual table is left
-    /// out: asking for its columns fails the whole read when its module is
-    /// not loaded, and it has no unique index a key could refer to.
-    /// `table_xinfo` also lists generated columns.
+    /// The tables and views among `names`, by folded name. Of a view and a
+    /// virtual table only the name is read: neither can be the parent of a
+    /// key that works, and asking for the columns fails the whole read when
+    /// the view selects from a table that is gone or the module of the
+    /// virtual table is not loaded. `table_xinfo` also lists generated
+    /// columns.
     private func parents(named names: [String]) async throws -> [[UInt8]: Parent] {
         guard !names.isEmpty else { return [:] }
         let rows = try await query(
             """
             SELECT m.name, c.name, c.pk
-            FROM sqlite_schema m JOIN pragma_table_xinfo(m.name, 'main') c
-            WHERE m.type = 'table' AND m.sql NOT LIKE 'CREATE VIRTUAL TABLE %' AND \(isOne(of: names, "m.name"))
+            FROM sqlite_schema m LEFT JOIN pragma_table_xinfo(
+                CASE WHEN m.type = 'table' AND m.sql NOT LIKE 'CREATE VIRTUAL TABLE %' THEN m.name END, 'main'
+            ) c
+            WHERE m.type IN ('table', 'view') AND \(isOne(of: names, "m.name"))
             """
         )
         var parents: [[UInt8]: Parent] = [:]
         for row in rows {
-            guard let table = row.text(0), let column = row.text(1) else { continue }
+            guard let table = row.text(0) else { continue }
             var parent = parents[Self.folded(table)] ?? Parent(name: table)
-            parent.columns[Self.folded(column)] = column
-            if let position = row.integer(2), position > 0 { parent.primaryKey[Int(position)] = column }
+            if let column = row.text(1) {
+                parent.columns[Self.folded(column)] = column
+                if let position = row.integer(2), position > 0 { parent.primaryKey[Int(position)] = column }
+            }
             parents[Self.folded(table)] = parent
         }
         return parents

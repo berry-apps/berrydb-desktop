@@ -21,7 +21,7 @@ struct LibSQLIntrospector: Introspector {
             """
             SELECT type, name FROM sqlite_master
             WHERE type IN ('table', 'view', 'trigger', 'index')
-              AND name NOT LIKE 'sqlite_%'
+              AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
             ORDER BY type, name
             """
         )
@@ -46,7 +46,7 @@ struct LibSQLIntrospector: Introspector {
             """
             SELECT type, name, tbl_name, sql FROM sqlite_master
             WHERE type IN ('table', 'view', 'index', 'trigger')
-              AND name NOT LIKE 'sqlite_%'
+              AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
             ORDER BY type, name
             """
         )
@@ -115,7 +115,7 @@ struct LibSQLIntrospector: Introspector {
         let tableRows = try await connection.queryAll(
             """
             SELECT name FROM sqlite_master
-            WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+            WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
             ORDER BY name
             """
         )
@@ -373,7 +373,7 @@ struct LibSQLIntrospector: Introspector {
         let hasImplicitFKs = !sortedParentKeys.isEmpty
         if hasImplicitFKs {
             followUpQueries.append((
-                sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+                sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
                 binds: []
             ))
         }

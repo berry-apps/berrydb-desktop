@@ -133,6 +133,36 @@ struct SQLiteForeignKeyConstraintTests {
         }
     }
 
+    /// SQLite accepts such a key and refuses the first write under it. The
+    /// columns of `broken` cannot be read, which must not end the read.
+    @Test func aViewAsTheParentHasItsOwnNameAndTheColumnAsWritten() async throws {
+        try await withDatabase([
+            "CREATE TABLE base (id INTEGER PRIMARY KEY)", "CREATE VIEW v AS SELECT id FROM base",
+            "CREATE TABLE gone (id)", "CREATE VIEW broken AS SELECT id FROM gone", "DROP TABLE gone",
+            "CREATE TABLE a (x REFERENCES V(ID))", "CREATE TABLE b (x REFERENCES v)", "CREATE TABLE c (x REFERENCES Broken(id))",
+        ]) { (introspector) async throws -> Void in
+            #expect(try await introspector.foreignKeyConstraints(.inScope(.allUserSchemas)) == [
+                key("a", to: "v", [("x", "ID")]), key("b", to: "v", [("x", nil)]), key("c", to: "broken", [("x", "id")]),
+            ])
+        }
+    }
+
+    /// Only names that begin with `sqlite_` are SQLite's own.
+    @Test func aTableNamedLikeAnInternalOneIsListed() async throws {
+        try await withDatabase([
+            "CREATE TABLE sqlitex (id INTEGER PRIMARY KEY AUTOINCREMENT)",
+            "CREATE TABLE SQLITEdata (x REFERENCES sqlitex (id))",
+        ]) { (introspector) async throws -> Void in
+            let tables = [table("SQLITEdata"), table("sqlitex")]
+            #expect(try await introspector.tableRefs(in: .allUserSchemas) == tables)
+            #expect(try await introspector.objectSummaries(scope: .allUserSchemas).map(\.ref) == tables)
+            #expect(try await introspector.objects(in: nil).map(\.name) == ["SQLITEdata", "sqlitex"])
+            #expect(try await introspector.foreignKeyConstraints(.touching([table("sqlitex")])) == [
+                key("SQLITEdata", to: "sqlitex", [("x", "id")]),
+            ])
+        }
+    }
+
     @Test func namesWithCommasQuotesAndCapitalsAreReadWhole() async throws {
         try await withDatabase([
             #"CREATE TABLE "Or,der ""x"" it's" ("Na,me" INT, "q""Q'" INT, PRIMARY KEY ("Na,me", "q""Q'"))"#,

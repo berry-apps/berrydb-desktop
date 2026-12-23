@@ -50,14 +50,21 @@ struct MySQLForeignKeys {
     }
 
     var isEmpty: Bool { keys.isEmpty }
+    var sources: [TableRef] { Array(Set(keys.map(\.source))) }
     var parents: [TableRef] { Array(Set(keys.map(\.target))) }
 
-    /// Drops the keys of tables that only look like one of `tables`: MariaDB
-    /// compares `REFERENCED_TABLE_NAME` without regard to case, also where
-    /// `p` and `P` are two tables.
+    /// Drops the keys of tables that only look like one of `tables`, see
+    /// `MySQLIntrospector.condition`.
     mutating func keep(touching tables: [TableRef]) {
         let asked = Set(tables.map(comparable))
         keys = keys.filter { asked.contains(comparable($0.source)) || asked.contains(comparable($0.target)) }
+    }
+
+    /// The same for the keys that `tables` have: the key of a look-alike may
+    /// refer to one of them.
+    mutating func keep(from tables: [TableRef]) {
+        let asked = Set(tables.map(comparable))
+        keys = keys.filter { asked.contains(comparable($0.source)) }
     }
 
     /// `rows`: schema, table, key, `DELETE_RULE`, `UPDATE_RULE`. MariaDB
@@ -78,7 +85,8 @@ struct MySQLForeignKeys {
     }
 
     /// With `lower_case_table_names` 2, the default on macOS, tables are
-    /// listed as they were created and InnoDB keeps the names in lower case
+    /// listed as they were created and InnoDB keeps names in lower case, on
+    /// MariaDB the database's name
     /// (https://dev.mysql.com/doc/refman/8.4/en/identifier-case-sensitivity.html),
     /// so a key can spell its parent in another way than the list of tables.
     var mayMisspellParents: Bool { nameCase == 2 }

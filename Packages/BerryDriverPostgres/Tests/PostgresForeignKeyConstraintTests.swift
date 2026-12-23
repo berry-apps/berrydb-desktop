@@ -142,6 +142,31 @@ struct PostgresForeignKeyConstraintTests {
         }
     }
 
+    /// The catalog still calls such a key valid, though a row without a
+    /// parent goes in.
+    @Test(arguments: TestServer.postgresFamily)
+    func aKeyWhoseTriggersAreOffIsNotEnforced(server: TestServer) async throws {
+        try await withSchema(server, [
+            "CREATE TABLE p (id int PRIMARY KEY)", "CREATE TABLE q (id int PRIMARY KEY)", "CREATE TABLE r (id int PRIMARY KEY)",
+            "CREATE TABLE child (a int CONSTRAINT a REFERENCES p)",
+            "CREATE TABLE parent_off (b int CONSTRAINT b REFERENCES q)",
+            "CREATE TABLE late (c int)",
+            "ALTER TABLE late ADD CONSTRAINT c FOREIGN KEY (c) REFERENCES r NOT VALID",
+            "ALTER TABLE child DISABLE TRIGGER ALL", "ALTER TABLE q DISABLE TRIGGER ALL", "ALTER TABLE late DISABLE TRIGGER ALL",
+            "INSERT INTO child VALUES (999)",
+        ]) { connection in
+            let introspector = connection.introspector
+            let off = try await introspector.foreignKeyConstraints(.inScope(.schemas([Self.shop])))
+            #expect(off.map(\.name) == ["a", "c", "b"])
+            #expect(off.map(\.isEnforced) == [false, false, false])
+            #expect(off.map(\.isValidated) == [nil, false, nil])
+
+            for try await _ in connection.execute("ALTER TABLE q ENABLE TRIGGER ALL") {}
+            let on = try #require(try await introspector.foreignKeyConstraints(.touching([table("q")])).first)
+            #expect(on.isEnforced == true)
+        }
+    }
+
     /// Both ends are partitioned, on two levels. Each table gets one key,
     /// however many copies PostgreSQL made of it.
     @Test(arguments: TestServer.postgresFamily)

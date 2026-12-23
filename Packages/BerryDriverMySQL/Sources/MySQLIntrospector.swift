@@ -314,8 +314,13 @@ public struct MySQLIntrospector: Introspector {
     /// Keys that point at a table are looked for in every database. MariaDB
     /// has no data dictionary and opens the tables to answer, as MySQL 5.7 did
     /// (https://dev.mysql.com/doc/refman/5.7/en/information-schema-optimization.html);
-    /// 5,000 tables took about 0.1 s for each statement on MariaDB 11.8 and 13.1,
-    /// and about 15 ms on MySQL 26.10, which reads its data dictionary.
+    /// 5,000 tables took about 0.1 s on MariaDB 11.8 and 13.1, and about 15 ms
+    /// on MySQL 26.10, which reads its data dictionary.
+    ///
+    /// The actions are asked for by the tables the keys belong to and not by
+    /// their parents: MariaDB opens only those tables then, and it leaves the
+    /// parent's name out of `REFERENTIAL_CONSTRAINTS` for an account that has
+    /// no privilege on the parent.
     ///
     /// The server shows a key to an account that has a privilege on the
     /// table the key belongs to
@@ -325,35 +330,22 @@ public struct MySQLIntrospector: Introspector {
     /// on single columns MySQL lists only those columns of a key, and MariaDB
     /// lists no key.
     public func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
-        let columnCondition: String, actionCondition: String
-        var asked: [TableRef]?
+        let columnCondition: String
+        var tables: [TableRef] = []
         switch reach {
         case .touching(let refs):
-            let tables = try await resolved(refs)
+            tables = try await resolved(refs)
             guard !tables.isEmpty else { return [] }
-            asked = tables
-            // A key may hold its parent's name in lower case where the table
-            // is listed with capitals, see `mayMisspellParents`.
-            let parents = Array(Set(tables + tables.map {
-                TableRef(database: $0.database?.lowercased(), name: $0.name.lowercased())
-            })).sorted { ($0.database ?? "", $0.name) < ($1.database ?? "", $1.name) }
             columnCondition = """
-                (\(condition(tables, "TABLE_SCHEMA", "TABLE_NAME")) \
-                OR \(condition(parents, "REFERENCED_TABLE_SCHEMA", "REFERENCED_TABLE_NAME")))
-                """
-            actionCondition = """
-                (\(condition(tables, "CONSTRAINT_SCHEMA", "TABLE_NAME")) \
-                OR \(condition(parents, "UNIQUE_CONSTRAINT_SCHEMA", "REFERENCED_TABLE_NAME")))
+                (\(Self.condition(tables, "TABLE_SCHEMA", "TABLE_NAME")) \
+                OR \(Self.condition(tables, "REFERENCED_TABLE_SCHEMA", "REFERENCED_TABLE_NAME", alsoInLowerCase: true)))
                 """
         case .from(let refs):
-            let tables = try await resolved(refs)
+            tables = try await resolved(refs)
             guard !tables.isEmpty else { return [] }
-            asked = tables
-            columnCondition = condition(tables, "TABLE_SCHEMA", "TABLE_NAME")
-            actionCondition = condition(tables, "CONSTRAINT_SCHEMA", "TABLE_NAME")
+            columnCondition = Self.condition(tables, "TABLE_SCHEMA", "TABLE_NAME")
         case .inScope(let scope):
             columnCondition = try await scopeFilter(scope, schemaColumn: "TABLE_SCHEMA")
-            actionCondition = try await scopeFilter(scope, schemaColumn: "CONSTRAINT_SCHEMA")
         }
         var keys = MySQLForeignKeys(
             columns: try await connection.queryAll(
@@ -366,7 +358,17 @@ public struct MySQLIntrospector: Introspector {
                 """
             )
         )
-        if let asked { keys.keep(touching: asked) }
+        let actionCondition: String
+        switch reach {
+        case .touching:
+            keys.keep(touching: tables)
+            actionCondition = Self.condition(keys.sources, "CONSTRAINT_SCHEMA", "TABLE_NAME")
+        case .from:
+            keys.keep(from: tables)
+            actionCondition = Self.condition(keys.sources, "CONSTRAINT_SCHEMA", "TABLE_NAME")
+        case .inScope(let scope):
+            actionCondition = try await scopeFilter(scope, schemaColumn: "CONSTRAINT_SCHEMA")
+        }
         guard !keys.isEmpty else { return [] }
         keys.addActions(try await connection.queryAll(
             """
@@ -376,10 +378,13 @@ public struct MySQLIntrospector: Introspector {
             """
         ))
         if keys.mayMisspellParents {
+            // Asked for a name, MariaDB answers with the spelling it was asked
+            // with. LOWER keeps it from looking the database up by name.
+            let schemas = Set(keys.parents.map { ($0.database ?? "").lowercased() }).sorted()
             keys.respellParents(as: try await connection.queryAll(
                 """
                 SELECT TABLE_SCHEMA, TABLE_NAME FROM information_schema.TABLES
-                WHERE \(condition(keys.parents, "TABLE_SCHEMA", "TABLE_NAME"))
+                WHERE LOWER(TABLE_SCHEMA) IN (\(schemas.map { MySQLStringLiteral.render($0) }.joined(separator: ", ")))
                 """
             ))
         }
@@ -409,16 +414,29 @@ public struct MySQLIntrospector: Introspector {
         return refs.compactMap { ref in (ref.database ?? current).map { TableRef(database: $0, name: ref.name) } }
     }
 
-    /// The tables of one database are compared as `schema = 'a' AND name IN
-    /// (...)`: MariaDB opens a single directory, and for one table a single
-    /// file, only when it finds the names compared with a constant
-    /// (https://dev.mysql.com/doc/refman/5.7/en/information-schema-optimization.html).
-    private func condition(_ tables: [TableRef], _ schemaColumn: String, _ nameColumn: String) -> String {
-        let names = Dictionary(grouping: tables, by: { $0.database ?? "" })
+    /// The rows of `tables`, and on MariaDB also those of a table whose name
+    /// differs from one of theirs only in case or accents: it compares names
+    /// that way even where `p` and `P` are two tables. The reader of the rows
+    /// keeps the names it asked for.
+    ///
+    /// One table is compared with `=`, which MariaDB answers at once from that
+    /// table. It also takes `IN ('p', 'P')` for one name and answers for `p`
+    /// alone. The empty name, which no table has, makes it look through the
+    /// database and answer for both (observed with MariaDB 11.8.10 and 13.1.2).
+    ///
+    /// `alsoInLowerCase` finds what InnoDB stored in lower case, see
+    /// `MySQLForeignKeys.mayMisspellParents`.
+    static func condition(
+        _ tables: [TableRef], _ schemaColumn: String, _ nameColumn: String, alsoInLowerCase: Bool = false
+    ) -> String {
+        func isOne(of names: [String], _ column: String) -> String {
+            let spellings = Set(alsoInLowerCase ? names + names.map { $0.lowercased() } : names).sorted()
+            let list = spellings.map { MySQLStringLiteral.render($0) }
+            return list.count == 1 ? "\(column) = \(list[0])" : "\(column) IN (\(list.joined(separator: ", ")), '')"
+        }
+        let names = Dictionary(grouping: tables, by: { $0.database ?? "" }).mapValues { $0.map(\.name) }
         let conditions = names.keys.sorted().map { schema in
-            let list = (names[schema] ?? []).map { MySQLStringLiteral.render($0.name) }
-            let name = list.count == 1 ? "= \(list[0])" : "IN (\(list.joined(separator: ", ")))"
-            return "(\(schemaColumn) = \(MySQLStringLiteral.render(schema)) AND \(nameColumn) \(name))"
+            "(\(isOne(of: [schema], schemaColumn)) AND \(isOne(of: names[schema] ?? [], nameColumn)))"
         }
         return conditions.count == 1 ? conditions[0] : "(\(conditions.joined(separator: " OR ")))"
     }
@@ -443,13 +461,13 @@ public struct MySQLIntrospector: Introspector {
 
         let keys = Set(refs.compactMap(resolved))
         guard !keys.isEmpty else { return [] }
-        let pairs = keys.map { "(\(MySQLStringLiteral.render($0.database ?? "")), \(MySQLStringLiteral.render($0.name)))" }.joined(separator: ", ")
+        let condition = Self.condition(Array(keys), "TABLE_SCHEMA", "TABLE_NAME")
 
         let columnRows = try await connection.queryAll(
             """
             SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY
             FROM information_schema.COLUMNS
-            WHERE (TABLE_SCHEMA, TABLE_NAME) IN (\(pairs))
+            WHERE \(condition)
             ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION
             """
         )
@@ -471,7 +489,7 @@ public struct MySQLIntrospector: Introspector {
             """
             SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE, COLUMN_NAME, SUB_PART
             FROM information_schema.STATISTICS
-            WHERE (TABLE_SCHEMA, TABLE_NAME) IN (\(pairs))
+            WHERE \(condition)
             ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX
             """
         )
@@ -483,33 +501,29 @@ public struct MySQLIntrospector: Introspector {
         // column (`SUB_PART`,
         // https://dev.mysql.com/doc/refman/8.4/en/information-schema-statistics-table.html),
         // does not keep two rows from agreeing on whole columns.
-        var indexesByRef: [TableRef: [IndexInfo]] = [:]
-        var uniqueKeysByRef: [TableRef: [UniqueKey]] = [:]
-        var pending: (ref: TableRef, name: String, isUnique: Bool, columns: [String], hasWholeColumns: Bool)?
-        func flushPending() {
-            guard let index = pending else { return }
-            indexesByRef[index.ref, default: []].append(
-                IndexInfo(name: index.name, isUnique: index.isUnique, columns: index.columns)
-            )
-            if index.isUnique, index.hasWholeColumns {
-                uniqueKeysByRef[index.ref, default: []].append(UniqueKey(name: index.name, columns: index.columns))
-            }
-            pending = nil
-        }
+        //
+        // The rows of an index need not follow each other: MariaDB sorts the
+        // tables `p` and `P` as equal.
+        var indexes: [(ref: TableRef, name: String, isUnique: Bool, columns: [String], hasWholeColumns: Bool)] = []
+        var places: [[[UInt8]]: Int] = [:]
         for row in indexRows {
             guard case .text(let schema) = row[0],
                   case .text(let table) = row[1],
                   case .text(let name) = row[2] else { continue }
-            let ref = TableRef(database: schema, name: table)
-            if let index = pending, index.ref != ref || index.name != name { flushPending() }
-            if pending == nil {
+            let id = [schema, table, name].map { Array($0.utf8) }
+            let place = places[id] ?? indexes.count
+            if place == indexes.count {
+                places[id] = place
                 let nonUnique: Bool = if case .int(let n) = row[3] { n != 0 } else { true }
-                pending = (ref: ref, name: name, isUnique: !nonUnique, columns: [], hasWholeColumns: true)
+                indexes.append((
+                    ref: TableRef(database: schema, name: table), name: name,
+                    isUnique: !nonUnique, columns: [], hasWholeColumns: true
+                ))
             }
-            if row[4].isNull || !row[5].isNull { pending?.hasWholeColumns = false }
-            if case .text(let column) = row[4] { pending?.columns.append(column) }
+            if row[4].isNull || !row[5].isNull { indexes[place].hasWholeColumns = false }
+            if case .text(let column) = row[4] { indexes[place].columns.append(column) }
         }
-        flushPending()
+        let indexesByRef = Dictionary(grouping: indexes, by: { $0.ref })
 
         var seen = Set<TableRef>()
         return refs.compactMap { ref in
@@ -517,9 +531,13 @@ public struct MySQLIntrospector: Introspector {
             guard let key = resolved(ref), let columns = columnsByRef[key], seen.insert(key).inserted else {
                 return nil
             }
+            let own = indexesByRef[key] ?? []
             return TableDetail(
-                ref: ref, columns: columns, indexes: indexesByRef[key] ?? [], foreignKeys: [],
-                uniqueKeys: uniqueKeysByRef[key] ?? []
+                ref: ref, columns: columns,
+                indexes: own.map { IndexInfo(name: $0.name, isUnique: $0.isUnique, columns: $0.columns) },
+                foreignKeys: [],
+                uniqueKeys: own.filter { $0.isUnique && $0.hasWholeColumns }
+                    .map { UniqueKey(name: $0.name, columns: $0.columns) }
             )
         }
     }
