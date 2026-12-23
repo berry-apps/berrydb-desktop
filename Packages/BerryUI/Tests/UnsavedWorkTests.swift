@@ -174,6 +174,42 @@ struct UnsavedTabsTests {
         #expect(workspace.tabs.filter(workspace.hasUnsavedChanges).count == 3)
     }
 
+    /// An artifact keeps the text when the tab is closed.
+    @Test func aRestoredArtifactIsNotUnsaved() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            _ = try fixture.newEditor(typing: "SELECT 1;")
+            _ = try #require(fixture.workspace.saveArtifact(title: "one"))
+            try await fixture.connect(shop)
+            #expect(!fixture.workspace.hasUnsavedChanges(try #require(fixture.workspace.tabs.first)))
+        }
+    }
+
+    /// Edit Table reads the table anew each time, so a designer that is open
+    /// without edits must not keep the table as it was.
+    @Test func anUneditedDesignerTakesTheTableAsItIsNow() throws {
+        let store = TemporaryStoreFile()
+        defer { store.remove() }
+        let workspace = try WorkspaceViewModel(storePath: store.path)
+        func columns() throws -> [String] {
+            guard case .alterTable(let draft) = workspace.activeTab else {
+                throw DriverError.unsupported("no designer opened")
+            }
+            return draft.design.columns.map(\.name)
+        }
+        workspace.openAlterTable(TableDesign(name: "users", columns: [ColumnDesign(name: "email")]))
+        let changed = TableDesign(name: "users", columns: [ColumnDesign(name: "email"), ColumnDesign(name: "age")])
+        workspace.openAlterTable(changed)
+        #expect(try columns() == ["email", "age"])
+
+        guard case .alterTable(let draft) = workspace.activeTab else { return }
+        draft.design.columns[0].name = "mail"
+        workspace.openAlterTable(changed)
+        #expect(try columns() == ["mail", "age"])
+        #expect(workspace.tabs.count == 1)
+    }
+
     /// A run from the form writes the query anew, which nobody typed.
     @Test func aRunFromTheFormIsNoEdit() {
         let state = QdrantQueryTabState(title: "users", rawJSON: #"{"collection":"users"}"#)
@@ -327,7 +363,7 @@ struct UnsavedWorkQuestionTests {
             #expect(asked.works.isEmpty)
             // Closing the tab, or deleting the connection, deletes it.
             fixture.workspace.confirmingUnsavedWork(before: .closingTabs) { ran += 1 }
-            fixture.workspace.confirmingUnsavedWork(before: .deletingConnection) { ran += 1 }
+            fixture.workspace.confirmingUnsavedWork(before: .deletingConnection("shop")) { ran += 1 }
             #expect(ran == 4)
             #expect(asked.works.count == 2)
         }
@@ -380,6 +416,142 @@ struct UnsavedWorkQuestionTests {
             #expect(await fixture.workspace.transaction.begin(session: session))
             #expect(fixture.workspace.unsavedWork(before: .disconnecting).items == [.openTransaction])
             #expect(fixture.workspace.unsavedWork(before: .closingTabs).items.isEmpty)
+        }
+    }
+
+    /// A tab in a window of its own stays when the workspace's window goes,
+    /// and so does what it holds.
+    @Test func aTabInItsOwnWindowOutlivesTheWorkspaceWindow() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            _ = try await makeUnsavedWork(in: fixture)
+            let session = try #require(workspace.session)
+            #expect(await workspace.transaction.begin(session: session))
+            let designer = try #require(workspace.activeTabID)
+            workspace.detachTab(designer)
+            #expect(workspace.unsavedWork(before: .closingWindow).items == Array(Self.expected.dropLast()))
+
+            workspace.closeWorkspace()
+            await workspace.closingGraphWork?.value
+            #expect(WorkspaceViewModel.openWorkspaces.contains(workspace))
+            #expect(workspace.unsavedWork(before: .quitting).items == [.tableDesign(of: "users"), .openTransaction])
+            workspace.closeDetachedTab(designer)
+            #expect(!WorkspaceViewModel.openWorkspaces.contains(workspace))
+        }
+    }
+
+    /// The question says so, and the locks would otherwise stay until the
+    /// app quits.
+    @Test func closingTheWindowRollsTheTransactionBack() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            let session = try #require(fixture.workspace.session)
+            #expect(await fixture.workspace.transaction.begin(session: session))
+            for try await _ in session.connection.execute("INSERT INTO t (name) VALUES ('a')") {}
+            fixture.workspace.closeWorkspace()
+            await fixture.workspace.closingGraphWork?.value
+
+            let other = try await SQLiteDriver().connect(.sqlite(path: try #require(shop.filePath)))
+            for try await _ in other.execute("INSERT INTO t (name) VALUES ('b')") {}
+            await other.close()
+        }
+    }
+
+    /// Its settings and passwords cannot be brought back, so the question
+    /// comes for a connection that is not open too, and names its texts.
+    @Test func deletingAConnectionAlwaysAsks() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop")
+            let blog = try await fixture.profile("blog")
+            try await fixture.connect(shop)
+            _ = try fixture.newEditor(typing: "SELECT 1;")
+            try await fixture.connect(blog)
+            let asked = listening(to: fixture.workspace)
+            fixture.workspace.confirmingDeletion(of: shop)
+            fixture.workspace.confirmingDeletion(of: blog)
+            #expect(asked.works.map(\.items) == [[.text(of: L("Untitled"))], []])
+            #expect(fixture.workspace.profiles.count == 2)
+            #expect(fixture.workspace.session != nil)
+
+            asked.answer = .discard
+            fixture.workspace.confirmingDeletion(of: shop)
+            fixture.workspace.confirmingDeletion(of: blog)
+            #expect(fixture.workspace.profiles.isEmpty)
+            #expect(fixture.workspace.session == nil)
+        }
+    }
+
+    /// Text in a cell that was not left yet is staged nowhere.
+    @Test func quittingNamesTheTextOfACell() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let table = NSTableView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        let cell = EditableCellField(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
+        cell.isEditable = true
+        cell.stringValue = "a"
+        cell.shownText = "a"
+        table.addSubview(cell)
+        window.contentView = table
+        defer { window.contentView = nil }
+        #expect(window.makeFirstResponder(cell))
+        let asked = Asked()
+        #expect(WorkspaceViewModel.mayQuit([], windows: [window], ask: asked.ask))
+        let editor = try #require(cell.currentEditor() as? NSTextView)
+        editor.insertText("b", replacementRange: editor.selectedRange())
+        #expect(!WorkspaceViewModel.mayQuit([], windows: [window], ask: asked.ask))
+        #expect(asked.works.map(\.items) == [[.cellText]])
+        #expect(cell.currentEditor() === editor, "Cancel leaves the cell in editing")
+    }
+
+    /// Refuses the text of the cell it belongs to on the turn after the
+    /// editing ends, as the grid does with a text its column does not take.
+    private final class RefusingGrid: NSObject, NSTextFieldDelegate {
+        let state: TableTabState
+        init(_ state: TableTabState) { self.state = state }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            DispatchQueue.main.async { self.state.staging.editError = "refused" }
+        }
+    }
+
+    /// Such a text is staged nowhere, so the step stops once and the grid
+    /// says why. The next attempt goes on.
+    @Test func aRefusedCellTextStopsTheStepOnce() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            workspace.select(try #require(workspace.objects.first { $0.name == "t" }))
+            guard case .table(let state) = workspace.activeTab else {
+                throw DriverError.unsupported("no table tab opened")
+            }
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            let cell = EditableCellField(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
+            let grid = RefusingGrid(state)
+            cell.isEditable = true
+            cell.delegate = grid
+            window.contentView?.addSubview(cell)
+            #expect(window.makeFirstResponder(cell))
+            let editor = try #require(cell.currentEditor() as? NSTextView)
+            editor.insertText("1e999", replacementRange: editor.selectedRange())
+
+            var ran = 0
+            workspace.confirmingUnsavedWork(before: .disconnecting, window: window) { ran += 1 }
+            // After everything the call left for later turns.
+            await withCheckedContinuation { done in
+                DispatchQueue.main.async { DispatchQueue.main.async { done.resume() } }
+            }
+            #expect(ran == 0)
+            #expect(state.editError == "refused")
+            workspace.confirmingUnsavedWork(before: .disconnecting, window: window) { ran += 1 }
+            #expect(ran == 1)
+            withExtendedLifetime(grid) {}
         }
     }
 
@@ -450,7 +622,8 @@ struct UnsavedWorkQuestionTests {
         )
         let save = bundle.localizedString(forKey: "Save", value: nil, table: nil)
         #expect(saving.buttons.map(\.title) == [save, discard, cancel])
-        #expect(saving.buttons.map(\.keyEquivalent) == ["\r", "", "\u{1b}"])
+        #expect(saving.buttons.map(\.keyEquivalent) == ["\r", "d", "\u{1b}"])
+        #expect(saving.buttons[1].keyEquivalentModifierMask == .command)
     }
 
     @Test func aLongListIsCut() {
@@ -472,7 +645,7 @@ struct UnsavedWorkQuestionTests {
             return try #require(Bundle(path: path))
         }
         let steps: [UnsavedWork.Step] = [
-            .closingTabs, .closingWindow, .disconnecting, .connecting, .reconnecting, .deletingConnection, .quitting,
+            .closingTabs, .closingWindow, .disconnecting, .connecting, .reconnecting, .deletingConnection("x"), .quitting,
         ]
         for step in steps {
             let titles = bundles.map { UnsavedWorkAlert.make(for: UnsavedWork(step: step, items: [.newTable]), bundle: $0).messageText }
@@ -480,13 +653,16 @@ struct UnsavedWorkQuestionTests {
         }
         let items: [UnsavedWork.Item] = [
             .rowChanges(count: 3, in: "x"), .text(of: "x"), .tableDesign(of: "x"), .newTable, .document(in: "x"),
-            .openTransaction,
+            .cellText, .openTransaction,
         ]
         let texts = bundles.map { bundle in
-            UnsavedWorkAlert.make(for: UnsavedWork(step: .quitting, items: items), bundle: bundle)
-                .informativeText.components(separatedBy: "\n")
+            // One at a time: a longer list is cut.
+            items.flatMap {
+                UnsavedWorkAlert.make(for: UnsavedWork(step: .quitting, items: [$0]), bundle: bundle)
+                    .informativeText.components(separatedBy: "\n")
+            }
         }
-        #expect(texts[0].count == items.count + 1)
+        #expect(texts[0].count == items.count * 2)
         for (english, vietnamese) in zip(texts[0], texts[1]) { #expect(english != vietnamese) }
     }
 }

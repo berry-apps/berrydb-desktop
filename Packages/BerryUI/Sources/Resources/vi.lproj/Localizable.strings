@@ -1204,7 +1204,8 @@
 "Disconnect without saving?" = "Ngắt kết nối mà không lưu?";
 "Connect without saving?" = "Kết nối mà không lưu?";
 "Reconnect without saving?" = "Kết nối lại mà không lưu?";
-"Delete the connection without saving?" = "Xóa kết nối mà không lưu?";
+"Delete the connection “%@”?" = "Xóa kết nối “%@”?";
+"Its settings, saved passwords and saved queries go with it. The database itself is not changed." = "Cài đặt, mật khẩu đã lưu và truy vấn đã lưu của kết nối sẽ mất theo. Database không bị thay đổi.";
 "Quit BerryDB without saving?" = "Thoát BerryDB mà không lưu?";
 "Discard Changes" = "Bỏ thay đổi";
 "This would be lost:" = "Những phần sau sẽ mất:";
@@ -1214,6 +1215,7 @@
 "Edited structure of “%@”" = "Cấu trúc đang sửa của “%@”";
 "New table, not created yet" = "Bảng mới, chưa được tạo";
 "Edited document in “%@”" = "Tài liệu đang sửa trong “%@”";
+"Text being typed in a cell" = "Nội dung đang gõ trong một ô";
 "Open transaction, to be rolled back" = "Giao dịch đang mở, sẽ bị hoàn tác";
 "An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it." = "Một lần lưu trước đã lưu tài liệu này, nên không chèn thêm gì. Đóng cửa sổ này và tải lại collection để xem.";
 "Type “%@” to confirm." = "Gõ “%@” để xác nhận.";

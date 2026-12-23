@@ -8,7 +8,7 @@ import Observation
 @Observable
 public final class TableDesignDraft {
     /// The table as it is, or for a new table what the designer started with.
-    let original: TableDesign
+    private(set) var original: TableDesign
     let createsTable: Bool
     var design: TableDesign
     /// Columns whose deletion was ticked, by the name they have in the table.
@@ -18,6 +18,13 @@ public final class TableDesignDraft {
         self.original = original
         self.createsTable = createsTable
         design = original
+    }
+
+    /// Starts over from `design`, the table as it is now.
+    func restart(from design: TableDesign) {
+        original = design
+        self.design = design
+        acknowledgedDrops = []
     }
 
     /// Whether something was entered. A row that was added and left empty is

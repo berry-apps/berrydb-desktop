@@ -228,7 +228,11 @@ public struct ShortcutSettingsView: View {
     /// `store.sqlite` is created the next time the app launches
     /// (`BerryStore.open()`). Does not touch `known_hosts`, `license.blob`,
     /// `backups/`, or Keychain secrets — those are separate concerns.
+    ///
+    /// Asked about unsaved work first: after a Cancel the app would go on
+    /// with a store that no longer has a file.
     private func resetLocalData() {
+        guard WorkspaceViewModel.mayQuit() else { return }
         do {
             let storeURL = try BerryStore.defaultStoreURL()
             let fm = FileManager.default
@@ -238,6 +242,7 @@ public struct ShortcutSettingsView: View {
                     try fm.removeItem(atPath: path)
                 }
             }
+            WorkspaceViewModel.quitIsApproved = true
             NSApplication.shared.terminate(nil)
         } catch {
             resetDataError = error.localizedDescription

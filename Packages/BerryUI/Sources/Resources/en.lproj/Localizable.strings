@@ -1204,7 +1204,8 @@
 "Disconnect without saving?" = "Disconnect without saving?";
 "Connect without saving?" = "Connect without saving?";
 "Reconnect without saving?" = "Reconnect without saving?";
-"Delete the connection without saving?" = "Delete the connection without saving?";
+"Delete the connection “%@”?" = "Delete the connection “%@”?";
+"Its settings, saved passwords and saved queries go with it. The database itself is not changed." = "Its settings, saved passwords and saved queries go with it. The database itself is not changed.";
 "Quit BerryDB without saving?" = "Quit BerryDB without saving?";
 "Discard Changes" = "Discard Changes";
 "This would be lost:" = "This would be lost:";
@@ -1214,6 +1215,7 @@
 "Edited structure of “%@”" = "Edited structure of “%@”";
 "New table, not created yet" = "New table, not created yet";
 "Edited document in “%@”" = "Edited document in “%@”";
+"Text being typed in a cell" = "Text being typed in a cell";
 "Open transaction, to be rolled back" = "Open transaction, to be rolled back";
 "An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it." = "An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it.";
 "Type “%@” to confirm." = "Type “%@” to confirm.";
