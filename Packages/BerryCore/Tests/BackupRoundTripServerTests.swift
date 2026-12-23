@@ -197,6 +197,38 @@ struct BackupRoundTripServerTests {
             #expect(try await trip.source("SELECT COUNT(*) FROM a_orders") == [[.int(2)]])
         }
     }
+
+    /// Read as version 1.2.2 wrote it, which marks no end of a body.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aMySQLBackupOfAnEarlierVersionComesBack(server: TestServer) async throws {
+        try await BackupRoundTrip.run(.mysql, server, setup: Array(MySQLBackupFixture.routines.dropLast(2)), copy: { source, target in
+            var modules: [(kind: String, name: String, text: String)] = []
+            for (kind, name) in [("FUNCTION", "plain_one"), ("PROCEDURE", "clear_log"), ("TRIGGER", "log_ai")] {
+                let text = try await BackupRoundTrip.rows("SHOW CREATE \(kind) \(name)", on: source)[0][2].displayString
+                modules.append((kind, name, try #require(text)))
+            }
+            return try await BackupRoundTrip.copyAsVersion1(tables: ["items", "log"], modules: modules, from: source, into: target)
+        }) { trip in
+            try await trip.expectSameRows(["SELECT * FROM items ORDER BY id", "SELECT m FROM log ORDER BY m"])
+            try await trip.expectSameCatalog(MySQLBackupFixture.routineCatalog)
+        }
+    }
+
+    /// Bodies hold statements that delete the rows just restored, each valid
+    /// on its own, so a reader that ends a statement at the `;` before one
+    /// runs it.
+    @Test(arguments: TestServer.mysqlFamily)
+    func mysqlTriggerAndProcedureSurvive(server: TestServer) async throws {
+        try await BackupRoundTrip.run(.mysql, server, setup: MySQLBackupFixture.routines) { trip in
+            try await trip.expectSameRows(["SELECT * FROM items ORDER BY id", "SELECT m FROM log ORDER BY m"])
+            try await trip.expectSameCatalog(MySQLBackupFixture.routineCatalog)
+            // What came back works.
+            try await trip.target("CALL clear_log(1)")
+            #expect(try await trip.target("SELECT m FROM log") == [])
+            try await trip.target("INSERT INTO log VALUES ('fires')")
+            #expect(try await trip.target("SELECT COUNT(*) FROM items") == [[.int(0)]])
+        }
+    }
 }
 
 /// The same on SQL Server. A suite of its own, because
@@ -249,6 +281,65 @@ struct SQLServerBackupRoundTripTests {
             let long = SchemaObject(kind: .procedure, name: "long_text", database: "sales")
             let shown = try await SchemaCatalog(session: trip.sourceSession).ddl(of: long)
             #expect(shown.contains(SQLServerBackupFixture.longProcedure))
+        }
+    }
+
+    /// Read as version 1.2.2 wrote it, which marks no end of a body.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aBackupOfAnEarlierVersionComesBack(server: TestServer) async throws {
+        let setup = SQLServerBackupFixture.routines.filter { !$0.hasPrefix("SET QUOTED") && !$0.hasPrefix("CREATE PROCEDURE quoted") }
+        try await BackupRoundTrip.run(.sqlserver, server, setup: setup, copy: { source, target in
+            var modules: [(kind: String, name: String, text: String)] = []
+            for (kind, name) in [
+                ("VIEW", "names"), ("FUNCTION", "doubled"), ("PROCEDURE", "clear_log"), ("PROCEDURE", "both"), ("TRIGGER", "log_ai"),
+            ] {
+                let text = try await BackupRoundTrip.rows("SELECT OBJECT_DEFINITION(OBJECT_ID('\(name)'))", on: source)[0][0].displayString
+                modules.append((kind, name, try #require(text)))
+            }
+            return try await BackupRoundTrip.copyAsVersion1(tables: ["items", "log", "kept"], modules: modules, from: source, into: target)
+        }) { trip in
+            try await trip.expectSameRows(["SELECT * FROM items ORDER BY id", "SELECT m FROM log ORDER BY m", "SELECT * FROM kept"])
+            for name in ["names", "doubled", "clear_log", "both", "log_ai"] {
+                let query = "SELECT OBJECT_DEFINITION(OBJECT_ID('\(name)'))"
+                let was = try await trip.source(query)[0][0].displayString, now = try await trip.target(query)[0][0].displayString
+                // That version put a `;` after a definition that had none.
+                #expect(now == was || now == was.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) + ";" })
+            }
+        }
+    }
+
+    /// Statements that share a batch are sent together, and the server goes
+    /// on after one that failed.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aFailureWithinABatchIsReportedAndUndone(server: TestServer) async throws {
+        try await BackupRoundTrip.run(.sqlserver, server, setup: SQLServerBackupFixture.routines) { trip in
+            let script = """
+                INSERT INTO items VALUES (20, NULL);
+                GO
+                DECLARE @id int = 10;
+                INSERT INTO items VALUES (@id, NULL); INSERT INTO items VALUES (@id, NULL); INSERT INTO items VALUES (11, NULL);
+                GO
+                INSERT INTO items VALUES (30, NULL);
+                """
+            let report = try await trip.runOnTarget(script)
+            #expect(report.stoppedBy?.line == 3)
+            #expect(report.succeeded == 1 && report.kept == 0)
+            #expect(try await trip.target("SELECT COUNT(*) FROM items WHERE id >= 10") == [[.int(0)]])
+        }
+    }
+
+    /// As `mysqlTriggerAndProcedureSurvive`, with bodies that hold what
+    /// could be taken for the end of a batch or of a string.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func triggerAndProcedureSurvive(server: TestServer) async throws {
+        try await BackupRoundTrip.run(.sqlserver, server, setup: SQLServerBackupFixture.routines) { trip in
+            try await trip.expectSameRows(["SELECT * FROM items ORDER BY id", "SELECT m FROM log ORDER BY m", "SELECT * FROM kept"])
+            try await trip.expectSameCatalog(SQLServerBackupFixture.catalog.filter { ["objects", "modules", "triggers"].contains($0.part) })
+            // What came back works.
+            try await trip.target("EXEC clear_log 1")
+            #expect(try await trip.target("SELECT m FROM log") == [])
+            try await trip.target("INSERT INTO log VALUES ('fires')")
+            #expect(try await trip.target("SELECT COUNT(*) FROM items") == [[.int(0)]])
         }
     }
 
@@ -398,7 +489,45 @@ struct BackupRoundTrip: Sendable {
         let dump = FileManager.default.temporaryDirectory.appendingPathComponent("berry-backup-\(UUID().uuidString).sql")
         defer { try? FileManager.default.removeItem(at: dump) }
         try text.write(to: dump, atomically: true, encoding: .utf8)
-        return try await BackupService.restoreSQL(session: targetSession, from: dump, stopOnError: true).failures.count
+        return try await SQLScriptRunner.run(dump, on: targetSession, options: .restore(on: targetSession)).failures.count
+    }
+
+    func runOnTarget(_ script: String) async throws -> SQLScriptRunner.Report {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-script-\(UUID().uuidString).sql")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try script.write(to: file, atomically: true, encoding: .utf8)
+        return try await SQLScriptRunner.run(file, on: targetSession, options: .restore(on: targetSession))
+    }
+
+    /// Writes a file in the layout of version 1.2.2 and restores it.
+    static func copyAsVersion1(
+        tables: [String], modules: [(kind: String, name: String, text: String)], from source: Session, into target: Session
+    ) async throws -> String {
+        let dump = FileManager.default.temporaryDirectory.appendingPathComponent("berry-backup-\(UUID().uuidString).sql")
+        defer { try? FileManager.default.removeItem(at: dump) }
+        try "-- BerryDB backup — \(source.displayName)\n".write(to: dump, atomically: true, encoding: .utf8)
+        let handle = try FileHandle(forWritingTo: dump)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        func write(_ text: String) throws { try handle.write(contentsOf: Data(text.utf8)) }
+        func terminated(_ definition: String) -> String {
+            let trimmed = definition.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.hasSuffix(";") ? trimmed + "\n" : trimmed + ";\n"
+        }
+        let schema = source.config.driver == .sqlserver ? "dbo" : nil
+        for table in tables {
+            let object = SchemaObject(kind: .table, name: table, database: schema)
+            try write("\n-- TABLE: \(table)\n" + terminated(try await SchemaCatalog(session: source).ddl(of: object)) + "\n-- Data: \(table)\n")
+            try await ExportEngine.export(
+                stream: QueryService.execute("SELECT * FROM \(table)", on: source, autoLimit: nil, recordHistory: false), to: handle,
+                format: .sqlInsert(table: TableRef(database: schema, name: table), dialect: source.dialect, batchSize: 100)
+            )
+            try write("\n")
+        }
+        for module in modules { try write("\n-- \(module.kind): \(module.name)\n" + terminated(module.text)) }
+        let report = try await SQLScriptRunner.run(dump, on: target, options: .restore(on: target))
+        #expect(report.isComplete, "\(report)")
+        return try String(contentsOf: dump, encoding: .utf8)
     }
 
     private func described(_ row: [BerryValue]) -> String {
@@ -430,10 +559,10 @@ struct BackupRoundTrip: Sendable {
         let dump = FileManager.default.temporaryDirectory.appendingPathComponent("berry-backup-\(UUID().uuidString).sql")
         defer { try? FileManager.default.removeItem(at: dump) }
         try await BackupService.backupSQL(session: source, objects: objects, to: dump)
-        let result = try await BackupService.restoreSQL(session: target, from: dump)
-        for failed in result.failures {
-            Issue.record("Not restored: \(failed.statement.prefix(300)) -- \(failed.message)")
-        }
+        let result = try await SQLScriptRunner.run(dump, on: target, options: .restore(on: target))
+        for failed in result.failures { Issue.record("Not restored, line \(failed.line): \(failed.error.localizedDescription)") }
+        #expect(result.isComplete, "\(result)")
+        #expect(result.kept == result.succeeded)
         return try String(contentsOf: dump, encoding: .utf8)
     }
 
@@ -714,6 +843,44 @@ private enum MySQLBackupFixture {
         "CREATE VIEW a_report AS SELECT id, z_twice(qty) AS twice FROM z_orders",
     ]
 
+    static let routines = [
+        "CREATE TABLE items (id INT PRIMARY KEY, name VARCHAR(20))",
+        "CREATE TABLE log (m VARCHAR(100))",
+        "INSERT INTO items VALUES (1, 'a;b'), (2, 'it''s \\\\'), (3, NULL)",
+        "INSERT INTO log VALUES ('one'), ('two')",
+        """
+        CREATE TRIGGER log_ai AFTER INSERT ON log FOR EACH ROW BEGIN
+            SET @berry_last = NEW.m; -- the last one; seen
+            DELETE FROM items WHERE id > 0;
+        END
+        """,
+        """
+        CREATE PROCEDURE clear_log (IN low INT) BEGIN
+            DECLARE found INT DEFAULT 0;
+            /* The first;; statement */
+            SELECT COUNT(*) INTO found FROM log WHERE m <> ';;';
+            IF found >= low THEN
+                DELETE FROM log WHERE m <> '';
+            END IF;
+            DELETE FROM items WHERE id = -1;
+        END
+        """,
+        "CREATE FUNCTION plain_one () RETURNS INT DETERMINISTIC RETURN CASE WHEN 1 THEN 1 ELSE 2 END",
+        "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'",
+        "CREATE TRIGGER items_bi BEFORE INSERT ON items FOR EACH ROW BEGIN SET NEW.name = CONCAT(NEW.name, 'C:\\'); DELETE FROM log WHERE m <> ''; END",
+    ]
+
+    static let routineCatalog: [(part: String, sql: String)] = [
+        ("triggers", """
+            SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, EVENT_MANIPULATION, ACTION_TIMING, ACTION_STATEMENT, SQL_MODE
+            FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = '%DB%'
+            """),
+        ("routines", """
+            SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION, SQL_MODE
+            FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '%DB%'
+            """),
+    ]
+
     static let catalog: [(part: String, sql: String)] = [
         ("tables", "SELECT TABLE_NAME, TABLE_TYPE, ENGINE, TABLE_COLLATION, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = '%DB%'"),
         ("columns", """
@@ -746,8 +913,6 @@ private enum SQLServerBackupFixture {
     static let options =
         "SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON"
 
-    /// No trigger and no routine with a `;` in its body: the reader of a
-    /// backup still ends a statement at one.
     static let tables = [
         options,
         """
@@ -807,6 +972,46 @@ private enum SQLServerBackupFixture {
         "DELETE FROM a_orders WHERE id = 120",
         "INSERT INTO emptied (v) VALUES (1), (2)",
         "DELETE FROM emptied",
+    ]
+
+    static let routines = [
+        options,
+        "CREATE TABLE items (id int NOT NULL PRIMARY KEY, name nvarchar(20) NULL)",
+        "CREATE TABLE log (m nvarchar(100) NOT NULL)",
+        "CREATE TABLE kept (path nvarchar(100) NOT NULL)",
+        "INSERT INTO items VALUES (1, N'a;b'), (2, N'it''s \\'), (3, NULL)",
+        "INSERT INTO log VALUES (N'one'), (N'two')",
+        "INSERT INTO kept VALUES (N'C:\\')",
+        """
+        CREATE TRIGGER log_ai ON log AFTER INSERT AS
+        BEGIN
+            SET NOCOUNT ON;
+            DELETE FROM items WHERE id > 0;
+            UPDATE kept SET path = N'gone';
+        END;
+        """,
+        """
+        -- Clears the log; keeps the items
+        CREATE PROCEDURE clear_log @low int AS
+        DECLARE @found int = (SELECT COUNT(*) FROM log WHERE m <> N'C:\\');
+        /* a comment /* in a comment; */
+        GO
+        */
+        DECLARE @text nvarchar(100) = N'
+        GO
+        ', @also int = 1;
+        SELECT 1 AS [a;]]b], CASE WHEN @low > 0 THEN 1 ELSE 0 END AS n INTO #seen;
+        IF @found >= @low
+        BEGIN
+            DELETE FROM log WHERE m <> N'';
+        END;
+        DELETE FROM items WHERE id = -1;
+        """,
+        "CREATE PROCEDURE both AS BEGIN TRAN; DELETE FROM items WHERE id = -1; COMMIT;",
+        "CREATE FUNCTION doubled (@n int) RETURNS int AS BEGIN DECLARE @m int; SET @m = @n * 2; RETURN @m; END",
+        "CREATE VIEW names AS SELECT name FROM items;",
+        "SET QUOTED_IDENTIFIER OFF",
+        "CREATE PROCEDURE quoted AS SELECT \"it's; here\" AS a; DELETE FROM items WHERE id = -1;",
     ]
 
     static let everythingElse = [
