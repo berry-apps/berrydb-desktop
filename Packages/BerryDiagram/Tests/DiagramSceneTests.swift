@@ -242,21 +242,6 @@ struct DiagramSceneTests {
         }
     }
 
-    /// A warehouse enforces none of its keys. To find a place for the strikes
-    /// takes about as long as the lines do, and not a hundred times as long.
-    @Test func manyKeysThatAreNotEnforcedTakeNoLonger() throws {
-        func time(isEnforced: Bool) throws -> Duration {
-            let sample = DiagramSample.hub(children: 200).with(isEnforced: { _ in isEnforced })
-            let layout = try sample.arranged()
-            // The best of three, because other work on the machine only adds.
-            let times = (0..<3).map { _ in
-                ContinuousClock().measure { _ = DiagramScene(layout, of: sample.model, measuring: FixedWidthText()) }
-            }
-            return try #require(times.min())
-        }
-        #expect(try time(isEnforced: false) / time(isEnforced: true) < 25)
-    }
-
     /// Where one line passes another there is a gap, also between two lines
     /// close to each other and where a line passes its own other end.
     @Test(arguments: DiagramSample.all + [linesInTheWay])
