@@ -49,6 +49,37 @@ struct MySQLForeignKeysTests {
         #expect(folded.constraints.count == 2)
     }
 
+    /// `P` refers to `p` and was not asked for.
+    @Test func theKeyOfALookAlikeIsNotOneFromTheTable() {
+        var keys = MySQLForeignKeys(columns: [column("P", "up", "x", to: "p", "id"), column("p", "out", "x", to: "q", "id")])
+        keys.keep(from: [table("p")])
+        #expect(keys.constraints.map(\.name) == ["out"])
+        #expect(keys.sources == [table("p")])
+    }
+
+    /// A list of two names that look alike needs a third, see
+    /// `MySQLIntrospector.condition`.
+    @Test func tablesAreComparedByDatabaseAndName() {
+        #expect(MySQLIntrospector.condition([table("p")], "S", "N") == "(S = 'shop' AND N = 'p')")
+        #expect(MySQLIntrospector.condition([table("p"), table("P")], "S", "N") == "(S = 'shop' AND N IN ('P', 'p', ''))")
+        #expect(MySQLIntrospector.condition([table("p"), TableRef(database: "a", name: "it's")], "S", "N")
+            == "((S = 'a' AND N = 'it''s') OR (S = 'shop' AND N = 'p'))")
+    }
+
+    /// With `lower_case_table_names` 2 the table is listed as `Shop.Customers`
+    /// and a key may hold either name in lower case.
+    @Test func aParentStoredInLowerCaseIsLookedFor() {
+        let listed = TableRef(database: "Shop", name: "Customers")
+        #expect(MySQLIntrospector.condition([listed], "S", "N", alsoInLowerCase: true)
+            == "(S IN ('Shop', 'shop', '') AND N IN ('Customers', 'customers', ''))")
+        #expect(MySQLIntrospector.condition([table("p")], "S", "N", alsoInLowerCase: true) == "(S = 'shop' AND N = 'p')")
+
+        var keys = MySQLForeignKeys(columns: [column("Orders", "k", "x", to: "customers", "id", nameCase: 2)])
+        keys.keep(touching: [listed])
+        keys.respellParents(as: [[.text("Shop"), .text("Orders")], [.text("Shop"), .text("Customers")]])
+        #expect(keys.constraints.map(\.target) == [listed])
+    }
+
     @Test func aParentStoredInLowerCaseGetsTheNameItIsListedWith() {
         let listing: [[BerryValue]] = [[.text("shop"), .text("Customers")]]
         var keys = MySQLForeignKeys(columns: [
@@ -182,6 +213,47 @@ struct MySQLForeignKeyConstraintTests {
         }
     }
 
+    /// `p` and `P`, `cafe` and `café` are pairs of tables that MariaDB takes
+    /// for one when it compares and sorts names. Each keeps its own keys,
+    /// columns and indexes, whichever are asked for together.
+    @Test(arguments: TestServer.mysqlFamily)
+    func tablesWhoseNamesLookAlikeAreNotMixed(server: TestServer) async throws {
+        try await withSchema(server, [
+            "CREATE TABLE x (id INT PRIMARY KEY)",
+            "CREATE TABLE p (a INT, b INT, id INT UNIQUE, PRIMARY KEY (a, b), CONSTRAINT p_x FOREIGN KEY (a) REFERENCES x (id) ON DELETE CASCADE)",
+            "CREATE TABLE P (b INT, c INT, PRIMARY KEY (b, c), CONSTRAINT p_up FOREIGN KEY (b) REFERENCES p (id) ON DELETE CASCADE)",
+            "CREATE TABLE cafe (a INT, b INT, PRIMARY KEY (a, b), CONSTRAINT plain FOREIGN KEY (a) REFERENCES x (id))",
+            "CREATE TABLE `caf\u{E9}` (b INT, c INT, PRIMARY KEY (b, c), CONSTRAINT accent FOREIGN KEY (b) REFERENCES x (id))",
+        ]) { connection in
+            let introspector = connection.introspector
+            func names(_ reach: ForeignKeyReach) async throws -> Set<String?> {
+                Set(try await introspector.foreignKeyConstraints(reach).map(\.name))
+            }
+            func primaryKeys(_ tables: [String]) async throws -> [[String]?] {
+                try await introspector.tableDetails(tables.map { table($0) })
+                    .map { $0.uniqueKeys?.first { $0.name == "PRIMARY" }?.columns }
+            }
+            let small = table("p"), large = table("P"), accent = "caf\u{E9}"
+            #expect(try await names(.from([small])) == ["p_x"])
+            #expect(try await names(.from([large])) == ["p_up"])
+            #expect(try await names(.from([small, large])) == ["p_x", "p_up"])
+            // `P` was not asked for, though its key refers to a table that was.
+            #expect(try await names(.from([small, table("x")])) == ["p_x"])
+            #expect(try await names(.touching([large])) == ["p_up"])
+            #expect(try await names(.from([table("cafe"), table(accent)])) == ["plain", "accent"])
+            let actions = try await introspector.foreignKeyConstraints(.from([small, large])).map(\.onDelete)
+            #expect(actions == [.cascade, .cascade])
+
+            #expect(try await primaryKeys(["p", "P"]) == [["a", "b"], ["b", "c"]])
+            #expect(try await primaryKeys(["p", "x"]) == [["a", "b"], ["id"]])
+            #expect(try await primaryKeys(["cafe", accent]) == [["a", "b"], ["b", "c"]])
+            #expect(try await primaryKeys(["cafe", "x"]) == [["a", "b"], ["id"]])
+            let detail = try #require(try await introspector.tableDetails([small, table("x")]).first)
+            #expect(detail.columns.map(\.name) == ["a", "b", "id"])
+            #expect(detail.indexes.first { $0.name == "PRIMARY" }?.columns == ["a", "b"])
+        }
+    }
+
     /// With the checks off a key may refer to a table that does not exist;
     /// its column is then the one the key was written with.
     @Test(arguments: TestServer.mysqlFamily)
@@ -264,10 +336,40 @@ struct MySQLForeignKeyConstraintTests {
                 #expect(k.pairs == [.init(column: "x", referencedColumn: "id")])
                 #expect(k.onDelete == (isMariaDB(server) ? nil : .cascade))
             }
-            for sql in ["REVOKE SELECT ON \(Self.shop).child FROM \(Self.account)", "GRANT SELECT ON \(Self.shop).parent TO \(Self.account)"] {
-                for try await _ in owner.execute(sql) {}
+            func exec(_ statements: [String]) async throws {
+                for sql in statements { for try await _ in owner.execute(sql) {} }
             }
+            // An account that may write sees the actions, from either end.
+            try await exec(["GRANT INSERT ON \(Self.shop).child TO \(Self.account)"])
+            for asked in [table("child"), table("parent")] {
+                #expect(try await read(asked).map(\.onDelete) == [.cascade])
+            }
+            try await exec([
+                "REVOKE SELECT, INSERT ON \(Self.shop).child FROM \(Self.account)",
+                "GRANT SELECT ON \(Self.shop).parent TO \(Self.account)",
+            ])
             #expect(try await read(table("parent")).isEmpty)
+        }
+    }
+
+    /// Nothing in the catalog tells such a part of a key from a whole one.
+    @Test(arguments: TestServer.mysqlFamily)
+    func anAccountWithOneColumnGetsThatPartOfAKey(server: TestServer) async throws {
+        try await withSchema(server, [
+            "CREATE TABLE parent (a INT, b INT, PRIMARY KEY (a, b))",
+            "CREATE TABLE child (x INT, y INT, CONSTRAINT k FOREIGN KEY (x, y) REFERENCES parent (a, b))",
+            "CREATE USER \(Self.account) IDENTIFIED BY 'berrypass'",
+            "GRANT SELECT (x) ON \(Self.shop).child TO \(Self.account)",
+        ]) { _ in
+            let reader = try await connect(server, as: Self.account, password: "berrypass")
+            do {
+                let keys = try await reader.introspector.foreignKeyConstraints(.touching([table("child")]))
+                #expect(keys.map { $0.pairs.map(\.column) } == (isMariaDB(server) ? [] : [["x"]]))
+            } catch {
+                await reader.close()
+                throw error
+            }
+            await reader.close()
         }
     }
 }
