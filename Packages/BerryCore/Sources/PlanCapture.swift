@@ -57,7 +57,7 @@ extension QueryService {
         }
         // Looked at with the turn, so that nothing opens a transaction
         // between the look and the plan.
-        return try await session.alone(for: .explain) {
+        return try await session.alone(for: .explain, quietly: isBackground) {
             try await refuseStateLostWithTheConnection(of: session)
             return try await connection.capturePlan(steps, in: session.requiredDatabase)
         }
@@ -130,7 +130,9 @@ private enum PlanText {
     ]
     /// These hand a text to another data source
     /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/openquery-transact-sql),
-    /// and what that one does with it while the plan is made is not known.
+    /// and what that one does with it while the plan is made is not known. A
+    /// procedure called by a name of four parts is let through: SQL Server
+    /// 2022 plans the call without connecting to the linked server.
     private static let remoteCalls: Set<String> = ["OPENQUERY", "OPENROWSET", "OPENDATASOURCE"]
 
     /// Refuses a text that holds more than one statement as any server reads

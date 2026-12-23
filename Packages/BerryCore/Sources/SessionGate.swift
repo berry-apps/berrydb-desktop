@@ -298,10 +298,12 @@ extension Session {
 
     /// Runs `body` with the session's own connection to itself.
     func alone<Value: Sendable>(
-        for work: SessionWork, refusingBehindChanges: Bool = false,
+        for work: SessionWork, quietly: Bool = false, refusingBehindChanges: Bool = false,
         isolation: isolated (any Actor)? = #isolation, _ body: () async throws -> Value
     ) async throws -> Value {
-        let hold = try await enter(work, alone: true, refusingBehindChanges: refusingBehindChanges)
+        let hold = try await enter(
+            work, alone: true, quietly: quietly, refusingBehindChanges: refusingBehindChanges
+        )
         defer { hold?.leave() }
         return try await SessionGate.$held.withValue(SessionGate.held + [hold].compactMap(\.self)) {
             _ = isolation

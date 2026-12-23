@@ -251,6 +251,25 @@ struct PlanCaptureTests {
         }
     }
 
+    /// Nobody asked for it, so nobody is told that it waits.
+    @Test func aBackgroundPlanWaitsWithoutBeingShown() async throws {
+        for driver in [DriverID.sqlserver, .postgres] {
+            let recorded = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)])
+            let session = driver == .sqlserver
+                ? sqlServer(on: SwitchedPlanConnection()) : explaining(.postgres, on: recorded)
+            let turn = try await session.gate.enter(.csvImport, alone: true)
+            let steps = try QueryService.planSteps(for: "SELECT 1", on: session)
+            let plan = Task { try await QueryService.capturePlan(steps, on: session, isBackground: true) }
+            try await session.gate.untilQueued(1)
+
+            #expect(session.gate.waiting == nil, "\(driver)")
+
+            turn?.leave()
+            _ = try await within { try await plan.value }
+            #expect(session.gate.isFree)
+        }
+    }
+
     /// Nothing opens a transaction or runs while the session shows plans.
     @Test func aStatementWaitsForThePlan() async throws {
         let held = HeldStatement("SELECT 1")
@@ -391,6 +410,7 @@ struct PlanCaptureTests {
         "INSERT INTO t (id) VALUES (1)", "INSERT INTO t SELECT id FROM u", "INSERT INTO t EXEC p",
         "INSERT t DEFAULT VALUES", "UPDATE t SET a = 1 FROM t JOIN u ON t.id = u.id", "DELETE t FROM t JOIN u ON t.id = u.id",
         "UPDATE t SET a = 1 OUTPUT inserted.id WHERE id = 1", "SELECT * INTO copy FROM t", "EXEC p 1", "EXECUTE p @a = 1",
+        "EXEC far.shop.dbo.p",
         "SELECT * FROM t OPTION (USE HINT ('FORCE_ORDER'))", "SELECT * FROM t WITH (NOLOCK) ORDER BY id OFFSET 1 ROWS FETCH NEXT 5 ROWS ONLY",
         "MERGE t USING u ON t.id = u.id WHEN MATCHED THEN UPDATE SET a = 1 WHEN NOT MATCHED THEN INSERT (id) VALUES (u.id) WHEN NOT MATCHED BY SOURCE THEN DELETE;",
         "SELECT [set], [use] FROM t", "SELECT * FROM #t", "SELECT N'xin chào'", "SELECT [tên] FROM [đơn hàng]",
