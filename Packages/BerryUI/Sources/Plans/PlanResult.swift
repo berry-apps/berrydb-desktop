@@ -27,7 +27,7 @@ struct PlanResult {
     enum Reading: Sendable {
         case plan(PlanSummary, PlanOutline)
         case noSteps
-        case unreadable
+        case unreadable(isTooLarge: Bool)
         /// The user stopped it or closed the tab.
         case stopped
     }
@@ -58,19 +58,21 @@ struct PlanResult {
     /// steps and the list of tables many thousands of names. Cancelled with
     /// the task that asks.
     static func read(
-        _ raw: RawPlan, statement: String, objects: [SchemaObject], viewDefinitions: [String: String] = [:],
+        _ raw: RawPlan, statement: String, objects: [SchemaObject], schema: PlanSchema = PlanSchema(),
         driver: DriverID
     ) async -> Reading {
         let work = Task.detached(priority: .userInitiated) { () -> Reading in
             if Task.isCancelled { return .stopped }
             switch PlanReader.read(
-                raw, statement: statement, objects: objects, viewDefinitions: viewDefinitions, driver: driver
+                raw, statement: statement, objects: objects, schema: schema, driver: driver
             ) {
             case .plan(let graph, let summary):
                 return Task.isCancelled
                     ? .stopped : .plan(summary, PlanOutline(graph, marksHeaviest: summary.marksHeaviest))
             case .noSteps: return .noSteps
-            case .unreadable, nil: return .unreadable
+            case .unreadable(.cancelled): return .stopped
+            case .unreadable(let failure): return .unreadable(isTooLarge: failure == .tooLarge)
+            case nil: return .unreadable(isTooLarge: false)
             }
         }
         return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }

@@ -5,8 +5,9 @@
 /// the costs up (`src/backend/optimizer/path/costsize.c`) and where the
 /// executor runs a step for the first time.
 extension PostgresPlanTree {
-    /// What the planner adds, up to PostgreSQL 17, to a step it was told not
-    /// to use. Later versions count such steps apart from the cost.
+    /// What the planner adds, up to PostgreSQL 17, to the startup cost of a
+    /// step it was told not to use. Later versions count such steps apart from
+    /// the cost and state it as `Disabled`.
     private static let costOfStepTurnedOff = 1e10
     /// `cpu_operator_cost` and `cpu_tuple_cost` as they are by default.
     private static let operatorCost = 0.0025
@@ -22,14 +23,92 @@ extension PostgresPlanTree {
                 return .weighed(weights)
             }
         }
-        let costs = steps.map { $0.estimate?.cost ?? 0 }
-        if costs.contains(where: { $0 >= Self.costOfStepTurnedOff }) { return .stepTurnedOff }
-        guard let weights = PlanWeights(basis: .cost, values: costs, charges: steps.indices.map { costCharge(of: $0) })
-        else { return .noNumbers }
+        if markStepsTurnedOffByCost() { return .stepTurnedOff }
+        var tree = self
+        tree.takeOutValuesStatedTwice()
+        guard let weights = PlanWeights(
+            basis: .cost, values: tree.steps.map { $0.estimate?.cost ?? 0 },
+            charges: steps.indices.map { tree.costCharge(of: $0) }
+        ) else { return .noNumbers }
         return .weighed(weights)
     }
 
+    // MARK: Steps turned off
+
+    /// Finds the steps with the extra cost and says whether there are any. A
+    /// join of large tables honestly costs as much, but not before its first
+    /// row.
+    private mutating func markStepsTurnedOffByCost() -> Bool {
+        // The server says it itself, and its costs are honest.
+        guard !steps.contains(where: { $0.attributes.contains { $0.name == "Disabled" } }) else { return false }
+        let found = steps.indices.filter(hasCostOfStepTurnedOff)
+        for id in found { updateStep(id) { $0.isTurnedOff = true } }
+        return !found.isEmpty
+    }
+
+    private func hasCostOfStepTurnedOff(_ id: Int) -> Bool {
+        guard let estimate = steps[id].estimate, estimate.startupCost >= Self.costOfStepTurnedOff, canBeTurnedOff(id)
+        else { return false }
+        // Before its first row a step waits for the first ones from below,
+        // or, to sort or to group, for all of them.
+        let below = nodes[id].children.compactMap { steps[$0].estimate }
+        let least = below.reduce(0) { $0 + $1.startupCost }
+        let rows = below.reduce(0) { $0 + $1.rows }
+        let most = below.reduce(0) { $0 + $1.cost } + rows * Self.rowCost * 10
+        // With more than half of the extra cost in honest work the two
+        // cannot be told apart, and the shares are not far off either.
+        return estimate.startupCost - least >= Self.costOfStepTurnedOff - 1
+            && most - least < Self.costOfStepTurnedOff / 2
+    }
+
+    /// Whether the server has a setting to turn such a step off, of those
+    /// that add to the cost.
+    private func canBeTurnedOff(_ id: Int) -> Bool {
+        switch nodes[id].type {
+        case "Seq Scan", "Index Scan", "Index Only Scan", "Bitmap Heap Scan", "Tid Scan", "Tid Range Scan", "Nested Loop",
+            "Hash Join", "Merge Join", "Sort", "Materialize", "Gather Merge":
+            true
+        case "Aggregate": ["Hashed", "Mixed"].contains(value("Strategy", of: id) ?? "")
+        default: false
+        }
+    }
+
     // MARK: Cost
+
+    /// A condition that is looked at once gets a step of its own above the
+    /// plan that was chosen, with a copy of its costs
+    /// (`create_gating_plan` in `createplan.c`). They contain the values
+    /// that are worked out first, which are listed at the upper one.
+    private mutating func takeOutValuesStatedTwice() {
+        for id in steps.indices where nodes[id].type == "Result" && value("One-Time Filter", of: id) != nil {
+            guard let whole = steps[id].estimate else { continue }
+            var values = 0.0
+            for child in nodes[id].children {
+                switch steps[child].role {
+                case .valueBefore, .sharedResult: values += steps[child].estimate?.cost ?? 0
+                default: break
+                }
+            }
+            for child in nodes[id].children where steps[child].role == .outer {
+                guard values > 0, let copy = steps[child].estimate, copy.cost == whole.cost,
+                      copy.startupCost == whole.startupCost else { continue }
+                updateStep(child) {
+                    $0.estimate?.cost = max(0, copy.cost - values)
+                    $0.estimate?.startupCost = max(0, copy.startupCost - values)
+                }
+            }
+        }
+    }
+
+    /// Whether a step takes everything from the one below before it gives its
+    /// first row.
+    private func takesEverythingFirst(_ id: Int) -> Bool {
+        switch nodes[id].type {
+        case "Sort", "Hash", "Bitmap Heap Scan", "BitmapAnd", "BitmapOr": true
+        case "Aggregate", "SetOp": value("Strategy", of: id) != "Sorted"
+        default: false
+        }
+    }
 
     private func outerRows(of join: Int) -> Double {
         let outer = nodes[join].children.first { steps[$0].role == .outer }
@@ -40,9 +119,17 @@ extension PostgresPlanTree {
         guard let parent = steps[id].parent, let estimate = steps[id].estimate else {
             return steps[id].parent.map { [PlanCharge(payer: $0, amount: 0)] } ?? []
         }
-        let once = PlanCharge(payer: parent, amount: estimate.cost)
+        let whole = PlanCharge(payer: parent, amount: estimate.cost, course: .whole)
+        let once = takesEverythingFirst(parent)
+            ? whole : PlanCharge(payer: parent, amount: estimate.cost, course: .streamed(startup: estimate.startupCost))
         switch steps[id].role {
-        case .child, .outer, .valueBefore, .sharedResult: return [once]
+        case .valueBefore, .sharedResult: return [whole]
+        case .child, .outer:
+            // Only the first of several inputs starts before the first row.
+            guard nodes[parent].type != "Append" || nodes[parent].children.first == id else {
+                return [PlanCharge(payer: parent, amount: estimate.cost)]
+            }
+            return [once]
         case .inner:
             // The planner reckons with ten rounds of a recursive query.
             if nodes[parent].type == "Recursive Union" {
@@ -50,15 +137,11 @@ extension PostgresPlanTree {
             }
             return nodes[parent].type == "Nested Loop" ? [innerCharge(of: id, in: parent, estimate)] : [once]
         case .expression(let name):
-            if isHashed(id, in: parent) { return [once] }
+            if isHashed(id, in: parent) { return [whole] }
             // A value in the output is worked out for each row that is given.
             // One in a condition is for each row that is looked at, a number
             // the plan does not have.
-            let short = Self.shortName(name)
-            let isOnlyInOutput = steps[parent].attributes.allSatisfy { attribute in
-                attribute.name == "Output" || !attribute.values.contains { $0.names(short) }
-            }
-            guard isOnlyInOutput, let rows = steps[parent].estimate?.rows else {
+            guard !mentions[parent].outsideOutput.contains(Self.shortName(name)), let rows = steps[parent].estimate?.rows else {
                 return [PlanCharge(payer: parent, amount: estimate.cost, certainty: .remainder)]
             }
             return [PlanCharge(payer: parent, amount: estimate.cost * max(1, rows), certainty: .estimated)]
@@ -69,13 +152,16 @@ extension PostgresPlanTree {
     /// outer one.
     private func innerCharge(of id: Int, in join: Int, _ estimate: PlanEstimate) -> PlanCharge {
         let runs = outerRows(of: join)
-        guard runs > 1 else { return PlanCharge(payer: join, amount: estimate.cost) }
+        guard runs > 1 else {
+            return PlanCharge(payer: join, amount: estimate.cost, course: .streamed(startup: estimate.startupCost))
+        }
         switch nodes[id].type {
         case "Materialize", "Sort":
             // Goes through the rows it kept.
             let again = Self.operatorCost * estimate.rows
             return PlanCharge(
-                payer: join, amount: estimate.cost + (runs - 1) * again, certainty: .estimated, repeatsBelow: false
+                payer: join, amount: estimate.cost + (runs - 1) * again, certainty: .estimated,
+                course: .streamed(startup: estimate.startupCost)
             )
         case "Function Scan", "Hash Join":
             // The function is not called again, and the table in memory is
@@ -150,6 +236,10 @@ extension PostgresPlanTree {
 
     private func timeCharges(_ times: [Double]) -> [[PlanCharge]] {
         let readersByBuilder = readersOfSharedResults()
+        var users: [String: [Int]] = [:]
+        for id in steps.indices {
+            for name in mentions[id].all { users[name, default: []].append(id) }
+        }
         return steps.indices.map { id in
             guard let parent = steps[id].parent else { return [] }
             switch steps[id].role {
@@ -164,7 +254,7 @@ extension PostgresPlanTree {
                         certainty: readers.count == 1 ? .exact : .estimated
                     )
                 }
-            case .valueBefore(let name): return [chargeForValue(id, named: name, of: parent, times)]
+            case .valueBefore(let name): return [chargeForValue(id, named: name, of: parent, users, times)]
             case .child, .outer, .inner, .expression:
                 let isAverage = steps[parent].operation == .gather
                     && (steps[id].measured?.runs ?? 0) > (steps[parent].measured?.runs ?? 0)
@@ -174,19 +264,21 @@ extension PostgresPlanTree {
     }
 
     /// By the step that builds a shared result, the steps that read it.
-    private func readersOfSharedResults() -> [Int: [Int]] {
-        var builders: [String: [Int]] = [:]
+    func readersOfSharedResults() -> [Int: [Int]] {
+        /// By name and the step above.
+        var builders: [String: [Int: Int]] = [:]
         for step in steps {
-            if case .sharedResult(let name) = step.role { builders[name, default: []].append(step.id) }
+            if case .sharedResult(let name) = step.role, let parent = step.parent { builders[name, default: [:]][parent] = step.id }
         }
         var readers: [Int: [Int]] = [:]
         for step in steps where nodes[step.id].type == "CTE Scan" {
             guard let candidates = step.object.flatMap({ builders[$0.name] }) else { continue }
             // Queries inside each other can use one name twice; the closest
             // one counts.
-            var above = step.parent
+            // It can also be the reader itself, when it is all of its query.
+            var above: Int? = step.id
             while let owner = above {
-                if let builder = candidates.first(where: { steps[$0].parent == owner && $0 < step.id }) {
+                if let builder = candidates[owner], owner == step.id || builder < step.id {
                     readers[builder, default: []].append(step.id)
                     break
                 }
@@ -199,37 +291,25 @@ extension PostgresPlanTree {
     /// A value is worked out when a step first asks for it, and that step's
     /// time contains it. The plan lists it below the step at the top of its
     /// query.
-    private func chargeForValue(_ id: Int, named name: String, of owner: Int, _ times: [Double]) -> PlanCharge {
-        let names = Self.namesOfValue(name)
+    private func chargeForValue(
+        _ id: Int, named name: String, of owner: Int, _ users: [String: [Int]], _ times: [Double]
+    ) -> PlanCharge {
         // The steps of a subtree follow each other.
-        let inside = steps[(owner + 1)...].prefix { $0.depth > steps[owner].depth }
-        let users = inside.filter { step in
-            times[step.id] >= times[id] && !isPart(step.id, of: id)
-                && step.attributes.contains { attribute in
-                    attribute.values.contains { value in names.contains { value.names($0) } }
-                }
+        let users = Self.namesOfValue(name).flatMap { users[$0] ?? [] }.filter { user in
+            user > owner && user < ends[owner] && !(id..<ends[id]).contains(user) && times[user] >= times[id]
         }
         // A step above the user can mention the value because it passes it
         // on, and its time is longer.
-        guard let user = users.min(by: { (times[$0.id], -$0.depth) < (times[$1.id], -$1.depth) }) else {
+        guard let user = users.min(by: { (times[$0], -steps[$0].depth, $0) < (times[$1], -steps[$1].depth, $1) }) else {
             return PlanCharge(payer: owner, amount: times[id], certainty: times[id] > 0 ? .estimated : .exact)
         }
         // Other processes get the value from the Gather that starts them.
-        var above: Int? = user.id
+        var above: Int? = user
         while let step = above, step != owner {
             if steps[step].operation == .gather { return PlanCharge(payer: step, amount: times[id]) }
             above = steps[step].parent
         }
-        return PlanCharge(payer: user.id, amount: times[id])
-    }
-
-    private func isPart(_ id: Int, of root: Int) -> Bool {
-        var step: Int? = id
-        while let current = step, current >= root {
-            if current == root { return true }
-            step = steps[current].parent
-        }
-        return false
+        return PlanCharge(payer: user, amount: times[id])
     }
 
     /// How conditions refer to a value: `$0` for `InitPlan 1 (returns $0)`,

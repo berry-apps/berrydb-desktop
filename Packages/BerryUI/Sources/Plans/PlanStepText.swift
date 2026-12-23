@@ -40,7 +40,7 @@ struct PlanStepText: Equatable {
         case .expression: sentences.append(text("Works out part of an expression of the step above."))
         }
         if step.measured?.runs == 0 { sentences.append(text("Never ran.")) }
-        if step.mayStopEarly, step.measured == nil, step.estimate != nil, step.nativeName != "Sample Scan" {
+        if !step.isCountedWhole, step.measured == nil, step.estimate != nil, step.nativeName != "Sample Scan" {
             sentences.append(text("A step above can end this one early. Its cost is for going on to the end."))
         }
         if step.isTurnedOff {
@@ -78,17 +78,11 @@ struct PlanStepText: Equatable {
         switch step.operation {
         case .fullScan: return fullRead(step, text)
         case .fullIndexScan: return fullIndexRead(step, text)
-        case .filterBuild: return text("Reads every row once to build a filter")
+        case .filterBuild: return text("Builds a filter from its rows")
         case .searchWithoutCondition: return text("Reads rows, how many is not stated")
-        case .temporaryIndexSeek: return text("Builds a temporary index on every run")
-        case .indexSeek:
-            switch step.object?.index {
-            case .named(let index, _): return text("Finds rows by index \(index)")
-            case .primaryKey: return text("Finds rows by primary key")
-            default:
-                return step.object?.kind == .index
-                    ? text("Notes which rows match") : text("Finds rows by index")
-            }
+        case .temporaryIndexSeek:
+            return step.condition.map { text("Finds rows by \($0) in a temporary index") } ?? text("Finds rows in a temporary index")
+        case .indexSeek: return search(step, text)
         case .virtualTable: return text("Reads what the virtual table gives")
         case .constant:
             return step.nativeName == "Result"
@@ -143,28 +137,43 @@ struct PlanStepText: Equatable {
         }
     }
 
+    /// The condition comes before the index, since it tells more and the end
+    /// of a long text is cut off.
+    private static func search(_ step: PlanStep, _ text: Lookup) -> String {
+        // Other servers give the condition as an attribute, which the details
+        // beside the table show.
+        switch (step.object?.index, step.attributes.isEmpty ? step.condition : nil) {
+        case (.primaryKey, let condition?): text("Finds rows by primary key (\(condition))")
+        case (.primaryKey, nil): text("Finds rows by primary key")
+        case (.named(let index, _), let condition?): text("Finds rows by \(condition) in index \(index)")
+        case (.named(let index, _), nil): text("Finds rows by index \(index)")
+        default: step.object?.kind == .index ? text("Notes which rows match") : text("Finds rows by index")
+        }
+    }
+
     private static func fullRead(_ step: PlanStep, _ text: Lookup) -> String {
-        if step.object?.kind == .derived { return text("Reads every row of this result") }
-        switch (step.repetition, step.mayStopEarly) {
-        case (nil, false): return text("Reads every row")
-        case (nil, true): return text("Can read every row")
-        case (.forEachRow(let table), false): return text("Reads every row for each row of \(table)")
-        case (.forEachRow(let table), true): return text("Can read every row for each row of \(table)")
-        case (.manyTimes, false): return text("Reads every row again and again")
-        case (.manyTimes, true): return text("Can read every row again and again")
+        if step.object?.kind == .derived { return text("Reads this result") }
+        if !step.isCountedWhole {
+            return step.repetition == nil
+                ? text("Reads row by row, without an index") : text("Reads row by row again and again")
+        }
+        switch step.repetition {
+        case nil: return text("Reads every row")
+        case .forEachRow(let table): return text("Reads every row for each row from \(table)")
+        case .manyTimes: return text("Reads every row again and again")
         }
     }
 
     private static func fullIndexRead(_ step: PlanStep, _ text: Lookup) -> String {
-        guard case .named(let index, _) = step.object?.index else {
-            return step.object?.kind == .index ? text("Notes the rows of the whole index") : text("Finds rows by index")
+        guard case .named(let index, let covers) = step.object?.index else {
+            return step.object?.kind == .index ? text("Notes the rows of the whole index") : text("Reads along an index")
         }
-        switch (step.repetition != nil, step.mayStopEarly) {
-        case (false, false): return text("Reads every entry of index \(index)")
-        case (false, true): return text("Can read every entry of index \(index)")
-        case (true, false): return text("Reads index \(index) again and again")
-        case (true, true): return text("Can read index \(index) again and again")
+        if !step.isCountedWhole {
+            if step.repetition != nil { return text("Reads index \(index) again and again") }
+            return covers ? text("Reads index \(index)") : text("Reads in the order of index \(index)")
         }
+        return step.repetition == nil
+            ? text("Reads every entry of index \(index)") : text("Reads every entry of index \(index) again and again")
     }
 
     /// The steps of SQLite that hold others together. Compared with SQLite
@@ -179,7 +188,7 @@ struct PlanStepText: Equatable {
         case "LEFT", "LEFT-MOST SUBQUERY": return text("First part")
         case "RIGHT": return text("Second part")
         case "SETUP": return text("Rows to start with")
-        case "RECURSIVE STEP": return text("Repeats until no new rows come")
+        case "RECURSIVE STEP": return text("Repeats for new rows")
         case "COMPOUND QUERY": return text("Combines several queries")
         case "UNION ALL": return text("Adds the rows of another query")
         case "UNION USING TEMP B-TREE": return text("Adds the new rows of another query")
@@ -189,13 +198,13 @@ struct PlanStepText: Equatable {
         case "CREATE BLOOM FILTER": return text("Builds a filter that skips lookups")
         default: break
         }
-        let isAgain = native.hasPrefix("CORRELATED ")
+        let isCorrelated = native.hasPrefix("CORRELATED ")
         if native.contains("SCALAR SUBQUERY ") {
-            return isAgain ? text("Works out a value again for each row") : text("Works out a value once")
+            return isCorrelated ? text("Works out a value that depends on other rows") : text("Works out a value")
         }
         if native.hasPrefix("REUSE ") { return text("Uses a result again") }
         if native.contains("LIST SUBQUERY ") {
-            return isAgain ? text("Builds a list again for each row") : text("Builds a list once")
+            return isCorrelated ? text("Builds a list that depends on other rows") : text("Builds a list")
         }
         if native.hasPrefix("MERGE (") { return text("Merges two sorted results") }
         if native.hasPrefix("RIGHT-JOIN ") { return text("Adds the rows without a match") }

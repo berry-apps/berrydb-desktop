@@ -32,16 +32,18 @@ struct LibSQLPlanServerTests {
             func summary(_ statement: String) async throws -> PlanSummary? {
                 let steps = try QueryService.planSteps(for: statement, on: session)
                 let raw = try await QueryService.capturePlan(steps, on: session)
-                guard case .plan(_, let summary) = PlanReader.read(raw, statement: statement, objects: objects, driver: .libsql)
-                else { return nil }
+                let schema = await PlanReader.schema(for: statement, objects: objects, on: session)
+                guard case .plan(_, let summary) = PlanReader.read(
+                    raw, statement: statement, objects: objects, schema: schema, driver: .libsql
+                ) else { return nil }
                 return summary
             }
 
-            #expect(try await summary("SELECT * FROM \"\(table)\" t WHERE name = 'x'")?.finding == .readsEveryRow(.init(
-                names: [table], mayRepeatNames: false, mayStopEarly: false, othersSearched: 0, wholeIndexes: []
-            )))
+            let scan = try await summary("SELECT * FROM \"\(table)\" t WHERE name = 'x'")
+            #expect(scan?.finding == .readsEveryRow(of: table))
+            #expect(scan?.advice == .init(table: table, column: "name"))
             #expect(try await summary("SELECT * FROM \"\(table)\" t WHERE city = 'x'")?.finding
-                == .searchesEveryTable(.init(hasRange: false, hasVirtualTable: false)))
+                == .findsRows(.init(names: [table], index: .named("ix \(table)", coversTheRead: false), range: nil)))
             // A plan without steps has no summary.
             #expect(try await summary("DELETE FROM \"\(table)\"") == nil)
         } catch {

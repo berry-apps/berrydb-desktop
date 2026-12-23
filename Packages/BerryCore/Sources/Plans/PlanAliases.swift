@@ -20,9 +20,6 @@ struct PlanNames: Sendable {
     /// aliases written inside the view, so then any name in it can stand for
     /// any table.
     private(set) var hidesNames = false
-    /// Whether the statement or a view it reads has a LIMIT, which a plan
-    /// does not show.
-    private(set) var limitsRows = false
     /// Whether the statement writes, which can fire triggers. A plan leaves
     /// their steps out.
     private(set) var writes = false
@@ -34,14 +31,10 @@ struct PlanNames: Sendable {
     }
 
     private var uses: [String: [Use]] = [:]
-    /// The queries that read each name.
-    private var queries: [String: [SourceParser.Query]] = [:]
     private let tables: [String: String]
     private let views: Set<String>
 
-    /// `definitions` are the CREATE VIEW statements of the views that are
-    /// read, by name in lower case.
-    init(statement: String, objects: [SchemaObject], definitions: [String: String] = [:], driver: DriverID) {
+    init(statement: String, objects: [SchemaObject], schema: PlanSchema = PlanSchema(), driver: DriverID) {
         tables = Dictionary(
             objects.filter { $0.kind == .table }.map { ($0.name.lowercased(), $0.name) },
             uniquingKeysWith: { first, _ in first }
@@ -52,7 +45,7 @@ struct PlanNames: Sendable {
         var known: Set<String> = [], waiting = Array(viewsRead)
         while let view = waiting.popLast() {
             guard known.insert(view).inserted else { continue }
-            guard let definition = definitions[view] else {
+            guard let definition = schema.viewDefinitions[view] else {
                 hidesNames = true
                 continue
             }
@@ -71,32 +64,16 @@ struct PlanNames: Sendable {
         for tokens in SQLLexer.lex(sql, driver: driver).statements {
             var parser = SourceParser(tokens: tokens.tokens, source: sql)
             parser.parse()
-            limitsRows = limitsRows || parser.limitsRows
             if !isDefinition { writes = writes || parser.writes }
-            for query in parser.queries {
-                for name in Set(query.sources) { queries[name, default: []].append(query) }
-            }
             for source in parser.sources { add(source) }
         }
     }
 
-    // MARK: Conditions
-
-    /// Whether `planName` is the only source of its query, and the query
-    /// compares a column in a way an index can answer.
-    func isOnlySourceWithCondition(_ planName: String) -> Bool {
-        guard let queries = queries[planName.lowercased()] else { return false }
-        return queries.allSatisfy { $0.sources.count == 1 && $0.canUseIndex }
-    }
-
-    /// Whether every query that reads `planName` compares a column of it in a
-    /// way an index can answer.
-    func comparesColumns(of planName: String) -> Bool {
-        let name = planName.lowercased()
-        guard let queries = queries[name] else { return false }
-        return queries.allSatisfy { query in
-            query.canUseIndex && (query.sources.count == 1 || query.qualifiers.contains(name))
-        }
+    /// The tables that are read or written under any name.
+    var tablesNamed: Set<String> {
+        Set(uses.values.joined().compactMap { use in
+            if case .table(let table) = use { table } else { nil }
+        })
     }
 
     // MARK: Names
@@ -145,6 +122,8 @@ struct PlanNames: Sendable {
         let name = planName.lowercased()
         let bare = Self.withoutMain(name)
         guard let uses = uses[name] else {
+            // `CREATE TABLE … AS` writes into this one.
+            if bare.hasPrefix("sqlite_"), name.hasPrefix("main.") { return .table(String(planName.dropFirst(5))) }
             // The check of a foreign key names a table the statement does not.
             return hidesNames ? .unmatched : tables[bare].map(Meaning.table) ?? .unmatched
         }
@@ -181,31 +160,8 @@ private struct SourceParser {
         var alias: String?
     }
 
-    /// One SELECT, or the statement that writes.
-    struct Query {
-        /// The names a plan uses for what it reads, in lower case.
-        var sources: [String] = []
-        /// The names in front of a dot in WHERE and ON, in lower case.
-        var qualifiers: Set<String> = []
-        fileprivate var isInCondition = false
-        /// The WHERE of an upsert is about the rows that are written.
-        fileprivate var isUpsert = false
-        fileprivate var comparesColumn = false
-        fileprivate var hasOperator = false
-        fileprivate var hasPattern = false
-
-        /// Whether WHERE or ON compares a column by an operator that an index
-        /// can answer. A pattern can begin with a wildcard, and then none
-        /// can.
-        var canUseIndex: Bool { comparesColumn && hasOperator && !hasPattern }
-    }
-
     /// What is open between two parentheses.
     private struct Frame {
-        /// The position in `queries`.
-        var query = 0
-        /// Whether these are the arguments of a function.
-        var isCall = false
         var isInFrom = false
         var expectsSource = false
         var commonTables: Set<String> = []
@@ -214,8 +170,6 @@ private struct SourceParser {
     }
 
     private(set) var sources: [Source] = []
-    private(set) var queries = [Query()]
-    private(set) var limitsRows = false
     private(set) var writes = false
 
     private let tokens: [SQLToken]
@@ -231,7 +185,6 @@ private struct SourceParser {
     mutating func parse() {
         while position < tokens.count {
             let token = tokens[position]
-            if queries[query].isInCondition { noteCondition() }
             switch token.kind {
             case .punctuation("("): open()
             case .punctuation(")"): close()
@@ -244,65 +197,13 @@ private struct SourceParser {
         }
     }
 
-    private var query: Int { frames[frames.count - 1].query }
-
-    /// Notes what the token at `position` tells about a condition.
-    private mutating func noteCondition() {
-        let isNegated = word(at: position - 1) == "NOT"
-        switch tokens[position].kind {
-        case .punctuation("="):
-            if !isPunctuation("!", at: position - 1) { queries[query].hasOperator = true }
-        case .punctuation("<"):
-            if !isPunctuation(">", at: position + 1) { queries[query].hasOperator = true }
-        case .punctuation(">"):
-            // `<>`, and `->` that reads JSON.
-            if !isPunctuation("<", at: position - 1), !isPunctuation("-", at: position - 1) {
-                queries[query].hasOperator = true
-            }
-        case .word:
-            let word = word(at: position) ?? ""
-            if ["LIKE", "GLOB", "REGEXP", "MATCH"].contains(word) {
-                queries[query].hasPattern = true
-            } else if word == "IN" || word == "BETWEEN" {
-                if !isNegated { queries[query].hasOperator = true }
-            } else if word == "IS" {
-                if self.word(at: position + 1) == "NULL" { queries[query].hasOperator = true }
-            } else if !Self.wordsOfConditions.contains(word) {
-                noteColumn()
-            }
-        case .quotedIdentifier: noteColumn()
-        default: break
-        }
-    }
-
-    private mutating func noteColumn() {
-        // An index on a column does not answer a comparison of what a
-        // function makes of it.
-        guard !frames[frames.count - 1].isCall else { return }
-        if isPunctuation(".", at: position + 1), let name = name(at: position) {
-            queries[query].qualifiers.insert(name.lowercased())
-        } else if !isPunctuation("(", at: position + 1) {
-            queries[query].comparesColumn = true
-        }
-    }
-
-    private mutating func startQuery() {
-        queries.append(Query())
-        frames[frames.count - 1].query = queries.count - 1
-    }
-
     private mutating func add(_ kind: Source.Kind, name: String, alias: String?) {
         sources.append(Source(kind: kind, name: name, alias: alias))
-        queries[query].sources.append((alias ?? name).lowercased())
     }
 
     private mutating func open() {
-        var frame = Frame(query: query)
+        var frame = Frame()
         let isQuery = ["SELECT", "WITH", "VALUES"].contains(word(at: position + 1) ?? "")
-        if let word = word(at: position - 1), !Self.wordsOfConditions.contains(word) {
-            frame.isCall = !isQuery
-        }
-        frame.isCall = frame.isCall || frames[frames.count - 1].isCall && !isQuery
         if frames[frames.count - 1].expectsSource {
             frames[frames.count - 1].expectsSource = false
             frame.isSource = true
@@ -313,7 +214,6 @@ private struct SourceParser {
             }
         }
         frames.append(frame)
-        if isQuery { startQuery() }
         position += 1
     }
 
@@ -335,18 +235,7 @@ private struct SourceParser {
                 frames[top].expectsSource = true
             }
         case "JOIN":
-            queries[query].isInCondition = false
             frames[top].expectsSource = true
-        case "ON":
-            if self.word(at: position + 1) == "CONFLICT" {
-                queries[query].isUpsert = true
-                queries[query].isInCondition = false
-            } else {
-                queries[query].isInCondition = true
-            }
-        case "UNION", "INTERSECT", "EXCEPT":
-            startQuery()
-            frames[top].isInFrom = false
         case "INTO":
             position += 1
             readSource(orSkip: false, takesColumnList: true)
@@ -369,16 +258,9 @@ private struct SourceParser {
             if !isPunctuation("(", at: position + 1) { writes = true }
         case "WITH":
             readCommonTables(depth: depth)
-        case "LIMIT":
-            limitsRows = true
+        case "SELECT", "WHERE", "GROUP", "ORDER", "HAVING", "WINDOW", "LIMIT", "SET", "RETURNING", "VALUES", "UNION",
+            "INTERSECT", "EXCEPT":
             frames[top].isInFrom = false
-            queries[query].isInCondition = false
-        case "WHERE":
-            frames[top].isInFrom = false
-            queries[query].isInCondition = !queries[query].isUpsert
-        case "SELECT", "GROUP", "ORDER", "HAVING", "WINDOW", "SET", "RETURNING", "VALUES":
-            frames[top].isInFrom = false
-            queries[query].isInCondition = false
         default:
             readSource(orSkip: true)
             return
@@ -467,15 +349,6 @@ private struct SourceParser {
         default: return nil
         }
     }
-
-    /// Words in a condition that are neither a column nor a function.
-    private static let wordsOfConditions: Set<String> = [
-        "AND", "OR", "NOT", "IN", "IS", "NULL", "EXISTS", "BETWEEN", "LIKE", "GLOB", "REGEXP", "MATCH", "ESCAPE",
-        "ISNULL", "NOTNULL", "DISTINCT", "FROM", "CASE", "WHEN", "THEN", "ELSE", "END", "COLLATE", "AS", "TRUE",
-        "FALSE", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "SELECT", "WHERE", "ON", "ALL", "ANY",
-        "GROUP", "ORDER", "HAVING", "LIMIT", "WINDOW", "RETURNING", "UNION", "INTERSECT", "EXCEPT", "JOIN", "LEFT",
-        "RIGHT", "FULL", "INNER", "CROSS", "NATURAL", "OUTER", "VALUES", "WITH", "SET",
-    ]
 
     /// Words that end a source where an alias without AS could stand.
     private static let wordsAfterSource: Set<String> = [

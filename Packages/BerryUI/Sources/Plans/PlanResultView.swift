@@ -51,11 +51,12 @@ struct PlanResultView: View {
                         }
                     }
                 }
+            case .stopped: stopped
             case .noSteps: noSteps
             case .stopped: stopped
-            case .unreadable:
+            case .unreadable(let isTooLarge):
                 VStack(alignment: .leading, spacing: 0) {
-                    unreadableNotice
+                    unreadableNotice(isTooLarge: isTooLarge)
                     Divider()
                     original
                 }
@@ -122,9 +123,11 @@ struct PlanResultView: View {
         .modifier(PlanHeaderPadding())
     }
 
-    private var unreadableNotice: some View {
+    private func unreadableNotice(isTooLarge: Bool) -> some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
-            Text(L("BerryDB could not read this plan, so it is shown in its original form."))
+            Text(isTooLarge
+                ? L("This plan is too large to show as steps, so it is shown in its original form.")
+                : L("BerryDB could not read this plan, so it is shown in its original form."))
                 .fixedSize(horizontal: false, vertical: true)
             source(mark: .notChecked, L("Not checked"))
         }
@@ -164,18 +167,27 @@ struct PlanResultView: View {
         )
     }
 
+    /// The numbers are only there to tell which step belongs to which.
+    private static let widths: [String: CGFloat] = ["id": 52, "parent": 60, "notused": 64]
+
     @ViewBuilder
     private var original: some View {
         if let document {
             PlanDocumentView(text: document)
         } else {
-            DataGridView(
-                buffer: buffer, isEditable: false, copyFormats: [.csv, .json, .markdown],
-                onCopy: { rows, format in
-                    GridCopy.copy(format: format, buffer: buffer, rowIndexes: rows, tableRef: nil, dialect: nil)
-                }
-            )
+            grid
         }
+    }
+
+    private var grid: some View {
+        var grid = DataGridView(
+            buffer: buffer, isEditable: false, copyFormats: [.csv, .json, .markdown],
+            onCopy: { rows, format in
+                GridCopy.copy(format: format, buffer: buffer, rowIndexes: rows, tableRef: nil, dialect: nil)
+            }
+        )
+        grid.columnWidths = Self.widths
+        return grid
     }
 
     /// The plan when the server sent it as one document.

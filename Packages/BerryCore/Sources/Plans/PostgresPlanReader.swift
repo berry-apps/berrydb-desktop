@@ -28,15 +28,22 @@ enum PostgresPlanReader {
         do {
             json = try OrderedJSON(text)
         } catch {
-            throw error == .tooDeep ? .tooLarge : .notWellFormed
+            switch error {
+            case .tooDeep, .tooManyParts: throw .tooLarge
+            case .cancelled: throw .cancelled
+            case .notWellFormed: throw .notWellFormed
+            }
         }
         var tree = try PostgresPlanTree(json)
+        try PlanReadFailure.checkCancellation()
         tree.markReadsThatMayStopEarly()
+        try PlanReadFailure.checkCancellation()
         let weights = tree.weigh()
         if case .weighed(let weights) = weights { tree.markRepeatedReads(weights) }
         return PlanGraph(
             kind: tree.steps.contains { $0.measured != nil } ? .actual : .estimated, steps: tree.steps,
-            weights: weights, attributes: tree.attributes, executionTime: tree.executionTime
+            weights: weights, attributes: tree.attributes, executionTime: tree.executionTime,
+            triggers: tree.triggers
         )
     }
 }
@@ -55,6 +62,11 @@ struct PostgresPlanTree {
     private(set) var nodes: [Node] = []
     private(set) var attributes: [PlanAttribute] = []
     private(set) var executionTime: Double?
+    private(set) var triggers: [PlanTrigger] = []
+    /// By step.
+    private(set) var mentions: [PostgresPlanMentions] = []
+    /// By step, the position after the last one below it.
+    private(set) var ends: [Int] = []
 
     init(_ json: OrderedJSON) throws(PlanReadFailure) {
         guard json.parts[0].kind == .array else { throw .notWellFormed }
@@ -69,6 +81,7 @@ struct PostgresPlanTree {
                     continue
                 }
                 attributes.append(Self.attribute(member, of: json))
+                if name == "Triggers" { readTriggers(member, of: json) }
                 if name == "Execution Time", let time = Double(json.text(of: member)) {
                     executionTime = (executionTime ?? 0) + time
                 }
@@ -79,6 +92,22 @@ struct PostgresPlanTree {
         // Counted apart from the walk, so that a step in a place this reader
         // does not look at is noticed instead of missing without a word.
         guard json.parts.count(where: { $0.name == "Node Type" }) == steps.count else { throw .stepsLost }
+        ends = steps.map { $0.id + 1 }
+        for step in steps.reversed() {
+            if let parent = step.parent { ends[parent] = max(ends[parent], ends[step.id]) }
+        }
+    }
+
+    private mutating func readTriggers(_ list: Int, of json: OrderedJSON) {
+        for trigger in json.children(of: list) where json.parts[trigger].kind == .object {
+            var values: [String: String] = [:]
+            for member in json.children(of: trigger) { values[json.parts[member].name ?? ""] = json.text(of: member) }
+            guard let name = values["Trigger Name"] ?? values["Constraint Name"] else { continue }
+            triggers.append(PlanTrigger(
+                name: name, constraint: values["Constraint Name"], table: values["Relation"],
+                calls: values["Calls"].flatMap(Double.init) ?? 0, time: values["Time"].flatMap(Double.init)
+            ))
+        }
     }
 
     private mutating func readSteps(from root: Int, of json: OrderedJSON) throws(PlanReadFailure) {
@@ -86,6 +115,7 @@ struct PostgresPlanTree {
         while let (part, parent) = waiting.popLast() {
             guard json.parts[part].kind == .object else { throw .missing("Node Type") }
             guard steps.count < PlanReader.stepLimit else { throw .tooLarge }
+            try PlanReadFailure.checkCancellation()
             var below: [Int] = []
             var attributes: [PlanAttribute] = []
             for member in json.children(of: part) {
@@ -104,6 +134,7 @@ struct PostgresPlanTree {
                 attributes: attributes, hasStepsBelow: !below.isEmpty
             ))
             nodes.append(Node(type: type))
+            mentions.append(PostgresPlanMentions(attributes))
             if let parent { nodes[parent].children.append(id) }
             for child in below.reversed() { waiting.append((child, id)) }
         }
@@ -142,7 +173,7 @@ private struct PostgresStepValues {
         PlanStep(
             id: id, parent: parent, depth: depth, operation: operation(type, hasStepsBelow: hasStepsBelow),
             nativeName: nativeName(type), object: object(type), condition: self["Index Cond"] ?? self["TID Cond"],
-            role: role, estimate: estimate, measured: measured, attributes: attributes
+            isTurnedOff: self["Disabled"] == "true", role: role, estimate: estimate, measured: measured, attributes: attributes
         )
     }
 
@@ -266,70 +297,15 @@ extension PostgresPlanTree {
         }
     }
 
-    /// Marks the reads that a step above can end before they are through.
-    mutating func markReadsThatMayStopEarly() {
-        let hasLimit = nodes.contains { $0.type == "Limit" }
-        // Parents come first, so the answer for a parent is known.
-        var mayStop = Array(repeating: false, count: steps.count)
-        for id in steps.indices {
-            if let parent = steps[id].parent {
-                mayStop[id] = mayEnd(id, below: parent, parentMayStop: mayStop[parent], hasLimit: hasLimit)
-            }
-            // A sample is a part of the table by its nature.
-            let isSample = nodes[id].type == "Sample Scan"
-            if mayStop[id] || isSample { updateStep(id) { $0.mayStopEarly = true } }
-        }
-    }
-
-    private func mayEnd(_ id: Int, below parent: Int, parentMayStop: Bool, hasLimit: Bool) -> Bool {
-        switch steps[id].role {
-        // Read as far as the steps that name it want.
-        case .sharedResult: return hasLimit
-        // One row is asked for, or a look whether there is any.
-        case .valueBefore, .expression: return !isHashed(id, in: parent)
-        case .child, .outer, .inner: break
-        }
-        switch nodes[parent].type {
-        case "Limit": return true
-        // These take everything from below before they give the first row.
-        case "Sort", "Hash", "ModifyTable": return false
-        case "Aggregate": return steps[parent].nativeName.hasSuffix("GroupAggregate") && parentMayStop
-        case "Merge Join": return true
-        case "Nested Loop":
-            let endsAtFirstMatch = value("Inner Unique", of: parent) == "true"
-                || ["Semi", "Anti"].contains(value("Join Type", of: parent) ?? "")
-            return parentMayStop || steps[id].role == .inner && endsAtFirstMatch
-        default: return parentMayStop
-        }
-    }
-
-    func value(_ name: String, of id: Int) -> String? {
-        steps[id].attributes.first { $0.name == name }?.values.first
-    }
-
     /// Whether the rows of the subquery `id` are read once into a table in
     /// memory, instead of again for every row of `parent`.
     func isHashed(_ id: Int, in parent: Int) -> Bool {
         guard case .expression(let name) = steps[id].role else { return false }
-        return steps[parent].attributes.contains { $0.values.contains { $0.names("hashed " + Self.shortName(name)) } }
+        return mentions[parent].all.contains("hashed " + Self.shortName(name))
     }
 
     /// `SubPlan 1 (returns $1)` is called `SubPlan 1` where it is used.
     static func shortName(_ name: String) -> String {
         name.range(of: " (returns ").map { String(name[..<$0.lowerBound]) } ?? name
-    }
-}
-
-extension String {
-    /// Whether `name` occurs, and not only as the start of a longer one.
-    func names(_ name: String) -> Bool {
-        var rest = self[...]
-        while let range = rest.range(of: name) {
-            guard let next = rest[range.upperBound...].first, next.isLetter || next.isNumber || next == "_" else {
-                return true
-            }
-            rest = rest[range.upperBound...]
-        }
-        return false
     }
 }

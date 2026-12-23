@@ -423,7 +423,7 @@ struct PostgresPlanViewTests {
             ))
         }
         for (name, reading, document) in [
-            ("no-steps", PlanResult.Reading.noSteps, "[\n]"), ("unreadable", .unreadable, "[{\"Plan\": 1}]"),
+            ("no-steps", PlanResult.Reading.noSteps, "[\n]"), ("unreadable", .unreadable(isTooLarge: false), "[{\"Plan\": 1}]"),
             ("stopped", .stopped, "[]"),
         ] {
             var plan = PlanResult(statement: "INSERT INTO blocked VALUES (1)", session: session(), missingRowLimit: 1_000)

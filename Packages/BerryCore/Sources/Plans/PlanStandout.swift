@@ -85,20 +85,7 @@ public struct PlanStandout: Sendable, Equatable {
         guard weights.basis == .time, let whole = graph.executionTime else { return nil }
         let time = whole - weights.total
         guard time >= 1, time > whole * largeShareOutside else { return nil }
-        return Outside(time: time, isTriggers: triggerTime(of: graph) > time / 2)
-    }
-
-    private static func triggerTime(of graph: PlanGraph) -> Double {
-        var time = 0.0
-        for triggers in graph.attributes where triggers.name == "Triggers" {
-            for value in triggers.values {
-                guard let json = try? OrderedJSON(value) else { continue }
-                for part in json.parts.indices where json.parts[part].name == "Time" {
-                    time += Double(json.text(of: part)) ?? 0
-                }
-            }
-        }
-        return time
+        return Outside(time: time, isTriggers: graph.triggers.reduce(0) { $0 + ($1.time ?? 0) } > time / 2)
     }
 }
 
@@ -154,12 +141,12 @@ public enum PlanWork: Sendable, Equatable {
         switch step.operation {
         case .fullScan:
             if let again = readAgain(object, step, repeats) { return again }
-            if step.mayStopEarly { return .reading(object.name) }
+            if !step.isCountedWhole { return .reading(object.name) }
             return .readingAll(of: object.name, finding: rowsFound(by: step, processes: processes))
         case .fullIndexScan:
             guard case .named(let index, _) = object.index else { return nil }
             if let again = readAgain(object, step, repeats) { return again }
-            return step.mayStopEarly
+            return !step.isCountedWhole
                 ? .readingThrough(object.name, index: index) : .readingIndex(index, table: object.name)
         case .indexSeek:
             guard case .named(let index, _) = object.index else { return nil }
@@ -291,7 +278,7 @@ extension PlanGraph {
 
     /// Whether the runs of `step` are counted for more rows than are taken.
     private static func countsRowsNotTaken(_ step: PlanStep, below parent: PlanStep) -> Bool {
-        guard parent.mayStopEarly else { return false }
+        guard !parent.isCountedWhole else { return false }
         return switch step.role {
         case .inner: parent.operation == .nestedLoop
         case .expression: true
@@ -301,6 +288,8 @@ extension PlanGraph {
 }
 
 extension PlanStep {
-    /// Whether the server says that it was told not to use this kind of step.
-    public var isTurnedOff: Bool { attributes.contains { $0.name == "Disabled" && $0.values == ["true"] } }
+    /// Whether the read goes on to the end, as far as its numbers tell: an
+    /// estimated cost is for all of it when only an empty input elsewhere
+    /// would end it.
+    public var isCountedWhole: Bool { !mayStopEarly || (measured == nil && isWholeUnlessEmpty) }
 }

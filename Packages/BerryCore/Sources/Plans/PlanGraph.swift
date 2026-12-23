@@ -15,17 +15,32 @@ public struct PlanGraph: Sendable, Equatable {
     /// How long the statement ran, in milliseconds; nil for a plan that was
     /// not measured.
     public var executionTime: Double?
+    /// The triggers that ran. Their time is part of `executionTime` and of no
+    /// step.
+    public var triggers: [PlanTrigger]
 
     public init(
         kind: PlanKind, steps: [PlanStep], weights: PlanWeighing = .noNumbers, attributes: [PlanAttribute] = [],
-        executionTime: Double? = nil
+        executionTime: Double? = nil, triggers: [PlanTrigger] = []
     ) {
         self.kind = kind
         self.steps = steps
         self.weights = weights
         self.attributes = attributes
         self.executionTime = executionTime
+        self.triggers = triggers
     }
+}
+
+/// All runs of one trigger, also of one that checks a foreign key.
+public struct PlanTrigger: Sendable, Equatable {
+    public var name: String
+    /// The constraint it checks.
+    public var constraint: String?
+    public var table: String?
+    public var calls: Double
+    /// In milliseconds; nil when the server was told not to look at the clock.
+    public var time: Double?
 }
 
 /// One thing the server told, under the name it uses.
@@ -92,11 +107,19 @@ public struct PlanStep: Sendable, Equatable, Identifiable {
     public var object: PlanObject?
     /// The condition an index is searched with, as the server wrote it.
     public var condition: String?
-    /// Whether the read can end before it has seen everything, which a plan
-    /// does not state.
+    /// Whether the read can end before it has seen everything, or never
+    /// start, which a plan does not state.
     public var mayStopEarly: Bool
     /// Why a full read starts over; nil when it is not known to.
     public var repetition: PlanRepetition?
+    /// Whether only an input without rows elsewhere, or a condition that is
+    /// false from the outset, keeps this from going on to the end. Such a
+    /// step may stop early as well, but the server's costs reckon with all of
+    /// it.
+    public var isWholeUnlessEmpty: Bool
+    /// Whether the server was told not to use such a step and used it all the
+    /// same, for want of another way.
+    public var isTurnedOff: Bool
     public var role: PlanStepRole
     public var estimate: PlanEstimate?
     public var measured: PlanMeasurement?
@@ -106,8 +129,8 @@ public struct PlanStep: Sendable, Equatable, Identifiable {
     public init(
         id: Int, parent: Int?, depth: Int, operation: PlanOperation, nativeName: String,
         object: PlanObject? = nil, condition: String? = nil, mayStopEarly: Bool = false,
-        repetition: PlanRepetition? = nil, role: PlanStepRole = .child, estimate: PlanEstimate? = nil, measured: PlanMeasurement? = nil,
-        attributes: [PlanAttribute] = []
+        repetition: PlanRepetition? = nil, isWholeUnlessEmpty: Bool = false, isTurnedOff: Bool = false,
+        role: PlanStepRole = .child, estimate: PlanEstimate? = nil, measured: PlanMeasurement? = nil, attributes: [PlanAttribute] = []
     ) {
         self.id = id
         self.parent = parent
@@ -118,6 +141,8 @@ public struct PlanStep: Sendable, Equatable, Identifiable {
         self.condition = condition
         self.mayStopEarly = mayStopEarly
         self.repetition = repetition
+        self.isWholeUnlessEmpty = isWholeUnlessEmpty
+        self.isTurnedOff = isTurnedOff
         self.role = role
         self.estimate = estimate
         self.measured = measured
@@ -236,4 +261,10 @@ public enum PlanReadFailure: Error, Sendable, Equatable {
     /// The text ends too early or is not in the format it should be in.
     case notWellFormed
     case tooLarge
+    /// Nobody waits for it any more.
+    case cancelled
+
+    static func checkCancellation() throws(PlanReadFailure) {
+        if Task.isCancelled { throw .cancelled }
+    }
 }

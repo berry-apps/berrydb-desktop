@@ -274,10 +274,9 @@ public final class EditorDocument: Identifiable {
         else { return }
         let raw = RawPlan(format: format, columns: result.buffer.columns, rows: result.buffer.rows)
         let task = Task {
-            let definitions = await PlanReader.viewDefinitions(for: plan.statement, objects: objects, on: session)
+            let schema = await PlanReader.schema(for: plan.statement, objects: objects, on: session)
             return await PlanResult.read(
-                raw, statement: plan.statement, objects: objects, viewDefinitions: definitions,
-                driver: session.config.driver
+                raw, statement: plan.statement, objects: objects, schema: schema, driver: session.config.driver
             )
         }
         planReadings[id] = task

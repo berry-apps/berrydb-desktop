@@ -13,7 +13,7 @@ struct PlanOutlineTests {
     private static let objects = ["customers", "orders"].map { SchemaObject(kind: .table, name: $0) }
 
     /// The outline of `details`, each with the level it stands at.
-    private func outline(_ statement: String, _ details: [(Int, String)]) throws -> PlanOutline {
+    private func outline(_ statement: String, _ details: [(Int, String)], schema: PlanSchema = PlanSchema()) throws -> PlanOutline {
         var open: [Int64] = [], rows: [[BerryValue]] = []
         for (index, (depth, detail)) in details.enumerated() {
             open = Array(open.prefix(depth))
@@ -24,7 +24,7 @@ struct PlanOutlineTests {
         }
         let columns = ["id", "parent", "notused", "detail"].map { ColumnMeta(name: $0, declaredType: "") }
         let raw = RawPlan(format: .sqliteQueryPlan, columns: columns, rows: rows)
-        let reading = PlanReader.read(raw, statement: statement, objects: Self.objects, driver: .sqlite)
+        let reading = PlanReader.read(raw, statement: statement, objects: Self.objects, schema: schema, driver: .sqlite)
         guard case .plan(let graph, _) = reading else { throw CancellationError() }
         return PlanOutline(graph)
     }
@@ -44,14 +44,15 @@ struct PlanOutlineTests {
     }
 
     @Test(arguments: [
-        ("SCAN c", "Reads every row, customers"),
-        ("SCAN c EXISTS", "Can read every row, customers"),
-        ("SCAN c USING INDEX i", "Reads every entry of index i, customers"),
-        ("SEARCH c USING INDEX i (city=?)", "Finds rows by index i, customers"),
-        ("SEARCH c USING INTEGER PRIMARY KEY (rowid>?)", "Finds rows by primary key, customers"),
+        ("SCAN c", "Reads row by row, without an index, customers"),
+        ("SCAN c EXISTS", "Reads row by row, without an index, customers"),
+        ("SCAN c USING INDEX i", "Reads in the order of index i, customers"),
+        ("SCAN c USING COVERING INDEX i", "Reads index i, customers"),
+        ("SEARCH c USING INDEX i (city=?)", "Finds rows by city=? in index i, customers"),
+        ("SEARCH c USING INTEGER PRIMARY KEY (rowid>?)", "Finds rows by primary key (rowid>?), customers"),
         ("SEARCH c", "Reads rows, how many is not stated, customers"),
-        ("SEARCH c USING AUTOMATIC COVERING INDEX (city=?)", "Builds a temporary index on every run, customers"),
-        ("BLOOM FILTER ON c (city=?)", "Reads every row once to build a filter, customers"),
+        ("SEARCH c USING AUTOMATIC COVERING INDEX (city=?)", "Finds rows by city=? in a temporary index, customers"),
+        ("BLOOM FILTER ON c (city=?)", "Builds a filter from its rows, customers"),
         ("USING ROWID SEARCH ON TABLE c FOR IN-OPERATOR", "Finds rows by primary key, customers"),
         ("USING INDEX i FOR IN-OPERATOR", "Finds rows by index"),
         ("USE TEMP B-TREE FOR ORDER BY", "Sorts the rows"),
@@ -64,7 +65,7 @@ struct PlanOutlineTests {
         ("JUGGLE c", "BerryDB does not know this step"),
     ])
     func eachStepIsOneSentence(detail: String, spoken: String) throws {
-        let outline = try outline("SELECT * FROM customers c", [(0, detail)])
+        let outline = try outline("SELECT * FROM customers c LIMIT 9", [(0, detail)])
         // The engine's own words come last.
         #expect(outline.items.map { $0.spokenText(basis: .cost) } == ["\(spoken), \(detail)"])
     }
@@ -82,8 +83,12 @@ struct PlanOutlineTests {
     }
 
     @Test func aRepeatedReadSaysForWhichRows() throws {
-        let steps = try outline("SELECT * FROM customers c JOIN orders o ON o.id < c.id", [(0, "SCAN c"), (0, "SCAN o")]).items
-        #expect(steps.map(\.text.action) == ["Reads every row", "Reads every row for each row of customers"])
+        let tables = ["customers", "orders"].map { ($0, PlanSchema.Table(columns: ["id"])) }
+        let steps = try outline(
+            "SELECT * FROM customers c JOIN orders o ON o.id < c.id", [(0, "SCAN c"), (0, "SCAN o")],
+            schema: PlanSchema(tables: Dictionary(uniqueKeysWithValues: tables))
+        ).items
+        #expect(steps.map(\.text.action) == ["Reads row by row, without an index", "Reads every row for each row from customers"])
     }
 
     @Test func aTableReadTwiceIsShownWithItsAliases() throws {
@@ -115,7 +120,7 @@ struct PlanOutlineTests {
         #expect(shown.map(\.text.native) == plan.items.map(\.text.native))
         #expect((0..<table.numberOfRows).map(table.level(forRow:)) == [0, 1, 2, 1, 2, 0])
         #expect(table.tableColumns.map(\.title) == ["What it does", "On", "SQLite step"])
-        #expect(table.rowView(atRow: 2, makeIfNecessary: true)?.accessibilityLabel() == "Reads every row, customers, SCAN customers")
+        #expect(table.rowView(atRow: 2, makeIfNecessary: true)?.accessibilityLabel() == "Reads row by row, without an index, customers, SCAN customers")
     }
 
     /// Of the engine's own words the first ones are enough; the rest stands
@@ -136,6 +141,21 @@ struct PlanOutlineTests {
             }
         }
         #expect(table.frame.width <= 700)
+    }
+
+    /// The name of the index can be cut off, what is searched for not.
+    @Test func theConditionOfASearchIsReadableInANarrowWindow() throws {
+        let (table, window) = try table(showing: outline("SELECT * FROM orders o", [
+            (0, "SEARCH o USING INDEX orders_status_ordered_at (status=? AND ordered_at>?)"),
+        ]))
+        defer { window.contentView = nil }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let cell = table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTableCellView
+        cell?.layoutSubtreeIfNeeded()
+        let label = try #require(cell?.textField), font = try #require(label.font)
+        let condition = "status=? AND ordered_at>?", text = label.stringValue
+        let end = try #require(text.range(of: condition)).upperBound
+        #expect((String(text[..<end]) + "…").size(withAttributes: [.font: font]).width <= label.frame.width)
     }
 
     @Test func copyTakesTheStepsAsTheServerWroteThem() throws {

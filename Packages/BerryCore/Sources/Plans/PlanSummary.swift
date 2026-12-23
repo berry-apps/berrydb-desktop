@@ -1,12 +1,18 @@
 /// What a plan is said to do, in one or two sentences. Holds only what the
 /// steps prove, since it is what a reader takes in first and often alone.
+///
+/// Most findings name the way a table is read and leave open how much of it.
+/// `readsAgain`, `readsEveryRow` and `readsEveryEntry` say how much, and come
+/// only from steps that `SQLitePlanProof` marked.
 public struct PlanSummary: Sendable, Equatable {
     public enum Finding: Sendable, Equatable {
         case readsAgain(ReadAgain)
         /// `columns` is empty when no permanent index can be suggested.
         case buildsTemporaryIndex(on: String, columns: [String])
-        case readsEveryRow(EveryRow)
-        case readsWholeIndex(WholeIndex)
+        case readsEveryRow(of: String)
+        case readsEveryEntry(index: String, table: String)
+        case readsRowByRow(RowByRow)
+        case readsAlongIndex(AlongIndex)
         /// The smallest or largest value of a column, read from an index or
         /// by going through everything.
         case searchesForExtreme(in: String)
@@ -14,80 +20,63 @@ public struct PlanSummary: Sendable, Equatable {
         case readsUnknownPart(of: String)
         case unknownStep(String)
         case readsNoTable
-        case searchesEveryTable(SearchedTables)
+        case findsRows(Search)
         /// Of a plan with numbers, which tell more than the kinds of its
         /// steps.
         case standsOut(PlanStandout)
     }
 
-    /// A full read that starts over for each row of another one, which costs
+    /// A whole read that starts over for each row of another one, which costs
     /// the product of both.
     public struct ReadAgain: Sendable, Equatable {
         public enum What: Sendable, Equatable {
-            case tables([String])
+            case table(String)
             case index(String)
         }
 
         public var what: What
         /// The table whose rows start it over; nil when it is more than one.
         public var forEachRowOf: String?
-        public var mayStopEarly: Bool
     }
 
-    public struct EveryRow: Sendable, Equatable {
+    public struct RowByRow: Sendable, Equatable {
         /// Tables, and names that stand for a table that was not found.
         public var names: [String]
         /// Whether two of `names` can stand for one table.
         public var mayRepeatNames: Bool
-        public var mayStopEarly: Bool
         /// The other tables of the plan, when every one of them is searched
         /// by an index. Zero also when that is not certain.
         public var othersSearched: Int
-        /// Indexes on other tables that are read from start to end.
-        public var wholeIndexes: [String]
+        /// Indexes that other tables are read along.
+        public var indexes: [String]
     }
 
-    public struct WholeIndex: Sendable, Equatable {
+    public struct AlongIndex: Sendable, Equatable {
         public var index: String
         public var table: String
-        /// How many other indexes are read from start to end.
+        /// How many other indexes are read like this one.
         public var others: Int
-        public var tableRead: TableRead
-        public var mayStopEarly: Bool
+        /// Whether the step reads the index and not its table.
+        public var coversTheRead: Bool
     }
 
-    /// Whether the table of an index is read besides the index.
-    public enum TableRead: Sendable, Equatable {
-        case none
-        /// The rows the entries of the index point to.
-        case throughIndex
-        /// By another step, or because the statement changes the table.
-        case elsewhere
+    public struct Search: Sendable, Equatable {
+        /// Empty when the plan names none.
+        public var names: [String]
+        /// Nil for several ways at once, or when the plan does not say.
+        public var index: PlanIndex?
+        /// The first condition that can hold for many rows, as the server
+        /// wrote it.
+        public var range: String?
     }
 
-    public struct SearchedTables: Sendable, Equatable {
-        /// Whether a search has a range, which can cover every row.
-        public var hasRange: Bool
-        public var hasVirtualTable: Bool
-    }
-
-    /// Why a read may see less than everything. No plan shows it.
-    public enum EarlyEnd: Sendable, Equatable {
-        case limit
-        /// A subquery that needs one row, or a view with a LIMIT of its own.
-        case other
-    }
-
-    public enum Advice: Sendable, Equatable {
-        /// An index on a column in WHERE can avoid the full read.
-        case indexForCondition
-        /// An index on a column of the table that is compared with others can
-        /// avoid that it is read again.
-        case indexForRepeatedTable(String)
+    /// A column whose index can avoid the read of its table.
+    public struct Advice: Sendable, Equatable {
+        public var table: String
+        public var column: String
     }
 
     public var finding: Finding
-    public var earlyEnd: EarlyEnd?
     /// The names in the plan whose table is not known.
     public var unmatched: [String] = []
     /// Whether the statement can fire triggers, which no plan shows.
@@ -110,7 +99,9 @@ public struct PlanSummary: Sendable, Equatable {
         return PlanSummary(finding: .standsOut(PlanStandout.make(of: graph)), hidesTriggers: writes)
     }
 
-    static func make(of graph: PlanGraph, names: PlanNames) -> PlanSummary {
+    static func make(
+        of graph: PlanGraph, names: PlanNames, tables: [String: PlanSchema.Table], candidates: [PlainSelect.Column]
+    ) -> PlanSummary {
         // The result of a subquery is not a table, and the steps that build
         // it are in the plan as well.
         let reads = graph.steps.filter { step in
@@ -120,69 +111,64 @@ public struct PlanSummary: Sendable, Equatable {
             default: false
             }
         }
-        let finding = finding(of: graph, reads: reads, statementWrites: names.writes)
-        let unmatched = graph.steps.compactMap(\.object).filter { $0.kind == .unmatched }.map(\.name)
+        // `SCAN j VIRTUAL TABLE INDEX 1:` is no read of a table, so its name
+        // needs no explanation.
+        let unmatched = graph.steps.filter { $0.operation != .virtualTable }.compactMap(\.object)
+            .filter { $0.kind == .unmatched }.map(\.name)
         return PlanSummary(
-            finding: finding,
-            earlyEnd: mayStopEarly(finding) ? (names.limitsRows ? .limit : .other) : nil,
-            unmatched: unique(unmatched), hidesTriggers: names.writes, advice: advice(for: finding, reads, names)
+            finding: finding(of: graph, reads: reads, tables: tables), unmatched: unique(unmatched),
+            hidesTriggers: names.writes, advice: advice(for: reads, tables, candidates)
         )
     }
 
-    private static func finding(of graph: PlanGraph, reads: [PlanStep], statementWrites: Bool) -> Finding {
+    private static func finding(
+        of graph: PlanGraph, reads: [PlanStep], tables: [String: PlanSchema.Table]
+    ) -> Finding {
         if let again = readAgain(among: reads) { return .readsAgain(again) }
         if let step = reads.first(where: { $0.operation == .temporaryIndexSeek }), let object = step.object {
-            return .buildsTemporaryIndex(
-                on: object.name, columns: object.kind == .table ? equalityColumns(step.condition) : []
-            )
+            var columns = object.kind == .table ? equalityColumns(step.condition) : []
+            let indexed = tables[object.name.lowercased()]?.indexedFirst ?? []
+            // SQLite had an index on it and passed it over.
+            if columns.contains(where: { indexed.contains($0.lowercased()) }) { columns = [] }
+            return .buildsTemporaryIndex(on: object.name, columns: columns)
+        }
+        let whole = reads.first { !$0.mayStopEarly && ($0.operation == .fullScan || $0.operation == .fullIndexScan) }
+        if let object = whole?.object {
+            if case .named(let index, _) = object.index { return .readsEveryEntry(index: index, table: object.name) }
+            return .readsEveryRow(of: object.name)
         }
         let unknown = graph.steps.first { $0.operation == .unknown }
         let hasVirtualTable = graph.steps.contains { $0.operation == .virtualTable }
-        let whole = reads.filter { $0.operation == .fullScan || $0.operation == .filterBuild }
-        if !whole.isEmpty {
-            let isCertain = unknown == nil && !hasVirtualTable
-            return .readsEveryRow(everyRow(of: whole, among: reads, isCertain: isCertain))
+        let scans = reads.filter { $0.operation == .fullScan || $0.operation == .filterBuild }
+        if !scans.isEmpty {
+            return .readsRowByRow(rowByRow(scans, among: reads, isComplete: unknown == nil && !hasVirtualTable))
         }
-        if let index = wholeIndex(among: reads, statementWrites: statementWrites) { return .readsWholeIndex(index) }
+        if let index = alongIndex(among: reads) { return .readsAlongIndex(index) }
         if let object = reads.first(where: { $0.operation == .searchWithoutCondition })?.object {
             // In a join the value can be one of another table, which the plan
             // does not tell.
             return reads.count == 1 ? .searchesForExtreme(in: object.name) : .readsUnknownPart(of: object.name)
         }
         if let unknown { return .unknownStep(unknown.nativeName) }
-        if reads.isEmpty { return .readsNoTable }
-        return .searchesEveryTable(SearchedTables(
-            hasRange: reads.contains { isRange($0.condition) }, hasVirtualTable: hasVirtualTable
-        ))
+        return reads.isEmpty ? .readsNoTable : .findsRows(search(reads))
     }
 
     private static func readAgain(among reads: [PlanStep]) -> ReadAgain? {
-        let again = reads.filter { $0.repetition != nil }
-        let scans = again.filter { $0.operation == .fullScan }
-        guard let first = scans.first ?? again.first, let object = first.object else { return nil }
-        let steps = scans.isEmpty ? [first] : scans
+        guard let step = reads.first(where: { $0.repetition != nil }), let object = step.object else { return nil }
         var row: String?
-        if case .forEachRow(let table) = first.repetition, steps.allSatisfy({ $0.repetition == first.repetition }) {
-            row = table
-        }
-        let what: ReadAgain.What
-        if scans.isEmpty {
-            guard case .named(let index, _) = object.index else { return nil }
-            what = .index(index)
-        } else {
-            what = .tables(unique(scans.compactMap { $0.object?.name }))
-        }
-        return ReadAgain(what: what, forEachRowOf: row, mayStopEarly: steps.contains(where: \.mayStopEarly))
+        if case .forEachRow(let table) = step.repetition { row = table }
+        if case .named(let index, _) = object.index { return ReadAgain(what: .index(index), forEachRowOf: row) }
+        return ReadAgain(what: .table(object.name), forEachRowOf: row)
     }
 
-    private static func everyRow(of whole: [PlanStep], among reads: [PlanStep], isCertain: Bool) -> EveryRow {
-        let objects = whole.compactMap(\.object)
+    private static func rowByRow(_ scans: [PlanStep], among reads: [PlanStep], isComplete: Bool) -> RowByRow {
+        let objects = scans.compactMap(\.object)
         let names = unique(objects.map(\.name))
         let read = Set(names.map { $0.lowercased() })
         let others = Set(reads.compactMap { $0.object?.name.lowercased() }).subtracting(read)
         // Two names of the plan can stand for one table when either is not
         // known, so the others can only be counted when all are.
-        let canCount = isCertain && reads.allSatisfy { step in
+        let canCount = isComplete && reads.allSatisfy { step in
             switch step.operation {
             case .fullScan, .filterBuild, .indexSeek: step.object?.kind == .table
             default: false
@@ -193,58 +179,45 @@ public struct PlanSummary: Sendable, Equatable {
                   case .named(let index, _) = object.index else { return nil }
             return index
         }
-        return EveryRow(
+        return RowByRow(
             names: names, mayRepeatNames: objects.contains { $0.kind == .unmatched },
-            mayStopEarly: whole.contains(where: \.mayStopEarly), othersSearched: canCount ? others.count : 0,
-            wholeIndexes: unique(indexes)
+            othersSearched: canCount ? others.count : 0, indexes: unique(indexes)
         )
     }
 
-    private static func wholeIndex(among reads: [PlanStep], statementWrites: Bool) -> WholeIndex? {
+    private static func alongIndex(among reads: [PlanStep]) -> AlongIndex? {
         let scans = reads.filter { $0.operation == .fullIndexScan }
         guard let object = scans.first?.object, case .named(let index, let covers) = object.index else { return nil }
         let indexes = unique(scans.compactMap { step -> String? in
             guard case .named(let name, _) = step.object?.index else { return nil }
             return name
         })
-        // An UPDATE finds its rows by an index and opens the table to change
-        // them, which no step says. With a name that is not matched, another
-        // step can be the one that reads the table.
-        let isReadElsewhere = statementWrites || reads.contains { step in
-            guard let other = step.object else { return false }
-            guard other.name == object.name || other.kind == .unmatched || object.kind == .unmatched else { return false }
-            if case .named(_, coversTheRead: true) = other.index { return false }
-            return true
-        }
-        return WholeIndex(
-            index: index, table: object.name, others: indexes.count - 1,
-            tableRead: covers ? (isReadElsewhere ? .elsewhere : .none) : .throughIndex,
-            mayStopEarly: scans.contains(where: \.mayStopEarly)
+        return AlongIndex(index: index, table: object.name, others: indexes.count - 1, coversTheRead: covers)
+    }
+
+    private static func search(_ reads: [PlanStep]) -> Search {
+        Search(
+            names: unique(reads.compactMap { $0.object?.name }), index: reads.count == 1 ? reads[0].object?.index : nil,
+            range: reads.lazy.compactMap(\.condition).first(where: isRange)
         )
     }
 
-    private static func mayStopEarly(_ finding: Finding) -> Bool {
-        switch finding {
-        case .readsAgain(let read): read.mayStopEarly
-        case .readsEveryRow(let read): read.mayStopEarly
-        case .readsWholeIndex(let read): read.mayStopEarly
-        default: false
+    /// Only where one table is read row by row, so that it is clear which
+    /// read the index avoids.
+    private static func advice(
+        for reads: [PlanStep], _ tables: [String: PlanSchema.Table], _ candidates: [PlainSelect.Column]
+    ) -> Advice? {
+        let scans = reads.filter { $0.operation == .fullScan }.compactMap(\.object)
+        guard scans.count == 1, let object = scans.first, object.kind == .table,
+              !reads.contains(where: { $0.operation == .temporaryIndexSeek }),
+              let table = tables[object.name.lowercased()] else { return nil }
+        // A column without a qualifier that two tables have is an error, so
+        // the one that has it is meant.
+        let column = candidates.first { column in
+            (column.qualifier ?? object.planName.lowercased()) == object.planName.lowercased()
+                && table.columns.contains(column.name) && !table.indexedFirst.contains(column.name)
         }
-    }
-
-    private static func advice(for finding: Finding, _ reads: [PlanStep], _ names: PlanNames) -> Advice? {
-        switch finding {
-        case .readsAgain(let read):
-            guard case .tables(let tables) = read.what, tables.count == 1 else { return nil }
-            let again = reads.filter { $0.repetition != nil && $0.operation == .fullScan }.compactMap(\.object)
-            let canHelp = again.allSatisfy { $0.kind == .table && names.comparesColumns(of: $0.planName) }
-            return canHelp ? .indexForRepeatedTable(tables[0]) : nil
-        case .readsEveryRow:
-            let scans = reads.filter { $0.operation == .fullScan }.compactMap(\.object)
-            let canHelp = scans.allSatisfy { $0.kind == .table && names.isOnlySourceWithCondition($0.planName) }
-            return canHelp && !scans.isEmpty ? .indexForCondition : nil
-        default: return nil
-        }
+        return column.map { Advice(table: object.name, column: $0.name) }
     }
 
     /// The columns of `city=? AND country=?`; empty when the text has any

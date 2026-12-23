@@ -8,15 +8,19 @@ import BerryDriverKit
 /// that is not known at all is marked as such: a plan holding one is never
 /// said to read no table in full. The forms were compared with SQLite 3.54.0.
 enum SQLitePlanReader {
-    static func read(_ plan: RawPlan, names: PlanNames) -> PlanReading {
+    static func read(
+        _ plan: RawPlan, statement: String, objects: [SchemaObject], schema: PlanSchema, driver: DriverID
+    ) -> PlanReading {
         guard plan.rows.count <= PlanReader.stepLimit else { return .unreadable(.tooLarge) }
         // libSQL can leave out the columns of an answer without rows.
         if plan.rows.isEmpty { return .noSteps }
+        let names = PlanNames(statement: statement, objects: objects, schema: schema, driver: driver)
         do throws(PlanReadFailure) {
             let rows = try rows(of: plan)
             var steps: [PlanStep] = []
             steps.reserveCapacity(rows.count)
             for (row, parent) in try treeOrder(of: rows) {
+                try PlanReadFailure.checkCancellation()
                 var step = step(from: rows[row].detail, names: names)
                 step.id = steps.count
                 step.parent = parent
@@ -24,10 +28,10 @@ enum SQLitePlanReader {
                 steps.append(step)
             }
             settleDerivedNames(in: &steps, names: names)
-            settleEarlyStops(in: &steps, names: names)
-            settleRepetitions(in: &steps)
+            SQLitePlanProof.mark(&steps, of: statement, tables: schema.tables, driver: driver)
+            let columns = PlainSelect.columnsForAnIndex(of: statement, driver: driver)
             let graph = PlanGraph(kind: .estimated, steps: steps)
-            return .plan(graph, .make(of: graph, names: names))
+            return .plan(graph, .make(of: graph, names: names, tables: schema.tables, candidates: columns))
         } catch {
             return .unreadable(error)
         }
@@ -168,7 +172,8 @@ enum SQLitePlanReader {
     ) {
         step.object = object(named: name, names: names, index: access.index)
         step.condition = access.condition
-        step.mayStopEarly = access.stopsAtFirstMatch
+        // Nothing in a plan tells that a read goes to the end.
+        step.mayStopEarly = true
         if access.isVirtual {
             step.operation = .virtualTable
         } else if access.index == .temporary {
@@ -201,7 +206,6 @@ enum SQLitePlanReader {
         var index: PlanIndex?
         var condition: String?
         var isVirtual = false
-        var stopsAtFirstMatch = false
 
         /// Nil for a form that is not known.
         init?(_ text: Substring) {
@@ -211,20 +215,14 @@ enum SQLitePlanReader {
             }
             var text = text
             while true {
-                if let rest = text.dropping(suffix: " LEFT-JOIN") {
+                if let rest = text.dropping(suffix: " LEFT-JOIN") ?? text.dropping(suffix: " EXISTS") {
                     text = rest
-                } else if let rest = text.dropping(suffix: " EXISTS") {
-                    text = rest
-                    stopsAtFirstMatch = true
                 } else {
                     break
                 }
             }
             // Behind the name when an index is used, at the end when not.
-            if let rest = text.dropping(prefix: " EXISTS") {
-                text = rest
-                stopsAtFirstMatch = true
-            }
+            if let rest = text.dropping(prefix: " EXISTS") { text = rest }
             if text.isEmpty { return }
             guard let using = text.dropping(prefix: " USING ") else { return nil }
             let parts = String(using).beforeCondition()
@@ -284,77 +282,6 @@ enum SQLitePlanReader {
                 steps[index].object?.kind = .unmatched
             }
         }
-    }
-
-    private static func settleEarlyStops(in steps: inout [PlanStep], names: PlanNames) {
-        // A view can hold a LIMIT as well.
-        let anywhere = names.limitsRows || names.hidesNames
-        // Rows are sorted once all of them are there, so whatever stands
-        // beside the sort is read to the end. A subquery with a LIMIT of its
-        // own is kept apart and stands below another step.
-        let sorts: Set = ["USE TEMP B-TREE FOR ORDER BY", "USE TEMP B-TREE FOR GROUP BY"]
-        let sorted = Set(steps.filter { sorts.contains($0.nativeName) }.map(\.parent))
-        /// Whether each step is part of a subquery that gives one value, for
-        /// which SQLite stops at the first row.
-        var isScalar: [Bool] = []
-        for index in steps.indices {
-            let isInside = steps[index].parent.map { isScalar[$0] } ?? false
-            isScalar.append(isInside || steps[index].nativeName.contains("SCALAR SUBQUERY "))
-            guard steps[index].object != nil, !sorted.contains(steps[index].parent) else { continue }
-            if anywhere || isScalar[index] { steps[index].mayStopEarly = true }
-        }
-    }
-
-    /// Marks the full reads that start over.
-    ///
-    /// The loops of one query stand beside each other, the outermost first
-    /// (https://www.sqlite.org/eqp.html), and a CORRELATED subquery depends on
-    /// one of the loops beside it. Only when the outermost goes through a
-    /// whole table does everything that depends on it run many times: a
-    /// search by a key can find one row.
-    private static func settleRepetitions(in steps: inout [PlanStep]) {
-        var outermost: [Int?: Int] = [:]
-        for step in steps where isLoop(step) && outermost[step.parent] == nil { outermost[step.parent] = step.id }
-        /// Why the steps below each step start over.
-        var below: [PlanRepetition?] = []
-        for index in steps.indices {
-            let step = steps[index]
-            let around = step.parent.flatMap { below[$0] }
-            var here = around
-            if let first = outermost[step.parent].map({ steps[$0] }), first.id != index, isFullRead(first),
-               !first.nativeName.contains(" EXISTS") {
-                here = around == nil ? .forEachRow(of: first.object?.name ?? "") : .manyTimes
-            }
-            if isLoop(step) {
-                if isFullRead(step) { steps[index].repetition = here }
-                below.append(around)
-            } else if step.nativeName.hasPrefix("CORRELATED ") {
-                below.append(here)
-            } else if runsOnce(step) {
-                below.append(nil)
-            } else {
-                below.append(around)
-            }
-        }
-    }
-
-    private static func isLoop(_ step: PlanStep) -> Bool {
-        ["SCAN ", "SEARCH "].contains { step.nativeName.hasPrefix($0) } || step.nativeName == "MULTI-INDEX OR"
-    }
-
-    /// Whether the step goes through a table or one of its indexes, and not
-    /// through a result that was built before.
-    private static func isFullRead(_ step: PlanStep) -> Bool {
-        switch step.operation {
-        case .fullScan, .fullIndexScan: step.object?.kind != .derived
-        default: false
-        }
-    }
-
-    /// Whether the result of the steps below is kept for all rows.
-    private static func runsOnce(_ step: PlanStep) -> Bool {
-        ["MATERIALIZE ", "SCALAR SUBQUERY ", "LIST SUBQUERY ", "REUSE ", "RIGHT-JOIN "]
-            .contains { step.nativeName.hasPrefix($0) }
     }
 }
 

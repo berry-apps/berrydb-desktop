@@ -17,6 +17,8 @@ struct OrderedJSON: Sendable {
         /// `offset` is the UTF-8 byte at which the text stops being JSON.
         case notWellFormed(offset: Int)
         case tooDeep
+        case tooManyParts
+        case cancelled
     }
 
     struct Part: Sendable {
@@ -30,6 +32,10 @@ struct OrderedJSON: Sendable {
     }
 
     static let depthLimit = 2_000
+    /// A part takes about 50 bytes besides its text, so a document of short
+    /// values takes many times its own size. A step of a PostgreSQL plan has
+    /// about 25.
+    static let partLimit = 1_000_000
 
     private(set) var parts: [Part] = []
     private let bytes: [UInt8]
@@ -64,6 +70,8 @@ struct OrderedJSON: Sendable {
         var open: [Int] = []
         var name: String?
         while true {
+            guard parts.count < Self.partLimit else { throw .tooManyParts }
+            if parts.count.isMultiple(of: 4_096), Task.isCancelled { throw .cancelled }
             // A value starts here.
             skipSpace(&offset)
             guard offset < bytes.count else { throw .notWellFormed(offset: offset) }

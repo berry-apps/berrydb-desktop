@@ -65,6 +65,15 @@ struct SQLitePlanReaderTests {
         #expect(read(rows) == .unreadable(.tooLarge))
     }
 
+    @Test func readingEndsWhenNobodyWaitsForIt() async {
+        let work = Task.detached {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return SQLitePlan.read("SCAN customers", of: "SELECT * FROM customers")
+        }
+        let reading = await work.value
+        #expect(reading == .unreadable(.cancelled))
+    }
+
     @Test func formatsOfOtherEnginesHaveNoReader() {
         for format in [PlanFormat.postgresText, .mysqlTable, .mysqlTree, .sqlServerShowplanXML] {
             let plan = RawPlan(format: format, columns: SQLitePlan.columns, rows: [])
@@ -252,6 +261,8 @@ struct SQLitePlanReaderTests {
         #expect(graph.steps[0].object?.kind == .unmatched)
         // Tables of SQLite itself, which no list has.
         #expect(names("SCAN m", "SELECT * FROM sqlite_schema m") == ["table sqlite_schema"])
+        // `CREATE TABLE … AS` writes into it under this name.
+        #expect(names("SCAN main.sqlite_master", "CREATE TABLE copy AS SELECT * FROM customers") == ["table sqlite_master"])
     }
 
     // MARK: Results that steps build
