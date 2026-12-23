@@ -293,6 +293,14 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
                 let affected = dbcount(dbproc)
                 if affected >= 0 { totalAffected = (totalAffected ?? 0) + Int64(affected) }
             }
+            if let error = Self.lateFailure(dbproc) {
+                continuation.finish(throwing: reported(error))
+                return
+            }
+        }
+        if let error = Self.lateFailure(dbproc) {
+            continuation.finish(throwing: reported(error))
+            return
         }
 
         // The server finishes the answer of a session it ends while rows are
@@ -489,6 +497,17 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// the end of the session.
     private static func unreadResults(_ dbproc: OpaquePointer) -> UnreadResults {
         UnreadResults(reported: isLost(dbproc) ? currentError(dbproc) : .notConnected)
+    }
+
+    /// The error of a statement that failed after sending its column
+    /// metadata, nil when there is none. DB-Library ends such a result like a
+    /// whole one, so this is asked after the rows, before the drain clears
+    /// it.
+    private static func lateFailure(_ dbproc: OpaquePointer) -> (any Error)? {
+        guard let message = SQLServerErrorBox.shared.takeServerError(dbproc: dbproc) else { return nil }
+        let error = DriverError.queryFailed(message: message, code: nil)
+        guard !drainResults(dbproc) else { return error }
+        return UnreadResults(reported: isLost(dbproc) ? .connectionLost(message) : error)
     }
 
     /// Unwraps `UnreadResults` and marks the connection broken.
@@ -967,6 +986,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
                 continue rowLoop
             }
         }
+        if let error = lateFailure(dbproc) { throw error }
         // DB-Library requires the current command's results to be fully
         // consumed before issuing another.
         guard drainResults(dbproc) else { throw unreadResults(dbproc) }

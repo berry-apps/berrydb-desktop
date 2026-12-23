@@ -92,6 +92,7 @@ struct MySQLLargeResultTests {
         private(set) var ids: [Int64] = []
         private(set) var largestBatch = 0
         private(set) var isComplete = false
+        private(set) var lastRow: [BerryValue] = []
 
         init(_ stream: AsyncThrowingStream<ResultEvent, any Error>) { iterator = stream.makeAsyncIterator() }
 
@@ -101,6 +102,7 @@ struct MySQLLargeResultTests {
             case .rows(let rows):
                 largestBatch = max(largestBatch, rows.count)
                 for row in rows { if case .int(let id)? = row.first { ids.append(id) } }
+                lastRow = rows.last ?? []
             case .complete: isComplete = true
             case .columns: break
             case nil: return false
@@ -225,6 +227,35 @@ struct MySQLLargeResultTests {
             try await within { try await reader.takeRest() }
             #expect(reader.ids.count == rows)
             #expect(reader.isComplete)
+        }
+    }
+
+    /// The connection stops reading at the last short row, while a value of
+    /// several packets is still to come, and that value then arrives whole:
+    /// once its reader has caught up, or for a Stop, which must not wait for
+    /// the reader.
+    @Test(arguments: [false, true])
+    func aLongValueAfterAStallArrivesWhole(stopped: Bool) async throws {
+        // The column names and seven batches make eight items.
+        let rows = 7 * MySQLDriverConnection.batchSize, payload = 40_000_000
+        try await withFixture(rows: rows) { fixture, connection in
+            let reader = SlowReader(connection.execute(MySQLStatementStubServer.manyThenLongRow(payload: payload)))
+            try await waitUntil { await connection.isReadGateShutForTesting }
+            #expect(try await fixture.stub.observed().statementsClosed == 0)
+
+            if stopped {
+                connection.cancelCurrentQuery()
+                try await fixture.stub.wait { $0.statementsClosed == 1 }
+            }
+            try await within { try await reader.takeRest() }
+
+            #expect(reader.isComplete)
+            #expect(reader.ids.count == rows + 1)
+            let length = MySQLStatementStubServer.longValueLength(payload: payload - 4, asText: false)
+            // Compared outside `#expect`, which would print the value.
+            let isWhole = reader.lastRow.last == .text(MySQLStatementStubServer.longValue(length: length))
+            #expect(isWhole, "the long value is not the one sent")
+            #expect(try await connection.currentDatabase() == "berry")
         }
     }
 

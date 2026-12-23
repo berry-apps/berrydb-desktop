@@ -10,16 +10,8 @@ public enum SideConnectionPurpose: Sendable, Hashable {
     case plan
     case aiReadOnly
 
-    /// Sent at connect where the driver can: `application_name` on
-    /// PostgreSQL, the program name on SQL Server.
-    public var applicationName: String {
-        switch self {
-        case .metadata: "BerryDB metadata"
-        case .monitor: "BerryDB monitor"
-        case .plan: "BerryDB plan"
-        case .aiReadOnly: "BerryDB AI (read-only)"
-        }
-    }
+    /// The name of `ownRole`.
+    public var applicationName: String { ownRole.applicationName }
 
     /// The name of a connection of this purpose that the server keeps
     /// read-only (`ReadOnlyConnections`).
@@ -36,6 +28,25 @@ public enum SideConnectionPurpose: Sendable, Hashable {
         case .monitor: .monitor
         case .plan: .plan
         case .aiReadOnly: .aiReadOnly
+        }
+    }
+}
+
+extension OwnSessionRole {
+    /// The name a connection of this role gives the server. Sent at connect
+    /// where the driver can: `application_name` on PostgreSQL, the program
+    /// name on SQL Server.
+    package var applicationName: String {
+        switch self {
+        // Not in `OwnServerSessions.helperApplications`: every copy of the
+        // app sends it, so it does not tell whose session one is.
+        case .main: "BerryDB"
+        case .metadata: "BerryDB metadata"
+        case .monitor: "BerryDB monitor"
+        case .plan: "BerryDB plan"
+        case .aiReadOnly: "BerryDB AI (read-only)"
+        case .privilegeCheck: "BerryDB privilege check"
+        case .mcpRelay, .mcpHelper: OwnServerSessions.mcpApplicationName
         }
     }
 }
@@ -84,6 +95,9 @@ public actor OwnServerSessions {
             connection: connection, role: role, sessionID: sessionID, profileID: profileID
         ))
     }
+
+    /// How many connections were registered and are not known to be gone.
+    var registeredCount: Int { entries.count }
 
     /// The sessions this process holds on the server of the app session
     /// `sessionID`: those registered for that session, and those registered

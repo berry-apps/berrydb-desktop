@@ -438,6 +438,7 @@
 "BerryDB (monitor)" = "BerryDB (theo dõi tiến trình)";
 "BerryDB (query plans)" = "BerryDB (kế hoạch truy vấn)";
 "BerryDB (AI, read-only)" = "BerryDB (AI, chỉ đọc)";
+"BerryDB (privilege check)" = "BerryDB (kiểm tra quyền)";
 "BerryDB (MCP)" = "BerryDB (MCP)";
 "BerryDB MCP helper, by application name" = "Tiến trình hỗ trợ MCP của BerryDB, nhận theo tên ứng dụng";
 "Session %@: user “%@”, database “%@”" = "Phiên %1$@: user “%2$@”, database “%3$@”";

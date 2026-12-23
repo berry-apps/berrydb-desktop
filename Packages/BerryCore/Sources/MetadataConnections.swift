@@ -111,17 +111,16 @@ public actor MetadataConnections {
     }
 
     private func open(_ session: Session) async throws -> Opened {
-        let effective = session.effectiveConfig.withApplicationName(purpose.applicationName)
+        let effective = session.effectiveConfig
         guard let driverType = driverType(effective.driver) else {
             throw DriverError.unsupported("Driver \(effective.driver.rawValue) is not registered")
         }
-        let connection = try await driverType.init().connect(effective)
-        if let identifying = connection as? any ServerSessionIdentifying {
-            await ownSessions.register(
-                identifying, role: purpose.ownRole, sessionID: session.id, profileID: session.profileID
-            )
-        }
+        let connection = try await OwnConnection.open(
+            effective, named: purpose.applicationName, role: purpose.ownRole,
+            sessionID: session.id, profileID: session.profileID, driver: driverType, ownSessions: ownSessions
+        )
         let applied = await Self.applyTimeout(on: connection, driver: effective.driver, purpose: purpose)
+        await Self.boundLockWait(on: connection, driver: effective.driver)
         return Opened(connection: connection, timeoutApplied: applied)
     }
 
@@ -169,12 +168,34 @@ public actor MetadataConnections {
         return false
     }
 
+    /// Makes a SQL Server connection give up on a lock after
+    /// `statementTimeout`. By default it waits without limit, and the locks
+    /// of another session's uncommitted DDL are on the catalog's own rows:
+    /// on SQL Server 2022 a harvest waited until that session ended its
+    /// transaction. The setting is in milliseconds and lasts for the
+    /// connection
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-lock-timeout-transact-sql).
+    ///
+    /// It bounds each wait for a lock and not how long a statement runs, so
+    /// it does not count for `timeoutApplied(sessionID:)`. A server that
+    /// refuses it keeps its connection, as one that refuses a timeout does.
+    private static func boundLockWait(on connection: any DriverConnection, driver: DriverID) async {
+        guard driver == .sqlserver else { return }
+        let milliseconds = statementTimeout.components.seconds * 1000
+        do {
+            for try await _ in connection.execute("SET LOCK_TIMEOUT \(milliseconds)") {}
+        } catch {
+            // The reads then wait for a lock as they do without the setting.
+        }
+    }
+
     /// The session statements that bound a metadata query on a connection that
     /// cannot bound each statement on its own, in the order they are tried.
     /// For catalog reads PostgreSQL always can, so only MySQL is listed: a
     /// MySQL server before 8.0.3, a MariaDB server before 10.1.2, or one
-    /// whose version the driver cannot read. Engines not listed run without
-    /// a timeout.
+    /// whose version the driver cannot read. Statements on engines not listed
+    /// may run without limit; on SQL Server only their waits for locks are
+    /// bounded, see `boundLockWait(on:driver:)`.
     ///
     /// - PostgreSQL, monitor connection only: `statement_timeout` ends any
     ///   statement that runs longer.
