@@ -61,30 +61,35 @@ struct SQLServerLostConnectionServerTests {
         if let failure { throw failure }
     }
 
-    /// The server ends the statement with the reason, error 596, and closes
-    /// the connection after it, so the next statement is the one that finds
-    /// it lost. Both connections are open before the long statement starts,
-    /// since it blocks its thread until it ends.
-    @Test(.timeLimit(.minutes(2)), arguments: TestServer.sqlServerFamily)
-    func aSessionKilledDuringAStatementGivesTheServersReason(server: TestServer) async throws {
+    /// The server ends the answer with the reason, error 596 of severity 21,
+    /// and closes the connection after it. The rows that arrived must not look
+    /// like all of them. Both connections are open before the long statement
+    /// starts, since it can block its thread until it ends.
+    @Test(.timeLimit(.minutes(2)), arguments: TestServer.sqlServerFamily, [
+        "WAITFOR DELAY '00:00:30'",
+        "SELECT a.object_id FROM sys.all_objects a CROSS JOIN sys.all_objects b CROSS JOIN sys.all_objects c",
+    ])
+    func aSessionKilledDuringAStatementIsALostConnection(server: TestServer, statement: String) async throws {
         let observer = try await Self.connect(to: server)
         let victim = try await Self.connect(to: server)
         let session = try await Self.sessionID(victim)
-        let statement = Task { try await SQLServerRepro.run(victim, "WAITFOR DELAY '00:00:30'") }
-        let waiting = "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = \(session) AND wait_type = 'WAITFOR'"
+        let running = Task { for try await _ in victim.execute(statement) {} }
+        let requests = "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = \(session)"
         try await within(.seconds(20)) {
-            while try await SQLServerRepro.run(observer, waiting).rows != [[.int(1)]] {
+            while try await SQLServerRepro.run(observer, requests).rows != [[.int(1)]] {
                 try await Task.sleep(for: .milliseconds(100))
             }
         }
         _ = try await SQLServerRepro.run(observer, "KILL \(session)")
         do {
-            _ = try await statement.value
+            try await running.value
             Issue.record("the statement of a killed session worked")
-        } catch let error as DriverError {
-            #expect(error.localizedDescription.contains("session is in the kill state"))
+        } catch DriverError.connectionLost(let reason) {
+            print("SQLServerLostConnectionServerTests KILL during \(statement.prefix(7)) on \(server.label): \(reason)")
+            #expect(!reason.isEmpty && !reason.hasPrefix("Unknown"))
         }
-        try await Self.expectLost(victim, session: session, observer: observer, "KILL during a statement on \(server.label)")
+        await Self.expectRefused(victim)
+        await victim.close()
         #expect(await observer.ping())
         await observer.close()
     }
@@ -131,12 +136,17 @@ struct SQLServerLostConnectionServerTests {
             print("SQLServerLostConnectionServerTests \(how): \(reason)")
             #expect(!reason.isEmpty && !reason.hasPrefix("Unknown"))
         }
+        await expectRefused(victim)
+        await victim.close()
+    }
+
+    /// Once the loss is reported, nothing more is sent on the connection.
+    private static func expectRefused(_ victim: SQLServerConnection) async {
         await #expect {
             _ = try await SQLServerRepro.run(victim, "SELECT 1")
         } throws: { error in
             if case DriverError.notConnected = error { true } else { false }
         }
         #expect(await !victim.ping())
-        await victim.close()
     }
 }
