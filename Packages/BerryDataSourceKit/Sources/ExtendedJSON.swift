@@ -6,7 +6,8 @@ import Foundation
 ///
 /// Written in the relaxed form, which is the easier one to read, and in the
 /// canonical form where the relaxed one loses the type: a 64-bit integer
-/// small enough for 32 bits, and a date outside the years 1970 to 9999.
+/// small enough for 32 bits, and a date outside the years 1970 to 9999. The
+/// indented text a person edits shows a date from the year 0 on as text too.
 /// Fields keep their order. `parse(text(document))` is `document`.
 public enum ExtendedJSON {
     /// `document` on one line, or indented for a person to read.
@@ -18,15 +19,20 @@ public enum ExtendedJSON {
 
     /// Reads both forms of Extended JSON v2.
     public static func parse(_ text: String) throws -> BerryDocument {
-        var parser = JSONTextParser(text)
+        try parse(text, takesShellForms: false)
+    }
+
+    private static func parse(_ text: String, takesShellForms: Bool) throws -> BerryDocument {
+        var parser = JSONTextParser(text, takesShellForms: takesShellForms)
         return try typed(try parser.parse(), field: "")
     }
 
     /// Reads what a person typed: one document, in which a `$` name that is
     /// no type is taken for a misspelled one unless `opened`, the document
-    /// the text was made from, holds it too.
+    /// the text was made from, holds it too. A value may also be written the
+    /// way the shell does, such as `ISODate("2026-01-31T09:30:00Z")`.
     public static func parseTyped(_ text: String, replacing opened: BerryDocument) throws -> BerryDocument {
-        let document = try parse(text)
+        let document = try parse(text, takesShellForms: true)
         guard case .object = document else { throw ExtendedJSONError.notADocument }
         let unknown = dollarNames(in: document).subtracting(dollarNames(in: opened)).subtracting(["$ref", "$id", "$db"])
         if let name = unknown.min() { throw ExtendedJSONError.unknownType(name) }
@@ -274,18 +280,20 @@ extension ExtendedJSONError: LocalizedError {
 /// one runs for every date of a backup and every visible date of a grid.
 public enum ISODate {
     /// `date` in UTC, with milliseconds only when there are some. Nil outside
-    /// the years 1970 to 9999, which the relaxed form does not write as text.
+    /// the years 0 to 9999, which `milliseconds` does not read.
     public static func text(_ date: Date) -> String? {
         let milliseconds = date.wholeMilliseconds
-        guard (0..<253_402_300_800_000).contains(milliseconds) else { return nil }
-        let (days, rest) = milliseconds.quotientAndRemainder(dividingBy: 86_400_000)
+        guard (-62_167_219_200_000..<253_402_300_800_000).contains(milliseconds) else { return nil }
+        // Rounded down, so that the rest is the time of the day before 1970 too.
+        let days = (milliseconds >= 0 ? milliseconds : milliseconds - 86_399_999) / 86_400_000
+        let rest = milliseconds - days * 86_400_000
 
         // Days since 1970 to a calendar date, counting years from March so
         // that a leap day ends one:
         // https://howardhinnant.github.io/date_algorithms.html#civil_from_days
         let shifted = days + 719_468
-        let era = shifted / 146_097
-        let dayOfEra = shifted % 146_097
+        let era = (shifted >= 0 ? shifted : shifted - 146_096) / 146_097
+        let dayOfEra = shifted - era * 146_097
         let yearOfEra = (dayOfEra - dayOfEra / 1460 + dayOfEra / 36_524 - dayOfEra / 146_096) / 365
         let dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100)
         let monthFromMarch = (5 * dayOfYear + 2) / 153

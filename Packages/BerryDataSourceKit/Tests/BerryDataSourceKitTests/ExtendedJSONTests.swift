@@ -79,6 +79,21 @@ struct ExtendedJSONTests {
         """)
     }
 
+    /// A date of birth is not to be edited as a number of milliseconds.
+    @Test(arguments: [
+        (-1, "1969-12-31T23:59:59.999Z"), (-284_643_869_501, "1960-12-24T12:15:30.499Z"),
+        (-62_135_596_800_000, "0001-01-01T00:00:00Z"), (-62_167_219_200_000, "0000-01-01T00:00:00Z"),
+    ] as [(Int64, String)]) func aPersonReadsADateBefore1970AsText(milliseconds: Int64, text: String) throws {
+        let date = BerryDocument.date(milliseconds: milliseconds)
+        #expect(ExtendedJSON.text(date, indented: true) == #"{"$date": "\#(text)"}"#)
+        #expect(try ExtendedJSON.parse(ExtendedJSON.text(date, indented: true)) == date)
+    }
+
+    @Test func aDateBeforeTheYearZeroStaysANumber() {
+        #expect(ExtendedJSON.text(.date(milliseconds: -62_167_219_200_001), indented: true)
+            == #"{"$date": {"$numberLong": "-62167219200001"}}"#)
+    }
+
     @Test(arguments: [
         (#"{"$numberInt": "42"}"#, BerryDocument.int(42)),
         (#"{"$numberLong": "9000000000"}"#, .int(9_000_000_000)),
@@ -156,6 +171,30 @@ struct ExtendedJSONTests {
     @Test func onlyOneDocumentCanBeTyped() {
         for text in ["[1]", "5", #"{"$oid": "56e1fc72e0c917e9c4714161"}"#] {
             #expect(throws: ExtendedJSONError.notADocument) { try ExtendedJSON.parseTyped(text, replacing: .object([])) }
+        }
+    }
+
+    /// The forms the shell tab takes. A backup holds none of them, so
+    /// `parse` still refuses them.
+    @Test(arguments: [
+        (#"ISODate("2026-01-31T09:30:00Z")"#, BerryDocument.date(milliseconds: 1_769_851_800_000)),
+        (#"new Date( "2026-01-31T09:30:00Z" )"#, .date(milliseconds: 1_769_851_800_000)),
+        (#"ObjectId("56e1fc72e0c917e9c4714161")"#, .objectID("56e1fc72e0c917e9c4714161")),
+        (#"NumberLong("42")"#, .int64(42)), (#"NumberDecimal("19.90")"#, .bson(.decimal128(Decimal128("19.90")!))),
+        (#"UUID("00010203-0405-0607-0809-0a0b0c0d0e0f")"#, .binary(subtype: 4, Data(0..<16))),
+    ]) func theFormsOfTheShellCanBeTyped(text: String, value: BerryDocument) throws {
+        let document = #"{"list": [\#(text)], "v": \#(text)}"#
+        #expect(try ExtendedJSON.parseTyped(document, replacing: .object([]))
+            == .object([("list", .array([value])), ("v", value)]))
+        #expect(throws: ExtendedJSONError.syntax(line: 1)) { try ExtendedJSON.parse(document) }
+    }
+
+    @Test func aWrongShellFormIsNamedWithItsField() {
+        #expect(throws: ExtendedJSONError.value(field: "at", marker: "$date")) {
+            try ExtendedJSON.parseTyped(#"{"at": ISODate("31/01/2026")}"#, replacing: .object([]))
+        }
+        for text in [#"{"at": ISODate()}"#, #"{"at": ISODate("2026-01-31"}"#, #"{"at": Foo("x")}"#, #"{"at": new ObjectId}"#] {
+            #expect(throws: ExtendedJSONError.syntax(line: 1)) { try ExtendedJSON.parseTyped(text, replacing: .object([])) }
         }
     }
 

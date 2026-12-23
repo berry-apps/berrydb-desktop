@@ -20,10 +20,11 @@ struct ExtendedJSONWriter {
         case .string(let text): writeString(text)
         case .objectID(let hex): writeMarker("$oid", hex)
         case .date(let date):
-            if let text = ISODate.text(date) {
+            let milliseconds = date.wholeMilliseconds
+            if indented || milliseconds >= 0, let text = ISODate.text(date) {
                 writeMarker("$date", text)
             } else {
-                writeDate(milliseconds: date.wholeMilliseconds)
+                writeDate(milliseconds: milliseconds)
             }
         case .binary(let bytes): writeBinary(0, bytes)
         case .vector: value.binaryParts.map { writeBinary($0.subtype, $0.bytes) }
@@ -169,6 +170,7 @@ struct ExtendedJSONWriter {
 /// whether a number was written as `5` or `5.0`.
 struct JSONTextParser {
     private let bytes: [UInt8]
+    private let takesShellForms: Bool
     private var index = 0
     private var line = 1
 
@@ -176,8 +178,16 @@ struct JSONTextParser {
     /// The limit keeps a hostile text from exhausting the stack.
     private static let maximumDepth = 200
 
-    init(_ text: String) {
+    /// The functions of the shell that hold a type JSON has none for, and
+    /// the marker each is read as.
+    private static let shellForms = [
+        ("ISODate", "$date"), ("Date", "$date"), ("ObjectId", "$oid"), ("UUID", "$uuid"),
+        ("NumberInt", "$numberInt"), ("NumberLong", "$numberLong"), ("NumberDecimal", "$numberDecimal"),
+    ]
+
+    init(_ text: String, takesShellForms: Bool = false) {
         bytes = Array(text.utf8)
+        self.takesShellForms = takesShellForms
     }
 
     mutating func parse() throws -> BerryDocument {
@@ -212,6 +222,7 @@ struct JSONTextParser {
     private mutating func value(depth: Int) throws -> BerryDocument {
         guard depth <= Self.maximumDepth else { throw ExtendedJSONError.tooDeep }
         skipSpace()
+        if takesShellForms, let marker = try shellForm() { return marker }
         switch next {
         case UInt8(ascii: "{"): return try object(depth: depth)
         case UInt8(ascii: "["): return try array(depth: depth)
@@ -245,6 +256,25 @@ struct JSONTextParser {
         repeat { items.append(try value(depth: depth + 1)) } while take(",")
         guard take("]") else { throw syntaxError }
         return .array(items)
+    }
+
+    /// `ISODate("…")` or `new Date("…")` as `{"$date": "…"}`; nil when no
+    /// function of `shellForms` is next.
+    private mutating func shellForm() throws -> BerryDocument? {
+        if bytes[index...].starts(with: "new ".utf8) {
+            index += 4
+            skipSpace()
+        }
+        guard let (name, marker) = Self.shellForms.first(where: { bytes[index...].starts(with: $0.0.utf8) }) else {
+            return nil
+        }
+        index += name.utf8.count
+        guard take("(") else { throw syntaxError }
+        skipSpace()
+        guard next == UInt8(ascii: "\"") else { throw syntaxError }
+        let text = try string()
+        guard take(")") else { throw syntaxError }
+        return .object([(marker, .string(text))])
     }
 
     private mutating func word(_ word: String, _ value: BerryDocument) throws -> BerryDocument {
