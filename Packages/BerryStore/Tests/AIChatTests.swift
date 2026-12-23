@@ -37,6 +37,84 @@ struct AIChatTests {
         #expect(try store.aiThreads(dialect: "postgres", connectionKey: nil).map(\.id) == [legacy.id])
     }
 
+    private func message(_ role: String, _ content: String, thread: UUID) -> AIMessageRecord {
+        AIMessageRecord(threadID: thread, seq: 0, role: role, content: content, createdAt: Date())
+    }
+
+    /// Turns saved one after another form one path, numbered without gaps,
+    /// and only the first names the thread.
+    @Test func turnsAreAppendedToTheActivePath() async throws {
+        let store = try makeStore()
+        let thread = AIThreadRecord(dialect: "postgres", createdAt: Date(), updatedAt: Date(timeIntervalSince1970: 0))
+        try store.saveAIThread(thread)
+
+        let first = try await store.appendAITurnAsync(
+            threadID: thread.id, messages: [message("user", "a", thread: thread.id), message("assistant", "b", thread: thread.id)],
+            titleIfUntitled: "a", updatedAt: Date(timeIntervalSince1970: 10)
+        )
+        let second = try await store.appendAITurnAsync(
+            threadID: thread.id, messages: [message("user", "c", thread: thread.id)],
+            titleIfUntitled: "c", updatedAt: Date(timeIntervalSince1970: 20)
+        )
+
+        let path = try store.activeAIMessages(threadID: thread.id)
+        #expect(path.map(\.content) == ["a", "b", "c"])
+        #expect(path.map(\.seq) == [0, 1, 2])
+        #expect(path.map(\.id) == (first + second).map(\.id))
+        #expect(path.map(\.parentID) == [nil, path[0].id, path[1].id])
+        let saved = try #require(try store.aiThread(id: thread.id))
+        #expect(saved.title == "a")
+        #expect(saved.updatedAt == Date(timeIntervalSince1970: 20))
+        #expect(try await store.siblingGroupsAsync(threadID: thread.id) == store.siblingGroups(threadID: thread.id))
+    }
+
+    @Test func aTurnOfADeletedThreadIsNotStored() async throws {
+        let store = try makeStore()
+        let gone = UUID()
+        let stored = try await store.appendAITurnAsync(
+            threadID: gone, messages: [message("user", "a", thread: gone)], titleIfUntitled: "a", updatedAt: Date()
+        )
+        #expect(stored.isEmpty)
+        #expect(try store.aiMessages(threadID: gone).isEmpty)
+    }
+
+    /// A message that cannot be stored takes the whole turn with it.
+    @Test func aTurnIsStoredWholeOrNotAtAll() async throws {
+        let store = try makeStore()
+        let thread = AIThreadRecord(dialect: "postgres", createdAt: Date(), updatedAt: Date())
+        try store.saveAIThread(thread)
+        let twice = message("user", "a", thread: thread.id)
+
+        await #expect(throws: (any Error).self) {
+            _ = try await store.appendAITurnAsync(
+                threadID: thread.id, messages: [twice, twice], titleIfUntitled: "a", updatedAt: Date()
+            )
+        }
+
+        #expect(try store.aiMessages(threadID: thread.id).isEmpty)
+        #expect(try store.aiThread(id: thread.id)?.activeLeafMessageID == nil)
+    }
+
+    /// A summary arrives while a later turn may have been saved, so writing
+    /// it must leave the thread's tip alone.
+    @Test func aSummaryKeepsTheTipAndNeverGoesBack() async throws {
+        let store = try makeStore()
+        let thread = AIThreadRecord(dialect: "postgres", createdAt: Date(), updatedAt: Date())
+        try store.saveAIThread(thread)
+        let turn = try await store.appendAITurnAsync(
+            threadID: thread.id, messages: [message("user", "a", thread: thread.id)], titleIfUntitled: "a", updatedAt: Date()
+        )
+
+        try await store.saveAISummaryAsync("newer", throughSeq: 5, threadID: thread.id, updatedAt: Date())
+        try await store.saveAISummaryAsync("older", throughSeq: 3, threadID: thread.id, updatedAt: Date())
+
+        let saved = try #require(try store.aiThread(id: thread.id))
+        #expect(saved.summary == "newer")
+        #expect(saved.summaryThroughSeq == 5)
+        #expect(saved.title == "a")
+        #expect(saved.activeLeafMessageID == turn.last?.id)
+    }
+
     @Test func appendsAndFetchesMessagesInSeqOrder() throws {
         let store = try makeStore()
         let thread = AIThreadRecord(dialect: "postgres", createdAt: Date(), updatedAt: Date())

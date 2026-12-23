@@ -406,6 +406,14 @@ private func submissionProofFixture(
     #expect(AIEvent.decode(event: "message.delta", data: Data(#"{"text":"hello"}"#.utf8)) == .delta("hello"))
     #expect(AIEvent.decode(event: "plan.delta", data: Data(#"{"text":"planning"}"#.utf8)) == .plan("planning"))
     #expect(AIEvent.decode(event: "message.complete", data: Data(#"{"usage":{"total_tokens":42}}"#.utf8)) == .complete(totalTokens: 42))
+    #expect(
+        AIEvent.decode(event: "message.complete", data: Data(#"{"usage":{"total_tokens":42},"sell_micros":1250}"#.utf8))
+            == .complete(totalTokens: 42, sellMicros: 1_250)
+    )
+    #expect(
+        AIEvent.decode(event: "message.complete", data: Data(#"{"usage":{"total_tokens":42},"sell_micros":-1}"#.utf8))
+            == .complete(totalTokens: 42), "a price below zero would add credit"
+    )
     #expect(AIEvent.decode(event: "error", data: Data(#"{"code":"quota_exceeded","message":"over limit"}"#.utf8)) == .error(code: "quota_exceeded", message: "over limit"))
 }
 
@@ -3338,21 +3346,24 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
     let firstTask = Task { await session.runLocal(session.admitSendLocal("first", provider: localProvider)) }
     await localProvider.waitUntilEntered()
 
+    // The merged turn runs on the last provider given, which is held so the
+    // turn can be observed before its reply.
+    let mergedProvider = PausableLocalProvider(finalText: "merged reply")
     _ = session.admitSendLocal("second", provider: localProvider)
-    _ = session.admitSendLocal("third", provider: localProvider)
+    _ = session.admitSendLocal("third", provider: mergedProvider)
     _ = session.admitSend("fourth")
     #expect(session.queuedMessages == ["second", "third", "fourth"])
 
     localProvider.resume()
     await firstTask.value
+    await mergedProvider.waitUntilEntered()
 
-    // The merge for "second"+"third" fires synchronously in the same defer
-    // that closes "first" out — observable immediately, before its own
-    // reply streams, and before "fourth" (a different destination) ever
-    // gets a chance to also drain.
+    // "second" and "third" run as one turn once "first" is saved, and
+    // "fourth", which goes elsewhere, waits for a turn of its own.
     #expect(session.transcript.map(\.text) == ["first", "local reply", "1) second\n2) third", ""])
     #expect(session.queuedMessages == ["fourth"], "the backend-destined item stays queued for its own drain")
     #expect(session.isStreaming == true)
+    mergedProvider.resume()
 }
 
 @MainActor

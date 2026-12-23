@@ -321,7 +321,10 @@ public enum AIEvent: Equatable, Sendable {
     /// unknown future SSE name, this must be surfaced so a suspended backend
     /// request is cancelled instead of silently waiting forever.
     case protocolError(code: String)
-    case complete(totalTokens: Int)
+    /// `sellMicros` is the price of the whole turn in millionths of a US
+    /// dollar, which the gateway sends with the root agent's completion. Nil
+    /// for a sub-agent's, and from a gateway that predates the field.
+    case complete(totalTokens: Int, sellMicros: Int? = nil)
     case error(code: String, message: String)
 
     /// Short case name for `DiagnosticLog`. Deliberately not
@@ -611,7 +614,10 @@ public enum AIEvent: Equatable, Sendable {
             ))
         case "message.complete":
             let usage = object?["usage"] as? [String: Any]
-            return .complete(totalTokens: usage?["total_tokens"] as? Int ?? 0)
+            return .complete(
+                totalTokens: usage?["total_tokens"] as? Int ?? 0,
+                sellMicros: (object?["sell_micros"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+            )
         case "error":
             return .error(
                 code: object?["code"] as? String ?? "unknown",
