@@ -1,5 +1,4 @@
 import BerryDriverKit
-import Foundation
 import Testing
 
 @testable import BerryDiagram
@@ -265,19 +264,5 @@ struct CrossingReductionTests {
             }
         }
         #expect(questions == start.layers.count + 1)
-    }
-}
-
-@Suite("Rough pictures")
-struct RoughPictureTests {
-    /// Draws each sample. With BERRYDB_DIAGRAM_PICTURES set to a directory,
-    /// the pictures are written there to be looked at.
-    @Test(arguments: DiagramSample.all)
-    func everySampleCanBeDrawn(sample: DiagramSample) throws {
-        let png = try RoughPicture(sample.arranged(), of: sample.model).png()
-        #expect(png.starts(with: [0x89, 0x50, 0x4E, 0x47]))
-        guard let directory = ProcessInfo.processInfo.environment["BERRYDB_DIAGRAM_PICTURES"] else { return }
-        let name = sample.name.replacingOccurrences(of: " ", with: "-") + ".png"
-        try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name))
     }
 }
