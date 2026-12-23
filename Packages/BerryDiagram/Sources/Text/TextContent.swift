@@ -76,7 +76,10 @@ struct TextContent {
             .sorted { ($0.child, $0.order) < ($1.child, $1.order) }
             .map { key, child, _ in
                 Key(
-                    constraint: key.constraint, child: child, parent: indexes[key.parent], cardinality: key.cardinality,
+                    constraint: key.constraint, child: child,
+                    // SQLite can have a table without a name, which is not
+                    // the parent of a key whose parent is not known.
+                    parent: key.constraint.target.name.isEmpty ? nil : indexes[key.parent], cardinality: key.cardinality,
                     name: names[child] + "." + Self.list(key.constraint.pairs.map(\.column))
                 )
             }
@@ -131,15 +134,22 @@ extension TextContent.Table {
     init(_ table: DiagramTable, name: String, detail: DiagramDetail, referenced: Set<String>) {
         self.table = table
         self.name = name
+        let marked = table.columns.filter(\.isPrimaryKey).map(\.name)
         // The columns that take part in a key are those of a card.
-        columns = table.columns.filter { column in
+        columns = table.columns.map { column in
+            // SQLite reports this column as one that may be null, and never
+            // stores a null in it, as in `DiagramCardinality`.
+            guard column.isPrimaryKey, marked.count == 1, column.type.uppercased() == "INTEGER" else { return column }
+            var column = column
+            column.isNullable = false
+            return column
+        }.filter { column in
             switch detail {
             case .names: false
             case .keys: column.isPrimaryKey || column.isForeignKey || referenced.contains(column.name.spelledOut)
             case .all: true
             }
         }
-        let marked = table.columns.filter(\.isPrimaryKey).map(\.name)
         let markedNames = Set(marked.map(\.spelledOut))
         func isPrimaryKey(_ key: UniqueKey) -> Bool {
             key.columns.count == marked.count && Set(key.columns.map(\.spelledOut)) == markedNames

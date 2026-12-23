@@ -45,8 +45,9 @@ struct TextWriterTests {
         }
         for write in Self.writers {
             let before = write(model(["c_id", "a_id"]), .all).text, after = write(model(["b_id", "c_id", "a_id"]), .all).text
-            let added = after.split(separator: "\n").filter { !before.split(separator: "\n").contains($0) }
-            #expect(added.allSatisfy { $0.contains("b_id") })
+            func others(_ text: String) -> [Substring] { text.split(separator: "\n").filter { !$0.contains("b_id") } }
+            #expect(others(before) == others(after))
+            #expect(before != after)
         }
     }
 
@@ -61,6 +62,32 @@ struct TextWriterTests {
         let dbml = DBMLWriter.text(of: model, detail: .all)
         #expect(dbml.text.split(separator: "\n").allSatisfy { $0.hasPrefix("// Table ") })
         #expect(subjects(.tablesWithoutColumns, of: dbml)?.count == 4)
+    }
+
+    /// SQLite can have a table without a name, and a key whose parent is not
+    /// known has one without a name too.
+    @Test func aKeyWithAnUnknownParentIsNotAKeyToATableWithoutAName() {
+        let states = DiagramSample.keyStates
+        let id = ColumnInfo(name: "id", declaredType: "int", isNullable: false, defaultValue: nil, isPrimaryKey: true)
+        let unnamed = TableDetail(ref: TableRef(name: ""), columns: [id], indexes: [], foreignKeys: [], uniqueKeys: [])
+        let model = DiagramModel(details: states.details + [unnamed], constraints: states.constraints)
+        for write in Self.writers { #expect(subjects(.parentNotKnown, of: write(model, .all)) == ["app.children.hidden"]) }
+    }
+
+    /// SQLite says that the column of an `INTEGER PRIMARY KEY` may be null.
+    @Test func aRowIDIsNotSaidToBeNull() {
+        func column(_ name: String, _ type: String, isPrimaryKey: Bool) -> ColumnInfo {
+            ColumnInfo(name: name, declaredType: type, isNullable: true, defaultValue: nil, isPrimaryKey: isPrimaryKey)
+        }
+        let details = [("a", "INTEGER"), ("b", "TEXT")].map { name, type in
+            TableDetail(
+                ref: TableRef(name: name), columns: [column("id", type, isPrimaryKey: true), column("x", "INTEGER", isPrimaryKey: false)],
+                indexes: [], foreignKeys: [], uniqueKeys: []
+            )
+        }
+        let model = DiagramModel(details: details, constraints: [])
+        #expect(subjects(.nullability, of: MermaidWriter.text(of: model, detail: .all)) == ["a.x", "b.id", "b.x"])
+        #expect(lines(DBMLWriter.text(of: model, detail: .all), with: "\"id\"") == [#""id" INTEGER [pk, not null]"#, #""id" TEXT [pk]"#])
     }
 
     @Test func aModelWithoutTablesIsAnEmptyDiagram() {
@@ -191,6 +218,7 @@ struct MermaidWriterTests {
         #expect(MermaidText.entity("a__b") == "a__b")
         #expect(MermaidText.entity("say \"hi\"") == ##""say #34;hi#34;""##)
         #expect(MermaidText.entity("direction TB") == ##""direction#32;TB""##)
+        #expect(MermaidText.entity("wind_direction") == #""wind_direction""#)
         #expect(MermaidText.entity(" ") == ##""#32;""##)
         #expect(MermaidText.entity("") == #""(no name)""#)
     }

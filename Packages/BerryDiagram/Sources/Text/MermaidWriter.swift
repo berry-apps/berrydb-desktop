@@ -159,7 +159,7 @@ enum MermaidText {
     /// Words that the grammar reads as something else where the name of a
     /// table can be, in any case.
     private static let reserved: Set<String> = [
-        "accdescr", "acctitle", "class", "classdef", "direction", "end", "erdiagram", "many", "one", "only", "optionally",
+        "accdescr", "acctitle", "class", "classdef", "end", "erdiagram", "many", "one", "only", "optionally",
         "style", "subgraph", "title", "to", "u", "zero",
     ]
 
@@ -167,7 +167,10 @@ enum MermaidText {
     static func entity(_ name: String) -> String {
         let scalars = name.unicodeScalars
         guard let first = scalars.first, first.properties.isAlphabetic, scalars.last != "_",
-              scalars.allSatisfy({ $0.isASCIILetterOrDigit || $0 == "_" }), !reserved.contains(name.lowercased())
+              scalars.allSatisfy({ $0.isASCIILetterOrDigit || $0 == "_" }), !reserved.contains(name.lowercased()),
+              // `wind_direction` with `tb_stats` in the next line is read as
+              // `direction TB`, and both tables are gone.
+              !name.lowercased().hasSuffix("direction")
         else { return quoted(name) }
         return name
     }
