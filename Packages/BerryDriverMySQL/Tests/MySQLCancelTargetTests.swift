@@ -193,7 +193,7 @@ struct MySQLCancelRecheckTests {
         let statement = StatementTurn()
         box.started(by: statement)
 
-        let target = try #require(box.cancelTarget(of: statement))
+        let target = try #require(box.startCancel(of: statement))
 
         #expect(target.connectionID == 7)
         #expect(box.isRunning(target.owner))
@@ -201,18 +201,19 @@ struct MySQLCancelRecheckTests {
 
     /// Once the statement ends, the connection's next statement may be
     /// running by the time the KILL would go out; it must not get the KILL.
-    @Test func aStatementThatEndedIsNotTheOneRunning() throws {
+    @Test func aStatementThatEndedIsNotTheOneRunning() async throws {
         let box = box()
         let first = StatementTurn()
         box.started(by: first)
-        let target = try #require(box.cancelTarget())
+        let target = try #require(box.startCancel())
 
-        box.ended(by: first)
+        await box.ended(by: first)
         let next = StatementTurn()
         box.started(by: next)
 
         #expect(!box.isRunning(target.owner))
-        #expect(box.cancelTarget(of: first) == nil)
+        #expect(!box.startKill(for: target.owner))
+        #expect(box.startCancel(of: first) == nil)
     }
 
     @Test func onlyAConnectionListedAsIdleStopsTheKill() {

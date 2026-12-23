@@ -109,10 +109,16 @@ struct MySQLErrorMappingTests {
         ).compactMap { if case .int(let id)? = $0.first { id } else { nil } }
     }
 
-    /// Waits, at most 30 s, until the server runs a statement holding `marker`.
-    private func waitUntilRunning(_ marker: String, on watcher: MySQLDriverConnection) async throws {
+    /// Waits, at most 30 s, until the server executes a statement holding
+    /// `marker`. The process list shows the text from the prepare on, and
+    /// its command tells the two apart
+    /// (`MySQLCancelLiveTests.theProcessListShowsAStatementBeingPrepared`).
+    private func waitUntilExecuting(_ marker: String, on watcher: MySQLDriverConnection) async throws {
         let deadline = ContinuousClock.now + .seconds(30)
-        while try await statements(marked: marker, on: watcher).isEmpty {
+        while try await watcher.queryAll(
+            "SELECT ID FROM information_schema.processlist "
+                + "WHERE ID <> CONNECTION_ID() AND COMMAND = 'Execute' AND INFO LIKE '%\(marker)%'"
+        ).isEmpty {
             guard ContinuousClock.now < deadline else {
                 Issue.record("the statement never ran")
                 return
@@ -121,14 +127,12 @@ struct MySQLErrorMappingTests {
         }
     }
 
-    /// KILL QUERY ends the statement with error 1317 on both servers. It
-    /// ends only what the connection runs when it arrives; one that reaches
-    /// the connection before the statement does is lost (verified against
-    /// MySQL 8.4.11 and MariaDB 11.8.9 for a read-only statement's preamble),
-    /// so the cancel waits until the server runs the statement. The drain is
-    /// bounded, and the statement is ended on the server however the test
-    /// goes, so a regression fails the test instead of leaving the join
-    /// running for hours.
+    /// KILL QUERY ends the statement with error 1317 on both servers. The
+    /// cancel is sent once the server executes the statement, so this checks
+    /// the error and not the cancels that arrive earlier, which
+    /// `MySQLCancelLiveTests` places. The drain is bounded, and the statement
+    /// is ended on the server however the test goes, so a regression fails
+    /// the test instead of leaving the join running for hours.
     @Test func killQueryIsACancel() async throws {
         let connection = try await Self.open()
         let watcher = try await Self.open()
@@ -140,7 +144,7 @@ struct MySQLErrorMappingTests {
             let stream = connection.execute(Self.heavyQuery.replacingOccurrences(
                 of: "SELECT count(*)", with: "SELECT count(*), '\(marker)'"
             ))
-            try await waitUntilRunning(marker, on: watcher)
+            try await waitUntilExecuting(marker, on: watcher)
             connection.cancelCurrentQuery()
             let error = await #expect(throws: DriverError.self) {
                 try await within { try await drain(stream) }
