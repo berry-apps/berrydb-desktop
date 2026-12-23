@@ -10,7 +10,8 @@ import Testing
 /// cases; these show that the server takes the statements.
 @Suite("Whole foreign keys on libSQL", .serialized, .enabled(if: LibSQLTestServer.libsql != nil))
 struct LibSQLForeignKeyConstraintTests {
-    private static let drops = ["orders", "notes", "customers"].map { "DROP TABLE IF EXISTS \"berry_fk_\($0)\"" }
+    private static let drops = ["DROP TABLE IF EXISTS sqliteberry", "DROP TABLE IF EXISTS berry_fk_viewed", "DROP VIEW IF EXISTS berry_fk_view"]
+        + ["orders", "notes", "customers"].map { "DROP TABLE IF EXISTS \"berry_fk_\($0)\"" }
 
     private var harness: DriverConformance {
         DriverConformance {
@@ -39,6 +40,9 @@ struct LibSQLForeignKeyConstraintTests {
             "CREATE UNIQUE INDEX berry_fk_part ON berry_fk_orders (c) WHERE x > 0",
             "CREATE UNIQUE INDEX berry_fk_expr ON berry_fk_orders (c, x + 1)",
             "CREATE TABLE berry_fk_notes (c INT REFERENCES berry_fk_customers)",
+            "CREATE VIEW berry_fk_view AS SELECT a FROM berry_fk_customers",
+            "CREATE TABLE berry_fk_viewed (c INT REFERENCES BERRY_FK_VIEW(A))",
+            "CREATE TABLE sqliteberry (c INT REFERENCES berry_fk_notes(c))",
         ])
         do {
             let introspector = connection.introspector
@@ -60,6 +64,18 @@ struct LibSQLForeignKeyConstraintTests {
             #expect(around.allSatisfy { $0.target == table("customers") })
             let all = try await introspector.foreignKeyConstraints(.inScope(.allUserSchemas))
             #expect(Set(all).isSuperset(of: out + around))
+
+            let viewed = try #require(try await introspector.foreignKeyConstraints(.from([table("viewed")])).first)
+            #expect(viewed.target == table("view"))
+            #expect(viewed.pairs == [.init(column: "c", referencedColumn: "A")])
+
+            // Only names that begin with `sqlite_` are SQLite's own.
+            let named = TableRef(name: "sqliteberry")
+            #expect(try await introspector.foreignKeyConstraints(.touching([table("notes")])).map(\.source) == [table("notes"), named])
+            #expect(try await introspector.tableRefs(in: .allUserSchemas).contains(named))
+            #expect(try await introspector.objectSummaries(scope: .allUserSchemas).contains { $0.ref == named })
+            #expect(try await introspector.objects(in: nil).contains { $0.name == "sqliteberry" })
+            #expect(try await introspector.foreignKeys(scope: .allUserSchemas).contains { $0.source == named })
 
             let refs = try await introspector.tableRefs(in: .allUserSchemas)
             #expect(Set(refs).isSuperset(of: [table("customers"), table("orders"), table("notes")]))

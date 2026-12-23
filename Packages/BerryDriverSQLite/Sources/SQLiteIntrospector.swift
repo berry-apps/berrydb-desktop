@@ -15,7 +15,7 @@ public struct SQLiteIntrospector: Introspector {
         let rows = try await connection.queryAll(
             """
             SELECT type, name FROM sqlite_master
-            WHERE type IN ('table', 'view', 'trigger') AND name NOT LIKE 'sqlite_%'
+            WHERE type IN ('table', 'view', 'trigger') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
             ORDER BY type, name
             """
         )
@@ -167,7 +167,7 @@ public struct SQLiteIntrospector: Introspector {
         let objectRows = try await connection.queryAll(
             """
             SELECT type, name, sql FROM sqlite_schema
-            WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'
+            WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
             ORDER BY type, name
             """
         )
