@@ -188,8 +188,8 @@ public struct SQLServerDialect: SQLDialect {
     /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/string-comparison-assignment).
     /// The literal is Unicode for ASCII text too: compared with a plain one,
     /// a `varchar` column is converted to code page 1252, that of the binary
-    /// collation, and on SQL Server 2022 `cơ` in a column of another code
-    /// page then equalled `co`.
+    /// collation, and on SQL Server 2022 U+01A1, an "o" with a horn, in a
+    /// column of another code page then equalled a plain "o".
     public func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String? {
         let name = quoteIdentifier(column)
         if value.isNull { return "\(name) IS NULL" }
