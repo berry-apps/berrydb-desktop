@@ -33,8 +33,8 @@ struct SSHChannelOpenDuringUploadTests {
 
         await server.stopResponding()
         let uploaded = upload.write([UInt8](repeating: 0x30, count: Self.uploadBytes))
-        try await waitUntil { !connection.isWritable }
-        try #require(!connection.isWritable)
+        try await waitUntil { try await isFull(connection) }
+        try #require(try await isFull(connection))
 
         let second = try LocalClient(port: tunnel.localPort)
         try await second.write(Array(Self.text.utf8)).get()
@@ -65,8 +65,8 @@ struct SSHChannelOpenDuringUploadTests {
 
         await server.stopResponding()
         let endless = upload.writeUntilClosed()
-        try await waitUntil { !connection.isWritable }
-        try #require(!connection.isWritable)
+        try await waitUntil { try await isFull(connection) }
+        try #require(try await isFull(connection))
         try await server.withSSHHandler { _, connection in
             connection.eventLoop.makeCompletedFuture {
                 try connection.pipeline.syncOperations.addHandler(SlowReads(), position: .first)
@@ -133,8 +133,8 @@ struct SSHChannelOpenDuringUploadTests {
         let (upload, connection) = try await firstClient(of: tunnel, channels)
         await server.stopResponding()
         _ = upload.write([UInt8](repeating: 0x30, count: Self.uploadBytes))
-        try await waitUntil { !connection.isWritable }
-        try #require(!connection.isWritable)
+        try await waitUntil { try await isFull(connection) }
+        try #require(try await isFull(connection))
         let second = try LocalClient(port: tunnel.localPort)
         try await waitUntil { try await waitingOpens(on: connection) == 1 }
         #expect(try await waitingOpens(on: connection) == 1)
@@ -156,8 +156,8 @@ struct SSHChannelOpenDuringUploadTests {
         let (upload, connection) = try await firstClient(of: tunnel, channels)
         await server.stopResponding()
         let uploaded = upload.write([UInt8](repeating: 0x30, count: Self.uploadBytes))
-        try await waitUntil { !connection.isWritable }
-        try #require(!connection.isWritable)
+        try await waitUntil { try await isFull(connection) }
+        try #require(try await isFull(connection))
         let second = try LocalClient(port: tunnel.localPort)
         try await waitUntil { try await waitingOpens(on: connection) == 1 }
         #expect(try await waitingOpens(on: connection) == 1)
@@ -241,6 +241,14 @@ extension LoopbackSSHServer {
     fileprivate var receivedBytes: Int { receivedData.utf8.count }
 
     fileprivate func received(_ text: String) -> Bool { receivedData.contains(text) }
+}
+
+/// Whether `connection` holds more bytes than the sockets can still take from
+/// it, so that it stays full until the server reads again. `isWritable` alone
+/// is also false for a moment while an upload that still flows is written.
+private func isFull(_ connection: Channel) async throws -> Bool {
+    let held = try await connection.getOption(ChannelOptions.bufferedWritableBytes).get()
+    return held > SSHChannelOpenDuringUploadTests.uploadBytes / 4 && !connection.isWritable
 }
 
 /// The channels waiting to be opened on `connection`.
