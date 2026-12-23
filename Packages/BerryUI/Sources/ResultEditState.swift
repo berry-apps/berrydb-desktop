@@ -51,7 +51,7 @@ final class ResultEditState: EditableGrid {
         guard !resolved, call == resolveCall else { return }
         guard buffer.state == .complete else { resolved = true; return }
         guard let catalog else { resolved = true; readOnlyReason = "Not connected"; return }
-        guard let tableName = EditableSelect.editableTable(for: sql) else {
+        guard let tableName = EditableSelect.editableTable(for: sql, driver: catalog.driver) else {
             resolved = true
             readOnlyReason = "Read-only: not a simple single-table SELECT"
             return

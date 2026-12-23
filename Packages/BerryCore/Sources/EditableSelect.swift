@@ -1,84 +1,158 @@
+import BerryDriverKit
 import Foundation
 
 /// Decides whether an editor's query result maps back to a single table's rows,
-/// so the grid can offer in-place editing. Only
-/// a plain `SELECT … FROM <table>` qualifies — a join, grouping, DISTINCT,
-/// UNION, aggregate/function projection, or subquery breaks the 1:1 row→table
-/// mapping and keeps the result read-only.
+/// so the grid can offer in-place editing. Only a plain
+/// `SELECT … FROM <table>` that does nothing but read qualifies: a join,
+/// grouping, DISTINCT, UNION, function projection or subquery in FROM breaks
+/// the 1:1 row→table mapping, and a save can run the statement again.
 public enum EditableSelect {
-    private static let re: NSRegularExpression.Options = [.caseInsensitive]
-
-    /// The base table name when the statement is a simple single-table SELECT,
-    /// else nil. The name may be schema-qualified or quoted — the caller matches
-    /// it against the known objects.
-    public static func baseTable(for sql: String) -> String? {
-        var statement = sql.trimmingCharacters(in: .whitespacesAndNewlines)
-        while statement.hasSuffix(";") {
-            statement = String(statement.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard !statement.contains(";") else { return nil } // one statement only
-
-        let flat = statement
-            .replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\t", with: " ")
-
-        guard flat.range(of: "^\\s*select\\b", options: [.regularExpression, .caseInsensitive]) != nil,
-              let selectRange = flat.range(of: "\\bselect\\b", options: [.regularExpression, .caseInsensitive]),
-              let fromRange = flat.range(of: "\\bfrom\\b", options: [.regularExpression, .caseInsensitive]),
-              selectRange.upperBound <= fromRange.lowerBound
-        else { return nil }
-
-        // Set operations combine rows from multiple selects — never editable.
-        if flat.range(of: "\\b(union|except|intersect)\\b", options: [.regularExpression, .caseInsensitive]) != nil {
-            return nil
-        }
-
-        // Projection between SELECT and FROM: a function/aggregate or DISTINCT
-        // means the rows aren't raw table rows.
-        let projection = flat[selectRange.upperBound..<fromRange.lowerBound].lowercased()
-        if projection.contains("(") || projection.contains("distinct") { return nil }
-
-        // FROM clause up to the next clause keyword.
-        let afterFrom = flat[fromRange.upperBound...]
-        let boundary = afterFrom.range(
-            of: "\\b(where|order|group|limit|having|union|window|offset)\\b",
-            options: [.regularExpression, .caseInsensitive]
-        )
-        let fromClause = String(boundary.map { afterFrom[..<$0.lowerBound] } ?? afterFrom)
-            .trimmingCharacters(in: .whitespaces)
-
-        // A single plain table — no comma (multi-table), subquery, or JOIN.
-        if fromClause.isEmpty || fromClause.contains(",") || fromClause.contains("(")
-            || fromClause.range(of: "\\bjoin\\b", options: [.regularExpression, .caseInsensitive]) != nil {
-            return nil
-        }
-
-        // Keep only the table token (drop a trailing alias like "users u").
-        let token = fromClause.split(separator: " ").first.map(String.init) ?? fromClause
-        let cleaned = token.trimmingCharacters(in: CharacterSet(charactersIn: "\"`[]"))
-        return cleaned.isEmpty ? nil : cleaned
+    /// The table when the statement is a simple single-table SELECT of `*` or
+    /// bare columns, else nil. An alias (`id AS x`) would make the grid stage
+    /// updates against a column that does not exist. The name comes without
+    /// its quotes and with the qualifiers it was written with; the caller
+    /// matches it against the known objects.
+    public static func editableTable(for sql: String, driver: DriverID? = nil) -> String? {
+        guard SQLReadProof.isPortablyReadOnly(sql, driver: driver) else { return nil }
+        let statements = SQLLexer.lex(sql, driver: driver).statements.filter { !$0.tokens.isEmpty }
+        guard statements.count == 1 else { return nil }
+        var reader = Reader(tokens: statements[0].tokens, source: sql)
+        guard reader.keyword("SELECT"), reader.plainColumns(), let table = reader.tableName() else { return nil }
+        reader.alias()
+        // PartiQL for DynamoDB has a fixed set of functions, all of which only
+        // read, and no user-defined ones
+        // (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-functions.html).
+        return reader.restOnlyNarrowsRows(allowsCalls: driver == .dynamodb) ? table : nil
     }
 
-    /// Like `baseTable`, but additionally requires an edit-safe projection:
-    /// `*` or bare (possibly quoted) column names. An alias ("id AS x") would
-    /// make the grid stage updates against a column that doesn't exist.
-    public static func editableTable(for sql: String) -> String? {
-        guard let table = baseTable(for: sql) else { return nil }
-        let flat = sql.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\t", with: " ")
-        guard let selectRange = flat.range(of: "\\bselect\\b", options: [.regularExpression, .caseInsensitive]),
-              let fromRange = flat.range(of: "\\bfrom\\b", options: [.regularExpression, .caseInsensitive])
-        else { return nil }
-        let projection = flat[selectRange.upperBound..<fromRange.lowerBound]
-        for segment in projection.split(separator: ",") {
-            let item = segment.trimmingCharacters(in: .whitespaces)
-            if item == "*" { continue }
-            // A bare identifier has no internal whitespace (no alias) —
-            // quoted identifiers with spaces stay editable.
-            let unquoted = item.trimmingCharacters(in: CharacterSet(charactersIn: "\"`"))
-            let isQuoted = item.hasPrefix("\"") || item.hasPrefix("`")
-            if !isQuoted, item.contains(where: \.isWhitespace) { return nil }
-            if unquoted.isEmpty { return nil }
+    /// Reads the statement's tokens from left to right.
+    private struct Reader {
+        let tokens: [SQLToken]
+        let source: String
+        private var position = 0
+
+        init(tokens: [SQLToken], source: String) {
+            self.tokens = tokens
+            self.source = source
         }
-        return table
+
+        /// What may follow the table. Anything else, such as GROUP BY, a join
+        /// or a lock, makes the rows other than the table's or does more than
+        /// read them.
+        private static let clauses: Set<String> = ["WHERE", "ORDER", "LIMIT", "OFFSET", "FETCH"]
+
+        /// Words that end those clauses or start one that is refused.
+        private static let refusedAfterTable: Set<String> = [
+            "GROUP", "HAVING", "WINDOW", "UNION", "EXCEPT", "INTERSECT", "MINUS", "FOR", "INTO",
+        ]
+
+        /// Words a parenthesis can follow without calling anything.
+        private static let wordsBeforeParenthesis: Set<String> = [
+            "WHERE", "AND", "OR", "NOT", "IN", "EXISTS", "ANY", "SOME", "ALL", "BETWEEN", "LIKE", "ILIKE", "IS",
+            "CASE", "WHEN", "THEN", "ELSE", "BY", "SELECT", "DISTINCT", "FROM", "ON", "USING", "HAVING",
+            "UNION", "EXCEPT", "INTERSECT", "LIMIT", "OFFSET", "NEXT", "FIRST", "ESCAPE",
+        ]
+
+        private func word(at index: Int) -> String? {
+            guard index < tokens.count, tokens[index].kind == .word else { return nil }
+            return tokens[index].text(in: source).uppercased()
+        }
+
+        private mutating func punctuation(_ scalar: Unicode.Scalar) -> Bool {
+            guard position < tokens.count, tokens[position].kind == .punctuation(scalar) else { return false }
+            position += 1
+            return true
+        }
+
+        mutating func keyword(_ keyword: String) -> Bool {
+            guard word(at: position) == keyword else { return false }
+            position += 1
+            return true
+        }
+
+        /// A name, without its quotes.
+        private mutating func name() -> String? {
+            guard position < tokens.count else { return nil }
+            let text = tokens[position].text(in: source)
+            switch tokens[position].kind {
+            case .word:
+                position += 1
+                return text
+            case .quotedIdentifier:
+                position += 1
+                guard let close = text.last else { return nil }
+                return text.dropFirst().dropLast().replacingOccurrences(of: "\(close)\(close)", with: "\(close)")
+            default:
+                return nil
+            }
+        }
+
+        /// Reads `*` or a list of columns up to and including FROM.
+        mutating func plainColumns() -> Bool {
+            repeat {
+                guard column() else { return false }
+            } while punctuation(",")
+            return keyword("FROM")
+        }
+
+        private mutating func column() -> Bool {
+            repeat {
+                if punctuation("*") { return true }
+                guard word(at: position) != "FROM", name() != nil else { return false }
+            } while punctuation(".")
+            return true
+        }
+
+        /// SQL Server lets the schema between two dots be left out.
+        mutating func tableName() -> String? {
+            guard var table = name() else { return nil }
+            while punctuation(".") {
+                table += "."
+                if position < tokens.count, tokens[position].kind == .punctuation(".") { continue }
+                guard let part = name() else { return nil }
+                table += part
+            }
+            return table
+        }
+
+        mutating func alias() {
+            if keyword("AS") {
+                _ = name()
+                return
+            }
+            if let word = word(at: position), Self.clauses.contains(word) || Self.refusedAfterTable.contains(word) {
+                return
+            }
+            _ = name()
+        }
+
+        /// Whether the rest filters, orders and limits the table's rows and
+        /// calls no function. One in the text could write, and only a few
+        /// built-in ones are known by name.
+        func restOnlyNarrowsRows(allowsCalls: Bool) -> Bool {
+            guard position < tokens.count, tokens[position].kind != .punctuation(";") else {
+                return position >= tokens.count - 1
+            }
+            guard let clause = word(at: position), Self.clauses.contains(clause) else { return false }
+            for index in position..<tokens.count {
+                if tokens[index].depth == 0, let word = word(at: index), Self.refusedAfterTable.contains(word) {
+                    return false
+                }
+                if !allowsCalls, tokens[index].kind == .punctuation("("), isCall(openedAt: index) { return false }
+            }
+            return true
+        }
+
+        private func isCall(openedAt index: Int) -> Bool {
+            if index > 1, tokens[index - 2].kind == .punctuation(".") { return true }
+            switch tokens[index - 1].kind {
+            case .word:
+                return !Self.wordsBeforeParenthesis.contains(word(at: index - 1) ?? "")
+            case .quotedIdentifier:
+                return true
+            default:
+                return false
+            }
+        }
     }
 }
