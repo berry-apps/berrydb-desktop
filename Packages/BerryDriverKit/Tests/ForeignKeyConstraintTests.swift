@@ -28,16 +28,16 @@ struct ForeignKeyConstraintTests {
     private static let orders = TableRef(database: "sales", name: "orders")
 
     private static let addressOwner = ForeignKeyConstraint(
-        source: addresses, target: customers, name: "addresses_customer",
-        pairs: [.init(column: "customer_id", referencedColumn: "id")]
+        source: addresses, target: customers, name: "addresses_customer", ordinal: 0,
+        pairs: [.init(column: "customer_id", referencedColumn: "id")], isEnforced: true, isValidated: true
     )
     private static let orderCustomer = ForeignKeyConstraint(
-        source: orders, target: customers, name: "orders_customer",
-        pairs: [.init(column: "customer_id", referencedColumn: "id")]
+        source: orders, target: customers, name: "orders_customer", ordinal: 0,
+        pairs: [.init(column: "customer_id", referencedColumn: "id")], isEnforced: true, isValidated: true
     )
     private static let orderAddress = ForeignKeyConstraint(
-        source: orders, target: addresses, name: "orders_address",
-        pairs: [.init(column: "address_id", referencedColumn: "id")]
+        source: orders, target: addresses, name: "orders_address", ordinal: 0,
+        pairs: [.init(column: "address_id", referencedColumn: "id")], isEnforced: true, isValidated: true
     )
 
     /// An empty list would read as a table without foreign keys.

@@ -1,6 +1,11 @@
 /// One foreign key as a whole. `ForeignKeyInfo` and `ForeignKeyRelation` are
 /// one element per column pair, which loses which pairs belong together: two
 /// keys to the same table and one key of two columns look alike there.
+///
+/// Every name has the spelling of the catalog, or it matches no table and no
+/// column that was read. SQLite reports the parent as the key spells it:
+/// `REFERENCES P(ID)` gives `P` and `ID` for the table `p` with the column
+/// `id` (observed with `PRAGMA foreign_key_list` of SQLite 3.54.0).
 public struct ForeignKeyConstraint: Sendable, Hashable {
     public struct Pair: Sendable, Hashable {
         public let column: String
@@ -37,16 +42,21 @@ public struct ForeignKeyConstraint: Sendable, Hashable {
     /// checks foreign keys only while `PRAGMA foreign_keys` is on
     /// (https://www.sqlite.org/foreignkeys.html#fk_enable).
     public let isEnforced: Bool?
-    /// False when the server has not checked every existing row.
-    public let isValidated: Bool
+    /// False when the server has not checked every existing row. Nil when
+    /// that is not known: SQLite takes a row without a parent while
+    /// enforcement is off and keeps no record of it.
+    public let isValidated: Bool?
     /// Whether the last column pair is a PERIOD, matched by range instead of
     /// by equality (PostgreSQL 18).
     public let matchesPeriod: Bool
 
+    /// `ordinal`, `isEnforced` and `isValidated` have no default: a driver
+    /// that forgets the first makes one key of two, and one that forgets the
+    /// others claims something about the rows that it did not read.
     public init(
-        source: TableRef, target: TableRef, name: String? = nil, ordinal: Int = 0, pairs: [Pair],
+        source: TableRef, target: TableRef, name: String? = nil, ordinal: Int, pairs: [Pair],
         onDelete: ForeignKeyAction? = nil, onDeleteColumns: [String]? = nil, onUpdate: ForeignKeyAction? = nil,
-        isEnforced: Bool? = nil, isValidated: Bool = true, matchesPeriod: Bool = false
+        isEnforced: Bool?, isValidated: Bool?, matchesPeriod: Bool = false
     ) {
         self.source = source
         self.target = target

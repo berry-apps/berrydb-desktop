@@ -14,8 +14,9 @@ struct DiagramCardinalityTests {
         of columns: String..., in table: [ColumnInfo], unique: [[String]]? = [], matchesPeriod: Bool = false
     ) -> DiagramCardinality {
         let key = ForeignKeyConstraint(
-            source: TableRef(name: "child"), target: TableRef(name: "parent"),
-            pairs: columns.map { .init(column: $0, referencedColumn: $0) }, matchesPeriod: matchesPeriod
+            source: TableRef(name: "child"), target: TableRef(name: "parent"), ordinal: 0,
+            pairs: columns.map { .init(column: $0, referencedColumn: $0) }, isEnforced: true, isValidated: true,
+            matchesPeriod: matchesPeriod
         )
         return DiagramCardinality(of: key, columns: table, uniqueKeys: unique?.map { UniqueKey(name: nil, columns: $0) })
     }

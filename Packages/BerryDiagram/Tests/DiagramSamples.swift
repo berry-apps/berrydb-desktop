@@ -52,7 +52,7 @@ struct SampleTable: Sendable {
             ForeignKeyConstraint(
                 source: ref, target: TableRef(name: key.parent), ordinal: ordinal,
                 pairs: zip(key.columns, key.parentColumns).map { .init(column: $0, referencedColumn: $1) },
-                onDelete: key.onDelete
+                onDelete: key.onDelete, isEnforced: true, isValidated: true
             )
         }
     }
