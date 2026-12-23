@@ -8,21 +8,44 @@ import Foundation
 /// `manifest.json` plus one NDJSON file per collection (one document/point
 /// per line). Restore recreates each collection and re-inserts its rows.
 /// Streamed so RAM stays flat.
-///
-/// Qdrant note: a point's `distance` metric can't be recovered from its points,
-/// so the manifest records the vector size (inferred from the first point) and
-/// defaults `distance` to "Cosine" on restore.
 enum DataSourceBackupService {
+    /// `formatVersion` 2 holds MongoDB documents as Extended JSON, which
+    /// keeps their types and the order of their fields. An app that knows
+    /// only the format before it has no version check and would insert
+    /// `{"$date": …}` as a document of its own, so format 2 lists its
+    /// collections under another key: that app then fails to read the
+    /// manifest and restores nothing. Qdrant and Elasticsearch hold plain
+    /// JSON, and their bundles stay in the format every version reads.
     struct Manifest: Codable {
+        var formatVersion: Int?     // absent in the first format
         var kind: String            // "document" | "vector" | "search"
         var driver: String
         var createdAt: String
-        var collections: [Entry]
+        var collections: [Entry]?
+        var extendedJSONCollections: [Entry]?
+    }
+
+    static let extendedJSONFormat = 2
+
+    enum BundleError: LocalizedError, Equatable {
+        case newerFormat
+        case noCollectionList
+
+        var errorDescription: String? {
+            switch self {
+            case .newerFormat:
+                return L("This backup was made by a newer version of BerryDB. Update BerryDB to restore it.")
+            case .noCollectionList:
+                return L("This backup cannot be restored: its manifest does not list the collections.")
+            }
+        }
     }
 
     struct Entry: Codable {
         var name: String
         var vectorSize: Int?        // vector connections only
+        /// How the collection compares vectors. Bundles made before the
+        /// collection was asked for it always say "Cosine".
         var distance: String?
     }
 
@@ -56,7 +79,29 @@ enum DataSourceBackupService {
         createdAt: String,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
     ) async throws -> Int {
-        try FileManager.default.createDirectory(at: bundleURL, withIntermediateDirectories: true)
+        // Written beside its place and moved there when complete. Writing
+        // into an existing bundle of the same name would, when it fails half
+        // way, leave the old manifest over files in the new format.
+        let files = FileManager.default
+        let folder = bundleURL.deletingLastPathComponent()
+            .appendingPathComponent(".\(UUID().uuidString).partial", isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        let count = try await writeBundle(
+            session: session, collections: collections, in: folder, createdAt: createdAt, progress: progress
+        )
+        if files.fileExists(atPath: bundleURL.path) {
+            _ = try files.replaceItemAt(bundleURL, withItemAt: folder)
+        } else {
+            try files.moveItem(at: folder, to: bundleURL)
+        }
+        return count
+    }
+
+    private static func writeBundle(
+        session: DataSourceSession, collections: [String]?, in bundleURL: URL, createdAt: String,
+        progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)?
+    ) async throws -> Int {
         var refs = try await session.connection.listCollections()
         if let collections { let keep = Set(collections); refs = refs.filter { keep.contains($0.name) } }
         let total = refs.count
@@ -75,20 +120,22 @@ enum DataSourceBackupService {
             var vectorSize: Int?
             try await forEachDocument(session: session, collection: ref.name) { doc in
                 if session.kind == .vector, vectorSize == nil { vectorSize = vectorLength(doc) }
-                try handle.write(contentsOf: jsonLine(doc))
+                try handle.write(contentsOf: Data(line(doc, kind: session.kind).utf8))
             }
             entries.append(Entry(
-                name: ref.name,
-                vectorSize: session.kind == .vector ? vectorSize : nil,
-                distance: session.kind == .vector ? "Cosine" : nil
+                name: ref.name, vectorSize: vectorSize,
+                distance: session.kind == .vector ? try await distance(of: ref, on: session) : nil
             ))
         }
 
+        let isExtendedJSON = session.kind == .document
         let manifest = Manifest(
+            formatVersion: isExtendedJSON ? extendedJSONFormat : nil,
             kind: session.kind.rawValue,
             driver: session.driverDisplayName,
             createdAt: createdAt,
-            collections: entries
+            collections: isExtendedJSON ? nil : entries,
+            extendedJSONCollections: isExtendedJSON ? entries : nil
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -112,8 +159,14 @@ enum DataSourceBackupService {
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
     ) async throws -> RestoreResult {
         let manifestData = try Data(contentsOf: bundleURL.appendingPathComponent("manifest.json"))
+        let version = try JSONDecoder().decode(FormatVersion.self, from: manifestData).formatVersion ?? 1
+        guard version <= extendedJSONFormat else { throw BundleError.newerFormat }
+        let isExtendedJSON = version == extendedJSONFormat
         let manifest = try JSONDecoder().decode(Manifest.self, from: manifestData)
-        let total = manifest.collections.count
+        guard let entries = isExtendedJSON ? manifest.extendedJSONCollections : manifest.collections else {
+            throw BundleError.noCollectionList
+        }
+        let total = entries.count
 
         guard let authorization = await DataSourceWriteGate.authorizeBundle(
             named: bundleURL.lastPathComponent, on: session, presenter: presenter
@@ -121,7 +174,7 @@ enum DataSourceBackupService {
         defer { authorization.finish() }
 
         var result = RestoreResult(collections: total, documents: 0)
-        for (index, entry) in manifest.collections.enumerated() {
+        for (index, entry) in entries.enumerated() {
             progress?(index, total, entry.name)
             let ref = CollectionRef(name: entry.name)
             var options = BerryDocument.object([])
@@ -148,17 +201,9 @@ enum DataSourceBackupService {
             for try await line in fileURL.lines {
                 lineNumber += 1
                 if line.allSatisfy(\.isWhitespace) { continue }
-                guard let data = line.data(using: .utf8),
-                      let json = try? JSONSerialization.jsonObject(with: data) else {
-                    result.recordFailure(
-                        collection: entry.name, line: lineNumber,
-                        reason: String(localized: "not a JSON document", bundle: berryModuleBundle)
-                    )
-                    continue
-                }
                 do {
                     try await DataSourceWriteGate.insertBundleDocument(
-                        BerryDocument(jsonObject: json), into: entry.name,
+                        try document(line, isExtendedJSON: isExtendedJSON), into: entry.name,
                         on: session, authorization: authorization
                     )
                     result.documents += 1
@@ -233,10 +278,49 @@ enum DataSourceBackupService {
         }
     }
 
-    private static func jsonLine(_ doc: BerryDocument) throws -> Data {
-        var data = try JSONSerialization.data(withJSONObject: doc.jsonObject, options: [.withoutEscapingSlashes])
-        data.append(0x0A) // newline
-        return data
+    private struct FormatVersion: Decodable {
+        var formatVersion: Int?
+    }
+
+    private struct NotADocument: LocalizedError {
+        var errorDescription: String? { String(localized: "not a JSON document", bundle: berryModuleBundle) }
+    }
+
+    private static func line(_ doc: BerryDocument, kind: DataSourceKind) throws -> String {
+        if kind == .document { return ExtendedJSON.text(doc) + "\n" }
+        let data = try JSONSerialization.data(withJSONObject: doc.jsonObject, options: [.withoutEscapingSlashes])
+        return escapingLineSeparators(String(decoding: data, as: UTF8.self)) + "\n"
+    }
+
+    /// `URL.lines`, which a restore reads with, also ends a line at these
+    /// three characters, and JSON allows them unescaped inside a string.
+    private static func escapingLineSeparators(_ json: String) -> String {
+        guard json.unicodeScalars.contains(where: { "\u{85}\u{2028}\u{2029}".unicodeScalars.contains($0) }) else {
+            return json
+        }
+        return json.replacingOccurrences(of: "\u{85}", with: "\\u0085")
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    }
+
+    private static func document(_ line: String, isExtendedJSON: Bool) throws -> BerryDocument {
+        guard isExtendedJSON else {
+            guard let json = try? JSONSerialization.jsonObject(with: Data(line.utf8)) else { throw NotADocument() }
+            return BerryDocument(jsonObject: json)
+        }
+        do {
+            let document = try ExtendedJSON.parse(line)
+            guard case .object = document else { throw NotADocument() }
+            return document
+        } catch ExtendedJSONError.syntax {
+            throw NotADocument()
+        }
+    }
+
+    /// Nil when the server does not say, as for a collection of named
+    /// vectors.
+    private static func distance(of ref: CollectionRef, on session: DataSourceSession) async throws -> String? {
+        try await session.connection.introspector.inferredSchema(of: ref, sampleSize: 1)["_vector.distance"]
     }
 
     private static func vectorLength(_ doc: BerryDocument) -> Int? {
