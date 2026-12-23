@@ -316,13 +316,11 @@ public enum QueryService {
                     ))
                 }
 
-                func recordServerTransactionState(afterFailure: Bool, asksReporter: Bool = true) async {
+                func recordServerTransactionState(afterFailure: Bool) async {
                     guard tracksSessionState else { return }
                     let tracker = SessionStateTracker.shared
                     var serverState = ServerTransactionState.unknown
-                    if asksReporter, let stateReporter {
-                        serverState = await stateReporter.serverTransactionState()
-                    }
+                    if let stateReporter { serverState = await stateReporter.serverTransactionState() }
                     if serverState == .unknown, tracker.holdsUsersTransaction(sessionID: sessionID),
                        session.dialect.transactions.mayEndTransactionUnannounced(sql, failed: afterFailure) {
                         serverState = await session.probedTransactionState()
@@ -386,10 +384,19 @@ public enum QueryService {
                     }
                     report(.success)
                     if tracksSessionState {
-                        let asksReporter = SessionStateTracker.shared.recordSucceeded(
-                            sql, sessionID: sessionID, driver: driver
-                        )
-                        await recordServerTransactionState(afterFailure: false, asksReporter: asksReporter)
+                        let tracker = SessionStateTracker.shared
+                        switch tracker.recordSucceeded(sql, sessionID: sessionID, driver: driver) {
+                        case .nothing:
+                            break
+                        case .whetherItChanged:
+                            await recordServerTransactionState(afterFailure: false)
+                        case .whatRan(let readings):
+                            // Asked also with no transaction known to be
+                            // open. A scope finds out for itself.
+                            let isScopes = tracker.isScopeRunning(sessionID: sessionID)
+                            let serverState = isScopes ? .unknown : await session.probedTransactionState()
+                            tracker.recordAnswer(serverState, to: readings, sessionID: sessionID)
+                        }
                     }
                     finish()
                 } catch let error as DriverError {

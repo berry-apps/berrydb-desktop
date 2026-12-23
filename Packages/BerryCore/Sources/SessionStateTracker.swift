@@ -13,6 +13,11 @@ import Foundation
 /// read-only connection then reads without that state, which can make a
 /// statement see different rows but never lets it write.
 ///
+/// MySQL and MariaDB run the text of an executable comment (`/*! … */`) or
+/// skip it, depending on their version. A text that is the same command
+/// either way is recorded like any other; for one that is not, `QueryService`
+/// asks the server what it did (`Question.whatRan`).
+///
 /// A text that failed is not read, although the statements before the one
 /// that failed may have run. Where the connection reports the server's
 /// transaction state (`TransactionStateReporting`: SQLite, libSQL and SQL
@@ -66,6 +71,19 @@ public final class SessionStateTracker: @unchecked Sendable {
         /// What ran in the transaction, or after a savepoint in it, is no
         /// longer there.
         case undoesChanges
+    }
+
+    /// What is left to ask about the open transaction once a text that
+    /// succeeded is recorded.
+    enum Question {
+        /// The text said all there is to know.
+        case nothing
+        /// Whether the server ended or opened a transaction without the text
+        /// saying so.
+        case whetherItChanged
+        /// Which statement the server read in the text. Each element holds
+        /// the effects of one it can be, for `recordAnswer(_:to:sessionID:)`.
+        case whatRan([[Effect]])
     }
 
     /// Who opened the transaction a connection holds.
@@ -132,21 +150,72 @@ public final class SessionStateTracker: @unchecked Sendable {
     /// others, or a text with no `driver`, by the keywords the other engines
     /// share.
     ///
-    /// Returns whether a connection that reports the server's transaction
-    /// state is worth asking now. SQL Server answers with a round trip that
-    /// also resets the session's `@@ROWCOUNT`
+    /// SQL Server answers a question about its transaction with a round trip
+    /// that also resets the session's `@@ROWCOUNT`
     /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/rowcount-transact-sql),
-    /// so there it is true only when the text can have opened or ended a
-    /// transaction.
+    /// so there one is left only when the text can have opened or ended a
+    /// transaction. After `Question.whatRan` nothing is recorded yet.
     @discardableResult
-    public func recordSucceeded(_ sql: String, sessionID: UUID, driver: DriverID? = nil) -> Bool {
-        guard driver == .sqlserver else {
-            record(Self.effects(of: sql, driver: driver), sessionID: sessionID)
-            return true
+    func recordSucceeded(_ sql: String, sessionID: UUID, driver: DriverID? = nil) -> Question {
+        if driver == .sqlserver {
+            let reader = TransactSQLSessionReader(sql)
+            record(reader.effects, sessionID: sessionID)
+            return reader.mayChangeTransaction ? .whetherItChanged : .nothing
         }
-        let reader = TransactSQLSessionReader(sql)
-        record(reader.effects, sessionID: sessionID)
-        return reader.mayChangeTransaction
+        guard driver == .mysql, let (readings, areProven) = Self.effectsOfReadings(of: sql) else {
+            record(Self.effects(of: sql, driver: driver), sessionID: sessionID)
+            return .whetherItChanged
+        }
+        let transaction = readings.map { $0.filter { $0 != .sessionLocal } }
+        guard areProven, transaction.allSatisfy({ $0 == transaction[0] }) else {
+            // Not proven, the server can have read any statement in it, and
+            // one that undoes changes is what must not be missed. It has to
+            // hold the word ROLLBACK. Without that test a grid's own read
+            // with an unproven filter would be announced too, and each
+            // announcement makes the grid read again.
+            let mayUndo = !areProven && sql.range(of: "ROLLBACK", options: .caseInsensitive) != nil
+            return .whatRan(mayUndo ? readings + [[.undoesChanges]] : readings)
+        }
+        // State that only some servers have made counts: a read on the
+        // session's own connection is right with it and without it.
+        let isSessionLocal = readings.contains { $0.contains(.sessionLocal) }
+        record(transaction[0] + (isSessionLocal ? [.sessionLocal] : []), sessionID: sessionID)
+        return transaction[0].isEmpty ? .whetherItChanged : .nothing
+    }
+
+    /// Records a text after which `Question.whatRan` was left, with what the
+    /// server answered. `.unknown` leaves the open transaction as it was.
+    ///
+    /// What the answer does not tell is taken as the case that must not be
+    /// missed: changes that may be undone are announced, which costs what
+    /// shows them one more read.
+    func recordAnswer(_ serverState: ServerTransactionState, to readings: [[Effect]], sessionID: UUID) {
+        let isScopes = isScopeRunning(sessionID: sessionID)
+        var mayHaveUndone = false
+        update(sessionID) {
+            let before = states[sessionID] ?? State()
+            var state = before
+            if readings.contains(where: { $0.contains(.sessionLocal) }) { state.hasSessionLocalState = true }
+            // With autocommit off the server always reports a transaction
+            // (checked on servers by `MySQLTransactionScopeTests`).
+            if serverState == .none {
+                state.isAutocommitOff = false
+            } else if readings.contains(where: { $0.contains(.turnsAutocommitOff) }) {
+                state.isAutocommitOff = true
+            }
+            if state != before { states[sessionID] = state }
+            apply(serverState, sessionID: sessionID)
+            // A transaction that is still open rules out a ROLLBACK of all of
+            // it, except with autocommit off, where it can be the next one.
+            let hasNotEnded = serverState == .open && !state.isAutocommitOff
+            mayHaveUndone = readings.contains { effects in
+                guard effects.contains(.undoesChanges) else { return false }
+                return !hasNotEnded || !effects.contains(.endsTransaction)
+            }
+        }
+        // Announced once the state is recorded, which decides whether edits
+        // in a grid still wait for the end of the transaction.
+        if mayHaveUndone, !isScopes { announceUndone(sessionID: sessionID, wasAskedFor: true) }
     }
 
     private func record(_ effects: [Effect], sessionID: UUID) {
@@ -273,7 +342,7 @@ public final class SessionStateTracker: @unchecked Sendable {
 
     /// Whether the statements sent now are a scope's. What such a scope
     /// undoes is its own work, which nothing shows as applied yet.
-    private func isScopeRunning(sessionID: UUID) -> Bool {
+    func isScopeRunning(sessionID: UUID) -> Bool {
         lock.withLock { isScopeRunningLocked(sessionID) }
     }
 
@@ -390,20 +459,46 @@ public final class SessionStateTracker: @unchecked Sendable {
     /// `TransactSQLSessionReader` instead.
     static func effects(of sql: String, driver: DriverID? = nil) -> [Effect] {
         let statements = sql.contains(";") ? StatementSplitter.split(sql).map(\.sql) : [sql]
-        return statements.flatMap { statement -> [Effect] in
-            let lead = words(in: statement, limit: 6)
-            switch lead.first {
-            case "ROLLBACK", "ABORT":
-                return [effect(of: statement, lead: lead), .undoesChanges].compactMap { $0 }
-            case "PREPARE" where driver == .postgres && preparesTransaction(statement, lead: lead):
-                // The session lets go of the transaction, and nobody sees
-                // its rows until COMMIT PREPARED
-                // (https://www.postgresql.org/docs/current/sql-prepare-transaction.html).
-                return [.endsTransaction, .undoesChanges]
-            default:
-                return [effect(of: statement, lead: lead)].compactMap { $0 }
-            }
+        return statements.flatMap { effects(ofStatement: $0, driver: driver) }
+    }
+
+    private static func effects(ofStatement statement: String, driver: DriverID?) -> [Effect] {
+        let lead = words(in: statement, limit: leadLength)
+        switch lead.first {
+        case "ROLLBACK", "ABORT":
+            return [effect(of: statement, lead: lead), .undoesChanges].compactMap { $0 }
+        case "PREPARE" where driver == .postgres && preparesTransaction(statement, lead: lead):
+            // The session lets go of the transaction, and nobody sees
+            // its rows until COMMIT PREPARED
+            // (https://www.postgresql.org/docs/current/sql-prepare-transaction.html).
+            return [.endsTransaction, .undoesChanges]
+        default:
+            return [effect(of: statement, lead: lead)].compactMap { $0 }
         }
+    }
+
+    /// How many words of a statement tell its effect.
+    private static let leadLength = 6
+
+    /// The effects of `sql` for each way a MySQL or MariaDB server can read
+    /// it, `areProven` as in `SQLLexer.readings`, and false as well for a
+    /// compound statement, whose body is not read. Nil for a text without an
+    /// executable comment.
+    private static func effectsOfReadings(of sql: String) -> (readings: [[Effect]], areProven: Bool)? {
+        guard ExecutableComment.mayOccur(in: sql) else { return nil }
+        let (readings, areProven) = SQLLexer.readings(sql, driver: .mysql)
+        guard readings[0].hazards.contains(.executableComment) else { return nil }
+        let leads: [[String]] = readings.map { reading in
+            // The connection takes one statement at a time, so what follows
+            // a `;` is the body of a trigger or a procedure.
+            let tokens = (reading.statements.first?.tokens ?? []).lazy.filter { $0.kind == .word || $0.kind == .number }
+            return tokens.prefix(leadLength).map { $0.text(in: sql).uppercased() }
+        }
+        // MariaDB's BEGIN NOT ATOMIC opens no transaction itself
+        // (https://mariadb.com/kb/en/begin-end/).
+        let isCompound = leads.contains { $0.starts(with: ["BEGIN", "NOT"]) }
+        let effects = leads.map { Self.effects(ofStatement: $0.joined(separator: " "), driver: .mysql) }
+        return (effects, areProven && !isCompound)
     }
 
     /// PREPARE TRANSACTION names the transaction with a string.
