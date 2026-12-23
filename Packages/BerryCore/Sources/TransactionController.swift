@@ -88,12 +88,21 @@ public final class TransactionController {
 
     /// Opens a transaction if manual mode is on and none is open yet.
     /// Returns true when it is safe to proceed with the run.
+    ///
+    /// Two editors can wait here for the same scope, so whether a transaction
+    /// is open is read once this has the connection: a second BEGIN would
+    /// commit the first editor's work on MySQL
+    /// (https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html).
     @discardableResult
     public func beginIfNeeded(session: Session) async -> Bool {
         // Without transactions each statement stands on its own whatever the
         // mode, so there is nothing to open before the run.
         guard !autoCommit, session.supportsTransactions else { return true }
         follow(session)
+        return await alone(on: session) { await self.beginUnlessOpen(session: session) }
+    }
+
+    private func beginUnlessOpen(session: Session) async -> Bool {
         if isActive {
             // An earlier run can have ended the transaction on the server,
             // through an error or a COMMIT typed in the editor; without a
@@ -114,11 +123,19 @@ public final class TransactionController {
     @discardableResult
     public func begin(session: Session) async -> Bool {
         follow(session)
-        guard await run(\.begin, session: session) else { return false }
-        if isActive { tracker.setTransactionOrigin(.manual, sessionID: session.id) }
-        return true
+        // A scope must not start before the transaction is marked as the
+        // user's.
+        return await alone(on: session) {
+            guard await self.run(\.begin, session: session) else { return false }
+            if self.isActive { self.tracker.setTransactionOrigin(.manual, sessionID: session.id) }
+            return true
+        }
     }
 
+    /// Refused while a scope runs or waits: a user who presses Commit cannot
+    /// know yet what it will have changed, and COMMIT would take away the
+    /// savepoint it runs behind.
+    ///
     /// Returns false when COMMIT failed or the server rolled the transaction
     /// back instead (`DriverError.commitRolledBack`). `lastError` keeps the
     /// failure even when the server reports that the transaction already
@@ -132,15 +149,25 @@ public final class TransactionController {
         // it open to be retried, as SQLite's does with SQLITE_BUSY
         // (https://www.sqlite.org/lang_transaction.html). Rollback then ends
         // one the server dropped.
-        return await run(\.commit, session: session)
+        return await alone(on: session, refusingBehindChanges: true) { await self.run(\.commit, session: session) }
     }
 
+    /// Refused while a scope runs or waits, as `commit` is.
+    ///
     /// Returns false when ROLLBACK failed, with the failure in `lastError`,
     /// even when the transaction is taken as ended.
     @discardableResult
     public func rollback(session: Session) async -> Bool {
         follow(session)
         guard isActive else { return true }
+        let rolledBack = await alone(on: session, refusingBehindChanges: true) {
+            await self.rollBackOpenTransaction(session: session)
+        }
+        if rolledBack { onRollback?() }
+        return rolledBack
+    }
+
+    private func rollBackOpenTransaction(session: Session) async -> Bool {
         guard await run(\.rollback, session: session) else {
             // A server that reports its state has already corrected the
             // tracker. SQL Server reaches this once an error aborted the
@@ -159,8 +186,21 @@ public final class TransactionController {
             }
             return false
         }
-        onRollback?()
         return true
+    }
+
+    /// Runs `body` with the connection to itself. False, with the reason in
+    /// `lastError`, when it did not get it.
+    private func alone(
+        on session: Session, refusingBehindChanges: Bool = false, _ body: () async -> Bool
+    ) async -> Bool {
+        do {
+            return try await session.alone(for: .transactionControl, refusingBehindChanges: refusingBehindChanges, body)
+        } catch {
+            lastError = error.localizedDescription
+            wasActiveAtFailure = isActive
+            return false
+        }
     }
 
     /// Turning auto-commit back ON while a transaction is open commits it,

@@ -96,12 +96,20 @@ struct TransactionDialectTests {
         #expect(error.localizedDescription.contains("DynamoDB"))
     }
 
-    /// The one sign that a COMMIT undid the work, so both languages have it.
-    /// The text read back is in the language the tests run in.
-    @Test func theCommitThatSavedNothingIsTranslated() throws {
+    /// What is said when the app did not run or save something, so both
+    /// languages have it. The text read back is in the language the tests run
+    /// in.
+    @Test(arguments: [
+        (
+            DriverError.commitRolledBack,
+            "Nothing was saved. A statement in this transaction had failed, so the server rolled the transaction back instead of committing it."
+        ),
+        (.changeRunning, "Changes are still being applied on this connection. Commit or roll back once that is done."),
+        (.transactionUndone, "This was not run. An error undid the open transaction while it was waiting for its turn."),
+    ])
+    func whatWasNotDoneIsTranslated(error: DriverError, key: String) throws {
         let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/Resources")
-        let key = "Nothing was saved. A statement in this transaction had failed, so the server rolled the transaction back instead of committing it."
         let texts = try ["en", "vi"].map { language in
             let file = resources.appendingPathComponent("\(language).lproj/Localizable.strings")
             let strings = try #require(NSDictionary(contentsOf: file) as? [String: String])
@@ -109,6 +117,6 @@ struct TransactionDialectTests {
         }
         #expect(texts[0] == key)
         #expect(texts[1] != key)
-        #expect(texts.contains(DriverError.commitRolledBack.localizedDescription))
+        #expect(texts.contains(error.localizedDescription))
     }
 }

@@ -47,6 +47,11 @@ public enum QueryService {
     /// `authorization` covers it, compared on the text before auto-LIMIT;
     /// any other statement is classified and asked about on its own.
     ///
+    /// On an engine with transactions, a statement on the session's own
+    /// connection waits while a `TransactionScope` runs there, once it is
+    /// approved (`Session.enter`). `isBackground` marks a read the user did
+    /// not ask for, whose wait is not shown.
+    ///
     /// Without a runner, `autoLimit` also bounds a SELECT on an engine whose
     /// dialect has no LIMIT clause; `boundedRead` says how. An `autoLimit` of
     /// nil reads every row.
@@ -56,12 +61,13 @@ public enum QueryService {
         autoLimit: Int? = defaultAutoLimit,
         recordHistory: Bool = true,
         authorization: WriteAuthorization? = nil,
+        isBackground: Bool = false,
         via runner: StatementRunner? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let effectiveSQL = applyAutoLimitIfNeeded(sql, dialect: session.dialect, limit: autoLimit)
         return instrumented(
             sql: effectiveSQL, approvalSQL: sql, session: session, recordHistory: recordHistory,
-            authorization: authorization, tracksSessionState: runner == nil
+            authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil
         ) {
             runner?(effectiveSQL) ?? boundedRead(effectiveSQL, on: session, limit: autoLimit)
         }
@@ -162,7 +168,7 @@ public enum QueryService {
         // A table name can keep the limit from being added, and the read
         // would then return the whole table.
         guard applyAutoLimitIfNeeded(sql, dialect: session.dialect, limit: 1) != sql else { return .unknown }
-        var options = TransactionScope.Options(recordHistory: false)
+        var options = TransactionScope.Options(recordHistory: false, work: .csvImport)
         options.joinsOnly = true
         do {
             let holdsRows = try await TransactionScope.run(on: session, options: options) { _ -> (Bool, TransactionScope.End) in
@@ -243,6 +249,7 @@ public enum QueryService {
         session: Session,
         recordHistory: Bool = true,
         authorization: WriteAuthorization? = nil,
+        isBackground: Bool = false,
         tracksSessionState: Bool = true,
         makeInner: @escaping @Sendable () -> AsyncThrowingStream<ResultEvent, Error>
     ) -> AsyncThrowingStream<ResultEvent, Error> {
@@ -261,9 +268,9 @@ public enum QueryService {
         let stateReporter = tracksSessionState ? session.connection as? any TransactionStateReporting : nil
         return AsyncThrowingStream { continuation in
             let task = Task {
-                let startedAt = Date()
+                var startedAt = Date()
                 let clock = ContinuousClock()
-                let began = clock.now
+                var began = clock.now
                 var rowCount = 0
                 var sawRows = false
 
@@ -304,6 +311,29 @@ public enum QueryService {
                     return
                 }
 
+                let hold: SessionGate.Hold?
+                do {
+                    hold = tracksSessionState
+                        ? try await session.enter(.statement, alone: false, quietly: isBackground) : nil
+                } catch {
+                    if error.isCancellation {
+                        report(.cancelled)
+                    } else {
+                        report(.failed, error: error.localizedDescription)
+                    }
+                    continuation.finish(throwing: error)
+                    return
+                }
+                // The next in line must find what this statement recorded,
+                // and whoever reads the end of the stream that it has left.
+                func finish(throwing error: (any Error)? = nil) {
+                    hold?.leave()
+                    continuation.finish(throwing: error)
+                }
+                // The history ranks statements by how long the server took.
+                startedAt = Date()
+                began = clock.now
+
                 do {
                     for try await event in makeInner() {
                         if case .rows(let batch) = event {
@@ -317,7 +347,7 @@ public enum QueryService {
                        SessionStateTracker.shared.recordSucceeded(sql, sessionID: sessionID, driver: driver) {
                         await recordServerTransactionState(afterFailure: false)
                     }
-                    continuation.finish()
+                    finish()
                 } catch let error as DriverError {
                     if case .cancelled = error {
                         report(.cancelled)
@@ -328,12 +358,15 @@ public enum QueryService {
                         SessionStateTracker.shared.recordRolledBackCommit(sql, sessionID: sessionID)
                     }
                     await recordServerTransactionState(afterFailure: true)
-                    if case .databaseChanged = error { session.onDatabaseChanged?() }
-                    continuation.finish(throwing: error)
+                    if case .databaseChanged = error {
+                        // Reads that follow are not part of this statement's scope.
+                        SessionGate.$held.withValue([]) { session.onDatabaseChanged?() }
+                    }
+                    finish(throwing: error)
                 } catch {
                     report(.failed, error: error.localizedDescription)
                     await recordServerTransactionState(afterFailure: true)
-                    continuation.finish(throwing: error)
+                    finish(throwing: error)
                 }
             }
             continuation.onTermination = { termination in
