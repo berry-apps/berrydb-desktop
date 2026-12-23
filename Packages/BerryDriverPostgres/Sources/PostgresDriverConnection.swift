@@ -750,6 +750,39 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     }
 }
 
+// MARK: - Asking for the transaction state
+
+extension PostgresDriverConnection: TransactionStateProbing {
+    /// Sets a savepoint, which the server refuses outside a transaction and
+    /// in one that has failed, with a SQLSTATE for each. The message would
+    /// not tell them apart: the server writes it in the language of its
+    /// `lc_messages`. A savepoint that was set is released again.
+    public func probeTransactionState() async -> ServerTransactionState {
+        guard !isClosed else { return .unknown }
+        let state = try? await inTurn { () -> ServerTransactionState in
+            do {
+                try await command("SAVEPOINT berrydb_state")
+                try await command("RELEASE SAVEPOINT berrydb_state")
+                return .open
+            } catch let error as PSQLError {
+                return Self.transactionState(savepointRefusedWith: error.serverInfo?[.sqlState])
+            }
+        }
+        return state ?? .unknown
+    }
+
+    /// 25P01 is `no_active_sql_transaction` and 25P02
+    /// `in_failed_sql_transaction`
+    /// (https://www.postgresql.org/docs/current/errcodes-appendix.html).
+    static func transactionState(savepointRefusedWith sqlState: String?) -> ServerTransactionState {
+        switch sqlState {
+        case "25P01": .none
+        case "25P02": .open
+        default: .unknown
+        }
+    }
+}
+
 // MARK: - Read-only statements
 
 extension PostgresDriverConnection: ReadOnlyExecuting {

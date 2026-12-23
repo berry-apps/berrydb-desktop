@@ -48,10 +48,11 @@ public final class TransactionController {
         return sessionID.map(tracker.isTransactionJoined(for:)) ?? false
     }
 
-    /// Called once what the user's transaction had changed is undone, for what
-    /// still shows it: after `rollback`, and after the server undid it on its
-    /// own, whichever statement it answered that way. It can be called more
-    /// than once for one transaction.
+    /// Called once what the user's transaction had changed is undone, all of
+    /// it or what came after a savepoint, for what still shows it: before
+    /// `rollback` returns, after a ROLLBACK typed in the editor, and after the
+    /// server undid it on its own, whichever statement it answered that way.
+    /// It can be called more than once for one transaction.
     @ObservationIgnored public var onRollback: (() -> Void)?
 
     private var sessionID: UUID?
@@ -127,11 +128,11 @@ public final class TransactionController {
     public func commit(session: Session) async -> Bool {
         follow(session)
         guard isActive else { return true }
-        // After a refused COMMIT the tracker holds what the server reported.
-        // Without a report the transaction stays: a COMMIT can fail and leave
-        // it open to be retried, as SQLite's does with SQLITE_BUSY
-        // (https://www.sqlite.org/lang_transaction.html). Rollback then ends
-        // one the server dropped.
+        // After a refused COMMIT the tracker holds what the server said when
+        // it was asked. Where it cannot tell, the transaction stays: a COMMIT
+        // can fail and leave it open to be retried, as SQLite's does with
+        // SQLITE_BUSY (https://www.sqlite.org/lang_transaction.html).
+        // Rollback then ends one the server dropped.
         return await run(\.commit, session: session)
     }
 
@@ -142,21 +143,22 @@ public final class TransactionController {
         follow(session)
         guard isActive else { return true }
         guard await run(\.rollback, session: session) else {
-            // A server that reports its state has already corrected the
+            // A server that tells its state has already corrected the
             // tracker. SQL Server reaches this once an error aborted the
             // transaction on its own: it then refuses ROLLBACK with error
             // 3903
             // (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-xact-abort-transact-sql,
             // https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-3000-to-3999).
             //
-            // Without a report it is taken as ended: a transaction that
+            // Where it cannot tell it is taken as ended: a transaction that
             // ROLLBACK cannot end cannot be ended at all, so keeping it
             // would leave Commit and Rollback failing with no way out, and a
             // read on another connection held back for it.
-            if await session.serverTransactionState() == .unknown {
-                tracker.recordServerTransactionState(.none, sessionID: session.id)
-                wasActiveAtFailure = false
-            }
+            guard isActive, await session.serverTransactionState() == .unknown,
+                  await session.probedTransactionState() == .unknown
+            else { return false }
+            tracker.recordServerTransactionState(.none, sessionID: session.id, afterFailure: true)
+            wasActiveAtFailure = false
             return false
         }
         onRollback?()

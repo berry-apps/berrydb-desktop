@@ -261,4 +261,29 @@ struct SQLServerTransactionScopeTests {
             #expect(try await fixture.savedIDs() == [])
         }
     }
+
+    @MainActor
+    @Test(.timeLimit(.minutes(1)), arguments: TestServer.sqlServerFamily, [true, false])
+    func aTypedRollbackTellsTheGrids(server: TestServer, toSavepoint: Bool) async throws {
+        try await withTable(on: server) { fixture in
+            let (undone, continuation) = AsyncStream<Void>.makeStream()
+            let transaction = TransactionController(session: fixture.session)
+            transaction.onRollback = { continuation.yield() }
+            #expect(await transaction.begin(session: fixture.session))
+            try await fixture.insert(1)
+            try await fixture.rows("SAVE TRANSACTION berry_user", on: fixture.session)
+            try await fixture.insert(2)
+
+            try await fixture.rows(
+                toSavepoint ? "ROLLBACK TRANSACTION berry_user" : "IF @@TRANCOUNT > 0 ROLLBACK", on: fixture.session
+            )
+
+            var iterator = undone.makeAsyncIterator()
+            await iterator.next()
+            #expect(transaction.isActive == toSavepoint)
+            #expect(await transaction.commit(session: fixture.session))
+            let saved: [[BerryValue]] = toSavepoint ? [[.int(1)]] : []
+            #expect(try await fixture.savedIDs() == saved)
+        }
+    }
 }

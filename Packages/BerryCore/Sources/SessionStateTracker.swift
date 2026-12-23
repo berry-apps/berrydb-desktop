@@ -17,11 +17,13 @@ import Foundation
 /// that failed may have run. Where the connection reports the server's
 /// transaction state (`TransactionStateReporting`: SQLite, libSQL and SQL
 /// Server), `QueryService` records that after a failed run too, and it wins
-/// over the keywords for the open transaction. On PostgreSQL and MySQL a
-/// failed text changes nothing here, so a transaction that a script opened
-/// before it failed is missed until a `TransactionScope` finds it open. The
-/// one exception is a COMMIT that PostgreSQL answered with a rollback, which
-/// ends the transaction (`recordRolledBackCommit(_:sessionID:)`).
+/// over the keywords for the open transaction. PostgreSQL and MySQL have to be
+/// asked with statements (`TransactionStateProbing`), so `QueryService` asks
+/// them only after a statement that can have ended the user's transaction
+/// without saying so. A transaction that a script opened before it failed is
+/// missed there until a `TransactionScope` finds it open. A COMMIT that
+/// PostgreSQL answered with a rollback ends the transaction without a
+/// question (`recordRolledBackCommit(_:sessionID:)`).
 public final class SessionStateTracker: @unchecked Sendable {
     public struct State: Sendable, Equatable {
         /// Lasts until the session closes.
@@ -61,6 +63,9 @@ public final class SessionStateTracker: @unchecked Sendable {
         /// SQL Server's `ROLLBACK TRANSACTION <name>`, where the name is a
         /// savepoint's or the transaction's own.
         case rollsBackTo(String)
+        /// What ran in the transaction, or after a savepoint in it, is no
+        /// longer there.
+        case undoesChanges
     }
 
     /// Who opened the transaction a connection holds.
@@ -78,10 +83,11 @@ public final class SessionStateTracker: @unchecked Sendable {
         /// Whether the session holds a transaction, who opened it, or whether
         /// a scope runs inside it.
         case transaction
-        /// The server undid the user's transaction although no ROLLBACK asked
-        /// for it, so what was applied in it is no longer there. It can come
-        /// more than once for one transaction, and for one that no
-        /// statement's keywords had shown to be open.
+        /// What was applied in the user's transaction is no longer there, or
+        /// what was applied after a savepoint in it: a ROLLBACK typed in the
+        /// editor or sent by the app asked for it, or the server undid it on
+        /// its own. It can come more than once for one transaction, and for
+        /// one that no statement's keywords had shown to be open.
         case undone
     }
 
@@ -133,7 +139,7 @@ public final class SessionStateTracker: @unchecked Sendable {
     @discardableResult
     public func recordSucceeded(_ sql: String, sessionID: UUID, driver: DriverID? = nil) -> Bool {
         guard driver == .sqlserver else {
-            record(Self.effects(of: sql), sessionID: sessionID)
+            record(Self.effects(of: sql, driver: driver), sessionID: sessionID)
             return true
         }
         let reader = TransactSQLSessionReader(sql)
@@ -143,7 +149,11 @@ public final class SessionStateTracker: @unchecked Sendable {
 
     private func record(_ effects: [Effect], sessionID: UUID) {
         guard !effects.isEmpty else { return }
+        let isScopes = isScopeRunning(sessionID: sessionID)
         update(sessionID) { apply(effects, sessionID: sessionID) }
+        // Announced also with no transaction known to be open: with MySQL's
+        // autocommit off the server opens one that no statement names.
+        if effects.contains(.undoesChanges), !isScopes { announceUndone(sessionID: sessionID) }
     }
 
     /// Called with the lock held.
@@ -176,6 +186,7 @@ public final class SessionStateTracker: @unchecked Sendable {
                 if savepoints[sessionID]?.contains(name) == true { continue }
                 state.hasOpenTransaction = false
                 savepoints[sessionID] = nil
+            case .undoesChanges: break
             }
         }
         states[sessionID] = state
@@ -248,6 +259,27 @@ public final class SessionStateTracker: @unchecked Sendable {
         return currentOrigin(sessionID)
     }
 
+    /// Whether the session holds a transaction of the user's that no scope
+    /// runs in now.
+    func holdsUsersTransaction(sessionID: UUID) -> Bool {
+        lock.withLock {
+            guard currentOrigin(sessionID) != nil else { return false }
+            return !isScopeRunningLocked(sessionID)
+        }
+    }
+
+    /// Whether the statements sent now are a scope's. What such a scope
+    /// undoes is its own work, which nothing shows as applied yet.
+    private func isScopeRunning(sessionID: UUID) -> Bool {
+        lock.withLock { isScopeRunningLocked(sessionID) }
+    }
+
+    /// Called with the lock held.
+    private func isScopeRunningLocked(_ sessionID: UUID) -> Bool {
+        if joined.contains(sessionID) { return true }
+        return currentOrigin(sessionID) == .scope
+    }
+
     /// Names who opens the session's transaction: the one it holds, or the
     /// next one when it holds none, so that a scope's own transaction is
     /// never seen as the user's. It lasts until that transaction ends.
@@ -302,7 +334,7 @@ public final class SessionStateTracker: @unchecked Sendable {
         }
     }
 
-    /// Tells the observers that the user's transaction was undone.
+    /// Tells the observers that work in the user's transaction was undone.
     func announceUndone(sessionID: UUID) {
         let handlers = lock.withLock { Array((observers[sessionID] ?? [:]).values) }
         for handler in handlers { handler(.undone) }
@@ -339,13 +371,40 @@ public final class SessionStateTracker: @unchecked Sendable {
     /// One pass over the text per statement it holds; a text without a
     /// semicolon is one statement and is not split. T-SQL is read by
     /// `TransactSQLSessionReader` instead.
-    static func effects(of sql: String) -> [Effect] {
+    static func effects(of sql: String, driver: DriverID? = nil) -> [Effect] {
         let statements = sql.contains(";") ? StatementSplitter.split(sql).map(\.sql) : [sql]
-        return statements.compactMap(effect(of:))
+        return statements.flatMap { statement -> [Effect] in
+            let lead = words(in: statement, limit: 6)
+            switch lead.first {
+            case "ROLLBACK", "ABORT":
+                return [effect(of: statement, lead: lead), .undoesChanges].compactMap { $0 }
+            case "PREPARE" where driver == .postgres && preparesTransaction(statement, lead: lead):
+                // The session lets go of the transaction, and nobody sees
+                // its rows until COMMIT PREPARED
+                // (https://www.postgresql.org/docs/current/sql-prepare-transaction.html).
+                return [.endsTransaction, .undoesChanges]
+            default:
+                return [effect(of: statement, lead: lead)].compactMap { $0 }
+            }
+        }
     }
 
-    private static func effect(of statement: String) -> Effect? {
-        let lead = words(in: statement, limit: 6)
+    /// PREPARE TRANSACTION names the transaction with a string.
+    /// `transaction` is also a valid name for a prepared statement, as in
+    /// `PREPARE transaction AS SELECT 1`, and such a statement leaves the
+    /// transaction open.
+    private static func preparesTransaction(_ statement: String, lead: [String]) -> Bool {
+        guard lead.dropFirst().first == "TRANSACTION" else { return false }
+        let tokens = SQLLexer.lex(statement, driver: .postgres).statements.first?.tokens ?? []
+        guard tokens.count > 2 else { return false }
+        return switch tokens[2].kind {
+        case .string, .dollarBody: true
+        default: false
+        }
+    }
+
+    /// `lead` are the first words of `statement`.
+    private static func effect(of statement: String, lead: [String]) -> Effect? {
         guard let first = lead.first else { return nil }
         let rest = lead.dropFirst()
         switch first {

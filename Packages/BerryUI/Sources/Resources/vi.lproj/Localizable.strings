@@ -1243,3 +1243,4 @@
 "Needs the name of the trigger's table, which the sidebar does not have" = "Cần tên bảng của trigger, sidebar không có thông tin này";
 "Needs the name of the index's table, which the sidebar does not have" = "Cần tên bảng của index, sidebar không có thông tin này";
 "No statement drops exactly this object on this connection" = "Kết nối này không có câu lệnh nào xóa đúng đối tượng này";
+"The rollback removed this table or columns that were shown here." = "Lần rollback đã gỡ bỏ bảng này hoặc các cột đang hiển thị ở đây.";

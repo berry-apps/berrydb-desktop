@@ -252,6 +252,49 @@ public struct TransactionDialect: Sendable, Equatable {
         }
     }
 
+    /// A statement that fails, a cancelled one included, leaves the open
+    /// transaction only able to roll back, to a savepoint or as a whole
+    /// (https://www.postgresql.org/docs/current/tutorial-transactions.html),
+    /// so a statement the user did not ask for must not be sent when it may
+    /// fail.
+    public var failedStatementBlocksTransaction: Bool { grammar == .postgres }
+
+    /// Whether the server can have ended the open transaction at `statement`
+    /// without the statement's own words saying so. For a connection that is
+    /// asked for its state with statements (`TransactionStateProbing`), so
+    /// each yes costs round trips. False on the engines whose connections
+    /// report their state.
+    ///
+    /// PostgreSQL: only a failed statement that asked to end the transaction.
+    /// A COMMIT that a deferred constraint or a serialization failure refuses
+    /// ends it, while a COMMIT with a syntax error leaves it open; after any
+    /// other error it stays, only able to roll back (checked on servers by
+    /// `PostgresTransactionScopeTests`).
+    ///
+    /// MySQL and MariaDB: any failed statement, since a deadlock rolls the
+    /// whole transaction back
+    /// (https://dev.mysql.com/doc/refman/8.4/en/innodb-error-handling.html),
+    /// and one that may commit implicitly, whether or not it failed.
+    public func mayEndTransactionUnannounced(_ statement: String, failed: Bool) -> Bool {
+        switch grammar {
+        case .none, .sqlite, .transactSQL:
+            return false
+        case .postgres:
+            return failed && asksToEndTransaction(statement)
+        case .mysql:
+            return failed || (mayCommitImplicitly(statement) && !isTransactionControl(statement))
+        }
+    }
+
+    private func asksToEndTransaction(_ statement: String) -> Bool {
+        let words = leadingTokens(of: statement, limit: 2)
+        return switch words.first {
+        case "COMMIT", "END", "ROLLBACK", "ABORT": true
+        case "PREPARE": words.last == "TRANSACTION"
+        default: false
+        }
+    }
+
     /// Whether a MySQL SET statement assigns the session's `autocommit`:
     /// turned on, it commits the open transaction, and turned off, it leaves
     /// the session in a transaction of its own after the next COMMIT.
