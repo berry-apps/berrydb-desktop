@@ -253,47 +253,6 @@ private struct PostgresStepValues {
 }
 
 extension PostgresPlanTree {
-    /// Marks the reads that a step above can end before they are through.
-    mutating func markReadsThatMayStopEarly() {
-        let hasLimit = nodes.contains { $0.type == "Limit" }
-        // Parents come first, so the answer for a parent is known.
-        var mayStop = Array(repeating: false, count: steps.count)
-        for id in steps.indices {
-            if let parent = steps[id].parent {
-                mayStop[id] = mayEnd(id, below: parent, parentMayStop: mayStop[parent], hasLimit: hasLimit)
-            }
-            // A sample is a part of the table by its nature.
-            let isSample = nodes[id].type == "Sample Scan"
-            if mayStop[id] || isSample { updateStep(id) { $0.mayStopEarly = true } }
-        }
-    }
-
-    private func mayEnd(_ id: Int, below parent: Int, parentMayStop: Bool, hasLimit: Bool) -> Bool {
-        switch steps[id].role {
-        // Read as far as the steps that name it want.
-        case .sharedResult: return hasLimit
-        // One row is asked for, or a look whether there is any.
-        case .valueBefore, .expression: return !isHashed(id, in: parent)
-        case .child, .outer, .inner: break
-        }
-        switch nodes[parent].type {
-        case "Limit": return true
-        // These take everything from below before they give the first row.
-        case "Sort", "Hash", "ModifyTable": return false
-        case "Aggregate": return steps[parent].nativeName.hasSuffix("GroupAggregate") && parentMayStop
-        case "Merge Join": return true
-        case "Nested Loop":
-            let endsAtFirstMatch = value("Inner Unique", of: parent) == "true"
-                || ["Semi", "Anti"].contains(value("Join Type", of: parent) ?? "")
-            return parentMayStop || steps[id].role == .inner && endsAtFirstMatch
-        default: return parentMayStop
-        }
-    }
-
-    func value(_ name: String, of id: Int) -> String? {
-        steps[id].attributes.first { $0.name == name }?.values.first
-    }
-
     /// Whether the rows of the subquery `id` are read once into a table in
     /// memory, instead of again for every row of `parent`.
     func isHashed(_ id: Int, in parent: Int) -> Bool {

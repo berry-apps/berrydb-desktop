@@ -293,6 +293,85 @@ struct PostgresPlanReaderTests {
         #expect(try graph(step("Append", [:], [step("Seq Scan")])).steps.last?.mayStopEarly == false)
     }
 
+    /// Whether the scan of `a` and that of `b` are certain to be whole.
+    private func areWhole(_ plan: [String: Any]) throws -> [String: Bool] {
+        let scans = try graph(plan).steps.filter { $0.object?.kind == .table }
+        return Dictionary(scans.map { ($0.object?.name ?? "", !$0.mayStopEarly) }) { $0 && $1 }
+    }
+
+    private func scan(_ table: String, _ values: [String: Any] = [:]) -> [String: Any] {
+        step("Seq Scan", ["Relation Name": table].merging(values) { $1 })
+    }
+
+    /// `row_number() <= 5` over 100,000 rows reads 5, and a value that is
+    /// worked out first can rule a whole table out.
+    @Test func aConditionAboveCanEndOrSkipARead() throws {
+        #expect(try areWhole(step("WindowAgg", [:], [scan("a", outer)])) == ["a": true])
+        #expect(try areWhole(step("WindowAgg", ["Run Condition": "(row_number() OVER (?) <= 5)"], [scan("a", outer)])) == ["a": false])
+        let sorted = step("Sort", outer, [scan("a", outer)])
+        #expect(try areWhole(step("WindowAgg", ["Run Condition": "(x)"], [sorted])) == ["a": true])
+        #expect(try areWhole(step("Result", [:], [scan("a", outer)])) == ["a": true])
+        // Not even a sort is started.
+        #expect(try areWhole(step("Result", ["One-Time Filter": "(InitPlan 1).col1"], [sorted])) == ["a": false])
+    }
+
+    @Test(arguments: [
+        ("Inner", false, false), ("Semi", false, false), ("Left", true, false), ("Anti", true, false), ("Right", false, true),
+        ("Right Anti", false, true), ("Full", true, true),
+    ])
+    func aSideOfAHashJoinIsSkippedWhenTheOtherIsEmpty(type: String, outerIsWhole: Bool, innerIsWhole: Bool) throws {
+        let join = step("Hash Join", ["Join Type": type], [scan("a", outer), step("Hash", inner, [scan("b", outer)])])
+        #expect(try areWhole(join) == ["a": outerIsWhole, "b": innerIsWhole])
+    }
+
+    @Test func otherStepsLeaveOutWhatIsNotNeeded() throws {
+        #expect(try areWhole(step("Nested Loop", [:], [scan("a", outer), scan("b", inner)])) == ["a": true, "b": false])
+        #expect(try areWhole(step("Merge Join", [:], [scan("a", outer), scan("b", inner)])) == ["a": false, "b": false])
+        #expect(try areWhole(step("SetOp", [:], [scan("a", outer), scan("b", inner)])) == ["a": false, "b": false])
+        #expect(try areWhole(step("SetOp", [:], [scan("a", outer)])) == ["a": true])
+        // Partitions that a value rules out during the run.
+        let value = ["Filter": "(month = (InitPlan 1).col1)"].merging(["Parent Relationship": "Member"]) { $1 }
+        #expect(try areWhole(step("Append", [:], [scan("a", value), scan("b", ["Filter": "(month = 3)"])])) == ["a": false, "b": true])
+        #expect(try areWhole(step("Append", [:], [scan("a", ["Filter": "(month = $0)"])])) == ["a": false])
+        let subquery: [String: Any] = ["Parent Relationship": "SubPlan", "Subplan Name": "SubPlan 1"]
+        #expect(try areWhole(scan("a", ["Filter": "(NOT (hashed SubPlan 1))", "Plans": [scan("b", subquery)]])) == ["a": true, "b": false])
+    }
+
+    /// Read no further than its reader does.
+    @Test func aSharedResultIsWholeWhenOneReaderTakesAllOfIt() throws {
+        func shared(_ name: String, _ below: [String: Any]) -> [String: Any] {
+            step("Append", ["Parent Relationship": "InitPlan", "Subplan Name": "CTE \(name)"], [below])
+        }
+        func reader(_ name: String, _ values: [String: Any] = [:]) -> [String: Any] {
+            step("CTE Scan", ["CTE Name": name].merging(values) { $1 })
+        }
+        #expect(try areWhole(step("Sort", [:], [shared("x", scan("a")), reader("x", outer)])) == ["a": true])
+        #expect(try areWhole(step("Append", [:], [shared("x", scan("a")), step("Limit", [:], [reader("x")])])) == ["a": false])
+        #expect(try areWhole(step("Append", [:], [shared("x", scan("a")), step("Limit", [:], [reader("x")]), reader("x")])) == ["a": true])
+        // One that reads another.
+        #expect(try areWhole(step("Append", [:], [shared("x", scan("a")), shared("y", reader("x")), reader("y")])) == ["a": true])
+        // By EXISTS, which takes one row.
+        let exists: [String: Any] = ["Parent Relationship": "InitPlan", "Subplan Name": "InitPlan 2"]
+        #expect(try areWhole(step("Result", [:], [shared("x", scan("a")), reader("x", exists)])) == ["a": false])
+        // What writes goes on to the end without a reader.
+        let writes = step("ModifyTable", ["Parent Relationship": "InitPlan", "Subplan Name": "CTE w"], [scan("a", outer)])
+        #expect(try areWhole(step("Result", [:], [writes])) == ["a": true])
+    }
+
+    /// A measured plan tells whether a step ran.
+    @Test func aStepThatRanWasNotLeftOut() throws {
+        func plan(_ loops: Double) throws -> [String: Bool] {
+            try areWhole(measured("Hash Join", time: 3, ["Join Type": "Left"], [
+                measured("Seq Scan", time: 1, ["Relation Name": "a"].merging(outer) { $1 }),
+                measured("Hash", time: 1, loops: loops, inner, [
+                    measured("Seq Scan", time: 1, loops: loops, ["Relation Name": "b"].merging(outer) { $1 }),
+                ]),
+            ]))
+        }
+        #expect(try plan(1) == ["a": true, "b": true])
+        #expect(try plan(0) == ["a": true, "b": false])
+    }
+
     // MARK: What cannot be read
 
     @Test(arguments: [

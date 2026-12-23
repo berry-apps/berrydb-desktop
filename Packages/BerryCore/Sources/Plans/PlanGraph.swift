@@ -92,8 +92,8 @@ public struct PlanStep: Sendable, Equatable, Identifiable {
     public var object: PlanObject?
     /// The condition an index is searched with, as the server wrote it.
     public var condition: String?
-    /// Whether the read can end before it has seen everything, which a plan
-    /// does not state.
+    /// Whether the read can end before it has seen everything, or never
+    /// start, which a plan does not state.
     public var mayStopEarly: Bool
     /// Why a full read starts over; nil when it is not known to.
     public var repetition: PlanRepetition?
