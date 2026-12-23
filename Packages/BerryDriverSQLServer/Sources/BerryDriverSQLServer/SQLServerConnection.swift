@@ -175,6 +175,12 @@ public actor SQLServerConnection: DriverConnection {
             }
         }
 
+        // The server finishes the answer of a session it ends while rows are
+        // sent, so DB-Library reports no failure although rows are missing.
+        if Self.isLost(dbproc) {
+            continuation.finish(throwing: reported(Self.unreadResults(dbproc)))
+            return
+        }
         continuation.yield(.complete(QueryStats(
             rowsAffected: totalAffected > 0 ? totalAffected : nil,
             duration: clock.now - started
@@ -303,12 +309,16 @@ public actor SQLServerConnection: DriverConnection {
         }
     }
 
-    /// The error of the call that just failed. A dead DBPROCESS means that
-    /// the session is gone, whatever the message says: the server gives the
-    /// reason of a KILL as an error of its own.
+    /// The session is gone: DB-Library has seen the end of the connection, or
+    /// the server has said that it follows.
+    private static func isLost(_ dbproc: OpaquePointer) -> Bool {
+        dbdead(dbproc) != 0 || SQLServerErrorBox.shared.hasEnded(dbproc: dbproc)
+    }
+
+    /// The error of the call that just failed.
     static func currentError(_ dbproc: OpaquePointer) -> DriverError {
         let message = SQLServerErrorBox.shared.take(dbproc: dbproc) ?? "Unknown SQL Server error"
-        return dbdead(dbproc) == 0 ? .queryFailed(message: message, code: nil) : .connectionLost(message)
+        return isLost(dbproc) ? .connectionLost(message) : .queryFailed(message: message, code: nil)
     }
 
     // MARK: - Draining
@@ -320,21 +330,21 @@ public actor SQLServerConnection: DriverConnection {
     }
 
     /// The error of a failed command, taken before the rest of its batch is
-    /// read, so the first failure is the one reported. The end of the
-    /// connection can come after it: the server sends the reason of a KILL
-    /// first and then hangs up.
+    /// read, so the first failure is the one reported. The session can end
+    /// during a later statement of the batch.
     static func failure(_ dbproc: OpaquePointer) -> any Error {
         let error = currentError(dbproc)
         guard !drainResults(dbproc) else { return error }
-        if case .queryFailed(let message, _) = error, dbdead(dbproc) != 0 {
+        if case .queryFailed(let message, _) = error, isLost(dbproc) {
             return UnreadResults(reported: .connectionLost(message))
         }
         return UnreadResults(reported: error)
     }
 
-    /// For a command that worked, up to a result that could not be read.
+    /// For a command that worked, up to a result that could not be read or
+    /// the end of the session.
     private static func unreadResults(_ dbproc: OpaquePointer) -> UnreadResults {
-        UnreadResults(reported: dbdead(dbproc) == 0 ? .notConnected : currentError(dbproc))
+        UnreadResults(reported: isLost(dbproc) ? currentError(dbproc) : .notConnected)
     }
 
     /// Unwraps `UnreadResults` and marks the connection broken.
@@ -354,8 +364,9 @@ public actor SQLServerConnection: DriverConnection {
 
     /// Reads every remaining result of the current command and returns true
     /// once `dbresults` reports NO_MORE_RESULTS. Returns false when the
-    /// DBPROCESS can no longer get there; if it died on the way, the reason is
-    /// left for `currentError`. In FreeTDS 1.6.5 `src/dblib/dblib.c`:
+    /// DBPROCESS can no longer get there or the session has ended, whose
+    /// reason is left for `currentError`. In FreeTDS 1.6.5
+    /// `src/dblib/dblib.c`:
     /// - `dbresults` on a dead DBPROCESS returns FAIL every time (its
     ///   CHECK_CONN guard), never NO_MORE_RESULTS, so `dbdead` ends the drain.
     /// - A statement that failed inside the batch before sending column
@@ -376,17 +387,17 @@ public actor SQLServerConnection: DriverConnection {
     static func drainResults(_ dbproc: OpaquePointer) -> Bool {
         var failures = 0
         var silentFailures = 0
-        while dbdead(dbproc) == 0 {
+        while !isLost(dbproc) {
             SQLServerErrorBox.shared.clear(dbproc: dbproc)
             switch dbresults(dbproc) {
             case NO_MORE_RESULTS:
-                return true
+                return !isLost(dbproc)
             case SUCCEED:
                 failures = 0
                 silentFailures = 0
                 guard discardRows(dbproc) else { return false }
             default:
-                if dbdead(dbproc) != 0 { return false }
+                if isLost(dbproc) { return false }
                 failures += 1
                 let reportedMessage = SQLServerErrorBox.shared.take(dbproc: dbproc) != nil
                 silentFailures = reportedMessage ? 0 : silentFailures + 1

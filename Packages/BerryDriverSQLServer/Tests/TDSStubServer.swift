@@ -27,8 +27,17 @@ final class TDSStubServer: @unchecked Sendable {
         case reset = "berry_reset"
         /// A message of severity 5, then the end.
         case noticeThenClose = "berry_notice_close"
-        /// An error of severity 21, then the end, as after a KILL.
+        /// An error of severity 21, then the end, with the answer unfinished.
         case errorThenClose = "berry_error_close"
+        /// The same error, the end of the answer, and then that of the
+        /// connection, which the client has not seen yet when it has read the
+        /// answer. SQL Server 2022 ends a running statement this way after a
+        /// KILL.
+        case kill = "berry_kill"
+        /// One row of a result, then as `kill`.
+        case rowThenKill = "berry_row_kill"
+        /// Error 208 for the first statement of a batch, then as `kill`.
+        case failThenKill = "berry_batch_kill"
         /// One row of a result, then the end.
         case rowThenClose = "berry_row_close"
         /// Success, then the end while the client is idle.
@@ -132,12 +141,18 @@ final class TDSStubServer: @unchecked Sendable {
             case .errorThenClose:
                 send(client, Self.message(0xAA, 596, severity: 21, Self.killed), isLast: false)
                 return
+            case .kill:
+                send(client, Self.kill)
+                return
+            case .rowThenKill:
+                send(client, Self.row + Self.kill)
+                return
+            case .failThenKill:
+                let failure = Self.message(0xAA, 208, severity: 16, Self.missingObject) + Self.done(error: true, more: true)
+                send(client, failure + Self.kill)
+                return
             case .rowThenClose:
-                // One INT column "n", then the row 1.
-                var result: [UInt8] = [0x81, 1, 0, 0, 0, 0, 0, 0, 0, 0x38, 1]
-                result += Self.text("n")
-                result += [0xD1, 1, 0, 0, 0]
-                send(client, result, isLast: false)
+                send(client, Self.row, isLast: false)
                 return
             case .answerThenClose:
                 send(client, Self.done())
@@ -195,11 +210,22 @@ final class TDSStubServer: @unchecked Sendable {
         return token
     }
 
-    private static func done(error: Bool = false) -> [UInt8] {
-        var token: [UInt8] = [0xFD, error ? 2 : 0, 0, 0, 0]
+    /// `more` says that the answer to another statement of the batch follows.
+    private static func done(error: Bool = false, more: Bool = false) -> [UInt8] {
+        var token: [UInt8] = [0xFD, (error ? 2 : 0) | (more ? 1 : 0), 0, 0, 0]
         token += bytes(0, 8)
         return token
     }
+
+    /// One INT column "n", then the row 1.
+    private static var row: [UInt8] {
+        var result: [UInt8] = [0x81, 1, 0, 0, 0, 0, 0, 0, 0, 0x38, 1]
+        result += text("n")
+        result += [0xD1, 1, 0, 0, 0]
+        return result
+    }
+
+    private static var kill: [UInt8] { message(0xAA, 596, severity: 21, killed) + done(error: true) }
 
     /// An ERROR (0xAA) or INFO (0xAB) token.
     private static func message(_ type: UInt8, _ number: Int, severity: UInt8, _ message: String) -> [UInt8] {

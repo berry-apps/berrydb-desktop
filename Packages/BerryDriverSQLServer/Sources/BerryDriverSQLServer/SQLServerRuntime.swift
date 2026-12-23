@@ -100,6 +100,8 @@ final class SQLServerErrorBox: @unchecked Sendable {
 
     private var login = Slot()
     private var perConnection: [UInt: Slot] = [:]
+    /// The registered connections whose session the server said it ends.
+    private var ended: Set<UInt> = []
 
     func clearLogin() {
         lock.withLock { login = Slot() }
@@ -113,20 +115,40 @@ final class SQLServerErrorBox: @unchecked Sendable {
     }
 
     func register(dbproc: OpaquePointer) {
-        lock.withLock { perConnection[UInt(bitPattern: dbproc)] = Slot() }
+        lock.withLock {
+            perConnection[UInt(bitPattern: dbproc)] = Slot()
+            ended.remove(UInt(bitPattern: dbproc))
+        }
     }
 
     /// Called before `dbclose`, which reports nothing (`tds_disconnect` in
     /// FreeTDS 1.6.5 `src/tds`), because the address can be in use again as
     /// soon as it returns.
     func forget(dbproc: OpaquePointer) {
-        lock.withLock { _ = perConnection.removeValue(forKey: UInt(bitPattern: dbproc)) }
+        lock.withLock {
+            perConnection.removeValue(forKey: UInt(bitPattern: dbproc))
+            ended.remove(UInt(bitPattern: dbproc))
+        }
     }
 
     /// A message of the server. Above severity 10 it is an error
-    /// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-error-severities).
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-error-severities),
+    /// and from 20 on it ends the session. The server can finish its answer
+    /// first and close the connection after it, as SQL Server 2022 does with
+    /// error 596 for a `KILL` during a statement, so DB-Library finds out only
+    /// with the next statement.
     func recordServer(dbproc: OpaquePointer?, message: String, severity: Int32) {
         record(dbproc) { slot in slot = Slot(message: message, isServerError: severity > 10) }
+        guard let dbproc, severity >= 20 else { return }
+        lock.withLock {
+            guard perConnection[UInt(bitPattern: dbproc)] != nil else { return }
+            ended.insert(UInt(bitPattern: dbproc))
+        }
+    }
+
+    /// Whether the server has said that it ends the session.
+    func hasEnded(dbproc: OpaquePointer) -> Bool {
+        lock.withLock { ended.contains(UInt(bitPattern: dbproc)) }
     }
 
     /// An error of the library itself. It does not replace an error of the
