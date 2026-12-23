@@ -339,7 +339,7 @@ public enum AIEvent: Equatable, Sendable {
     case complete(totalTokens: Int, sellMicros: Int? = nil)
     case error(code: String, message: String)
     /// The turn was stopped before its answer was complete. The gateway sends
-    /// it as an `error` event, but it is the outcome the user asked for.
+    /// it as an `error` event, but a stop is an outcome and not a failure.
     case turnCancelled
 
     /// Short case name for `DiagnosticLog`. Deliberately not
