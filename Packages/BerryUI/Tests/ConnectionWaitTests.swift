@@ -32,6 +32,15 @@ struct ConnectionWaitTests {
         }
     }
 
+    private func session(on connection: RecordedConnection) -> Session {
+        Session(
+            id: UUID(), profileID: nil, isProduction: false,
+            config: ConnectionConfig(driver: .postgres, name: "Shop", database: "shop"),
+            connection: connection, capabilities: Capabilities(transactions: true, explain: true),
+            dialect: PostgresDialect(), driverDisplayName: "PostgreSQL", tunnel: nil, recordHistory: false
+        )
+    }
+
     private func withImport(_ body: (Fixture) async throws -> Void) async throws {
         let store = TemporaryStoreFile()
         defer { store.remove() }
@@ -39,12 +48,7 @@ struct ConnectionWaitTests {
         let connection = RecordedConnection(
             matching: .contains, replies: [.noTransactionIsOpen(.postgres)], hold: held.hold
         )
-        let session = Session(
-            id: UUID(), profileID: nil, isProduction: false,
-            config: ConnectionConfig(driver: .postgres, name: "Shop", database: "shop"),
-            connection: connection, capabilities: Capabilities(transactions: true), dialect: PostgresDialect(),
-            driverDisplayName: "PostgreSQL", tunnel: nil, recordHistory: false
-        )
+        let session = session(on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
         let workspace = try WorkspaceViewModel(storePath: store.path)
         workspace.session = session
@@ -156,6 +160,26 @@ struct ConnectionWaitTests {
             try await fixture.running.value
             #expect(!fixture.connection.statements.contains { $0.contains("SELECT 7") })
         }
+    }
+
+    /// The tab's own plan runs in a scope as well. Its result ends, and with
+    /// it the statement, which the driver then cancels on the server.
+    @Test func cancelInAnEditorTabStopsItsOwnPlan() async throws {
+        let held = HeldStatement("EXPLAIN")
+        let connection = RecordedConnection(
+            matching: .contains, replies: [.noTransactionIsOpen(.postgres)], hold: held.hold
+        )
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let document = EditorDocument(title: "Plan", text: "SELECT 7")
+        document.explain(on: session)
+        try await until { connection.statements.contains { $0.contains("EXPLAIN") } }
+        #expect(session.gate.running == .explain)
+
+        document.cancel(session: session)
+
+        // `held` is never released, so only the cancellation can end it.
+        try await until { session.gate.isFree }
     }
 
     /// Whatever waits must not be run on the way out.

@@ -5,9 +5,10 @@ import Foundation
 /// autocomplete; many readers, one writer, hence an actor.
 ///
 /// A read waits while a `TransactionScope` runs on the session: it would
-/// become part of that transaction, and one that fails aborts it on
-/// PostgreSQL. It does not depend on the user's transaction, so it also runs
-/// when that was undone during the wait.
+/// become part of that transaction, and on PostgreSQL an error in one
+/// aborts it (https://www.postgresql.org/docs/current/tutorial-transactions.html).
+/// It does not depend on the user's transaction, so it also runs when that
+/// was undone during the wait.
 public actor SchemaCatalog {
     private let session: Session
     private var cachedObjects: [SchemaObject]?
