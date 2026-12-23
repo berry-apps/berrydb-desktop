@@ -1297,3 +1297,5 @@
 "Not saved: the server did not add the row \"%@\" to \"%@\". A trigger or rule may prevent it." = "Not saved: the server did not add the row \"%@\" to \"%@\". A trigger or rule may prevent it.";
 "Nothing was saved and your changes are kept." = "Nothing was saved and your changes are kept.";
 "%@: was \"%@\", is now \"%@\"" = "%@: was \"%@\", is now \"%@\"";
+"More rows left out" = "More rows left out";
+"The values of these rows already fill the memory set aside for one result, so the rows after them are not shown. Filter the rows, leave out large columns, or export every row to a file." = "The values of these rows already fill the memory set aside for one result, so the rows after them are not shown. Filter the rows, leave out large columns, or export every row to a file.";

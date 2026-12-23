@@ -271,6 +271,48 @@ struct ResultBufferTests {
         #expect(buffer.rows.contains { $0[1] == sent })
     }
 
+    // MARK: - Size
+
+    /// Each row holds 10 bytes: the third reaches the limit of 25 and is the
+    /// last one kept.
+    private static let tenByteRows: [[BerryValue]] = (0..<5).map { [.text("row \($0) long")] }
+
+    @Test func rowsPastTheByteLimitAreLeftOutAndMarked() async {
+        let buffer = ResultBuffer(byteLimit: 25)
+        buffer.consume(stream(rows: Self.tenByteRows, resumeAt: 5))
+        await buffer.waitUntilFinished()
+        #expect(buffer.state == .complete)
+        #expect(buffer.rows == Array(Self.tenByteRows.prefix(3)))
+        #expect(buffer.isCutShort)
+        // The cursor stands after rows that are not shown.
+        #expect(!buffer.canLoadMore)
+
+        buffer.consume(stream(rows: Array(Self.tenByteRows.prefix(3)), resumeAt: 3))
+        await buffer.waitUntilFinished()
+        #expect(buffer.rowCount == 3)
+        #expect(!buffer.isCutShort)
+        #expect(buffer.canLoadMore)
+    }
+
+    @Test func aValueLargerThanTheByteLimitIsKeptWhole() async {
+        let long = BerryValue.bytes(Data(repeating: 1, count: 100))
+        let buffer = ResultBuffer(byteLimit: 25)
+        buffer.consume(stream(rows: [[long]]))
+        await buffer.waitUntilFinished()
+        #expect(buffer.rows == [[long]])
+        #expect(!buffer.isCutShort)
+    }
+
+    @Test func aRefreshKeepsToTheByteLimit() async {
+        let buffer = ResultBuffer(byteLimit: 25)
+        buffer.consume(stream(rows: [[.int(1)]]))
+        await buffer.waitUntilFinished()
+        buffer.refresh(stream(rows: Self.tenByteRows)) {}
+        await buffer.waitUntilFinished()
+        #expect(buffer.rowCount == 3)
+        #expect(buffer.isCutShort)
+    }
+
     @Test func loadMoreReadsOnceWhileALoadIsRunning() async throws {
         let (released, release) = AsyncStream.makeStream(of: Void.self)
         let connection = PagedConnection(
