@@ -304,6 +304,7 @@ public struct ImportSQLSheet: View {
     ) async -> DirectImportResult {
         let options = requested.resolved(for: session)
         var result = DirectImportResult()
+        var settings = RestoredSettings(for: session)
 
         let byteCount = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
         guard let authorization = await QueryService.authorizeScript(
@@ -343,6 +344,7 @@ public struct ImportSQLSheet: View {
                                 }
                                 report(result)
                             } else {
+                                settings.didRun(stmt.sql)
                                 result.executed += 1
                                 if result.executed % 50 == 0 { report(result) }
                             }
@@ -378,6 +380,7 @@ public struct ImportSQLSheet: View {
             }
             result.errorMessage = message
         }
+        await settings.putBack(on: session, authorization: authorization)
         return result
     }
 

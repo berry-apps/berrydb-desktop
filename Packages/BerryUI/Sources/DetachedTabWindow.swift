@@ -52,6 +52,7 @@ public struct DetachedTabWindow: View {
                 objects: viewModel.objects,
                 catalog: viewModel.catalog,
                 transaction: viewModel.transaction,
+                planRouter: viewModel.planRouter,
                 onPersist: { viewModel.persistEditor(document) },
                 listedDatabase: viewModel.listedDatabase,
                 onDatabaseMayHaveChanged: { viewModel.refreshAfterDatabaseChange() },
@@ -88,6 +89,8 @@ public struct DetachedTabWindow: View {
                 migrationPreview: { edited in
                     await viewModel.migrationPreview(editing: edited)
                 },
+                referenceableTables: viewModel.referenceableTables,
+                columnsProvider: { await viewModel.columns(ofReferenced: $0) },
                 driver: viewModel.session?.config.driver ?? .sqlite
             )
             .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)

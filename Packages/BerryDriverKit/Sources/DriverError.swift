@@ -90,6 +90,25 @@ extension DriverError {
     }
 }
 
+extension DriverError {
+    /// Stands in for a result whose long values the server may have cut
+    /// without saying so. Shown, they would look whole and could be saved
+    /// over the real ones.
+    public static var valuesMayBeCut: DriverError {
+        .queryFailed(message: String(
+            localized: "SQL Server may cut the long values of this result without saying so, because of its TEXTSIZE setting, so they are not shown. Changes made by the same statements were not undone. Run only the query again, without SET TEXTSIZE, and use LEFT or SUBSTRING to read a part of a value.",
+            bundle: driverKitModuleBundle
+        ), code: nil)
+    }
+
+    public static func valueTooLong(column: String) -> DriverError {
+        .queryFailed(message: String(
+            localized: "A value in the column \"\(column)\" is too long to be read whole. Read it in parts with SUBSTRING, or leave the column out.",
+            bundle: driverKitModuleBundle
+        ), code: nil)
+    }
+}
+
 extension DriverError: LocalizedError {
     public var errorDescription: String? {
         switch self {
@@ -255,6 +274,12 @@ extension PlanCleanupFailed: LocalizedError {
 extension PlanIncomplete: LocalizedError {
     public var errorDescription: String? {
         String(localized: "The server sent no complete plan.", bundle: driverKitModuleBundle)
+    }
+}
+
+extension PlanBlockedByLock: LocalizedError {
+    public var errorDescription: String? {
+        String(localized: "Plan is blocked by a lock; try again", bundle: driverKitModuleBundle)
     }
 }
 

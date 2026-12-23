@@ -25,7 +25,7 @@ struct ReadOnlyConnectionsTests {
             #expect(first.connection.id != session.connection.id)
             #expect(await script.connects == 1)
             #expect(await script.prepares == 1)
-            #expect(await script.configs.map(\.applicationName) == [ReadOnlyConnections.applicationName])
+            #expect(await script.configs.map(\.applicationName) == [SideConnectionPurpose.aiReadOnly.applicationName])
             await first.finish(failed: false)
             await second.finish(failed: false)
         }
@@ -45,6 +45,26 @@ struct ReadOnlyConnectionsTests {
             )
             await lease.finish(failed: false)
         }
+    }
+
+    /// The plans and the assistant's statements run on connections that the
+    /// server lists, and the app marks, apart.
+    @Test func planPurposeUsesItsOwnApplicationName() async throws {
+        let script = ROScript()
+        let session = await Self.session(script: script)
+        let pool = ReadOnlyConnections(
+            purpose: .plan, driverType: { _ in ROScriptedDriver.self }, clock: ManualTime().clock
+        )
+
+        let lease = try await pool.lease(for: session)
+
+        #expect(await script.configs.map(\.applicationName) == ["BerryDB plan (read-only)"])
+        #expect(
+            await OwnServerSessions.shared.roles(sessionID: session.id, profileID: nil)
+                == [ROScriptedConnection.sessionID: .plan]
+        )
+        await lease.finish(failed: false)
+        await pool.closeAll()
     }
 
     @Test func aFailedPrepareClosesTheConnectionAndNeverHandsItOut() async throws {
@@ -563,7 +583,7 @@ struct ReadOnlyConnectionsTests {
             }
             await lease.finish(failed: false)
 
-            #expect(rows == [[.text(ReadOnlyConnections.applicationName)]])
+            #expect(rows == [[.text(SideConnectionPurpose.aiReadOnly.applicationName)]])
         }
     }
 

@@ -41,6 +41,51 @@ struct SessionStateTrackerTests {
         #expect(tracker.state(for: session) == State(hasSessionLocalState: true, hasOpenTransaction: false))
     }
 
+    // MARK: Settings a plan depends on
+
+    /// `State` says nothing of them, so a read the assistant runs still goes
+    /// to the read-only connection.
+    @Test(arguments: [
+        (DriverID.postgres, "SET enable_seqscan = off"), (.postgres, "set session work_mem to '1GB'"),
+        (.postgres, "RESET ALL"), (.postgres, "LOAD 'auto_explain'"), (.postgres, "SELECT 1; SET jit = off"),
+        (.mysql, "SET optimizer_switch = 'index_merge=off'"), (.mysql, "SET @id = 5"),
+        (.mysql, "/*!40101 SET sql_mode = '' */"), (.mysql, "LOCK TABLES t READ"),
+        (.sqlite, "PRAGMA case_sensitive_like = ON"), (.sqlite, "ANALYZE"), (.libsql, "ANALYZE t"),
+        (.sqlserver, "SET FORCEPLAN ON"), (.sqlserver, "SELECT 1 SET ROWCOUNT 5"),
+        (.sqlserver, "SET QUOTED_IDENTIFIER, ANSI_NULLS OFF"), (.sqlserver, "SET LANGUAGE French"),
+        (.sqlserver, "SET TRANSACTION ISOLATION LEVEL SNAPSHOT"), (.sqlserver, "EXECUTE AS USER = 'reader'"),
+    ])
+    func aChangedSettingIsRemembered(driver: DriverID, sql: String) {
+        let tracker = SessionStateTracker()
+        let session = UUID()
+
+        tracker.recordSucceeded(sql, sessionID: session, driver: driver)
+
+        #expect(tracker.hasChangedSettings(sessionID: session))
+        #expect(!tracker.state(for: session).isHiddenFromOtherConnections)
+        tracker.forget(sessionID: session)
+        #expect(!tracker.hasChangedSettings(sessionID: session))
+    }
+
+    @Test(arguments: [
+        (DriverID.postgres, "SELECT 1"), (.postgres, "UPDATE t SET a = 1"), (.postgres, "ANALYZE t"),
+        (.mysql, "LOAD DATA INFILE 'x' INTO TABLE t"), (.mysql, "SET autocommit = 1"), (.mysql, "ANALYZE TABLE t"),
+        (.sqlite, "PRAGMA table_info(t)"),
+        (.sqlserver, "UPDATE t SET a = 1, t.b = 2"), (.sqlserver, "DECLARE @id INT SET @id = 5"),
+        (.sqlserver, "UPDATE t SET [a] = 1"), (.sqlserver, "UPDATE t SET t.a += 1"), (.sqlserver, "SET NOCOUNT ON"),
+        (.sqlserver, "SET IDENTITY_INSERT dbo.t ON"), (.sqlserver, "EXEC dbo.report"),
+        (.sqlserver, "ALTER TABLE t ADD FOREIGN KEY (a) REFERENCES u ON DELETE SET NULL ON UPDATE SET DEFAULT"),
+        (.sqlserver, "CREATE PROCEDURE p WITH EXECUTE AS OWNER AS SET FORCEPLAN ON"),
+    ])
+    func whatChangesNoSettingIsNotRemembered(driver: DriverID, sql: String) {
+        let tracker = SessionStateTracker()
+        let session = UUID()
+
+        tracker.recordSucceeded(sql, sessionID: session, driver: driver)
+
+        #expect(!tracker.hasChangedSettings(sessionID: session))
+    }
+
     @Test(arguments: [
         "BEGIN", "begin;", "BEGIN WORK", "BEGIN IMMEDIATE", "BEGIN TRANSACTION", "START TRANSACTION",
         "start transaction read write",

@@ -430,6 +430,9 @@ public final class WorkspaceViewModel {
     /// One read-only connection per open session, for the statements the
     /// assistant runs without a card; see `ReadOnlyConnections`.
     let readOnlyConnections = ReadOnlyConnections()
+    /// Makes the plans of this workspace's sessions, on connections apart
+    /// from the user's statements and from the assistant's.
+    let planRouter = PlanRouter()
     /// One connection per open session for the Processes view, apart from
     /// the catalog connection: a pass reads in one transaction, and on
     /// PostgreSQL a session list read inside it would show the activity as
@@ -594,8 +597,8 @@ public final class WorkspaceViewModel {
     }
 
     /// Stops this workspace's graph work for good, when its window closes:
-    /// its passes, statistics refresh and embedding drains stop, its catalog
-    /// and read-only connections close, and the full graph it cached is
+    /// its passes, statistics refresh and embedding drains stop, its catalog,
+    /// read-only and plan connections close, and the full graph it cached is
     /// dropped whatever the graph views reported. The session itself is left
     /// open; what the tracker recorded of its connection is forgotten. No
     /// statement can reach a read-only connection by that, since once closed
@@ -619,6 +622,7 @@ public final class WorkspaceViewModel {
         let connections = metadataConnections
         let monitor = monitorConnections
         let readOnly = readOnlyConnections
+        let plans = planRouter
         let sessionID = session?.id
         let hold = beforeClosingConnections
         let id = workspaceID
@@ -628,6 +632,7 @@ public final class WorkspaceViewModel {
             await connections.closeAll()
             await monitor.closeAll()
             await readOnly.closeAll()
+            await plans.closeAll()
             if let sessionID { SessionStateTracker.shared.forget(sessionID: sessionID) }
             await Self.teardownFinished(id)
         }
@@ -657,12 +662,13 @@ public final class WorkspaceViewModel {
         }
     }
 
-    /// Closes every open workspace's read-only connections, for app
+    /// Closes every open workspace's read-only and plan connections, for app
     /// termination. A closed workspace closes its own in its teardown, which
     /// `closeAllMetadataConnections()` waits for.
     public static func closeAllReadOnlyConnections() async {
         for workspace in openWorkspaces.allObjects {
             await workspace.readOnlyConnections.closeAll()
+            await workspace.planRouter.closeAll()
         }
     }
 
@@ -1332,6 +1338,7 @@ public final class WorkspaceViewModel {
             activeProfileID = profileID
             catalog = SchemaCatalog(session: newSession, snapshotSink: snapshotSink)
             transaction = transactionController(for: newSession)
+            Task { [planRouter, newSession] in await planRouter.openEarly(for: newSession) }
             tabs = []
             groups = []
             layoutRows = []
@@ -1989,8 +1996,8 @@ public final class WorkspaceViewModel {
     }
 
     /// Stops the work tied to a session that is closing: its graph passes,
-    /// statistics refresh and embedding drain, and its metadata and read-only
-    /// connections.
+    /// statistics refresh and embedding drain, and its metadata, read-only
+    /// and plan connections.
     /// The closes run detached because closing waits for a connection that
     /// may still be opening, which must not hold the main actor.
     private func stopGraphWork(sessionID: UUID, profileID: UUID?) {
@@ -2005,15 +2012,18 @@ public final class WorkspaceViewModel {
         let connections = metadataConnections
         let monitor = monitorConnections
         let readOnly = readOnlyConnections
+        let plans = planRouter
         closingGraphWork = Task.detached {
             // Started first and awaited last: an automatic run must stop
             // getting the read-only connection now, not once the passes and
             // the catalog connection have stopped.
             async let readOnlyClosed: Void = readOnly.close(sessionID: sessionID)
+            async let plansClosed: Void = plans.close(sessionID: sessionID)
             if let profileID { await coordinator?.cancel(profileID: profileID) }
             await connections.close(sessionID: sessionID)
             await monitor.close(sessionID: sessionID)
             await readOnlyClosed
+            await plansClosed
         }
     }
 
@@ -2535,20 +2545,23 @@ public final class WorkspaceViewModel {
         return (try? await catalog.tableDetail(ref))?.columns.map(\.name) ?? []
     }
 
-    /// Columns of a table by (possibly schema-qualified) name — for the FK
- /// designer's referenced-column suggestions.
-    public func columns(ofTableNamed name: String) async -> [String] {
-        let parts = name.split(separator: ".").map(String.init)
-        let bare = parts.last ?? name
-        guard let object = objects.first(where: {
-            $0.kind.isRelational && $0.name.caseInsensitiveCompare(bare) == .orderedSame
-        }) else { return [] }
+    /// Columns of a table a foreign key references, for the designer's
+    /// suggestions. Without a schema in `table`, the first one of its name.
+    func columns(ofReferenced table: TableRef) async -> [String] {
+        let sameName = objects.filter { object in
+            guard object.kind == .table else { return false }
+            if let schema = table.database, object.database != schema { return false }
+            return object.name.caseInsensitiveCompare(table.name) == .orderedSame
+        }
+        guard let object = sameName.first(where: { $0.name == table.name }) ?? sameName.first else { return [] }
         return await columns(of: object)
     }
 
-    /// Relational object names for the designer's referenced-table suggestions.
-    public var relationalTableNames: [String] {
-        objects.filter { $0.kind.isRelational }.map(\.name).sorted()
+    /// The tables a foreign key can reference. A view cannot be the target
+    /// of one on any engine.
+    var referenceableTables: [TableRef] {
+        objects.filter { $0.kind == .table }.map(\.ref)
+            .sorted { ($0.database ?? "", $0.name) < ($1.database ?? "", $1.name) }
     }
 
     /// Distinct schemas available in the active session when driver supports schemas.
@@ -2872,12 +2885,16 @@ public final class WorkspaceViewModel {
         guard let session else { return nil }
         var design = design
         design.catalog = design.catalog ?? listedDatabase
-        return schemaReview(
-            of: design.statements(dialect: session.dialect).map { PlannedStatement(sql: $0) }, in: design.catalog,
-            onApplied: onApplied
-        ) { [weak self, design] in
+        let planned = try? design.plannedStatements(driver: session.config.driver, dialect: session.dialect)
+        return schemaReview(of: planned ?? [], in: design.catalog, onApplied: onApplied) { [weak self, design] in
             await self?.applyTableDesign(design, authorization: $0)
         }
+    }
+
+    /// What keeps the statements of a new table from being reviewed.
+    func newTableReview(_ design: TableDesign) -> AlterationReview {
+        guard let session else { return AlterationReview() }
+        return AlterationReview(plan: design.creationPlan(for: session.config.driver))
     }
 
     /// Applies a table design through the single SQL path, then refreshes
@@ -4034,7 +4051,11 @@ public final class WorkspaceViewModel {
     /// that can be another tab's import, which a user looking at a grid that
     /// waits for it does not mean.
     public func cancelCurrentQuery() {
-        if let session {
+        // A plan ends with its result, and what runs on the session's
+        // connection meanwhile is another tab's.
+        var isExplaining = false
+        if case .editor(let document) = activeTab { isExplaining = document.isExplaining }
+        if let session, !isExplaining {
             if session.gate.waiting != nil {
                 session.gate.stopWaiting()
             } else {

@@ -2608,6 +2608,7 @@ public struct WorkspaceView: View {
                 objects: viewModel.objects,
                 catalog: viewModel.catalog,
                 transaction: viewModel.transaction,
+                planRouter: viewModel.planRouter,
                 onFocus: { viewModel.focusedGroupID = groupID },
                 onPersist: { viewModel.persistEditor(document) },
                 onRefreshSchema: { viewModel.refreshSchema(harvestReason: .ownDDL) },
@@ -2641,8 +2642,8 @@ public struct WorkspaceView: View {
                 migrationPreview: { edited in
                     await viewModel.migrationPreview(editing: edited)
                 },
-                tableNames: viewModel.relationalTableNames,
-                columnsProvider: { await viewModel.columns(ofTableNamed: $0) },
+                referenceableTables: viewModel.referenceableTables,
+                columnsProvider: { await viewModel.columns(ofReferenced: $0) },
                 driver: viewModel.session?.config.driver ?? .sqlite,
                 availableSchemas: viewModel.availableSchemas
             )
@@ -2736,9 +2737,9 @@ public struct WorkspaceView: View {
             TableDesignerSheet(
                 review: { design, onApplied in viewModel.reviewNewTable(design, onApplied: onApplied) },
                 onClose: close,
-                alterReview: { _ in AlterationReview() },
-                tableNames: viewModel.relationalTableNames,
-                columnsProvider: { await viewModel.columns(ofTableNamed: $0) },
+                alterReview: { viewModel.newTableReview($0) },
+                referenceableTables: viewModel.referenceableTables,
+                columnsProvider: { await viewModel.columns(ofReferenced: $0) },
                 driver: viewModel.session?.config.driver ?? .sqlite,
                 availableSchemas: viewModel.availableSchemas,
                 listedDatabase: viewModel.listedDatabase

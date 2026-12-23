@@ -109,11 +109,19 @@ final class SQLServerErrorBox: @unchecked Sendable {
     private let lock = NSLock()
     private var mostRecent: String?
     private var perConnection: [UInt: String] = [:]
-    /// The connections that were sent message 262, "%ls permission denied in
-    /// database '%.*ls'"
-    /// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-0-to-999).
-    /// Known by its number, since the text depends on the login's language.
-    private var databasePermissionDenied: Set<UInt> = []
+    /// Messages known by their number, since the text depends on the login's
+    /// language
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-0-to-999,
+    /// https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-1000-to-1999).
+    enum Note: Int32 {
+        /// "%ls permission denied in database '%.*ls'."
+        case databasePermissionDenied = 262
+        /// "Lock request time out period exceeded."
+        case lockTimeout = 1222
+    }
+
+    /// The noted messages each connection was sent since `clearNotes`.
+    private var notes: [UInt: Set<Note>] = [:]
 
     func clearMostRecent() {
         lock.lock(); mostRecent = nil; lock.unlock()
@@ -131,17 +139,21 @@ final class SQLServerErrorBox: @unchecked Sendable {
         mostRecent = message
         if let dbproc {
             perConnection[UInt(bitPattern: dbproc)] = message
-            if number == 262 { databasePermissionDenied.insert(UInt(bitPattern: dbproc)) }
+            if let note = number.flatMap(Note.init) { notes[UInt(bitPattern: dbproc), default: []].insert(note) }
         }
         lock.unlock()
     }
 
-    /// Whether the server has refused a database permission since the last
-    /// call. `clear(dbproc:)` leaves this as it is, because reading the rest
-    /// of a failed batch clears.
-    func takeDatabasePermissionDenied(dbproc: OpaquePointer) -> Bool {
+    /// Whether the server has sent the message since the last call.
+    /// `clear(dbproc:)` leaves this as it is, because reading the rest of a
+    /// failed batch clears.
+    func takeNote(_ note: Note, dbproc: OpaquePointer) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return databasePermissionDenied.remove(UInt(bitPattern: dbproc)) != nil
+        return notes[UInt(bitPattern: dbproc)]?.remove(note) != nil
+    }
+
+    func clearNotes(dbproc: OpaquePointer) {
+        lock.lock(); notes.removeValue(forKey: UInt(bitPattern: dbproc)); lock.unlock()
     }
 
     func take(dbproc: OpaquePointer) -> String? {

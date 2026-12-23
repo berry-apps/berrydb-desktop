@@ -106,7 +106,7 @@ public struct SQLServerDialect: SQLDialect {
     }
 
     public func blobLiteral(_ data: Data) -> String {
-        "0x" + data.map { String(format: "%02x", $0) }.joined()
+        SQLQuoting.hex(data, prefix: "0x")
     }
 
     /// A string constant, written as a Unicode constant `N'...'` when the
@@ -193,26 +193,13 @@ public struct SQLServerDialect: SQLDialect {
         case .bool: type == "bit"
         case .decimal: ["decimal", "numeric"].contains(type)
         case .timestamp(let date, _): ["datetime", "smalldatetime"].contains(type) && ReadValueExactness.isExact(date)
-        case .text(let text): Self.isWhole(text, type: type) && ReadValueExactness.isExact(text)
+        case .text(let text):
+            ["char", "varchar", "nchar", "nvarchar", "sysname"].contains(type) && ReadValueExactness.isExact(text)
         default: false
         }
         guard isComparable else { return nil }
         guard case .text(let text) = value else { return "\(name) = \(literal(value))" }
         return "\(name) = N\(SQLQuoting.quoted(text, open: "'", close: "'")) COLLATE Latin1_General_100_BIN2"
-    }
-
-    /// Whether `text` is all the server holds in a column of one of the
-    /// compared text types. The server cuts a `(max)` value at `@@TEXTSIZE`
-    /// bytes, 4096 on a DB-Library session (measured on SQL Server 2022), and
-    /// the catalog's type name does not tell `(max)` from a length. A
-    /// `varchar` character takes no more bytes in its code page than in
-    /// UTF-8, and an `nvarchar` one takes two for each UTF-16 unit.
-    private static func isWhole(_ text: String, type: String) -> Bool {
-        switch type {
-        case "char", "varchar": text.utf8.count < 4096
-        case "nchar", "nvarchar", "sysname": text.utf16.count < 2048
-        default: false
-        }
     }
 
     /// T-SQL has no `TRUE` and `FALSE` constants: `bit` takes 1 and 0
@@ -286,10 +273,14 @@ public struct SQLServerDialect: SQLDialect {
     /// The alias `user` is delimited: `USER` is a reserved keyword, which
     /// Transact-SQL takes as an identifier only between delimiters
     /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/reserved-keywords-transact-sql).
+    /// The text of a request is its whole batch, which can be a script of
+    /// many megabytes, and the list is read again every few seconds. A longer
+    /// one ends in an ellipsis.
     public func processListSQL() -> String? {
         """
         SELECT r.session_id AS pid, s.login_name AS [user], DB_NAME(r.database_id) AS db,
-               r.status AS state, t.text AS query,
+               r.status AS state,
+               CASE WHEN DATALENGTH(t.text) > 8000 THEN LEFT(t.text, 4000) + N'…' ELSE t.text END AS query,
                DATEDIFF(SECOND, r.start_time, GETDATE()) AS seconds,
                s.program_name AS application, s.host_name AS client,
                CONVERT(varchar(33), s.login_time, 126) AS session_start,

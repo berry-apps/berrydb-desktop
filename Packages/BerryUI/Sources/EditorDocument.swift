@@ -73,6 +73,9 @@ public final class EditorDocument: Identifiable {
     public private(set) var results: [EditorResult] = []
     public var selectedResultID: EditorResult.ID?
     public private(set) var isRunning = false
+    /// Whether what runs is a plan, which is usually made on another
+    /// connection than the session's own.
+    private(set) var isExplaining = false
     /// UTF-16 cursor location, kept in sync by the editor view (⌘↩ target).
     public var cursorLocation: Int = 0
     /// Current selection, kept in sync by the editor view. Drives the execution
@@ -156,16 +159,25 @@ public final class EditorDocument: Identifiable {
     /// rows land in a normal result tab, and so does the reason when none is
     /// asked for. Does nothing on a session whose driver has no EXPLAIN. An
     /// open transaction is left as it was; `QueryService.capturePlan` says how.
+    /// `router` chooses the connection the plan is made on; without one it is
+    /// the session's own.
     /// `presenter` is asked when the text at the cursor makes the server run
     /// more than a plan, as in `run(_:on:presenter:onCompleted:)`.
-    public func explain(on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter) {
+    public func explain(
+        on session: Session, through router: PlanRouter? = nil,
+        presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) {
         guard !isRunning, session.capabilities.explain,
               let statement = statements(for: .current(selection: nil)).first else { return }
         startRun()
+        isExplaining = true
 
         Task { [weak self] in
             guard let self else { return }
-            defer { self.isRunning = false }
+            defer {
+                self.isRunning = false
+                self.isExplaining = false
+            }
             let steps: PlanSteps
             do {
                 steps = try QueryService.planSteps(for: statement, on: session)
@@ -179,7 +191,8 @@ public final class EditorDocument: Identifiable {
                 guard authorization != nil else { return }
             }
             await self.showPlan(
-                of: steps.plan, on: session, from: Self.events(of: steps, on: session, authorization: authorization)
+                of: steps.plan, on: session,
+                from: Self.events(of: steps, on: session, through: router, authorization: authorization)
             )
         }
     }
@@ -199,13 +212,17 @@ public final class EditorDocument: Identifiable {
     /// can cancel it. Cancelled, the tab is free at once; the connection is
     /// when the server has answered.
     private static func events(
-        of steps: PlanSteps, on session: Session, authorization: WriteAuthorization?
+        of steps: PlanSteps, on session: Session, through router: PlanRouter?, authorization: WriteAuthorization?
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         AsyncThrowingStream { continuation in
             let capture = Task {
                 defer { authorization?.finish() }
                 do {
-                    let plan = try await QueryService.capturePlan(steps, on: session, authorization: authorization)
+                    let plan = if let router {
+                        try await router.capture(steps, on: session, authorization: authorization)
+                    } else {
+                        try await QueryService.capturePlan(steps, on: session, authorization: authorization)
+                    }
                     continuation.yield(.columns(plan.columns))
                     continuation.yield(.rows(plan.rows))
                     continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: plan.duration)))
@@ -276,9 +293,10 @@ public final class EditorDocument: Identifiable {
     public func cancel(session: Session?) {
         // An idle tab has nothing on the connection to stop. While a scope
         // has it, what runs is another tab's import or edits, for which this
-        // tab's statement waits, or this tab's own EXPLAIN, which ends with
-        // its result.
-        if isRunning, let session, session.gate.running == nil { session.connection.cancelCurrentQuery() }
+        // tab's statement waits. This tab's own EXPLAIN ends when its result
+        // is cancelled below, on whichever connection it is made; what runs
+        // on the session's may be another tab's statement.
+        if isRunning, !isExplaining, let session, session.gate.running == nil { session.connection.cancelCurrentQuery() }
         for result in results { result.buffer.cancel() }
     }
 

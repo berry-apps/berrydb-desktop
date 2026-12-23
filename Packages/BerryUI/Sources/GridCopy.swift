@@ -196,7 +196,8 @@ enum ExportPanel {
         table: TableRef,
         dialect: any SQLDialect,
         batchSize: Int,
-        ddlHeader: String?
+        ddlHeader: String?,
+        rules: TableInsertRules
     ) -> ExportDestination? {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "sql")].compactMap(\.self)
@@ -205,7 +206,7 @@ enum ExportPanel {
         panel.nameFieldStringValue = "\(safeFileComponent(table.name)).sql"
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
         return ExportDestination(url: url, format: .sqlInsert(
-            table: table, dialect: dialect, batchSize: batchSize, ddlHeader: ddlHeader
+            table: table, dialect: dialect, batchSize: batchSize, ddlHeader: ddlHeader, rules: rules
         ))
     }
 }

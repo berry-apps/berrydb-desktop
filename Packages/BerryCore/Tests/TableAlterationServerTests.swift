@@ -12,7 +12,7 @@ import Testing
 /// A session on a test server and the statements a test runs around
 /// `TableAlteration.apply`. The design always comes from the introspector, as
 /// in the app, so a table the introspector cannot read fails the test.
-private struct AlterationFixture: Sendable {
+struct AlterationFixture: Sendable {
     let session: Session
 
     @discardableResult
@@ -33,6 +33,80 @@ private struct AlterationFixture: Sendable {
         var edited = original
         try edit(&edited)
         try await TableAlteration(original: original, edited: edited, driver: session.config.driver).apply(on: session)
+    }
+
+    /// Creates a copy of `child` for each action the designer offers on this
+    /// engine, with a key to `parent`, and checks that the server stores the
+    /// action and carries it out. `parent` has an integer key `id` and a row
+    /// 0. Opening a created table changes nothing, and its exported CREATE
+    /// TABLE makes the same key again. The tables are named after `child`
+    /// with a number, and `_copy` for the exported one.
+    func expectOfferedActionsHold(parent: TableRef, child: TableRef, checksRows: Bool = true) async throws {
+        let driver = session.config.driver
+        let dialect = session.dialect
+        let parentName = dialect.qualifiedName(of: parent)
+        for (index, action) in ForeignKeyActionMatrix.actions(for: driver).enumerated() {
+            let table = TableRef(database: child.database, name: "\(child.name)_\(index)")
+            var design = TableDesign(name: table.name, database: table.database, columns: [
+                ColumnDesign(name: "id", type: "INT", isNullable: false, isPrimaryKey: true),
+                ColumnDesign(name: "parent_id", type: "INT", defaultValue: "0"),
+            ])
+            design.foreignKeys = [ForeignKeyDesign(
+                column: "parent_id", referencedSchema: design.referencedSchema(for: parent, driver: driver),
+                referencedTable: parent.name, referencedColumn: "id", onDelete: action, onUpdate: action
+            )]
+            try await design.apply(on: session)
+
+            let opened = TableDesign(detail: try await detail(table))
+            #expect(opened.columns.map(\.isNullable) == [false, true])
+            let key = try #require(opened.foreignKeys.first)
+            // MariaDB stores a key without a clause as RESTRICT, which InnoDB
+            // treats as NO ACTION (verified against MariaDB 11.8 and 13.1).
+            func asCreated(_ stored: ForeignKeyAction?) -> ForeignKeyAction? {
+                guard driver == .mysql, action == .noAction, stored == .restrict else { return stored }
+                return .noAction
+            }
+            #expect(asCreated(key.onDelete) == action)
+            #expect(asCreated(key.onUpdate) == action)
+            #expect(key.referencedSchema == parent.database)
+            #expect(key.referencedTable == parent.name)
+            #expect(key.referencedColumn == "id")
+            #expect(TableAlteration(original: opened, edited: opened, driver: driver).plan == SchemaChangePlan())
+
+            var copy = opened
+            copy.name += "_copy"
+            copy.indexes = []
+            for sql in try copy.statements(driver: driver, dialect: dialect) { try await rows(sql) }
+            #expect(try await detail(TableRef(database: child.database, name: copy.name)).foreignKeys
+                == detail(table).foreignKeys)
+
+            guard checksRows else { continue }
+            let name = dialect.qualifiedName(of: table)
+            let id = index + 1
+            try await rows("INSERT INTO \(parentName) (id) VALUES (\(id))")
+            try await rows("INSERT INTO \(name) (id, parent_id) VALUES (1, \(id))")
+            let delete = "DELETE FROM \(parentName) WHERE id = \(id)"
+            let left = "SELECT parent_id FROM \(name)"
+            switch action {
+            case .noAction, .restrict:
+                await #expect(throws: DriverError.self, "\(action)") { try await rows(delete) }
+                #expect(try await rows(left) == [[.int(Int64(id))]])
+            case .cascade:
+                try await rows(delete)
+                #expect(try await rows(left).isEmpty)
+            case .setNull:
+                try await rows(delete)
+                #expect(try await rows(left) == [[.null]])
+            case .setDefault:
+                try await rows(delete)
+                #expect(try await rows(left) == [[.int(0)]])
+            }
+        }
+    }
+
+    /// The names `expectOfferedActionsHold` gives its tables.
+    static func tablesOfOfferedActions(child: String) -> [String] {
+        ForeignKeyAction.allCases.indices.flatMap { ["\(child)_\($0)_copy", "\(child)_\($0)"] }
     }
 
     static func uniqueName(_ prefix: String) -> String {
@@ -168,6 +242,28 @@ struct PostgresTableAlterationTests {
         }
     }
 
+    @Test(arguments: TestServer.postgresFamily)
+    func aNewTableGetsTheActionsThatAreOffered(server: TestServer) async throws {
+        try await withTwoSchemas(server) { fixture, first, sales in
+            try await fixture.rows("INSERT INTO \(sales.database ?? "").customers VALUES (0)")
+            try await fixture.expectOfferedActionsHold(
+                parent: TableRef(database: sales.database, name: "customers"),
+                child: TableRef(database: sales.database, name: "made")
+            )
+            // A key to the other schema that holds a table of this name.
+            try await TableDesign(
+                name: "crossing", database: sales.database, columns: [ColumnDesign(name: "customer_id", type: "int")],
+                foreignKeys: [ForeignKeyDesign(
+                    column: "customer_id", referencedSchema: first.database, referencedTable: "customers",
+                    referencedColumn: "id", onDelete: .cascade
+                )]
+            ).apply(on: fixture.session)
+            let key = try #require(try await fixture.detail(TableRef(database: sales.database, name: "crossing")).foreignKeys.first)
+            #expect(key.referencedSchema == first.database)
+            #expect(key.onDelete == .cascade)
+        }
+    }
+
     /// `code` has the index of a UNIQUE constraint, which DROP INDEX
     /// refuses, and `customer_id` a foreign key. Both go with their column,
     /// and so does `idx_a`, whose name another index then takes.
@@ -241,6 +337,66 @@ struct MySQLTableAlterationTests {
             #expect(after.indexes.contains { $0.name == "idx_renamed" })
             #expect(after.foreignKeys.map(\.column) == ["owner_id"])
             #expect(try await fixture.rows("SELECT owner_id FROM `\(table.name)`") == [[.int(7)]])
+        }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aNewTableGetsTheActionsThatAreOffered(server: TestServer) async throws {
+        try await withTable(server) { fixture, table, parent in
+            let made = table.name + "_made"
+            try await fixture.rows("INSERT INTO `\(parent)` VALUES (0)")
+            try await fixture.rows("DELETE FROM `\(table.name)`")
+            try await fixture.rows("DELETE FROM `\(parent)` WHERE id <> 0")
+            var failure: (any Error)?
+            do {
+                try await fixture.expectOfferedActionsHold(
+                    parent: TableRef(database: server.database, name: parent),
+                    child: TableRef(database: server.database, name: made)
+                )
+            } catch {
+                failure = error
+            }
+            for name in AlterationFixture.tablesOfOfferedActions(child: made) {
+                try await fixture.rows("DROP TABLE IF EXISTS `\(name)`")
+            }
+            if let failure { throw failure }
+        }
+    }
+
+    /// MariaDB lists the keys of a table to a user who may only read it, and
+    /// not their actions (verified against MariaDB 11.8 and 13.1). They are
+    /// unknown then, not NO ACTION.
+    @Test(arguments: TestServer.mysqlFamily)
+    func anActionTheUserMaySeeNothingOfIsUnknown(server: TestServer) async throws {
+        try await withTable(server) { fixture, table, parent in
+            let child = table.name + "_child"
+            let user = AlterationFixture.uniqueName("berry_ro")
+            let database = try #require(server.database)
+            var failure: (any Error)?
+            do {
+                for sql in [
+                    "CREATE TABLE `\(child)` (a INT, FOREIGN KEY (a) REFERENCES `\(parent)` (id) ON DELETE CASCADE) ENGINE = InnoDB",
+                    "CREATE USER '\(user)'@'%' IDENTIFIED BY '\(server.password)'",
+                    "GRANT SELECT ON `\(database)`.* TO '\(user)'@'%'",
+                ] { try await fixture.rows(sql) }
+                let reader = ConnectionConfig(
+                    driver: .mysql, name: server.label, host: server.host, port: server.port,
+                    username: user, password: server.password, database: database
+                )
+                try await AlterationFixture.run(reader, setup: [], cleanup: []) { reader in
+                    let key = try #require(try await reader.detail(TableRef(database: database, name: child)).foreignKeys.first)
+                    #expect(key.referencedTable == parent)
+                    if key.onDelete != .cascade {
+                        #expect(key.onDelete == nil)
+                        #expect(key.onUpdate == nil)
+                    }
+                }
+            } catch {
+                failure = error
+            }
+            _ = try? await fixture.rows("DROP USER '\(user)'@'%'")
+            _ = try? await fixture.rows("DROP TABLE IF EXISTS `\(child)`")
+            if let failure { throw failure }
         }
     }
 
@@ -323,6 +479,30 @@ struct MySQLTableAlterationTests {
 /// process-global C function pointers.
 @Suite("Table alteration on SQL Server", .serialized, .enabled(if: !TestServer.sqlServerFamily.isEmpty))
 struct SQLServerTableAlterationTests {
+    /// The tables are in a schema that is not the user's default one, which
+    /// has a table of the parent's name too.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aNewTableGetsTheActionsThatAreOffered(server: TestServer) async throws {
+        DriverRegistry.register(SQLServerDriver.self)
+        let schema = AlterationFixture.uniqueName("berry_sales")
+        let parent = AlterationFixture.uniqueName("berry_customers")
+        try await AlterationFixture.run(
+            config(.sqlserver, server),
+            setup: [
+                "CREATE SCHEMA [\(schema)]",
+                "CREATE TABLE dbo.[\(parent)] (id INT PRIMARY KEY)",
+                "CREATE TABLE [\(schema)].[\(parent)] (id INT PRIMARY KEY)",
+                "INSERT INTO [\(schema)].[\(parent)] VALUES (0)",
+            ],
+            cleanup: AlterationFixture.tablesOfOfferedActions(child: "made").map { "DROP TABLE IF EXISTS [\(schema)].[\($0)]" }
+                + ["DROP TABLE IF EXISTS [\(schema)].[\(parent)]", "DROP TABLE IF EXISTS dbo.[\(parent)]", "DROP SCHEMA [\(schema)]"]
+        ) { fixture in
+            try await fixture.expectOfferedActionsHold(
+                parent: TableRef(database: schema, name: parent), child: TableRef(database: schema, name: "made")
+            )
+        }
+    }
+
     /// The name holds the characters that would end or split an unquoted
     /// part of the path `sp_rename` takes.
     @Test(arguments: TestServer.sqlServerFamily, ["berry_alter", "berry.alter]it's"])
@@ -375,6 +555,26 @@ struct SQLServerTableAlterationTests {
 
 @Suite("Table alteration on libSQL", .serialized, .enabled(if: LibSQLTestServer.libsql != nil))
 struct LibSQLTableAlterationTests {
+    /// Whether the server enforces keys is a setting of the server, so only
+    /// what it stores is checked.
+    @Test func aNewTableGetsTheActionsThatAreOffered() async throws {
+        DriverRegistry.register(LibSQLDriver.self)
+        let server = try #require(LibSQLTestServer.libsql)
+        let parent = AlterationFixture.uniqueName("berry_customers")
+        let child = AlterationFixture.uniqueName("berry_made")
+        try await AlterationFixture.run(
+            .libsql(
+                host: "http://\(server.host):\(server.port)", port: server.port, authToken: server.authToken, tlsMode: .disable
+            ),
+            setup: ["CREATE TABLE \(parent) (id INTEGER PRIMARY KEY)"],
+            cleanup: (AlterationFixture.tablesOfOfferedActions(child: child) + [parent]).map { "DROP TABLE IF EXISTS \($0)" }
+        ) { fixture in
+            try await fixture.expectOfferedActionsHold(
+                parent: TableRef(name: parent), child: TableRef(name: child), checksRows: false
+            )
+        }
+    }
+
     @Test func renameKeepsRowsIndexAndKey() async throws {
         DriverRegistry.register(LibSQLDriver.self)
         let server = try #require(LibSQLTestServer.libsql)

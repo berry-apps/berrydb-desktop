@@ -60,6 +60,10 @@ public final class SessionStateTracker: @unchecked Sendable {
         /// SQL Server's `USE`. Session state like `sessionLocal`, but nothing
         /// is lost with it when the connection ends.
         case changesDatabase
+        /// Changes something of the session that a query plan can depend on
+        /// and that `State` leaves out, such as `SET enable_seqscan = off`.
+        /// The rows a statement reads stay the same.
+        case changesSettings
         case beginsTransaction
         case endsTransaction
         case turnsAutocommitOff
@@ -128,6 +132,7 @@ public final class SessionStateTracker: @unchecked Sendable {
     private var states: [UUID: State] = [:]
     /// Sessions with local state other than the database `USE` chose.
     private var holdingMoreThanDatabase: Set<UUID> = []
+    private var withChangedSettings: Set<UUID> = []
     /// The savepoints of each session's open transaction, in their own case:
     /// SQL Server compares these names case-sensitively whatever its collation
     /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/save-transaction-transact-sql).
@@ -157,6 +162,15 @@ public final class SessionStateTracker: @unchecked Sendable {
         lock.withLock { holdingMoreThanDatabase.contains(sessionID) }
     }
 
+    /// Whether a statement of the session changed a setting that `State`
+    /// leaves out, so that the server can plan a statement differently there
+    /// than on another connection. Told from the first words of the
+    /// statements, so a setting changed by a function, such as PostgreSQL's
+    /// `set_config`, is missed. Stays true when the setting is set back.
+    func hasChangedSettings(sessionID: UUID) -> Bool {
+        lock.withLock { withChangedSettings.contains(sessionID) }
+    }
+
     /// Records a text that succeeded on the session's own connection, its
     /// statements applied in order. SQL Server's texts are read as T-SQL; the
     /// others, or a text with no `driver`, by the keywords the other engines
@@ -178,7 +192,7 @@ public final class SessionStateTracker: @unchecked Sendable {
             record(Self.effects(of: sql, driver: driver), sessionID: sessionID)
             return .whetherItChanged
         }
-        let transaction = readings.map { $0.filter { $0 != .sessionLocal } }
+        let transaction = readings.map { $0.filter { $0 != .sessionLocal && $0 != .changesSettings } }
         guard areProven, transaction.allSatisfy({ $0 == transaction[0] }) else {
             // Not proven, the server can have read any statement in it, and
             // one that undoes changes is what must not be missed. It has to
@@ -191,7 +205,11 @@ public final class SessionStateTracker: @unchecked Sendable {
         // State that only some servers have made counts: a read on the
         // session's own connection is right with it and without it.
         let isSessionLocal = readings.contains { $0.contains(.sessionLocal) }
-        record(transaction[0] + (isSessionLocal ? [.sessionLocal] : []), sessionID: sessionID)
+        let changesSettings = readings.contains { $0.contains(.changesSettings) }
+        record(
+            transaction[0] + (isSessionLocal ? [.sessionLocal] : []) + (changesSettings ? [.changesSettings] : []),
+            sessionID: sessionID
+        )
         return transaction[0].isEmpty ? .whetherItChanged : .nothing
     }
 
@@ -216,6 +234,7 @@ public final class SessionStateTracker: @unchecked Sendable {
                 state.isAutocommitOff = true
             }
             if state != before { states[sessionID] = state }
+            if readings.contains(where: { $0.contains(.changesSettings) }) { withChangedSettings.insert(sessionID) }
             apply(serverState, sessionID: sessionID)
             // A transaction that is still open rules out a ROLLBACK of all of
             // it, except with autocommit off, where it can be the next one.
@@ -248,6 +267,7 @@ public final class SessionStateTracker: @unchecked Sendable {
                 state.hasSessionLocalState = true
                 holdingMoreThanDatabase.insert(sessionID)
             case .changesDatabase: state.hasSessionLocalState = true
+            case .changesSettings: withChangedSettings.insert(sessionID)
             case .beginsTransaction: state.hasOpenTransaction = true
             case .endsTransaction:
                 state.hasOpenTransaction = false
@@ -330,6 +350,7 @@ public final class SessionStateTracker: @unchecked Sendable {
         update(sessionID) {
             states[sessionID] = nil
             holdingMoreThanDatabase.remove(sessionID)
+            withChangedSettings.remove(sessionID)
             savepoints[sessionID] = nil
             origins[sessionID] = nil
             joined.remove(sessionID)
@@ -482,14 +503,14 @@ public final class SessionStateTracker: @unchecked Sendable {
         let lead = words(in: statement, limit: leadLength)
         switch lead.first {
         case "ROLLBACK", "ABORT":
-            return [effect(of: statement, lead: lead), .undoesChanges].compactMap { $0 }
+            return [effect(of: statement, lead: lead, driver: driver), .undoesChanges].compactMap { $0 }
         case "PREPARE" where driver == .postgres && preparesTransaction(statement, lead: lead):
             // The session lets go of the transaction, and nobody sees
             // its rows until COMMIT PREPARED
             // (https://www.postgresql.org/docs/current/sql-prepare-transaction.html).
             return [.endsTransaction, .undoesChanges]
         default:
-            return [effect(of: statement, lead: lead)].compactMap { $0 }
+            return [effect(of: statement, lead: lead, driver: driver)].compactMap { $0 }
         }
     }
 
@@ -532,7 +553,7 @@ public final class SessionStateTracker: @unchecked Sendable {
     }
 
     /// `lead` are the first words of `statement`.
-    private static func effect(of statement: String, lead: [String]) -> Effect? {
+    private static func effect(of statement: String, lead: [String], driver: DriverID?) -> Effect? {
         guard let first = lead.first else { return nil }
         let rest = lead.dropFirst()
         switch first {
@@ -553,7 +574,21 @@ public final class SessionStateTracker: @unchecked Sendable {
             }
             // SET SCHEMA is PostgreSQL's alias for setting search_path
             // (https://www.postgresql.org/docs/current/sql-set.html).
-            return ["SEARCH_PATH", "SCHEMA", "ROLE", "AUTHORIZATION"].contains(target ?? "") ? .sessionLocal : nil
+            let isSessionLocal = ["SEARCH_PATH", "SCHEMA", "ROLE", "AUTHORIZATION"].contains(target ?? "")
+            return isSessionLocal ? .sessionLocal : .changesSettings
+        case "RESET":
+            return .changesSettings
+        case "LOAD" where driver == .postgres, "LOCK" where driver == .mysql:
+            // A module such as auto_explain or pg_hint_plan, and MySQL's LOCK
+            // TABLES, under which only the locked tables can be named.
+            return .changesSettings
+        case "PRAGMA" where statement.contains("="):
+            return .changesSettings
+        case "ANALYZE" where driver == .sqlite || driver == .libsql:
+            // The new statistics are read by this connection at once and by
+            // another open one only when the schema changes (observed on
+            // SQLite 3.54.1).
+            return .changesSettings
         case "USE", "ATTACH", "PREPARE", "DECLARE":
             return .sessionLocal
         case "SELECT", "WITH":

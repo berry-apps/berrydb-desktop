@@ -280,6 +280,24 @@ struct QueryToolExecutorTests {
         #expect(ddl.contains("CREATE TABLE"))
     }
 
+    /// A table's DDL holds all of its constraints and comments, so a wide
+    /// one must not fill the model's context, nor be cut unsaid.
+    @Test func getSchemaDDLIsBoundedAndNamesWhatIsMissing() async throws {
+        let session = try await makeSession()
+        let columns = (0..<1_000).map { "column_\($0)_\(String(repeating: "x", count: 80)) TEXT" }
+        try await drain("CREATE TABLE a_wide (\n\(columns.joined(separator: ",\n"))\n)", on: session)
+        let executor = makeExecutor(session: session, gate: ScriptedGate(false))
+        let outcome = await executor.execute(
+            AIToolCall(id: "c", name: "get_schema", args: ["mode": "ddl", "tables": "a_wide,t"])
+        )
+        let payload = decode(outcome)
+        let entry = try #require((payload["objects"] as? [[String: Any]])?.first)
+        let ddl = try #require(entry["ddl"] as? String)
+        #expect(ddl.count < QueryToolExecutor.ddlCharacterLimit + 100)
+        #expect(ddl.contains("\n-- Cut here: "))
+        #expect(payload["omitted"] as? [String] == ["t"])
+    }
+
     @Test func getSchemaDDLModeRequiresNonEmptyTables() async throws {
         let session = try await makeSession()
         let executor = makeExecutor(session: session, gate: ScriptedGate(false))

@@ -45,11 +45,12 @@ struct ReadOnlyClock: Sendable {
     )
 }
 
-/// One extra connection per open session for the statements the assistant
-/// runs without an approval card, each under a read-only mode the server
-/// enforces (`ReadOnlyExecuting`). It is separate from the session's own
-/// connection so such a statement never runs inside the user's transaction,
-/// and a cancel on one connection never stops the other's statement; and
+/// One extra connection per open session and purpose, for the statements the
+/// assistant runs without an approval card or for query plans, each under a
+/// read-only mode the server enforces (`ReadOnlyExecuting`). It is separate
+/// from the session's own connection so such a statement never runs inside
+/// the user's transaction, and a cancel on one connection never stops the
+/// other's statement; and
 /// separate from `MetadataConnections`, whose harvest holds one transaction
 /// for a whole pass and whose statements are bounded at 15 seconds.
 ///
@@ -90,10 +91,6 @@ public actor ReadOnlyConnections {
     /// `query_wait_timeout`, 120 seconds by default
     /// (https://www.pgbouncer.org/config.html#query_wait_timeout).
     static let openTimeout: Duration = .seconds(15)
-    /// What the server lists the connection as (`pg_stat_activity` on
-    /// Postgres), so a database administrator can tell it from the session's
-    /// own connection.
-    public static let applicationName = SideConnectionPurpose.aiReadOnly.applicationName
     /// How long a connection has to answer `ping()` after a statement on it
     /// failed. A wedged socket, the case a statement's timeout exists for,
     /// never answers, and an unbounded ping would keep the dead connection.
@@ -137,14 +134,21 @@ public actor ReadOnlyConnections {
     private var isShutDown = false
     private let driverType: @Sendable (DriverID) -> (any DatabaseDriver.Type)?
     private let clock: ReadOnlyClock
+    /// Names the connection on the server (`pg_stat_activity` on Postgres),
+    /// so a database administrator can tell it from the session's own.
+    private let purpose: SideConnectionPurpose
 
-    public init() {
-        self.init(driverType: DriverRegistry.driverType, clock: .system)
+    public init(purpose: SideConnectionPurpose = .aiReadOnly) {
+        self.init(purpose: purpose, driverType: DriverRegistry.driverType, clock: .system)
     }
 
     /// Takes the driver lookup and the clock so a test can supply a scripted
     /// driver and move time itself.
-    init(driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?, clock: ReadOnlyClock) {
+    init(
+        purpose: SideConnectionPurpose = .aiReadOnly,
+        driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?, clock: ReadOnlyClock
+    ) {
+        self.purpose = purpose
         self.driverType = driverType
         self.clock = clock
     }
@@ -256,10 +260,15 @@ public actor ReadOnlyConnections {
     private func startOpening(_ session: Session) -> UUID {
         let driverType = driverType
         let clock = clock
+        let purpose = purpose
         let slotID = UUID()
         slots[slotID] = Slot(
             sessionID: session.id,
-            opening: Task { try await Self.open(session, driverType: driverType, within: Self.openTimeout, clock: clock) },
+            opening: Task {
+                try await Self.open(
+                    session, purpose: purpose, driverType: driverType, within: Self.openTimeout, clock: clock
+                )
+            },
             lastFinished: clock.now()
         )
         current[session.id] = slotID
@@ -422,12 +431,13 @@ public actor ReadOnlyConnections {
         return driverError.detail
     }
 
-    /// `open(_:driverType:)`, failed with `openTimedOutDetail` once `bound`
+    /// `open(_:purpose:driverType:)`, failed with `openTimedOutDetail` once `bound`
     /// passes. The open is not awaited past the bound, because nothing may
     /// ever end it; a connection it makes after that is closed, never
     /// handed out.
     private static func open(
         _ session: Session,
+        purpose: SideConnectionPurpose,
         driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?,
         within bound: Duration,
         clock: ReadOnlyClock
@@ -436,7 +446,7 @@ public actor ReadOnlyConnections {
         let opening = Task {
             let opened: Result<PooledReadOnlyConnection, any Error>
             do {
-                opened = .success(try await open(session, driverType: driverType))
+                opened = .success(try await open(session, purpose: purpose, driverType: driverType))
             } catch {
                 opened = .failure(error)
             }
@@ -479,9 +489,10 @@ public actor ReadOnlyConnections {
     /// fails the setup is closed and never handed out.
     private static func open(
         _ session: Session,
+        purpose: SideConnectionPurpose,
         driverType: @Sendable (DriverID) -> (any DatabaseDriver.Type)?
     ) async throws -> PooledReadOnlyConnection {
-        let effective = session.effectiveConfig.withApplicationName(applicationName)
+        let effective = session.effectiveConfig.withApplicationName(purpose.readOnlyApplicationName)
         guard let driver = driverType(effective.driver) else {
             throw DriverError.unsupported("Driver \(effective.driver.rawValue) is not registered")
         }
@@ -498,7 +509,7 @@ public actor ReadOnlyConnections {
         }
         if let identifying = connection as? any ServerSessionIdentifying {
             await OwnServerSessions.shared.register(
-                identifying, role: SideConnectionPurpose.aiReadOnly.ownRole,
+                identifying, role: purpose.ownRole,
                 sessionID: session.id, profileID: session.profileID
             )
         }

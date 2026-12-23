@@ -151,6 +151,32 @@ struct ConnectionWaitTests {
         }
     }
 
+    /// The plan is made on another connection, so the import is not what the
+    /// user means to stop.
+    @Test func cancelWhileATabExplainsLeavesTheImport() async throws {
+        try await withImport { fixture in
+            let stuck = HeldStatement("EXPLAIN")
+            let side = RecordedConnection(matching: .contains, hold: stuck.hold)
+            let plans = SplitPlans(main: fixture.connection, side: side)
+            fixture.workspace.newEditorTab(text: "SELECT 1")
+            guard case .editor(let document)? = fixture.workspace.activeTab else {
+                Issue.record("no editor tab opened")
+                return
+            }
+            document.explain(on: plans.session, through: plans.router, presenter: nil)
+            try await until { side.statements == ["EXPLAIN SELECT 1"] }
+
+            fixture.workspace.cancelCurrentQuery()
+
+            try await until { await !document.isRunning }
+            #expect(fixture.connection.cancelRequests == 0)
+            fixture.held.release()
+            try await fixture.running.value
+            #expect(fixture.connection.statements.last == "COMMIT")
+            await plans.router.closeAll()
+        }
+    }
+
     /// The tab's own statement still waits, so the one that runs is not its.
     @Test func cancelInAnEditorTabLeavesTheImport() async throws {
         try await withImport { fixture in

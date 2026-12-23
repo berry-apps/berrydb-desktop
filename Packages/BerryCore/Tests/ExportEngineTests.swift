@@ -136,6 +136,18 @@ struct ExportEngineTests {
         #expect(content.hasSuffix(";\n"))
     }
 
+    @Test func sqlExportEndsAStatementWithLongValuesEarly() async throws {
+        let url = tempURL("sql")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let long = BerryValue.text(String(repeating: "a", count: SQLInsertRowEncoder.batchByteLimit / 2))
+        try await ExportEngine.export(
+            columns: [ColumnMeta(name: "v", declaredType: "text")], rows: [[long], [long], [long]], to: url,
+            format: .sqlInsert(table: TableRef(name: "t"), dialect: TestSQLDialect(), batchSize: 100)
+        )
+        let content = try String(contentsOf: url, encoding: .utf8)
+        #expect(content.components(separatedBy: "INSERT INTO").count - 1 == 2)
+    }
+
     @Test func sqlExportEmitsDDLHeaderWhenProvided() async throws {
         let url = tempURL("sql")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -151,7 +163,7 @@ struct ExportEngineTests {
         #expect(content.contains("INSERT INTO \"t\""))
     }
 
-    @Test func tableDesignFromDetailReconstructsCreate() {
+    @Test func tableDesignFromDetailReconstructsCreate() throws {
         let detail = TableDetail(
             ref: TableRef(name: "users"),
             columns: [
@@ -161,7 +173,7 @@ struct ExportEngineTests {
             indexes: [IndexInfo(name: "idx_name", isUnique: false, columns: ["name"])],
             foreignKeys: []
         )
-        let sql = TableDesign(detail: detail).statements(dialect: TestSQLDialect())
+        let sql = try TableDesign(detail: detail).statements(driver: .sqlite, dialect: TestSQLDialect())
         #expect(sql[0].contains(#"CREATE TABLE "users""#))
         #expect(sql[0].contains(#""id" INTEGER NOT NULL"#))
         #expect(sql[0].contains(#"PRIMARY KEY ("id")"#))

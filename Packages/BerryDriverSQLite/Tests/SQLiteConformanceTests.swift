@@ -180,7 +180,9 @@ struct SQLiteConformanceTests {
 
         let postsDetail = try await introspector.tableDetail(TableRef(name: "posts"))
         #expect(postsDetail.foreignKeys == [
-            ForeignKeyInfo(column: "user_id", referencedTable: "users", referencedColumn: "id")
+            ForeignKeyInfo(
+                column: "user_id", referencedTable: "users", referencedColumn: "id", onDelete: .noAction, onUpdate: .noAction
+            )
         ])
 
         let ddl = try await introspector.ddl(of: SchemaObject(kind: .table, name: "users"))

@@ -85,7 +85,7 @@ public struct SQLServerIntrospector: Introspector {
     /// name splits it into a schema and a table that do not exist, and the
     /// catalog reads then return no rows instead of an error
     /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/object-id-transact-sql).
-    private func objectName(schema: String, name: String) -> String {
+    func objectName(schema: String, name: String) -> String {
         dialect.stringLiteral("\(dialect.quoteIdentifier(schema)).\(dialect.quoteIdentifier(name))")
     }
 
@@ -147,8 +147,10 @@ public struct SQLServerIntrospector: Introspector {
 
         let fkRows = try await queryAll(
             """
-            SELECT pc.name, rs.name, rt.name, rc.name
+            SELECT pc.name, rs.name, rt.name, rc.name,
+                   CAST(fk.delete_referential_action AS INT), CAST(fk.update_referential_action AS INT)
             FROM sys.foreign_key_columns fkc
+            JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
             JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id
             JOIN sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id
             JOIN sys.tables rt ON rt.object_id = fkc.referenced_object_id
@@ -165,11 +167,24 @@ public struct SQLServerIntrospector: Introspector {
                 column: column,
                 referencedSchema: refSchema,
                 referencedTable: refTable,
-                referencedColumn: refColumn
+                referencedColumn: refColumn,
+                onDelete: Self.foreignKeyAction(row[4]),
+                onUpdate: Self.foreignKeyAction(row[5])
             )
         }
 
         return TableDetail(ref: ref, columns: columns, indexes: indexes, foreignKeys: foreignKeys)
+    }
+
+    /// https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-foreign-keys-transact-sql
+    private static func foreignKeyAction(_ code: BerryValue) -> ForeignKeyAction? {
+        switch code {
+        case .int(0): .noAction
+        case .int(1): .cascade
+        case .int(2): .setNull
+        case .int(3): .setDefault
+        default: nil
+        }
     }
 
  /// `sys.dm_db_partition_stats` for an estimated row count (cheap
@@ -205,37 +220,17 @@ public struct SQLServerIntrospector: Introspector {
         let schema = object.database ?? "dbo"
         switch object.kind {
         case .view, .function, .procedure, .trigger:
-            // sp_helptext returns the CREATE statement's text, one row per
-            // line of the original source — SQL Server has no single-string
-            // "SHOW CREATE" the way Postgres/MySQL do for these object kinds.
-            let rows = try await queryAll(
-                "EXEC sp_helptext \(dialect.stringLiteral("\(schema).\(object.name)"))"
-            )
-            let lines = rows.compactMap { row -> String? in
-                if case .text(let line)? = row.first { return line } else { return nil }
-            }
-            guard !lines.isEmpty else {
+            // `OBJECT_DEFINITION` returns the text as one `nvarchar(max)`
+            // value, which the session's TEXTSIZE cuts, so the catalog
+            // reader puts it together from pieces.
+            let module = try await table(TableRef(database: schema, name: object.name)).object
+            guard let definition = module.definition else {
                 throw DriverError.queryFailed(message: "Cannot fetch definition for \(object.name)", code: nil)
             }
-            return lines.joined()
+            return definition
         default:
-            // No SHOW CREATE TABLE — rebuild basic DDL from the catalog, same
- // "enough for view/copy, full DDL is's job" scope
-            // `PostgresIntrospector.ddl` documents for its own table case.
-            let detail = try await tableDetail(TableRef(database: schema, name: object.name))
-            var lines: [String] = []
-            for column in detail.columns {
-                var line = "    \(dialect.quoteIdentifier(column.name)) \(column.declaredType)"
-                if !column.isNullable { line += " NOT NULL" }
-                if let def = column.defaultValue { line += " DEFAULT \(def)" }
-                lines.append(line)
-            }
-            let pkCols = detail.columns.filter(\.isPrimaryKey).map { dialect.quoteIdentifier($0.name) }
-            if !pkCols.isEmpty {
-                lines.append("    PRIMARY KEY (\(pkCols.joined(separator: ", ")))")
-            }
-            let qualified = "\(dialect.quoteIdentifier(schema)).\(dialect.quoteIdentifier(object.name))"
-            return "CREATE TABLE \(qualified) (\n\(lines.joined(separator: ",\n"))\n)"
+            let (catalog, table) = try await table(TableRef(database: schema, name: object.name))
+            return catalog.text(of: table)
         }
     }
 

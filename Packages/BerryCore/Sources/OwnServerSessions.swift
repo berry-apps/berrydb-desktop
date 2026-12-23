@@ -21,6 +21,15 @@ public enum SideConnectionPurpose: Sendable, Hashable {
         }
     }
 
+    /// The name of a connection of this purpose that the server keeps
+    /// read-only (`ReadOnlyConnections`).
+    var readOnlyApplicationName: String {
+        switch self {
+        case .plan: "BerryDB plan (read-only)"
+        case .metadata, .monitor, .aiReadOnly: applicationName
+        }
+    }
+
     public var ownRole: OwnSessionRole {
         switch self {
         case .metadata: .metadata

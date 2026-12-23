@@ -22,13 +22,14 @@ public struct SchemaChangePlan: Sendable, Equatable {
     func risks(of change: SchemaChange) -> Set<ChangeRisk> {
         switch change {
         case .dropColumn(_, let column): [.dataLoss(column: column.name)]
+        case .dropTable(_, let table): Set(table.columns.map { .dataLoss(column: $0.name) })
         case .dropIndex(_, let index) where rebuiltIndexes.contains(index.name): [.indexRebuild]
         default: []
         }
     }
 }
 
-/// An edit of an existing table that the designer cannot apply. It names the
+/// An edit of a table's design that cannot be applied. It names the
 /// element and the reason as values, because the text shown for it is
 /// translated in the UI.
 public struct BlockedEdit: Sendable, Equatable, Identifiable {

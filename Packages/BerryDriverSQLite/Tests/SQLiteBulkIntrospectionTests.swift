@@ -267,6 +267,15 @@ struct SQLiteBulkIntrospectionTests {
             // column to name, so the pair is left out.
             #expect(pairs(from: "g").isEmpty)
             #expect(pairs(from: "h").isEmpty)
+            // The details of one table resolve the key the same way, and
+            // still list a key that has no column to name.
+            func detailed(_ table: String) async throws -> [[String]] {
+                try await connection.introspector.tableDetail(TableRef(name: table)).foreignKeys
+                    .map { [$0.column, $0.referencedTable, $0.referencedColumn] }
+            }
+            #expect(try await detailed("e") == [["a_id", "a", "id"]])
+            #expect(Set(try await detailed("f")) == [["x", "d", "q"], ["y", "d", "p"]])
+            #expect(try await detailed("g") == [["z", "nowhere", ""]])
         }
     }
 

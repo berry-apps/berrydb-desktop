@@ -12,23 +12,27 @@ final class SQLServerHandle: @unchecked Sendable {
     init(dbproc: OpaquePointer) { self.dbproc = dbproc }
 }
 
-/// The session id the server gave a connection, readable from outside the
-/// actor while it runs a command.
+/// What the server said of a connection, readable from outside the actor
+/// while it runs a command.
 private final class SQLServerSessionBox: @unchecked Sendable {
     private let lock = NSLock()
     private var spid: Int32?
+    private var currentDatabase: String?
 
-    func set(_ value: Int32?) {
-        lock.withLock { spid = value }
+    /// The session id the server gave the connection.
+    var id: Int32? {
+        get { lock.withLock { spid } }
+        set { lock.withLock { spid = newValue } }
     }
 
-    var value: Int32? {
-        lock.withLock { spid }
+    var database: String? {
+        get { lock.withLock { currentDatabase } }
+        set { lock.withLock { currentDatabase = newValue } }
     }
 }
 
 public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdentifying, DatabaseSwitching,
-    AffectedRowCounting, PlanCapturing {
+    AffectedRowCounting, PlanCapturing, CurrentDatabaseAnnouncing {
     public nonisolated let id = UUID()
     nonisolated let handle: SQLServerHandle
     private nonisolated let sessionBox = SQLServerSessionBox()
@@ -53,15 +57,35 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// session may still answer statements with plans instead of running them.
     private var isBroken = false
 
+    /// The size the session is asked to send long values up to.
+    private let textSize: SQLServerTextSize
+
+    /// Set when the session may cut long values shorter than `textSize`:
+    /// from the moment a batch that names TEXTSIZE is sent, whether it
+    /// succeeds or not, until `askForWholeValues` has read the size back.
+    private var mayCutValues = true
+
     /// Rows per batch: the low end of the 500–1000 rows per batch that
     /// `ResultEvent.rows` specifies.
     static let batchSize = 500
 
+    /// A batch of rows with long values ends once it holds this many bytes,
+    /// so that whoever reads the stream can write them out or let go of them
+    /// before the next ones are in memory.
+    static let batchByteLimit = 16 * 1024 * 1024
+
     public init(config: ConnectionConfig) async throws {
+        try await self.init(config: config, textSize: .whole)
+    }
+
+    /// `textSize` is smaller than `.whole` only in a test of what happens to
+    /// a value that reaches it.
+    init(config: ConnectionConfig, textSize: SQLServerTextSize) async throws {
         guard let host = config.host, !host.isEmpty else {
             throw DriverError.connectionFailed("Missing host")
         }
         self.config = config
+        self.textSize = textSize
         let handle = try await SQLServerRuntime.shared.open(
             host: host, port: config.port ?? 1433,
             username: config.username ?? "sa", password: config.password ?? "",
@@ -79,7 +103,9 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
             if let database = config.database, !database.isEmpty {
                 try Self.runCommand(dbproc, "USE \(SQLServerDialect().quoteIdentifier(database))")
             }
-            sessionBox.set(try Self.readSessionID(dbproc))
+            sessionBox.id = try Self.readSessionID(dbproc)
+            mayCutValues = try !Self.askForWholeValues(dbproc, textSize)
+            sessionBox.database = Self.announcedDatabase(dbproc).flatMap { Self.isWhole($0) ? $0 : nil }
         } catch {
             dbclose(dbproc)
             throw (error as? UnreadResults)?.reported ?? error
@@ -103,7 +129,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     }
 
     public nonisolated var serverSessionID: ServerSessionID? {
-        sessionBox.value.map { ServerSessionID(Int64($0)) }
+        sessionBox.id.map { ServerSessionID(Int64($0)) }
     }
 
  // MARK: - Execute
@@ -153,7 +179,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async {
         await turn.take()
-        defer { turn.give() }
+        defer { endTurn() }
         guard !isClosed, !isBroken else {
             continuation.finish(throwing: DriverError.notConnected)
             return
@@ -162,12 +188,18 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         let started = clock.now
         let dbproc = handle.dbproc
         do {
+            try restoreTextSize(dbproc)
             try Self.requireDatabase(database, dbproc)
         } catch {
             continuation.finish(throwing: reported(error))
             return
         }
         let startedIn = Self.announcedDatabase(dbproc)
+        var cutsValues = mayCutValues
+        if SQLServerTextSize.isNamed(in: sql) {
+            cutsValues = cutsValues || textSize.isLowered(by: sql)
+            mayCutValues = true
+        }
 
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
         dbcmd(dbproc, sql)
@@ -196,24 +228,32 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
             let metas = Self.columns(dbproc)
             let columnCount = metas.count
             if columnCount > 0 {
+                if cutsValues, Self.hasLongColumn(dbproc, count: columnCount) {
+                    continuation.finish(throwing: reported(Self.abandon(dbproc, throwing: DriverError.valuesMayBeCut)))
+                    return
+                }
                 let isCount = readsCount && metas.map(\.name) == [Self.countColumn]
                 if !isCount { continuation.yield(.columns(metas)) }
 
                 var batch: [[BerryValue]] = []
                 batch.reserveCapacity(Self.batchSize)
+                var batchBytes = 0
                 rowLoop: while true {
                     let rc = dbnextrow(dbproc)
                     switch rc {
                     case Int32(REG_ROW):
-                        var row: [BerryValue] = []
-                        row.reserveCapacity(columnCount)
-                        for i in 1...columnCount {
-                            row.append(Self.berryValue(dbproc, column: Int32(i)))
+                        do {
+                            let row = try Self.readRow(dbproc, metas, textSize)
+                            batch.append(row.values)
+                            batchBytes += row.byteCount
+                        } catch {
+                            continuation.finish(throwing: reported(Self.abandon(dbproc, throwing: error)))
+                            return
                         }
-                        batch.append(row)
-                        if batch.count >= Self.batchSize {
+                        if batch.count >= Self.batchSize || batchBytes >= Self.batchByteLimit {
                             continuation.yield(.rows(batch))
                             batch.removeAll(keepingCapacity: true)
+                            batchBytes = 0
                             await Task.yield()
                             // `close()` may have run during the yield. It
                             // waits for the turn, so the handle is still
@@ -300,8 +340,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         // (imported as `Int32`), hence the conversion here.
         switch Int(type) {
         case SYBCHAR, SYBVARCHAR, SYBTEXT:
-            let bytes = Array(UnsafeBufferPointer(start: data, count: Int(len)))
-            return .text(String(decoding: bytes, as: UTF8.self))
+            return .text(String(decoding: UnsafeBufferPointer(start: data, count: Int(len)), as: UTF8.self))
         case SYBBIT, SYBBITN:
             return .bool(data.pointee != 0)
         case SYBINT1:
@@ -492,6 +531,88 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         }
     }
 
+    /// Reads past the rest of the current result set and of the batch, for a
+    /// result that is not handed on because of `error`.
+    private static func abandon(_ dbproc: OpaquePointer, throwing error: any Error) -> any Error {
+        if discardRows(dbproc), drainResults(dbproc) { return error }
+        return UnreadResults(reported: error as? DriverError ?? .notConnected)
+    }
+
+    // MARK: - Long values
+
+    /// Asks for whole values and reads the size back. A login through
+    /// DB-Library starts at 4096 bytes. FreeTDS takes another size for it
+    /// only from its configuration file (`src/tds/config.c` in FreeTDS
+    /// 1.6.5). `dbsetopt` with `DBTEXTSIZE` sends the same `SET`, but drops
+    /// what the server answers (`dbsqlsend` in `src/dblib/dblib.c`), and
+    /// `DBTEXTLIMIT` does nothing there.
+    ///
+    /// False when the size is not in force: a session with SHOWPLAN, NOEXEC
+    /// or PARSEONLY on runs no `SET`, and one with FMTONLY on answers without
+    /// a row.
+    private static func askForWholeValues(_ dbproc: OpaquePointer, _ textSize: SQLServerTextSize) throws -> Bool {
+        do {
+            try switchOption(dbproc, "SET TEXTSIZE \(textSize.bytes)")
+            return try queryScalarInt(dbproc, "SELECT @@TEXTSIZE") == textSize.bytes
+        } catch let unread as UnreadResults {
+            throw unread
+        } catch {
+            log.notice("SQL Server text size not set: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+
+    /// Runs before every command, and sends nothing unless a batch since the
+    /// last one may have changed the size. A `SET` inside a procedure or a
+    /// dynamic batch ends with it
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-statements-transact-sql),
+    /// and `USE` leaves the size alone, so the text of the batches is all
+    /// there is to look at.
+    private func restoreTextSize(_ dbproc: OpaquePointer) throws {
+        guard mayCutValues else { return }
+        mayCutValues = try !Self.askForWholeValues(dbproc, textSize)
+    }
+
+    /// Whether the current result set has a column of a type the size
+    /// applies to. A length of 2^30 bytes or more tells a `(max)` type from
+    /// one of at most 32,000. The length of `text`, `ntext` and `image`
+    /// follows the size itself, so these are known by their type, which
+    /// `xml` shares. (Observed with FreeTDS 1.6 on SQL Server 2022 and 2025.)
+    private static func hasLongColumn(_ dbproc: OpaquePointer, count: Int) -> Bool {
+        for index in 0..<count {
+            let column = Int32(index + 1)
+            switch Int(dbcoltype(dbproc, column)) {
+            case SYBTEXT, SYBIMAGE:
+                return true
+            case SYBCHAR, SYBVARCHAR, SYBBINARY, SYBVARBINARY:
+                if dbcollen(dbproc, column) > 1_000_000 { return true }
+            default:
+                break
+            }
+        }
+        return false
+    }
+
+    /// The current row, and how many bytes DB-Library held it in. Throws for
+    /// a value the server may have cut at `textSize`.
+    private static func readRow(
+        _ dbproc: OpaquePointer, _ columns: [ColumnMeta], _ textSize: SQLServerTextSize
+    ) throws -> (values: [BerryValue], byteCount: Int) {
+        var values: [BerryValue] = []
+        values.reserveCapacity(columns.count)
+        var byteCount = 0
+        for (index, meta) in columns.enumerated() {
+            let column = Int32(index + 1)
+            let length = Int(dbdatlen(dbproc, column))
+            if textSize.mayHaveCut(length: length, type: dbcoltype(dbproc, column)) {
+                throw DriverError.valueTooLong(column: meta.name)
+            }
+            values.append(berryValue(dbproc, column: column))
+            byteCount += length
+        }
+        return (values, byteCount)
+    }
+
     // MARK: - Control
 
     /// No-op — `capabilities.cancelQuery == false` (see `SQLServerDriver`'s
@@ -515,6 +636,10 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     ///    pattern) would not actually interrupt the in-flight blocking call —
     ///    it would just stop delivering results after the call eventually
     ///    returns on its own, which is not a real cancel.
+    ///
+    /// Opening a second connection while the first is blocked does not hang
+    /// by itself with FreeTDS 1.6 (`SQLServerSecondConnectionTests`). `KILL`
+    /// was not tried again.
     public nonisolated func cancelCurrentQuery() {}
 
     /// SQL Server can switch databases on the same connection via `USE`,
@@ -553,6 +678,8 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         )
         return rows?.first?.first == .int(1)
     }
+
+    public nonisolated var announcedDatabase: String? { sessionBox.database }
 
     /// The current database as the server last announced it. It announces
     /// every change
@@ -617,10 +744,18 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     public func close() async {
         isClosed = true
         // The server may give the session id to another session from now on.
-        sessionBox.set(nil)
+        sessionBox.id = nil
         await turn.take()
-        defer { turn.give() }
+        defer { endTurn() }
         releaseHandle()
+    }
+
+    /// Publishes the database the command left the connection in, and gives
+    /// the turn back.
+    private func endTurn() {
+        let announced = isClosed || isBroken || isHandleReleased ? nil : Self.announcedDatabase(handle.dbproc)
+        sessionBox.database = announced.flatMap { Self.isWhole($0) ? $0 : nil }
+        turn.give()
     }
 
     private func releaseHandle() {
@@ -633,9 +768,10 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// connection whose earlier results were all read.
     private func inTurn<T: Sendable>(_ body: (OpaquePointer) throws -> T) async throws -> T {
         await turn.take()
-        defer { turn.give() }
+        defer { endTurn() }
         guard !isClosed, !isBroken else { throw DriverError.notConnected }
         do {
+            try restoreTextSize(handle.dbproc)
             return try body(handle.dbproc)
         } catch {
             throw reported(error)
@@ -672,40 +808,32 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// The turn is held from the first batch to the last, and nothing in
     /// between suspends, so a cancelled caller finds the session switched back
     /// or the connection broken.
-    ///
-    /// A session sends at most `@@TEXTSIZE` bytes of a long value, 4096 on
-    /// SQL Server 2022 with this driver's login, and cuts a longer plan off
-    /// without an error, so the size is raised for the plan.
     public func capturePlan(_ steps: PlanSteps, in database: String?) async throws -> RawPlan {
         await turn.take()
-        defer { turn.give() }
+        defer { endTurn() }
         guard !isClosed, !isBroken else { throw DriverError.notConnected }
         guard !Task.isCancelled else { throw DriverError.cancelled }
         let dbproc = handle.dbproc
-        _ = SQLServerErrorBox.shared.takeDatabasePermissionDenied(dbproc: dbproc)
+        SQLServerErrorBox.shared.clearNotes(dbproc: dbproc)
         let clock = ContinuousClock()
         let began = clock.now
         var leavesResults = false
         do {
+            try restoreTextSize(dbproc)
             try Self.requireDatabase(database, dbproc)
-            let textSize = try Self.queryScalarInt(dbproc, "SELECT @@TEXTSIZE")
-            try Self.switchOption(dbproc, "SET TEXTSIZE \(Int32.max)")
-            defer {
-                // Not restored, the session only sends longer values.
-                do {
-                    try Self.switchOption(dbproc, "SET TEXTSIZE \(textSize)")
-                } catch {
-                    if error is UnreadResults { isBroken = true }
-                }
-            }
+            if SQLServerTextSize.isNamed(in: steps.plan) { mayCutValues = true }
             var plan = try Self.run(steps, on: dbproc, leavesResults: &leavesResults)
             plan.duration = clock.now - began
             return plan
         } catch {
             if leavesResults || error is PlanCleanupFailed { isBroken = true }
-            let isDenied = SQLServerErrorBox.shared.takeDatabasePermissionDenied(dbproc: dbproc)
-            if isDenied, !(error is PlanCleanupFailed) { throw PlanPermissionMissing() }
-            throw reported(error)
+            let isDenied = SQLServerErrorBox.shared.takeNote(.databasePermissionDenied, dbproc: dbproc)
+            let isBlocked = SQLServerErrorBox.shared.takeNote(.lockTimeout, dbproc: dbproc)
+            let failure = reported(error)
+            if error is PlanCleanupFailed { throw failure }
+            if isDenied { throw PlanPermissionMissing() }
+            if isBlocked { throw PlanBlockedByLock() }
+            throw failure
         }
     }
 
@@ -762,7 +890,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     func queryAll(_ sql: String, in database: String? = nil) async throws -> [[BerryValue]] {
         try await inTurn { dbproc in
             try Self.requireDatabase(database, dbproc)
-            return try Self.queryAll(dbproc, sql)
+            return try Self.readResult(dbproc, sql, textSize: textSize, cutsValues: mayCutValues).rows
         }
     }
 
@@ -772,7 +900,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
 
     /// The first result set of `sql`. The others are read past.
     private static func readResult(
-        _ dbproc: OpaquePointer, _ sql: String
+        _ dbproc: OpaquePointer, _ sql: String, textSize: SQLServerTextSize = .whole, cutsValues: Bool = false
     ) throws -> (columns: [ColumnMeta], rows: [[BerryValue]]) {
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
         dbcmd(dbproc, sql)
@@ -784,11 +912,18 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         }
 
         let columns = Self.columns(dbproc)
+        if cutsValues, hasLongColumn(dbproc, count: columns.count) {
+            throw abandon(dbproc, throwing: DriverError.valuesMayBeCut)
+        }
         var rows: [[BerryValue]] = []
         rowLoop: while true {
             switch dbnextrow(dbproc) {
             case Int32(REG_ROW):
-                rows.append((1...columns.count).map { berryValue(dbproc, column: Int32($0)) })
+                do {
+                    rows.append(try readRow(dbproc, columns, textSize).values)
+                } catch {
+                    throw abandon(dbproc, throwing: error)
+                }
             case Int32(NO_MORE_ROWS):
                 break rowLoop
             case Int32(FAIL):

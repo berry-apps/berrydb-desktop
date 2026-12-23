@@ -1157,13 +1157,21 @@ struct BerryMCPServerFactoryTests {
         let dir = try Self.makeTempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent(MCPAuditLog.fileName)
         let keyData = Self.auditKeyData
+        let keyReadBegan = Locked<Date?>(nil)
         // The sleep stands in for a Keychain read that blocks its thread. The
         // digester runs it on its own dispatch queue, so it holds no
         // cooperative-pool thread.
         let audit = MCPAudit(
             writer: MCPAuditWriter(url: url, diagnostics: { _ in }),
             digester: MCPAuditDigester(
-                keyStore: MCPAuditKeyStore(read: { Thread.sleep(forTimeInterval: 4.0); return keyData }, write: { _ in false }),
+                keyStore: MCPAuditKeyStore(
+                    read: {
+                        keyReadBegan.update { $0 = $0 ?? Date() }
+                        Thread.sleep(forTimeInterval: 3)
+                        return keyData
+                    },
+                    write: { _ in false }
+                ),
                 diagnostics: { _ in }
             )
         )
@@ -1183,16 +1191,16 @@ struct BerryMCPServerFactoryTests {
         }
         let record = try #require(MCPAuditLog.read(from: url).first)
         #expect(record.digest != nil)
-        // The refused call itself takes milliseconds and the key read sleeps
-        // 4 s (a Keychain dialog can wait on the user; that wait is not the
-        // call's duration). The whole suite runs in parallel on shared CI
-        // runners, where the refused call was observed to take 565 ms against
-        // an earlier 500 ms bound and a 1 s sleep. The 2 s allowance leaves
-        // that room, and a duration taken after the digest would be at least
-        // 4 s, so it still fails by at least 2 s.
-        #expect(record.durationMs < 2_000, "durationMs \(record.durationMs) includes the key read")
-        // The timestamp is taken with the duration, before the key read.
-        #expect(record.at.timeIntervalSince(sent.value) < 2, "timestamp \(record.at) was taken after the key read")
+        // A Keychain dialog can wait on the user, and that wait is not the
+        // call's duration. Both values are compared with the moment the key
+        // read began, not with a fixed bound: the refused call takes
+        // milliseconds alone, but was observed to take over 2 s on a busy CI
+        // runner. The margin of one second covers the rounding of the written
+        // values. Values taken after the read would be past it by 2 s.
+        let began = try #require(keyReadBegan.value)
+        let untilKeyRead = began.timeIntervalSince(sent.value)
+        #expect(Double(record.durationMs) / 1_000 < untilKeyRead + 1, "durationMs \(record.durationMs) includes the key read")
+        #expect(record.at < began.addingTimeInterval(1), "timestamp \(record.at) was taken after the key read")
     }
 
     /// The status result of a session that selects project A, with `audit`.

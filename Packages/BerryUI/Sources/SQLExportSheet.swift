@@ -1,19 +1,76 @@
+import BerryCore
+import BerryDriverKit
 import SwiftUI
 
 /// SQL export options: batch size for multi-row INSERTs and whether to
 /// prepend the CREATE TABLE DDL.
 struct SQLExportSheet: View {
-    let source: ExportSource
-    let canIncludeDDL: Bool
-    let chooseDestination: @MainActor (_ batchSize: Int, _ includeDDL: Bool) -> ExportDestination?
+    /// What the catalog says about the table, read before the options show.
+    struct Definition: Sendable {
+        /// Nil when the engine has no CREATE TABLE or it cannot be read.
+        var ddl: String?
+        var rules = TableInsertRules()
 
+        static func read(of object: SchemaObject, on session: Session?) async -> Definition {
+            guard let session else { return .init() }
+            let catalog = SchemaCatalog(session: session)
+            var definition = Definition()
+            // Without an emitter there is no CREATE TABLE to include.
+            if session.config.driver.schemaChangeEmitter != nil, let ddl = try? await createTable(object, on: session, catalog) {
+                definition.ddl = ddl.hasSuffix(";") ? ddl : ddl + ";"
+            }
+            if let rules = try? await catalog.insertRules(for: object.ref) { definition.rules = rules }
+            return definition
+        }
+
+        /// For a view a table with its columns: most views take no INSERT.
+        private static func createTable(_ object: SchemaObject, on session: Session, _ catalog: SchemaCatalog) async throws -> String {
+            guard object.kind == .view else { return try await catalog.ddl(of: object) }
+            var design = TableDesign(detail: try await catalog.tableDetail(object.ref))
+            // As in SHOW CREATE TABLE, which `target` goes by.
+            if session.config.driver == .mysql { design.database = nil }
+            return try design.statements(driver: session.config.driver, dialect: session.dialect).joined(separator: ";\n")
+        }
+
+        /// The table the INSERTs name. SHOW CREATE TABLE names no database,
+        /// so a file with it makes the table where it is run, and rows that
+        /// name the database would go into the original instead.
+        func target(for table: TableRef, driver: DriverID) -> TableRef {
+            guard driver == .mysql, ddl != nil else { return table }
+            return TableRef(name: table.name)
+        }
+    }
+
+    let source: ExportSource
+    let load: () async -> Definition
+    let chooseDestination: @MainActor (_ batchSize: Int, _ definition: Definition) -> ExportDestination?
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var definition: Definition?
     @State private var batchSize = 100
     @State private var includeDDL = false
 
     var body: some View {
+        if let definition {
+            sheet(definition)
+        } else {
+            VStack(spacing: 12) {
+                ProgressView()
+                Button(L("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            .padding(24)
+            .task { definition = await load() }
+        }
+    }
+
+    private func sheet(_ definition: Definition) -> some View {
         ExportSheet(
             title: L("Export SQL"), systemImage: "curlybraces.square", source: source,
-            chooseDestination: { chooseDestination(batchSize, includeDDL && canIncludeDDL) }
+            chooseDestination: {
+                var chosen = definition
+                if !includeDDL { chosen.ddl = nil }
+                return chooseDestination(batchSize, chosen)
+            }
         ) {
             HStack {
                 Text(L("Rows per INSERT"))
@@ -25,8 +82,8 @@ struct SQLExportSheet: View {
             }
 
             Toggle(L("Include CREATE TABLE"), isOn: $includeDDL)
-                .disabled(!canIncludeDDL)
-                .help(canIncludeDDL ? "" : L("Schema not available"))
+                .disabled(definition.ddl == nil)
+                .help(definition.ddl != nil ? "" : L("Schema not available"))
         }
     }
 }

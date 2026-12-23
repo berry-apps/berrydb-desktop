@@ -281,6 +281,11 @@
 "ref table" = "bảng tham chiếu";
 "ref column" = "cột tham chiếu";
 "ON DELETE" = "ON DELETE";
+"Table name is required" = "Bảng cần có tên";
+"At least one column is required" = "Bảng cần ít nhất một cột";
+"Two columns have the same name" = "Có hai cột trùng tên";
+"ref schema" = "schema tham chiếu";
+"ref database" = "database tham chiếu";
 "ON UPDATE" = "ON UPDATE";
 
 /* SQL export */
@@ -826,6 +831,14 @@
 
 // Backup manager
 "New Backup" = "Tạo backup";
+"The backup is saved, but it is not complete" = "Backup đã lưu nhưng không đầy đủ";
+"The backup file names these, too." = "File backup cũng ghi tên các mục này.";
+"This app cannot write it to a backup." = "Ứng dụng không ghi được mục này vào backup.";
+"Its definition can hold a password or a key." = "Định nghĩa của mục này có thể chứa mật khẩu hoặc khoá.";
+"It was not found, or its definition cannot be read." = "Không tìm thấy mục này, hoặc không đọc được định nghĩa.";
+"It was not chosen, and %@ needs it." = "Mục này không được chọn, nhưng %@ cần đến.";
+"A row security policy may hide rows of it from this user." = "Chính sách bảo mật theo dòng có thể ẩn một số dòng với người dùng này.";
+"This user may not read it, so the sequence starts again after a restore." = "Người dùng này không được đọc vị trí, nên sequence sẽ đếm lại từ đầu sau khi restore.";
 "Objects" = "Đối tượng";
 "Show in Finder" = "Hiện trong Finder";
 "No backups yet" = "Chưa có backup nào";
@@ -1297,3 +1310,23 @@
 "Not saved: the server did not add the row \"%@\" to \"%@\". A trigger or rule may prevent it." = "Chưa lưu: server không thêm dòng \"%1$@\" vào \"%2$@\". Có thể một trigger hoặc rule đã chặn việc này.";
 "Nothing was saved and your changes are kept." = "Không có gì được lưu và các thay đổi vẫn được giữ lại.";
 "%@: was \"%@\", is now \"%@\"" = "%1$@: trước là \"%2$@\", nay là \"%3$@\"";
+"More rows left out" = "Còn dòng chưa hiển thị";
+"The values of these rows already fill the memory set aside for one result, so the rows after them are not shown. Filter the rows, leave out large columns, or export every row to a file." = "Giá trị của các dòng này đã dùng hết bộ nhớ dành cho một kết quả, nên các dòng sau không được hiển thị. Hãy lọc bớt dòng, bỏ các cột lớn, hoặc xuất mọi dòng ra tệp.";
+
+/* Third-party licenses */
+"Acknowledgements" = "Giấy phép bên thứ ba";
+"Licenses:" = "Giấy phép:";
+"Search by name or license" = "Tìm theo tên hoặc giấy phép";
+"Select a component" = "Chọn một thành phần";
+"Version" = "Phiên bản";
+"Project" = "Dự án";
+"Forked from" = "Tách nhánh từ";
+"Contained in" = "Nằm trong";
+"Source code" = "Mã nguồn";
+"Copyright" = "Bản quyền";
+"Notice" = "Thông báo";
+"in %@" = "trong %@";
+"View on GitHub" = "Xem trên GitHub";
+"This text could not be read from the app." = "Không đọc được văn bản này từ ứng dụng.";
+"Acknowledgements Not Available" = "Không có danh sách giấy phép";
+"This copy of BerryDB carries no list of the third-party software in it. The list is also published with the source code." = "Bản BerryDB này không kèm danh sách phần mềm bên thứ ba có trong ứng dụng. Danh sách cũng được đăng cùng mã nguồn.";

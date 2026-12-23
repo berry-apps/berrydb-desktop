@@ -5,7 +5,7 @@ import Foundation
 /// asked for: records every batch, and fails those that contain one of
 /// `failing`. It runs `PlanSteps` by the same rules as the driver, and is
 /// broken after a cleanup that failed.
-public actor SwitchedPlanConnection: PlanCapturing, TransactionStateReporting {
+public actor SwitchedPlanConnection: PlanCapturing, TransactionStateReporting, CurrentDatabaseAnnouncing {
     /// The one cell of the plan it answers with.
     public static let planXML = "<ShowPlanXML/>"
 
@@ -13,12 +13,21 @@ public actor SwitchedPlanConnection: PlanCapturing, TransactionStateReporting {
         private let lock = NSLock()
         private var sent: [String] = []
         private var transaction = ServerTransactionState.none
+        private var currentDatabase: String?
+
+        private var closed = false
 
         var batches: [String] { lock.withLock { sent } }
+        var isClosed: Bool { lock.withLock { closed } }
+        func close() { lock.withLock { closed = true } }
         func append(_ batch: String) { lock.withLock { sent.append(batch) } }
         var transactionState: ServerTransactionState {
             get { lock.withLock { transaction } }
             set { lock.withLock { transaction = newValue } }
+        }
+        var database: String? {
+            get { lock.withLock { currentDatabase } }
+            set { lock.withLock { currentDatabase = newValue } }
         }
     }
 
@@ -29,11 +38,17 @@ public actor SwitchedPlanConnection: PlanCapturing, TransactionStateReporting {
     private var isBroken = false
 
     /// `hold` is awaited before the first batch of a plan and before each
-    /// statement.
-    public init(failing: [String] = [], hold: (@Sendable (String) async -> Void)? = nil) {
+    /// statement. `database` is the current database until `setDatabase`
+    /// succeeds; with nil the connection does not say which one it is.
+    public init(
+        failing: [String] = [], database: String? = nil, hold: (@Sendable (String) async -> Void)? = nil
+    ) {
         self.failing = failing
         self.hold = hold
+        state.database = database
     }
+
+    public nonisolated var announcedDatabase: String? { state.database }
 
     /// Every batch sent, in order.
     public nonisolated var batches: [String] { state.batches }
@@ -45,6 +60,9 @@ public actor SwitchedPlanConnection: PlanCapturing, TransactionStateReporting {
         await hold?(steps.plan)
         guard !isBroken else { throw DriverError.notConnected }
         guard !Task.isCancelled else { throw DriverError.cancelled }
+        if let database, let current = state.database, current != database {
+            throw DriverError.databaseChanged(expected: database, current: current)
+        }
         do {
             return try steps.run(command: { try send($0) }) { statement in
                 try send(statement)
@@ -87,8 +105,16 @@ public actor SwitchedPlanConnection: PlanCapturing, TransactionStateReporting {
 
     public func serverTransactionState() async -> ServerTransactionState { state.transactionState }
     public nonisolated func cancelCurrentQuery() {}
-    public func setDatabase(_ name: String) async throws {}
+    public func setDatabase(_ name: String) async throws {
+        try send("USE \(name)")
+        state.database = name
+    }
     public nonisolated var introspector: any Introspector { fatalError("A plan reads no catalog.") }
     public func ping() async -> Bool { !isBroken }
-    public func close() async {}
+    public func close() async {
+        isBroken = true
+        state.close()
+    }
+
+    public nonisolated var isClosed: Bool { state.isClosed }
 }

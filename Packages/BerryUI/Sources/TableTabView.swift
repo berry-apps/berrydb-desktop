@@ -69,19 +69,15 @@ struct TableTabView: View {
         .sheet(isPresented: $showSQLExport) {
             SQLExportSheet(
                 source: state.exportSource(session: session),
-                canIncludeDDL: state.detail != nil,
-                chooseDestination: { batchSize, includeDDL in
+                load: { await .read(of: state.object, on: session) },
+                chooseDestination: { batchSize, definition in
                     guard let session else { return nil }
-                    let ddlHeader: String? = includeDDL ? state.detail.map { detail in
-                        TableDesign(detail: detail)
-                            .statements(dialect: session.dialect)
-                            .joined(separator: ";\n") + ";"
-                    } : nil
                     return ExportPanel.chooseSQLDestination(
-                        table: state.object.ref,
+                        table: definition.target(for: state.object.ref, driver: session.config.driver),
                         dialect: session.dialect,
                         batchSize: batchSize,
-                        ddlHeader: ddlHeader
+                        ddlHeader: definition.ddl,
+                        rules: definition.rules
                     )
                 }
             )

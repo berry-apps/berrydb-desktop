@@ -1,3 +1,5 @@
+import Foundation
+
 /// Quoting of SQL text that finds every delimiter, including one followed by
 /// a combining mark.
 ///
@@ -33,6 +35,23 @@ public enum SQLQuoting {
             if byte == closeByte { bytes.append(closeByte) }
         }
         bytes.append(closeByte)
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// `data` in hexadecimal between `prefix` and `suffix`, for a literal. A
+    /// file stored in a column is written through here whole, so the digits
+    /// go into one buffer: a string for each byte takes sixteen times the
+    /// memory of the value.
+    public static func hex(_ data: Data, prefix: String, suffix: String = "") -> String {
+        let digits = Array("0123456789abcdef".utf8)
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(prefix.utf8.count + 2 * data.count + suffix.utf8.count)
+        bytes.append(contentsOf: prefix.utf8)
+        for byte in data {
+            bytes.append(digits[Int(byte >> 4)])
+            bytes.append(digits[Int(byte & 0xF)])
+        }
+        bytes.append(contentsOf: suffix.utf8)
         return String(decoding: bytes, as: UTF8.self)
     }
 }

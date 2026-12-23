@@ -26,3 +26,13 @@ public protocol DatabaseSwitching: DriverConnection {
     /// Whether the server takes both names for the same database.
     func isSameDatabase(_ name: String, _ other: String) async -> Bool
 }
+
+/// A connection that says which database it is in without sending anything,
+/// so also while a statement runs on it. Found with
+/// `as? any CurrentDatabaseAnnouncing`.
+public protocol CurrentDatabaseAnnouncing: DriverConnection {
+    /// The current database as of the end of the last command, also one that
+    /// failed. Nil when the name is not known for certain, or the connection
+    /// can no longer be used.
+    nonisolated var announcedDatabase: String? { get }
+}

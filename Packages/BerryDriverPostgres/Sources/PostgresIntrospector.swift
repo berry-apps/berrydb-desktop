@@ -156,7 +156,7 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
 
         let fkRows = try await connection.queryAll(
             """
-            SELECT att.attname, fn.nspname, ft.relname, fatt.attname
+            SELECT att.attname, fn.nspname, ft.relname, fatt.attname, c.confdeltype::text, c.confupdtype::text
             FROM pg_constraint c
             JOIN pg_class ft ON ft.oid = c.confrelid
             JOIN pg_namespace fn ON fn.oid = ft.relnamespace
@@ -176,11 +176,26 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                 column: column,
                 referencedSchema: refSchema,
                 referencedTable: refTable,
-                referencedColumn: refColumn
+                referencedColumn: refColumn,
+                onDelete: Self.foreignKeyAction(row[4]),
+                onUpdate: Self.foreignKeyAction(row[5])
             )
         }
 
         return TableDetail(ref: ref, columns: columns, indexes: indexes, foreignKeys: foreignKeys)
+    }
+
+    /// `confdeltype` and `confupdtype`
+    /// (https://www.postgresql.org/docs/16/catalog-pg-constraint.html).
+    private static func foreignKeyAction(_ code: BerryValue) -> ForeignKeyAction? {
+        switch code {
+        case .text("a"): .noAction
+        case .text("r"): .restrict
+        case .text("c"): .cascade
+        case .text("n"): .setNull
+        case .text("d"): .setDefault
+        default: nil
+        }
     }
 
  /// `pg_stat_user_tables.n_live_tup` (autovacuum's estimate, cheap
@@ -215,15 +230,10 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
         let schema = object.database ?? "public"
         switch object.kind {
         case .view:
-            let rows = try await connection.queryAll(
-                "SELECT pg_get_viewdef(" + dialect.stringLiteral(
-                    dialect.quoteIdentifier(schema) + "." + dialect.quoteIdentifier(object.name)
-                ) + "::regclass, true)"
-            )
-            if case .text(let def)? = rows.first?.first {
-                return "CREATE VIEW \(dialect.quoteIdentifier(schema)).\(dialect.quoteIdentifier(object.name)) AS\n\(def)"
+            guard let view = try await table(TableRef(database: schema, name: object.name)).relations.first, view.isView else {
+                throw DriverError.queryFailed(message: "Cannot fetch view definition", code: nil)
             }
-            throw DriverError.queryFailed(message: "Cannot fetch view definition", code: nil)
+            return PostgresCatalog.createView(view)
         case .function, .procedure:
             // Match by schema + full signature OR bare proname
             let rows = try await connection.queryAll(
@@ -267,22 +277,11 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
             }
             return defs.joined(separator: ";\n\n") + ";"
         default:
-            // Postgres has no SHOW CREATE TABLE — rebuild basic DDL from the catalog.
- // Enough for (view/copy); the full version (constraints, storage) is's job.
-            let detail = try await tableDetail(TableRef(database: schema, name: object.name))
-            var lines: [String] = []
-            for column in detail.columns {
-                var line = "    \(dialect.quoteIdentifier(column.name)) \(column.declaredType)"
-                if !column.isNullable { line += " NOT NULL" }
-                if let def = column.defaultValue { line += " DEFAULT \(def)" }
-                lines.append(line)
+            let catalog = try await table(TableRef(database: schema, name: object.name))
+            guard let table = catalog.relations.first else {
+                throw DriverError.queryFailed(message: "Cannot fetch definition for \(object.name)", code: nil)
             }
-            let pkCols = detail.columns.filter(\.isPrimaryKey).map { dialect.quoteIdentifier($0.name) }
-            if !pkCols.isEmpty {
-                lines.append("    PRIMARY KEY (\(pkCols.joined(separator: ", ")))")
-            }
-            let qualified = "\(dialect.quoteIdentifier(schema)).\(dialect.quoteIdentifier(object.name))"
-            return "CREATE TABLE \(qualified) (\n\(lines.joined(separator: ",\n"))\n)"
+            return catalog.text(of: table)
         }
     }
 

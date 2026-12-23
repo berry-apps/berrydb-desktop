@@ -46,6 +46,11 @@ struct BufferStatusBar: View {
                     Text(L("Loading…"))
                 case .complete:
                     Text(L("\(buffer.rowCount) rows"))
+                    if buffer.isCutShort {
+                        Label(L("More rows left out"), systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                            .help(L("The values of these rows already fill the memory set aside for one result, so the rows after them are not shown. Filter the rows, leave out large columns, or export every row to a file."))
+                    }
                     if let stats = buffer.stats {
                         if let affected = stats.rowsAffected {
                             Text(L("\(Int(affected)) affected"))

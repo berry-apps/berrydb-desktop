@@ -281,6 +281,11 @@
 "ref table" = "ref table";
 "ref column" = "ref column";
 "ON DELETE" = "ON DELETE";
+"Table name is required" = "Table name is required";
+"At least one column is required" = "At least one column is required";
+"Two columns have the same name" = "Two columns have the same name";
+"ref schema" = "ref schema";
+"ref database" = "ref database";
 "ON UPDATE" = "ON UPDATE";
 
 /* SQL export */
@@ -826,6 +831,14 @@
 
 // Backup manager
 "New Backup" = "New Backup";
+"The backup is saved, but it is not complete" = "The backup is saved, but it is not complete";
+"The backup file names these, too." = "The backup file names these, too.";
+"This app cannot write it to a backup." = "This app cannot write it to a backup.";
+"Its definition can hold a password or a key." = "Its definition can hold a password or a key.";
+"It was not found, or its definition cannot be read." = "It was not found, or its definition cannot be read.";
+"It was not chosen, and %@ needs it." = "It was not chosen, and %@ needs it.";
+"A row security policy may hide rows of it from this user." = "A row security policy may hide rows of it from this user.";
+"This user may not read it, so the sequence starts again after a restore." = "This user may not read it, so the sequence starts again after a restore.";
 "Objects" = "Objects";
 "Show in Finder" = "Show in Finder";
 "No backups yet" = "No backups yet";
@@ -1297,3 +1310,23 @@
 "Not saved: the server did not add the row \"%@\" to \"%@\". A trigger or rule may prevent it." = "Not saved: the server did not add the row \"%@\" to \"%@\". A trigger or rule may prevent it.";
 "Nothing was saved and your changes are kept." = "Nothing was saved and your changes are kept.";
 "%@: was \"%@\", is now \"%@\"" = "%@: was \"%@\", is now \"%@\"";
+"More rows left out" = "More rows left out";
+"The values of these rows already fill the memory set aside for one result, so the rows after them are not shown. Filter the rows, leave out large columns, or export every row to a file." = "The values of these rows already fill the memory set aside for one result, so the rows after them are not shown. Filter the rows, leave out large columns, or export every row to a file.";
+
+/* Third-party licenses */
+"Acknowledgements" = "Acknowledgements";
+"Licenses:" = "Licenses:";
+"Search by name or license" = "Search by name or license";
+"Select a component" = "Select a component";
+"Version" = "Version";
+"Project" = "Project";
+"Forked from" = "Forked from";
+"Contained in" = "Contained in";
+"Source code" = "Source code";
+"Copyright" = "Copyright";
+"Notice" = "Notice";
+"in %@" = "in %@";
+"View on GitHub" = "View on GitHub";
+"This text could not be read from the app." = "This text could not be read from the app.";
+"Acknowledgements Not Available" = "Acknowledgements Not Available";
+"This copy of BerryDB carries no list of the third-party software in it. The list is also published with the source code." = "This copy of BerryDB carries no list of the third-party software in it. The list is also published with the source code.";

@@ -75,9 +75,10 @@ public enum MigrationPreviewAnalyzer {
         for fk in design.foreignKeys
         where !fk.column.trimmingCharacters(in: .whitespaces).isEmpty
             && !fk.referencedTable.trimmingCharacters(in: .whitespaces).isEmpty {
-            let parentID = GraphID.node(.table, database: design.database, name: fk.referencedTable)
+            let parentSchema = fk.referencedSchema ?? design.database
+            let parentID = GraphID.node(.table, database: parentSchema, name: fk.referencedTable)
             if result.nodes[parentID] == nil {
-                result.addNode(GraphNode(id: parentID, kind: .table, name: fk.referencedTable, database: design.database))
+                result.addNode(GraphNode(id: parentID, kind: .table, name: fk.referencedTable, database: parentSchema))
             }
             result.addEdge(GraphEdge(
                 src: tableID, dst: parentID, kind: .references,

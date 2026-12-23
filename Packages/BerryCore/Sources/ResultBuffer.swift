@@ -28,6 +28,18 @@ public final class ResultBuffer {
     /// next one.
     public private(set) var appendError: String?
 
+    /// True when rows were left out because the ones before them already hold
+    /// `byteLimit` bytes. A value is never shortened: it could then be saved,
+    /// copied or exported as if it were whole.
+    public private(set) var isCutShort = false
+
+    /// The bytes the values of one read may take. The automatic row limit
+    /// does not bound them: 1,000 rows with a document of a few megabytes
+    /// each fill the memory of a small Mac. Rows added by `append` are not
+    /// counted, since only a click asks for each page of them.
+    public static let defaultByteLimit = 512 * 1024 * 1024
+    private let byteLimit: Int
+
     private var task: Task<Void, Never>?
     /// The keys of rows a save added below the ones that were read. A read
     /// that goes on from its cursor can come across those rows again.
@@ -35,7 +47,9 @@ public final class ResultBuffer {
     /// The positions of the key in `columns`.
     @ObservationIgnored private var keyPositions: [Int] = []
 
-    public init() {}
+    public init(byteLimit: Int = ResultBuffer.defaultByteLimit) {
+        self.byteLimit = byteLimit
+    }
 
     public var rowCount: Int { rows.count }
 
@@ -57,11 +71,13 @@ public final class ResultBuffer {
         rows = []
         savedKeys = []
         stats = nil
+        isCutShort = false
         isAppending = false
         appendError = nil
         state = .running
 
-        task = Task { [weak self] in
+        task = Task { [weak self, byteLimit] in
+            var intake = RowIntake(byteLimit: byteLimit)
             do {
                 for try await event in stream {
                     guard let self, !Task.isCancelled else { return }
@@ -79,12 +95,15 @@ public final class ResultBuffer {
                         // not a reset.
                         if !self.rows.isEmpty, self.columns != metas {
                             self.rows = []
+                            intake = RowIntake(byteLimit: byteLimit)
+                            self.isCutShort = false
                         }
                         self.columns = metas
                     case .rows(let batch):
-                        self.rows.append(contentsOf: batch)
+                        self.rows.append(contentsOf: intake.take(batch))
+                        self.isCutShort = intake.isFull
                     case .complete(let stats):
-                        self.stats = stats
+                        self.stats = intake.isFull ? stats.withoutResume() : stats
                     }
                 }
                 // The stream of a cancelled task ends without an error, as a
@@ -166,7 +185,8 @@ public final class ResultBuffer {
         isAppending = true
         appendError = nil
 
-        task = Task { [weak self] in
+        task = Task { [weak self, byteLimit] in
+            var intake = RowIntake(byteLimit: byteLimit)
             do {
                 var newColumns: [ColumnMeta]?
                 var newRows: [[BerryValue]] = []
@@ -174,13 +194,17 @@ public final class ResultBuffer {
                 for try await event in stream {
                     switch event {
                     case .columns(let metas):
-                        if metas != newColumns { newRows = [] }
+                        if metas != newColumns {
+                            newRows = []
+                            intake = RowIntake(byteLimit: byteLimit)
+                        }
                         newColumns = metas
-                    case .rows(let batch): newRows.append(contentsOf: batch)
-                    case .complete(let stats): newStats = stats
+                    case .rows(let batch): newRows.append(contentsOf: intake.take(batch))
+                    case .complete(let stats): newStats = intake.isFull ? stats.withoutResume() : stats
                     }
                 }
                 guard let self, !Task.isCancelled else { return }
+                self.isCutShort = intake.isFull
                 if let newColumns { self.columns = newColumns }
                 self.rows = newRows
                 self.savedKeys = []
@@ -270,6 +294,56 @@ public final class ResultBuffer {
  /// and needs to know when one finished before starting the next.
     public func waitUntilFinished() async {
         await task?.value
+    }
+}
+
+/// Lets rows through until their values hold `byteLimit` bytes. The row that
+/// reaches the limit still passes, so a single value of any size can be
+/// opened. The stream is read on to its end without keeping the rest: a
+/// reader that leaves cancels the statement on the server, which on
+/// PostgreSQL aborts the user's open transaction.
+private struct RowIntake {
+    let byteLimit: Int
+    private var bytes = 0
+    private(set) var isFull = false
+
+    init(byteLimit: Int) { self.byteLimit = byteLimit }
+
+    mutating func take(_ batch: [[BerryValue]]) -> ArraySlice<[BerryValue]> {
+        for (index, row) in batch.enumerated() {
+            guard bytes < byteLimit else {
+                isFull = true
+                return batch[..<index]
+            }
+            bytes += row.payloadBytes
+        }
+        return batch[...]
+    }
+}
+
+extension [BerryValue] {
+    /// The bytes held outside the row itself, which only a few kinds of value
+    /// have.
+    var payloadBytes: Int {
+        var bytes = 0
+        for value in self {
+            switch value {
+            case .text(let text), .json(let text), .decimal(let text): bytes += text.utf8.count
+            case .bytes(let data), .unknown(let data, _): bytes += data.count
+            default: break
+            }
+        }
+        return bytes
+    }
+}
+
+extension QueryStats {
+    /// A cursor stands after every row that was sent, so loading more from it
+    /// would skip the rows that were left out.
+    fileprivate func withoutResume() -> QueryStats {
+        QueryStats(
+            rowsAffected: rowsAffected, duration: duration, consumedCapacity: consumedCapacity, database: database
+        )
     }
 }
 

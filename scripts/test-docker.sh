@@ -103,6 +103,8 @@ Elasticsearch family smoke|ElasticsearchFamilySmokeTests GET /|BERRYDB_TEST_ELAS
 # here, and the run fails until that is done.
 REQUIRED_SUITES="AI explain on MySQL
 AI explain on Postgres
+Backup from libSQL
+Backup round trip
 Client tools sign in with a password read from a file
 DynamoDB driver conformance
 DynamoDB partition query conformance
@@ -162,6 +164,7 @@ Postgres client-side errors
 Postgres database switch
 Postgres driver conformance
 Postgres family smoke
+Postgres plan connection
 Postgres read-only connection
 Postgres Save for Replay
 Postgres temporal literals in a non-UTC session
@@ -176,6 +179,7 @@ Redis driver conformance
 RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
 SQL Server app transactions
+SQL Server backup round trip
 SQL Server bulk introspection
 SQL Server change set and transaction scope
 SQL Server connection turn
@@ -183,7 +187,11 @@ SQL Server current database
 SQL Server driver conformance
 SQL Server family smoke
 SQL Server grid filter
+SQL Server long value export
+SQL Server long values
+SQL Server plan connection
 SQL Server query plans
+SQL Server second connection
 SQL Server session smoke
 SQL Server session state
 SQL Server statement reproduction

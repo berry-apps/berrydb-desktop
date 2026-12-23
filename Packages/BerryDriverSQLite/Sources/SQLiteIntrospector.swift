@@ -58,13 +58,26 @@ public struct SQLiteIntrospector: Introspector {
             indexes.append(IndexInfo(name: indexName, isUnique: isUnique, columns: cols))
         }
 
-        // PRAGMA foreign_key_list: id, seq, table, from, to, ...
+        // PRAGMA foreign_key_list: id, seq, table, from, to, on_update, on_delete, match
         let fkRows = try await connection.queryAll("PRAGMA foreign_key_list(\(quoted))")
-        let foreignKeys: [ForeignKeyInfo] = fkRows.compactMap { row in
-            guard case .text(let refTable) = row[2],
-                  case .text(let from) = row[3] else { return nil }
-            let to: String = if case .text(let t) = row[4] { t } else { "" }
-            return ForeignKeyInfo(column: from, referencedTable: refTable, referencedColumn: to)
+        var foreignKeys: [ForeignKeyInfo] = []
+        for row in fkRows {
+            guard case .text(let refTable) = row[2], case .text(let from) = row[3] else { continue }
+            var referenced = ""
+            if case .text(let to) = row[4] {
+                referenced = to
+            } else if case .int(let position) = row[1] {
+                // The key names no column and references the primary key, as
+                // in `foreignKeys(scope:)`. Without one it has no column to
+                // name, and the table can still be opened.
+                let key = (try? await primaryKeyColumns(of: refTable)) ?? []
+                if key.indices.contains(Int(position)) { referenced = key[Int(position)] }
+            }
+            foreignKeys.append(ForeignKeyInfo(
+                column: from, referencedTable: refTable, referencedColumn: referenced,
+                onDelete: row[6].displayString.flatMap(ForeignKeyAction.init(rawValue:)),
+                onUpdate: row[5].displayString.flatMap(ForeignKeyAction.init(rawValue:))
+            ))
         }
 
         return TableDetail(ref: ref, columns: columns, indexes: indexes, foreignKeys: foreignKeys)
@@ -293,5 +306,21 @@ public struct SQLiteIntrospector: Introspector {
     /// folding SQLite applies when it resolves a table name.
     private static func asciiFolded(_ name: String) -> String {
         String(decoding: name.utf8.map { (0x41...0x5A).contains($0) ? $0 + 0x20 : $0 }, as: UTF8.self)
+    }
+}
+
+extension SQLiteIntrospector: SchemaDumping {
+    private var dump: SQLiteSchemaDump {
+        SQLiteSchemaDump(dialect: dialect) { [connection] in try await connection.queryAll($0) }
+    }
+
+    public func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool) async throws -> SchemaDump {
+        try await dump.dump(of: objects)
+    }
+
+    public func insertRules(for table: TableRef) async throws -> TableInsertRules { try await dump.insertRules(for: table) }
+
+    public func positions(of dump: SchemaDump, emptyTables: Set<TableRef>) async throws -> [SchemaDump.Entry] {
+        try await self.dump.positions(of: dump)
     }
 }

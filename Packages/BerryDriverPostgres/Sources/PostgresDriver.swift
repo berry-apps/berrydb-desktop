@@ -55,7 +55,7 @@ public struct PostgresDialect: SQLDialect {
     }
 
     public func blobLiteral(_ data: Data) -> String {
-        "'\\x" + data.map { String(format: "%02x", $0) }.joined() + "'"
+        SQLQuoting.hex(data, prefix: "'\\x", suffix: "'")
     }
 
     /// `'…'` with `'` doubled. With `standard_conforming_strings` on, the

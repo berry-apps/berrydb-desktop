@@ -14,8 +14,12 @@ public enum ExportFormat: Sendable {
     case jsonArray
     case ndjson
  /// INSERT statements — multi-row VALUES batched at `batchSize`,
-    /// optionally prefixed with a DDL header (CREATE TABLE …).
-    case sqlInsert(table: TableRef, dialect: any SQLDialect, batchSize: Int = 100, ddlHeader: String? = nil)
+    /// optionally prefixed with a DDL header (CREATE TABLE …). `rules` says
+    /// what the server asks for around a generated or an identity column.
+    case sqlInsert(
+        table: TableRef, dialect: any SQLDialect, batchSize: Int = 100, ddlHeader: String? = nil,
+        rules: TableInsertRules = TableInsertRules()
+    )
 }
 
 /// Streaming exporter: rows are encoded and
@@ -167,10 +171,10 @@ public enum ExportEngine {
             JSONArrayRowEncoder()
         case .ndjson:
             NDJSONRowEncoder()
-        case .sqlInsert(let table, let dialect, let batchSize, let ddlHeader):
+        case .sqlInsert(let table, let dialect, let batchSize, let ddlHeader, let rules):
             SQLInsertRowEncoder(
                 table: table, dialect: dialect,
-                batchSize: max(1, batchSize), ddlHeader: ddlHeader
+                batchSize: max(1, batchSize), ddlHeader: ddlHeader, rules: rules
             )
         }
     }
@@ -297,17 +301,31 @@ struct NDJSONRowEncoder: RowEncoder {
 
 /// INSERT-statement encoder: buffers up to `batchSize` rows into one
 /// multi-row `INSERT … VALUES (…),(…)` statement — RAM stays flat because the
-/// buffer never exceeds one batch. Values render through the
-/// dialect's literal escaping, the same safe path as ChangeSet.
+/// buffer never exceeds one batch, which also ends at `batchByteLimit`: a
+/// hundred rows with long values would otherwise make one statement larger
+/// than a server takes (64 MB by default on MySQL,
+/// https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_max_allowed_packet).
+/// Values render through the dialect's literal escaping, the same safe path
+/// as ChangeSet.
 struct SQLInsertRowEncoder: RowEncoder {
     let table: TableRef
     let dialect: any SQLDialect
     let batchSize: Int
     let ddlHeader: String?
+    private let rules: TableInsertRules
+    /// Whether each column is written.
+    private var isWritten: [Bool] = []
+    private var takesIdentity = false
+    private var hasIdentityInsertOn = false
     private var columnNames: [String] = []
     private var pending: [[BerryValue]] = []
+    private var pendingBytes = 0
+    static let batchByteLimit = 4 * 1024 * 1024
 
-    init(table: TableRef, dialect: any SQLDialect, batchSize: Int, ddlHeader: String?) {
+    init(
+        table: TableRef, dialect: any SQLDialect, batchSize: Int, ddlHeader: String?, rules: TableInsertRules = TableInsertRules()
+    ) {
+        self.rules = rules
         self.table = table
         self.dialect = dialect
         self.batchSize = batchSize
@@ -315,30 +333,51 @@ struct SQLInsertRowEncoder: RowEncoder {
     }
 
     mutating func begin(columns: [ColumnMeta]) -> Data? {
-        columnNames = columns.map(\.name)
+        isWritten = columns.map { !rules.generatedColumns.contains($0.name) }
+        columnNames = written(columns).map(\.name)
+        takesIdentity = rules.identityColumn.map(columnNames.contains) ?? false
         guard let ddlHeader, !ddlHeader.isEmpty else { return nil }
         return Data((ddlHeader + "\n\n").utf8)
     }
 
     mutating func encode(row: [BerryValue]) -> Data {
         pending.append(row)
-        guard pending.count >= batchSize else { return Data() }
+        pendingBytes += row.payloadBytes
+        guard pending.count >= batchSize || pendingBytes >= Self.batchByteLimit else { return Data() }
         return flush()
     }
 
     mutating func end() -> Data? {
-        pending.isEmpty ? nil : flush()
+        let last = flush()
+        guard hasIdentityInsertOn else { return last.isEmpty ? nil : last }
+        hasIdentityInsertOn = false
+        return last + Data("SET IDENTITY_INSERT \(dialect.qualifiedName(of: table)) OFF;\n".utf8)
+    }
+
+    /// `items`, one for each column, without those of generated columns.
+    private func written<Item>(_ items: [Item]) -> [Item] {
+        guard !rules.generatedColumns.isEmpty else { return items }
+        return zip(items, isWritten).filter(\.1).map(\.0)
     }
 
     private mutating func flush() -> Data {
-        guard !pending.isEmpty else { return Data() }
+        guard !pending.isEmpty, !columnNames.isEmpty else { return Data() }
         let cols = columnNames.map(dialect.quoteIdentifier).joined(separator: ", ")
         let tuples = pending
-            .map { row in "(" + row.map(dialect.literal).joined(separator: ", ") + ")" }
+            .map { row in "(" + written(row).map(dialect.literal).joined(separator: ", ") + ")" }
             .joined(separator: ",\n  ")
         pending.removeAll(keepingCapacity: true)
+        pendingBytes = 0
         let target = dialect.qualifiedName(of: table)
-        return Data("INSERT INTO \(target) (\(cols)) VALUES\n  \(tuples);\n".utf8)
+        var head = "INSERT INTO \(target) (\(cols))"
+        switch rules.identity {
+        case .overridingSystemValue where takesIdentity: head += " OVERRIDING SYSTEM VALUE"
+        case .identityInsert where takesIdentity && !hasIdentityInsertOn:
+            hasIdentityInsertOn = true
+            head = "SET IDENTITY_INSERT \(target) ON;\n" + head
+        default: break
+        }
+        return Data("\(head) VALUES\n  \(tuples);\n".utf8)
     }
 }
 
