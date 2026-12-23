@@ -302,15 +302,14 @@ struct DynamoDBLoadMoreLiveTests {
         tab.pasteRows("fresh\tfirst\nitem-3\trepeated\nlater\tlast")
         #expect(tab.pendingCount == 5)
 
-        #expect(tab.beginApply())
-        await tab.finishApply(session: session)
+        await tab.save(on: session)
 
         let stored = Dictionary(uniqueKeysWithValues: tab.buffer.rows.map { ($0[0], $0[1]) })
         #expect(stored == [
             .text("item-0"): .text("old"), .text("item-1"): .text("new"), .text("item-3"): .text("old"),
             .text("item-4"): .text("old"), .text("fresh"): .text("first"),
         ])
-        #expect(tab.insertedRows == [[.text("item-3"), .text("repeated")], [.text("later"), .text("last")]])
+        #expect(tab.insertedRows == [[.value(.text("item-3")), .value(.text("repeated"))], [.value(.text("later")), .value(.text("last"))]])
         #expect(tab.pendingCount == 2)
         let message = try #require(tab.applyError)
         #expect(message.contains("Duplicate primary key"))
@@ -318,9 +317,7 @@ struct DynamoDBLoadMoreLiveTests {
 
         // Without the refused row the rest is saved, and nothing twice.
         tab.stageDeleteRows([tab.buffer.rowCount])
-        #expect(tab.beginApply())
-        await tab.finishApply(session: session)
-        await tab.buffer.waitUntilFinished()
+        await tab.save(on: session)
         #expect(tab.applyError == nil)
         #expect(tab.pendingCount == 0)
         #expect(tab.buffer.rowCount == 6)

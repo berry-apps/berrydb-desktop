@@ -78,6 +78,16 @@ public enum QueryService {
         ProtectionPolicy(isProduction: session.isProduction, softDeletionConfirms: confirmsDataDeletion)
     }
 
+    /// What `authorize` asks for these statements, so that a screen showing
+    /// them can put the question on itself.
+    public static func level(of statements: [String], on session: Session) -> DangerLevel {
+        let target = WriteTarget(session: session)
+        return ProtectionGate.level(
+            for: statements.map { DangerGuard.classify($0, driver: target.driver) },
+            policy: policy(for: session), target: target
+        )
+    }
+
     /// One approval for a run of statements, asked through `presenter`,
     /// the installed prompter unless a caller passes its own. Nil when
     /// refused.
@@ -198,13 +208,17 @@ public enum QueryService {
         whereClause: String? = nil,
         orderBy: (column: String, ascending: Bool)? = nil,
         limit: Int = defaultAutoLimit,
+        recordHistory: Bool = true,
         check: (@Sendable () async throws -> Void)? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let session = session.requiring(database: table.catalog)
         let sql = session.dialect.select(
             from: table, whereClause: whereClause, orderBy: orderBy, limit: limit
         )
-        return instrumented(sql: sql, approvalSQL: sql, session: session, isBackground: check != nil, check: check) {
+        return instrumented(
+            sql: sql, approvalSQL: sql, session: session, recordHistory: recordHistory, isBackground: check != nil,
+            check: check
+        ) {
             boundedRead(sql, on: session, limit: limit)
         }
     }

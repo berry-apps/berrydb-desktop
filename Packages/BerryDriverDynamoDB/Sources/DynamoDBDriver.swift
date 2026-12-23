@@ -116,3 +116,13 @@ public struct PartiQLDialect: SQLDialect {
     // the latter two) already match capabilities.explain/.processList == false
  // unreachable from the UI, no override needed.
 }
+
+extension PartiQLDialect: InsertStatementWriting {
+    /// `INSERT INTO "T" VALUE {'a': 1}`, the only form DynamoDB takes
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.insert.html).
+    /// The attribute names are strings there, not identifiers.
+    public func insertStatement(into table: TableRef, values: [(column: String, value: BerryValue)]) -> String {
+        let item = values.map { "\(stringLiteral($0.column)): \(literal($0.value))" }.joined(separator: ", ")
+        return "INSERT INTO \(qualifiedName(of: table)) VALUE {\(item)}"
+    }
+}

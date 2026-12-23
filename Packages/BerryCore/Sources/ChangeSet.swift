@@ -7,7 +7,9 @@ import Foundation
 /// PK/unique key stay read-only (`canEdit == false`), matching the safety
 /// rule in the flow. Nothing touches the DBMS until `apply`, which runs the
 /// statements through the single QueryService path, inside one transaction
-/// where the engine has them and one by one where it has none.
+/// where the engine has them and one by one where it has none. The grid shows
+/// `statements(dialect:)` for review first and applies the same change set,
+/// so what was read is what runs.
 public struct ChangeSet: Sendable {
     public typealias RowKey = [String: BerryValue]
 
@@ -101,6 +103,9 @@ public struct ChangeSet: Sendable {
                     + " WHERE " + whereClause(pk: pk, dialect: dialect)
             case .insert(let values):
                 let columns = values.keys.sorted()
+                if let writer = dialect as? any InsertStatementWriting {
+                    return writer.insertStatement(into: table, values: columns.map { ($0, values[$0]!) })
+                }
                 let names = columns.map(dialect.quoteIdentifier).joined(separator: ", ")
                 let rendered = columns.map { dialect.literal(values[$0]!) }.joined(separator: ", ")
                 return "INSERT INTO \(dialect.qualifiedName(of: table)) (\(names)) VALUES (\(rendered))"
@@ -111,7 +116,9 @@ public struct ChangeSet: Sendable {
         }
     }
 
-    private func whereClause(pk: RowKey, dialect: any SQLDialect) -> String {
+    /// The condition that finds the row with the key `pk`, as the statements
+    /// above write it.
+    func whereClause(pk: RowKey, dialect: any SQLDialect) -> String {
         pk.keys.sorted().map { column in
             let value = pk[column]!
             if case .null = value {
@@ -129,9 +136,9 @@ public struct ChangeSet: Sendable {
     /// back and rethrows. On an engine without transactions a failure after
     /// the first statement is a `PartialApplyError`, which says which edits
     /// stay, and `onSaved` counts them on the way (`TransactionScope.run`).
-    /// Returns the number of executed statements. The grid shows no SQL
-    /// before Apply, so the statements are approved here as one request
-    /// unless the caller passes an `authorization`; throws
+    /// Returns the number of executed statements. `authorization` is the
+    /// approval of these statements by whoever showed them, the review sheet
+    /// for a grid. Without one they are approved here as one request; throws
     /// `DriverError.cancelled` when refused.
     @discardableResult
     public func apply(

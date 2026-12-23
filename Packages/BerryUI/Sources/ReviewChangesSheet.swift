@@ -1,0 +1,207 @@
+import AppKit
+import BerryCore
+import SwiftUI
+
+/// The SQL of staged grid edits or of a designer's changes, shown before any
+/// of it runs, with where it will run and what it takes to confirm it.
+struct ReviewChangesSheet: View {
+    @Bindable var model: ReviewChangesSheetModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            statementList
+            Divider()
+            footer
+        }
+        .connectionWaitBanner(model.session)
+        .frame(width: 720, height: 520)
+        .interactiveDismissDisabled(model.isCommitting)
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(L("Review Changes")).font(.headline)
+                if model.session.isProduction {
+                    ProductionBadge().accessibilityLabel(L("PRODUCTION"))
+                }
+                Spacer()
+                if let summary = model.summary {
+                    Text(verbatim: summary).font(.callout)
+                }
+            }
+            Text(verbatim: AlertWritePrompter.location(of: model.target))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ForEach(model.warnings, id: \.self) { warning in
+                Label(warning, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+    }
+
+    private var statementList: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(model.statements.indices, id: \.self) { index in
+                    ReviewedStatementRow(
+                        number: index + 1, total: model.statements.count, sql: model.statements[index].sql,
+                        note: model.notes[index]
+                    )
+                    Divider()
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(NSColor.textBackgroundColor))
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let question = model.question {
+                Label(question, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(model.session.isProduction ? .red : .orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let name = model.expectedName {
+                HStack {
+                    Text(L("Type “\(name)” to confirm."))
+                    TextField(name, text: $model.typedName)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 260)
+                        .disabled(model.isCommitting)
+                        .accessibilityLabel(L("Type “\(name)” to confirm."))
+                }
+            }
+            if let error = model.error {
+                Label(error, systemImage: "xmark.octagon.fill")
+                    .foregroundStyle(.red)
+                    .textSelection(.enabled)
+                    .lineLimit(4)
+                    .help(error)
+            }
+            HStack(spacing: 10) {
+                Button(L("Copy SQL")) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(model.script, forType: .string)
+                }
+                .accessibilityHint(L("Copies every statement shown here."))
+                Spacer()
+                if let progress = model.progress {
+                    Text(BufferStatusBar.pendingText(count: progress.total, progress: progress))
+                        .foregroundStyle(.secondary)
+                }
+                Button(L("Cancel")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(model.isCommitting)
+                    .accessibilityHint(L("Runs nothing and keeps the changes."))
+                Button { model.commit() } label: {
+                    if model.isCommitting {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text(L("Commit"))
+                    }
+                }
+                .keyboardShortcut(ShortcutStore.shared.keyboardShortcut(for: .saveSQL))
+                .buttonStyle(.borderedProminent)
+                .disabled(!model.canCommit)
+                .help(Text(verbatim: L("Commit") + "  " + ShortcutStore.shared.shortcut(for: .saveSQL).display))
+                .accessibilityLabel(L("Commit"))
+                .accessibilityHint(L("Runs the statements shown here."))
+            }
+        }
+        .padding(12)
+    }
+}
+
+/// One numbered statement.
+private struct ReviewedStatementRow: View {
+    let number: Int
+    let total: Int
+    let sql: String
+    let note: String?
+    @State private var showsAll = false
+
+    var body: some View {
+        let shown = ReviewedStatementText(sql, showsAll: showsAll)
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(verbatim: "\(number)")
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 28, alignment: .trailing)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(shown.highlighted)
+                    .font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(L("Statement \(number) of \(total)"))
+                    .accessibilityValue(shown.text)
+                if let note {
+                    Text(verbatim: note).font(.caption).foregroundStyle(.secondary)
+                }
+                if shown.isShortened {
+                    Button(L("Show the whole statement")) { showsAll = true }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+}
+
+/// A statement as the sheet draws it. A cell can hold megabytes, which would
+/// take seconds to lay out, so a long statement is cut and says so; Copy SQL
+/// and Commit use the whole of it.
+struct ReviewedStatementText {
+    static let longest = 10_000
+
+    let text: String
+    let isShortened: Bool
+
+    init(_ sql: String, showsAll: Bool) {
+        isShortened = !showsAll && sql.utf16.count > Self.longest
+        text = isShortened ? String(sql.prefix(Self.longest)) + "…" : sql
+    }
+
+    /// The colors of the SQL editor.
+    @MainActor
+    var highlighted: AttributedString {
+        var result = AttributedString(text)
+        guard text.utf16.count <= Self.longest + 1 else { return result }
+        let storage = NSTextStorage(string: text)
+        SQLSyntaxHighlighter.highlight(storage)
+        storage.enumerateAttribute(
+            .foregroundColor, in: NSRange(location: 0, length: storage.length)
+        ) { value, range, _ in
+            guard let color = value as? NSColor, let range = Range(range, in: result) else { return }
+            result[range].swiftUI.foregroundColor = Color(nsColor: color)
+        }
+        return result
+    }
+}
+
+/// Opens the review of a grid's staged edits when there is one.
+private struct GridReviewSheet: ViewModifier {
+    @Bindable var staging: GridEditStaging
+
+    func body(content: Content) -> some View {
+        content.sheet(item: $staging.review) { ReviewChangesSheet(model: $0) }
+    }
+}
+
+extension View {
+    func reviewSheet(for staging: GridEditStaging) -> some View {
+        modifier(GridReviewSheet(staging: staging))
+    }
+}

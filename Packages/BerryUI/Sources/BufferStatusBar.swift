@@ -16,17 +16,21 @@ struct BufferStatusBar: View {
     var canEdit: Bool = true
 
     var onDiscard: (() -> Void)? = nil
-    var onApply: (() -> Void)? = nil
+    /// Opens the SQL of the pending changes, from where they are saved.
+    var onReview: (() -> Void)? = nil
+    var reviewShortcut: KeyboardShortcut? = nil
     var rowInspectorOpen: Binding<Bool>? = nil
     /// Reads the rows after a result that stopped at its row limit.
     var onLoadMore: (() -> Void)? = nil
     /// False while staged changes hold it back.
     var canLoadMore: Bool = false
-    /// The connection has no transactions, so Apply saves each change on its
+    /// The connection has no transactions, so each change is saved on its
     /// own.
     var savesOneByOne: Bool = false
-    /// How far such an Apply got, while it runs.
+    /// How far such a save got, while it runs.
     var applyProgress: ApplyProgress? = nil
+    /// Which rows do not show what the server holds after a save.
+    var savedRowsNote: String? = nil
 
     var body: some View {
         HStack(spacing: 12) {
@@ -98,6 +102,13 @@ struct BufferStatusBar: View {
                 .foregroundStyle(.red)
             }
 
+            if let savedRowsNote {
+                Label(savedRowsNote, systemImage: "info.circle")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help(savedRowsNote)
+            }
+
             Spacer()
 
             if let rowInspectorOpen {
@@ -111,7 +122,7 @@ struct BufferStatusBar: View {
                 .accessibilityValue(rowInspectorOpen.wrappedValue ? L("Shown") : L("Hidden"))
             }
 
-            // 4. Compact Actions for Pending Changes (Discard / Apply as icons)
+            // 4. Compact Actions for Pending Changes (Discard / Review as icons)
             if pendingCount > 0 {
                 HStack(spacing: 8) {
                     Text(Self.pendingText(count: pendingCount, progress: applyProgress))
@@ -132,11 +143,12 @@ struct BufferStatusBar: View {
                         .buttonStyle(.compact)
                         .disabled(isApplying)
                         .help(L("Discard pending changes"))
+                        .accessibilityLabel(L("Discard pending changes"))
                     }
 
-                    // Apply Button (Icon)
-                    if let onApply {
-                        Button(action: onApply) {
+                    // Review Button (Icon)
+                    if let onReview {
+                        Button(action: onReview) {
                             if isApplying {
                                 ProgressView().controlSize(.small)
                             } else {
@@ -145,7 +157,10 @@ struct BufferStatusBar: View {
                         }
                         .buttonStyle(.compactRun)
                         .disabled(isApplying)
-                        .help(L("Apply pending changes"))
+                        .keyboardShortcut(reviewShortcut)
+                        .help(L("Review Changes…"))
+                        .accessibilityLabel(L("Review Changes…"))
+                        .accessibilityHint(L("Shows the SQL before anything is saved."))
                     }
                 }
             }
@@ -189,7 +204,7 @@ struct BufferStatusBar: View {
         return String(localized: "\(progress.saved) of \(progress.total) saved", bundle: bundle)
     }
 
-    /// Shown beside Apply on a connection without transactions. One change
+    /// Shown beside the changes on a connection without transactions. One change
     /// is saved or not as a whole, so it needs no note.
     static func oneByOneNote(
         pendingCount: Int, savesOneByOne: Bool, bundle: Bundle = berryModuleBundle

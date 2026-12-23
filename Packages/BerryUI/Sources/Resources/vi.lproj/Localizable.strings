@@ -281,7 +281,6 @@
 "ref column" = "cột tham chiếu";
 "ON DELETE" = "ON DELETE";
 "ON UPDATE" = "ON UPDATE";
-"Create Table" = "Tạo bảng";
 
 /* SQL export */
 "Export SQL…" = "Xuất SQL…";
@@ -657,7 +656,6 @@
 "Show Plan Tree" = "Xem cây thực thi";
 "Edit Table…" = "Sửa bảng…";
 "Edit Table" = "Sửa bảng";
-"Apply Changes" = "Áp dụng thay đổi";
 "Delete column \"%@\" and its data" = "Xoá cột \"%@\" cùng dữ liệu của nó";
 "Undo This Edit" = "Hoàn tác thay đổi này";
 "This database has no statements for changing a table." = "Database này không có câu lệnh nào để sửa bảng.";
@@ -1256,3 +1254,31 @@
 "Waiting until the transaction on this connection has begun or ended." = "Đang chờ transaction trên kết nối này mở hoặc kết thúc xong.";
 "Actions waiting: %lld" = "Số việc đang chờ: %lld";
 "Changes are still being applied in this transaction. Commit or roll back once that is done." = "Vẫn còn thay đổi đang được áp dụng trong transaction này. Hãy commit hoặc rollback khi việc đó xong.";
+
+/* Review of changes before they run */
+"Review Changes" = "Xem lại thay đổi";
+"Review Changes…" = "Xem lại thay đổi…";
+"Shows the SQL before anything is saved." = "Hiện câu SQL trước khi lưu.";
+"Copy SQL" = "Sao chép SQL";
+"Copies every statement shown here." = "Sao chép mọi câu lệnh đang hiện ở đây.";
+"Runs nothing and keeps the changes." = "Không chạy gì và giữ lại các thay đổi.";
+"Runs the statements shown here." = "Chạy các câu lệnh đang hiện ở đây.";
+"Statement %lld of %lld" = "Câu lệnh %1$lld trên %2$lld";
+"Show the whole statement" = "Hiện toàn bộ câu lệnh";
+"Not approved. Check what is asked and commit again." = "Chưa được chấp thuận. Hãy xem lại phần xác nhận rồi commit lại.";
+"A transaction is open. The statements run inside it and become permanent only when that transaction is committed." = "Đang có transaction mở. Các câu lệnh chạy bên trong nó và chỉ được lưu hẳn khi transaction đó được commit.";
+"This row has no key value to find it by. If it was just added, reload the rows to edit it." = "Dòng này không có giá trị khoá để tìm lại. Nếu dòng vừa được thêm, hãy tải lại dữ liệu rồi sửa.";
+"Rows changed: %lld" = "Số dòng sửa: %lld";
+"Rows added: %lld" = "Số dòng thêm: %lld";
+"Rows deleted: %lld" = "Số dòng xoá: %lld";
+"Saved rows shown as they were sent, not re-read from the server: %lld." = "Số dòng đã lưu hiển thị theo giá trị đã gửi, chưa đọc lại từ máy chủ: %lld.";
+"Saved rows not found when they were read again: %lld. Reload to see the table's rows." = "Số dòng đã lưu nhưng không tìm thấy khi đọc lại: %lld. Hãy tải lại để xem các dòng của bảng.";
+"Discard pending changes" = "Bỏ các thay đổi đang chờ";
+"not set" = "chưa đặt";
+"Leave Out" = "Bỏ qua thuộc tính này";
+"Use DEFAULT" = "Dùng DEFAULT";
+"NULL: %@" = "NULL: %@";
+"DEFAULT: %@" = "DEFAULT: %@";
+"Not set: %@" = "Chưa đặt: %@";
+"Notices" = "Lưu ý";
+"No notices for these edits." = "Không có lưu ý nào cho các chỉnh sửa này.";

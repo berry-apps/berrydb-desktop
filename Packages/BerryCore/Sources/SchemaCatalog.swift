@@ -26,6 +26,9 @@ public actor SchemaCatalog {
         self.snapshotSink = snapshotSink
     }
 
+    /// The engine the metadata is read from.
+    public nonisolated var driver: DriverID? { session.config.driver }
+
     public func objects(forceRefresh: Bool = false) async throws -> [SchemaObject] {
         if !forceRefresh, let cachedObjects {
             return cachedObjects
