@@ -14,7 +14,7 @@ extension PostgresCatalog {
     /// with the table's parent and is left out, as is a check.
     func parts(of table: Relation, isInherited: (Constraint) -> Bool = { _ in false }) -> TableDDLParts {
         let own = constraints.filter { $0.relation == table.oid }
-        let kept = own.filter { $0.type == "p" || $0.type == "u" || $0.type == "x" || !isInherited($0) }
+        let kept = own.filter { ["p", "u", "x"].contains($0.type) ? true : !isInherited($0) }
         let owned = sequences.filter { $0.owner == table.oid && !$0.isIdentity }
         return TableDDLParts(
             sequences: owned.map(Self.createSequence),
@@ -437,16 +437,28 @@ struct PostgresDumpBuilder {
     /// read under the same. A function whose body names something that comes
     /// later is taken with `check_function_bodies` off
     /// (https://www.postgresql.org/docs/current/runtime-config-client.html#GUC-CHECK-FUNCTION-BODIES).
+    /// What the session that restores had before is kept in settings of our
+    /// own, whose names take a prefix
+    /// (https://www.postgresql.org/docs/current/runtime-config-custom.html),
+    /// since RESET goes back to the default of the user or the database.
     private mutating func writeSettings() {
+        let changed = ["search_path", "check_function_bodies", "datestyle", "intervalstyle"]
         let dialect = PostgresDialect()
         let path = catalog.searchPath.isEmpty ? "\"\"" : catalog.searchPath.map(dialect.quoteIdentifier).joined(separator: ", ")
         dump.opening = [
+            Self.setAll(changed.map { ("berrydb.\($0)", $0) }),
             "SELECT pg_catalog.set_config('search_path', \(dialect.stringLiteral(path)), false)",
             "SET check_function_bodies = off",
             "SET datestyle = \(dialect.stringLiteral(catalog.dateStyle))",
             "SET intervalstyle = \(dialect.stringLiteral(catalog.intervalStyle))",
         ]
-        dump.closing = ["RESET intervalstyle", "RESET datestyle", "RESET check_function_bodies", "RESET search_path"]
+        dump.closing = [Self.setAll(changed.map { ($0, "berrydb.\($0)") })]
+    }
+
+    private static func setAll(_ settings: [(name: String, source: String)]) -> String {
+        "SELECT " + settings.map {
+            "pg_catalog.set_config('\($0.name)', pg_catalog.current_setting('\($0.source)'), false)"
+        }.joined(separator: ",\n       ")
     }
 
     private mutating func writeSchemasAndExtensions(_ selected: Set<String>, wholeDatabase: Bool) {
@@ -478,8 +490,11 @@ struct PostgresDumpBuilder {
     }
 
     private mutating func writeObjects(_ selected: Set<String>, triggers: [PostgresCatalog.Trigger]) {
+        // The other types are made with the table, the type or the range
+        // they belong to.
         let types = catalog.types.filter { type in
-            selected.contains("t\(type.oid)") && type.arrayOf == nil && !type.isOfTable && type.kind != "m"
+            guard type.arrayOf == nil, !type.isOfTable, type.kind != "m" else { return false }
+            return selected.contains("t\(type.oid)")
         }
         let sequences = catalog.sequences.filter { selected.contains("r\($0.oid)") }
         let routines = catalog.routines.filter { selected.contains("f\($0.oid)") }

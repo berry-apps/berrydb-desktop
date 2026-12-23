@@ -96,6 +96,14 @@ struct TableExportTests {
         #expect(fixture.connection.statements.suffix(2) == [query + " LIMIT 1000", query])
     }
 
+    /// The definition of MySQL names no database, that of PostgreSQL names
+    /// the schema, and the rows follow it.
+    @Test(arguments: [(DriverID.mysql, true, nil), (.mysql, false, "shop"), (.postgres, true, "shop")] as [(DriverID, Bool, String?)])
+    func rowsGoIntoTheTableTheFileMakes(driver: DriverID, hasDDL: Bool, database: String?) {
+        let definition = SQLExportSheet.Definition(ddl: hasDDL ? "CREATE TABLE people (id int);" : nil)
+        #expect(definition.target(for: TableRef(database: "shop", name: "people"), driver: driver).database == database)
+    }
+
     @Test func exportIsNotRecordedInHistory() async throws {
         let fixture = RowExportFixture(recordHistory: true, replies: [Self.people])
         defer { fixture.removeFile() }

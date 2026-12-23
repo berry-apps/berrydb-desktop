@@ -71,9 +71,11 @@ struct BackupServiceOrderTests {
 
     @Test func aPartThatIsNotWantedIsLeftOut() async throws {
         let structure = try await written(dump, options: .init(includeData: false)).text
-        #expect(!structure.contains("INSERT") && !structure.contains("POSITION") && structure.contains("FOREIGN KEY"))
+        #expect(structure.contains("FOREIGN KEY"))
+        for part in ["INSERT", "POSITION"] { #expect(!structure.contains(part)) }
         let rows = try await written(dump, options: .init(includeStructure: false)).text
-        #expect(rows.contains("INSERT") && rows.contains("POSITION") && rows.contains("SET OPENING") && !rows.contains("CREATE"))
+        for part in ["INSERT", "POSITION", "SET OPENING"] { #expect(rows.contains(part)) }
+        #expect(!rows.contains("CREATE"))
     }
 
     /// Neither a name nor its line break becomes a statement.

@@ -192,9 +192,10 @@ extension MySQLIntrospector: SchemaDumping {
             """
         )
         return keys.compactMap { row in
-            guard let table = row.text(0), let other = row.text(1), let parent = row.text(2), tables.contains(table),
-                  other != schema || !tables.contains(parent) else { return nil }
-            return .init(kind: "table", name: other == schema ? parent : "\(other).\(parent)", reason: .needs(table))
+            guard let table = row.text(0), let other = row.text(1), let parent = row.text(2) else { return nil }
+            guard tables.contains(table) else { return nil }
+            guard other == schema else { return .init(kind: "table", name: "\(other).\(parent)", reason: .needs(table)) }
+            return tables.contains(parent) ? nil : .init(kind: "table", name: parent, reason: .needs(table))
         }
     }
 

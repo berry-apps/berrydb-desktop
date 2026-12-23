@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDriverKit
 import SwiftUI
 
@@ -9,6 +10,26 @@ struct SQLExportSheet: View {
         /// Nil when the engine has no CREATE TABLE or it cannot be read.
         var ddl: String?
         var rules = TableInsertRules()
+
+        static func read(of object: SchemaObject, on session: Session?) async -> Definition {
+            guard let session else { return .init() }
+            let catalog = SchemaCatalog(session: session)
+            var definition = Definition()
+            // Without an emitter there is no CREATE TABLE to include.
+            if session.config.driver.schemaChangeEmitter != nil, let ddl = try? await catalog.ddl(of: object) {
+                definition.ddl = ddl.hasSuffix(";") ? ddl : ddl + ";"
+            }
+            if let rules = try? await catalog.insertRules(for: object.ref) { definition.rules = rules }
+            return definition
+        }
+
+        /// The table the INSERTs name. SHOW CREATE TABLE names no database,
+        /// so a file with it makes the table where it is run, and rows that
+        /// name the database would go into the original instead.
+        func target(for table: TableRef, driver: DriverID) -> TableRef {
+            guard driver == .mysql, ddl != nil else { return table }
+            return TableRef(name: table.name)
+        }
     }
 
     let source: ExportSource

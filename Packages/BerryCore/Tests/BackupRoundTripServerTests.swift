@@ -1,7 +1,9 @@
 import BerryDriverKit
+import BerryDriverLibSQL
 import BerryDriverMySQL
 import BerryDriverPostgres
 import BerryDriverSQLServer
+import BerryDriverSQLite
 import BerryDriverTestKit
 import Foundation
 import Testing
@@ -18,7 +20,14 @@ struct BackupRoundTripServerTests {
     /// that references one written after it.
     @Test(arguments: TestServer.postgresFamily)
     func postgresTablesComeBackWhole(server: TestServer) async throws {
-        try await BackupRoundTrip.run(.postgres, server, setup: PostgresBackupFixture.tables) { trip in
+        try await BackupRoundTrip.run(
+            .postgres, server, setup: PostgresBackupFixture.tables,
+            copy: { source, target in
+                _ = try await BackupRoundTrip.rows("SET datestyle = 'ISO, DMY'", on: target)
+                _ = try await BackupRoundTrip.rows("SET search_path = pg_temp, public", on: target)
+                return try await BackupRoundTrip.backUpAndRestore(nil, from: source, into: target)
+            }
+        ) { trip in
             try await trip.expectSameCatalog(PostgresBackupFixture.catalog)
             try await trip.expectSameRows([
                 "SELECT id, email, note, score, joined::text FROM customers ORDER BY id",
@@ -32,7 +41,8 @@ struct BackupRoundTripServerTests {
             try await trip.target("INSERT INTO a_orders (customer_id, code, qty) VALUES (1, 'n', 1)")
             #expect(try await trip.target("SELECT max(id) FROM a_orders") == [[.int(5)]])
             // The session the restore ran on keeps no setting of the file.
-            #expect(try await trip.target("SHOW search_path") == trip.source("SHOW search_path"))
+            #expect(try await trip.target("SHOW search_path") == [[.text("pg_temp, public")]])
+            #expect(try await trip.target("SHOW datestyle") == [[.text("ISO, DMY")]])
             #expect(try await trip.target("SHOW check_function_bodies") == [[.text("on")]])
         }
     }
@@ -150,6 +160,11 @@ struct SQLServerBackupRoundTripTests {
             ])
             // Every object that is left out is named.
             #expect(trip.text.contains("ticket_xml"))
+            // The definition the app shows is not cut at the 4,096 bytes the
+            // server sends of one value.
+            let long = SchemaObject(kind: .procedure, name: "long_text", database: "sales")
+            let shown = try await SchemaCatalog(session: trip.sourceSession).ddl(of: long)
+            #expect(shown.contains(SQLServerBackupFixture.longProcedure))
         }
     }
 
@@ -184,13 +199,67 @@ struct SQLServerBackupRoundTripTests {
     }
 }
 
+/// libSQL has one database per server here, so its backup goes into a SQLite
+/// file, which takes the same statements.
+@Suite("Backup from libSQL", .enabled(if: LibSQLTestServer.libsql != nil))
+struct LibSQLBackupServerTests {
+    @Test func tableComesBackWhole() async throws {
+        DriverRegistry.register(LibSQLDriver.self)
+        DriverRegistry.register(SQLiteDriver.self)
+        let server = try #require(LibSQLTestServer.libsql)
+        let path = NSTemporaryDirectory() + "berry-libsql-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let manager = ConnectionManager()
+        let source = try await manager.open(.libsql(
+            host: "http://\(server.host):\(server.port)", port: server.port, authToken: server.authToken, tlsMode: .disable
+        ))
+        let target = try await manager.open(.sqlite(path: path))
+        let table = "backup_\(UUID().uuidString.prefix(8).lowercased())"
+        for sql in [
+            """
+            CREATE TABLE \(table) (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, raw BLOB, ratio REAL,
+                                   doubled INTEGER GENERATED ALWAYS AS (id * 2) STORED)
+            """,
+            "CREATE UNIQUE INDEX \(table)_name ON \(table) (name)",
+            "INSERT INTO \(table) (name, raw, ratio) VALUES ('An', X'00FF', 0.1), ('Binh', NULL, NULL), ('Chi', NULL, 2)",
+            "DELETE FROM \(table) WHERE id = 3",
+        ] { _ = try await BackupRoundTrip.rows(sql, on: source) }
+        let same = [
+            "SELECT sql FROM sqlite_master WHERE tbl_name = '\(table)' AND sql IS NOT NULL ORDER BY name",
+            "SELECT * FROM \(table) ORDER BY id", "SELECT seq FROM sqlite_sequence WHERE name = '\(table)'",
+        ]
+        var rows: [(source: [[BerryValue]], target: [[BerryValue]])] = []
+        var text = "", failure: (any Error)?
+        do {
+            text = try await BackupRoundTrip.backUpAndRestore([SchemaObject(kind: .table, name: table)], from: source, into: target)
+            for sql in same {
+                rows.append((try await BackupRoundTrip.rows(sql, on: source), try await BackupRoundTrip.rows(sql, on: target)))
+            }
+        } catch {
+            failure = error
+        }
+        _ = try? await BackupRoundTrip.rows("DROP TABLE \(table)", on: source)
+        await manager.close(source.id)
+        await manager.close(target.id)
+
+        if let failure { throw failure }
+        #expect(text.components(separatedBy: "CREATE UNIQUE INDEX").count == 2)
+        #expect(!text.contains("Not in this backup"))
+        for (index, sql) in same.enumerated() {
+            #expect(!rows[index].source.isEmpty, "\(sql)")
+            #expect(rows[index].source == rows[index].target, "\(sql)")
+        }
+    }
+}
+
 // MARK: - The round trip
 
 /// Two databases of one server: the one backed up and the one restored into.
 struct BackupRoundTrip: Sendable {
     static let servers = TestServer.postgresFamily + TestServer.mysqlFamily
 
-    private let sourceSession: Session
+    let sourceSession: Session
     private let targetSession: Session
     private let databases: (source: String, target: String)
     /// The backup file, or the definitions.
@@ -210,7 +279,9 @@ struct BackupRoundTrip: Sendable {
             let was = try await source(sql.replacingOccurrences(of: "%DB%", with: databases.source)).map(described)
             let now = try await target(sql.replacingOccurrences(of: "%DB%", with: databases.target)).map(described)
             let lost = Set(was).subtracting(now).sorted(), added = Set(now).subtracting(was).sorted()
-            #expect(lost.isEmpty && added.isEmpty && was.count == now.count, "\(part): lost \(lost), instead \(added)")
+            #expect(lost.isEmpty, "\(part): lost \(lost), instead \(added)")
+            #expect(added.isEmpty, "\(part): added \(added)")
+            #expect(was.count == now.count, "\(part)")
         }
     }
 
@@ -305,7 +376,7 @@ struct BackupRoundTrip: Sendable {
         if let failure { throw failure }
     }
 
-    private static func rows(_ sql: String, on session: Session) async throws -> [[BerryValue]] {
+    static func rows(_ sql: String, on session: Session) async throws -> [[BerryValue]] {
         var rows: [[BerryValue]] = []
         for try await event in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {
             if case .rows(let batch) = event { rows += batch }
@@ -556,6 +627,9 @@ private enum SQLServerBackupFixture {
     /// A filtered index and an index on a computed column need these
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-index-transact-sql#required-set-options-for-filtered-indexes),
     /// and DB-Library leaves them off.
+    static let longProcedure = "CREATE PROCEDURE sales.long_text AS SELECT 1 AS n -- "
+        + (1...1500).map { "số \($0)" }.joined(separator: " ")
+
     static let options =
         "SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON"
 
@@ -642,6 +716,7 @@ private enum SQLServerBackupFixture {
         "CREATE UNIQUE CLUSTERED INDEX z_known_id ON sales.z_known (id)",
         "CREATE VIEW sales.a_totals AS SELECT COUNT(*) AS n FROM sales.z_known",
         "CREATE PROCEDURE sales.count_ids @ids sales.id_list READONLY AS SELECT COUNT(*) AS n FROM @ids",
+        longProcedure,
         "CREATE TRIGGER sales.quiet ON sales.tickets AFTER INSERT AS SET NOCOUNT ON",
         "DISABLE TRIGGER sales.quiet ON sales.tickets",
         "CREATE SYNONYM sales.all_tickets FOR sales.tickets",

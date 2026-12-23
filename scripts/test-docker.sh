@@ -103,6 +103,7 @@ Elasticsearch family smoke|ElasticsearchFamilySmokeTests GET /|BERRYDB_TEST_ELAS
 # here, and the run fails until that is done.
 REQUIRED_SUITES="AI explain on MySQL
 AI explain on Postgres
+Backup from libSQL
 Backup round trip
 Client tools sign in with a password read from a file
 DynamoDB driver conformance

@@ -79,8 +79,8 @@ public enum BackupService {
         // A file with rows only leaves the structure out by choice.
         var seen = Set<SchemaDump.LeftOut>()
         let leftOut = dump.leftOut.filter {
-            (options.includeStructure || $0.reason == .hiddenRows) && (options.includeData || $0.reason != .hiddenRows)
-                && seen.insert($0).inserted
+            let isPart = $0.reason == .hiddenRows ? options.includeData : options.includeStructure
+            return isPart ? seen.insert($0).inserted : false
         }
         for item in leftOut {
             try write(handle, "-- Not in this backup: \(commentText(item.kind)) \(commentText(item.name)) (\(reason(item)))\n")

@@ -125,7 +125,7 @@ extension SQLServerCatalog {
 
     /// WITH NOCHECK keeps rows the source has though the constraint refuses
     /// them
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql#with--check--nocheck-).
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql#with-check--with-nocheck).
     private static func add(_ definition: String, named name: String, to table: Object, trusted: Bool, disabled: Bool) -> [String] {
         let alter = "ALTER TABLE \(Self.name(of: table))"
         return ["\(alter) WITH \(trusted ? "CHECK" : "NOCHECK") ADD \(definition)"]
@@ -320,8 +320,7 @@ struct SQLServerDumpBuilder {
         var pending = selected.sorted()
         while let object = pending.popLast() {
             for needed in (needs[object] ?? []).sorted() where !selected.contains(needed) {
-                if needed.hasPrefix("o"), let id = Int64(needed.dropFirst()), let other = objects[id],
-                   other.isTable || other.isView || other.type == "P" {
+                if let other = catalogObject(needed), Self.comesOnlyWhenChosen(other) {
                     dump.leftOut.append(.init(
                         kind: Self.kind(other), name: "\(other.schema).\(other.name)", reason: .needs(label(of: object))
                     ))
@@ -332,6 +331,19 @@ struct SQLServerDumpBuilder {
             }
         }
         return selected
+    }
+
+    /// Nil for a type, which is no object.
+    private func catalogObject(_ id: String) -> SQLServerCatalog.Object? {
+        guard id.hasPrefix("o"), let number = Int64(id.dropFirst()) else { return nil }
+        return objects[number]
+    }
+
+    /// Everything else, such as a function or a sequence, comes along with
+    /// what needs it.
+    private static func comesOnlyWhenChosen(_ object: SQLServerCatalog.Object) -> Bool {
+        if object.isTable { return true }
+        return object.isView ? true : object.type == "P"
     }
 
     private static func kind(_ object: SQLServerCatalog.Object) -> String {
