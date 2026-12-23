@@ -10,6 +10,7 @@ import Testing
 /// the same names in the test schema.
 @Suite("MySQL bulk introspection", .serialized, .enabled(if: TestServer.mysql != nil))
 struct MySQLBulkIntrospectionTests {
+    private static let cleanup = PendingCleanup()
     private let dialect = MySQLDialect()
 
     /// The schema the connection opens in, which is also where the tests create
@@ -36,6 +37,7 @@ struct MySQLBulkIntrospectionTests {
     /// Opens a connection and drops what an earlier, interrupted run may have
     /// left behind, so every test starts from the same catalog.
     private func openConnection(dropping statements: [String]) async throws -> MySQLDriverConnection {
+        try await Self.cleanup.finish()
         let connection = try await openConnection()
         do {
             for sql in statements { try await exec(sql, on: connection) }
@@ -46,15 +48,15 @@ struct MySQLBulkIntrospectionTests {
         return connection
     }
 
-    /// Drops the test objects and closes the connection from a task, as the
-    /// other bulk suites do. The statements are `IF EXISTS` and run again at
-    /// the start of the next test, so a task still pending when the process
-    /// exits only leaves objects the next run removes first.
+    /// Drops the test objects and closes the connection from a task, which the
+    /// next test waits for. The statements are `IF EXISTS` and run again at the
+    /// start of the next test, so a task still pending when the process exits
+    /// only leaves objects the next run removes first.
     private func closeAfterDropping(_ statements: [String], on connection: MySQLDriverConnection) {
-        Task {
+        Self.cleanup.track(Task {
             for sql in statements { try? await exec(sql, on: connection) }
             await connection.close()
-        }
+        })
     }
 
     private func ref(_ name: String, in database: String? = nil) -> TableRef {

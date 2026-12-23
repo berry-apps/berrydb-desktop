@@ -72,13 +72,13 @@ struct TunnelToTheBastionTests {
     /// SwiftNIO 2), so tasks that other tests keep queueing there can run
     /// the keepalive's checks while OpenSSH's replies wait unread. With 20 ms
     /// tasks queued one after another on every shared loop for 2.5 s, the
-    /// engine closed this connection after two unanswered keepalives in 3 of
-    /// 3 runs; one 2.5 s task on every loop left it up in 3 of 3.
+    /// engine closed this connection in 3 of 3 runs while `maxMissed` was 2;
+    /// one 2.5 s task on every loop left it up in 3 of 3.
     @Test func greetingArrivesThroughThePortAndTheSocketAfterKeepalives() async throws {
         let server = TestServer.ssh!
         let config = SSHConfig(host: server.host, port: server.port, username: server.username, password: server.password)
         var hop = try await SSHTunnel.hop(for: config, knownHosts: makeIsolatedKnownHosts())
-        hop.keepAlive = SSHKeepAlive(interval: .milliseconds(200), maxMissed: 2)
+        hop.keepAlive = SSHKeepAlive(interval: .milliseconds(200), maxMissed: 15)
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let tunnel: SSHTunnel
         do {
@@ -96,9 +96,11 @@ struct TunnelToTheBastionTests {
             }
         }
 
-        // Five intervals with nothing else on the connection: OpenSSH must
-        // answer the probes, or the engine closes after two misses.
-        try await Task.sleep(for: .seconds(1))
+        // Nothing else uses the connection for 5 s. A server that answers none
+        // of the probes has lost it by then, 16 intervals (3.2 s) after the
+        // connect. The count is high because a busy machine can hold replies
+        // back for longer than two or three intervals.
+        try await Task.sleep(for: .seconds(5))
         #expect(tunnel.transport.isConnected)
 
         let throughPort = try await readGreeting(port: tunnel.localPort)
