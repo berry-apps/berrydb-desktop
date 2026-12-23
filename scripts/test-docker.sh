@@ -106,6 +106,8 @@ AI explain on Postgres
 Backup from libSQL
 Backup round trip
 Client tools sign in with a password read from a file
+Diagram loading on Postgres
+Diagram loading on SQL Server
 DynamoDB driver conformance
 DynamoDB partition query conformance
 Drop object on libSQL
