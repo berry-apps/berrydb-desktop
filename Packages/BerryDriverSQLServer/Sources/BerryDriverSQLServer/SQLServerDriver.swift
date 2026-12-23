@@ -178,6 +178,49 @@ public struct SQLServerDialect: SQLDialect {
         }
     }
 
+    /// Only for types the server compares by the very value the driver read.
+    /// Left out: `text`, `ntext` and `xml`, which `=` does not take, `float`
+    /// and `real`, `money`, whose text DB-Library rounds, and the types the
+    /// driver hands on undecoded, such as `datetime2` and
+    /// `uniqueidentifier`. Text is compared by code point whatever the
+    /// column's collation is, as in `literal(_:catalogType:)`, so that a
+    /// change of letter case counts as one. Trailing spaces never do
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/string-comparison-assignment).
+    /// The literal is Unicode for ASCII text too: compared with a plain one,
+    /// a `varchar` column is converted to code page 1252, that of the binary
+    /// collation, and on SQL Server 2022 U+01A1, an "o" with a horn, in a
+    /// column of another code page then equalled a plain "o".
+    public func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String? {
+        let name = quoteIdentifier(column)
+        if value.isNull { return "\(name) IS NULL" }
+        guard let type = catalogType?.lowercased() else { return nil }
+        let isComparable = switch value {
+        case .int: ["tinyint", "smallint", "int", "bigint"].contains(type)
+        case .bool: type == "bit"
+        case .decimal: ["decimal", "numeric"].contains(type)
+        case .timestamp(let date, _): ["datetime", "smalldatetime"].contains(type) && ReadValueExactness.isExact(date)
+        case .text(let text): Self.isWhole(text, type: type) && ReadValueExactness.isExact(text)
+        default: false
+        }
+        guard isComparable else { return nil }
+        guard case .text(let text) = value else { return "\(name) = \(literal(value))" }
+        return "\(name) = N\(SQLQuoting.quoted(text, open: "'", close: "'")) COLLATE Latin1_General_100_BIN2"
+    }
+
+    /// Whether `text` is all the server holds in a column of one of the
+    /// compared text types. The server cuts a `(max)` value at `@@TEXTSIZE`
+    /// bytes, 4096 on a DB-Library session (measured on SQL Server 2022), and
+    /// the catalog's type name does not tell `(max)` from a length. A
+    /// `varchar` character takes no more bytes in its code page than in
+    /// UTF-8, and an `nvarchar` one takes two for each UTF-16 unit.
+    private static func isWhole(_ text: String, type: String) -> Bool {
+        switch type {
+        case "char", "varchar": text.utf8.count < 4096
+        case "nchar", "nvarchar", "sysname": text.utf16.count < 2048
+        default: false
+        }
+    }
+
     /// T-SQL has no `TRUE` and `FALSE` constants: `bit` takes 1 and 0
     /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/bit-transact-sql).
     /// SQL Server 2022 answered an unquoted `TRUE` with "Invalid column name".

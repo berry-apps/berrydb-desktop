@@ -67,7 +67,7 @@ struct SQLServerChangeSetTests {
 
             let applied = try await changes.apply(on: session)
 
-            #expect(applied == 1)
+            #expect(applied.statements == 1)
             #expect(try await rows("SELECT id, v FROM \(table)", on: session) == [[.int(1), .text("one")]])
             #expect(try await rows("SELECT @@TRANCOUNT", on: session) == [[.int(0)]])
         }
@@ -153,6 +153,8 @@ struct SQLServerChangeSetTests {
 
             var delete = ChangeSet(table: ref, pkColumns: ["v"])
             delete.stageDelete(pk: ["v": .text(Self.sample)])
+            // Both rows hold the text, and a key is to find one row.
+            _ = try await rows("DELETE FROM \(table) WHERE id = 2", on: session)
             try await delete.apply(on: session)
             #expect(try await rows("SELECT id FROM \(table)", on: session) == [])
         }
@@ -227,6 +229,29 @@ struct SQLServerChangeSetTests {
             delete.stageDelete(pk: ["k": read])
             try await delete.apply(on: session)
             #expect(try await rows("SELECT k, n FROM \(table)", on: session) == [[.text(other), .int(1)]])
+        }
+    }
+
+    /// Another client wrote letters that code page 1252 lacks over the ASCII
+    /// text that was read. A comparison in that code page turns them into
+    /// "?" or the nearest letter and finds nothing changed.
+    @Test(arguments: [
+        ("Latin1_General_100_CI_AS_SC_UTF8", "Nguy?n Van ?n", SQLServerChangeSetTests.sample),
+        ("Latin1_General_100_CI_AS_SC_UTF8", "co", "cơ"),
+        ("Vietnamese_CI_AS", "co", "cơ"),
+    ])
+    func aChangeToLettersOfAnotherCodePageIsAConflict(collation: String, read: String, theirs: String) async throws {
+        try await withTable(columns: "id INT PRIMARY KEY, v VARCHAR(100) COLLATE \(collation) NULL") { session, table in
+            _ = try await rows("INSERT INTO \(table) VALUES (1, '\(read)')", on: session)
+            var update = ChangeSet(table: TableRef(name: table), pkColumns: ["id"], catalogTypes: ["v": "varchar"])
+            update.stageUpdate(pk: ["id": .int(1)], column: "v", value: .text("mine"), original: .text(read))
+            _ = try await rows("UPDATE \(table) SET v = N'\(theirs)'", on: session)
+            await #expect(throws: RowConflictError.self) { try await update.apply(on: session) }
+            #expect(try await rows("SELECT v FROM \(table)", on: session) == [[.text(theirs)]])
+
+            _ = try await rows("UPDATE \(table) SET v = '\(read)'", on: session)
+            try await update.apply(on: session)
+            #expect(try await rows("SELECT v FROM \(table)", on: session) == [[.text("mine")]])
         }
     }
 

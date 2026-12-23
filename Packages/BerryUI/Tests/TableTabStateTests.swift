@@ -49,7 +49,9 @@ struct TableTabStateTests {
             state.openReview(session: fixture.session)
 
             let review = try #require(state.staging.review)
-            #expect(review.statements.map(\.sql) == [#"UPDATE "t" SET "name" = 'changed' WHERE "id" = 1"#])
+            #expect(review.statements.map(\.sql) == [
+                #"UPDATE "t" SET "name" = 'changed' WHERE "id" = 1 AND "name" = 'one'"#
+            ])
             #expect(!state.isApplying)
             #expect(state.pendingCount == 1)
             #expect(try await fixture.behindTheGrid("SELECT name FROM t") == [[.text("one")]])

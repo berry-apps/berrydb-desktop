@@ -579,7 +579,8 @@ public actor LibSQLConnection: TransactionStateReporting {
             }
         }
 
-        let affected: Int64? = columnCount == 0 ? (result.affected_row_count ?? 0) : nil
+        // Nil when the server left the count out, which is not a count of 0.
+        let affected: Int64? = columnCount == 0 ? result.affected_row_count : nil
         continuation.yield(.complete(QueryStats(rowsAffected: affected, duration: duration)))
         return true
     }

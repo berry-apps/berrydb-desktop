@@ -611,7 +611,7 @@ struct OverlappingScopeTests {
             try await within { try await run("SELECT 1", on: session) }
             prompter.held.release()
             let authorization = try #require(await asking.value)
-            #expect(try await edits.apply(on: session, authorization: authorization) == 1)
+            #expect(try await edits.apply(on: session, authorization: authorization).statements == 1)
         }
     }
 

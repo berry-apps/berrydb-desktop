@@ -69,7 +69,7 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
     public struct Reply: Sendable {
         enum Outcome: Sendable {
             case rows(columns: [String], rows: [[BerryValue]])
-            case complete
+            case complete(rowsAffected: Int64?)
             case failure(any Error)
         }
 
@@ -84,7 +84,13 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         /// Completes without a result set, as a statement that returns no
         /// rows does.
         public static func completes(_ match: String) -> Reply {
-            Reply(match: match, outcome: .complete)
+            Reply(match: match, outcome: .complete(rowsAffected: RowCountStub.rowsAffected(by: match)))
+        }
+
+        /// Completes having changed `rows` rows; nil is a server that does
+        /// not say how many.
+        public static func affects(_ match: String, rows: Int64?) -> Reply {
+            Reply(match: match, outcome: .complete(rowsAffected: rows))
         }
 
         /// Fails with `error`. The default is the error a server gives for a
@@ -352,7 +358,9 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
                     if self.matching == .exact {
                         continuation.finish(throwing: Failure.unexpectedStatement(sql))
                     } else {
-                        continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
+                        continuation.yield(.complete(QueryStats(
+                            rowsAffected: RowCountStub.rowsAffected(by: sql), duration: .zero
+                        )))
                         continuation.finish()
                     }
                     return
@@ -365,8 +373,8 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
                     continuation.yield(.rows(rows))
                     continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
                     continuation.finish()
-                case .complete:
-                    continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
+                case .complete(let rowsAffected):
+                    continuation.yield(.complete(QueryStats(rowsAffected: rowsAffected, duration: .zero)))
                     continuation.finish()
                 }
             }

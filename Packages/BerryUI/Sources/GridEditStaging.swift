@@ -56,7 +56,7 @@ extension EditableGrid {
 
     func previewStatements(session: Session) -> [String] { staging.statements(dialect: session.dialect) }
 
-    /// Changed cells, deleted rows and the new rows that hold something to
+    /// Changed rows, deleted rows and the new rows that hold something to
     /// save. A blank new row sends no statement.
     var pendingCount: Int { staging.pendingCount }
 
@@ -238,7 +238,7 @@ final class GridEditStaging {
         }
         editError = nil
         guard newValue != original else { return }
-        changeSet?.stageUpdate(pk: pk, column: buffer.columns[column].name, value: newValue)
+        changeSet?.stageUpdate(pk: pk, column: buffer.columns[column].name, value: newValue, original: original)
         pendingDisplay[row, default: [:]][column] = newValue
     }
 
@@ -254,7 +254,9 @@ final class GridEditStaging {
             return
         }
         guard let pk = pkValues(forRow: row) else { return }
-        changeSet?.stageUpdate(pk: pk, column: buffer.columns[column].name, value: .null)
+        changeSet?.stageUpdate(
+            pk: pk, column: buffer.columns[column].name, value: .null, original: buffer.rows[row][column]
+        )
         pendingDisplay[row, default: [:]][column] = .null
     }
 
@@ -340,9 +342,11 @@ final class GridEditStaging {
         review = ReviewChangesSheetModel(
             statements: edits.statements(dialect: session.dialect).map { PlannedStatement(sql: $0) },
             notes: StagedEdits.notes(
-                on: edits, columns: buffer?.columns.map(\.name) ?? [], driver: session.config.driver
+                on: edits, columns: buffer?.columns.map(\.name) ?? [], driver: session.config.driver,
+                uncompared: edits.uncomparedColumns(dialect: session.dialect)
             ),
             summary: StagedEdits.summary(of: edits),
+            explanation: StagedEdits.checkExplanation(savesTogether: session.supportsTransactions),
             session: session.requiring(database: edits.table.catalog),
             progress: { [weak self] in self?.applyProgress }
         ) { [weak self] authorization in
@@ -368,8 +372,9 @@ final class GridEditStaging {
             applyProgress = nil
             isApplying = false
         }
+        let applied: ChangeSet.Applied
         do {
-            try await edits.apply(on: session, authorization: authorization, onSaved: { [weak self] count in
+            applied = try await edits.apply(on: session, authorization: authorization, onSaved: { [weak self] count in
                 await self?.recordSaved(count, of: total)
             })
         } catch DriverError.cancelled {
@@ -385,12 +390,38 @@ final class GridEditStaging {
         } catch {
             let message = gridWriteFailureMessage(error, on: session)
             applyError = message
-            return message
+            guard let conflict = error as? RowConflictError, takeOver(conflict) else { return message }
+            // The statements in the sheet compare with values that are gone.
+            review = nil
+            return nil
         }
         review = nil
         onSaved()
-        await show(savedFirst: total, of: edits, on: session, readAgain: readAgain)
+        await show(
+            savedFirst: total, of: edits, on: session, alreadyDeleted: applied.alreadyDeleted, readAgain: readAgain
+        )
         return nil
+    }
+
+    /// Shows the row of `conflict` as the server has it now, and keeps its
+    /// edits staged on top of that, so that the next review compares with
+    /// what is shown. False when there is no such row to show: the statements
+    /// then stay as they were.
+    private func takeOver(_ conflict: RowConflictError) -> Bool {
+        guard let key = conflict.key, let current = conflict.current, let buffer, let changeSet,
+              let row = StagedEdits.rowsByKey(of: changeSet, in: buffer)[key]
+        else { return false }
+        var values = buffer.rows[row]
+        for (index, column) in buffer.columns.enumerated() where key[column.name] == nil {
+            if let value = current.value(of: column.name) { values[index] = value }
+        }
+        buffer.merge(
+            changed: [row: values], removed: [], added: [], keyedBy: StagedEdits.keyPositions(pkColumns, in: buffer)
+        )
+        var uncompared: [String] = []
+        if case .indistinguishable(let columns) = conflict.reason { uncompared = columns }
+        self.changeSet?.rebase(pk: key, on: current, uncompared: uncompared)
+        return true
     }
 
     private func recordSaved(_ count: Int, of total: Int) {
@@ -402,7 +433,7 @@ final class GridEditStaging {
     /// read. Until then nothing of the grid changes, and whatever could not
     /// be read is shown as it was sent, with a note saying so.
     private func show(
-        savedFirst count: Int, of edits: ChangeSet, on session: Session,
+        savedFirst count: Int, of edits: ChangeSet, on session: Session, alreadyDeleted: Int = 0,
         readAgain: @MainActor () -> AsyncThrowingStream<ResultEvent, Error>?
     ) async {
         guard let buffer else { return }
@@ -416,9 +447,12 @@ final class GridEditStaging {
             changed: rows.changed, removed: rows.removed, added: rows.added, keyedBy: StagedEdits.keyPositions(pkColumns, in: buffer)
         )
         if count == edits.count { discard() } else { settle(savedFirst: count) }
-        savedRowsNote = StagedEdits.note(notRead: rows.notRead, notFound: rows.notFound)
+        savedRowsNote = StagedEdits.note(
+            notRead: rows.notRead, notFound: rows.notFound, alreadyDeleted: alreadyDeleted
+        )
         guard let everyRow else { return }
-        buffer.refresh(everyRow) { [weak self] in self?.savedRowsNote = nil }
+        let afterRefresh = StagedEdits.note(notRead: 0, notFound: 0, alreadyDeleted: alreadyDeleted)
+        buffer.refresh(everyRow) { [weak self] in self?.savedRowsNote = afterRefresh }
         await buffer.waitUntilFinished()
     }
 

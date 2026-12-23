@@ -83,6 +83,35 @@ public struct PostgresDialect: SQLDialect {
         stringLiteral(SQLTimestampText.utc(date, fractionDigits: 6) + (hasTimezone ? "+00:00" : ""))
     }
 
+    /// Only for types the server compares by the very value the driver read.
+    /// Left out: `json` and `xml`, which have no equality operator
+    /// (https://www.postgresql.org/docs/current/functions-json.html), `real`
+    /// and `double precision`, whose "comparing two floating-point values for
+    /// equality might not always work as expected"
+    /// (https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-FLOAT),
+    /// `bytea`, and every type the driver hands on undecoded, such as arrays,
+    /// enums and domains. `text` follows the column's collation, which
+    /// compares by byte unless it was created nondeterministic
+    /// (https://www.postgresql.org/docs/current/collation.html#COLLATION-NONDETERMINISTIC).
+    public func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String? {
+        let name = quoteIdentifier(column)
+        if value.isNull { return "\(name) IS NULL" }
+        let isComparable = switch (value, catalogType.map(ReadValueExactness.typeName)) {
+        case (.int, "smallint"), (.int, "integer"), (.int, "bigint"), (.decimal, "numeric"), (.bool, "boolean"),
+             (.uuid, "uuid"), (.date, "date"), (.text, "date"):
+            true
+        case (.text(let text), "text"), (.text(let text), "character varying"), (.text(let text), "character"),
+             (.json(let text), "jsonb"):
+            ReadValueExactness.isExact(text)
+        case (.timestamp(let date, false), "timestamp without time zone"),
+             (.timestamp(let date, true), "timestamp with time zone"):
+            ReadValueExactness.isExact(date)
+        default:
+            false
+        }
+        return isComparable ? "\(name) = \(literal(value))" : nil
+    }
+
     /// `pg_backend_pid()` leaves out only the connection that reads the
     /// list; the app's other sessions are listed and marked by the reader.
     /// `backend_start` is printed as text, so the session's start compares

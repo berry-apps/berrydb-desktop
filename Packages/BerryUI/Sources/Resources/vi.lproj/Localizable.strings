@@ -1282,3 +1282,16 @@
 "Not set: %@" = "Chưa đặt: %@";
 "Notices" = "Lưu ý";
 "No notices for these edits." = "Không có lưu ý nào cho các chỉnh sửa này.";
+"Overwritten even if changed since: %@" = "Ghi đè dù đã bị thay đổi: %@";
+"Nothing is saved if an edited cell was changed or its row deleted since it was read. To tell, BerryDB may read that row again before it commits." = "Không lưu gì nếu ô được chỉnh sửa đã bị thay đổi hoặc dòng của ô đó đã bị xoá từ lúc đọc. Để biết điều đó, BerryDB có thể đọc lại dòng ấy trước khi commit.";
+"Rows to delete that were already gone: %lld." = "Số dòng cần xoá nhưng đã không còn từ trước: %lld.";
+"new row" = "dòng mới";
+"Not saved: the row \"%@\" in \"%@\" was changed since it was read. %@. It now shows the current values. Review your changes again to save over them." = "Chưa lưu: dòng \"%1$@\" trong \"%2$@\" đã bị sửa từ lúc đọc. %3$@. Dòng này nay hiện giá trị hiện tại. Xem lại thay đổi lần nữa để lưu đè lên.";
+"Not saved: the row \"%@\" in \"%@\" could not be compared with what was read (%@). It now shows the current values. Review your changes again to save them without comparing." = "Chưa lưu: không so sánh được dòng \"%1$@\" trong \"%2$@\" với giá trị đã đọc (%3$@). Dòng này nay hiện giá trị hiện tại. Xem lại thay đổi lần nữa để lưu mà không so sánh.";
+"Not saved: the row \"%@\" in \"%@\" was deleted since it was read, or its key was changed. Delete the row here or discard the changes to save the others." = "Chưa lưu: dòng \"%1$@\" trong \"%2$@\" đã bị xoá từ lúc đọc, hoặc khoá của dòng đã đổi. Xoá dòng này ở đây hoặc huỷ thay đổi để lưu các dòng khác.";
+"Not saved: %lld rows in \"%@\" match \"%@\", so the key is not unique." = "Chưa lưu: %1$lld dòng trong \"%2$@\" khớp với \"%3$@\", nên khoá không phải là duy nhất.";
+"Not saved: the server left the row \"%@\" in \"%@\" as it was. A trigger or rule may prevent the change." = "Chưa lưu: server giữ nguyên dòng \"%1$@\" trong \"%2$@\". Có thể một trigger hoặc rule đã chặn thay đổi.";
+"Not saved: the server did not delete the row \"%@\" in \"%@\". A trigger or rule may prevent it." = "Chưa lưu: server không xoá dòng \"%1$@\" trong \"%2$@\". Có thể một trigger hoặc rule đã chặn việc này.";
+"Not saved: the server did not add the row \"%@\" to \"%@\". A trigger or rule may prevent it." = "Chưa lưu: server không thêm dòng \"%1$@\" vào \"%2$@\". Có thể một trigger hoặc rule đã chặn việc này.";
+"Nothing was saved and your changes are kept." = "Không có gì được lưu và các thay đổi vẫn được giữ lại.";
+"%@: was \"%@\", is now \"%@\"" = "%1$@: trước là \"%2$@\", nay là \"%3$@\"";
