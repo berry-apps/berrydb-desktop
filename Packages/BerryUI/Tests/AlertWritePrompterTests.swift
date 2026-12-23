@@ -40,6 +40,7 @@ struct AlertWritePrompterTests {
             "Statement not recognized as a read on a PRODUCTION connection.",
             "Run %lld statements on a PRODUCTION connection?",
             "Run a script on a PRODUCTION connection?",
+            "Import rows on a PRODUCTION connection?",
             "…and %lld more",
             "Show All %lld Statements",
             "Connection “%@”, database “%@”",
@@ -54,6 +55,7 @@ struct AlertWritePrompterTests {
             "Grant %@ on a PRODUCTION connection? It reaches the whole server, not only one database.",
             "High privilege: %@. It reaches the whole server, not only one database.",
             "Privileges on a database (optional)", "Server roles (optional)", "Server role", "Privilege", "Add grant",
+            "Imports rows into %@ on a production database",
         ] {
             let missing = "\u{0}missing"
             #expect(bundle.localizedString(forKey: key, value: missing, table: nil) != missing, "vi.lproj has no entry for \(key)")

@@ -2735,9 +2735,10 @@ public struct WorkspaceView: View {
             ImportCSVSheet(
                 tables: viewModel.importableTables(),
                 loadColumns: { object in await viewModel.columns(of: object) },
-                onImport: { records, table, mapping, batchSize in
+                onImport: { records, file, table, mapping, batchSize in
                     await viewModel.runImport(
-                        records: records, into: table, mapping: mapping, batchSize: batchSize
+                        records: records, from: CSVImporter.SourceFile(url: file), into: table, mapping: mapping,
+                        batchSize: batchSize
                     )
                 },
                 onClose: close

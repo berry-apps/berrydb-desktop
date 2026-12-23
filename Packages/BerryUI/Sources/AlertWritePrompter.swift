@@ -219,6 +219,8 @@ public struct AlertWritePrompter: WritePrompter {
             String(localized: "Run \(count) statements on a PRODUCTION connection?", bundle: berryModuleBundle)
         case .scriptOnProduction:
             String(localized: "Run a script on a PRODUCTION connection?", bundle: berryModuleBundle)
+        case .importOnProduction:
+            String(localized: "Import rows on a PRODUCTION connection?", bundle: berryModuleBundle)
         }
     }
 

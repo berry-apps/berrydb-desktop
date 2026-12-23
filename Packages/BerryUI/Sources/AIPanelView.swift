@@ -1591,6 +1591,7 @@ struct AIPanelView: View {
         case .highPrivilegeGrant(let names): L("Grants \(names.joined(separator: ", ")) on a production server")
         case .batchOnProduction(let count): L("Contains \(count) statements for a production database")
         case .scriptOnProduction(let name): L("Runs \(name) on a production database")
+        case .importOnProduction(let table): L("Imports rows into \(table) on a production database")
         }
     }
 }

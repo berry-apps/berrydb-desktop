@@ -273,6 +273,38 @@ struct SQLServerAppTransactionTests {
         if let thrown { throw thrown }
     }
 
+    /// A production import reads one row of the table first, then asks. In an
+    /// open transaction its rows wait for the COMMIT, so they are counted on
+    /// the session that wrote them: the observer would wait on their locks.
+    @Test func productionCSVImportJoinsTheTransaction() async throws {
+        let fixture = try await fixture()
+        let table = fixture.table
+        // SQL Server 2022 refused a row without `name` in the table this
+        // connection (FreeTDS 1.6) creates: the column takes no NULL.
+        let columns = ["id", "name"]
+        var thrown: (any Error)?
+        do {
+            let empty = try await ProductionCSVImport.prompt(importing: [5], into: table, columns: columns, on: fixture.session)
+            #expect(empty.estimate == ProductionCSVImport.estimate(1, into: table, .empty))
+            try await requireNoOpenTransaction(fixture)
+
+            _ = try await SQLServerAppTransaction.rows("BEGIN TRANSACTION", on: fixture.session)
+            let prompt = try await ProductionCSVImport.prompt(importing: [6, 7], into: table, columns: columns, on: fixture.session)
+            #expect(prompt.estimate == ProductionCSVImport.estimate(2, into: table, .holdsRows))
+            #expect(prompt.expectedTypedName == fixture.session.config.database)
+            #expect(try await SQLServerAppTransaction.count("SELECT @@TRANCOUNT", on: fixture.session) == 1)
+            #expect(try await SQLServerAppTransaction.count("SELECT COUNT(*) FROM \(table)", on: fixture.session) == 3)
+
+            _ = try await SQLServerAppTransaction.rows("ROLLBACK TRANSACTION", on: fixture.session)
+            #expect(try await committedRows(fixture, id: 5) == 1)
+            #expect(try await committedRows(fixture, id: 6) == 0)
+        } catch {
+            thrown = error
+        }
+        await fixture.close()
+        if let thrown { throw thrown }
+    }
+
     @MainActor
     @Test func transactionControllerOpensATransaction() async throws {
         let fixture = try await fixture()

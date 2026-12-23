@@ -217,8 +217,9 @@ public enum WriteRequest: Sendable {
     case accountCreation([String], highPrivileges: [String], target: WriteTarget)
     /// A script read and run statement by statement, such as an import or a
     /// restore, whose statements are not known when it is approved.
-    /// `estimate` is what reading ahead in the file found, for the dialog.
-    case sqlStream(name: String, byteCount: Int64?, estimate: ScriptEstimate? = nil, target: WriteTarget)
+    /// `estimate` is what reading ahead in the file found, for the dialog. A
+    /// `rowImport` estimate marks the inserts the app writes for a data file.
+    case sqlStream(name: String, byteCount: Int64?, estimate: WriteEstimate? = nil, target: WriteTarget)
     /// A file handed to a client tool such as psql, mysql, sqlite3 or
     /// pg_restore, which sends its statements itself.
     case externalTool(ExternalToolRun, target: WriteTarget)
@@ -388,17 +389,17 @@ extension ProtectionGate {
             allowance = .init(statements: statements)
         case .sqlStream(let name, let size, let found, let requestTarget):
             target = requestTarget
-            // A script is approved as a whole on production by typing the
-            // database name. Off production nothing is asked up front; its
-            // statements meet the per-statement rules as they run.
+            // Approved as a whole on production. Off production nothing is
+            // asked up front; its statements meet the per-statement rules as
+            // they run.
             level = policy.isProduction
-                ? .typedConfirm(objectName: requestTarget.confirmationName, reason: .scriptOnProduction(name: name))
+                ? productionLevel(forStreamNamed: name, estimate: found, target: requestTarget)
                 : .safe
             operations = []
             allowance = .init(stream: ())
             scriptName = name
             byteCount = size
-            estimate = found.map(WriteEstimate.script)
+            estimate = found
         case .externalTool(let run, let requestTarget):
             target = requestTarget
             level = self.level(for: run, policy: policy, target: requestTarget)
@@ -430,6 +431,20 @@ extension ProtectionGate {
         return WriteAuthorization(
             sessionID: target.sessionID, policy: policy, allowance: allowance, externalTool: externalTool
         )
+    }
+
+    /// A script is approved by typing the database name. Rows going into a
+    /// table known to be empty overwrite and mix with nothing, and emptying
+    /// it again undoes them, so there a click is enough.
+    private static func productionLevel(
+        forStreamNamed name: String, estimate: WriteEstimate?, target: WriteTarget
+    ) -> DangerLevel {
+        guard case .rowImport(let rows)? = estimate else {
+            return .typedConfirm(objectName: target.confirmationName, reason: .scriptOnProduction(name: name))
+        }
+        let reason = DangerReason.importOnProduction(table: rows.table)
+        return rows.tableContents == .empty
+            ? .confirm(reason) : .typedConfirm(objectName: target.confirmationName, reason: reason)
     }
 
     static func approves(_ prompt: WritePrompt, policy: ProtectionPolicy, presenter: (any WritePrompter)?) async -> Bool {

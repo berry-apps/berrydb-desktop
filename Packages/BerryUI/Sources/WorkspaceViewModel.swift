@@ -680,9 +680,14 @@ public final class WorkspaceViewModel {
  /// See the rejected alternative for why an unbounded
     /// version of this would be a mistake).
     private func logWorkspaceAction(_ kind: String, description: String) {
+        logWorkspaceAction(kind, description: description, profileID: activeProfileID)
+    }
+
+    /// For an action that can outlast the connection it began on.
+    private func logWorkspaceAction(_ kind: String, description: String, profileID: UUID?) {
         guard let store else { return }
         try? store.recordWorkspaceAction(WorkspaceActionRecord(
-            profileID: activeProfileID, kind: kind, description: description
+            profileID: profileID, kind: kind, description: description
         ))
     }
 
@@ -2492,29 +2497,86 @@ public final class WorkspaceViewModel {
 
     /// Runs a CSV import through the importer and formats a user-facing result
  /// `records` are the data rows (header already stripped).
+    /// The workspace action log gets one line about the import, and the
+    /// query history none of its statements.
     public func runImport(
         records: [CSVParser.Record],
+        from file: CSVImporter.SourceFile,
         into object: SchemaObject,
         mapping: [CSVImporter.ColumnMapping],
-        batchSize: Int
+        batchSize: Int,
+        presenter: (any WritePrompter)? = QueryService.writePrompter
     ) async -> String {
         guard let session else { return L("No connection") }
+        let profileID = activeProfileID
+        let transaction = transaction
+        let table = TableRef(database: object.database, name: object.name)
+        func log(_ outcome: Result<CSVImporter.Result, any Error>) {
+            logWorkspaceAction(
+                "csv_import",
+                description: Self.importLogEntry(
+                    file: file, table: table, rowCount: records.count, outcome: outcome,
+                    isUncommitted: transaction.isActive
+                ),
+                profileID: profileID
+            )
+        }
         do {
             let result = try await CSVImporter.import(
                 records: records,
-                into: TableRef(database: object.database, name: object.name),
+                into: table,
                 mapping: mapping,
                 batchSize: batchSize,
-                on: session
+                from: file,
+                on: session,
+                presenter: presenter
             )
+            log(.success(result))
             // Reload the table tab if it's open so imported rows show up.
             if result.insertedRows > 0, case .table(let state)? = tabs.first(where: { $0.id == "table:\(object.id)" }) {
                 state.reload(session: session)
             }
             return Self.importMessage(for: result)
         } catch {
+            log(.failure(error))
             return writeFailureMessage(error)
         }
+    }
+
+    /// The action log's line about an import: the file, the table, the row
+    /// count and the result. The assistant can read the log, so a failure is
+    /// told by its lines alone: a server may quote a value of the file in its
+    /// message. `isUncommitted` when the import joined a transaction that the
+    /// user has not ended.
+    nonisolated static func importLogEntry(
+        file: CSVImporter.SourceFile, table: TableRef, rowCount: Int,
+        outcome: Result<CSVImporter.Result, any Error>, isUncommitted: Bool
+    ) -> String {
+        let result: String
+        var insertedRows = 0
+        switch outcome {
+        case .success(let imported):
+            insertedRows = imported.insertedRows
+            if let failure = imported.failure {
+                let place = failure.lastLine > failure.line
+                    ? "between lines \(failure.line) and \(failure.lastLine)" : "at line \(failure.line)"
+                result = "failed \(place), rows imported: \(insertedRows)"
+            } else {
+                result = "rows imported: \(insertedRows)"
+            }
+        case .failure(DriverError.cancelled), .failure(is CancellationError):
+            result = "cancelled, rows imported: 0"
+        case .failure(DriverError.connectionLost), .failure(DriverError.connectionFailed), .failure(DriverError.notConnected):
+            // The server may have saved the rows before the connection went.
+            // libSQL reports an HTTP request without an answer as
+            // `connectionFailed`, a COMMIT's too.
+            result = "connection lost, rows imported: unknown"
+        case .failure:
+            result = "failed, rows imported: 0"
+        }
+        let name = [table.database, table.name].compactMap { $0 }.joined(separator: ".")
+        return "CSV import of \(rowCount) rows from \"\(file.name)\" into \"\(name)\": \(result)"
+            + (isUncommitted && insertedRows > 0 ? " (not committed yet)" : "")
     }
 
     /// What the sheet says about a finished import. A failure on an engine

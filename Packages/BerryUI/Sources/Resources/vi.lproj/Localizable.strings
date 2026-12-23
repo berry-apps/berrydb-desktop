@@ -1181,6 +1181,11 @@
 "Archive: %lld table(s), %lld with data, %lld index(es)" = "Archive: %1$lld bảng, %2$lld bảng có dữ liệu, %3$lld index";
 "--clean will DROP %lld table(s) and the other archived objects before restoring them." = "--clean sẽ DROP %lld bảng và các đối tượng khác trong archive trước khi khôi phục.";
 "No estimate: the archive could not be listed." = "Không có ước lượng: không liệt kê được archive.";
+"Import rows on a PRODUCTION connection?" = "Nhập dữ liệu trên kết nối PRODUCTION?";
+"%lld row(s) into table “%@”" = "%lld dòng vào bảng “%@”";
+"The table is empty." = "Bảng đang trống.";
+"The table already holds rows." = "Bảng đã có dữ liệu.";
+"The table could not be read, so it may already hold rows." = "Không đọc được bảng nên có thể bảng đã có dữ liệu.";
 "…and %lld more" = "…và %lld câu nữa";
 "Show All %lld Statements" = "Hiện cả %lld câu lệnh";
 "Connection “%@”, database “%@”" = "Kết nối “%1$@”, database “%2$@”";
@@ -1201,6 +1206,7 @@
 "Not recognized as a read on a production database" = "Không được nhận diện là câu đọc trên database production";
 "Contains %lld statements for a production database" = "Có %lld câu lệnh cho database production";
 "Runs %@ on a production database" = "Chạy %@ trên database production";
+"Imports rows into %@ on a production database" = "Nhập dữ liệu vào %@ trên database production";
 "Diagram took too long to render" = "Sơ đồ vẽ quá lâu";
 "The diagram renderer is missing from this copy of the app" = "Bản cài đặt này của ứng dụng thiếu bộ vẽ sơ đồ";
 "The diagram renderer stopped: %@" = "Bộ vẽ sơ đồ đã dừng: %@";
