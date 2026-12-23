@@ -602,7 +602,7 @@ actor PooledReadOnlyConnection: ReadOnlyExecuting {
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let base = base
         let statements = statements
-        return AsyncThrowingStream { continuation in
+        return PacedStream.make { continuation in
             let statementID = UUID()
             guard statements.reserve(statementID) else {
                 continuation.finish(throwing: CancellationError())
@@ -612,6 +612,7 @@ actor PooledReadOnlyConnection: ReadOnlyExecuting {
                 do {
                     for try await event in base.executeReadOnly(sql, parameters: parameters, timeout: timeout) {
                         continuation.yield(event)
+                        await continuation.room()
                     }
                     // A cancelled consumer ends the driver's stream without
                     // an error; reporting that as success would hand back
@@ -623,7 +624,7 @@ actor PooledReadOnlyConnection: ReadOnlyExecuting {
                 statements.release(statementID)
             }
             statements.attach(forward, to: statementID)
-            continuation.onTermination = { _ in forward.cancel() }
+            continuation.onTermination { _ in forward.cancel() }
         }
     }
 
