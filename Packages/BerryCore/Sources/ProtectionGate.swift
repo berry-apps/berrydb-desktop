@@ -211,6 +211,10 @@ public enum ProtectionGate {
 public enum WriteRequest: Sendable {
     /// Statements known up front, such as an editor run or a designer's DDL.
     case sqlStatements([String], target: WriteTarget)
+    /// The statements that create an account and make its grants.
+    /// `highPrivileges` names the grants that give control over the server,
+    /// which the dialect knows and the statement text does not say.
+    case accountCreation([String], highPrivileges: [String], target: WriteTarget)
     /// A script read and run statement by statement, such as an import or a
     /// restore, whose statements are not known when it is approved.
     /// `estimate` is what reading ahead in the file found, for the dialog.
@@ -370,6 +374,16 @@ extension ProtectionGate {
             target = requestTarget
             let classified = statements.map { DangerGuard.classify($0, driver: requestTarget.driver) }
             level = self.level(for: classified, policy: policy, target: requestTarget)
+            operations = classified.flatMap { $0 }
+            allowance = .init(statements: statements)
+        case .accountCreation(let statements, let highPrivileges, let requestTarget):
+            target = requestTarget
+            let classified = statements.map { DangerGuard.classify($0, driver: requestTarget.driver) }
+            // Named in place of the count a batch gives, which hides what is
+            // granted. Off production the designer's own warning is enough.
+            level = policy.isProduction && !highPrivileges.isEmpty
+                ? .typedConfirm(objectName: requestTarget.confirmationName, reason: .highPrivilegeGrant(highPrivileges))
+                : self.level(for: classified, policy: policy, target: requestTarget)
             operations = classified.flatMap { $0 }
             allowance = .init(statements: statements)
         case .sqlStream(let name, let size, let found, let requestTarget):

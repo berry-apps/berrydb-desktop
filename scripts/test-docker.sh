@@ -194,6 +194,7 @@ Table alteration on MySQL
 Table alteration on Postgres
 Table alteration on SQL Server
 TLS through an SSH tunnel
+User grants on real servers
 User passwords in history on real servers
 Whole table export
 Workspace Mongo data source

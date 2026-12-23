@@ -2633,6 +2633,11 @@ public final class WorkspaceViewModel {
         }
     }
 
+    /// What the user designer can grant on the connected engine.
+    public var userGrantOptions: [GrantOption] {
+        session?.dialect.grantOptions() ?? []
+    }
+
     /// The statements the user designer shows, the password masked.
     public func userDesignPreview(_ design: UserDesign) -> [String] {
         guard let session else { return [] }
@@ -2644,12 +2649,17 @@ public final class WorkspaceViewModel {
         return design.rejection(dialect: userDesignDialect(for: session))
     }
 
-    public func applyUserDesign(_ design: UserDesign) async -> String? {
+    /// Creates the user, asking first on a production connection. Returns an
+    /// error message, also when the confirmation was declined, and nil on
+    /// success.
+    public func applyUserDesign(
+        _ design: UserDesign, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
         guard let session else { return L("No connection") }
         defer { refreshUserDesignDialect(session) }
         let previewed = design.statements(dialect: userDesignDialect(for: session))
         do {
-            try await design.apply(on: session, previewed: previewed)
+            try await design.apply(on: session, previewed: previewed, presenter: presenter)
             return nil
         } catch {
             // The designer shows the message, and a server's syntax error

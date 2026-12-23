@@ -23,6 +23,12 @@ struct AlertWritePrompterTests {
         #expect(AlertWritePrompter.effectSummary([]) == nil)
     }
 
+    @Test func highPrivilegeGrantNamesTheRoles() {
+        let message = AlertWritePrompter.message(for: .highPrivilegeGrant(["sysadmin", "setupadmin"]))
+        #expect(message.contains("sysadmin, setupadmin"))
+        #expect(message.contains("PRODUCTION"))
+    }
+
     @Test func dialogStringsHaveAVietnameseEntry() throws {
         let path = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj"))
         let bundle = try #require(Bundle(path: path))
@@ -44,6 +50,10 @@ struct AlertWritePrompterTests {
             "Not recognized as a read on a production database",
             "Contains %lld statements for a production database",
             "Runs %@ on a production database",
+            "Grants %@ on a production server",
+            "Grant %@ on a PRODUCTION connection? It reaches the whole server, not only one database.",
+            "High privilege: %@. It reaches the whole server, not only one database.",
+            "Privileges on a database (optional)", "Server roles (optional)", "Server role", "Privilege", "Add grant",
         ] {
             let missing = "\u{0}missing"
             #expect(bundle.localizedString(forKey: key, value: missing, table: nil) != missing, "vi.lproj has no entry for \(key)")

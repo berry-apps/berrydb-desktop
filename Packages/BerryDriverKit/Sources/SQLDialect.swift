@@ -114,11 +114,16 @@ public protocol SQLDialect: Sendable {
     /// still owns objects; that error is surfaced as-is (no automatic
     /// REASSIGN/DROP OWNED).
     func dropUserSQL(username: String, host: String?) -> String?
-    /// Grants a named privilege on `target` (a database name, or a
-    /// dialect-native "everything" spelling) to a user — nil when
-    /// unsupported. `privilege` is a dialect-native keyword from a curated
-    /// picker (e.g. "CONNECT", "ALL PRIVILEGES"), not free text typed by the
-    /// end user.
+    /// What the user designer can grant with `grantSQL`, in the order the
+    /// picker shows it; empty when the engine has no such grants. Each engine
+    /// lists only what its own statement accepts: a choice the server refuses
+    /// fails after the account was created, which MySQL then keeps.
+    func grantOptions() -> [GrantOption]
+    /// Grants a named privilege on `target`, a database name, to a user —
+    /// nil when unsupported. On SQL Server `privilege` names a server role
+    /// and `target` is ignored. `privilege` is written into the statement as
+    /// a keyword on the other engines, so it must be the `id` of one of
+    /// `grantOptions()`, never text typed by the user.
     func grantSQL(privilege: String, on target: String, to username: String, host: String?) -> String?
     /// Revokes a named privilege — same shape as `grantSQL`, nil when
     /// unsupported.
@@ -185,6 +190,7 @@ extension SQLDialect {
     public func alterUserPasswordSQL(username: String, password: String, host: String?) -> String? { nil }
     public func passwordRejection(_ password: String) -> String? { nil }
     public func dropUserSQL(username: String, host: String?) -> String? { nil }
+    public func grantOptions() -> [GrantOption] { [] }
     public func grantSQL(privilege: String, on target: String, to username: String, host: String?) -> String? { nil }
     public func revokeSQL(privilege: String, on target: String, from username: String, host: String?) -> String? { nil }
     public func listGrantsSQL(for username: String, host: String?) -> String? { nil }
