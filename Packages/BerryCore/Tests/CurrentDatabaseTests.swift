@@ -105,12 +105,16 @@ struct CurrentDatabaseTests {
         }
     }
 
-    @Test func aBackupIsRefused() async {
+    /// The refusal comes before the file is written, so an earlier backup of
+    /// that name is still there.
+    @Test func aBackupIsRefused() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-\(UUID().uuidString).sql")
+        try "earlier backup".write(to: file, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: file) }
         await expectRefused { session in
             try await BackupService.backupSQL(session: session, objects: [Self.listed], to: file)
         }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "earlier backup")
     }
 
     /// The refusal comes after BEGIN, whose transaction still has to end.

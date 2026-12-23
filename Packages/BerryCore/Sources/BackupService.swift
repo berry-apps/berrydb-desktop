@@ -40,17 +40,19 @@ public enum BackupService {
         let all: [SchemaObject]
         if let objects { all = objects } else { all = try await catalog.objects() }
 
+        // Only a database that is a level above the schemas is a catalog.
+        let database = all.first?.catalog
+        // Asked before the file is created: a connection that moved to another
+        // database is refused here, and an earlier backup of that name stays.
+        let version = try await serverVersion(of: session.requiring(database: database))
+
         FileManager.default.createFile(atPath: url.path, contents: nil)
         let handle = try FileHandle(forWritingTo: url)
         defer { try? handle.close() }
-        let header = BackupFileHeader.Format2(
-            engine: session.config.driver, server: await serverVersion(of: session), consistency: .none
-        )
+        let header = BackupFileHeader.Format2(engine: session.config.driver, server: version, consistency: .none)
         try write(handle, header.line + "-- Connection: \(commentText(session.displayName))\n")
 
         progress?(0, all.count, "")
-        // Only a database that is a level above the schemas is a catalog.
-        let database = all.first?.catalog
         guard let dump = try await catalog.schemaDump(of: all, wholeDatabase: objects == nil, in: database) else {
             let leftOut = try await writeEach(
                 all, of: session, catalog: catalog, options: options, to: handle, progress: progress
@@ -148,8 +150,9 @@ public enum BackupService {
     }
 
     /// What the server calls its version, for the header. Nothing depends on
-    /// it, so a server that does not say is no reason to stop.
-    private static func serverVersion(of session: Session) async -> String {
+    /// it, so a server that does not say is no reason to stop. Only a
+    /// connection on another database than the one asked for is.
+    private static func serverVersion(of session: Session) async throws -> String {
         let query: String
         switch session.config.driver {
         case .postgres: query = "SHOW server_version"
@@ -163,7 +166,9 @@ public enum BackupService {
             for try await event in QueryService.execute(query, on: session, autoLimit: nil, recordHistory: false) {
                 if case .rows(let rows) = event, case .text(let text)? = rows.first?.first { version = text }
             }
-        } catch {}
+        } catch {
+            if case .databaseChanged? = error as? DriverError { throw error }
+        }
         return version
     }
 
