@@ -1243,3 +1243,15 @@
 "Needs the name of the trigger's table, which the sidebar does not have" = "Cần tên bảng của trigger, sidebar không có thông tin này";
 "Needs the name of the index's table, which the sidebar does not have" = "Cần tên bảng của index, sidebar không có thông tin này";
 "No statement drops exactly this object on this connection" = "Kết nối này không có câu lệnh nào xóa đúng đối tượng này";
+"Stop Waiting" = "Dừng chờ";
+"What is waiting is not run. What is running goes on." = "Việc đang chờ sẽ không chạy. Việc đang chạy vẫn tiếp tục.";
+"Waiting for the statement that is running on this connection." = "Đang chờ câu lệnh đang chạy trên kết nối này.";
+"Waiting until the edits being saved on this connection are done." = "Đang chờ lưu xong các chỉnh sửa trên kết nối này.";
+"Waiting for a schema change on this connection." = "Đang chờ một thay đổi cấu trúc trên kết nối này.";
+"Waiting for a drop on this connection." = "Đang chờ một lệnh xoá đối tượng trên kết nối này.";
+"Waiting for the CSV import on this connection." = "Đang chờ lượt nhập CSV trên kết nối này.";
+"Waiting for the SQL import on this connection." = "Đang chờ lượt nhập SQL trên kết nối này.";
+"Waiting for a query plan on this connection." = "Đang chờ một kế hoạch truy vấn trên kết nối này.";
+"Waiting until the transaction on this connection has begun or ended." = "Đang chờ transaction trên kết nối này mở hoặc kết thúc xong.";
+"Actions waiting: %lld" = "Số việc đang chờ: %lld";
+"Changes are still being applied in this transaction. Commit or roll back once that is done." = "Vẫn còn thay đổi đang được áp dụng trong transaction này. Hãy commit hoặc rollback khi việc đó xong.";

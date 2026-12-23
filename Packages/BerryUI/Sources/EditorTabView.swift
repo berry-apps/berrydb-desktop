@@ -263,11 +263,11 @@ struct EditorTabView: View {
                     Button(L("Commit")) {
                         if let session { Task { await transaction.commit(session: session) } }
                     }
-                    .help(Text(verbatim: session?.dialect.transactions.commit ?? ""))
+                    .help(Text(verbatim: transactionControlHelp(session?.dialect.transactions.commit, for: transaction)))
                     Button(L("Rollback")) {
                         if let session { Task { await transaction.rollback(session: session) } }
                     }
-                    .help(Text(verbatim: session?.dialect.transactions.rollback ?? ""))
+                    .help(Text(verbatim: transactionControlHelp(session?.dialect.transactions.rollback, for: transaction)))
                 }
                 if let failure = transaction.lastError {
                     // A refused COMMIT can find the transaction already

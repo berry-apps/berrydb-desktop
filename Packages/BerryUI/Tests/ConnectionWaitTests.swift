@@ -1,0 +1,173 @@
+import BerryDriverKit
+import BerryDriverPostgres
+import BerryDriverTestKit
+import BerryStore
+import Foundation
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// What a user sees and can do while an import has the connection and
+/// something else waits for it.
+@MainActor
+@Suite("Waiting for the connection")
+struct ConnectionWaitTests {
+    /// A workspace whose connection runs an import that stands still until
+    /// `held` is released.
+    @MainActor
+    private struct Fixture {
+        let workspace: WorkspaceViewModel
+        let session: Session
+        let connection: RecordedConnection
+        let held: HeldStatement
+        let running: Task<Void, any Error>
+
+        /// Edits applied from a grid, which have to wait.
+        func apply() async throws -> Task<Int, any Error> {
+            let (session, queued) = (session, session.gate.queuedCount)
+            let edits = Task { try await TransactionScope.run(["INSERT edit"], on: session) }
+            try await until { session.gate.queuedCount == queued + 1 }
+            return edits
+        }
+    }
+
+    private func withImport(_ body: (Fixture) async throws -> Void) async throws {
+        let store = TemporaryStoreFile()
+        defer { store.remove() }
+        let held = HeldStatement("INSERT import")
+        let connection = RecordedConnection(
+            matching: .contains, replies: [.noTransactionIsOpen(.postgres)], hold: held.hold
+        )
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false,
+            config: ConnectionConfig(driver: .postgres, name: "Shop", database: "shop"),
+            connection: connection, capabilities: Capabilities(transactions: true), dialect: PostgresDialect(),
+            driverDisplayName: "PostgreSQL", tunnel: nil, recordHistory: false
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let workspace = try WorkspaceViewModel(storePath: store.path)
+        workspace.session = session
+        let running = Task {
+            let options = TransactionScope.Options(recordHistory: false, work: .csvImport)
+            _ = try await TransactionScope.run(on: session, options: options) { runner in
+                try await runner.run("INSERT import")
+                return (true, .commit)
+            }
+        }
+        try await until { connection.statements.contains("INSERT import") }
+        defer { held.release() }
+        try await body(Fixture(
+            workspace: workspace, session: session, connection: connection, held: held, running: running
+        ))
+    }
+
+    // MARK: The notice
+
+    @Test func theNoticeNamesTheImportUntilTheWaitEnds() async throws {
+        try await withImport { fixture in
+            let wait = ConnectionWait()
+            let following = Task { await wait.follow(fixture.session.gate, delay: .milliseconds(1)) }
+            defer { following.cancel() }
+
+            let first = try await fixture.apply()
+            try await until { await wait.shown == .init(blocker: .csvImport, count: 1) }
+            let second = try await fixture.apply()
+            try await until { await wait.shown == .init(blocker: .csvImport, count: 2) }
+
+            fixture.held.release()
+            _ = try await (first.value, second.value)
+            try await until { await wait.shown == nil }
+        }
+    }
+
+    /// Most waits end at once, and a notice for each would flicker.
+    @Test func aShortWaitShowsNoNotice() async throws {
+        try await withImport { fixture in
+            let wait = ConnectionWait()
+            let following = Task { await wait.follow(fixture.session.gate, delay: .seconds(3600)) }
+            defer { following.cancel() }
+
+            let edits = try await fixture.apply()
+            #expect(wait.shown == nil)
+            fixture.held.release()
+            _ = try await edits.value
+            #expect(wait.shown == nil)
+        }
+    }
+
+    @Test func theNoticeIsTranslatedForEverythingThatCanBlock() throws {
+        func bundle(_ language: String) throws -> Bundle {
+            let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+            return try #require(Bundle(path: path))
+        }
+        let blockers: [SessionWork] = [
+            .statement, .edits, .schemaChange, .drop, .csvImport, .script, .explain, .transactionControl,
+        ]
+        let english = try bundle("en"), vietnamese = try bundle("vi")
+        let texts = blockers.map { connectionWaitText(.init(blocker: $0, count: 1), bundle: english) }
+        let translated = blockers.map { connectionWaitText(.init(blocker: $0, count: 1), bundle: vietnamese) }
+        #expect(Set(texts).count == blockers.count)
+        #expect(Set(texts).isDisjoint(with: translated))
+        for bundle in [english, vietnamese] {
+            let text = connectionWaitText(.init(blocker: .drop, count: 3), bundle: bundle)
+            #expect(text.contains("3"))
+            #expect(!text.contains("%"))
+        }
+    }
+
+    // MARK: Giving up
+
+    @Test func cancelGivesUpTheWaitAndLeavesTheImport() async throws {
+        try await withImport { fixture in
+            let edits = try await fixture.apply()
+
+            fixture.workspace.cancelCurrentQuery()
+
+            await #expect(throws: DriverError.self) { try await edits.value }
+            #expect(fixture.connection.cancelRequests == 0)
+            fixture.held.release()
+            try await fixture.running.value
+            #expect(fixture.connection.statements.last == "COMMIT")
+            #expect(!fixture.connection.statements.contains("INSERT edit"))
+        }
+    }
+
+    @Test func cancelStopsTheImportWhenNothingWaits() async throws {
+        try await withImport { fixture in
+            fixture.workspace.cancelCurrentQuery()
+            #expect(fixture.connection.cancelRequests == 1)
+        }
+    }
+
+    /// The tab's own statement still waits, so the one that runs is not its.
+    @Test func cancelInAnEditorTabLeavesTheImport() async throws {
+        try await withImport { fixture in
+            let document = EditorDocument(title: "Other", text: "SELECT 7")
+            document.run(.all, on: fixture.session, presenter: nil)
+            let gate = fixture.session.gate
+            try await until { gate.queuedCount == 1 }
+
+            document.cancel(session: fixture.session)
+
+            try await until { gate.queuedCount == 0 }
+            #expect(fixture.connection.cancelRequests == 0)
+            fixture.held.release()
+            try await fixture.running.value
+            #expect(!fixture.connection.statements.contains { $0.contains("SELECT 7") })
+        }
+    }
+
+    /// Whatever waits must not be run on the way out.
+    @Test func disconnectEndsTheWait() async throws {
+        try await withImport { fixture in
+            let edits = try await fixture.apply()
+
+            fixture.workspace.disconnect()
+
+            let error = await #expect(throws: DriverError.self) { try await edits.value }
+            #expect(error?.localizedDescription == DriverError.notConnected.localizedDescription)
+            #expect(!fixture.connection.statements.contains("INSERT edit"))
+        }
+    }
+}

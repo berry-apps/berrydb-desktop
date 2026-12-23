@@ -210,7 +210,10 @@ public final class EditorDocument: Identifiable {
     }
 
     public func cancel(session: Session?) {
-        session?.connection.cancelCurrentQuery()
+        // While a scope has the connection, what runs is another tab's import
+        // or edits, for which this tab's statement waits, or this tab's own
+        // EXPLAIN, which ends with its result.
+        if let session, session.gate.running == nil { session.connection.cancelCurrentQuery() }
         for result in results { result.buffer.cancel() }
     }
 

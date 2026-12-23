@@ -193,9 +193,12 @@ struct DestructiveStatementRunnerTests {
         let transaction = TransactionController(session: session)
         #expect(await transaction.begin(session: session))
 
-        let message = await DestructiveStatementRunner.run(["DROP TABLE a"], on: session, presenter: RecordingPrompter())
+        let prompter = RecordingPrompter()
+        let message = await DestructiveStatementRunner.run(["DROP TABLE a"], on: session, presenter: prompter)
 
         #expect(message == writeFailureMessage(OpenTransactionRefusal.schemaChange))
+        // Asking about a drop that is refused either way would mislead.
+        #expect(prompter.requests.isEmpty)
         #expect(!connection.statements.contains("DROP TABLE a"))
         #expect(transaction.isActive)
         SessionStateTracker.shared.forget(sessionID: session.id)

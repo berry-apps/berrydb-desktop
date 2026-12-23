@@ -1243,3 +1243,15 @@
 "Needs the name of the trigger's table, which the sidebar does not have" = "Needs the name of the trigger's table, which the sidebar does not have";
 "Needs the name of the index's table, which the sidebar does not have" = "Needs the name of the index's table, which the sidebar does not have";
 "No statement drops exactly this object on this connection" = "No statement drops exactly this object on this connection";
+"Stop Waiting" = "Stop Waiting";
+"What is waiting is not run. What is running goes on." = "What is waiting is not run. What is running goes on.";
+"Waiting for the statement that is running on this connection." = "Waiting for the statement that is running on this connection.";
+"Waiting until the edits being saved on this connection are done." = "Waiting until the edits being saved on this connection are done.";
+"Waiting for a schema change on this connection." = "Waiting for a schema change on this connection.";
+"Waiting for a drop on this connection." = "Waiting for a drop on this connection.";
+"Waiting for the CSV import on this connection." = "Waiting for the CSV import on this connection.";
+"Waiting for the SQL import on this connection." = "Waiting for the SQL import on this connection.";
+"Waiting for a query plan on this connection." = "Waiting for a query plan on this connection.";
+"Waiting until the transaction on this connection has begun or ended." = "Waiting until the transaction on this connection has begun or ended.";
+"Actions waiting: %lld" = "Actions waiting: %lld";
+"Changes are still being applied in this transaction. Commit or roll back once that is done." = "Changes are still being applied in this transaction. Commit or roll back once that is done.";
