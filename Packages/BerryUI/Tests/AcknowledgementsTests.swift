@@ -266,6 +266,33 @@ struct LicenseTextViewTests {
     }
 }
 
+@MainActor
+@Suite("License scrolling")
+struct LicenseScrollerTests {
+    @Test func keysMoveWithinTheText() {
+        let scroller = LicenseScroller()
+        scroller.extent = .init(offset: 100, page: 500, end: 700)
+        #expect(scroller.target(of: .space) == 560)
+        #expect(scroller.target(of: .pageDown) == 560)
+        #expect(scroller.target(of: .space, shift: true) == 0)
+        #expect(scroller.target(of: .pageUp) == 0)
+        #expect(scroller.target(of: .downArrow) == 140)
+        #expect(scroller.target(of: .upArrow) == 60)
+        #expect(scroller.target(of: .home) == 0)
+        #expect(scroller.target(of: .end) == 700)
+        #expect(scroller.target(of: .tab) == nil)
+        scroller.extent.offset = 690
+        #expect(scroller.target(of: .space) == 700)
+    }
+
+    /// A text shorter than the window has nowhere to go.
+    @Test func aShortTextStays() {
+        let scroller = LicenseScroller()
+        scroller.extent = .init(offset: 0, page: 500, end: 0)
+        for key in LicenseScroller.keys { #expect(scroller.target(of: key) == 0) }
+    }
+}
+
 @Suite("Acknowledgements wording")
 struct AcknowledgementsWordingTests {
     static let keys = [
