@@ -1,0 +1,280 @@
+import BerryDriverKit
+import BerryDriverPostgres
+import BerryDriverSQLite
+import BerryDriverTestKit
+import Foundation
+import SwiftUI
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// Explain in an editor tab on SQLite: a tab of its own with what the plan
+/// says in words.
+@MainActor
+@Suite("Plans in an editor tab")
+struct EditorPlanTests {
+    private func sqlite(on connection: any DriverConnection, driver: DriverID = .sqlite) -> Session {
+        Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: driver, name: "shop"),
+            connection: connection, capabilities: Capabilities(transactions: true, explain: true),
+            dialect: driver == .postgres ? PostgresDialect() : SQLiteDialect(), driverDisplayName: "SQLite",
+            tunnel: nil, recordHistory: false
+        )
+    }
+
+    private func answering(_ rows: [[BerryValue]], columns: [String] = ["id", "parent", "notused", "detail"]) -> RecordedConnection {
+        RecordedConnection(matching: .contains, replies: [.rows("EXPLAIN", columns: columns, rows: rows)])
+    }
+
+    private func finish(_ document: EditorDocument) async throws -> EditorResult {
+        try await until { await !document.isRunning }
+        return try #require(document.results.last)
+    }
+
+    private let objects = [SchemaObject(kind: .table, name: "customers")]
+
+    @Test(arguments: [DriverID.sqlite, .libsql])
+    func explainGivesAPlanWithItsSummary(driver: DriverID) async throws {
+        let connection = answering([[.int(2), .int(0), .int(0), .text("SCAN c")]])
+        let document = EditorDocument(title: "Plan", text: "SELECT * FROM customers c")
+
+        document.explain(on: sqlite(on: connection, driver: driver), objects: objects)
+        let result = try await finish(document)
+
+        guard case .plan(let summary, let tree) = result.plan?.reading else {
+            Issue.record("not read")
+            return
+        }
+        #expect(summary == .readsEveryRow(.init(names: ["customers"], unmatched: [], mayStopEarly: false, othersSearched: 0)))
+        #expect(tree == [PlanNode(id: 0, text: "SCAN c")])
+        #expect(result.plan?.statement == "SELECT * FROM customers c")
+        // The rows of the server stay for Original.
+        #expect(result.buffer.rows.count == 1)
+        #expect(document.planRequests == 1)
+        #expect(document.hasOnlyPlans)
+        #expect(result.plan?.missingRowLimit == QueryService.defaultAutoLimit)
+    }
+
+    @Test func aWriteAndAStatementWithLimitMissNoRowLimit() async throws {
+        for sql in ["DELETE FROM customers WHERE id = 1", "SELECT * FROM customers LIMIT 5"] {
+            let document = EditorDocument(title: "Plan", text: sql)
+            document.explain(on: sqlite(on: answering([])))
+            let plan = try #require(try await finish(document).plan)
+            #expect(plan.missingRowLimit == nil)
+        }
+    }
+
+    @Test func aPlanWithoutStepsIsStillAPlan() async throws {
+        let document = EditorDocument(title: "Plan", text: "DELETE FROM customers")
+        document.explain(on: sqlite(on: answering([])))
+        guard case .noSteps = try await finish(document).plan?.reading else {
+            Issue.record("not told")
+            return
+        }
+        #expect(document.hasOnlyPlans)
+    }
+
+    @Test func aPlanThatCannotBeReadKeepsTheRows() async throws {
+        let document = EditorDocument(title: "Plan", text: "SELECT 1")
+        document.explain(on: sqlite(on: answering([[.int(2), .int(9), .int(0), .text("SCAN c")]])))
+        let result = try await finish(document)
+        guard case .unreadable = result.plan?.reading else {
+            Issue.record("read all the same")
+            return
+        }
+        #expect(result.buffer.rows == [[.int(2), .int(9), .int(0), .text("SCAN c")]])
+    }
+
+    @Test func aPlanThatFailedIsStillAPlan() async throws {
+        let failing = RecordedConnection(matching: .contains, replies: [.fails("EXPLAIN")])
+        let document = EditorDocument(title: "Plan", text: "SELECT * FROM t")
+        document.explain(on: sqlite(on: failing))
+        let failed = try await finish(document)
+        #expect(failed.plan != nil)
+        #expect(failed.plan?.reading == nil)
+        guard case .failed = failed.buffer.state else {
+            Issue.record("ended as \(failed.buffer.state)")
+            return
+        }
+    }
+
+    @Test func aStoppedPlanIsStillAPlan() async throws {
+        let stuck = HeldStatement("EXPLAIN")
+        let document = EditorDocument(title: "Plan", text: "SELECT 1")
+        document.explain(on: sqlite(on: RecordedConnection(matching: .contains, hold: stuck.hold)))
+        try await until { await !document.results.isEmpty }
+        #expect(document.results.first?.plan != nil)
+        document.cancel(session: nil)
+        stuck.release()
+        let result = try await finish(document)
+        #expect(result.buffer.state == .cancelled)
+        #expect(result.plan?.reading == nil)
+    }
+
+    @Test func otherEnginesKeepTheirRows() async throws {
+        let connection = answering([[.text("Seq Scan on customers")]], columns: ["QUERY PLAN"])
+        let document = EditorDocument(title: "Plan", text: "SELECT * FROM customers")
+        document.explain(on: sqlite(on: connection, driver: .postgres), objects: objects)
+        let result = try await finish(document)
+        #expect(result.plan == nil)
+        #expect(result.buffer.rows == [[.text("Seq Scan on customers")]])
+        #expect(document.planRequests == 0)
+        #expect(!document.hasOnlyPlans)
+    }
+
+    @Test func aTypedExplainIsReadAndTheRunIsStillReported() async throws {
+        let connection = answering([[.int(2), .int(0), .int(0), .text("SCAN c")]])
+        let document = EditorDocument(title: "Typed", text: "EXPLAIN QUERY PLAN SELECT * FROM customers c")
+        document.run(.all, on: sqlite(on: connection), objects: objects, presenter: nil)
+        let result = try await finish(document)
+        guard case .plan(let summary, _) = result.plan?.reading else {
+            Issue.record("not read")
+            return
+        }
+        #expect(summary == .readsEveryRow(.init(names: ["customers"], unmatched: [], mayStopEarly: false, othersSearched: 0)))
+        #expect(!document.hasOnlyPlans)
+        #expect(document.planRequests == 0)
+
+        document.text = "SELECT 1"
+        document.run(.all, on: sqlite(on: answering([])), presenter: nil)
+        #expect(try await finish(document).plan == nil)
+    }
+
+    /// The sample database through the driver, as a new user meets it.
+    @Test func theSampleDatabase() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("berry-plan-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("sample.sqlite")
+        try SampleDatabase.ensureFile(at: file, script: SampleDatabase.script())
+        let manager = ConnectionManager()
+        let session = try await manager.open(.sqlite(path: file.path))
+        let objects = try await SchemaCatalog(session: session).objects()
+
+        func summary(_ sql: String) async throws -> PlanSummary? {
+            let document = EditorDocument(title: "Plan", text: sql)
+            document.explain(on: session, objects: objects)
+            guard case .plan(let summary, _) = try await finish(document).plan?.reading else { return nil }
+            return summary
+        }
+
+        let everyCustomer = PlanSummary.readsEveryRow(
+            .init(names: ["customers"], unmatched: [], mayStopEarly: false, othersSearched: 0)
+        )
+        #expect(try await summary("SELECT name FROM customers WHERE city = 'Oakmont'") == everyCustomer)
+        for try await _ in session.connection.execute("CREATE INDEX customers_city ON customers (city)") {}
+        #expect(try await summary("SELECT name FROM customers WHERE city = 'Oakmont'")
+            == .searchesEveryTable(.init(hasRange: false, hasVirtualTable: false, hidesTriggers: false)))
+        await manager.close(session.id)
+    }
+}
+
+/// What a plan tab looks like in every state. The pictures are saved only on
+/// request (`ViewSnapshot`).
+@MainActor
+@Suite("Plan tab pictures", .serialized)
+struct PlanResultViewTests {
+    private static let objects = ["customers", "orders", "order_items", "products"].map { SchemaObject(kind: .table, name: $0) }
+
+    private func plan(_ statement: String, age: TimeInterval = 0) -> PlanResult {
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false,
+            config: ConnectionConfig(driver: .sqlite, name: "BerryDB Sample"),
+            connection: RecordedConnection(matching: .contains), capabilities: Capabilities(explain: true),
+            dialect: SQLiteDialect(), driverDisplayName: "SQLite", tunnel: nil, recordHistory: false
+        )
+        return PlanResult(statement: statement, session: session, requestedAt: Date(timeIntervalSinceNow: -age))
+    }
+
+    /// The view for the answer `details`, each with the level it stands at.
+    private func view(_ statement: String, _ details: [(Int, String)], original: Bool = false) async -> PlanResultView {
+        var open: [Int64] = [], rows: [[BerryValue]] = []
+        for (index, (depth, detail)) in details.enumerated() {
+            open = Array(open.prefix(depth))
+            rows.append([.int(Int64(index + 2)), .int(open.last ?? 0), .int(0), .text(detail)])
+            open.append(Int64(index + 2))
+        }
+        return await view(statement, rows: rows, original: original)
+    }
+
+    private func view(_ statement: String, rows: [[BerryValue]], original: Bool = false) async -> PlanResultView {
+        let columns = ["id", "parent", "notused", "detail"].map { ColumnMeta(name: $0, declaredType: "") }
+        let buffer = ResultBuffer()
+        buffer.consume(AsyncThrowingStream { continuation in
+            continuation.yield(.columns(columns))
+            continuation.yield(.rows(rows))
+            continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
+            continuation.finish()
+        })
+        await buffer.waitUntilFinished()
+        var plan = plan(statement)
+        plan.reading = await PlanResult.read(
+            RawPlan(format: .sqliteQueryPlan, columns: columns, rows: rows), statement: statement,
+            objects: Self.objects, driver: .sqlite
+        )
+        return PlanResultView(plan: plan, buffer: buffer, showsOriginal: original)
+    }
+
+    private let size = NSSize(width: 700, height: 260)
+
+    @Test func readPlans() async throws {
+        try await ViewSnapshot.write("plan-sqlite-full-read", size: size, view(
+            "SELECT * FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.ordered_at > '2026-01-01' ORDER BY c.name",
+            [(0, "SCAN o"), (0, "SEARCH c USING INTEGER PRIMARY KEY (rowid=?)"), (0, "USE TEMP B-TREE FOR ORDER BY")]
+        ))
+        try await ViewSnapshot.write("plan-sqlite-index-search", size: size, view(
+            "SELECT * FROM customers WHERE city = 'Oakmont'", [(0, "SEARCH customers USING INDEX customers_city (city=?)")]
+        ))
+        try await ViewSnapshot.write("plan-sqlite-temporary-index", size: size, view(
+            "SELECT * FROM orders o JOIN customers c ON c.city = o.status",
+            [(0, "SCAN o"), (0, "BLOOM FILTER ON c (city=?)"), (0, "SEARCH c USING AUTOMATIC COVERING INDEX (city=?)")]
+        ))
+        try await ViewSnapshot.write("plan-sqlite-view", size: size, view(
+            "SELECT * FROM late_orders", [(0, "SCAN o"), (0, "SEARCH zz USING INTEGER PRIMARY KEY (rowid=?)")]
+        ))
+        try await ViewSnapshot.write("plan-original", size: size, view(
+            "SELECT * FROM customers", [(0, "SCAN customers")], original: true
+        ))
+    }
+
+    /// The whole tab, where the plan has its own name and none of the actions
+    /// of a data grid.
+    @Test func theEditorTab() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.rows(
+            "EXPLAIN", columns: ["id", "parent", "notused", "detail"],
+            rows: [[.int(2), .int(0), .int(0), .text("SCAN customers")]]
+        )])
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false,
+            config: ConnectionConfig(driver: .sqlite, name: "BerryDB Sample"), connection: connection,
+            capabilities: Capabilities(explain: true), dialect: SQLiteDialect(), driverDisplayName: "SQLite",
+            tunnel: nil, recordHistory: false
+        )
+        let document = EditorDocument(title: "Plan", text: "SELECT name FROM customers WHERE city = 'Oakmont'")
+        document.explain(on: session, objects: Self.objects)
+        try await until { await !document.isRunning }
+        try await ViewSnapshot.write(
+            "plan-editor-tab", size: NSSize(width: 700, height: 520),
+            EditorTabView(document: document, session: session, isProduction: false, objects: Self.objects)
+        )
+    }
+
+    @Test func otherStates() async throws {
+        try await ViewSnapshot.write("plan-unreadable", size: size, view(
+            "SELECT * FROM customers", rows: [[.int(2), .int(7), .int(0), .text("SCAN customers")]]
+        ))
+        try await ViewSnapshot.write("plan-no-steps", size: size, view("DELETE FROM customers", rows: []))
+
+        let waiting = ResultBuffer()
+        try await ViewSnapshot.write("plan-waiting", size: size, PlanResultView(
+            plan: plan("SELECT * FROM customers", age: 12), buffer: waiting, showsOriginal: false
+        ))
+        let failed = ResultBuffer()
+        failed.consume(AsyncThrowingStream { $0.finish(throwing: DriverError.queryFailed(message: "no such table: custmers", code: nil)) })
+        await failed.waitUntilFinished()
+        try await ViewSnapshot.write("plan-error", size: size, PlanResultView(
+            plan: plan("SELECT * FROM custmers"), buffer: failed, showsOriginal: false
+        ))
+    }
+}

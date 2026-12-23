@@ -40,7 +40,7 @@ struct EditorTabView: View {
     @State private var persistTask: Task<Void, Never>?
     @State private var viewerTarget: CellTarget?
     @State private var isRowInspectorOpen = false
- /// EXPLAIN results render as a tree; this switches to the raw grid.
+    /// Whether a plan is shown as the rows it came in.
     @State private var showPlanGrid = false
     /// Selected result tab (Message / Summary / Result N).
     @State private var selectedResultTab: ResultTabKey?
@@ -85,6 +85,12 @@ struct EditorTabView: View {
             warmTask?.cancel()
             persistTask?.cancel()
             onPersist?()
+        }
+        .onChange(of: document.planRequests) {
+            // Explain was pressed to see the plan, whatever was open before.
+            resultsCollapsed = false
+            showPlanGrid = false
+            selectedResultTab = nil
         }
     }
 
@@ -151,7 +157,7 @@ struct EditorTabView: View {
                 leading: {
                     if session?.capabilities.explain == true {
                         Button {
-                            if let session { document.explain(on: session, through: planRouter) }
+                            if let session { document.explain(on: session, through: planRouter, objects: objects) }
                         } label: {
                             Label(L("Explain"), systemImage: "chart.bar.doc.horizontal")
                         }
@@ -317,18 +323,20 @@ struct EditorTabView: View {
     /// Result sets (statements with columns), numbered sequentially. A SELECT
     /// that returned 0 rows still counts — network drivers ship no columns for
     /// an empty table, so we keep its tab and seed columns from the catalog.
+    /// Plans that are shown as plans are numbered on their own.
     private var resultSets: [(number: Int, result: EditorResult)] {
         var output: [(Int, EditorResult)] = []
-        var number = 0
+        var number = 0, planNumber = 0
         for result in document.results where isResultSet(result) {
-            number += 1
-            output.append((number, result))
+            if result.plan == nil { number += 1 } else { planNumber += 1 }
+            output.append((result.plan == nil ? number : planNumber, result))
         }
         return output
     }
 
     private func isResultSet(_ result: EditorResult) -> Bool {
-        if !result.buffer.columns.isEmpty { return true }
+        // A plan that failed or has no steps is still the answer to Explain.
+        if !result.buffer.columns.isEmpty || result.plan != nil { return true }
         guard result.buffer.state == .complete else { return false }
         let head = result.sql.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return head.hasPrefix("select") || head.hasPrefix("with") || head.hasPrefix("table")
@@ -339,7 +347,7 @@ struct EditorTabView: View {
         if let selected = selectedResultTab {
             switch selected {
             case .message, .summary:
-                return selected
+                if !document.hasOnlyPlans { return selected }
             case .result(let id):
                 if resultSets.contains(where: { $0.result.id == id }) { return selected }
             }
@@ -355,14 +363,18 @@ struct EditorTabView: View {
             tabs: {
                 AnyView(
                     HStack(spacing: 2) {
-                        resultTab(.message, label: L("Message"), icon: "text.alignleft")
-                        resultTab(.summary, label: L("Summary"), icon: "info.circle")
+                        if !document.hasOnlyPlans {
+                            resultTab(.message, label: L("Message"), icon: "text.alignleft")
+                            resultTab(.summary, label: L("Summary"), icon: "info.circle")
+                        }
                         ForEach(resultSets, id: \.result.id) { entry in
                             resultTab(
                                 .result(entry.result.id),
-                                label: L("Result \(entry.number)"),
+                                label: entry.result.plan == nil
+                                    ? L("Result \(entry.number)") : L("Plan \(entry.number)"),
                                 buffer: entry.result.buffer
                             )
+                            .help(entry.result.plan?.help ?? "")
                         }
                     }
                 )
@@ -371,8 +383,13 @@ struct EditorTabView: View {
                 Group {
                     if case .result(let id) = effectiveResultTab,
                        let result = document.results.first(where: { $0.id == id }) {
-                        resultActions(result)
-                        Divider().frame(height: 14)
+                        if result.plan == nil {
+                            resultActions(result)
+                            Divider().frame(height: 14)
+                        } else if case .plan = result.plan?.reading {
+                            planForm
+                            Divider().frame(height: 14)
+                        }
                     }
                 }
             },
@@ -426,6 +443,18 @@ struct EditorTabView: View {
             )
         }
         .buttonStyle(.plain)
+    }
+
+    /// The steps of a plan, or the rows it came in.
+    private var planForm: some View {
+        Picker(L("Show the plan as"), selection: $showPlanGrid) {
+            Text(L("Tree")).tag(false)
+            Text(L("Original")).tag(true)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .fixedSize()
     }
 
     /// Data | Info toggle plus the grid actions, contextual to a result tab.
@@ -545,7 +574,12 @@ struct EditorTabView: View {
 
     @ViewBuilder
     private func resultBody(_ result: EditorResult) -> some View {
-        if resultSubTab == .info {
+        if let plan = result.plan {
+            PlanResultView(
+                plan: plan, buffer: result.buffer, showsOriginal: showPlanGrid,
+                onStop: { document.cancel(session: session) }
+            )
+        } else if resultSubTab == .info {
             resultInfoView(result)
         } else if case .failed(let message) = result.buffer.state {
             QueryErrorView(message: message)
@@ -793,11 +827,11 @@ struct EditorTabView: View {
                 let began = await transaction.beginIfNeeded(session: session)
                 isBeginningTransaction = false
                 if began, !Task.isCancelled {
-                    document.run(mode, on: session, onCompleted: handleCompletion)
+                    document.run(mode, on: session, objects: objects, onCompleted: handleCompletion)
                 }
             }
         } else {
-            document.run(mode, on: session, onCompleted: handleCompletion)
+            document.run(mode, on: session, objects: objects, onCompleted: handleCompletion)
         }
     }
 }

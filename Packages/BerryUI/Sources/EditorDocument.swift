@@ -30,6 +30,10 @@ public struct EditorResult: Identifiable {
     let sessionID: UUID?
     /// The automatic row limit of the run, nil when it had none.
     let rowLimit: Int?
+    /// The plan this result is, on an engine whose plans BerryDB reads. Nil
+    /// for rows, and for the plan of any other engine, which is shown as the
+    /// rows it came in.
+    var plan: PlanResult?
     /// In-place editing over this result when it maps to a single table
  /// (D4a); stays read-only otherwise.
     let editing = ResultEditState()
@@ -76,6 +80,13 @@ public final class EditorDocument: Identifiable {
     /// Whether what runs is a plan, which is usually made on another
     /// connection than the session's own.
     private(set) var isExplaining = false
+    /// Counts the plans asked for with Explain that are shown as plans. The
+    /// view brings the plan in sight when it changes.
+    private(set) var planRequests = 0
+    /// Whether there is nothing but plans, so no run to report on.
+    var hasOnlyPlans: Bool {
+        !results.isEmpty && results.allSatisfy { $0.plan != nil && $0.origin == .plan }
+    }
     /// The results whose Save for Replay has not ended. Kept here because
     /// the view's own state is lost when its tab is left and shown again.
     private(set) var savingForReplay: Set<EditorResult.ID> = []
@@ -150,12 +161,16 @@ public final class EditorDocument: Identifiable {
     /// and history come for free. Statements run sequentially; the run stops
     /// at the first failure (matching every serious SQL tool).
     /// `presenter` asks for the run's approval; tests pass their own instead
-    /// of swapping the process-wide one.
+    /// of swapping the process-wide one. `objects` are the tables and views of
+    /// the session, with which the plan of a typed EXPLAIN is read.
     public func run(
-        _ mode: RunMode, on session: Session,
+        _ mode: RunMode, on session: Session, objects: [SchemaObject] = [],
         presenter: (any WritePrompter)? = QueryService.writePrompter, onCompleted: (() -> Void)? = nil
     ) {
-        runStatements(statements(for: mode), on: session, autoLimit: autoLimit, presenter: presenter, onCompleted: onCompleted)
+        runStatements(
+            statements(for: mode), on: session, objects: objects, autoLimit: autoLimit, presenter: presenter,
+            onCompleted: onCompleted
+        )
     }
 
     /// The plan the server estimates for the statement at the cursor; its
@@ -165,15 +180,19 @@ public final class EditorDocument: Identifiable {
     /// `router` chooses the connection the plan is made on; without one it is
     /// the session's own.
     /// `presenter` is asked when the text at the cursor makes the server run
-    /// more than a plan, as in `run(_:on:presenter:onCompleted:)`.
+    /// more than a plan, as in `run(_:on:objects:presenter:onCompleted:)`.
+    /// `objects` are the tables and views of the session, by which the names
+    /// in the plan are told apart.
     public func explain(
-        on session: Session, through router: PlanRouter? = nil,
+        on session: Session, through router: PlanRouter? = nil, objects: [SchemaObject] = [],
         presenter: (any WritePrompter)? = QueryService.writePrompter
     ) {
         guard !isRunning, session.capabilities.explain,
               let statement = statements(for: .current(selection: nil)).first else { return }
         startRun()
         isExplaining = true
+        let plan = planResult(of: statement, on: session)
+        if plan != nil { planRequests += 1 }
 
         Task { [weak self] in
             guard let self else { return }
@@ -185,7 +204,10 @@ public final class EditorDocument: Identifiable {
             do {
                 steps = try QueryService.planSteps(for: statement, on: session)
             } catch {
-                await self.showPlan(of: statement, on: session, from: AsyncThrowingStream { $0.finish(throwing: error) })
+                await self.showPlan(
+                    plan, of: statement, on: session, objects: objects,
+                    from: AsyncThrowingStream { $0.finish(throwing: error) }
+                )
                 return
             }
             var authorization: WriteAuthorization?
@@ -194,7 +216,7 @@ public final class EditorDocument: Identifiable {
                 guard authorization != nil else { return }
             }
             await self.showPlan(
-                of: steps.plan, on: session,
+                plan, of: steps.plan, on: session, objects: objects,
                 from: Self.events(of: steps, on: session, through: router, authorization: authorization)
             )
         }
@@ -219,14 +241,39 @@ public final class EditorDocument: Identifiable {
     }
 
     private func showPlan(
-        of sql: String, on session: Session, from events: AsyncThrowingStream<ResultEvent, Error>
+        _ plan: PlanResult?, of sql: String, on session: Session, objects: [SchemaObject],
+        from events: AsyncThrowingStream<ResultEvent, Error>
     ) async {
         let buffer = ResultBuffer()
-        let result = EditorResult(sql: sql, buffer: buffer, origin: .plan, sessionID: session.id, rowLimit: nil)
+        let result = EditorResult(
+            sql: sql, buffer: buffer, origin: .plan, sessionID: session.id, rowLimit: nil, plan: plan
+        )
         results.append(result)
         selectedResultID = result.id
         buffer.consume(events)
         await buffer.waitUntilFinished()
+        await readPlan(of: result.id, on: session, objects: objects)
+    }
+
+    /// The plan of `statement` before it has arrived; nil on an engine whose
+    /// plans are shown as rows.
+    private func planResult(of statement: String, on session: Session) -> PlanResult? {
+        guard PlanReader.readsPlans(of: session.config.driver) else { return nil }
+        let limited = QueryService.applyAutoLimitIfNeeded(statement, dialect: session.dialect, limit: autoLimit)
+        return PlanResult(statement: statement, session: session, missingRowLimit: limited == statement ? nil : autoLimit)
+    }
+
+    /// Reads the rows of the result `id` as a plan. The result is looked up
+    /// again afterwards, since a new run can have replaced it meanwhile.
+    private func readPlan(of id: EditorResult.ID, on session: Session, objects: [SchemaObject]) async {
+        guard let result = results.first(where: { $0.id == id }), let plan = result.plan,
+              result.buffer.state == .complete else { return }
+        let raw = RawPlan(format: .sqliteQueryPlan, columns: result.buffer.columns, rows: result.buffer.rows)
+        let reading = await PlanResult.read(
+            raw, statement: plan.statement, objects: objects, driver: session.config.driver
+        )
+        guard let index = results.firstIndex(where: { $0.id == id }) else { return }
+        results[index].plan?.reading = reading
     }
 
     /// A plan as the events of a result, so that a tab shows it running and
@@ -267,7 +314,8 @@ public final class EditorDocument: Identifiable {
     }
 
     private func runStatements(
-        _ statements: [String], on session: Session, autoLimit: Int? = QueryService.defaultAutoLimit,
+        _ statements: [String], on session: Session, objects: [SchemaObject],
+        autoLimit: Int? = QueryService.defaultAutoLimit,
         presenter: (any WritePrompter)? = QueryService.writePrompter, onCompleted: (() -> Void)? = nil
     ) {
         guard !isRunning, !statements.isEmpty else { return }
@@ -303,6 +351,11 @@ public final class EditorDocument: Identifiable {
                 ))
                 await buffer.waitUntilFinished()
                 self.selectedResultID = result.id
+                if PlanReader.isPlan(buffer.columns, of: statement, driver: session.config.driver),
+                   let index = self.results.firstIndex(where: { $0.id == result.id }) {
+                    self.results[index].plan = PlanResult(statement: statement, session: session)
+                    await self.readPlan(of: result.id, on: session, objects: objects)
+                }
                 if case .failed = buffer.state { break }
                 if buffer.state == .cancelled { break }
             }
